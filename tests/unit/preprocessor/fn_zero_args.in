@@ -1,0 +1,2 @@
+#define HELLO() "hi"
+const char* s = HELLO();

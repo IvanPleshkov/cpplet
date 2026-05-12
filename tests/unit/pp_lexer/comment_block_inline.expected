@@ -1,0 +1,4 @@
+Identifier "foo" 1:1 start
+Identifier "bar" 1:18 ws
+Newline "\n" 1:21
+EndOfFile "" 2:1 start ws

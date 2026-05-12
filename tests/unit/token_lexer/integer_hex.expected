@@ -1,0 +1,6 @@
+IntegerLiteral 0 (int) 1:1
+IntegerLiteral 255 (int) 1:5
+IntegerLiteral 255 (int) 1:10
+IntegerLiteral 3735928559 (int) 1:15
+IntegerLiteral 2147483647 (int) 1:26
+EndOfFile 2:1

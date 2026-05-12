@@ -1,0 +1,2 @@
+#include "include_nested_top.h"
+int result = INNER_VALUE;

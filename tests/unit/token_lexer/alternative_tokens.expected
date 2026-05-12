@@ -1,0 +1,15 @@
+Identifier "a" 1:1
+Punctuator LogicalAnd 1:3
+Identifier "b" 1:7
+Punctuator LogicalOr 1:9
+Punctuator LogicalNot 1:12
+Identifier "c" 1:16
+Punctuator Amp 2:1
+Punctuator Pipe 2:8
+Punctuator Caret 2:14
+Punctuator Tilde 2:18
+Punctuator AmpAssign 3:1
+Punctuator PipeAssign 3:8
+Punctuator CaretAssign 3:14
+Punctuator NotEqual 3:21
+EndOfFile 4:1

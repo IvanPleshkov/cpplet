@@ -1,0 +1,13 @@
+IntegerLiteral 42 (int) 1:1
+IntegerLiteral 42 (unsigned int) 1:4
+IntegerLiteral 42 (unsigned int) 1:8
+IntegerLiteral 42 (long) 1:12
+IntegerLiteral 42 (long) 1:16
+IntegerLiteral 42 (long long) 1:20
+IntegerLiteral 42 (long long) 1:25
+IntegerLiteral 42 (unsigned long) 1:30
+IntegerLiteral 42 (unsigned long) 1:35
+IntegerLiteral 42 (unsigned long long) 1:40
+IntegerLiteral 42 (unsigned long long) 1:46
+IntegerLiteral 42 (unsigned long long) 1:52
+EndOfFile 2:1

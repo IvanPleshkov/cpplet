@@ -1,0 +1,11 @@
+Identifier "int" 2:1
+Identifier "a" 2:5
+Punctuator "=" 2:7
+PreprocessingNumber "42" 1:13
+Punctuator ";" 2:12
+Identifier "int" 4:1
+Identifier "b" 4:5
+Punctuator "=" 4:7
+Identifier "FOO" 4:9
+Punctuator ";" 4:12
+EndOfFile "" 5:1

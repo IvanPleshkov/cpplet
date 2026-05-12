@@ -1,0 +1,7 @@
+Identifier "int" 1:5 start ws
+Identifier "x" 1:9 ws
+Punctuator ";" 1:10
+Newline "\n" 1:11
+Identifier "foo" 2:1 start ws
+Newline "\n" 2:4
+EndOfFile "" 3:1 start ws

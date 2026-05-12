@@ -1,0 +1,10 @@
+Identifier "int" 3:1
+Identifier "outer" 3:5
+Punctuator ";" 3:10
+Identifier "int" 7:1
+Identifier "inner_no" 7:5
+Punctuator ";" 7:13
+Identifier "int" 9:1
+Identifier "after_inner" 9:5
+Punctuator ";" 9:16
+EndOfFile "" 11:1

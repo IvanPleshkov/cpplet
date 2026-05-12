@@ -1,0 +1,8 @@
+Identifier "int" 2:1
+Identifier "x" 2:5
+Punctuator "=" 2:7
+PreprocessingNumber "1" 2:13
+Punctuator "+" 1:21
+PreprocessingNumber "2" 2:16
+Punctuator ";" 2:18
+EndOfFile "" 3:1

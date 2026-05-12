@@ -1,0 +1,5 @@
+#if UNKNOWN_MACRO
+int dead;
+#else
+int alive;
+#endif

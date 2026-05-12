@@ -1,0 +1,15 @@
+Keyword Class 1:1
+Identifier "Foo" 1:7
+Punctuator LeftBrace 1:11
+Keyword Public 2:1
+Punctuator Colon 2:7
+Keyword Void 3:5
+Identifier "bar" 3:10
+Punctuator LeftParen 3:13
+Keyword Int 3:14
+Identifier "x" 3:18
+Punctuator RightParen 3:19
+Punctuator Semicolon 3:20
+Punctuator RightBrace 4:1
+Punctuator Semicolon 4:2
+EndOfFile 5:1

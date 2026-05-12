@@ -1,0 +1,6 @@
+Identifier "int" 2:1
+Identifier "result" 2:5
+Punctuator "=" 2:12
+PreprocessingNumber "100" 1:21
+Punctuator ";" 2:25
+EndOfFile "" 3:1

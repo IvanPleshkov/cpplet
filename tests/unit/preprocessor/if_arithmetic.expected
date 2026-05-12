@@ -1,0 +1,4 @@
+Identifier "int" 2:1
+Identifier "math_works" 2:5
+Punctuator ";" 2:15
+EndOfFile "" 4:1

@@ -1,0 +1,4 @@
+StringLiteral "\"abc\\n\\t\\\\\"" 1:1 start
+StringLiteral "\"say \\\"hi\\\"\"" 1:13 ws
+Newline "\n" 1:25
+EndOfFile "" 2:1 start ws

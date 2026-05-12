@@ -1,0 +1,5 @@
+Identifier "foo" 1:1
+Identifier "_bar" 1:5
+Identifier "Baz123" 1:10
+Identifier "myVariable" 1:17
+EndOfFile 2:1

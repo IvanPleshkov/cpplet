@@ -1,0 +1,5 @@
+#ifndef X
+int taken;
+#else
+int skipped;
+#endif

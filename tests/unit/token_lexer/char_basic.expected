@@ -1,0 +1,6 @@
+CharacterLiteral "a" 1:1
+Punctuator Plus 1:5
+CharacterLiteral "Z" 1:7
+Punctuator Plus 1:11
+CharacterLiteral "0" 1:13
+EndOfFile 2:1

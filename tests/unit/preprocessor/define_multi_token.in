@@ -1,0 +1,2 @@
+#define GREET "hello" + " " + "world"
+const char* s = GREET;

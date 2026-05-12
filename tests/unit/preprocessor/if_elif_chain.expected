@@ -1,0 +1,4 @@
+Identifier "int" 7:1
+Identifier "v3" 7:5
+Punctuator ";" 7:7
+EndOfFile "" 11:1

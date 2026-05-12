@@ -1,0 +1,4 @@
+Identifier "int" 3:1
+Identifier "new_api" 3:5
+Punctuator ";" 3:12
+EndOfFile "" 5:1

@@ -1,0 +1,6 @@
+CharacterLiteral "L'a'" 1:1 start
+CharacterLiteral "u'b'" 1:6 ws
+CharacterLiteral "U'c'" 1:11 ws
+CharacterLiteral "u8'd'" 1:16 ws
+Newline "\n" 1:21
+EndOfFile "" 2:1 start ws

@@ -1,0 +1,4 @@
+#define VERSION 7
+#if VERSION >= 5
+int new_api;
+#endif

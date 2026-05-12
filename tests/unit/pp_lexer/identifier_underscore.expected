@@ -1,0 +1,7 @@
+Identifier "_priv" 1:1 start
+Identifier "__big" 1:7 ws
+Identifier "foo_bar" 1:13 ws
+Identifier "a1b2" 1:21 ws
+Identifier "_9x" 1:26 ws
+Newline "\n" 1:29
+EndOfFile "" 2:1 start ws

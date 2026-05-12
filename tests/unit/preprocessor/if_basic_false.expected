@@ -1,0 +1,4 @@
+Identifier "int" 4:1
+Identifier "after" 4:5
+Punctuator ";" 4:10
+EndOfFile "" 5:1

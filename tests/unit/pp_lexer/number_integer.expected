@@ -1,0 +1,9 @@
+PreprocessingNumber "0" 1:1 start
+PreprocessingNumber "1" 1:3 ws
+PreprocessingNumber "42" 1:5 ws
+PreprocessingNumber "1000" 1:8 ws
+PreprocessingNumber "0xFF" 1:13 ws
+PreprocessingNumber "0b101" 1:18 ws
+PreprocessingNumber "0123" 1:24 ws
+Newline "\n" 1:28
+EndOfFile "" 2:1 start ws

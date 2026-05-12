@@ -1,0 +1,10 @@
+Punctuator Assign 1:1
+Punctuator PlusAssign 1:3
+Punctuator MinusAssign 1:6
+Punctuator StarAssign 1:9
+Punctuator SlashAssign 1:12
+Punctuator PercentAssign 1:15
+Punctuator AmpAssign 1:18
+Punctuator PipeAssign 1:21
+Punctuator CaretAssign 1:24
+EndOfFile 2:1

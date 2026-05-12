@@ -1,0 +1,4 @@
+StringLiteral "\"hello\"" 1:1 start
+StringLiteral "\"\"" 1:9 ws
+Newline "\n" 1:11
+EndOfFile "" 2:1 start ws

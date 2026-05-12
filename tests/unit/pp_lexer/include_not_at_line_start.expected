@@ -1,0 +1,10 @@
+Identifier "int" 1:1 start
+Identifier "x" 1:5 ws
+Punctuator ";" 1:6
+Punctuator "#" 1:8 ws
+Identifier "include" 1:9
+Punctuator "<" 1:17 ws
+Identifier "a" 1:18
+Punctuator ">" 1:19
+Newline "\n" 1:20
+EndOfFile "" 2:1 start ws

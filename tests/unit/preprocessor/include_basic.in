@@ -1,0 +1,2 @@
+#include "include_basic_lib.h"
+int x = LIB_CONSTANT;

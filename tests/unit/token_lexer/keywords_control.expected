@@ -1,0 +1,12 @@
+Keyword If 1:1
+Keyword Else 1:4
+Keyword Switch 1:9
+Keyword Case 1:16
+Keyword Default 1:21
+Keyword For 1:29
+Keyword While 1:33
+Keyword Do 1:39
+Keyword Break 1:42
+Keyword Continue 1:48
+Keyword Return 1:57
+EndOfFile 2:1

@@ -1,0 +1,2 @@
+#define FOO(x) FOO(x)
+FOO(5)

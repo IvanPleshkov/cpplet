@@ -1,0 +1,3 @@
+#define ADD(a, b) ((a) + (b))
+#define DOUBLE(x) ADD(x, x)
+int y = DOUBLE(5);

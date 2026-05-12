@@ -1,0 +1,10 @@
+Identifier "int" 1:1
+Identifier "main" 1:5
+Punctuator "(" 1:9
+Punctuator ")" 1:10
+Punctuator "{" 1:12
+Identifier "return" 2:5
+PreprocessingNumber "0" 2:12
+Punctuator ";" 2:13
+Punctuator "}" 3:1
+EndOfFile "" 4:1

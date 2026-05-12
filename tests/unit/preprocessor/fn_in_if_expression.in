@@ -1,0 +1,4 @@
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#if MIN(3, 7) == 3
+int yes;
+#endif

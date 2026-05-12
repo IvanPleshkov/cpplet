@@ -1,0 +1,3 @@
+#include "include_with_guard_lib.h"
+#include "include_with_guard_lib.h"
+int x = GUARDED;

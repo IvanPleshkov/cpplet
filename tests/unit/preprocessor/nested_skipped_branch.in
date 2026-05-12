@@ -1,0 +1,8 @@
+#ifdef NOT_DEFINED
+#ifdef ANOTHER
+int both_skipped;
+#else
+int still_skipped;
+#endif
+#endif
+int after;

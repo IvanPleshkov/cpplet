@@ -1,0 +1,10 @@
+Punctuator "..." 1:1 start
+Punctuator "->*" 1:5 ws
+Punctuator "<<=" 1:9 ws
+Punctuator ">>=" 1:13 ws
+Punctuator "==" 1:17 ws
+Punctuator "!=" 1:20 ws
+Punctuator "++" 1:23 ws
+Punctuator "::" 1:26 ws
+Newline "\n" 1:28
+EndOfFile "" 2:1 start ws

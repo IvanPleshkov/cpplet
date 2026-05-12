@@ -1,0 +1,6 @@
+Identifier "Lfoo" 1:1 start
+Identifier "u8x" 1:6 ws
+Identifier "ubar" 1:10 ws
+Identifier "Ubaz" 1:15 ws
+Newline "\n" 1:19
+EndOfFile "" 2:1 start ws

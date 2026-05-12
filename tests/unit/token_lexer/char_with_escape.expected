@@ -1,0 +1,6 @@
+CharacterLiteral "\n" 1:1
+Punctuator Plus 1:6
+CharacterLiteral "\t" 1:8
+Punctuator Plus 1:13
+CharacterLiteral "\\" 1:15
+EndOfFile 2:1

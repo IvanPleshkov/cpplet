@@ -1,0 +1,3 @@
+#define PREFIX foo
+#define APPLY(name) name ## _suffix
+int APPLY(PREFIX) = 0;

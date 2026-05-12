@@ -1,0 +1,2 @@
+#define CAT3(a, b, c) a ## b ## c
+int CAT3(foo, _, bar) = 1;

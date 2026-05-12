@@ -1,0 +1,6 @@
+StringLiteral "L\"wide\"" 1:1 start
+StringLiteral "u\"utf16\"" 1:9 ws
+StringLiteral "U\"utf32\"" 1:18 ws
+StringLiteral "u8\"utf8\"" 1:27 ws
+Newline "\n" 1:35
+EndOfFile "" 2:1 start ws

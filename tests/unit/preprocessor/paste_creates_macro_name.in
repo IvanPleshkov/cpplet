@@ -1,0 +1,3 @@
+#define VAR_X 42
+#define LOOKUP(name) VAR_ ## name
+int v = LOOKUP(X);

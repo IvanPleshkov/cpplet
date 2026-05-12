@@ -1,0 +1,11 @@
+Keyword Void 1:1
+Keyword Bool 1:6
+Keyword Char 1:11
+Keyword Int 1:16
+Keyword Long 1:20
+Keyword Short 1:25
+Keyword Signed 1:31
+Keyword Unsigned 1:38
+Keyword Float 1:47
+Keyword Double 1:53
+EndOfFile 2:1

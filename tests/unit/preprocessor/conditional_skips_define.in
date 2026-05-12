@@ -1,0 +1,4 @@
+#ifdef NOT_DEFINED
+#define X 42
+#endif
+int a = X;

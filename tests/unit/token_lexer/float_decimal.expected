@@ -1,0 +1,7 @@
+FloatingLiteral 0 (double) 1:1
+FloatingLiteral 1.5 (double) 1:5
+FloatingLiteral 0.25 (double) 1:9
+FloatingLiteral 100000 (double) 1:13
+FloatingLiteral 0.0015 (double) 1:17
+FloatingLiteral 1e+10 (double) 1:24
+EndOfFile 2:1

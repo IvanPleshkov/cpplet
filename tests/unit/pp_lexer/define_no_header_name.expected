@@ -1,0 +1,8 @@
+Punctuator "#" 1:1 start
+Identifier "define" 1:2
+Identifier "X" 1:9 ws
+Punctuator "<" 1:11 ws
+Identifier "a" 1:12
+Punctuator ">" 1:13
+Newline "\n" 1:14
+EndOfFile "" 2:1 start ws

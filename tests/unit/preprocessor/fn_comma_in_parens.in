@@ -1,0 +1,2 @@
+#define WRAP(x) [x]
+int a = WRAP((1, 2));

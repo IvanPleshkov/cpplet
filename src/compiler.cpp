@@ -1,0 +1,435 @@
+#include "compiler.h"
+
+#include "file_system/virtual_file_system.h"
+#include "lexer/lexer.h"
+#include "preprocessor/preprocessor.h"
+
+#include <cstdio>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+std::vector<PreprocessingToken> tokenize_through_phase_3(const std::string& raw_source,
+                                                        std::string& spliced_storage) {
+    SourceCharacterMapper mapper(raw_source);
+    const std::string mapped_source = mapper.run();
+    LineSplicer splicer(mapped_source);
+    spliced_storage = splicer.run();
+    PreprocessingTokenLexer lexer(spliced_storage);
+    return lexer.run();
+}
+
+std::string_view pp_token_kind_name(PreprocessingTokenKind kind) {
+    switch (kind) {
+        case PreprocessingTokenKind::Identifier:           return "Identifier";
+        case PreprocessingTokenKind::PreprocessingNumber:  return "PreprocessingNumber";
+        case PreprocessingTokenKind::StringLiteral:        return "StringLiteral";
+        case PreprocessingTokenKind::CharacterLiteral:     return "CharacterLiteral";
+        case PreprocessingTokenKind::HeaderName:           return "HeaderName";
+        case PreprocessingTokenKind::Punctuator:           return "Punctuator";
+        case PreprocessingTokenKind::Newline:              return "Newline";
+        case PreprocessingTokenKind::EndOfFile:            return "EndOfFile";
+        case PreprocessingTokenKind::Invalid:              return "Invalid";
+    }
+    return "?";
+}
+
+std::string_view preprocessed_token_kind_name(PreprocessedTokenKind kind) {
+    switch (kind) {
+        case PreprocessedTokenKind::Identifier:           return "Identifier";
+        case PreprocessedTokenKind::PreprocessingNumber:  return "PreprocessingNumber";
+        case PreprocessedTokenKind::StringLiteral:        return "StringLiteral";
+        case PreprocessedTokenKind::CharacterLiteral:     return "CharacterLiteral";
+        case PreprocessedTokenKind::Punctuator:           return "Punctuator";
+        case PreprocessedTokenKind::EndOfFile:            return "EndOfFile";
+        case PreprocessedTokenKind::Invalid:              return "Invalid";
+    }
+    return "?";
+}
+
+void write_escaped(std::ostream& out, std::string_view s) {
+    out.put('"');
+    for (char c : s) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        switch (c) {
+            case '\\': out << "\\\\"; break;
+            case '"':  out << "\\\""; break;
+            case '\n': out << "\\n";  break;
+            case '\t': out << "\\t";  break;
+            case '\r': out << "\\r";  break;
+            default:
+                if (uc < 0x20 || uc == 0x7f) {
+                    char buffer[5];
+                    std::snprintf(buffer, sizeof(buffer), "\\x%02x", uc);
+                    out << buffer;
+                } else {
+                    out.put(c);
+                }
+        }
+    }
+    out.put('"');
+}
+
+}  // namespace
+
+Compiler::Compiler(std::string input_path,
+                   std::string output_path,
+                   VirtualFileSystem& file_system)
+    : input_path_(std::move(input_path)),
+      output_path_(std::move(output_path)),
+      file_system_(file_system) {}
+
+int Compiler::run() {
+    const auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    std::string spliced_source;
+    const std::vector<PreprocessingToken> tokens =
+        tokenize_through_phase_3(source_file->contents, spliced_source);
+
+    // TODO: phases 4-7 not yet implemented.
+    std::fprintf(stderr,
+                 "cpplet: %s -> %s "
+                 "(read %zu bytes, %zu preprocessing tokens; pipeline incomplete)\n",
+                 input_path_.c_str(), output_path_.c_str(),
+                 source_file->contents.size(), tokens.size());
+    return 1;
+}
+
+int Compiler::dump_pp_tokens() {
+    const auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    std::string spliced_source;
+    const std::vector<PreprocessingToken> tokens =
+        tokenize_through_phase_3(source_file->contents, spliced_source);
+
+    bool any_invalid = false;
+    for (const PreprocessingToken& token : tokens) {
+        std::cout << pp_token_kind_name(token.kind) << ' ';
+        write_escaped(std::cout, token.lexeme);
+        std::cout << ' ' << token.location.line << ':' << token.location.column;
+        if (token.at_line_start) std::cout << " start";
+        if (token.has_leading_space) std::cout << " ws";
+        std::cout << '\n';
+        if (token.kind == PreprocessingTokenKind::Invalid) any_invalid = true;
+    }
+    return any_invalid ? 1 : 0;
+}
+
+int Compiler::dump_preprocessed_tokens() {
+    auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    Preprocessor preprocessor(file_system_,
+                              std::move(source_file->path),
+                              std::move(source_file->contents));
+    const std::vector<PreprocessedToken> tokens = preprocessor.run();
+
+    bool any_invalid = false;
+    for (const PreprocessedToken& token : tokens) {
+        std::cout << preprocessed_token_kind_name(token.kind) << ' ';
+        write_escaped(std::cout, token.lexeme);
+        std::cout << ' ' << token.location.line << ':' << token.location.column << '\n';
+        if (token.kind == PreprocessedTokenKind::Invalid) any_invalid = true;
+    }
+    return any_invalid ? 1 : 0;
+}
+
+namespace {
+
+void print_preprocessed_tokens(const std::vector<PreprocessedToken>& tokens,
+                               bool& any_invalid) {
+    for (const PreprocessedToken& token : tokens) {
+        std::cout << preprocessed_token_kind_name(token.kind) << ' ';
+        write_escaped(std::cout, token.lexeme);
+        std::cout << ' ' << token.location.line << ':' << token.location.column << '\n';
+        if (token.kind == PreprocessedTokenKind::Invalid) any_invalid = true;
+    }
+}
+
+}  // namespace
+
+int Compiler::dump_escape_resolved_tokens() {
+    auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    Preprocessor preprocessor(file_system_,
+                              std::move(source_file->path),
+                              std::move(source_file->contents));
+    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
+
+    LiteralEscapeResolver resolver;
+    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
+
+    bool any_invalid = false;
+    print_preprocessed_tokens(resolved, any_invalid);
+    return any_invalid ? 1 : 0;
+}
+
+int Compiler::dump_concatenated_tokens() {
+    auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    Preprocessor preprocessor(file_system_,
+                              std::move(source_file->path),
+                              std::move(source_file->contents));
+    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
+
+    LiteralEscapeResolver resolver;
+    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
+
+    StringLiteralConcatenator concatenator;
+    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
+
+    bool any_invalid = false;
+    print_preprocessed_tokens(concatenated, any_invalid);
+    return any_invalid ? 1 : 0;
+}
+
+namespace {
+
+std::string_view token_kind_name(TokenKind kind) {
+    switch (kind) {
+        case TokenKind::Keyword:          return "Keyword";
+        case TokenKind::Identifier:       return "Identifier";
+        case TokenKind::IntegerLiteral:   return "IntegerLiteral";
+        case TokenKind::FloatingLiteral:  return "FloatingLiteral";
+        case TokenKind::CharacterLiteral: return "CharacterLiteral";
+        case TokenKind::StringLiteral:    return "StringLiteral";
+        case TokenKind::Punctuator:       return "Punctuator";
+        case TokenKind::EndOfFile:        return "EndOfFile";
+        case TokenKind::Invalid:          return "Invalid";
+    }
+    return "?";
+}
+
+std::string_view keyword_id_name(KeywordId id) {
+    switch (id) {
+        case KeywordId::Invalid:         return "Invalid";
+        case KeywordId::Void:            return "Void";
+        case KeywordId::Bool:            return "Bool";
+        case KeywordId::Char:            return "Char";
+        case KeywordId::Char8T:          return "Char8T";
+        case KeywordId::Char16T:         return "Char16T";
+        case KeywordId::Char32T:         return "Char32T";
+        case KeywordId::WCharT:          return "WCharT";
+        case KeywordId::Short:           return "Short";
+        case KeywordId::Int:             return "Int";
+        case KeywordId::Long:            return "Long";
+        case KeywordId::Signed:          return "Signed";
+        case KeywordId::Unsigned:        return "Unsigned";
+        case KeywordId::Float:           return "Float";
+        case KeywordId::Double:          return "Double";
+        case KeywordId::Const:           return "Const";
+        case KeywordId::Volatile:        return "Volatile";
+        case KeywordId::Constexpr:       return "Constexpr";
+        case KeywordId::Mutable:         return "Mutable";
+        case KeywordId::Static:          return "Static";
+        case KeywordId::Extern:          return "Extern";
+        case KeywordId::ThreadLocal:     return "ThreadLocal";
+        case KeywordId::Inline:          return "Inline";
+        case KeywordId::Auto:            return "Auto";
+        case KeywordId::Class:           return "Class";
+        case KeywordId::Struct:          return "Struct";
+        case KeywordId::Union:           return "Union";
+        case KeywordId::Enum:            return "Enum";
+        case KeywordId::Public:          return "Public";
+        case KeywordId::Private:         return "Private";
+        case KeywordId::Protected:       return "Protected";
+        case KeywordId::Virtual:         return "Virtual";
+        case KeywordId::Friend:          return "Friend";
+        case KeywordId::Explicit:        return "Explicit";
+        case KeywordId::If:              return "If";
+        case KeywordId::Else:            return "Else";
+        case KeywordId::Switch:          return "Switch";
+        case KeywordId::Case:            return "Case";
+        case KeywordId::Default:         return "Default";
+        case KeywordId::For:             return "For";
+        case KeywordId::While:           return "While";
+        case KeywordId::Do:              return "Do";
+        case KeywordId::Break:           return "Break";
+        case KeywordId::Continue:        return "Continue";
+        case KeywordId::Goto:            return "Goto";
+        case KeywordId::Return:          return "Return";
+        case KeywordId::New:             return "New";
+        case KeywordId::Delete:          return "Delete";
+        case KeywordId::Try:             return "Try";
+        case KeywordId::Catch:           return "Catch";
+        case KeywordId::Throw:           return "Throw";
+        case KeywordId::Noexcept:        return "Noexcept";
+        case KeywordId::StaticCast:      return "StaticCast";
+        case KeywordId::DynamicCast:     return "DynamicCast";
+        case KeywordId::ConstCast:       return "ConstCast";
+        case KeywordId::ReinterpretCast: return "ReinterpretCast";
+        case KeywordId::Sizeof:          return "Sizeof";
+        case KeywordId::Alignof:         return "Alignof";
+        case KeywordId::Alignas:         return "Alignas";
+        case KeywordId::Typeid:          return "Typeid";
+        case KeywordId::Decltype:        return "Decltype";
+        case KeywordId::Typename:        return "Typename";
+        case KeywordId::Template:        return "Template";
+        case KeywordId::Namespace:       return "Namespace";
+        case KeywordId::Using:           return "Using";
+        case KeywordId::Typedef:         return "Typedef";
+        case KeywordId::Operator:        return "Operator";
+        case KeywordId::This:            return "This";
+        case KeywordId::Nullptr:         return "Nullptr";
+        case KeywordId::True:            return "True";
+        case KeywordId::False:           return "False";
+    }
+    return "?";
+}
+
+std::string_view punctuator_id_name(PunctuatorId id) {
+    switch (id) {
+        case PunctuatorId::Invalid:          return "Invalid";
+        case PunctuatorId::LeftBrace:        return "LeftBrace";
+        case PunctuatorId::RightBrace:       return "RightBrace";
+        case PunctuatorId::LeftBracket:      return "LeftBracket";
+        case PunctuatorId::RightBracket:     return "RightBracket";
+        case PunctuatorId::LeftParen:        return "LeftParen";
+        case PunctuatorId::RightParen:       return "RightParen";
+        case PunctuatorId::Semicolon:        return "Semicolon";
+        case PunctuatorId::Comma:            return "Comma";
+        case PunctuatorId::Colon:            return "Colon";
+        case PunctuatorId::Question:         return "Question";
+        case PunctuatorId::Dot:              return "Dot";
+        case PunctuatorId::Ellipsis:         return "Ellipsis";
+        case PunctuatorId::ScopeResolution:  return "ScopeResolution";
+        case PunctuatorId::Arrow:            return "Arrow";
+        case PunctuatorId::ArrowStar:        return "ArrowStar";
+        case PunctuatorId::DotStar:          return "DotStar";
+        case PunctuatorId::Plus:             return "Plus";
+        case PunctuatorId::Minus:            return "Minus";
+        case PunctuatorId::Star:             return "Star";
+        case PunctuatorId::Slash:            return "Slash";
+        case PunctuatorId::Percent:          return "Percent";
+        case PunctuatorId::PlusPlus:         return "PlusPlus";
+        case PunctuatorId::MinusMinus:       return "MinusMinus";
+        case PunctuatorId::Assign:           return "Assign";
+        case PunctuatorId::PlusAssign:       return "PlusAssign";
+        case PunctuatorId::MinusAssign:      return "MinusAssign";
+        case PunctuatorId::StarAssign:       return "StarAssign";
+        case PunctuatorId::SlashAssign:      return "SlashAssign";
+        case PunctuatorId::PercentAssign:    return "PercentAssign";
+        case PunctuatorId::AmpAssign:        return "AmpAssign";
+        case PunctuatorId::PipeAssign:       return "PipeAssign";
+        case PunctuatorId::CaretAssign:      return "CaretAssign";
+        case PunctuatorId::LeftShiftAssign:  return "LeftShiftAssign";
+        case PunctuatorId::RightShiftAssign: return "RightShiftAssign";
+        case PunctuatorId::Amp:              return "Amp";
+        case PunctuatorId::Pipe:             return "Pipe";
+        case PunctuatorId::Caret:            return "Caret";
+        case PunctuatorId::Tilde:            return "Tilde";
+        case PunctuatorId::LeftShift:        return "LeftShift";
+        case PunctuatorId::RightShift:       return "RightShift";
+        case PunctuatorId::Equal:            return "Equal";
+        case PunctuatorId::NotEqual:         return "NotEqual";
+        case PunctuatorId::Less:             return "Less";
+        case PunctuatorId::Greater:          return "Greater";
+        case PunctuatorId::LessEqual:        return "LessEqual";
+        case PunctuatorId::GreaterEqual:     return "GreaterEqual";
+        case PunctuatorId::LogicalNot:       return "LogicalNot";
+        case PunctuatorId::LogicalAnd:       return "LogicalAnd";
+        case PunctuatorId::LogicalOr:        return "LogicalOr";
+    }
+    return "?";
+}
+
+void print_token_payload(std::ostream& out, const Token& token) {
+    std::visit([&out](const auto& value) {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, std::monostate>) {
+            // nothing
+        } else if constexpr (std::is_same_v<T, KeywordId>) {
+            out << ' ' << keyword_id_name(value);
+        } else if constexpr (std::is_same_v<T, PunctuatorId>) {
+            out << ' ' << punctuator_id_name(value);
+        } else if constexpr (std::is_same_v<T, std::string_view>) {
+            out << ' ';
+            write_escaped(out, value);
+        } else if constexpr (std::is_same_v<T, IntegerValue>) {
+            out << ' ' << value.magnitude << " (";
+            if (value.is_unsigned) out << "unsigned ";
+            switch (value.width) {
+                case IntegerValue::Width::Int:      out << "int"; break;
+                case IntegerValue::Width::Long:     out << "long"; break;
+                case IntegerValue::Width::LongLong: out << "long long"; break;
+            }
+            out << ')';
+        } else if constexpr (std::is_same_v<T, FloatingValue>) {
+            char buffer[32];
+            std::snprintf(buffer, sizeof(buffer), "%g", value.value);
+            out << ' ' << buffer << " (";
+            switch (value.width) {
+                case FloatingValue::Width::Double:     out << "double"; break;
+                case FloatingValue::Width::Float:      out << "float"; break;
+                case FloatingValue::Width::LongDouble: out << "long double"; break;
+            }
+            out << ')';
+        } else if constexpr (std::is_same_v<T, LiteralContent>) {
+            switch (value.prefix) {
+                case LiteralPrefix::None:                          break;
+                case LiteralPrefix::L:    out << " L";             break;
+                case LiteralPrefix::u8:   out << " u8";            break;
+                case LiteralPrefix::u:    out << " u";             break;
+                case LiteralPrefix::U:    out << " U";             break;
+            }
+            out << ' ';
+            write_escaped(out, value.content);
+        }
+    }, token.payload);
+}
+
+}  // namespace
+
+int Compiler::dump_tokens() {
+    auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    Preprocessor preprocessor(file_system_,
+                              std::move(source_file->path),
+                              std::move(source_file->contents));
+    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
+
+    LiteralEscapeResolver resolver;
+    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
+
+    StringLiteralConcatenator concatenator;
+    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
+
+    TokenLexer token_lexer;
+    const std::vector<Token> tokens = token_lexer.run(concatenated);
+
+    bool any_invalid = false;
+    for (const Token& token : tokens) {
+        std::cout << token_kind_name(token.kind);
+        print_token_payload(std::cout, token);
+        std::cout << ' ' << token.location.line << ':' << token.location.column << '\n';
+        if (token.kind == TokenKind::Invalid) any_invalid = true;
+    }
+    return any_invalid ? 1 : 0;
+}

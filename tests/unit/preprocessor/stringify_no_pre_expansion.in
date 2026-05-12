@@ -1,0 +1,3 @@
+#define VALUE 42
+#define STR(x) #x
+const char* s = STR(VALUE);

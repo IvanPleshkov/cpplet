@@ -1,0 +1,7 @@
+#define FOO
+#ifdef FOO
+int yes;
+#endif
+#ifdef BAR
+int no;
+#endif

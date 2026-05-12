@@ -1,0 +1,20 @@
+Identifier "int" 1:1 start
+Identifier "main" 1:5 ws
+Punctuator "(" 1:9
+Identifier "int" 1:10
+Identifier "argc" 1:14 ws
+Punctuator "," 1:18
+Identifier "char" 1:20 ws
+Punctuator "*" 1:24
+Punctuator "*" 1:25
+Identifier "argv" 1:27 ws
+Punctuator ")" 1:31
+Punctuator "{" 1:33 ws
+Newline "\n" 1:34
+Identifier "return" 2:5 start ws
+PreprocessingNumber "0" 2:12 ws
+Punctuator ";" 2:13
+Newline "\n" 2:14
+Punctuator "}" 3:1 start ws
+Newline "\n" 3:2
+EndOfFile "" 4:1 start ws

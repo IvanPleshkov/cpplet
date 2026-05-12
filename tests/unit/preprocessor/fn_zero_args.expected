@@ -1,0 +1,8 @@
+Identifier "const" 2:1
+Identifier "char" 2:7
+Punctuator "*" 2:11
+Identifier "s" 2:13
+Punctuator "=" 2:15
+StringLiteral "\"hi\"" 1:17
+Punctuator ";" 2:24
+EndOfFile "" 3:1

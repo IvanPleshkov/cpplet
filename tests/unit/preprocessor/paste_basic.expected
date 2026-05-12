@@ -1,0 +1,6 @@
+Identifier "int" 2:1
+Identifier "foobar" 2:9
+Punctuator "=" 2:19
+PreprocessingNumber "1" 2:21
+Punctuator ";" 2:22
+EndOfFile "" 3:1

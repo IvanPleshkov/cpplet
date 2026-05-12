@@ -1,0 +1,10 @@
+Identifier "auto" 2:1
+Identifier "k" 2:6
+Punctuator "=" 2:8
+Punctuator "{" 1:25
+StringLiteral "\"answer\"" 1:27
+Punctuator "," 1:32
+PreprocessingNumber "42" 2:21
+Punctuator "}" 1:40
+Punctuator ";" 2:24
+EndOfFile "" 3:1

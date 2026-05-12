@@ -1,0 +1,14 @@
+Identifier "int" 3:1
+Identifier "y" 3:5
+Punctuator "=" 3:7
+Punctuator "(" 1:19
+Punctuator "(" 1:20
+PreprocessingNumber "5" 3:16
+Punctuator ")" 1:22
+Punctuator "+" 1:24
+Punctuator "(" 1:26
+PreprocessingNumber "5" 3:16
+Punctuator ")" 1:28
+Punctuator ")" 1:29
+Punctuator ";" 3:18
+EndOfFile "" 4:1

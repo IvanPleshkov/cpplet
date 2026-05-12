@@ -1,0 +1,25 @@
+Punctuator "{" 1:1 start
+Punctuator "}" 1:3 ws
+Punctuator "[" 1:5 ws
+Punctuator "]" 1:7 ws
+Punctuator "(" 1:9 ws
+Punctuator ")" 1:11 ws
+Punctuator ";" 1:13 ws
+Punctuator "," 1:15 ws
+Punctuator ":" 1:17 ws
+Punctuator "?" 1:19 ws
+Punctuator "." 1:21 ws
+Newline "\n" 1:22
+Punctuator "+" 2:1 start ws
+Punctuator "-" 2:3 ws
+Punctuator "*" 2:5 ws
+Punctuator "/" 2:7 ws
+Punctuator "%" 2:9 ws
+Punctuator "=" 2:11 ws
+Punctuator "!" 2:13 ws
+Punctuator "~" 2:15 ws
+Punctuator "^" 2:17 ws
+Punctuator "&" 2:19 ws
+Punctuator "|" 2:21 ws
+Newline "\n" 2:22
+EndOfFile "" 3:1 start ws

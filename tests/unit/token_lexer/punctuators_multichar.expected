@@ -1,0 +1,18 @@
+Punctuator LeftShift 1:1
+Punctuator RightShift 1:4
+Punctuator LeftShiftAssign 1:7
+Punctuator RightShiftAssign 1:11
+Punctuator Equal 1:15
+Punctuator NotEqual 1:18
+Punctuator LessEqual 1:21
+Punctuator GreaterEqual 1:24
+Punctuator LogicalAnd 1:27
+Punctuator LogicalOr 1:30
+Punctuator PlusPlus 1:33
+Punctuator MinusMinus 1:36
+Punctuator Arrow 1:39
+Punctuator ArrowStar 1:42
+Punctuator DotStar 1:46
+Punctuator ScopeResolution 1:49
+Punctuator Ellipsis 1:52
+EndOfFile 2:1

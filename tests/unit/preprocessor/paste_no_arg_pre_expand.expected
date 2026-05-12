@@ -1,0 +1,6 @@
+Identifier "int" 3:1
+Identifier "PREFIX_suffix" 3:11
+Punctuator "=" 3:19
+PreprocessingNumber "0" 3:21
+Punctuator ";" 3:22
+EndOfFile "" 4:1

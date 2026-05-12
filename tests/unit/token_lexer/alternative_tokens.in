@@ -1,0 +1,3 @@
+a and b or not c
+bitand bitor xor compl
+and_eq or_eq xor_eq not_eq

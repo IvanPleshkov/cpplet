@@ -1,0 +1,10 @@
+#define VERSION 3
+#if VERSION == 1
+int v1;
+#elif VERSION == 2
+int v2;
+#elif VERSION == 3
+int v3;
+#else
+int unknown;
+#endif

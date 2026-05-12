@@ -1,0 +1,5 @@
+#define X 1
+int a = X;
+#undef X
+#define X 2
+int b = X;

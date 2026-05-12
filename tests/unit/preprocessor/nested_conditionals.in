@@ -1,0 +1,10 @@
+#define A
+#ifdef A
+int outer;
+#ifdef B
+int inner_yes;
+#else
+int inner_no;
+#endif
+int after_inner;
+#endif

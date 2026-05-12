@@ -1,0 +1,4 @@
+#define FOO 42
+int a = FOO;
+#undef FOO
+int b = FOO;

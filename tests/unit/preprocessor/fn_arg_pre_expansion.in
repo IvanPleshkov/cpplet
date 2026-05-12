@@ -1,0 +1,3 @@
+#define N 10
+#define IDENT(x) x
+int v = IDENT(N);

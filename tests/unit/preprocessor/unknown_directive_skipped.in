@@ -1,0 +1,3 @@
+#pragma once
+#unknown directive here
+int x;

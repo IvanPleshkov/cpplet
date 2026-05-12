@@ -1,0 +1,2 @@
+#include "nonexistent_file.h"
+int x;

@@ -1,0 +1,4 @@
+#define MUL X * Y
+#define X 3
+#define Y 5
+int z = MUL;

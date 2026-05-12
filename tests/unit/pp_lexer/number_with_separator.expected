@@ -1,0 +1,4 @@
+PreprocessingNumber "1'000'000" 1:1 start
+PreprocessingNumber "0xDE'AD'BE'EF" 1:11 ws
+Newline "\n" 1:24
+EndOfFile "" 2:1 start ws
