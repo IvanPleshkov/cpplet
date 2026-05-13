@@ -1,0 +1,4 @@
+#define STR(x) #x
+#define HDR(name) STR(include_basic_##name##.h)
+#include HDR(lib)
+int z = LIB_CONSTANT;

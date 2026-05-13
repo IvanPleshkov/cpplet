@@ -5,3 +5,4 @@ Newline "\n" 1:15
 Identifier "foo" 2:1 start ws
 Newline "\n" 2:4
 EndOfFile "" 3:1 start ws
+tests/unit/pp_lexer/header_name_unterminated.in:1:10: error: unterminated header name

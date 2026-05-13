@@ -1,2 +1,3 @@
 Identifier "foo" 1:1 start
 EndOfFile "" 2:1 ws
+tests/unit/pp_lexer/comment_block_unterminated.in:1:5: error: unterminated /* comment

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "diagnostics/diagnostics.h"
 #include "lexer/preprocessing_token.h"
 
 #include <cstddef>
@@ -15,11 +16,19 @@
 // `has_leading_space` but never `at_line_start`.
 class PreprocessingTokenLexer {
 public:
-    explicit PreprocessingTokenLexer(std::string_view source);
+    // `file_path` is used purely for diagnostic locations and is captured
+    // by reference; it must outlive this lexer (typically pointing at the
+    // compilation unit's input path).
+    PreprocessingTokenLexer(std::string_view source,
+                            Diagnostics& diagnostics,
+                            std::string_view file_path);
 
     std::vector<PreprocessingToken> run();
 
 private:
+    void emit_diag(DiagnosticSeverity severity,
+                   SourceLocation loc,
+                   std::string message);
     void advance();
     SourceLocation current_location() const;
     PreprocessingToken make_token(PreprocessingTokenKind kind,
@@ -56,6 +65,8 @@ private:
     void update_directive_state(const PreprocessingToken& token, bool is_newline);
 
     std::string_view source_;
+    Diagnostics& diagnostics_;
+    std::string_view file_path_;
     std::size_t position_ = 0;
     std::size_t line_ = 1;
     std::size_t column_ = 1;

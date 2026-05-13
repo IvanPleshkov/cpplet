@@ -1,0 +1,4 @@
+#define DBG(fmt, ...) f(fmt, ## __VA_ARGS__)
+DBG("plain")
+DBG("v=%d", x)
+DBG("a=%d b=%d", a, b)

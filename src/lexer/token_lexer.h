@@ -1,8 +1,10 @@
 #pragma once
 
+#include "diagnostics/diagnostics.h"
 #include "lexer/token.h"
 #include "preprocessor/preprocessed_token.h"
 
+#include <string_view>
 #include <vector>
 
 // Phase 7: PreprocessedToken stream -> Token stream.
@@ -15,7 +17,11 @@
 //   - Punctuator lexemes are mapped to PunctuatorId.
 class TokenLexer {
 public:
-    TokenLexer();
+    TokenLexer(Diagnostics& diagnostics, std::string_view file_path);
 
     std::vector<Token> run(const std::vector<PreprocessedToken>& input);
+
+private:
+    Diagnostics& diagnostics_;
+    std::string_view file_path_;
 };

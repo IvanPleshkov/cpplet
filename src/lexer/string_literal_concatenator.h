@@ -1,5 +1,6 @@
 #pragma once
 
+#include "diagnostics/diagnostics.h"
 #include "preprocessor/preprocessed_token.h"
 
 #include <deque>
@@ -13,12 +14,16 @@
 // location; the contents of the rest are appended inside its quotes.
 class StringLiteralConcatenator {
 public:
-    StringLiteralConcatenator();
+    StringLiteralConcatenator(Diagnostics& diagnostics,
+                              std::string_view file_path);
 
     std::vector<PreprocessedToken> run(const std::vector<PreprocessedToken>& input);
 
 private:
-    static std::string merge_lexemes(std::string_view left, std::string_view right);
+    std::string merge_lexemes(const PreprocessedToken& left,
+                              const PreprocessedToken& right);
 
+    Diagnostics& diagnostics_;
+    std::string_view file_path_;
     std::deque<std::string> merged_storage_;
 };

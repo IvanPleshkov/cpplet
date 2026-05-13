@@ -1,0 +1,10 @@
+Identifier "int" 2:1
+Identifier "present" 2:5
+Punctuator ";" 2:12
+Identifier "int" 5:1
+Identifier "empty" 5:5
+Punctuator ";" 5:10
+Identifier "int" 8:1
+Identifier "missing" 8:5
+Punctuator ";" 8:12
+EndOfFile "" 10:1

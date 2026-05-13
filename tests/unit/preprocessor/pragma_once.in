@@ -1,0 +1,4 @@
+#include "pragma_once_header.h"
+#include "pragma_once_header.h"
+#include "pragma_once_header.h"
+int after;

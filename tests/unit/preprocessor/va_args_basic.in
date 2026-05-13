@@ -1,0 +1,4 @@
+#define LOG(...) f(__VA_ARGS__)
+LOG()
+LOG(a)
+LOG(a, b, c)

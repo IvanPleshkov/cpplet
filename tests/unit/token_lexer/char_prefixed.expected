@@ -1,6 +1,6 @@
-CharacterLiteral L "X" 1:1
+CharacterLiteral L "X\x00\x00\x00" 1:1
 Punctuator Plus 1:6
-CharacterLiteral u "Y" 1:8
+CharacterLiteral u "Y\x00" 1:8
 Punctuator Plus 1:13
-CharacterLiteral U "Z" 1:15
+CharacterLiteral U "Z\x00\x00\x00" 1:15
 EndOfFile 2:1

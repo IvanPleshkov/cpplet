@@ -1,0 +1,3 @@
+#include "pragma_once_in_middle_header.h"
+#include "pragma_once_in_middle_header.h"
+int after;

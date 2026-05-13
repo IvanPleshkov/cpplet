@@ -1,2 +1,5 @@
 StringLiteral "\"x}u}o}\"" 1:1
 EndOfFile "" 2:1
+tests/unit/literal_escape_resolver/string_delimited_malformed.in:1:1: warning: malformed '\x{...}' escape sequence
+tests/unit/literal_escape_resolver/string_delimited_malformed.in:1:1: warning: malformed '\u{...}' escape sequence
+tests/unit/literal_escape_resolver/string_delimited_malformed.in:1:1: warning: malformed '\o{...}' escape sequence

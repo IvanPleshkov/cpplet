@@ -1,5 +1,7 @@
 #pragma once
 
+#include "diagnostics/diagnostics.h"
+
 #include <string>
 
 class VirtualFileSystem;
@@ -34,4 +36,8 @@ private:
     std::string input_path_;
     std::string output_path_;
     VirtualFileSystem& file_system_;
+    // Accumulates diagnostics from every phase that runs during one of the
+    // entry points above. Each entry point flushes this to stderr before
+    // returning, and the exit code reflects `has_errors()`.
+    Diagnostics diagnostics_;
 };

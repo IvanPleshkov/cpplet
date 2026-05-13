@@ -1,0 +1,7 @@
+IntegerLiteral 42 (ptrdiff_t) 1:1
+IntegerLiteral 42 (ptrdiff_t) 1:5
+IntegerLiteral 42 (size_t) 1:9
+IntegerLiteral 42 (size_t) 1:14
+IntegerLiteral 42 (size_t) 1:19
+IntegerLiteral 42 (size_t) 1:24
+EndOfFile 2:1

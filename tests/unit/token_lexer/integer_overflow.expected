@@ -1,2 +1,3 @@
 Invalid 1:1
 EndOfFile 2:1
+tests/unit/token_lexer/integer_overflow.in:1:1: error: invalid numeric literal '0xFFFFFFFFFFFFFFFFFULL'

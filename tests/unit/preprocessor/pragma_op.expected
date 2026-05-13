@@ -1,0 +1,7 @@
+Identifier "int" 2:1
+Identifier "from_op" 2:5
+Punctuator ";" 2:12
+Identifier "int" 3:1
+Identifier "after" 3:5
+Punctuator ";" 3:10
+EndOfFile "" 4:1

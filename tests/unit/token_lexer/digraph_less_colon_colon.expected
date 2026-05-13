@@ -1,0 +1,18 @@
+Identifier "vector" 1:1
+Punctuator Less 1:7
+Punctuator ScopeResolution 1:8
+Identifier "std" 1:10
+Punctuator ScopeResolution 1:13
+Identifier "string" 1:15
+Punctuator Greater 1:21
+Punctuator Plus 1:23
+Identifier "a" 1:25
+Punctuator LeftBracket 1:26
+Punctuator ScopeResolution 1:28
+Identifier "b" 1:30
+Punctuator Plus 1:32
+Identifier "a" 1:34
+Punctuator LeftBracket 1:35
+Punctuator RightBracket 1:37
+Identifier "b" 1:39
+EndOfFile 2:1

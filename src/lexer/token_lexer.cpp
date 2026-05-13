@@ -10,8 +10,9 @@
 namespace {
 
 // Detects a floating-point pp-number by scanning for `.`, decimal exponent
-// `e`/`E`, or hex exponent `p`/`P`. We have to know the base to interpret
-// `e`/`E` correctly: in `0xFF` the `E` would be a hex digit, not an exponent.
+// `e`/`E`, or hex exponent `p`/`P` within the numeric body only. Suffix
+// characters (standard or user-defined) are skipped — a trailing `_size`
+// must not trick us into seeing the `e` as a decimal exponent.
 bool is_floating_pp_number(std::string_view lexeme) {
     std::size_t i = 0;
     bool is_hex = false;
@@ -20,11 +21,23 @@ bool is_floating_pp_number(std::string_view lexeme) {
         is_hex = true;
         i = 2;
     }
-    for (; i < lexeme.size(); ++i) {
+    auto is_body_digit = [is_hex](char c) {
+        if (c >= '0' && c <= '9') return true;
+        if (is_hex && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return true;
+        }
+        return false;
+    };
+    while (i < lexeme.size()) {
         const char c = lexeme[i];
+        if (is_body_digit(c) || c == '\'') {
+            ++i;
+            continue;
+        }
         if (c == '.') return true;
         if (is_hex && (c == 'p' || c == 'P')) return true;
         if (!is_hex && (c == 'e' || c == 'E')) return true;
+        break;  // anything else: we've left the numeric body
     }
     return false;
 }
@@ -76,9 +89,11 @@ std::optional<IntegerValue> parse_integer_literal(std::string_view lexeme) {
     if (overflow) return std::nullopt;
 
     // Parse optional integer suffix: any case-insensitive combination of one
-    // `U`/`u` and either `L`/`l` or `LL`/`ll`.
+    // `U`/`u` with either `L`/`l`, `LL`/`ll`, or C++23 `Z`/`z` (size_t /
+    // ptrdiff_t). The size suffix `z` cannot combine with `l`/`ll`.
     bool is_unsigned = false;
     int long_count = 0;
+    bool has_size = false;
     while (i < lexeme.size()) {
         const char c = lexeme[i];
         if ((c == 'u' || c == 'U') && !is_unsigned) {
@@ -86,7 +101,7 @@ std::optional<IntegerValue> parse_integer_literal(std::string_view lexeme) {
             ++i;
             continue;
         }
-        if ((c == 'l' || c == 'L') && long_count < 2) {
+        if ((c == 'l' || c == 'L') && long_count < 2 && !has_size) {
             if (long_count == 0
                 && i + 1 < lexeme.size()
                 && (lexeme[i + 1] == 'l' || lexeme[i + 1] == 'L')) {
@@ -98,15 +113,49 @@ std::optional<IntegerValue> parse_integer_literal(std::string_view lexeme) {
             }
             continue;
         }
-        return std::nullopt;  // unrecognised suffix character
+        if ((c == 'z' || c == 'Z') && !has_size && long_count == 0) {
+            has_size = true;
+            ++i;
+            continue;
+        }
+        break;  // anything else may be a user-defined-literal suffix
+    }
+
+    // What's left, if any, must be a valid identifier — the C++11
+    // user-defined-literal suffix.
+    std::string_view ud_suffix;
+    if (i < lexeme.size()) {
+        const char c = lexeme[i];
+        const bool ident_start = (c == '_')
+            || (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z');
+        if (!ident_start) return std::nullopt;
+        const std::size_t suffix_start = i;
+        while (i < lexeme.size()) {
+            const char cc = lexeme[i];
+            const bool cont = (cc == '_')
+                || (cc >= 'a' && cc <= 'z')
+                || (cc >= 'A' && cc <= 'Z')
+                || (cc >= '0' && cc <= '9');
+            if (!cont) return std::nullopt;
+            ++i;
+        }
+        ud_suffix = lexeme.substr(suffix_start, i - suffix_start);
     }
 
     IntegerValue value;
     value.magnitude = magnitude;
     value.is_unsigned = is_unsigned;
-    value.width = (long_count == 0) ? IntegerValue::Width::Int
-               : (long_count == 1) ? IntegerValue::Width::Long
-                                    : IntegerValue::Width::LongLong;
+    if (has_size) {
+        value.width = IntegerValue::Width::SizeT;
+    } else if (long_count == 2) {
+        value.width = IntegerValue::Width::LongLong;
+    } else if (long_count == 1) {
+        value.width = IntegerValue::Width::Long;
+    } else {
+        value.width = IntegerValue::Width::Int;
+    }
+    value.ud_suffix = ud_suffix;
     return value;
 }
 
@@ -138,13 +187,36 @@ std::optional<LiteralContent> parse_string_or_character_literal(
     if (i >= lexeme.size() || lexeme[i] != expected_quote) return std::nullopt;
     ++i;  // past opening quote
 
-    if (lexeme.empty() || lexeme.back() != expected_quote) return std::nullopt;
-    const std::size_t content_end = lexeme.size() - 1;
-    if (content_end < i) return std::nullopt;  // unterminated
+    // Phase-5 output has all escapes resolved into raw bytes, so the
+    // closing quote is the *last* matching quote in the lexeme. Anything
+    // following it is the C++11 user-defined-literal suffix and must form
+    // an identifier (cannot itself contain the quote character).
+    const std::size_t close = lexeme.rfind(expected_quote);
+    if (close < i) return std::nullopt;  // unterminated
+
+    std::string_view ud_suffix;
+    if (close + 1 < lexeme.size()) {
+        const std::string_view tail = lexeme.substr(close + 1);
+        const char c0 = tail.front();
+        const bool ident_start = (c0 == '_')
+            || (c0 >= 'a' && c0 <= 'z')
+            || (c0 >= 'A' && c0 <= 'Z');
+        if (!ident_start) return std::nullopt;
+        for (std::size_t k = 1; k < tail.size(); ++k) {
+            const char c = tail[k];
+            const bool cont = (c == '_')
+                || (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9');
+            if (!cont) return std::nullopt;
+        }
+        ud_suffix = tail;
+    }
 
     LiteralContent result;
     result.prefix = prefix;
-    result.content = lexeme.substr(i, content_end - i);
+    result.content = lexeme.substr(i, close - i);
+    result.ud_suffix = ud_suffix;
     return result;
 }
 
@@ -157,18 +229,103 @@ std::optional<LiteralContent> parse_string_or_character_literal(
 std::optional<FloatingValue> parse_floating_literal(std::string_view lexeme) {
     if (!is_floating_pp_number(lexeme)) return std::nullopt;
 
-    // Detect the optional one-letter type suffix (F/f or L/l).
-    FloatingValue::Width width = FloatingValue::Width::Double;
-    std::size_t numeric_end = lexeme.size();
-    if (numeric_end > 0) {
-        const char last = lexeme[numeric_end - 1];
-        if (last == 'F' || last == 'f') {
-            width = FloatingValue::Width::Float;
-            --numeric_end;
-        } else if (last == 'L' || last == 'l') {
-            width = FloatingValue::Width::LongDouble;
-            --numeric_end;
+    // Find where the numeric body ends so we can cleanly split off the
+    // optional standard suffix and an optional C++11 user-defined-literal
+    // suffix. The body is digits/`.`/`'` plus an optional `e`/`E`/`p`/`P`
+    // exponent with sign and decimal digits.
+    std::size_t body_end = 0;
+    bool is_hex = false;
+    if (lexeme.size() >= 2 && lexeme[0] == '0'
+        && (lexeme[1] == 'x' || lexeme[1] == 'X')) {
+        is_hex = true;
+        body_end = 2;
+    }
+    auto is_body_digit = [is_hex](char c) {
+        if (c >= '0' && c <= '9') return true;
+        if (is_hex && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return true;
         }
+        return false;
+    };
+    while (body_end < lexeme.size()) {
+        const char c = lexeme[body_end];
+        if (is_body_digit(c) || c == '.' || c == '\'') {
+            ++body_end;
+            continue;
+        }
+        const bool is_exponent_marker = is_hex
+            ? (c == 'p' || c == 'P')
+            : (c == 'e' || c == 'E');
+        if (is_exponent_marker) {
+            ++body_end;
+            if (body_end < lexeme.size()
+                && (lexeme[body_end] == '+' || lexeme[body_end] == '-')) {
+                ++body_end;
+            }
+            while (body_end < lexeme.size()
+                   && lexeme[body_end] >= '0' && lexeme[body_end] <= '9') {
+                ++body_end;
+            }
+        }
+        break;
+    }
+
+    // Match the longest standard floating-point suffix starting at body_end.
+    // The C++23 fixed-width suffixes contain digits, so we have to look at
+    // multiple lengths (4, 3, 1) and pick the first that matches.
+    struct SuffixEntry {
+        std::string_view spelling;
+        FloatingValue::Width width;
+    };
+    static constexpr SuffixEntry kSuffixes[] = {
+        {"f128", FloatingValue::Width::Float128},
+        {"F128", FloatingValue::Width::Float128},
+        {"bf16", FloatingValue::Width::BFloat16},
+        {"BF16", FloatingValue::Width::BFloat16},
+        {"f16",  FloatingValue::Width::Float16},
+        {"F16",  FloatingValue::Width::Float16},
+        {"f32",  FloatingValue::Width::Float32},
+        {"F32",  FloatingValue::Width::Float32},
+        {"f64",  FloatingValue::Width::Float64},
+        {"F64",  FloatingValue::Width::Float64},
+        {"f",    FloatingValue::Width::Float},
+        {"F",    FloatingValue::Width::Float},
+        {"l",    FloatingValue::Width::LongDouble},
+        {"L",    FloatingValue::Width::LongDouble},
+    };
+
+    FloatingValue::Width width = FloatingValue::Width::Double;
+    std::size_t numeric_end = body_end;
+    std::size_t suffix_end = body_end;
+    for (const SuffixEntry& s : kSuffixes) {
+        if (lexeme.size() - body_end >= s.spelling.size()
+            && lexeme.compare(body_end, s.spelling.size(), s.spelling) == 0) {
+            width = s.width;
+            suffix_end = body_end + s.spelling.size();
+            break;
+        }
+    }
+
+    // Anything past the standard suffix is the C++11 ud-suffix and must
+    // form a valid identifier.
+    std::string_view ud_suffix;
+    if (suffix_end < lexeme.size()) {
+        const char c0 = lexeme[suffix_end];
+        const bool ident_start = (c0 == '_')
+            || (c0 >= 'a' && c0 <= 'z')
+            || (c0 >= 'A' && c0 <= 'Z');
+        if (!ident_start) return std::nullopt;
+        std::size_t k = suffix_end + 1;
+        while (k < lexeme.size()) {
+            const char c = lexeme[k];
+            const bool cont = (c == '_')
+                || (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9');
+            if (!cont) return std::nullopt;
+            ++k;
+        }
+        ud_suffix = lexeme.substr(suffix_end, k - suffix_end);
     }
 
     // strtod doesn't understand `'` digit separators, so strip them.
@@ -188,6 +345,7 @@ std::optional<FloatingValue> parse_floating_literal(std::string_view lexeme) {
     FloatingValue result;
     result.value = value;
     result.width = width;
+    result.ud_suffix = ud_suffix;
     return result;
 }
 
@@ -387,11 +545,20 @@ const std::unordered_map<std::string_view, PunctuatorId>& punctuator_table() {
 
 }  // namespace
 
-TokenLexer::TokenLexer() = default;
+TokenLexer::TokenLexer(Diagnostics& diagnostics, std::string_view file_path)
+    : diagnostics_(diagnostics), file_path_(file_path) {}
 
 std::vector<Token> TokenLexer::run(const std::vector<PreprocessedToken>& input) {
     std::vector<Token> out;
     out.reserve(input.size());
+
+    auto emit_error = [&](const PreprocessedToken& pp, std::string msg) {
+        DiagnosticLocation dloc;
+        dloc.file = std::string(file_path_);
+        dloc.line = pp.location.line;
+        dloc.column = pp.location.column;
+        diagnostics_.error(std::move(dloc), std::move(msg));
+    };
 
     for (const PreprocessedToken& pp : input) {
         Token token;
@@ -404,6 +571,8 @@ std::vector<Token> TokenLexer::run(const std::vector<PreprocessedToken>& input) 
                 const auto& table = punctuator_table();
                 const auto it = table.find(pp.lexeme);
                 if (it == table.end()) {
+                    emit_error(pp, "unknown punctuator '"
+                                   + std::string(pp.lexeme) + "'");
                     token.kind = TokenKind::Invalid;
                 } else {
                     token.kind = TokenKind::Punctuator;
@@ -441,6 +610,8 @@ std::vector<Token> TokenLexer::run(const std::vector<PreprocessedToken>& input) 
                     token.kind = TokenKind::FloatingLiteral;
                     token.payload = *floating;
                 } else {
+                    emit_error(pp, "invalid numeric literal '"
+                                   + std::string(pp.lexeme) + "'");
                     token.kind = TokenKind::Invalid;
                 }
                 break;
@@ -450,6 +621,7 @@ std::vector<Token> TokenLexer::run(const std::vector<PreprocessedToken>& input) 
                     token.kind = TokenKind::StringLiteral;
                     token.payload = *literal;
                 } else {
+                    emit_error(pp, "invalid string literal");
                     token.kind = TokenKind::Invalid;
                 }
                 break;
@@ -459,11 +631,13 @@ std::vector<Token> TokenLexer::run(const std::vector<PreprocessedToken>& input) 
                     token.kind = TokenKind::CharacterLiteral;
                     token.payload = *literal;
                 } else {
+                    emit_error(pp, "invalid character literal");
                     token.kind = TokenKind::Invalid;
                 }
                 break;
             }
             case PreprocessedTokenKind::Invalid:
+                // Diagnostic was already emitted in an earlier phase.
                 token.kind = TokenKind::Invalid;
                 break;
         }

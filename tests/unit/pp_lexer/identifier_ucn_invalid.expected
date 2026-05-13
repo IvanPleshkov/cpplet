@@ -6,3 +6,6 @@ Invalid "\\" 1:13 ws
 Identifier "U1234567" 1:14
 Newline "\n" 1:22
 EndOfFile "" 2:1 start ws
+tests/unit/pp_lexer/identifier_ucn_invalid.in:1:1: error: stray character 0x5C in source
+tests/unit/pp_lexer/identifier_ucn_invalid.in:1:8: error: stray character 0x5C in source
+tests/unit/pp_lexer/identifier_ucn_invalid.in:1:13: error: stray character 0x5C in source

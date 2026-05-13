@@ -1,0 +1,4 @@
+FloatingLiteral 12 (float16_t) 1:1
+FloatingLiteral 1e+10 (float32_t) 1:13
+FloatingLiteral 1 (float128_t) 1:21
+EndOfFile 2:1

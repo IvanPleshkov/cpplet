@@ -1,0 +1,15 @@
+Identifier "unsigned" 2:1
+Identifier "char" 2:10
+Identifier "d" 2:15
+Punctuator "[" 2:16
+Punctuator "]" 2:17
+Punctuator "=" 2:19
+Punctuator "{" 2:21
+PreprocessingNumber "88" 3:8
+Punctuator "," 3:8
+PreprocessingNumber "89" 3:8
+Punctuator "," 3:8
+PreprocessingNumber "90" 3:8
+Punctuator "}" 4:1
+Punctuator ";" 4:2
+EndOfFile "" 5:1

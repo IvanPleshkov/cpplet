@@ -1,0 +1,2 @@
+#define LOG(level, ...) f(level, __VA_ARGS__)
+LOG(1, x, y)

@@ -1,0 +1,3 @@
+#include "pragma_op_via_macro_header.h"
+#include "pragma_op_via_macro_header.h"
+int after;

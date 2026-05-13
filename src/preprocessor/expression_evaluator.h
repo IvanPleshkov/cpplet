@@ -3,15 +3,18 @@
 #include "lexer/preprocessing_token.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <string>
 #include <string_view>
 #include <vector>
 
 // Evaluates a constant integer expression used by `#if` and `#elif`.
 //
 // Pipeline ([cpp.cond]/4):
-//   1) Each `defined NAME` / `defined(NAME)` is replaced by the pp-number 0
-//      or 1 BEFORE macro expansion.
+//   1) Each `defined NAME` / `defined(NAME)`, `__has_include(...)`, and
+//      `__has_cpp_attribute(...)` is replaced by a pp-number BEFORE macro
+//      expansion (their arguments are NOT macro-expanded).
 //   2) Remaining identifiers go through the supplied macro-expand callback.
 //   3) Any identifier still present after expansion is replaced by 0.
 //   4) The resulting token sequence is parsed as a constant integer
@@ -29,6 +32,20 @@ public:
                            std::size_t& position,
                            std::vector<PreprocessingToken>& out)>
             expand_at;
+        // Resolves `__has_include`. `is_quoted_form` distinguishes
+        // `"..."` from `<...>`. Returns 1 when findable, 0 otherwise.
+        std::function<std::int64_t(std::string_view name, bool is_quoted_form)>
+            has_include;
+        // Resolves `__has_cpp_attribute`. The lookup key is either a bare
+        // identifier (`nodiscard`) or a scoped one (`gnu::pure`). Returns
+        // the standard version value, or 0 if unknown.
+        std::function<std::int64_t(std::string_view attribute_name)>
+            has_cpp_attribute;
+        // Resolves `__has_embed`. Same header-name resolution as
+        // `__has_include`; returns `__STDC_EMBED_NOT_FOUND__` (0),
+        // `__STDC_EMBED_FOUND__` (1), or `__STDC_EMBED_EMPTY__` (2).
+        std::function<std::int64_t(std::string_view name, bool is_quoted_form)>
+            has_embed;
     };
 
     explicit ExpressionEvaluator(Callbacks callbacks);
@@ -39,10 +56,21 @@ public:
 private:
     std::vector<PreprocessingToken> substitute_defined(
         const std::vector<PreprocessingToken>& input) const;
+    std::vector<PreprocessingToken> substitute_has_include(
+        const std::vector<PreprocessingToken>& input) const;
+    std::vector<PreprocessingToken> substitute_has_cpp_attribute(
+        const std::vector<PreprocessingToken>& input) const;
+    std::vector<PreprocessingToken> substitute_has_embed(
+        const std::vector<PreprocessingToken>& input) const;
     std::vector<PreprocessingToken> expand_macros(
         const std::vector<PreprocessingToken>& input) const;
     std::vector<PreprocessingToken> replace_unknown_identifiers(
         const std::vector<PreprocessingToken>& input) const;
+
+    // Storage for synthesised lexemes (pp-number replacements for the
+    // `__has_*` operators must outlive the produced PreprocessingTokens'
+    // string_views). Mutable because the substitution passes are `const`.
+    mutable std::deque<std::string> synthetic_storage_;
 
     // Recursive-descent parser; reads from prepared_tokens_ via cursor_.
     std::int64_t parse_ternary();

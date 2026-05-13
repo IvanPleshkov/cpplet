@@ -1,0 +1,6 @@
+EndOfFile "" 9:1
+tests/unit/preprocessor/diag_conditional_errors.in:1:7: error: '#endif' without matching '#if'
+tests/unit/preprocessor/diag_conditional_errors.in:2:6: error: '#else' without matching '#if'
+tests/unit/preprocessor/diag_conditional_errors.in:3:7: error: '#elif' without matching '#if'
+tests/unit/preprocessor/diag_conditional_errors.in:6:6: error: duplicate '#else'
+tests/unit/preprocessor/diag_conditional_errors.in:8:7: error: '#elif' without matching '#if'

@@ -1,0 +1,11 @@
+FloatingLiteral 3.14 (float16_t) 1:1
+FloatingLiteral 3.14 (float16_t) 1:9
+FloatingLiteral 3.14 (float32_t) 1:17
+FloatingLiteral 3.14 (float32_t) 1:25
+FloatingLiteral 3.14 (float64_t) 1:33
+FloatingLiteral 3.14 (float64_t) 1:41
+FloatingLiteral 3.14 (float128_t) 1:49
+FloatingLiteral 3.14 (float128_t) 1:58
+FloatingLiteral 3.14 (bfloat16_t) 1:67
+FloatingLiteral 3.14 (bfloat16_t) 1:76
+EndOfFile 2:1

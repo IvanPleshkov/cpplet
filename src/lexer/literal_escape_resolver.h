@@ -1,5 +1,6 @@
 #pragma once
 
+#include "diagnostics/diagnostics.h"
 #include "preprocessor/preprocessed_token.h"
 
 #include <deque>
@@ -16,12 +17,21 @@
 // still peel off the prefix and quotes the same way they did before.
 class LiteralEscapeResolver {
 public:
-    LiteralEscapeResolver();
+    // `file_path` is captured by reference for diagnostic output and must
+    // outlive the resolver. Typically points at the compilation unit's input
+    // path; locations from included files report that line/column under this
+    // path (we don't yet carry per-token file information across the
+    // preprocessor boundary).
+    LiteralEscapeResolver(Diagnostics& diagnostics, std::string_view file_path);
 
     std::vector<PreprocessedToken> run(const std::vector<PreprocessedToken>& input);
 
 private:
-    std::string resolve_literal(std::string_view lexeme, char quote) const;
+    std::string resolve_literal(std::string_view lexeme,
+                                char quote,
+                                SourceLocation lexeme_loc) const;
 
+    Diagnostics& diagnostics_;
+    std::string_view file_path_;
     std::deque<std::string> resolved_storage_;
 };

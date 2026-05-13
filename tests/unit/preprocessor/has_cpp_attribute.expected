@@ -1,0 +1,16 @@
+Identifier "int" 2:1
+Identifier "has_nodiscard_v2" 2:5
+Punctuator ";" 2:21
+Identifier "int" 5:1
+Identifier "has_deprecated" 5:5
+Punctuator ";" 5:19
+Identifier "int" 8:1
+Identifier "has_both" 8:5
+Punctuator ";" 8:13
+Identifier "int" 13:1
+Identifier "no_nosuch" 13:5
+Punctuator ";" 13:14
+Identifier "int" 18:1
+Identifier "no_gnu_pure" 18:5
+Punctuator ";" 18:16
+EndOfFile "" 20:1

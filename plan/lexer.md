@@ -112,9 +112,26 @@ References:
   identifiers (the lexemes are different byte sequences).
 
 **Missing**
-- ❌ **Raw string literals** `R"delim(...)delim"` (and `LR`, `u8R`, `uR`, `UR`)
-- ❌ **Digraphs**: `<:` `:>` `<%` `%>` `%:` `%:%:`
-- ❌ User-defined literal suffixes — deferred (see phase 7)
+- ✅ **Raw string literals** `R"delim(...)delim"` and the prefixed forms
+  `LR`/`u8R`/`uR`/`UR`. The pp-lexer scans the delimited body without
+  interpreting escape sequences; phase 5 copies the content verbatim and
+  re-encodes per element width (so `LR"(café)"` yields four `wchar_t`
+  units). The result is normalised to a non-raw lexeme (`L"café"`) so the
+  later phases need no special-case logic. Limitation: phase 2 (line
+  splicing) does not currently exempt raw-string regions, so `\<newline>`
+  *inside* a raw string is spliced out — the standard requires it to be
+  preserved. This is a rare construct (newlines need no escaping in raw
+  strings) and is acceptable until we revisit phase 2.
+- ✅ **Digraphs**: `<:`, `:>`, `<%`, `%>`, `%:`, `%:%:` are recognised by
+  the pp-lexer and rewritten in-place to their canonical spellings (`[`,
+  `]`, `{`, `}`, `#`, `##`), so later phases never see a digraph form.
+  The `<::X` disambiguation from [lex.pptoken]/3.2 is honoured: `<` is
+  emitted standalone when the subsequent character is neither `:` nor `>`
+  (so `vector<::std::string>` still parses).
+- ✅ User-defined literal suffixes — pp-lexer now consumes a trailing
+  identifier as part of a string/character pp-token (`"hi"_s`); pp-numbers
+  already absorb their suffix. Resolution into the payload happens in
+  phase 7.
 - 🟡 Column counting in SourceLocation is byte-based, not Unicode-character
   based. Diagnostics with multi-byte identifiers may show shifted columns.
 
@@ -152,20 +169,102 @@ References:
   placemarker semantics not fully implemented.
 - ✅ Include cycle protection via `kMaxIncludeDepth = 200`
 
+- ✅ **Variadic macros**: parameter list may end with `...` (`#define M(a,
+  ...)` or `#define M(...)`); `__VA_ARGS__` expands to the comma-joined
+  variadic arguments (raw form when adjacent to `#` or `##`, pre-expanded
+  otherwise). C++20 `__VA_OPT__(content)` is supported as a pre-pass that
+  replaces the construct with `content` when the variadic args contain at
+  least one pp-token, and with nothing otherwise. GCC's legacy
+  `, ##__VA_ARGS__` extension is also honoured: an empty `__VA_ARGS__`
+  swallows the preceding comma, and a non-empty one suppresses the paste
+  (so the leading punctuation is preserved).
+
 **Missing**
-- ❌ **Variadic macros**: `__VA_ARGS__`, `__VA_OPT__`
-- ❌ **`#line`** — silently skipped
-- ❌ **`#error`** — silently skipped (no diagnostic emitted)
-- ❌ **`#warning`** (C++23) — silently skipped
-- ❌ **`#pragma`** — silently skipped; **`_Pragma`** operator — not
-  implemented
-- ❌ **`__has_include`**, **`__has_cpp_attribute`**, `__has_embed`
-- ❌ **Predefined macros**: `__LINE__`, `__FILE__`, `__cplusplus`, `__DATE__`,
-  `__TIME__`, `__STDC_HOSTED__`, all `__cpp_*` feature-test macros
-- ❌ Computed includes (`#include MACRO_NAME`) — explicitly unsupported
+- ✅ **`#line N`** / **`#line N "file"`** — adjusts `__LINE__` (via a
+  per-source offset) and optionally `__FILE__` (override stored in
+  `synthetic_lexeme_storage_`). Affects only the *current* source; an
+  `#include` opens a new source with its own (zero) offset.
+  Pp-tokens-arg form (`#line MACRO`) is not yet macro-expanded.
+- ✅ **`#error message`** — emits an Error diagnostic with the raw
+  directive text (no macro expansion); the build fails but processing
+  continues so later errors are still reported.
+- ✅ **`#warning message`** (C++23) — emits a Warning diagnostic; doesn't
+  affect the exit code. Both directives respect conditional inclusion
+  (silenced inside `#if 0` and friends).
+- 🟡 **`#pragma`** and **`_Pragma(...)`**: `#pragma once` is honoured
+  (paths are tracked in a `pragma_once_paths_` set; subsequent `#include`
+  resolutions of the same canonical path are silently skipped). The
+  `_Pragma("text")` operator is recognised at macro-expansion time (so
+  macros like `#define ONCE _Pragma("once")` work); its argument is
+  destringified per [cpp.pragma.op]/3 (`\\`→`\`, `\"`→`"`) and dispatched
+  to the same pragma logic. Other pragma bodies are silently dropped.
+- ✅ **`__has_include(...)`** — accepted inside `#if`/`#elif`. Both
+  `"..."` and `<...>` forms resolve through the same VFS path used by
+  `#include`; returns 1 if findable, 0 otherwise. Arguments are NOT
+  macro-expanded (matches the standard).
+- ✅ **`__has_cpp_attribute(name)`** — accepted inside `#if`/`#elif`. The
+  argument may be a bare identifier (`nodiscard`) or scoped
+  (`gnu::pure`). Standard attributes return the version from
+  [tab:cpp.attr] (`nodiscard` → `201907L`, etc.); vendor-scoped names
+  return 0 until we add per-vendor entries.
+- 🟡 **`__has_embed(...)`** (C++26): returns `__STDC_EMBED_NOT_FOUND__` (0),
+  `__STDC_EMBED_FOUND__` (1), or `__STDC_EMBED_EMPTY__` (2) based on
+  `resolve_include` plus a `.contents.empty()` check. The
+  `embed-parameter-seq` is silently ignored, so `limit(0)` won't yet
+  downgrade FOUND to EMPTY.
+- 🟡 **`#embed`** (C++26): reads the named resource via the VFS and emits
+  its bytes as comma-separated `PreprocessingNumber` tokens directly into
+  the preprocessed stream (so `unsigned char d[] = { #embed "f.bin" };`
+  works for typical uses). Computed form (`#embed MY_MACRO`) is also
+  supported — the directive line is macro-expanded and the header form
+  is parsed at the start of the expansion. The `embed-parameter-seq`
+  (`limit`, `prefix`, `suffix`, `if_empty`) is parsed but ignored.
+- 🟡 **Predefined macros** — implemented:
+  - Location-sensitive: `__LINE__` (use-site line, expands to a pp-number)
+    and `__FILE__` (canonical path as a string literal); both also report
+    true under `defined(...)`.
+  - Constants: `__cplusplus` = `202302L`, `__STDC_HOSTED__` = `1`,
+    `__STDC__` = `1`, `__STDCPP_DEFAULT_NEW_ALIGNMENT__` = `16`,
+    `__DATE__` / `__TIME__` are the build clock formatted per
+    `[cpp.predefined]` (non-reproducible — a SOURCE_DATE_EPOCH-style
+    override can be added later).
+  - Not yet defined: the `__cpp_*` feature-test macros. We deliberately
+    skip them until the parser can claim the matching feature support;
+    library code falls back to non-feature paths in their absence.
+- ✅ **Computed includes**: when the token after `#include` is not a
+  `HeaderName`, the rest of the directive line is macro-expanded and the
+  result must form either a `StringLiteral` (`"..."`) or a `<...>`
+  sequence. Angled-form lexemes are reconstructed by concatenating the
+  inner tokens without spaces (sufficient for normal header paths).
 - ❌ Modules: `module` / `import` / `export`
-- ❌ Diagnostics infrastructure — most ill-formed inputs are silently
-  dropped
+- ✅ Diagnostics infrastructure — `Diagnostics` class
+  ([src/diagnostics/diagnostics.h](../src/diagnostics/diagnostics.h))
+  with severity levels Note/Warning/Error/Fatal, locations
+  ({file, line, column}), Clang/GCC-style emission to stderr at end of
+  each entry point. `Compiler` owns the sink and threads it through the
+  preprocessor and lexer phases 3, 5, 6, and 7. Wired diagnostics:
+  - **Preprocessor**: `#include`/`#embed` not found,
+    `#define`/`#undef` missing name, malformed macro parameter lists,
+    `#line` without a number,
+    `#elif`/`#elifdef`/`#else`/`#endif` without matching `#if`,
+    `#elif` after `#else`, duplicate `#else`, unknown directive,
+    `#error`, `#warning`.
+  - **Phase 3 (pp-lexer)**: stray byte, unterminated string / char /
+    raw-string literal, unterminated header-name, unterminated block
+    comment.
+  - **Phase 5 (escape resolver)**: unknown escape `\q`; malformed
+    `\u` / `\U` / `\u{}` / `\x{}` / `\o{}` / `\N{}`; unknown
+    `\N{NAME}` (warning).
+  - **Phase 6 (concat)**: mismatched encoding prefixes or ud-suffixes
+    in adjacent string literals.
+  - **Phase 7 (token_lexer)**: invalid numeric / string / character
+    literal; unknown punctuator.
+
+  Caveat: phases 5+ operate on the post-preprocessor stream where each
+  token only carries `SourceLocation` (line/column) — no per-token
+  file identity. Diagnostics from those phases attribute the file to
+  the main compilation unit even when the literal originated from an
+  included header. A SourceManager-style file index would fix this.
 
 ---
 
@@ -202,12 +301,21 @@ References:
 - 🟡 Unknown escape → the character is emitted as-is (UB pre-C++23,
   conditionally supported in C++23)
 
-**Missing**
-- ❌ **Greedy hex escape** — `\xABCD` should yield a single value `0xABCD`;
-  we truncate to `\xAB` + literal `CD`. Workaround: use the C++23
-  delimited form `\x{ABCD}`.
-- ❌ **Wide-character conversion** — `L"..."` should produce `wchar_t`
-  units; we currently keep raw byte sequences
+- ✅ **Greedy hex escape** — `\xABCD` is one escape with value `0xABCD`,
+  not `\xAB` followed by literal `CD`. Oversized values for byte literals
+  are truncated to the low byte (matching `\x{H...}`).
+
+- ✅ **Wide-character / Unicode literal encoding** — `u"..."`, `U"..."`,
+  `L"..."` and their character-literal counterparts produce content
+  encoded as code units of the correct width:
+  `u` → UTF-16 LE (`char16_t`, surrogate pairs for supplementary planes),
+  `U` → UTF-32 LE (`char32_t`), `L` → UTF-32 LE (`wchar_t`, width 4 — our
+  choice; WASM has no native `wchar_t`).
+  UTF-8 source characters are decoded into code points then re-encoded
+  at the target width. Numeric escapes (`\x`, `\o`, octal) write the
+  parsed value into `width` bytes little-endian; UCN escapes
+  (`\u`, `\U`, `\u{}`, `\N{}`) write the code point via the same UTF-X
+  encoder as content characters.
 
 ---
 
@@ -220,12 +328,15 @@ References:
 
 **Implemented**
 - ✅ Adjacent `StringLiteral` tokens are merged into one
-- ✅ The first literal's encoding prefix is kept
-
-**Missing**
-- ❌ **Prefix compatibility checks**: mixing prefixes such as `L"a" u"b"`
-  is ill-formed per the standard; we silently merge them
-- ❌ Widening rules when mixing unprefixed and prefixed literals
+- ✅ Common encoding prefix per [lex.string]/13: equal prefixes pass
+  through, an unprefixed piece adopts the other's prefix
+- ✅ Width-aware re-encoding when concatenating `""` with `u""`/`U""`/`L""`:
+  each piece's content is decoded at its own width and re-encoded at the
+  common width
+- 🟡 Mismatched non-empty prefixes (`u"a" U"b"`): ill-formed per the
+  standard. We currently keep the first prefix and re-encode the rest
+  best-effort instead of emitting a diagnostic — the diagnostic system
+  is not yet in place
 
 ---
 
@@ -265,12 +376,26 @@ References:
   plain `Identifier` tokens; the parser will resolve them by context.
 
 **Missing punctuators**
-- ❌ Digraphs (covered above under phase 3)
+- ➖ Digraphs are handled at phase 3 (canonicalised before reaching phase 7)
+
+- ✅ **C++23 integer suffix `z`/`Z`** — produces `IntegerValue::Width::SizeT`;
+  paired with `U`/`u` it means `std::size_t`, otherwise `std::ptrdiff_t`.
+  Combining `z` with `l`/`ll` is rejected.
+- ✅ **C++23 floating suffixes** `f16`/`f32`/`f64`/`f128`/`bf16` (and their
+  uppercase forms) produce `FloatingValue::Width::Float16` etc. Suffixes
+  containing digits are matched longest-first against the lexeme tail so
+  the exponent body (e.g. `0x1.8p+3f16`, `1e10f32`) is not mistaken for
+  part of the suffix.
+
+- ✅ **User-defined literal suffixes** (`123_km`, `1.5_m`, `"abc"_s`,
+  `'x'_id`) — the standard numeric/encoding suffix is parsed first and
+  any remaining identifier becomes `ud_suffix` on the token payload
+  (`IntegerValue`, `FloatingValue`, `LiteralContent`). Both `_`-prefixed
+  (user) and STL-reserved (no underscore) suffixes are accepted at the
+  lexer level; the "reserved suffix" rule from [lex.ext]/3 belongs to
+  the future diagnostic system.
 
 **Missing literal features**
-- ❌ **User-defined literal suffixes** (`123_km`, `"abc"_s`)
-- ❌ **C++23 integer suffixes**: `z` / `Z` (`std::size_t`)
-- ❌ **C++23 floating suffixes**: `f16` / `f32` / `f64` / `f128` / `bf16`
 - 🟡 The exact C++ integer type implied by magnitude + suffix per
   [conv.lit] is left to the parser/semantics; we only carry `magnitude`,
   `is_unsigned`, and a `Width` hint from the suffix
@@ -283,17 +408,16 @@ What real C++ code will hit first, in roughly decreasing severity. Items
 marked done are already in the codebase; the rest are listed in the order
 we will likely want to tackle them.
 
-1. **Variadic macros** (`__VA_ARGS__`, `__VA_OPT__`) — every non-trivial
-   header uses them. This is the single biggest gap.
-2. **`__has_include` / `__has_cpp_attribute`** — pervasive in modern
-   standard-library and feature-detection code.
-3. **Predefined macros** (`__LINE__`, `__FILE__`, `__cplusplus`, `__DATE__`,
-   `__TIME__`, and the `__cpp_*` family) — assertions and feature
-   detection rely on them.
-4. **Raw string literals** `R"(...)"` — uncommon in production headers,
-   common in test fixtures, embedded SQL/HTML, multi-line strings.
-5. **`#error`** with diagnostic emission — important for proper error
-   reporting flow during preprocessing.
+1. ✅ **Variadic macros** (`__VA_ARGS__`, `__VA_OPT__`, GCC `, ##__VA_ARGS__`).
+2. ✅ **`__has_include` / `__has_cpp_attribute`** — implemented as
+   pre-expansion substitutions in the `#if`/`#elif` expression evaluator.
+3. 🟡 **Predefined macros**: location-sensitive (`__LINE__`, `__FILE__`)
+   and constants (`__cplusplus`, `__DATE__`, `__TIME__`, `__STDC_HOSTED__`,
+   `__STDC__`, `__STDCPP_DEFAULT_NEW_ALIGNMENT__`) implemented; `__cpp_*`
+   feature-test family pending parser readiness.
+4. ✅ **Raw string literals** `R"(...)"` — implemented (phase 3 + phase 5);
+   the phase-2 splice exemption is the only remaining gap.
+5. ✅ **`#error` / `#warning`** with diagnostic emission.
 6. **Modules** (`module` / `import` / `export` directives in phase 4) —
    only required if we want to consume C++20 modules; module-aware code
    bases still rare in 2026.
@@ -313,21 +437,28 @@ Already done (recent work):
   `\u{...}`
 - 🟡 C++23 named Unicode escape `\N{NAME}` with a curated ~5,500-entry
   radix-trie (~98 KiB embedded blob)
+- ✅ C++23 integer suffix `z`/`Z` (`std::ptrdiff_t`/`std::size_t`)
+- ✅ C++23 floating suffixes `f16`/`f32`/`f64`/`f128`/`bf16` (fixed-width
+  and bfloat extended floating types)
+- ✅ Width-correct encoding for `u""`/`U""`/`L""` and their character
+  counterparts: UTF-16 LE, UTF-32 LE (wchar_t width = 4), with surrogate
+  pairs for supplementary plane code points
+- ✅ User-defined literal suffixes (`123_km`, `1.5_m`, `"abc"_s`, `'x'_id`)
+  — full lexer support, payload carries the suffix string
+- ✅ Digraphs (`<:`, `:>`, `<%`, `%>`, `%:`, `%:%:`) with the `<::X`
+  disambiguation rule
 
 Safe to defer indefinitely for our subset:
-- Digraphs (`<:`, `:>`, `<%`, `%>`, `%:`, `%:%:` — essentially unused)
 - Full Unicode database for `\N{NAME}` — we ship a curated ~5,500-name
   subset (~98 KiB blob); the full UCD has 40K+ names that would add
   hundreds of KiB more for minimal practical benefit
 - Trigraphs (removed in C++17, N/A)
-- C++23 float suffixes (`f16`, `f32`, `f64`, `f128`, `bf16`)
-- C++23 integer suffix (`z` / `Z`)
-- User-defined literal suffixes (`123_km`, `"abc"_s`)
 - Strict wide-character set conversion for `L"..."` (we stay on UTF-8
   bytes throughout)
-- `#line` (no debug-info infrastructure yet)
 - Strict placemarker semantics for `##` (simplified version is in place)
-- Prefix-mixing checks in phase 6 (mixed-prefix concat silently allowed)
+- Strict diagnostic for ill-formed mixed-width concat in phase 6
+  (`u"a" U"b"`): currently we keep the first piece's prefix and
+  best-effort re-encode the rest, rather than emitting an error
 - Per-Unicode-class validation of identifier characters per `[lex.name]`
   (we accept any valid UTF-8 sequence, which is more permissive than the
   standard but never less)
@@ -361,10 +492,9 @@ Beyond feature gaps, these simplifications will eventually bite:
 To get cpplet compiling itself, the minimum set of additions, in priority
 order:
 
-1. Variadic macros (audit our own code to see whether we use them)
-2. `__VA_ARGS__` / `__VA_OPT__`
-3. `static_assert` as a keyword
-4. Predefined macros — at least `__LINE__` and `__FILE__`
-5. Possibly `<=>` (if we adopt C++20)
+1. ✅ Variadic macros / `__VA_ARGS__` / `__VA_OPT__`
+2. ✅ `static_assert` keyword
+3. ✅ `<=>` (C++20)
+4. ✅ Predefined macros (`__LINE__`, `__FILE__`, `__cplusplus`, etc.)
 
 Everything else can wait until after the compiler self-hosts.

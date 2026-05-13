@@ -1,0 +1,3 @@
+#include "pragma_once_transitive_a.h"
+#include "pragma_once_transitive_b.h"
+int root;

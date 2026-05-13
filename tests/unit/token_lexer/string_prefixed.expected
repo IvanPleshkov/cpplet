@@ -1,2 +1,2 @@
-StringLiteral L "wide" 1:1
+StringLiteral L "w\x00\x00\x00i\x00\x00\x00d\x00\x00\x00e\x00\x00\x00" 1:1
 EndOfFile 2:1

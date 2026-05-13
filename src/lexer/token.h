@@ -117,26 +117,50 @@ enum class LiteralPrefix {
 // every C++ standard integer type (including the maximum `unsigned long long`,
 // which is 2^64 - 1). Sign is not represented: a leading minus comes through
 // as a separate Punctuator token.
+//
+// Width::SizeT is the C++23 `z`/`Z` suffix family: signed → std::ptrdiff_t,
+// unsigned (paired with U/u) → std::size_t.
 struct IntegerValue {
-    enum class Width { Int, Long, LongLong };
+    enum class Width { Int, Long, LongLong, SizeT };
 
     std::uint64_t magnitude = 0;
     bool is_unsigned = false;        // U / u suffix present
-    Width width = Width::Int;        // L / LL suffix
+    Width width = Width::Int;        // L / LL / z suffix
+    // User-defined-literal suffix per [lex.ext]. Empty when the literal has
+    // no UDL suffix. The view points into the same buffer as the token
+    // lexeme (preprocessor source storage), which outlives the token.
+    std::string_view ud_suffix;
 };
 
+// FloatingValue::Width covers both the classic C suffixes (f, l) and the
+// C++23 fixed-width extended types: f16/f32/f64/f128 (std::floatN_t) and
+// bf16 (std::bfloat16_t). The `value` field always carries the parsed
+// magnitude as a host double; precision-loss for f128 is acceptable since
+// we don't constant-fold at compile time.
 struct FloatingValue {
-    enum class Width { Double, Float, LongDouble };
+    enum class Width {
+        Double,
+        Float,
+        LongDouble,
+        Float16,
+        Float32,
+        Float64,
+        Float128,
+        BFloat16,
+    };
 
     double value = 0.0;
-    Width width = Width::Double;     // F -> Float, L -> LongDouble
+    Width width = Width::Double;
+    std::string_view ud_suffix;      // empty when no UDL suffix
 };
 
 // Decoded content of a string or character literal, together with the
-// encoding prefix that determines its actual C++ type (`L`, `u8`, `u`, `U`).
+// encoding prefix that determines its actual C++ type (`L`, `u8`, `u`, `U`)
+// and the optional C++11 user-defined-literal suffix.
 struct LiteralContent {
     std::string_view content;
     LiteralPrefix prefix = LiteralPrefix::None;
+    std::string_view ud_suffix;
 };
 
 using TokenPayload = std::variant<

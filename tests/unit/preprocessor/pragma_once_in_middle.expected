@@ -1,0 +1,10 @@
+Identifier "int" 1:1
+Identifier "before_pragma" 1:5
+Punctuator ";" 1:18
+Identifier "int" 3:1
+Identifier "after_pragma" 3:5
+Punctuator ";" 3:17
+Identifier "int" 3:1
+Identifier "after" 3:5
+Punctuator ";" 3:10
+EndOfFile "" 4:1

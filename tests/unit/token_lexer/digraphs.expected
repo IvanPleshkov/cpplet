@@ -1,0 +1,16 @@
+Keyword Int 1:1
+Identifier "a" 1:5
+Punctuator LeftBracket 1:6
+IntegerLiteral 1 (int) 1:8
+Punctuator RightBracket 1:9
+Punctuator Assign 1:12
+IntegerLiteral 0 (int) 1:14
+Punctuator Semicolon 1:15
+Keyword Int 2:1
+Identifier "b" 2:5
+Punctuator LeftBrace 2:6
+Punctuator RightBrace 2:8
+Punctuator Assign 2:10
+IntegerLiteral 0 (int) 2:11
+Punctuator Semicolon 2:12
+EndOfFile 3:1

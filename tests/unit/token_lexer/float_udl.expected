@@ -1,0 +1,7 @@
+FloatingLiteral 3.14 (double) ud=_pi 1:1
+FloatingLiteral 1.5 (double) ud=_m 1:9
+FloatingLiteral 0.5 (float) ud=_unit 1:15
+FloatingLiteral 1e+10 (double) ud=_big 1:25
+FloatingLiteral 12 (double) ud=_x 1:34
+FloatingLiteral 2.5 (bfloat16_t) ud=_half 1:45
+EndOfFile 2:1

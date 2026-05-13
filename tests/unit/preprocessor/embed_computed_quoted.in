@@ -1,0 +1,4 @@
+#define MY_DATA "embed_computed_data.bin"
+unsigned char d[] = {
+#embed MY_DATA
+};

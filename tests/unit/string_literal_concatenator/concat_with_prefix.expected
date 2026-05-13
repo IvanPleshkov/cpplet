@@ -3,6 +3,6 @@ Identifier "wchar_t" 1:7
 Punctuator "*" 1:14
 Identifier "s" 1:16
 Punctuator "=" 1:18
-StringLiteral "L\"widetail\"" 1:20
+StringLiteral "L\"w\x00\x00\x00i\x00\x00\x00d\x00\x00\x00e\x00\x00\x00t\x00\x00\x00a\x00\x00\x00i\x00\x00\x00l\x00\x00\x00\"" 1:20
 Punctuator ";" 1:34
 EndOfFile "" 2:1

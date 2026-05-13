@@ -1,0 +1,4 @@
+#define HDR <embed_angled.bin>
+unsigned char d[] = {
+#embed HDR
+};

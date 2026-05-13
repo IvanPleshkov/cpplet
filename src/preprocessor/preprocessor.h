@@ -1,5 +1,6 @@
 #pragma once
 
+#include "diagnostics/diagnostics.h"
 #include "file_system/virtual_file_system.h"
 #include "lexer/preprocessing_token.h"
 #include "preprocessor/preprocessed_token.h"
@@ -28,10 +29,11 @@
 //   - tokens inside a skipped conditional branch are discarded
 //
 // Out of scope:
-//   - `_Pragma`, variadic macros (`__VA_ARGS__`)
+//   - `_Pragma`
 class Preprocessor {
 public:
     Preprocessor(VirtualFileSystem& file_system,
+                 Diagnostics& diagnostics,
                  std::string root_path,
                  std::string root_raw_source);
 
@@ -40,12 +42,19 @@ public:
 private:
     struct MacroDefinition {
         bool is_function_like = false;
+        // `is_variadic` => the parameter list ended with `...`. The variable
+        // arguments are accessible inside the body as `__VA_ARGS__` (and
+        // probed by `__VA_OPT__(content)`). They are not represented in the
+        // `parameters` list.
+        bool is_variadic = false;
         std::vector<std::string_view> parameters;   // empty for object-like
         std::vector<PreprocessingToken> replacement;
         // For each parameter index, true if it appears next to `#` or `##` in
         // the body. Such parameters MUST NOT have their argument pre-expanded
         // at the use site (per [cpp.subst]).
         std::vector<bool> param_uses_paste_or_stringify;
+        // Same flag for `__VA_ARGS__` itself.
+        bool va_args_uses_paste_or_stringify = false;
     };
 
     struct ConditionalFrame {
@@ -62,9 +71,16 @@ private:
         std::unique_ptr<std::string> spliced_source;
         std::vector<PreprocessingToken> tokens;
         std::size_t position = 0;
+        // `#line` overrides. `line_offset` is added to a token's original
+        // `location.line` before it's reported by `__LINE__`.
+        // `file_override` (when non-empty) replaces `path` for `__FILE__`.
+        // The view points into `synthetic_lexeme_storage_`.
+        std::int64_t line_offset = 0;
+        std::string_view file_override;
     };
 
     void push_source(std::string path, std::string_view raw_source);
+    void init_predefined_macros();
 
     void process_directive(std::vector<PreprocessedToken>& out);
     void process_define();
@@ -76,6 +92,25 @@ private:
     void process_elifdef(bool invert);
     void process_else();
     void process_endif();
+    void process_pragma();
+    void process_line();
+    // `#error message` and `#warning message`: collect the rest of the
+    // directive line and emit it as a diagnostic of the matching severity.
+    // Text is taken verbatim (no macro expansion).
+    void process_error();
+    void process_warning();
+    // Build a DiagnosticLocation pointing at the current (next-to-consume)
+    // token, applying any active `#line` overrides. Falls back to the
+    // source path with line/column 0 when the stream is past EOF.
+    DiagnosticLocation current_diag_location() const;
+    // C99/C++11 `_Pragma("text")` operator: destringifies the argument and
+    // applies the same pragma logic as `#pragma`. Useful inside macros.
+    void apply_pragma_op(std::string_view literal_lexeme);
+    // C++26 `#embed`: reads the named resource via the VFS and emits its
+    // bytes as comma-separated `PreprocessingNumber` tokens straight into
+    // `out`. Argument macro expansion and `embed-parameter-seq` are not
+    // yet supported — only the bare header-name form.
+    void process_embed(std::vector<PreprocessedToken>& out);
     void skip_to_end_of_directive();
 
     bool outer_emitting() const;
@@ -128,9 +163,14 @@ private:
 
     static PreprocessedToken to_preprocessed(const PreprocessingToken& pp);
 
+    // `__has_cpp_attribute(name)` lookup table — returns the standard's
+    // version value for known attributes, 0 otherwise.
+    static std::int64_t has_cpp_attribute_value(std::string_view name);
+
     static constexpr std::size_t kMaxIncludeDepth = 200;
 
     VirtualFileSystem& file_system_;
+    Diagnostics& diagnostics_;
 
     // `all_sources_` is append-only: every loaded file lives until the
     // Preprocessor is destroyed, so string_views into spliced-source buffers
@@ -142,6 +182,10 @@ private:
 
     std::unordered_map<std::string_view, MacroDefinition> macros_;
     std::vector<ConditionalFrame> conditional_stack_;
+
+    // Paths flagged with `#pragma once`. When `#include` resolves to a path
+    // already in this set, the file is silently skipped.
+    std::unordered_set<std::string> pragma_once_paths_;
 
     // Storage for lexemes synthesized by `#` (stringify) and `##` (paste).
     // A deque is used so that string_views into the stored strings stay valid

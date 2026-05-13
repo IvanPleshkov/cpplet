@@ -1,0 +1,6 @@
+EndOfFile "" 6:1
+tests/unit/preprocessor/diag_malformed_define.in:1:8: error: macro name missing in '#define'
+tests/unit/preprocessor/diag_malformed_define.in:2:13: error: missing ')' in macro parameter list
+tests/unit/preprocessor/diag_malformed_define.in:3:7: error: macro name missing in '#undef'
+tests/unit/preprocessor/diag_malformed_define.in:4:6: error: expected line number after '#line'
+tests/unit/preprocessor/diag_malformed_define.in:5:7: error: expected line number after '#line'

@@ -7,7 +7,10 @@ ExpressionEvaluator::ExpressionEvaluator(Callbacks callbacks)
 
 bool ExpressionEvaluator::evaluate(const std::vector<PreprocessingToken>& expr_tokens) {
     const auto after_defined = substitute_defined(expr_tokens);
-    const auto after_expand = expand_macros(after_defined);
+    const auto after_has_include = substitute_has_include(after_defined);
+    const auto after_has_attr = substitute_has_cpp_attribute(after_has_include);
+    const auto after_has_embed = substitute_has_embed(after_has_attr);
+    const auto after_expand = expand_macros(after_has_embed);
     prepared_tokens_ = replace_unknown_identifiers(after_expand);
     cursor_ = 0;
     if (prepared_tokens_.empty()) return false;
@@ -52,6 +55,212 @@ std::vector<PreprocessingToken> ExpressionEvaluator::substitute_defined(
             }
         }
         out.push_back(tok);
+    }
+    return out;
+}
+
+namespace {
+
+// Find the matching close-paren index, assuming `start` points at `(`.
+// Returns `input.size()` if no match is found.
+std::size_t find_matching_paren(
+    const std::vector<PreprocessingToken>& input, std::size_t start) {
+    int depth = 0;
+    for (std::size_t i = start; i < input.size(); ++i) {
+        if (input[i].kind != PreprocessingTokenKind::Punctuator) continue;
+        if (input[i].lexeme == "(") ++depth;
+        else if (input[i].lexeme == ")") {
+            if (--depth == 0) return i;
+        }
+    }
+    return input.size();
+}
+
+}  // namespace
+
+std::vector<PreprocessingToken> ExpressionEvaluator::substitute_has_include(
+    const std::vector<PreprocessingToken>& input) const {
+    std::vector<PreprocessingToken> out;
+    out.reserve(input.size());
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const PreprocessingToken& tok = input[i];
+        const bool is_call = tok.kind == PreprocessingTokenKind::Identifier
+            && tok.lexeme == "__has_include"
+            && i + 1 < input.size()
+            && input[i + 1].kind == PreprocessingTokenKind::Punctuator
+            && input[i + 1].lexeme == "(";
+        if (!is_call) {
+            out.push_back(tok);
+            continue;
+        }
+        const std::size_t close = find_matching_paren(input, i + 1);
+        if (close >= input.size()) {
+            out.push_back(tok);
+            continue;
+        }
+        // Inner = [i+2, close). Determine header form.
+        std::int64_t result = 0;
+        if (callbacks_.has_include) {
+            const std::size_t first = i + 2;
+            const std::size_t last = close;  // exclusive
+            if (first < last) {
+                const PreprocessingToken& f = input[first];
+                // Quoted: a single StringLiteral.
+                if (last - first == 1
+                    && f.kind == PreprocessingTokenKind::StringLiteral
+                    && f.lexeme.size() >= 2
+                    && f.lexeme.front() == '"'
+                    && f.lexeme.back() == '"') {
+                    result = callbacks_.has_include(
+                        f.lexeme.substr(1, f.lexeme.size() - 2),
+                        /*is_quoted_form=*/true);
+                }
+                // HeaderName (rare here — the pp-lexer normally only mints
+                // HeaderName tokens in `#include` context — but tolerate it).
+                else if (last - first == 1
+                         && f.kind == PreprocessingTokenKind::HeaderName
+                         && f.lexeme.size() >= 2) {
+                    const bool quoted = f.lexeme.front() == '"';
+                    result = callbacks_.has_include(
+                        f.lexeme.substr(1, f.lexeme.size() - 2), quoted);
+                }
+                // Angled: starts with `<`, ends with `>`.
+                else if (f.kind == PreprocessingTokenKind::Punctuator
+                         && f.lexeme == "<"
+                         && input[last - 1].kind
+                                == PreprocessingTokenKind::Punctuator
+                         && input[last - 1].lexeme == ">") {
+                    std::string name;
+                    for (std::size_t k = first + 1; k + 1 < last; ++k) {
+                        name += input[k].lexeme;
+                    }
+                    synthetic_storage_.emplace_back(std::move(name));
+                    result = callbacks_.has_include(
+                        synthetic_storage_.back(), /*is_quoted_form=*/false);
+                }
+            }
+        }
+        synthetic_storage_.emplace_back(std::to_string(result));
+        PreprocessingToken replacement = tok;
+        replacement.kind = PreprocessingTokenKind::PreprocessingNumber;
+        replacement.lexeme = synthetic_storage_.back();
+        out.push_back(replacement);
+        i = close;  // loop ++i steps past `)`
+    }
+    return out;
+}
+
+std::vector<PreprocessingToken> ExpressionEvaluator::substitute_has_cpp_attribute(
+    const std::vector<PreprocessingToken>& input) const {
+    std::vector<PreprocessingToken> out;
+    out.reserve(input.size());
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const PreprocessingToken& tok = input[i];
+        const bool is_call = tok.kind == PreprocessingTokenKind::Identifier
+            && tok.lexeme == "__has_cpp_attribute"
+            && i + 1 < input.size()
+            && input[i + 1].kind == PreprocessingTokenKind::Punctuator
+            && input[i + 1].lexeme == "(";
+        if (!is_call) {
+            out.push_back(tok);
+            continue;
+        }
+        const std::size_t close = find_matching_paren(input, i + 1);
+        if (close >= input.size()) {
+            out.push_back(tok);
+            continue;
+        }
+        // Build "scope::name" or "name" from the tokens between `(` and `)`.
+        std::string attr_name;
+        for (std::size_t k = i + 2; k < close; ++k) {
+            attr_name += input[k].lexeme;
+        }
+        std::int64_t result = 0;
+        if (callbacks_.has_cpp_attribute && !attr_name.empty()) {
+            result = callbacks_.has_cpp_attribute(attr_name);
+        }
+        synthetic_storage_.emplace_back(std::to_string(result));
+        PreprocessingToken replacement = tok;
+        replacement.kind = PreprocessingTokenKind::PreprocessingNumber;
+        replacement.lexeme = synthetic_storage_.back();
+        out.push_back(replacement);
+        i = close;
+    }
+    return out;
+}
+
+std::vector<PreprocessingToken> ExpressionEvaluator::substitute_has_embed(
+    const std::vector<PreprocessingToken>& input) const {
+    std::vector<PreprocessingToken> out;
+    out.reserve(input.size());
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const PreprocessingToken& tok = input[i];
+        const bool is_call = tok.kind == PreprocessingTokenKind::Identifier
+            && tok.lexeme == "__has_embed"
+            && i + 1 < input.size()
+            && input[i + 1].kind == PreprocessingTokenKind::Punctuator
+            && input[i + 1].lexeme == "(";
+        if (!is_call) {
+            out.push_back(tok);
+            continue;
+        }
+        const std::size_t close = find_matching_paren(input, i + 1);
+        if (close >= input.size()) {
+            out.push_back(tok);
+            continue;
+        }
+        // Extract the header-name from the head of the argument; ignore any
+        // embed-parameter-seq that follows it. `__STDC_EMBED_NOT_FOUND__`
+        // (0) is the default.
+        std::int64_t result = 0;
+        if (callbacks_.has_embed) {
+            const std::size_t first = i + 2;
+            const std::size_t last = close;  // exclusive
+            if (first < last) {
+                const PreprocessingToken& f = input[first];
+                if (f.kind == PreprocessingTokenKind::StringLiteral
+                    && f.lexeme.size() >= 2
+                    && f.lexeme.front() == '"'
+                    && f.lexeme.back() == '"') {
+                    result = callbacks_.has_embed(
+                        f.lexeme.substr(1, f.lexeme.size() - 2),
+                        /*is_quoted_form=*/true);
+                } else if (f.kind == PreprocessingTokenKind::HeaderName
+                           && f.lexeme.size() >= 2) {
+                    const bool quoted = f.lexeme.front() == '"';
+                    result = callbacks_.has_embed(
+                        f.lexeme.substr(1, f.lexeme.size() - 2), quoted);
+                } else if (f.kind == PreprocessingTokenKind::Punctuator
+                           && f.lexeme == "<") {
+                    // Find the matching `>` within the arguments.
+                    std::size_t close_angle = first + 1;
+                    while (close_angle < last) {
+                        if (input[close_angle].kind
+                                == PreprocessingTokenKind::Punctuator
+                            && input[close_angle].lexeme == ">") {
+                            break;
+                        }
+                        ++close_angle;
+                    }
+                    if (close_angle < last) {
+                        std::string name;
+                        for (std::size_t k = first + 1; k < close_angle; ++k) {
+                            name += input[k].lexeme;
+                        }
+                        synthetic_storage_.emplace_back(std::move(name));
+                        result = callbacks_.has_embed(
+                            synthetic_storage_.back(),
+                            /*is_quoted_form=*/false);
+                    }
+                }
+            }
+        }
+        synthetic_storage_.emplace_back(std::to_string(result));
+        PreprocessingToken replacement = tok;
+        replacement.kind = PreprocessingTokenKind::PreprocessingNumber;
+        replacement.lexeme = synthetic_storage_.back();
+        out.push_back(replacement);
+        i = close;
     }
     return out;
 }

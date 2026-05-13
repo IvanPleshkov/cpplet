@@ -13,13 +13,16 @@
 
 namespace {
 
-std::vector<PreprocessingToken> tokenize_through_phase_3(const std::string& raw_source,
-                                                        std::string& spliced_storage) {
+std::vector<PreprocessingToken> tokenize_through_phase_3(
+    const std::string& raw_source,
+    std::string& spliced_storage,
+    Diagnostics& diagnostics,
+    std::string_view file_path) {
     SourceCharacterMapper mapper(raw_source);
     const std::string mapped_source = mapper.run();
     LineSplicer splicer(mapped_source);
     spliced_storage = splicer.run();
-    PreprocessingTokenLexer lexer(spliced_storage);
+    PreprocessingTokenLexer lexer(spliced_storage, diagnostics, file_path);
     return lexer.run();
 }
 
@@ -92,7 +95,8 @@ int Compiler::run() {
 
     std::string spliced_source;
     const std::vector<PreprocessingToken> tokens =
-        tokenize_through_phase_3(source_file->contents, spliced_source);
+        tokenize_through_phase_3(source_file->contents, spliced_source,
+                                 diagnostics_, input_path_);
 
     // TODO: phases 4-7 not yet implemented.
     std::fprintf(stderr,
@@ -100,6 +104,7 @@ int Compiler::run() {
                  "(read %zu bytes, %zu preprocessing tokens; pipeline incomplete)\n",
                  input_path_.c_str(), output_path_.c_str(),
                  source_file->contents.size(), tokens.size());
+    diagnostics_.emit_to(std::cerr);
     return 1;
 }
 
@@ -112,7 +117,8 @@ int Compiler::dump_pp_tokens() {
 
     std::string spliced_source;
     const std::vector<PreprocessingToken> tokens =
-        tokenize_through_phase_3(source_file->contents, spliced_source);
+        tokenize_through_phase_3(source_file->contents, spliced_source,
+                                 diagnostics_, input_path_);
 
     bool any_invalid = false;
     for (const PreprocessingToken& token : tokens) {
@@ -124,7 +130,8 @@ int Compiler::dump_pp_tokens() {
         std::cout << '\n';
         if (token.kind == PreprocessingTokenKind::Invalid) any_invalid = true;
     }
-    return any_invalid ? 1 : 0;
+    diagnostics_.emit_to(std::cerr);
+    return (any_invalid || diagnostics_.has_errors()) ? 1 : 0;
 }
 
 int Compiler::dump_preprocessed_tokens() {
@@ -135,6 +142,7 @@ int Compiler::dump_preprocessed_tokens() {
     }
 
     Preprocessor preprocessor(file_system_,
+                              diagnostics_,
                               std::move(source_file->path),
                               std::move(source_file->contents));
     const std::vector<PreprocessedToken> tokens = preprocessor.run();
@@ -146,7 +154,8 @@ int Compiler::dump_preprocessed_tokens() {
         std::cout << ' ' << token.location.line << ':' << token.location.column << '\n';
         if (token.kind == PreprocessedTokenKind::Invalid) any_invalid = true;
     }
-    return any_invalid ? 1 : 0;
+    diagnostics_.emit_to(std::cerr);
+    return (any_invalid || diagnostics_.has_errors()) ? 1 : 0;
 }
 
 namespace {
@@ -171,16 +180,18 @@ int Compiler::dump_escape_resolved_tokens() {
     }
 
     Preprocessor preprocessor(file_system_,
+                              diagnostics_,
                               std::move(source_file->path),
                               std::move(source_file->contents));
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
-    LiteralEscapeResolver resolver;
+    LiteralEscapeResolver resolver(diagnostics_, input_path_);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
 
     bool any_invalid = false;
     print_preprocessed_tokens(resolved, any_invalid);
-    return any_invalid ? 1 : 0;
+    diagnostics_.emit_to(std::cerr);
+    return (any_invalid || diagnostics_.has_errors()) ? 1 : 0;
 }
 
 int Compiler::dump_concatenated_tokens() {
@@ -191,19 +202,21 @@ int Compiler::dump_concatenated_tokens() {
     }
 
     Preprocessor preprocessor(file_system_,
+                              diagnostics_,
                               std::move(source_file->path),
                               std::move(source_file->contents));
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
-    LiteralEscapeResolver resolver;
+    LiteralEscapeResolver resolver(diagnostics_, input_path_);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
 
-    StringLiteralConcatenator concatenator;
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
     const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
 
     bool any_invalid = false;
     print_preprocessed_tokens(concatenated, any_invalid);
-    return any_invalid ? 1 : 0;
+    diagnostics_.emit_to(std::cerr);
+    return (any_invalid || diagnostics_.has_errors()) ? 1 : 0;
 }
 
 namespace {
@@ -383,13 +396,23 @@ void print_token_payload(std::ostream& out, const Token& token) {
             write_escaped(out, value);
         } else if constexpr (std::is_same_v<T, IntegerValue>) {
             out << ' ' << value.magnitude << " (";
-            if (value.is_unsigned) out << "unsigned ";
-            switch (value.width) {
-                case IntegerValue::Width::Int:      out << "int"; break;
-                case IntegerValue::Width::Long:     out << "long"; break;
-                case IntegerValue::Width::LongLong: out << "long long"; break;
+            // The C++23 `z`/`uz` family names its own types regardless of the
+            // unsigned bit position; print it that way for clarity.
+            if (value.width == IntegerValue::Width::SizeT) {
+                out << (value.is_unsigned ? "size_t" : "ptrdiff_t");
+            } else {
+                if (value.is_unsigned) out << "unsigned ";
+                switch (value.width) {
+                    case IntegerValue::Width::Int:      out << "int"; break;
+                    case IntegerValue::Width::Long:     out << "long"; break;
+                    case IntegerValue::Width::LongLong: out << "long long"; break;
+                    case IntegerValue::Width::SizeT:    break;  // handled above
+                }
             }
             out << ')';
+            if (!value.ud_suffix.empty()) {
+                out << " ud=" << value.ud_suffix;
+            }
         } else if constexpr (std::is_same_v<T, FloatingValue>) {
             char buffer[32];
             std::snprintf(buffer, sizeof(buffer), "%g", value.value);
@@ -398,8 +421,16 @@ void print_token_payload(std::ostream& out, const Token& token) {
                 case FloatingValue::Width::Double:     out << "double"; break;
                 case FloatingValue::Width::Float:      out << "float"; break;
                 case FloatingValue::Width::LongDouble: out << "long double"; break;
+                case FloatingValue::Width::Float16:    out << "float16_t"; break;
+                case FloatingValue::Width::Float32:    out << "float32_t"; break;
+                case FloatingValue::Width::Float64:    out << "float64_t"; break;
+                case FloatingValue::Width::Float128:   out << "float128_t"; break;
+                case FloatingValue::Width::BFloat16:   out << "bfloat16_t"; break;
             }
             out << ')';
+            if (!value.ud_suffix.empty()) {
+                out << " ud=" << value.ud_suffix;
+            }
         } else if constexpr (std::is_same_v<T, LiteralContent>) {
             switch (value.prefix) {
                 case LiteralPrefix::None:                          break;
@@ -410,6 +441,9 @@ void print_token_payload(std::ostream& out, const Token& token) {
             }
             out << ' ';
             write_escaped(out, value.content);
+            if (!value.ud_suffix.empty()) {
+                out << " ud=" << value.ud_suffix;
+            }
         }
     }, token.payload);
 }
@@ -424,17 +458,18 @@ int Compiler::dump_tokens() {
     }
 
     Preprocessor preprocessor(file_system_,
+                              diagnostics_,
                               std::move(source_file->path),
                               std::move(source_file->contents));
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
-    LiteralEscapeResolver resolver;
+    LiteralEscapeResolver resolver(diagnostics_, input_path_);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
 
-    StringLiteralConcatenator concatenator;
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
     const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
 
-    TokenLexer token_lexer;
+    TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     bool any_invalid = false;
@@ -444,5 +479,6 @@ int Compiler::dump_tokens() {
         std::cout << ' ' << token.location.line << ':' << token.location.column << '\n';
         if (token.kind == TokenKind::Invalid) any_invalid = true;
     }
-    return any_invalid ? 1 : 0;
+    diagnostics_.emit_to(std::cerr);
+    return (any_invalid || diagnostics_.has_errors()) ? 1 : 0;
 }

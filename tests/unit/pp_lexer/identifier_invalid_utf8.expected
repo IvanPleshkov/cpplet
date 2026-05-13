@@ -3,3 +3,4 @@ Invalid "€" 1:2
 Identifier "b" 1:3
 Newline "\n" 1:4
 EndOfFile "" 2:1 start ws
+tests/unit/pp_lexer/identifier_invalid_utf8.in:1:2: error: stray character 0x80 in source

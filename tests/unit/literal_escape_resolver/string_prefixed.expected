@@ -1,2 +1,2 @@
-StringLiteral "L\"line\n\"" 1:1
+StringLiteral "L\"l\x00\x00\x00i\x00\x00\x00n\x00\x00\x00e\x00\x00\x00\n\x00\x00\x00\"" 1:1
 EndOfFile "" 2:1

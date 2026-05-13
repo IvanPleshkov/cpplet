@@ -1,0 +1,19 @@
+#if __has_cpp_attribute(nodiscard) >= 201907L
+int has_nodiscard_v2;
+#endif
+#if __has_cpp_attribute(deprecated)
+int has_deprecated;
+#endif
+#if __has_cpp_attribute(maybe_unused) && __has_cpp_attribute(fallthrough)
+int has_both;
+#endif
+#if __has_cpp_attribute(no_such_attr)
+int has_nosuch;
+#else
+int no_nosuch;
+#endif
+#if __has_cpp_attribute(gnu::pure)
+int has_gnu_pure;
+#else
+int no_gnu_pure;
+#endif

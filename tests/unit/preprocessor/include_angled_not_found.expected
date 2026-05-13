@@ -2,3 +2,4 @@ Identifier "int" 2:1
 Identifier "x" 2:5
 Punctuator ";" 2:6
 EndOfFile "" 3:1
+tests/unit/preprocessor/include_angled_not_found.in: error: '#include <missing.h>' file not found

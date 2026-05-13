@@ -1,0 +1,10 @@
+Identifier "int" 2:1
+Identifier "b_body" 2:5
+Punctuator ";" 2:11
+Identifier "int" 3:1
+Identifier "a_body" 3:5
+Punctuator ";" 3:11
+Identifier "int" 3:1
+Identifier "root" 3:5
+Punctuator ";" 3:9
+EndOfFile "" 4:1

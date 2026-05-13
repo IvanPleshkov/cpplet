@@ -1,0 +1,8 @@
+#warning Just a warning
+int a;
+#error This is bad
+int b;
+#if 0
+#error This should not fire
+#endif
+int c;

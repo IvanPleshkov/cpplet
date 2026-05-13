@@ -11,6 +11,11 @@ std::optional<VirtualFileSystem::File> read_path(const std::filesystem::path& pa
     if (!file) return std::nullopt;
     std::ostringstream buffer;
     buffer << file.rdbuf();
+    // Return the path in its natural resolved form (relative when the input
+    // was relative, absolute when the input was absolute). Callers that need
+    // canonicalisation — e.g. the preprocessor's `#pragma once` set — apply
+    // it explicitly, so diagnostic output stays free of absolute paths in
+    // golden tests.
     return VirtualFileSystem::File{path.string(), buffer.str()};
 }
 

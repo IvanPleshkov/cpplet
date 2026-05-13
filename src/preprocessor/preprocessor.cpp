@@ -4,13 +4,100 @@
 #include "preprocessor/expression_evaluator.h"
 
 #include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <filesystem>
+#include <system_error>
 #include <utility>
 
+namespace {
+
+// Normalise a path so different spellings of the same file collide in
+// `pragma_once_paths_`. We use `weakly_canonical` so paths that don't (yet)
+// exist on disk still get `.`/`..` resolved.
+std::string canonicalise_for_pragma_once(std::string_view path) {
+    std::error_code ec;
+    std::filesystem::path canonical =
+        std::filesystem::weakly_canonical(std::filesystem::path(path), ec);
+    if (ec || canonical.empty()) return std::string(path);
+    return canonical.string();
+}
+
+}  // namespace
+
 Preprocessor::Preprocessor(VirtualFileSystem& file_system,
+                           Diagnostics& diagnostics,
                            std::string root_path,
                            std::string root_raw_source)
-    : file_system_(file_system) {
+    : file_system_(file_system), diagnostics_(diagnostics) {
+    init_predefined_macros();
     push_source(std::move(root_path), root_raw_source);
+}
+
+void Preprocessor::init_predefined_macros() {
+    // Names and replacement bodies live in `synthetic_lexeme_storage_`
+    // (deque<string>) so that string_views into them stay valid as the
+    // storage grows during normal preprocessing.
+    auto stable = [this](std::string value) -> std::string_view {
+        synthetic_lexeme_storage_.emplace_back(std::move(value));
+        return synthetic_lexeme_storage_.back();
+    };
+    auto add = [&](std::string_view name,
+                   std::string body,
+                   PreprocessingTokenKind kind) {
+        const std::string_view stable_name = stable(std::string(name));
+        const std::string_view stable_body = stable(std::move(body));
+        PreprocessingToken body_tok;
+        body_tok.kind = kind;
+        body_tok.lexeme = stable_body;
+        MacroDefinition def;
+        def.is_function_like = false;
+        def.replacement.push_back(body_tok);
+        macros_[stable_name] = std::move(def);
+    };
+
+    // C++23 language version. The standard-mandated value once C++23 is
+    // formally published is 202302L; we use that here.
+    add("__cplusplus",      "202302L", PreprocessingTokenKind::PreprocessingNumber);
+    add("__STDC_HOSTED__",  "1",       PreprocessingTokenKind::PreprocessingNumber);
+    // Some standard-library headers gate on these; conservative defaults.
+    add("__STDC__",         "1",       PreprocessingTokenKind::PreprocessingNumber);
+    add("__STDCPP_DEFAULT_NEW_ALIGNMENT__",
+        "16",
+        PreprocessingTokenKind::PreprocessingNumber);
+    // `__has_embed` result constants per [cpp.embed].
+    add("__STDC_EMBED_NOT_FOUND__", "0", PreprocessingTokenKind::PreprocessingNumber);
+    add("__STDC_EMBED_FOUND__",     "1", PreprocessingTokenKind::PreprocessingNumber);
+    add("__STDC_EMBED_EMPTY__",     "2", PreprocessingTokenKind::PreprocessingNumber);
+
+    // __DATE__ / __TIME__ — current build time formatted per [cpp.predefined].
+    // Non-reproducible builds; we can later add a SOURCE_DATE_EPOCH-style
+    // override if needed.
+    {
+        const std::time_t now = std::time(nullptr);
+        std::tm tm_buf{};
+#if defined(_WIN32)
+        localtime_s(&tm_buf, &now);
+#else
+        localtime_r(&now, &tm_buf);
+#endif
+        char date_buf[16];
+        char time_buf[16];
+        std::strftime(date_buf, sizeof(date_buf), "%b %e %Y", &tm_buf);
+        std::strftime(time_buf, sizeof(time_buf), "%H:%M:%S", &tm_buf);
+        add("__DATE__",
+            std::string("\"") + date_buf + "\"",
+            PreprocessingTokenKind::StringLiteral);
+        add("__TIME__",
+            std::string("\"") + time_buf + "\"",
+            PreprocessingTokenKind::StringLiteral);
+    }
+
+    // __LINE__ and __FILE__ are emitted directly by `expand_at_to_pp` so
+    // they pick up the *use-site* location. Insert empty MacroDefinitions
+    // here just so `defined(__LINE__)` / `defined(__FILE__)` report true.
+    macros_[stable("__LINE__")] = MacroDefinition{};
+    macros_[stable("__FILE__")] = MacroDefinition{};
 }
 
 Preprocessor::Source& Preprocessor::top() {
@@ -32,7 +119,9 @@ void Preprocessor::push_source(std::string path, std::string_view raw_source) {
     const std::string mapped = mapper.run();
     LineSplicer splicer(mapped);
     *source.spliced_source = splicer.run();
-    PreprocessingTokenLexer lexer(*source.spliced_source);
+    PreprocessingTokenLexer lexer(*source.spliced_source,
+                                  diagnostics_,
+                                  source.path);
     source.tokens = lexer.run();
 
     all_sources_.push_back(std::move(source));
@@ -115,11 +204,15 @@ void Preprocessor::process_if() {
 
 void Preprocessor::process_elif() {
     if (conditional_stack_.empty()) {
+        diagnostics_.error(current_diag_location(),
+                           "'#elif' without matching '#if'");
         skip_to_end_of_directive();
         return;
     }
     ConditionalFrame& frame = conditional_stack_.back();
     if (frame.seen_else) {
+        diagnostics_.error(current_diag_location(),
+                           "'#elif' after '#else'");
         skip_to_end_of_directive();
         return;
     }
@@ -136,12 +229,17 @@ void Preprocessor::process_elif() {
 void Preprocessor::process_elifdef(bool invert) {
     // C++23 `#elifdef NAME` is shorthand for `#elif defined(NAME)`;
     // `#elifndef NAME` is shorthand for `#elif !defined(NAME)`.
+    const char* dir = invert ? "'#elifndef'" : "'#elifdef'";
     if (conditional_stack_.empty()) {
+        diagnostics_.error(current_diag_location(),
+                           std::string(dir) + " without matching '#if'");
         skip_to_end_of_directive();
         return;
     }
     ConditionalFrame& frame = conditional_stack_.back();
     if (frame.seen_else) {
+        diagnostics_.error(current_diag_location(),
+                           std::string(dir) + " after '#else'");
         skip_to_end_of_directive();
         return;
     }
@@ -165,11 +263,15 @@ void Preprocessor::process_elifdef(bool invert) {
 
 void Preprocessor::process_else() {
     if (conditional_stack_.empty()) {
+        diagnostics_.error(current_diag_location(),
+                           "'#else' without matching '#if'");
         skip_to_end_of_directive();
         return;
     }
     ConditionalFrame& frame = conditional_stack_.back();
     if (frame.seen_else) {
+        diagnostics_.error(current_diag_location(),
+                           "duplicate '#else'");
         skip_to_end_of_directive();
         return;
     }
@@ -182,6 +284,9 @@ void Preprocessor::process_else() {
 void Preprocessor::process_endif() {
     if (!conditional_stack_.empty()) {
         conditional_stack_.pop_back();
+    } else {
+        diagnostics_.error(current_diag_location(),
+                           "'#endif' without matching '#if'");
     }
     skip_to_end_of_directive();
 }
@@ -220,9 +325,45 @@ bool Preprocessor::evaluate_directive_expression() {
             std::unordered_set<std::string_view> disabled;
             expand_at_to_pp(tokens, position, disabled, out);
         };
+    callbacks.has_include =
+        [this](std::string_view name, bool is_quoted_form) -> std::int64_t {
+            const std::string_view including_path = top().path;
+            return file_system_.resolve_include(
+                       name, is_quoted_form, including_path).has_value()
+                       ? 1 : 0;
+        };
+    callbacks.has_cpp_attribute = &Preprocessor::has_cpp_attribute_value;
+    callbacks.has_embed =
+        [this](std::string_view name, bool is_quoted_form) -> std::int64_t {
+            const std::string_view including_path = top().path;
+            auto resolved = file_system_.resolve_include(
+                name, is_quoted_form, including_path);
+            if (!resolved) return 0;             // __STDC_EMBED_NOT_FOUND__
+            if (resolved->contents.empty()) return 2;  // __STDC_EMBED_EMPTY__
+            return 1;                            // __STDC_EMBED_FOUND__
+        };
 
     ExpressionEvaluator evaluator(std::move(callbacks));
     return evaluator.evaluate(expression_tokens);
+}
+
+std::int64_t Preprocessor::has_cpp_attribute_value(std::string_view name) {
+    // Values from the C++ standard [tab:cpp.attr] (year + month of the
+    // paper that introduced the attribute). Vendor-scoped attributes
+    // (`gnu::...`, `clang::...`) are reported as 0 — the standard reserves
+    // those for implementations to populate as they see fit, and our lexer
+    // doesn't yet implement any attribute semantics.
+    if (name == "carries_dependency") return 200809L;
+    if (name == "noreturn")           return 200809L;
+    if (name == "deprecated")         return 201309L;
+    if (name == "fallthrough")        return 201603L;
+    if (name == "maybe_unused")       return 201603L;
+    if (name == "nodiscard")          return 201907L;  // with reason (C++20)
+    if (name == "likely")             return 201803L;
+    if (name == "unlikely")           return 201803L;
+    if (name == "no_unique_address")  return 201803L;
+    if (name == "assume")             return 202207L;
+    return 0;
 }
 
 void Preprocessor::process_undef() {
@@ -230,6 +371,9 @@ void Preprocessor::process_undef() {
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier) {
         macros_.erase(s.tokens[s.position].lexeme);
+    } else {
+        diagnostics_.error(current_diag_location(),
+                           "macro name missing in '#undef'");
     }
     skip_to_end_of_directive();
 }
@@ -238,6 +382,8 @@ void Preprocessor::process_define() {
     Source& s = top();
     if (s.position >= s.tokens.size()
         || s.tokens[s.position].kind != PreprocessingTokenKind::Identifier) {
+        diagnostics_.error(current_diag_location(),
+                           "macro name missing in '#define'");
         skip_to_end_of_directive();
         return;
     }
@@ -256,7 +402,7 @@ void Preprocessor::process_define() {
         definition.is_function_like = true;
         ++s.position;  // consume "("
 
-        // Parse parameter list: <empty> | NAME ("," NAME)*
+        // Parse parameter list: <empty> | NAME ("," NAME)* (",")? "..."?
         bool expect_name = true;
         while (s.position < s.tokens.size()) {
             const PreprocessingToken& tok = s.tokens[s.position];
@@ -266,7 +412,26 @@ void Preprocessor::process_define() {
             }
             if (tok.kind == PreprocessingTokenKind::Newline
                 || tok.kind == PreprocessingTokenKind::EndOfFile) {
-                // Malformed; bail out.
+                diagnostics_.error(current_diag_location(),
+                    "missing ')' in macro parameter list");
+                skip_to_end_of_directive();
+                return;
+            }
+            // C99/C++20 variadic marker `...`. Allowed at the start of the
+            // list (`M(...)`) or right after a comma (`M(a, ...)`); must be
+            // immediately followed by `)`.
+            if (expect_name && tok.kind == PreprocessingTokenKind::Punctuator
+                && tok.lexeme == "...") {
+                definition.is_variadic = true;
+                ++s.position;
+                if (s.position < s.tokens.size()
+                    && s.tokens[s.position].kind == PreprocessingTokenKind::Punctuator
+                    && s.tokens[s.position].lexeme == ")") {
+                    ++s.position;
+                    break;
+                }
+                diagnostics_.error(current_diag_location(),
+                    "expected ')' after '...' in macro parameter list");
                 skip_to_end_of_directive();
                 return;
             }
@@ -283,6 +448,8 @@ void Preprocessor::process_define() {
                 continue;
             }
             // Unexpected token in parameter list.
+            diagnostics_.error(current_diag_location(),
+                "unexpected token in macro parameter list");
             skip_to_end_of_directive();
             return;
         }
@@ -299,12 +466,16 @@ void Preprocessor::process_define() {
         ++s.position;
     }
 
-    // Determine which parameters are used adjacent to `#` or `##`; those args
-    // must not be pre-expanded at the use site.
+    // Determine which parameters (and __VA_ARGS__) are used adjacent to `#`
+    // or `##`; those arguments must not be pre-expanded at the use site.
     if (definition.is_function_like) {
         definition.param_uses_paste_or_stringify.assign(
             definition.parameters.size(), false);
         const auto mark = [&](std::string_view name_to_mark) {
+            if (definition.is_variadic && name_to_mark == "__VA_ARGS__") {
+                definition.va_args_uses_paste_or_stringify = true;
+                return;
+            }
             const auto pit = std::find(definition.parameters.begin(),
                                        definition.parameters.end(),
                                        name_to_mark);
@@ -341,28 +512,103 @@ void Preprocessor::process_define() {
 
 void Preprocessor::process_include() {
     Source& s = top();
-    if (s.position >= s.tokens.size()
-        || s.tokens[s.position].kind != PreprocessingTokenKind::HeaderName) {
-        // Malformed or macro-driven include; not supported in 4.4.
+
+    // Two paths to a header name:
+    //  (a) The pp-lexer already produced a HeaderName token because the
+    //      directive read like `#include "foo.h"` or `#include <foo.h>`.
+    //  (b) "Computed include" per [cpp.include]: the tokens after `#include`
+    //      go through macro expansion, and the result must look like one of
+    //      the header-name forms after expansion.
+    std::string_view name;
+    bool is_quoted_form = false;
+    bool got_header_name = false;
+
+    if (s.position < s.tokens.size()
+        && s.tokens[s.position].kind == PreprocessingTokenKind::HeaderName) {
+        const PreprocessingToken header_name_token = s.tokens[s.position];
+        ++s.position;
         skip_to_end_of_directive();
+        if (header_name_token.lexeme.size() < 2) return;
+        is_quoted_form = (header_name_token.lexeme.front() == '"');
+        name = header_name_token.lexeme.substr(
+            1, header_name_token.lexeme.size() - 2);
+        got_header_name = true;
+    } else {
+        // Collect the rest of the directive line.
+        std::vector<PreprocessingToken> directive_tokens;
+        while (s.position < s.tokens.size()
+               && s.tokens[s.position].kind != PreprocessingTokenKind::Newline
+               && s.tokens[s.position].kind != PreprocessingTokenKind::EndOfFile) {
+            directive_tokens.push_back(s.tokens[s.position]);
+            ++s.position;
+        }
+        if (s.position < s.tokens.size()
+            && s.tokens[s.position].kind == PreprocessingTokenKind::Newline) {
+            ++s.position;
+        }
+
+        // Macro-expand the collected tokens.
+        std::vector<PreprocessingToken> expanded;
+        std::size_t p = 0;
+        while (p < directive_tokens.size()) {
+            std::unordered_set<std::string_view> disabled;
+            expand_at_to_pp(directive_tokens, p, disabled, expanded);
+        }
+
+        // Quoted form: a single StringLiteral whose lexeme is `"...".`
+        if (expanded.size() == 1
+            && expanded[0].kind == PreprocessingTokenKind::StringLiteral
+            && expanded[0].lexeme.size() >= 2
+            && expanded[0].lexeme.front() == '"'
+            && expanded[0].lexeme.back() == '"') {
+            const std::string_view lex = expanded[0].lexeme;
+            name = lex.substr(1, lex.size() - 2);
+            is_quoted_form = true;
+            got_header_name = true;
+        }
+        // Angled form: first token `<`, last token `>`. Concatenate the
+        // lexemes of everything between them without spaces — typical header
+        // paths (e.g. `<boost/algorithm/string.hpp>`) tokenize to a sequence
+        // of identifiers and punctuators whose lexemes glue back to the
+        // original spelling.
+        else if (expanded.size() >= 2
+                 && expanded.front().kind == PreprocessingTokenKind::Punctuator
+                 && expanded.front().lexeme == "<"
+                 && expanded.back().kind == PreprocessingTokenKind::Punctuator
+                 && expanded.back().lexeme == ">") {
+            std::string angled;
+            for (std::size_t i = 1; i + 1 < expanded.size(); ++i) {
+                angled += expanded[i].lexeme;
+            }
+            synthetic_lexeme_storage_.emplace_back(std::move(angled));
+            name = synthetic_lexeme_storage_.back();
+            is_quoted_form = false;
+            got_header_name = true;
+        }
+    }
+
+    if (!got_header_name) return;
+
+    const std::string_view including_path = top().path;
+    auto resolved = file_system_.resolve_include(name, is_quoted_form, including_path);
+    if (!resolved) {
+        DiagnosticLocation loc;
+        loc.file = std::string(including_path);
+        std::string spelling;
+        spelling.reserve(name.size() + 2);
+        spelling += is_quoted_form ? '"' : '<';
+        spelling.append(name);
+        spelling += is_quoted_form ? '"' : '>';
+        diagnostics_.error(std::move(loc),
+                           "'#include " + spelling + "' file not found");
         return;
     }
 
-    const PreprocessingToken header_name_token = s.tokens[s.position];
-    ++s.position;
-    skip_to_end_of_directive();
-
-    if (header_name_token.lexeme.size() < 2) return;
-
-    const bool is_quoted_form = (header_name_token.lexeme.front() == '"');
-    const std::string_view name =
-        header_name_token.lexeme.substr(1, header_name_token.lexeme.size() - 2);
-    const std::string_view including_path = top().path;
-
-    auto resolved = file_system_.resolve_include(name, is_quoted_form, including_path);
-    if (!resolved) {
-        // TODO: emit a diagnostic. For now silently skip the directive so
-        // golden tests still have stable output.
+    // `#pragma once`: skip this include if the resolved file has already
+    // marked itself as include-once. We canonicalise before lookup so the
+    // same file referenced via two different spellings still collides.
+    if (pragma_once_paths_.count(
+            canonicalise_for_pragma_once(resolved->path))) {
         return;
     }
 
@@ -435,8 +681,310 @@ void Preprocessor::process_directive(std::vector<PreprocessedToken>& out) {
         process_undef();
     } else if (name == "include") {
         process_include();
+    } else if (name == "embed") {
+        process_embed(out);
+    } else if (name == "pragma") {
+        process_pragma();
+    } else if (name == "line") {
+        process_line();
+    } else if (name == "error") {
+        process_error();
+    } else if (name == "warning") {
+        process_warning();
     } else {
+        diagnostics_.error(current_diag_location(),
+                           "unknown preprocessing directive '#" +
+                               std::string(name) + "'");
         skip_to_end_of_directive();
+    }
+}
+
+namespace {
+
+// Pulls everything from the current position to the end of the directive
+// line as a flat string, separating tokens with a single space whenever the
+// pp-lexer saw whitespace between them. Used by `#error` and `#warning`.
+std::string collect_directive_text(
+    const std::vector<PreprocessingToken>& tokens,
+    std::size_t& position) {
+    std::string out;
+    bool first = true;
+    while (position < tokens.size()
+           && tokens[position].kind != PreprocessingTokenKind::Newline
+           && tokens[position].kind != PreprocessingTokenKind::EndOfFile) {
+        const auto& tok = tokens[position];
+        if (!first && tok.has_leading_space) out += ' ';
+        first = false;
+        out.append(tok.lexeme);
+        ++position;
+    }
+    if (position < tokens.size()
+        && tokens[position].kind == PreprocessingTokenKind::Newline) {
+        ++position;
+    }
+    return out;
+}
+
+}  // namespace
+
+DiagnosticLocation Preprocessor::current_diag_location() const {
+    const Source& s = top();
+    DiagnosticLocation loc;
+    loc.file = s.file_override.empty()
+        ? std::string(s.path)
+        : std::string(s.file_override);
+    if (s.position < s.tokens.size()) {
+        const auto& tok = s.tokens[s.position];
+        loc.line = static_cast<std::uint32_t>(
+            static_cast<std::int64_t>(tok.location.line) + s.line_offset);
+        loc.column = tok.location.column;
+    }
+    return loc;
+}
+
+void Preprocessor::process_error() {
+    Source& s = top();
+    DiagnosticLocation loc = current_diag_location();
+    std::string message = collect_directive_text(s.tokens, s.position);
+    if (message.empty()) message = "#error";
+    diagnostics_.error(std::move(loc), std::move(message));
+}
+
+void Preprocessor::process_warning() {
+    Source& s = top();
+    DiagnosticLocation loc = current_diag_location();
+    std::string message = collect_directive_text(s.tokens, s.position);
+    if (message.empty()) message = "#warning";
+    diagnostics_.warning(std::move(loc), std::move(message));
+}
+
+void Preprocessor::process_line() {
+    Source& s = top();
+    // The `#` and `line` identifier already consumed by process_directive.
+    // The first arg shares the directive's line, so its location pins L.
+    if (s.position >= s.tokens.size()
+        || s.tokens[s.position].kind == PreprocessingTokenKind::Newline
+        || s.tokens[s.position].kind == PreprocessingTokenKind::EndOfFile) {
+        diagnostics_.error(current_diag_location(),
+                           "expected line number after '#line'");
+        skip_to_end_of_directive();
+        return;
+    }
+    const std::int64_t directive_line =
+        static_cast<std::int64_t>(s.tokens[s.position].location.line);
+
+    if (s.tokens[s.position].kind
+            != PreprocessingTokenKind::PreprocessingNumber) {
+        diagnostics_.error(current_diag_location(),
+                           "expected line number after '#line'");
+        skip_to_end_of_directive();
+        return;
+    }
+    // Parse a decimal integer from the pp-number lexeme. Any trailing
+    // letters/suffixes are ignored; bare `#line N` is the practical form.
+    std::int64_t new_line = 0;
+    for (char c : s.tokens[s.position].lexeme) {
+        if (c < '0' || c > '9') break;
+        new_line = new_line * 10 + (c - '0');
+    }
+    ++s.position;
+
+    // Optional `"file"` string literal.
+    std::string_view new_file;
+    if (s.position < s.tokens.size()
+        && s.tokens[s.position].kind == PreprocessingTokenKind::StringLiteral) {
+        const PreprocessingToken file_tok = s.tokens[s.position];
+        ++s.position;
+        if (file_tok.lexeme.size() >= 2
+            && file_tok.lexeme.front() == '"'
+            && file_tok.lexeme.back() == '"') {
+            synthetic_lexeme_storage_.emplace_back(std::string(
+                file_tok.lexeme.substr(1, file_tok.lexeme.size() - 2)));
+            new_file = synthetic_lexeme_storage_.back();
+        }
+    }
+    skip_to_end_of_directive();
+
+    // Compute the offset so the *next* original line (directive_line + 1)
+    // is reported as `new_line`.
+    s.line_offset = new_line - directive_line - 1;
+    if (!new_file.empty()) {
+        s.file_override = new_file;
+    }
+}
+
+void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
+    Source& s = top();
+
+    // Two paths to the header-name (matching `process_include`):
+    //  (a) The pp-lexer produced a HeaderName token (literal `"..."` or
+    //      `<...>` form).
+    //  (b) Computed form `#embed MACRO ...` — collect the rest of the line,
+    //      macro-expand, and parse a header form at the *start* of the
+    //      expansion (the `embed-parameter-seq` can follow the header and
+    //      is silently ignored for now).
+    std::string_view name;
+    bool is_quoted_form = false;
+    bool got_header_name = false;
+    SourceLocation directive_loc{};
+    if (s.position < s.tokens.size()) {
+        directive_loc = s.tokens[s.position].location;
+    }
+
+    if (s.position < s.tokens.size()
+        && s.tokens[s.position].kind == PreprocessingTokenKind::HeaderName
+        && s.tokens[s.position].lexeme.size() >= 2) {
+        const PreprocessingToken header_token = s.tokens[s.position];
+        ++s.position;
+        is_quoted_form = (header_token.lexeme.front() == '"');
+        name = header_token.lexeme.substr(
+            1, header_token.lexeme.size() - 2);
+        got_header_name = true;
+        skip_to_end_of_directive();
+    } else {
+        // Collect the rest of the directive line.
+        std::vector<PreprocessingToken> directive_tokens;
+        while (s.position < s.tokens.size()
+               && s.tokens[s.position].kind != PreprocessingTokenKind::Newline
+               && s.tokens[s.position].kind != PreprocessingTokenKind::EndOfFile) {
+            directive_tokens.push_back(s.tokens[s.position]);
+            ++s.position;
+        }
+        if (s.position < s.tokens.size()
+            && s.tokens[s.position].kind == PreprocessingTokenKind::Newline) {
+            ++s.position;
+        }
+
+        // Macro-expand.
+        std::vector<PreprocessingToken> expanded;
+        std::size_t p = 0;
+        while (p < directive_tokens.size()) {
+            std::unordered_set<std::string_view> disabled;
+            expand_at_to_pp(directive_tokens, p, disabled, expanded);
+        }
+
+        // Quoted form at start: a single StringLiteral `"..."`.
+        if (!expanded.empty()
+            && expanded[0].kind == PreprocessingTokenKind::StringLiteral
+            && expanded[0].lexeme.size() >= 2
+            && expanded[0].lexeme.front() == '"'
+            && expanded[0].lexeme.back() == '"') {
+            const std::string_view lex = expanded[0].lexeme;
+            name = lex.substr(1, lex.size() - 2);
+            is_quoted_form = true;
+            got_header_name = true;
+        }
+        // Angled form at start: `<` ... `>`. Find the first `>` after the
+        // opening `<` and concatenate the lexemes between them.
+        else if (!expanded.empty()
+                 && expanded[0].kind == PreprocessingTokenKind::Punctuator
+                 && expanded[0].lexeme == "<") {
+            std::size_t close = 1;
+            while (close < expanded.size()) {
+                if (expanded[close].kind == PreprocessingTokenKind::Punctuator
+                    && expanded[close].lexeme == ">") {
+                    break;
+                }
+                ++close;
+            }
+            if (close < expanded.size()) {
+                std::string angled;
+                for (std::size_t k = 1; k < close; ++k) {
+                    angled += expanded[k].lexeme;
+                }
+                synthetic_lexeme_storage_.emplace_back(std::move(angled));
+                name = synthetic_lexeme_storage_.back();
+                is_quoted_form = false;
+                got_header_name = true;
+            }
+        }
+    }
+
+    if (!got_header_name) return;
+
+    auto resolved = file_system_.resolve_include(
+        name, is_quoted_form, top().path);
+    if (!resolved) {
+        DiagnosticLocation loc;
+        loc.file = std::string(top().path);
+        loc.line = directive_loc.line;
+        loc.column = directive_loc.column;
+        std::string spelling;
+        spelling.reserve(name.size() + 2);
+        spelling += is_quoted_form ? '"' : '<';
+        spelling.append(name);
+        spelling += is_quoted_form ? '"' : '>';
+        diagnostics_.error(std::move(loc),
+                           "'#embed " + spelling + "' file not found");
+        return;
+    }
+
+    const std::string& bytes = resolved->contents;
+    bool first = true;
+    for (unsigned char b : bytes) {
+        if (!first) {
+            PreprocessedToken comma;
+            comma.kind = PreprocessedTokenKind::Punctuator;
+            comma.lexeme = ",";
+            comma.location = directive_loc;
+            out.push_back(comma);
+        }
+        first = false;
+        synthetic_lexeme_storage_.emplace_back(std::to_string(b));
+        PreprocessedToken num;
+        num.kind = PreprocessedTokenKind::PreprocessingNumber;
+        num.lexeme = synthetic_lexeme_storage_.back();
+        num.location = directive_loc;
+        out.push_back(num);
+    }
+}
+
+void Preprocessor::process_pragma() {
+    Source& s = top();
+    // Only `#pragma once` is honoured; everything else is silently dropped.
+    if (s.position < s.tokens.size()
+        && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier
+        && s.tokens[s.position].lexeme == "once") {
+        pragma_once_paths_.insert(canonicalise_for_pragma_once(s.path));
+    }
+    skip_to_end_of_directive();
+}
+
+void Preprocessor::apply_pragma_op(std::string_view literal_lexeme) {
+    // Find the opening quote (skip any encoding prefix like `L`, `u`, `U`,
+    // `u8`). Bail on a malformed literal.
+    std::size_t i = 0;
+    while (i < literal_lexeme.size() && literal_lexeme[i] != '"') ++i;
+    if (i >= literal_lexeme.size()) return;
+    ++i;  // past opening `"`
+    if (literal_lexeme.size() < 2 || literal_lexeme.back() != '"') return;
+    const std::string_view inside =
+        literal_lexeme.substr(i, literal_lexeme.size() - 1 - i);
+
+    // Destringification per [cpp.pragma.op]/3: only `\\` -> `\` and
+    // `\"` -> `"`; other characters are copied verbatim.
+    std::string body;
+    body.reserve(inside.size());
+    for (std::size_t k = 0; k < inside.size(); ++k) {
+        if (inside[k] == '\\' && k + 1 < inside.size()
+            && (inside[k + 1] == '\\' || inside[k + 1] == '"')) {
+            body += inside[k + 1];
+            ++k;
+            continue;
+        }
+        body += inside[k];
+    }
+
+    // Trim leading whitespace then dispatch the same way `#pragma` would.
+    // We only honour `once` today; everything else is silently dropped.
+    std::size_t b = 0;
+    while (b < body.size() && (body[b] == ' ' || body[b] == '\t')) ++b;
+    if (body.compare(b, 4, "once") == 0) {
+        const std::size_t after = b + 4;
+        if (after == body.size() || body[after] == ' '
+            || body[after] == '\t') {
+            pragma_once_paths_.insert(canonicalise_for_pragma_once(top().path));
+        }
     }
 }
 
@@ -582,6 +1130,81 @@ void Preprocessor::expand_at_to_pp(
         return;
     }
 
+    // Location-sensitive predefined macros expand to literals derived from
+    // the use site, not from a fixed replacement list, so they're handled
+    // here directly instead of going through the macro table body.
+    if (trigger.lexeme == "__LINE__") {
+        const std::int64_t reported =
+            static_cast<std::int64_t>(trigger.location.line)
+            + top().line_offset;
+        synthetic_lexeme_storage_.emplace_back(std::to_string(reported));
+        PreprocessingToken replacement = trigger;
+        replacement.kind = PreprocessingTokenKind::PreprocessingNumber;
+        replacement.lexeme = synthetic_lexeme_storage_.back();
+        out.push_back(replacement);
+        ++position;
+        return;
+    }
+    if (trigger.lexeme == "__FILE__") {
+        const std::string_view name = top().file_override.empty()
+            ? std::string_view(top().path)
+            : top().file_override;
+        std::string lit = "\"";
+        for (char c : name) {
+            if (c == '\\' || c == '"') lit += '\\';
+            lit += c;
+        }
+        lit += "\"";
+        synthetic_lexeme_storage_.emplace_back(std::move(lit));
+        PreprocessingToken replacement = trigger;
+        replacement.kind = PreprocessingTokenKind::StringLiteral;
+        replacement.lexeme = synthetic_lexeme_storage_.back();
+        out.push_back(replacement);
+        ++position;
+        return;
+    }
+
+    // C99/C++11 `_Pragma("...")` operator. Acts like an inline `#pragma`
+    // whose body comes from the destringified literal. The whole call site
+    // produces no output tokens.
+    if (trigger.lexeme == "_Pragma") {
+        std::size_t lookahead = position + 1;
+        while (lookahead < tokens.size()
+               && tokens[lookahead].kind == PreprocessingTokenKind::Newline) {
+            ++lookahead;
+        }
+        if (lookahead < tokens.size()
+            && tokens[lookahead].kind == PreprocessingTokenKind::Punctuator
+            && tokens[lookahead].lexeme == "(") {
+            std::size_t arg = lookahead + 1;
+            while (arg < tokens.size()
+                   && tokens[arg].kind == PreprocessingTokenKind::Newline) {
+                ++arg;
+            }
+            if (arg < tokens.size()
+                && tokens[arg].kind == PreprocessingTokenKind::StringLiteral) {
+                std::size_t close = arg + 1;
+                while (close < tokens.size()
+                       && tokens[close].kind
+                              == PreprocessingTokenKind::Newline) {
+                    ++close;
+                }
+                if (close < tokens.size()
+                    && tokens[close].kind == PreprocessingTokenKind::Punctuator
+                    && tokens[close].lexeme == ")") {
+                    apply_pragma_op(tokens[arg].lexeme);
+                    position = close + 1;
+                    return;
+                }
+            }
+        }
+        // Malformed `_Pragma(...)`: emit the identifier verbatim and let the
+        // caller deal with the rest.
+        out.push_back(trigger);
+        ++position;
+        return;
+    }
+
     const auto it = macros_.find(trigger.lexeme);
     if (it == macros_.end()) {
         out.push_back(trigger);
@@ -628,8 +1251,13 @@ void Preprocessor::expand_at_to_pp(
         return;
     }
 
-    if (raw_args.size() != definition.parameters.size()) {
-        // Arity mismatch — emit identifier and don't consume the args.
+    // Arity check: variadic macros require at least `parameters.size()` args
+    // (the named parameters); zero or more extra args become __VA_ARGS__.
+    // Non-variadic macros need exactly `parameters.size()`.
+    const std::size_t named_count = definition.parameters.size();
+    if (definition.is_variadic
+            ? raw_args.size() < named_count
+            : raw_args.size() != named_count) {
         out.push_back(trigger);
         ++position;
         return;
@@ -637,8 +1265,10 @@ void Preprocessor::expand_at_to_pp(
 
     // Pre-expand each argument with a fresh hide set, per [cpp.subst].
     // Arguments adjacent to `#` or `##` keep their RAW form (no pre-expansion).
-    std::vector<std::vector<PreprocessingToken>> expanded_args(raw_args.size());
-    for (std::size_t i = 0; i < raw_args.size(); ++i) {
+    // Only the *named* parameters are stored here; variadic args are joined
+    // below into a single comma-separated stream.
+    std::vector<std::vector<PreprocessingToken>> expanded_args(named_count);
+    for (std::size_t i = 0; i < named_count; ++i) {
         if (i < definition.param_uses_paste_or_stringify.size()
             && definition.param_uses_paste_or_stringify[i]) {
             continue;
@@ -647,6 +1277,38 @@ void Preprocessor::expand_at_to_pp(
         std::size_t p = 0;
         while (p < raw_args[i].size()) {
             expand_at_to_pp(raw_args[i], p, fresh, expanded_args[i]);
+        }
+    }
+
+    // Build the __VA_ARGS__ token stream (both raw and pre-expanded forms),
+    // joining the variadic args with the literal comma token. va_args_empty
+    // is true iff *no pp-tokens* are contributed by the variadic args (per
+    // [cpp.replace]/19 for __VA_OPT__).
+    std::vector<PreprocessingToken> va_args_raw;
+    std::vector<PreprocessingToken> va_args_expanded;
+    bool va_args_empty = true;
+    if (definition.is_variadic) {
+        PreprocessingToken comma;
+        comma.kind = PreprocessingTokenKind::Punctuator;
+        comma.lexeme = ",";
+        comma.location = trigger.location;
+        for (std::size_t i = named_count; i < raw_args.size(); ++i) {
+            if (i > named_count) {
+                va_args_raw.push_back(comma);
+                if (!definition.va_args_uses_paste_or_stringify) {
+                    va_args_expanded.push_back(comma);
+                }
+            }
+            if (!raw_args[i].empty()) va_args_empty = false;
+            va_args_raw.insert(va_args_raw.end(),
+                               raw_args[i].begin(), raw_args[i].end());
+            if (!definition.va_args_uses_paste_or_stringify) {
+                std::unordered_set<std::string_view> fresh;
+                std::size_t p = 0;
+                while (p < raw_args[i].size()) {
+                    expand_at_to_pp(raw_args[i], p, fresh, va_args_expanded);
+                }
+            }
         }
     }
 
@@ -660,29 +1322,90 @@ void Preprocessor::expand_at_to_pp(
                        : static_cast<std::size_t>(pit - definition.parameters.begin());
         };
 
+    // Pre-pass: resolve `__VA_OPT__(content)`. The construct is replaced by
+    // `content` when the variadic arguments contain at least one pp-token,
+    // and by nothing otherwise. The inner content still goes through the
+    // normal parameter substitution that follows.
+    std::vector<PreprocessingToken> rewritten_body;
+    {
+        const auto& body_in = definition.replacement;
+        rewritten_body.reserve(body_in.size());
+        std::size_t i = 0;
+        while (i < body_in.size()) {
+            const bool is_va_opt = definition.is_variadic
+                && body_in[i].kind == PreprocessingTokenKind::Identifier
+                && body_in[i].lexeme == "__VA_OPT__"
+                && i + 1 < body_in.size()
+                && body_in[i + 1].kind == PreprocessingTokenKind::Punctuator
+                && body_in[i + 1].lexeme == "(";
+            if (!is_va_opt) {
+                rewritten_body.push_back(body_in[i]);
+                ++i;
+                continue;
+            }
+            // Find the matching `)`.
+            std::size_t j = i + 2;
+            int depth = 1;
+            while (j < body_in.size()) {
+                if (body_in[j].kind == PreprocessingTokenKind::Punctuator) {
+                    if (body_in[j].lexeme == "(") ++depth;
+                    else if (body_in[j].lexeme == ")") {
+                        if (--depth == 0) break;
+                    }
+                }
+                ++j;
+            }
+            if (j >= body_in.size()) {
+                // Unmatched — leave the rest verbatim; nothing else we can do.
+                rewritten_body.insert(rewritten_body.end(),
+                                       body_in.begin() + i, body_in.end());
+                break;
+            }
+            if (!va_args_empty) {
+                rewritten_body.insert(rewritten_body.end(),
+                                       body_in.begin() + i + 2,
+                                       body_in.begin() + j);
+            }
+            i = j + 1;
+        }
+    }
+
     // Pass 1: substitute parameters into the body, handling `# param` for
     // stringification along the way. An empty argument adjacent to `##`
     // collapses the `##` (placemarker-equivalent behaviour for our subset).
     std::vector<PreprocessingToken> substituted;
-    const auto& body = definition.replacement;
+    const auto& body = rewritten_body;
     for (std::size_t i = 0; i < body.size(); ++i) {
         const PreprocessingToken& bt = body[i];
 
-        // `# param` -> stringified literal.
+        // `# <param>` or `# __VA_ARGS__` -> stringified literal.
         if (bt.kind == PreprocessingTokenKind::Punctuator && bt.lexeme == "#"
             && i + 1 < body.size()
             && body[i + 1].kind == PreprocessingTokenKind::Identifier) {
-            const std::size_t idx = find_parameter_index(body[i + 1].lexeme);
+            const std::string_view target = body[i + 1].lexeme;
+            if (definition.is_variadic && target == "__VA_ARGS__") {
+                substituted.push_back(stringify(va_args_raw, bt.location));
+                ++i;
+                continue;
+            }
+            const std::size_t idx = find_parameter_index(target);
             if (idx < definition.parameters.size()) {
                 substituted.push_back(stringify(raw_args[idx], bt.location));
-                ++i;  // skip the parameter token; loop ++i steps past it
+                ++i;
                 continue;
             }
         }
 
         if (bt.kind == PreprocessingTokenKind::Identifier) {
-            const std::size_t idx = find_parameter_index(bt.lexeme);
-            if (idx < definition.parameters.size()) {
+            // Common handling for parameters AND __VA_ARGS__.
+            const bool is_va_args = definition.is_variadic
+                                    && bt.lexeme == "__VA_ARGS__";
+            const std::size_t idx = is_va_args
+                ? definition.parameters.size()
+                : find_parameter_index(bt.lexeme);
+            const bool matched =
+                is_va_args || idx < definition.parameters.size();
+            if (matched) {
                 const bool adj_paste_left =
                     (i > 0
                      && body[i - 1].kind == PreprocessingTokenKind::Punctuator
@@ -691,27 +1414,51 @@ void Preprocessor::expand_at_to_pp(
                     (i + 1 < body.size()
                      && body[i + 1].kind == PreprocessingTokenKind::Punctuator
                      && body[i + 1].lexeme == "##");
-                const std::vector<PreprocessingToken>& source =
-                    (idx < definition.param_uses_paste_or_stringify.size()
-                     && definition.param_uses_paste_or_stringify[idx])
-                        ? raw_args[idx]
-                        : expanded_args[idx];
-
-                if (source.empty()) {
-                    // Placemarker-ish: drop adjacent `##` if any.
+                const std::vector<PreprocessingToken>* source = nullptr;
+                if (is_va_args) {
+                    source = definition.va_args_uses_paste_or_stringify
+                        ? &va_args_raw
+                        : &va_args_expanded;
+                } else {
+                    source =
+                        (idx < definition.param_uses_paste_or_stringify.size()
+                         && definition.param_uses_paste_or_stringify[idx])
+                            ? &raw_args[idx]
+                            : &expanded_args[idx];
+                }
+                if (source->empty()) {
                     if (adj_paste_left && !substituted.empty()
                         && substituted.back().kind
                                == PreprocessingTokenKind::Punctuator
                         && substituted.back().lexeme == "##") {
                         substituted.pop_back();
+                        // GCC `, ##__VA_ARGS__` extension: when an empty
+                        // __VA_ARGS__ follows `## `, also drop the token
+                        // preceding the `##` (typically a stray comma).
+                        // This matches what pre-C++20 code expects and is
+                        // the same effect C++20 `__VA_OPT__(,) __VA_ARGS__`
+                        // produces.
+                        if (is_va_args && !substituted.empty()) {
+                            substituted.pop_back();
+                        }
                     }
                     if (adj_paste_right) {
-                        ++i;  // skip following `##` (loop ++i steps past it)
+                        ++i;
                     }
                     continue;
                 }
+                // GCC extension (continued): when `## __VA_ARGS__` is
+                // non-empty, suppress the paste rather than letting it
+                // produce an ill-formed token like `,x`. The `,` (or any
+                // leading punctuation) is preserved as-is.
+                if (is_va_args && adj_paste_left && !substituted.empty()
+                    && substituted.back().kind
+                           == PreprocessingTokenKind::Punctuator
+                    && substituted.back().lexeme == "##") {
+                    substituted.pop_back();
+                }
                 substituted.insert(substituted.end(),
-                                   source.begin(), source.end());
+                                   source->begin(), source->end());
                 continue;
             }
         }

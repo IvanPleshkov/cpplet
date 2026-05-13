@@ -1,0 +1,7 @@
+Identifier "int" 2:1
+Identifier "yes_quoted" 2:5
+Punctuator ";" 2:15
+Identifier "int" 7:1
+Identifier "no_angled" 7:5
+Punctuator ";" 7:14
+EndOfFile "" 9:1

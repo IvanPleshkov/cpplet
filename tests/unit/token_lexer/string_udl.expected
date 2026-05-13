@@ -1,0 +1,6 @@
+StringLiteral "hello" ud=_s 1:1
+Punctuator Plus 1:11
+StringLiteral u "w\x00i\x00d\x00e\x00" ud=_sv 1:13
+Punctuator Plus 1:24
+StringLiteral L "l\x00\x00\x00o\x00\x00\x00n\x00\x00\x00g\x00\x00\x00" ud=_id 1:26
+EndOfFile 2:1

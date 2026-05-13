@@ -9,7 +9,10 @@ set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 CPPLET="${REPO_ROOT}/cpplet"
-UNIT_DIR="${REPO_ROOT}/tests/unit"
+# Run cpplet from the repo root so paths in diagnostics stay relative
+# (`tests/unit/.../foo.in` rather than the user's absolute home path).
+cd "${REPO_ROOT}"
+UNIT_DIR="tests/unit"
 
 if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
@@ -18,12 +21,23 @@ fi
 
 run_cpplet_for() {
     local kind="$1" input="$2"
+    # Optional per-test extra args from a sibling <name>.args file (one
+    # token per line; comments starting with `#` ignored). Used e.g. to add
+    # `-I<dir>` when a test exercises angled-form includes.
+    local extra_args=()
+    local args_file="${input%.in}.args"
+    if [[ -f "${args_file}" ]]; then
+        while IFS= read -r line; do
+            [[ -z "${line}" || "${line}" == \#* ]] && continue
+            extra_args+=("${line}")
+        done < "${args_file}"
+    fi
     case "${kind}" in
-        pp_lexer)                    "${CPPLET}" --dump-pp-tokens "${input}" 2>&1 ;;
-        preprocessor)                "${CPPLET}" --dump-preprocessed-tokens "${input}" 2>&1 ;;
-        literal_escape_resolver)     "${CPPLET}" --dump-escape-resolved-tokens "${input}" 2>&1 ;;
-        string_literal_concatenator) "${CPPLET}" --dump-concatenated-tokens "${input}" 2>&1 ;;
-        token_lexer)                 "${CPPLET}" --dump-tokens "${input}" 2>&1 ;;
+        pp_lexer)                    "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-pp-tokens "${input}" 2>&1 ;;
+        preprocessor)                "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-preprocessed-tokens "${input}" 2>&1 ;;
+        literal_escape_resolver)     "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-escape-resolved-tokens "${input}" 2>&1 ;;
+        string_literal_concatenator) "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-concatenated-tokens "${input}" 2>&1 ;;
+        token_lexer)                 "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-tokens "${input}" 2>&1 ;;
         *)                           echo "unknown test kind: ${kind}" >&2; return 2 ;;
     esac
 }

@@ -1,5 +1,8 @@
 #include "lexer/preprocessing_token_lexer.h"
 
+#include <cstdio>
+#include <utility>
+
 namespace {
 
 constexpr bool is_ascii_alpha(char c) {
@@ -17,12 +20,18 @@ constexpr bool is_identifier_continue(char c) {
 
 // Longest-match punctuator table. Multi-character entries precede the single
 // characters they start with, so a linear scan returns the longest match.
+// Digraphs (`<:`, `:>`, `<%`, `%>`, `%:`, `%:%:`) are listed alongside their
+// primary spellings; the normalisation step in `try_scan_punctuator` rewrites
+// the matched lexeme to the canonical form so later phases never see a
+// digraph form.
 constexpr std::string_view kPunctuators[] = {
+    "%:%:",
     "...", "->*", "<<=", ">>=", "<=>",
     "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
     "++", "--", "+=", "-=", "*=", "/=", "%=",
     "&=", "|=", "^=", "->", "::", ".*",
     "##",
+    "<:", ":>", "<%", "%>", "%:",
     "{", "}", "[", "]", "(", ")",
     ";", ",", ":", "?", ".",
     "+", "-", "*", "/", "%",
@@ -31,10 +40,42 @@ constexpr std::string_view kPunctuators[] = {
     "#",
 };
 
+// Map digraph spellings to their canonical primary form per [lex.digraph].
+constexpr std::string_view canonicalise_punctuator(std::string_view raw) {
+    if (raw == "<:")   return "[";
+    if (raw == ":>")   return "]";
+    if (raw == "<%")   return "{";
+    if (raw == "%>")   return "}";
+    if (raw == "%:")   return "#";
+    if (raw == "%:%:") return "##";
+    return raw;
+}
+
 }  // namespace
 
-PreprocessingTokenLexer::PreprocessingTokenLexer(std::string_view source)
-    : source_(source) {}
+PreprocessingTokenLexer::PreprocessingTokenLexer(std::string_view source,
+                                                 Diagnostics& diagnostics,
+                                                 std::string_view file_path)
+    : source_(source), diagnostics_(diagnostics), file_path_(file_path) {}
+
+void PreprocessingTokenLexer::emit_diag(DiagnosticSeverity severity,
+                                        SourceLocation loc,
+                                        std::string message) {
+    DiagnosticLocation dloc;
+    dloc.file = std::string(file_path_);
+    dloc.line = loc.line;
+    dloc.column = loc.column;
+    switch (severity) {
+        case DiagnosticSeverity::Note:
+            diagnostics_.note(std::move(dloc), std::move(message)); break;
+        case DiagnosticSeverity::Warning:
+            diagnostics_.warning(std::move(dloc), std::move(message)); break;
+        case DiagnosticSeverity::Error:
+            diagnostics_.error(std::move(dloc), std::move(message)); break;
+        case DiagnosticSeverity::Fatal:
+            diagnostics_.fatal(std::move(dloc), std::move(message)); break;
+    }
+}
 
 void PreprocessingTokenLexer::advance() {
     if (position_ >= source_.size()) return;
@@ -173,8 +214,13 @@ bool PreprocessingTokenLexer::looks_like_string_or_character_start(
             if (pos < source_.size() && source_[pos] == '8') pos += 1;
         }
     }
-    return pos < source_.size()
-        && (source_[pos] == '"' || source_[pos] == '\'');
+    if (pos >= source_.size()) return false;
+    // Raw string: optional `R` between the encoding prefix and the quote.
+    if (source_[pos] == 'R' && pos + 1 < source_.size()
+        && source_[pos + 1] == '"') {
+        return true;
+    }
+    return source_[pos] == '"' || source_[pos] == '\'';
 }
 
 PreprocessingToken PreprocessingTokenLexer::scan_string_or_character_literal() {
@@ -192,6 +238,80 @@ PreprocessingToken PreprocessingTokenLexer::scan_string_or_character_literal() {
                 advance();
             }
         }
+    }
+
+    // Raw string literal? `R` immediately before the quote with no
+    // intervening whitespace per [lex.string].
+    const bool is_raw = position_ + 1 < source_.size()
+        && source_[position_] == 'R' && source_[position_ + 1] == '"';
+    if (is_raw) {
+        advance();  // consume `R`
+        advance();  // consume opening `"`
+        // d-char-sequence: any character except space, `(`, `)`, `\`, tab,
+        // newline, or the quote itself. Per the standard at most 16 chars,
+        // but we don't enforce the limit here — diagnostics belong upstream.
+        const std::size_t delim_start = position_;
+        while (position_ < source_.size()) {
+            const char c = source_[position_];
+            if (c == '(' || c == ')' || c == '\\' || c == ' '
+                || c == '\t' || c == '\n' || c == '"') {
+                break;
+            }
+            advance();
+        }
+        bool terminated = false;
+        if (position_ < source_.size() && source_[position_] == '(') {
+            const std::string_view delim =
+                source_.substr(delim_start, position_ - delim_start);
+            advance();  // consume `(`
+            // r-char-sequence: read until we find `)delim"`. Multi-line is
+            // fine (newlines are part of the raw content).
+            while (position_ < source_.size()) {
+                if (source_[position_] == ')'
+                    && position_ + 1 + delim.size() < source_.size()
+                    && source_.compare(position_ + 1, delim.size(), delim) == 0
+                    && source_[position_ + 1 + delim.size()] == '"') {
+                    advance();  // `)`
+                    for (std::size_t k = 0; k < delim.size(); ++k) advance();
+                    advance();  // closing `"`
+                    terminated = true;
+                    break;
+                }
+                advance();
+            }
+        }
+        // ud-suffix handling shared with the non-raw branch (below).
+        if (terminated) {
+            auto consume_one_id_char = [&](bool require_start) -> bool {
+                if (position_ >= source_.size()) return false;
+                if (looks_like_ucn_at(position_)) {
+                    consume_ucn();
+                    return true;
+                }
+                const std::size_t utf8_len = utf8_sequence_length(position_);
+                if (utf8_len >= 2) {
+                    for (std::size_t k = 0; k < utf8_len; ++k) advance();
+                    return true;
+                }
+                const char c = source_[position_];
+                const bool ok = require_start ? is_identifier_start(c)
+                                              : is_identifier_continue(c);
+                if (!ok) return false;
+                advance();
+                return true;
+            };
+            if (consume_one_id_char(/*require_start=*/true)) {
+                while (consume_one_id_char(/*require_start=*/false)) {}
+            }
+        }
+        if (!terminated) {
+            emit_diag(DiagnosticSeverity::Error, start_location,
+                      "unterminated raw string literal");
+        }
+        const PreprocessingTokenKind raw_kind = terminated
+            ? PreprocessingTokenKind::StringLiteral
+            : PreprocessingTokenKind::Invalid;
+        return make_token(raw_kind, start_position, start_location);
     }
 
     // Caller is expected to have verified via looks_like_*, so we should be
@@ -222,8 +342,39 @@ PreprocessingToken PreprocessingTokenLexer::scan_string_or_character_literal() {
         advance();
     }
 
+    // User-defined-literal suffix (C++11+): an identifier immediately
+    // following the closing quote is part of the same pp-token. The first
+    // character must be an identifier-start (letter, `_`, UCN, or non-ASCII
+    // letter); subsequent characters may also be digits.
+    if (terminated) {
+        auto consume_one_id_char = [&](bool require_start) -> bool {
+            if (position_ >= source_.size()) return false;
+            if (looks_like_ucn_at(position_)) {
+                consume_ucn();
+                return true;
+            }
+            const std::size_t utf8_len = utf8_sequence_length(position_);
+            if (utf8_len >= 2) {
+                for (std::size_t k = 0; k < utf8_len; ++k) advance();
+                return true;
+            }
+            const char c = source_[position_];
+            const bool ok = require_start ? is_identifier_start(c)
+                                          : is_identifier_continue(c);
+            if (!ok) return false;
+            advance();
+            return true;
+        };
+        if (consume_one_id_char(/*require_start=*/true)) {
+            while (consume_one_id_char(/*require_start=*/false)) {}
+        }
+    }
+
     PreprocessingTokenKind kind;
     if (!terminated) {
+        emit_diag(DiagnosticSeverity::Error, start_location,
+                  quote == '"' ? "unterminated string literal"
+                               : "unterminated character literal");
         kind = PreprocessingTokenKind::Invalid;
     } else if (quote == '"') {
         kind = PreprocessingTokenKind::StringLiteral;
@@ -250,6 +401,10 @@ PreprocessingToken PreprocessingTokenLexer::scan_header_name() {
         if (c == '\n') break;  // header-name cannot span lines
         advance();
     }
+    if (!terminated) {
+        emit_diag(DiagnosticSeverity::Error, start_location,
+                  "unterminated header name");
+    }
     PreprocessingTokenKind kind = terminated
         ? PreprocessingTokenKind::HeaderName
         : PreprocessingTokenKind::Invalid;
@@ -266,14 +421,43 @@ PreprocessingToken PreprocessingTokenLexer::scan_newline() {
 
 std::optional<PreprocessingToken>
 PreprocessingTokenLexer::try_scan_punctuator() {
+    // [lex.pptoken]/3.2 disambiguation: when the next three characters are
+    // `<::` and the subsequent character is neither `:` nor `>`, the `<` is
+    // emitted as a standalone token so qualified-name forms like
+    // `vector<::std::string>` keep working. Without this, `<:` would greedily
+    // eat the first two characters as a digraph for `[`.
+    if (position_ + 2 < source_.size()
+        && source_[position_] == '<'
+        && source_[position_ + 1] == ':'
+        && source_[position_ + 2] == ':') {
+        const bool followed_by_colon_or_gt = position_ + 3 < source_.size()
+            && (source_[position_ + 3] == ':'
+                || source_[position_ + 3] == '>');
+        if (!followed_by_colon_or_gt) {
+            const SourceLocation start_location = current_location();
+            const std::size_t start_position = position_;
+            advance();
+            PreprocessingToken token = make_token(
+                PreprocessingTokenKind::Punctuator,
+                start_position, start_location);
+            return token;
+        }
+    }
+
     for (std::string_view punct : kPunctuators) {
         if (position_ + punct.size() <= source_.size()
             && source_.substr(position_, punct.size()) == punct) {
             const SourceLocation start_location = current_location();
             const std::size_t start_position = position_;
             for (std::size_t k = 0; k < punct.size(); ++k) advance();
-            return make_token(PreprocessingTokenKind::Punctuator,
-                              start_position, start_location);
+            PreprocessingToken token = make_token(
+                PreprocessingTokenKind::Punctuator,
+                start_position, start_location);
+            // Rewrite digraph spellings to their canonical form so later
+            // phases (and lexeme-comparison code in the preprocessor) don't
+            // need to know about alternative spellings.
+            token.lexeme = canonicalise_punctuator(token.lexeme);
+            return token;
         }
     }
     return std::nullopt;
@@ -294,9 +478,10 @@ void PreprocessingTokenLexer::update_directive_state(
         return;
     }
     if (expecting_directive_name_) {
-        // This token resolves the directive name slot.
+        // This token resolves the directive name slot. Both `#include` and
+        // C++26 `#embed` accept a header-name as their next pp-token.
         if (token.kind == PreprocessingTokenKind::Identifier
-            && token.lexeme == "include") {
+            && (token.lexeme == "include" || token.lexeme == "embed")) {
             in_header_name_context_ = true;
         }
         expecting_directive_name_ = false;
@@ -318,6 +503,7 @@ void PreprocessingTokenLexer::skip_line_comment() {
 }
 
 void PreprocessingTokenLexer::skip_block_comment() {
+    const SourceLocation start_loc = current_location();
     advance();  // consume '/'
     advance();  // consume '*'
     while (position_ + 1 < source_.size()
@@ -328,7 +514,8 @@ void PreprocessingTokenLexer::skip_block_comment() {
         advance();  // consume '*'
         advance();  // consume '/'
     } else {
-        // Unterminated block comment. TODO: emit diagnostic.
+        emit_diag(DiagnosticSeverity::Error, start_loc,
+                  "unterminated /* comment");
         while (position_ < source_.size()) advance();
     }
 }
@@ -382,9 +569,14 @@ std::vector<PreprocessingToken> PreprocessingTokenLexer::run() {
         } else {
             const SourceLocation start_location = current_location();
             const std::size_t start_position = position_;
+            const unsigned char bad = static_cast<unsigned char>(c);
             advance();
             token = make_token(PreprocessingTokenKind::Invalid,
                                start_position, start_location);
+            char buf[64];
+            std::snprintf(buf, sizeof(buf),
+                          "stray character 0x%02X in source", bad);
+            emit_diag(DiagnosticSeverity::Error, start_location, buf);
         }
 
         token.at_line_start = at_line_start_;

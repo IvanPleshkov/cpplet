@@ -1,0 +1,7 @@
+StringLiteral "R\"foo(has \"embedded\" stuff)foo\"" 1:1 start
+Punctuator "+" 1:33 ws
+StringLiteral "R\"(plain)\"" 1:35 ws
+Punctuator "+" 1:46 ws
+StringLiteral "LR\"x()x\"" 1:48 ws
+Newline "\n" 1:56
+EndOfFile "" 2:1 start ws

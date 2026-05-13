@@ -1,2 +1,3 @@
 StringLiteral "\"N\"" 1:1
 EndOfFile "" 2:1
+tests/unit/literal_escape_resolver/string_named_malformed.in:1:1: warning: unterminated '\N{...}' escape sequence

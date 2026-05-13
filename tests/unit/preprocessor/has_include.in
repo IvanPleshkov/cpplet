@@ -1,0 +1,8 @@
+#if __has_include("include_basic_lib.h")
+int yes_quoted;
+#endif
+#if __has_include(<nonexistent_header.h>)
+int yes_angled;
+#else
+int no_angled;
+#endif

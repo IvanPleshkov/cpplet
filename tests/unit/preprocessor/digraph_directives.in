@@ -1,0 +1,4 @@
+%:define FOO 42
+%:define CAT(a,b) a%:%:b
+FOO
+CAT(x,y)

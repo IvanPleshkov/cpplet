@@ -1,0 +1,7 @@
+int a = __LINE__;
+#line 100
+int b = __LINE__;
+int c = __LINE__;
+#line 200 "fake.cpp"
+const char* f = __FILE__;
+int d = __LINE__;

@@ -1,0 +1,1 @@
+R"foo(has "quotes" and \backslash and )not-end and \n literal)foo"

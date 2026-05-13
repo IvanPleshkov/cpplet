@@ -1,0 +1,9 @@
+#if __has_embed("has_embed_present.bin") == __STDC_EMBED_FOUND__
+int present;
+#endif
+#if __has_embed("has_embed_empty.bin") == __STDC_EMBED_EMPTY__
+int empty;
+#endif
+#if __has_embed(<has_embed_missing.bin>) == __STDC_EMBED_NOT_FOUND__
+int missing;
+#endif

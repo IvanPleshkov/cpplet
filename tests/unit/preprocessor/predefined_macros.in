@@ -1,0 +1,15 @@
+int a = __LINE__;
+int b = __LINE__;
+int c = __cplusplus;
+int d = __STDC_HOSTED__;
+int e = __STDC__;
+int f = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
+#if __cplusplus >= 201703L
+int has_cpp17;
+#endif
+#if __cplusplus >= 202302L
+int has_cpp23;
+#endif
+#if defined(__LINE__) && defined(__FILE__) && defined(__cplusplus)
+int defined_works;
+#endif

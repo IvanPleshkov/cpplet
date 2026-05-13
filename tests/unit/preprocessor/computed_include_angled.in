@@ -1,0 +1,3 @@
+#define HDR <angled_lib.h>
+#include HDR
+int y = ANGLED_CONST;

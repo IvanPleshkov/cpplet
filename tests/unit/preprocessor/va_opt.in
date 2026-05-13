@@ -1,0 +1,4 @@
+#define M(a, ...) f(a __VA_OPT__(,) __VA_ARGS__)
+M(1)
+M(1, 2)
+M(1, 2, 3)

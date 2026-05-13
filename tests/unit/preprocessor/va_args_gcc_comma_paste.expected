@@ -1,0 +1,19 @@
+Identifier "f" 1:23
+Punctuator "(" 1:24
+StringLiteral "\"plain\"" 2:5
+Punctuator ")" 1:44
+Identifier "f" 1:23
+Punctuator "(" 1:24
+StringLiteral "\"v=%d\"" 3:5
+Punctuator "," 1:28
+Identifier "x" 3:13
+Punctuator ")" 1:44
+Identifier "f" 1:23
+Punctuator "(" 1:24
+StringLiteral "\"a=%d b=%d\"" 4:5
+Punctuator "," 1:28
+Identifier "a" 4:18
+Punctuator "," 4:1
+Identifier "b" 4:21
+Punctuator ")" 1:44
+EndOfFile "" 5:1

@@ -1,0 +1,12 @@
+Identifier "int" 2:1
+Identifier "a" 2:5
+Punctuator ";" 2:6
+Identifier "int" 4:1
+Identifier "b" 4:5
+Punctuator ";" 4:6
+Identifier "int" 8:1
+Identifier "c" 8:5
+Punctuator ";" 8:6
+EndOfFile "" 9:1
+tests/unit/preprocessor/error_warning_directive.in:1:10: warning: Just a warning
+tests/unit/preprocessor/error_warning_directive.in:3:8: error: This is bad
