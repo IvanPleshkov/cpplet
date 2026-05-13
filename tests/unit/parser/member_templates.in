@@ -1,0 +1,8 @@
+class Container {
+public:
+    template <typename T>
+    void push(T x);
+
+    template <typename U>
+    U pop();
+};

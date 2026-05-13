@@ -77,6 +77,12 @@ public:
                 return {2, std::move(rep)};
             }
         }
+        if (name && name->kind == NodeKind::OperatorName) {
+            // `Vec* operator+` — accept OperatorName in the name slot.
+            auto rep = fresh(NodeKind::PointerType, *t, *star);
+            rep->children.push_back(std::move(p.children[i]));
+            return {2, std::move(rep)};
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // NameRef-as-Type inside a function-body Block after a
         // keyword that always opens an expression context (`return`,

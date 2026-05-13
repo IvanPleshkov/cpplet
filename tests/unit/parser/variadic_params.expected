@@ -1,0 +1,27 @@
+(Root
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef printf)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (QualifiedType const
+            (BuiltinType char)))
+        (NameRef fmt))
+      (VariadicEllipsis)))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList
+      (VariadicEllipsis)))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef call)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (NameRef printf)
+          (ArgList
+            (StringLit "hello %d")
+            (IntegerLit 5)))))))

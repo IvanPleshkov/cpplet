@@ -1,0 +1,10 @@
+class A {};
+class B {};
+class C {};
+
+class Derived : public A, public B, private C {
+public:
+    int x;
+};
+
+class Single : public A {};

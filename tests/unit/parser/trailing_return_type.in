@@ -1,0 +1,10 @@
+auto f(int x) -> int {
+    return x;
+}
+
+auto g(int x) -> int;
+
+class Foo {
+public:
+    auto bar() const -> int { return 0; }
+};

@@ -1,0 +1,40 @@
+(Root
+  (DeclModifierList
+    (TokenKw constexpr)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef kSize)
+      (IntegerLit 42)))
+  (ClassDecl class
+    (NameRef Foo)
+    (ClassBody class
+      (AccessSpec public)
+      (DeclModifierList
+        (TokenKw constexpr)
+        (FuncDef const
+          (BuiltinType int)
+          (NameRef get)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef kSize)))))
+      (DeclModifierList
+        (TokenKw constexpr)
+        (CtorDef
+          (NameRef Foo)
+          (ParamList)
+          (Block)))))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (FuncDef
+      (BuiltinType int)
+      (NameRef double_it)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (BinaryOp *
+            (NameRef x)
+            (IntegerLit 2)))))))

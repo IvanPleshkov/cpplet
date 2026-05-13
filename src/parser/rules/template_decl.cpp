@@ -133,14 +133,21 @@ class TemplateDeclRule : public Rule {
 public:
     std::string_view name() const override { return "template-decl"; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)) return {};
+        // Allowed at file/namespace scope (free templates) and inside
+        // a ClassBody (member templates).
+        if (!is_decl_scope_kind(p.kind)
+            && p.kind != NodeKind::ClassBody) return {};
         const Node* pl = peek(p, i);
         const Node* dec = peek(p, i + 1);
         if (!pl || pl->kind != NodeKind::TemplateParamList) return {};
         if (!dec) return {};
         if (dec->kind != NodeKind::ClassDecl
             && dec->kind != NodeKind::FuncDecl
-            && dec->kind != NodeKind::FuncDef) {
+            && dec->kind != NodeKind::FuncDef
+            && dec->kind != NodeKind::CtorDecl
+            && dec->kind != NodeKind::CtorDef
+            && dec->kind != NodeKind::TypedefDecl
+            && dec->kind != NodeKind::UsingAliasDecl) {
             return {};
         }
         auto rep = fresh(NodeKind::TemplateDecl, *pl, *dec);

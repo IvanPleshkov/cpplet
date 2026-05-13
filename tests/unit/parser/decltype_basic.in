@@ -1,0 +1,12 @@
+int x;
+
+auto f() -> decltype(x) {
+    return x;
+}
+
+template <typename T>
+auto g(T a) -> decltype(a + a) {
+    return a + a;
+}
+
+decltype(x) y;

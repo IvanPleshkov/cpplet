@@ -1,0 +1,29 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (NameRef x))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (ClassDecl class
+    (NameRef Foo)
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDef const
+        (BuiltinType int)
+        (NameRef bar)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (IntegerLit 0)))))))

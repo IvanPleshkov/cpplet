@@ -18,6 +18,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::TokenEof:       return "TokenEof";
         case NodeKind::BuiltinType:    return "BuiltinType";
         case NodeKind::NameRef:        return "NameRef";
+        case NodeKind::OperatorName:   return "OperatorName";
         case NodeKind::IntegerLit:     return "IntegerLit";
         case NodeKind::StringLit:      return "StringLit";
         case NodeKind::CharLit:        return "CharLit";
@@ -39,12 +40,14 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::ThisExpr:     return "ThisExpr";
         case NodeKind::ParamDecl:    return "ParamDecl";
         case NodeKind::ParamList:    return "ParamList";
+        case NodeKind::VariadicEllipsis: return "VariadicEllipsis";
         case NodeKind::ArgList:      return "ArgList";
         case NodeKind::QualifiedName: return "QualifiedName";
         case NodeKind::BinaryOp:     return "BinaryOp";
         case NodeKind::TernaryExpr:  return "TernaryExpr";
         case NodeKind::SizeofExpr:   return "SizeofExpr";
         case NodeKind::SizeofType:   return "SizeofType";
+        case NodeKind::DecltypeExpr: return "DecltypeExpr";
         case NodeKind::SubscriptExpr: return "SubscriptExpr";
         case NodeKind::CallExpr:     return "CallExpr";
         case NodeKind::IfStmt:       return "IfStmt";
@@ -63,6 +66,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::ClassDecl:    return "ClassDecl";
         case NodeKind::AccessSpec:   return "AccessSpec";
         case NodeKind::BaseSpec:     return "BaseSpec";
+        case NodeKind::BaseSpecList: return "BaseSpecList";
         case NodeKind::FuncDef:      return "FuncDef";
         case NodeKind::FuncDecl:     return "FuncDecl";
         case NodeKind::DeclModifierList: return "DeclModifierList";
@@ -201,6 +205,10 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::Extern: return "extern";
         case KeywordId::Friend: return "friend";
         case KeywordId::Explicit: return "explicit";
+        case KeywordId::Constexpr: return "constexpr";
+        case KeywordId::Consteval: return "consteval";
+        case KeywordId::Constinit: return "constinit";
+        case KeywordId::Mutable: return "mutable";
         case KeywordId::StaticCast: return "static_cast";
         case KeywordId::DynamicCast: return "dynamic_cast";
         case KeywordId::ConstCast: return "const_cast";
@@ -309,6 +317,19 @@ void dump(const Node& n, std::ostream& out, int indent) {
         case NodeKind::TokenId:
         case NodeKind::NameRef:
             out << ' ' << n.text;
+            break;
+        case NodeKind::OperatorName:
+            // `operator+`, `operator<<`, `operator()`, …
+            if (n.keyword_id != KeywordId::Invalid) {
+                // `operator new` / `operator delete`.
+                out << " operator " << keyword_spelling(n.keyword_id);
+            } else if (n.punct_id == PunctuatorId::LeftParen) {
+                out << " operator()";
+            } else if (n.punct_id == PunctuatorId::LeftBracket) {
+                out << " operator[]";
+            } else {
+                out << " operator" << punct_spelling(n.punct_id);
+            }
             break;
         case NodeKind::TokenStringLit:
         case NodeKind::StringLit:

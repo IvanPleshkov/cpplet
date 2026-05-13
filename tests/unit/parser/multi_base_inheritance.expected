@@ -1,0 +1,29 @@
+(Root
+  (ClassDecl class
+    (NameRef A)
+    (ClassBody class))
+  (ClassDecl class
+    (NameRef B)
+    (ClassBody class))
+  (ClassDecl class
+    (NameRef C)
+    (ClassBody class))
+  (ClassDecl class
+    (NameRef Derived)
+    (BaseSpecList
+      (BaseSpec public
+        (NameRef A))
+      (BaseSpec public
+        (NameRef B))
+      (BaseSpec private
+        (NameRef C)))
+    (ClassBody class
+      (AccessSpec public)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (ClassDecl class
+    (NameRef Single)
+    (BaseSpec public
+      (NameRef A))
+    (ClassBody class)))

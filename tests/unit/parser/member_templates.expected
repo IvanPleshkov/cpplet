@@ -1,0 +1,24 @@
+(Root
+  (ClassDecl class
+    (NameRef Container)
+    (ClassBody class
+      (AccessSpec public)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam typename
+            (NameRef T)))
+        (FuncDecl
+          (BuiltinType void)
+          (NameRef push)
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef x)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam typename
+            (NameRef U)))
+        (FuncDecl
+          (NameRef U)
+          (NameRef pop)
+          (ParamList))))))

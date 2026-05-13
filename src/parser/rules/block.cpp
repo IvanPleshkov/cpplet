@@ -63,6 +63,7 @@ public:
             if (x->kind == NodeKind::NameRef
                 || x->kind == NodeKind::QualifiedName
                 || x->kind == NodeKind::BaseSpec
+                || x->kind == NodeKind::BaseSpecList
                 || is_punct(x, PunctuatorId::Colon)
                 || is_punct(x, PunctuatorId::Comma)) {
                 continue;

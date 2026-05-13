@@ -18,7 +18,17 @@ public:
         if (p.kind != NodeKind::ParenGroup) return {};
         if (i != 0) return {};
         const Node* first = peek(p, 0);
-        if (!first || !is_type_kind(first->kind)) return {};
+        if (!first) return {};
+        // Bare `(...)` — a no-named-param variadic function. Produce
+        // a ParamList containing only a VariadicEllipsis marker.
+        if (is_punct(first, PunctuatorId::Ellipsis)
+            && p.children.size() == 1) {
+            auto list = fresh(NodeKind::ParamList, *first, *first);
+            list->children.push_back(fresh(NodeKind::VariadicEllipsis,
+                                            *first, *first));
+            return {1, std::move(list)};
+        }
+        if (!is_type_kind(first->kind)) return {};
 
         struct ParamSlot { std::size_t type, name, init; };
         constexpr std::size_t kNoInit = static_cast<std::size_t>(-1);
@@ -44,6 +54,14 @@ public:
             ++j;
         }
         if (slots.empty()) return {};
+        // Optional trailing variadic `, ...` — after the last named
+        // param's comma, the next sibling is the Ellipsis punct.
+        bool variadic = false;
+        if (j < p.children.size()
+            && is_punct(peek(p, j), PunctuatorId::Ellipsis)) {
+            variadic = true;
+            ++j;
+        }
         const std::size_t consume = j;
         if (consume != p.children.size()) return {};
 
@@ -60,6 +78,10 @@ public:
                 pd->children.push_back(std::move(p.children[s.init]));
             }
             list->children.push_back(std::move(pd));
+        }
+        if (variadic) {
+            const Node& v = *p.children[consume - 1];
+            list->children.push_back(fresh(NodeKind::VariadicEllipsis, v, v));
         }
         return {consume, std::move(list)};
     }

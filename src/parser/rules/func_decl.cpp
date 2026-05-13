@@ -21,7 +21,8 @@ public:
         const Node* pg = peek(p, i + 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!n || (n->kind != NodeKind::NameRef
-                   && n->kind != NodeKind::QualifiedName)) return {};
+                   && n->kind != NodeKind::QualifiedName
+                   && n->kind != NodeKind::OperatorName)) return {};
         if (!is_func_param_paren(pg)) return {};
 
         std::size_t after_pg = i + 3;
@@ -42,6 +43,16 @@ public:
             }
             break;
         }
+        // Trailing return type: `-> Type` replaces the declared
+        // return-type slot.
+        std::size_t trailing_ret_idx = SIZE_MAX;
+        if (is_punct(peek(p, after_pg), PunctuatorId::Arrow)) {
+            const Node* trail = peek(p, after_pg + 1);
+            if (trail && is_type_kind(trail->kind)) {
+                trailing_ret_idx = after_pg + 1;
+                after_pg += 2;
+            }
+        }
         // Pure-virtual marker `= 0` between `)` and `;`.
         if (is_punct(peek(p, after_pg), PunctuatorId::Assign)
             && peek(p, after_pg + 1)
@@ -54,7 +65,11 @@ public:
 
         auto rep = fresh(NodeKind::FuncDecl, *t, *term);
         if (is_const) rep->keyword_id = KeywordId::Const;
-        rep->children.push_back(std::move(p.children[i]));
+        if (trailing_ret_idx != SIZE_MAX) {
+            rep->children.push_back(std::move(p.children[trailing_ret_idx]));
+        } else {
+            rep->children.push_back(std::move(p.children[i]));
+        }
         rep->children.push_back(std::move(p.children[i + 1]));
         if (pg->children.empty()) {
             rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));

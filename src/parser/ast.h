@@ -36,6 +36,7 @@ enum class NodeKind {
     // Refined leaves.
     BuiltinType,
     NameRef,
+    OperatorName,  // `operator+`, `operator<<`, `operator()`, … — function name for an overloaded operator. punct_id holds the operator punctuator; `()`/`[]` use LeftParen/LeftBracket; `operator new` / `operator delete` use keyword_id.
     IntegerLit,
     StringLit,     // "hello" — text holds the decoded content
     CharLit,       // 'a' — text holds the (UTF-8) content
@@ -60,13 +61,15 @@ enum class NodeKind {
     MemberAccess,  // <Expr> `.`/`->` <NameRef>; punct_id = Dot or Arrow
     ThisExpr,      // the `this` keyword used as an expression
     ParamDecl,
-    ParamList,     // comma-separated ParamDecls (children of a function head)
+    ParamList,     // comma-separated ParamDecls (children of a function head). Optional trailing VariadicEllipsis child marks `, ...`.
+    VariadicEllipsis, // trailing `...` in a function parameter list. Empty node.
     ArgList,       // comma-separated Exprs (children of a call)
     QualifiedName, // `A::B[::C...]` — 2+ NameRef children, in order
     BinaryOp,      // <Expr> <op> <Expr>; payload = punct_id
     TernaryExpr,   // <Expr> `?` <Expr> `:` <Expr>; three children
     SizeofExpr,    // `sizeof ( Expr )`; single Expr child
     SizeofType,    // `sizeof ( Type )`; single Type child
+    DecltypeExpr,  // `decltype ( Expr )` — Type-shape node, single Expr child.
     SubscriptExpr, // <Expr> `[` <Expr> `]`; two children (callee, index)
     CallExpr,      // <Expr> ArgList
     IfStmt,        // if (cond) then-stmt [else-stmt]
@@ -87,6 +90,7 @@ enum class NodeKind {
     ClassDecl,     // `(class|struct) <NameRef> [BaseSpec] ClassBody ;`. keyword_id records class vs struct.
     AccessSpec,    // `public:` / `private:` / `protected:` inside ClassBody. keyword_id is the access keyword.
     BaseSpec,      // `: [access] Name` after a class head. keyword_id holds the access (Invalid = unspecified).
+    BaseSpecList,  // `: B, C, D` multi-base. Children are BaseSpec nodes (one per base).
     DeclModifierList, // `static/virtual/inline/extern/explicit/friend …` prefix wrapping a decl.
                       // Children: [TokenKw, …, inner-decl]. Inner-decl is the last child.
     FuncDecl,      // function declaration (no body). Children mirror FuncDef minus the trailing Block.

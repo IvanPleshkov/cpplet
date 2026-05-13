@@ -32,7 +32,8 @@ public:
         }
         std::size_t base_idx = SIZE_MAX;
         const Node* maybe_base = peek(p, body_idx);
-        if (maybe_base && maybe_base->kind == NodeKind::BaseSpec) {
+        if (maybe_base && (maybe_base->kind == NodeKind::BaseSpec
+                            || maybe_base->kind == NodeKind::BaseSpecList)) {
             base_idx = body_idx;
             ++body_idx;
         }

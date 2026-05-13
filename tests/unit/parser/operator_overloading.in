@@ -1,0 +1,13 @@
+class Vec {
+public:
+    Vec operator+(const Vec &other) const;
+    bool operator==(const Vec &other) const;
+    int operator[](int i) const;
+    Vec& operator=(const Vec &other);
+};
+
+Vec operator-(const Vec &a, const Vec &b);
+
+int main() {
+    return 0;
+}

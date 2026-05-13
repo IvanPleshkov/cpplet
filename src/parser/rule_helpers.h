@@ -58,7 +58,8 @@ inline bool is_type_kind(NodeKind k) {
         || k == NodeKind::ReferenceType
         || k == NodeKind::ArrayType
         || k == NodeKind::QualifiedType
-        || k == NodeKind::TemplateId;
+        || k == NodeKind::TemplateId
+        || k == NodeKind::DecltypeExpr;
 }
 
 // Where ordinary top-level-shaped declarations may appear: at file
@@ -214,7 +215,27 @@ inline bool at_member_decl_start(const Node& p, std::size_t i) {
     const Node* prev = peek(p, i - 1);
     if (!prev) return true;
     if (is_type_kind(prev->kind)) return false;
-    if (prev->kind == NodeKind::TokenKw) return false;
+    // Modifier keywords (`constexpr Foo() {}`, `explicit Foo()`, etc.)
+    // sit immediately before the ctor name. They aren't part of an
+    // ongoing decl, so don't block the member-start check; the
+    // decl-modifier rule wraps them after ctor_def has fired.
+    if (prev->kind == NodeKind::TokenKw) {
+        switch (prev->keyword_id) {
+            case KeywordId::Static:
+            case KeywordId::Virtual:
+            case KeywordId::Inline:
+            case KeywordId::Extern:
+            case KeywordId::Explicit:
+            case KeywordId::Friend:
+            case KeywordId::Constexpr:
+            case KeywordId::Consteval:
+            case KeywordId::Constinit:
+            case KeywordId::Mutable:
+                return true;
+            default:
+                return false;
+        }
+    }
     if (is_punct(prev, PunctuatorId::Tilde)) return false;
     return true;
 }

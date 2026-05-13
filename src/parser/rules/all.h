@@ -16,6 +16,7 @@ RulePtr make_char_literal_rule();
 RulePtr make_bool_literal_rule();
 RulePtr make_nullptr_literal_rule();
 RulePtr make_name_ref_rule();
+RulePtr make_operator_name_rule();
 RulePtr make_this_expr_rule();
 
 RulePtr make_paren_group_rule();
@@ -43,6 +44,7 @@ RulePtr make_unary_logical_sign_rule();
 RulePtr make_postfix_inc_dec_rule();
 RulePtr make_subscript_expr_rule();
 RulePtr make_sizeof_rule();
+RulePtr make_decltype_expr_rule();
 RulePtr make_ternary_expr_rule();
 
 RulePtr make_param_list_rule();

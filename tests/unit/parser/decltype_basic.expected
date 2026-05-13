@@ -1,0 +1,35 @@
+(Root
+  (VarDecl
+    (BuiltinType int)
+    (NameRef x))
+  (FuncDef
+    (DecltypeExpr
+      (NameRef x))
+    (NameRef f)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (NameRef x))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (DecltypeExpr
+        (BinaryOp +
+          (NameRef a)
+          (NameRef a)))
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef a)))
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (NameRef a)
+            (NameRef a))))))
+  (VarDecl
+    (DecltypeExpr
+      (NameRef x))
+    (NameRef y)))

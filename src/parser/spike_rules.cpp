@@ -33,6 +33,7 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_bool_literal_rule());
     rules.push_back(make_nullptr_literal_rule());
     rules.push_back(make_name_ref_rule());
+    rules.push_back(make_operator_name_rule());
     rules.push_back(make_this_expr_rule());
 
     rules.push_back(make_paren_group_rule());
@@ -111,6 +112,10 @@ std::vector<RulePtr> spike_rules() {
     // paren-expr so the inner has already been lifted when it's an
     // expression.
     rules.push_back(make_sizeof_rule());
+    // `decltype(expr)` produces a Type-shape node; same family as
+    // sizeof-type and runs alongside it so trailing-return contexts
+    // (`auto f() -> decltype(x)`) see a typed result.
+    rules.push_back(make_decltype_expr_rule());
 
     rules.push_back(make_var_decl_rule());
     rules.push_back(make_binary_op_rule());

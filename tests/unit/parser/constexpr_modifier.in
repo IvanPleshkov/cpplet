@@ -1,0 +1,11 @@
+constexpr int kSize = 42;
+
+class Foo {
+public:
+    constexpr int get() const { return kSize; }
+    constexpr Foo() {}
+};
+
+constexpr int double_it(int x) {
+    return x * 2;
+}

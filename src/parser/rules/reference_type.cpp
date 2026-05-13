@@ -19,6 +19,13 @@ public:
         const Node* name = peek(p, i + 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!is_punct(amp, PunctuatorId::Amp)) return {};
+        // `Vec& operator=` — accept OperatorName in the name slot
+        // before falling through to the regular NameRef matching.
+        if (name && name->kind == NodeKind::OperatorName) {
+            auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+            rep->children.push_back(std::move(p.children[i]));
+            return {2, std::move(rep)};
+        }
         // Name-less reference type: `[Type, &, terminator]` covers
         // `using A = int&;`, template-arg `vector<int&>`, and
         // similar bare-type contexts.

@@ -13,6 +13,10 @@ bool is_decl_modifier_kw(KeywordId k) {
         case KeywordId::Extern:
         case KeywordId::Explicit:
         case KeywordId::Friend:
+        case KeywordId::Constexpr:
+        case KeywordId::Consteval:
+        case KeywordId::Constinit:
+        case KeywordId::Mutable:
             return true;
         default:
             return false;
