@@ -269,7 +269,18 @@ inline constexpr __ph_t _1{}, _2{}, _3{}, _4{}, _5{}, _6{}, _7{}, _8{}, _9{}, _1
 }
 
 // https://en.cppreference.com/w/cpp/utility/functional/mem_fn
-template<class R, class T, class... Args> auto mem_fn(R T::*pm) noexcept { throw 0; }
+template<class R, class T> auto mem_fn(R T::*pm) noexcept { throw 0; }
+template<class R, class T, class... Args> auto mem_fn(R (T::*pm)(Args...)) noexcept { throw 0; }
+template<class R, class T, class... Args> auto mem_fn(R (T::*pm)(Args...) const) noexcept { throw 0; }
+template<class R, class T, class... Args> auto mem_fn(R (T::*pm)(Args...) volatile) noexcept { throw 0; }
+template<class R, class T, class... Args> auto mem_fn(R (T::*pm)(Args...) const volatile) noexcept { throw 0; }
+template<class R, class T, class... Args> auto mem_fn(R (T::*pm)(Args...) &) noexcept { throw 0; }
+template<class R, class T, class... Args> auto mem_fn(R (T::*pm)(Args...) &&) noexcept { throw 0; }
+template<class R, class T, class... Args> auto mem_fn(R (T::*pm)(Args...) noexcept) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/functional/not_fn
+template<class F>
+auto not_fn(F&& f) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/functional/ranges/equal_to
 namespace ranges {

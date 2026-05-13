@@ -1,0 +1,16 @@
+(Scope Global
+  (Decl Type HasInner
+    (Scope Class
+      (Decl Type Inner)))
+  (Decl Function pick template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)))
+  (Decl Function pick specialization)
+  (Decl Function pick<HasInner> specialization)
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable h)
+        (Decl Variable v1)
+        (Decl Variable v2)))))
+<unknown>: note: instantiation pruned: pick<int> (substitution failure in immediate context)

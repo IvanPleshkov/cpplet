@@ -1,5 +1,5 @@
 (Scope Global
-  (Decl Function identity<int>
+  (Decl Function identity<int> specialization
     (Scope Function
       (Decl Variable x)
       (Scope Block)))
@@ -9,6 +9,7 @@
       (Scope Function
         (Decl Variable x)
         (Scope Block))))
+  (Decl Function identity specialization)
   (Decl Function call_a
     (Scope Function
       (Scope Block)))

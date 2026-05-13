@@ -1,0 +1,25 @@
+// Distilled SFINAE pattern (HasMember idiom): one template instantiated
+// against two different argument types — a class providing the nested
+// member typedef passes substitution, while the built-in `int` falls
+// foul of the QualifiedName shape detector and is pruned.
+//
+// The classic real-world version (two overloads, one variadic, sizeof()
+// trick over pointer-to-member) needs variadic params, address-of-
+// member, and multi-base inheritance — all out of scope today. This
+// test exercises the core slice-6 contract: same template, two
+// candidates, only one survives substitution.
+
+class HasInner {
+public:
+    typedef int Inner;
+};
+
+template <typename T>
+T::Inner pick(T x);
+
+int main() {
+    HasInner h;
+    int v1 = pick<HasInner>(h);
+    int v2 = pick<int>(5);
+    return v1 + v2;
+}

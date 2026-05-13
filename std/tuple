@@ -28,9 +28,34 @@ public:
 
     tuple(const tuple&) = default;
     tuple(tuple&&) = default;
+
+    // https://en.cppreference.com/w/cpp/utility/tuple/tuple (allocator-extended)
+    template<class Alloc> constexpr tuple(allocator_arg_t, const Alloc&) { throw 0; }
+    template<class Alloc> constexpr tuple(allocator_arg_t, const Alloc&, const Types&...) { throw 0; }
+    template<class Alloc, class... UTypes>
+    constexpr tuple(allocator_arg_t, const Alloc&, UTypes&&...) { throw 0; }
+    template<class Alloc>
+    constexpr tuple(allocator_arg_t, const Alloc&, const tuple&) { throw 0; }
+    template<class Alloc>
+    constexpr tuple(allocator_arg_t, const Alloc&, tuple&&) { throw 0; }
+    template<class Alloc, class... UTypes>
+    constexpr tuple(allocator_arg_t, const Alloc&, const tuple<UTypes...>&) { throw 0; }
+    template<class Alloc, class... UTypes>
+    constexpr tuple(allocator_arg_t, const Alloc&, tuple<UTypes...>&&) { throw 0; }
+    template<class Alloc, class U1, class U2>
+    constexpr tuple(allocator_arg_t, const Alloc&, const pair<U1, U2>&) { throw 0; }
+    template<class Alloc, class U1, class U2>
+    constexpr tuple(allocator_arg_t, const Alloc&, pair<U1, U2>&&) { throw 0; }
+
     // https://en.cppreference.com/w/cpp/utility/tuple/operator%3D
     tuple& operator=(const tuple&) { throw 0; }
     tuple& operator=(tuple&&) noexcept { throw 0; }
+    constexpr const tuple& operator=(const tuple&) const { throw 0; }
+    constexpr const tuple& operator=(tuple&&) const { throw 0; }
+    template<class... UTypes> constexpr tuple& operator=(const tuple<UTypes...>&) { throw 0; }
+    template<class... UTypes> constexpr tuple& operator=(tuple<UTypes...>&&) { throw 0; }
+    template<class U1, class U2> constexpr tuple& operator=(const pair<U1, U2>&) { throw 0; }
+    template<class U1, class U2> constexpr tuple& operator=(pair<U1, U2>&&) { throw 0; }
 
     // https://en.cppreference.com/w/cpp/utility/tuple/swap
     constexpr void swap(tuple&) noexcept { throw 0; }
@@ -79,6 +104,12 @@ template<class T> inline constexpr size_t tuple_size_v = tuple_size<T>::value;
 template<size_t I, class T> struct tuple_element;
 template<size_t I, class T> struct tuple_element<I, const T> { using type = const typename tuple_element<I, T>::type; };
 template<size_t I, class T> struct tuple_element<I, volatile T> { using type = volatile typename tuple_element<I, T>::type; };
+template<size_t I, class T> struct tuple_element<I, const volatile T> { using type = const volatile typename tuple_element<I, T>::type; };
+// Primary specialization for tuple<Types...>: uses the I-th type from the pack.
+template<size_t I, class Head, class... Tail>
+struct tuple_element<I, tuple<Head, Tail...>> : tuple_element<I - 1, tuple<Tail...>> {};
+template<class Head, class... Tail>
+struct tuple_element<0, tuple<Head, Tail...>> { using type = Head; };
 
 // https://en.cppreference.com/w/cpp/utility/tuple/get
 template<size_t I, class... Types>
@@ -114,6 +145,19 @@ constexpr T make_from_tuple(Tuple&& t) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/memory/uses_allocator
 template<class... Types, class Alloc>
-struct uses_allocator;
+struct uses_allocator<tuple<Types...>, Alloc> : true_type {};
+
+// https://en.cppreference.com/w/cpp/utility/tuple_size
+template<class... Types> inline constexpr size_t tuple_size_v_for = sizeof...(Types);
+
+// https://en.cppreference.com/w/cpp/types/common_type (specialization for tuple)
+template<class... TTypes, class... UTypes>
+struct common_type<tuple<TTypes...>, tuple<UTypes...>> {
+    using type = tuple<common_type_t<TTypes, UTypes>...>;
+};
+template<class... TTypes, class... UTypes, template<class> class TQual, template<class> class UQual>
+struct basic_common_reference<tuple<TTypes...>, tuple<UTypes...>, TQual, UQual> {
+    using type = tuple<common_reference_t<TQual<TTypes>, UQual<UTypes>>...>;
+};
 
 }  // namespace std

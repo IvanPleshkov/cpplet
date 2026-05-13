@@ -1,0 +1,26 @@
+(Root
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (FuncDef
+        (BuiltinType int)
+        (NameRef f)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x)))
+        (Block
+          (ReturnStmt
+            (NameRef x))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (QualifiedName -> f@2:5
+            (NameRef ns)
+            (NameRef f))
+          (ArgList
+            (IntegerLit 5)))))))

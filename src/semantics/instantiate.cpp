@@ -1,6 +1,8 @@
 #include "semantics/instantiate.h"
 
 #include "diagnostics/diagnostics.h"
+#include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/resolver.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
@@ -144,9 +146,14 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
 // One pending request: which TemplateDecl to expand, which TemplateId
 // triggered it (used to compute the canonical name + mapping), and
 // the depth at which the request was queued (top-level = 1).
+//
+// `owned_template_id` holds storage for synthesised TemplateId nodes
+// produced by slice-7 deduction; for explicit `f<args>` calls it
+// stays null and `template_id` points into the source AST.
 struct Request {
     const Node* template_decl;
     const Node* template_id;
+    NodePtr owned_template_id;
     int depth;
 };
 
@@ -161,12 +168,124 @@ void scan_for_requests(const Node& n,
             // Skip dependent args — those will be queued after the
             // outer template gets instantiated.
             if (!has_dependent(*n.children[1])) {
-                queue.push_back(Request{it->second, &n, depth});
+                queue.push_back(Request{it->second, &n, nullptr, depth});
             }
         }
     }
     for (const auto& c : n.children) {
         scan_for_requests(*c, templates, depth, queue);
+    }
+}
+
+// Get the callee path name (or empty if not a NameRef / QualifiedName).
+std::string_view callee_name_of(const Node& callee) {
+    if (callee.kind == NodeKind::NameRef) return callee.text;
+    if (callee.kind == NodeKind::QualifiedName
+        && !callee.children.empty()
+        && callee.children.back()->kind == NodeKind::NameRef) {
+        return callee.children.back()->text;
+    }
+    return {};
+}
+
+// Synthesize a `TemplateId(NameRef(template-name), TemplateArgList(deduced-args))`
+// node from a successful deduction.  The new node's children own
+// deep-copies of the deduced types; the template name is taken from
+// the wrapped declaration's NameRef (start_loc inherited so the
+// canonical-spelling helper's source-location heuristic stays sane).
+NodePtr synth_template_id(const Node& template_decl,
+                           const SubstitutionMap& mapping) {
+    const Node& wrapped = *template_decl.children[1];
+    const Node* tmpl_name_node = nullptr;
+    if (wrapped.kind == NodeKind::FuncDef
+        || wrapped.kind == NodeKind::FuncDecl) {
+        if (wrapped.children.size() >= 2
+            && wrapped.children[1]->kind == NodeKind::NameRef) {
+            tmpl_name_node = wrapped.children[1].get();
+        }
+    }
+    if (!tmpl_name_node) return nullptr;
+
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->start_loc = template_decl.start_loc;
+    tid->end_loc = template_decl.end_loc;
+
+    auto head = std::make_unique<Node>();
+    head->kind = NodeKind::NameRef;
+    head->text = tmpl_name_node->text;
+    head->start_loc = tmpl_name_node->start_loc;
+    head->end_loc = tmpl_name_node->end_loc;
+    tid->children.push_back(std::move(head));
+
+    auto args = std::make_unique<Node>();
+    args->kind = NodeKind::TemplateArgList;
+    args->start_loc = template_decl.start_loc;
+    args->end_loc = template_decl.end_loc;
+
+    // Emit args in TemplateParamList order so canonical spelling is
+    // stable across runs.
+    const Node& params = *template_decl.children[0];
+    for (const auto& p : params.children) {
+        const Node* name_node = nullptr;
+        if (p->kind == NodeKind::TemplateTypeParam) {
+            if (!p->children.empty()) name_node = p->children[0].get();
+        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+            if (p->children.size() >= 2) name_node = p->children[1].get();
+        }
+        if (!name_node) continue;
+        auto it = mapping.find(name_node->text);
+        if (it == mapping.end()) return nullptr;
+        args->children.push_back(deep_copy(*it->second));
+    }
+    tid->children.push_back(std::move(args));
+    return tid;
+}
+
+// Scan `n` for `CallExpr` nodes whose callee names a template; for
+// each, attempt slice-7 deduction. On success, push a request keyed
+// on a freshly synthesised TemplateId. Uses the SymbolTable for
+// scope-aware lookup inside `infer_type`.
+void scan_calls_for_deduction(
+        Node& n,
+        const std::unordered_map<std::string_view, const Node*>& templates,
+        SymbolTable& st,
+        Scope* current,
+        int depth,
+        std::deque<Request>& queue) {
+    Scope* here = current;
+    if (Scope* s = st.scope_for(&n)) here = s;
+
+    if (n.kind == NodeKind::CallExpr && n.children.size() >= 2) {
+        const Node& callee = *n.children[0];
+        // The slice-7 deducer only fires on the bare NameRef /
+        // QualifiedName callee shapes — TemplateId callees already
+        // have explicit args and go through `scan_for_requests`.
+        if (callee.kind == NodeKind::NameRef
+            || callee.kind == NodeKind::QualifiedName) {
+            const std::string_view nm = callee_name_of(callee);
+            auto it = templates.find(nm);
+            if (it != templates.end()) {
+                const Node& args = *n.children[1];
+                SubstitutionMap mapping;
+                std::vector<NodePtr> owned;
+                if (deduce_template_args(*it->second, args, st, here,
+                                          mapping, owned)) {
+                    NodePtr tid = synth_template_id(*it->second, mapping);
+                    if (tid) {
+                        Request req;
+                        req.template_decl = it->second;
+                        req.template_id = tid.get();
+                        req.owned_template_id = std::move(tid);
+                        req.depth = depth;
+                        queue.push_back(std::move(req));
+                    }
+                }
+            }
+        }
+    }
+    for (auto& c : n.children) {
+        scan_calls_for_deduction(*c, templates, st, here, depth, queue);
     }
 }
 
@@ -200,10 +319,12 @@ int instantiate_all(SymbolTable& st,
 
     std::deque<Request> queue;
     scan_for_requests(root, templates, /*depth=*/1, queue);
+    scan_calls_for_deduction(root, templates, st, &st.root(),
+                              /*depth=*/1, queue);
 
     int created = 0;
     while (!queue.empty()) {
-        Request req = queue.front();
+        Request req = std::move(queue.front());
         queue.pop_front();
 
         if (req.depth > max_depth) {
@@ -224,11 +345,25 @@ int instantiate_all(SymbolTable& st,
             continue;
         }
 
-        NodePtr substituted = substitute(*req.template_decl->children[1], mapping);
+        SubstitutionResult sub_result =
+            substitute(*req.template_decl->children[1], mapping);
         Instance* inst = registry.add(std::move(canonical),
-                                       std::move(substituted),
+                                       std::move(sub_result.tree),
                                        req.depth);
         ++created;
+
+        // Slice 6: SFINAE-shape failure. Keep the instance entry so
+        // the dump can show the ill-formed tree, but don't register
+        // it as a Declaration, don't build scopes for it, and don't
+        // rescan it for nested template-ids. A `note` diagnostic
+        // tells the reader the candidate was pruned.
+        if (!sub_result.ok) {
+            inst->pruned = true;
+            diagnostics.note({},
+                "instantiation pruned: " + inst->name
+                + " (substitution failure in immediate context)");
+            continue;
+        }
 
         // The outer scope is the same scope the original TemplateDecl
         // lived in — for this slice templates live at file scope (Root).
@@ -267,6 +402,43 @@ int instantiate_all(SymbolTable& st,
         if (const auto* hit = outer->find_direct(std::string_view(inst->name));
                 hit && !hit->empty()) {
             inst->decl = hit->back();
+            // Mark the instance Decl as a specialization so the slice-7
+            // overload picker can prefer user-written concrete decls
+            // over auto-generated ones on a tie.
+            inst->decl->is_specialization = true;
+        }
+
+        // Slice-7: also expose the instance under the bare template
+        // name so an `f(x)` call (which looks up `f`, not `f<int>`)
+        // finds the deduced specialization in its candidate set.
+        // The alias Decl shares the instance's `ast_node` so the
+        // slice-5 dedup-by-ast_node logic still works.
+        const Node& wrapped_orig = *req.template_decl->children[1];
+        std::string_view bare_name;
+        if (wrapped_orig.kind == NodeKind::FuncDef
+            || wrapped_orig.kind == NodeKind::FuncDecl) {
+            if (wrapped_orig.children.size() >= 2
+                && wrapped_orig.children[1]->kind == NodeKind::NameRef) {
+                bare_name = wrapped_orig.children[1]->text;
+            }
+        } else if (wrapped_orig.kind == NodeKind::ClassDecl) {
+            if (!wrapped_orig.children.empty()
+                && wrapped_orig.children[0]->kind == NodeKind::NameRef) {
+                bare_name = wrapped_orig.children[0]->text;
+            }
+        }
+        if (!bare_name.empty() && bare_name != std::string_view(inst->name)) {
+            DeclKind dk = DeclKind::Variable;
+            if (wrapped_orig.kind == NodeKind::FuncDef
+                || wrapped_orig.kind == NodeKind::FuncDecl) {
+                dk = DeclKind::Function;
+            } else if (wrapped_orig.kind == NodeKind::ClassDecl) {
+                dk = DeclKind::Type;
+            }
+            Declaration* alias = st.make_declaration(bare_name, dk,
+                                                     outer, inst->tree.get());
+            alias->is_specialization = true;
+            alias->location = inst->tree->start_loc;
         }
 
         // Resolve any Ambiguous and re-mark dependent inside the
@@ -279,14 +451,31 @@ int instantiate_all(SymbolTable& st,
         // Rescan the substituted subtree for nested TemplateIds —
         // those become the next round of requests at depth+1.
         scan_for_requests(*inst->tree, templates, req.depth + 1, queue);
+        // Also rescan for deduction-driven calls so a templated
+        // body using `g(x)` (where `g` is itself a template) gets
+        // its instances queued.
+        scan_calls_for_deduction(*inst->tree, templates, st,
+                                  st.scope_for(inst->tree.get())
+                                      ? st.scope_for(inst->tree.get())
+                                      : outer,
+                                  req.depth + 1, queue);
     }
 
     return created;
 }
 
 void print_instances(const InstanceRegistry& registry, std::ostream& out) {
+    // Successful instances first, then the SFINAE-pruned ones so the
+    // healthy-instance section of the dump stays uncluttered.
     for (const auto& entry : registry.entries()) {
+        if (entry->pruned) continue;
         out << "== Instance: " << entry->name << " ==\n";
+        print_ast(*entry->tree, out);
+        out << '\n';
+    }
+    for (const auto& entry : registry.entries()) {
+        if (!entry->pruned) continue;
+        out << "== Pruned: " << entry->name << " ==\n";
         print_ast(*entry->tree, out);
         out << '\n';
     }

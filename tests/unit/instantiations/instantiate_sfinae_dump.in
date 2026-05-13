@@ -1,0 +1,7 @@
+template <typename T>
+T::value_type get_value(T x);
+
+int main() {
+    int v = get_value<int>(5);
+    return v;
+}

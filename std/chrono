@@ -767,9 +767,67 @@ string remote_version() { throw 0; }
 const time_zone* current_zone();
 const time_zone* locate_zone(const string&);
 
+// https://en.cppreference.com/w/cpp/chrono/zoned_traits
+template<class T> struct zoned_traits {};
+template<>
+struct zoned_traits<const time_zone*> {
+    static const time_zone* default_zone() { throw 0; }
+    static const time_zone* locate_zone(string_view) { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/chrono/zoned_time
 template<class Duration, class TimeZonePtr = const time_zone*>
-class zoned_time;
+class zoned_time {
+public:
+    using duration = common_type_t<Duration, seconds>;
+    zoned_time() = default;
+    zoned_time(const zoned_time&) = default;
+    zoned_time& operator=(const zoned_time&) = default;
+    zoned_time(TimeZonePtr z) : zone_(z) {}
+    template<class Duration2> zoned_time(const sys_time<Duration2>&) {}
+    template<class Duration2> zoned_time(TimeZonePtr z, const sys_time<Duration2>&) : zone_(z) {}
+    template<class Duration2> zoned_time(TimeZonePtr z, const local_time<Duration2>&) : zone_(z) {}
+    template<class Duration2> zoned_time(TimeZonePtr z, const local_time<Duration2>&, choose) : zone_(z) {}
+    zoned_time(string_view) {}
+    template<class Duration2> zoned_time(string_view, const sys_time<Duration2>&) {}
+    zoned_time& operator=(const sys_time<Duration>&) { throw 0; }
+    zoned_time& operator=(const local_time<Duration>&) { throw 0; }
+    operator sys_time<duration>() const { throw 0; }
+    explicit operator local_time<duration>() const { throw 0; }
+    TimeZonePtr get_time_zone() const { return zone_; }
+    local_time<duration> get_local_time() const { throw 0; }
+    sys_time<duration> get_sys_time() const { throw 0; }
+    sys_info get_info() const { throw 0; }
+    friend bool operator==(const zoned_time&, const zoned_time&) = default;
+private:
+    TimeZonePtr zone_{};
+};
+template<class Duration> zoned_time(sys_time<Duration>) -> zoned_time<common_type_t<Duration, seconds>>;
+template<class TimeZonePtr, class Duration> zoned_time(TimeZonePtr, sys_time<Duration>) -> zoned_time<common_type_t<Duration, seconds>, TimeZonePtr>;
+template<class TimeZonePtr, class Duration> zoned_time(TimeZonePtr, local_time<Duration>) -> zoned_time<common_type_t<Duration, seconds>, TimeZonePtr>;
+using zoned_seconds = zoned_time<seconds>;
+
+// https://en.cppreference.com/w/cpp/chrono/is_clock
+template<class T, class = void> struct is_clock : false_type {};
+template<class T>
+struct is_clock<T, void_t<typename T::rep, typename T::period, typename T::duration, typename T::time_point, decltype(T::is_steady), decltype(T::now())>> : true_type {};
+template<class T> constexpr bool is_clock_v = is_clock<T>::value;
+
+// https://en.cppreference.com/w/cpp/chrono/clock_time_conversion
+template<class DestClock, class SourceClock> struct clock_time_conversion {};
+template<class DestClock, class SourceClock, class Duration>
+auto clock_cast(const time_point<SourceClock, Duration>&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/chrono/from_stream
+template<class CharT, class Traits, class Alloc, class Parsable>
+basic_istream<CharT, Traits>& from_stream(basic_istream<CharT, Traits>&, const CharT* fmt, Parsable& tp,
+    basic_string<CharT, Traits, Alloc>* abbrev = nullptr, minutes* offset = nullptr) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/chrono/hh_mm_ss/is_am_is_pm
+constexpr bool is_am(const hours& h) noexcept { return h >= hours{0} && h <= hours{11}; }
+constexpr bool is_pm(const hours& h) noexcept { return h >= hours{12} && h <= hours{23}; }
+constexpr hours make12(const hours&) noexcept { throw 0; }
+constexpr hours make24(const hours&, bool) noexcept { throw 0; }
 
 inline namespace literals {
 inline namespace chrono_literals {
@@ -840,6 +898,52 @@ struct formatter<chrono::sys_time<Duration>, CharT> {
     template<class FormatContext> auto format(const chrono::sys_time<Duration>&, FormatContext&) const { throw 0; }
 };
 
+template<class Duration, class CharT>
+struct formatter<chrono::utc_time<Duration>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::utc_time<Duration>&, FormatContext&) const { throw 0; }
+};
+
+template<class Duration, class CharT>
+struct formatter<chrono::tai_time<Duration>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::tai_time<Duration>&, FormatContext&) const { throw 0; }
+};
+
+template<class Duration, class CharT>
+struct formatter<chrono::gps_time<Duration>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::gps_time<Duration>&, FormatContext&) const { throw 0; }
+};
+
+template<class Duration, class CharT>
+struct formatter<chrono::file_time<Duration>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::file_time<Duration>&, FormatContext&) const { throw 0; }
+};
+
+template<class Duration, class CharT>
+struct formatter<chrono::local_time<Duration>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::local_time<Duration>&, FormatContext&) const { throw 0; }
+};
+
+template<class CharT> struct formatter<chrono::sys_info, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::sys_info&, FormatContext&) const { throw 0; }
+};
+
+template<class CharT> struct formatter<chrono::local_info, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::local_info&, FormatContext&) const { throw 0; }
+};
+
+template<class Duration, class TimeZonePtr, class CharT>
+struct formatter<chrono::zoned_time<Duration, TimeZonePtr>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const chrono::zoned_time<Duration, TimeZonePtr>&, FormatContext&) const { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/chrono/duration/hash
 template<class Rep, class Period> struct hash<chrono::duration<Rep, Period>> {
     size_t operator()(const chrono::duration<Rep, Period>&) const noexcept { throw 0; }
@@ -851,5 +955,15 @@ template<> struct hash<chrono::day> { size_t operator()(const chrono::day&) cons
 template<> struct hash<chrono::month> { size_t operator()(const chrono::month&) const noexcept { throw 0; } };
 template<> struct hash<chrono::year> { size_t operator()(const chrono::year&) const noexcept { throw 0; } };
 template<> struct hash<chrono::weekday> { size_t operator()(const chrono::weekday&) const noexcept { throw 0; } };
+template<> struct hash<chrono::weekday_indexed> { size_t operator()(const chrono::weekday_indexed&) const noexcept { throw 0; } };
+template<> struct hash<chrono::weekday_last> { size_t operator()(const chrono::weekday_last&) const noexcept { throw 0; } };
+template<> struct hash<chrono::month_day> { size_t operator()(const chrono::month_day&) const noexcept { throw 0; } };
+template<> struct hash<chrono::month_day_last> { size_t operator()(const chrono::month_day_last&) const noexcept { throw 0; } };
+template<> struct hash<chrono::month_weekday> { size_t operator()(const chrono::month_weekday&) const noexcept { throw 0; } };
+template<> struct hash<chrono::month_weekday_last> { size_t operator()(const chrono::month_weekday_last&) const noexcept { throw 0; } };
+template<> struct hash<chrono::year_month> { size_t operator()(const chrono::year_month&) const noexcept { throw 0; } };
 template<> struct hash<chrono::year_month_day> { size_t operator()(const chrono::year_month_day&) const noexcept { throw 0; } };
+template<> struct hash<chrono::year_month_day_last> { size_t operator()(const chrono::year_month_day_last&) const noexcept { throw 0; } };
+template<> struct hash<chrono::year_month_weekday> { size_t operator()(const chrono::year_month_weekday&) const noexcept { throw 0; } };
+template<> struct hash<chrono::year_month_weekday_last> { size_t operator()(const chrono::year_month_weekday_last&) const noexcept { throw 0; } };
 }

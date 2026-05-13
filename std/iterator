@@ -46,9 +46,48 @@ struct iterator_traits<T*> {
 // https://en.cppreference.com/w/cpp/iterator/ranges/iter_move
 // https://en.cppreference.com/w/cpp/iterator/ranges/iter_swap
 namespace ranges {
+namespace __iter_move_adl {
+    // Poison pill — prevents finding unqualified `iter_move` in std::
+    void iter_move();
+    template<class T>
+    concept __has_adl_iter_move = requires(T&& t) { iter_move(static_cast<T&&>(t)); };
+}
+
 inline namespace __iter_cpos {
-struct __iter_move_fn { template<class T> constexpr decltype(auto) operator()(T&& t) const { throw 0; } };
-struct __iter_swap_fn { template<class X, class Y> constexpr void operator()(X&&, Y&&) const { throw 0; } };
+struct __iter_move_fn {
+    // Dispatch order per cppreference:
+    //   1. If `iter_move(E)` ADL is well-formed, calls that.
+    //   2. Otherwise if `*E` returns lvalue ref, returns `std::move(*E)`.
+    //   3. Otherwise returns `*E`.
+    template<class T>
+        requires __iter_move_adl::__has_adl_iter_move<T>
+    constexpr decltype(auto) operator()(T&& t) const
+        noexcept(noexcept(iter_move(static_cast<T&&>(t)))) { throw 0; }
+    template<class T>
+        requires (!__iter_move_adl::__has_adl_iter_move<T>) && requires(T&& t) { *static_cast<T&&>(t); }
+    constexpr decltype(auto) operator()(T&& t) const
+        noexcept(noexcept(*static_cast<T&&>(t))) { throw 0; }
+};
+
+namespace __iter_swap_adl {
+    void iter_swap();  // poison pill
+    template<class X, class Y>
+    concept __has_adl_iter_swap = requires(X&& x, Y&& y) { iter_swap(static_cast<X&&>(x), static_cast<Y&&>(y)); };
+}
+
+struct __iter_swap_fn {
+    // Dispatch per cppreference:
+    //   1. ADL `iter_swap(E1, E2)` if well-formed.
+    //   2. Otherwise standard swap via *E1 / *E2.
+    template<class X, class Y>
+        requires __iter_swap_adl::__has_adl_iter_swap<X, Y>
+    constexpr void operator()(X&& x, Y&& y) const
+        noexcept(noexcept(iter_swap(static_cast<X&&>(x), static_cast<Y&&>(y)))) { throw 0; }
+    template<class X, class Y>
+        requires (!__iter_swap_adl::__has_adl_iter_swap<X, Y>)
+    constexpr void operator()(X&&, Y&&) const { throw 0; }
+};
+
 inline constexpr __iter_move_fn iter_move{};
 inline constexpr __iter_swap_fn iter_swap{};
 }
@@ -359,26 +398,114 @@ constexpr move_iterator<I> operator+(iter_difference_t<I> n, const move_iterator
 template<class I1, class I2>
 constexpr iter_difference_t<I1> operator-(const move_iterator<I1>&, const move_iterator<I2>&) { throw 0; }
 
-// https://en.cppreference.com/w/cpp/iterator/common_iterator
-template<class I, class S>
-class common_iterator {
-    I iter_;
-    S sent_;
-    bool has_iter_ = true;
+// https://en.cppreference.com/w/cpp/iterator/basic_const_iterator (C++23)
+template<input_iterator I>
+class basic_const_iterator {
+    I current_{};
 public:
-    using iterator_category = forward_iterator_tag;
+    using iterator_concept = conditional_t<contiguous_iterator<I>, contiguous_iterator_tag, conditional_t<random_access_iterator<I>, random_access_iterator_tag, conditional_t<bidirectional_iterator<I>, bidirectional_iterator_tag, conditional_t<forward_iterator<I>, forward_iterator_tag, input_iterator_tag>>>>;
+    using iterator_category = typename iterator_traits<I>::iterator_category;
     using value_type = iter_value_t<I>;
     using difference_type = iter_difference_t<I>;
-    constexpr common_iterator() = default;
+    basic_const_iterator() requires default_initializable<I> = default;
+    constexpr basic_const_iterator(I i) : current_(static_cast<I&&>(i)) {}
+    template<class U>
+        requires convertible_to<U, I>
+    constexpr basic_const_iterator(basic_const_iterator<U> u) { throw 0; }
+    constexpr const I& base() const& noexcept { return current_; }
+    constexpr I base() && { return static_cast<I&&>(current_); }
+    constexpr iter_const_reference_t<I> operator*() const { throw 0; }
+    constexpr const auto* operator->() const requires is_lvalue_reference_v<iter_reference_t<I>> { throw 0; }
+    constexpr basic_const_iterator& operator++() { ++current_; return *this; }
+    constexpr void operator++(int) { ++*this; }
+    constexpr basic_const_iterator operator++(int) requires forward_iterator<I> { auto t = *this; ++*this; return t; }
+    constexpr basic_const_iterator& operator--() requires bidirectional_iterator<I> { --current_; return *this; }
+    constexpr basic_const_iterator operator--(int) requires bidirectional_iterator<I> { auto t = *this; --*this; return t; }
+    constexpr basic_const_iterator& operator+=(difference_type n) requires random_access_iterator<I> { current_ += n; return *this; }
+    constexpr basic_const_iterator& operator-=(difference_type n) requires random_access_iterator<I> { current_ -= n; return *this; }
+    constexpr iter_const_reference_t<I> operator[](difference_type) const requires random_access_iterator<I> { throw 0; }
+    template<sentinel_for<I> S>
+    friend constexpr bool operator==(const basic_const_iterator&, const S&) { throw 0; }
+    friend constexpr auto operator<=>(const basic_const_iterator&, const basic_const_iterator&) requires random_access_iterator<I> { throw 0; }
+    friend constexpr basic_const_iterator operator+(basic_const_iterator i, difference_type n) requires random_access_iterator<I> { i += n; return i; }
+    friend constexpr basic_const_iterator operator+(difference_type n, basic_const_iterator i) requires random_access_iterator<I> { i += n; return i; }
+    friend constexpr basic_const_iterator operator-(basic_const_iterator i, difference_type n) requires random_access_iterator<I> { i -= n; return i; }
+    friend constexpr difference_type operator-(const basic_const_iterator&, const basic_const_iterator&) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/iterator/const_iterator (C++23)
+template<input_iterator I>
+using const_iterator = conditional_t<requires { typename iter_reference_t<I>; } && false, I, basic_const_iterator<I>>;
+template<class S>
+using const_sentinel = S;
+// https://en.cppreference.com/w/cpp/iterator/make_const_iterator (C++23)
+template<input_iterator I>
+constexpr basic_const_iterator<I> make_const_iterator(I i) { return basic_const_iterator<I>{static_cast<I&&>(i)}; }
+template<class S>
+constexpr S make_const_sentinel(S s) { return s; }
+
+// https://en.cppreference.com/w/cpp/iterator/common_iterator
+template<class I, class S>
+    requires input_or_output_iterator<I> && sentinel_for<S, I> && (!same_as<I, S>) && copyable<I>
+class common_iterator {
+    // Conceptually variant<I, S> — we model it as two fields with a flag.
+    I iter_{};
+    S sent_{};
+    bool has_iter_ = true;
+public:
+    using iterator_category = conditional_t<forward_iterator<I>, forward_iterator_tag, input_iterator_tag>;
+    using iterator_concept = conditional_t<forward_iterator<I>, forward_iterator_tag, input_iterator_tag>;
+    using value_type = iter_value_t<I>;
+    using difference_type = iter_difference_t<I>;
+    common_iterator() requires default_initializable<I> = default;
     constexpr common_iterator(I i) : iter_(static_cast<I&&>(i)), has_iter_(true) {}
     constexpr common_iterator(S s) : sent_(static_cast<S&&>(s)), has_iter_(false) {}
-    template<class I2, class S2> constexpr common_iterator(const common_iterator<I2, S2>&) { throw 0; }
-    constexpr decltype(auto) operator*() { throw 0; }
-    constexpr decltype(auto) operator*() const { throw 0; }
+    template<class I2, class S2>
+        requires convertible_to<const I2&, I> && convertible_to<const S2&, S>
+    constexpr common_iterator(const common_iterator<I2, S2>& other) { throw 0; }
+    template<class I2, class S2>
+        requires convertible_to<const I2&, I> && convertible_to<const S2&, S>
+              && assignable_from<I&, const I2&> && assignable_from<S&, const S2&>
+    common_iterator& operator=(const common_iterator<I2, S2>&) { throw 0; }
+
+    constexpr decltype(auto) operator*() { return *iter_; }
+    constexpr decltype(auto) operator*() const requires requires(const I& i) { *i; } { return *iter_; }
+    constexpr auto operator->() const requires has_arrow_helper<I> { throw 0; }
     constexpr common_iterator& operator++() { ++iter_; return *this; }
     constexpr decltype(auto) operator++(int) { throw 0; }
-    friend constexpr bool operator==(const common_iterator&, const common_iterator&) { throw 0; }
-    friend constexpr iter_difference_t<I> operator-(const common_iterator&, const common_iterator&) { throw 0; }
+
+    template<class I2, class S2>
+        requires sentinel_for<S, I2> && sentinel_for<S2, I>
+    friend constexpr bool operator==(const common_iterator& x, const common_iterator<I2, S2>& y) { throw 0; }
+    template<class I2, class S2>
+        requires sentinel_for<S, I2> && sentinel_for<S2, I> && equality_comparable_with<I, I2>
+    friend constexpr bool operator==(const common_iterator& x, const common_iterator<I2, S2>& y)
+        requires equality_comparable_with<I, I2> { throw 0; }
+
+    template<class I2, class S2>
+        requires sized_sentinel_for<S, I2> && sized_sentinel_for<S2, I>
+    friend constexpr iter_difference_t<I2> operator-(const common_iterator& x, const common_iterator<I2, S2>& y) { throw 0; }
+
+    friend constexpr iter_rvalue_reference_t<I> iter_move(const common_iterator& i)
+        noexcept(noexcept(ranges::iter_move(declval<const I&>())))
+        requires input_iterator<I> { throw 0; }
+    template<indirectly_swappable<I> I2, class S2>
+    friend constexpr void iter_swap(const common_iterator&, const common_iterator<I2, S2>&)
+        noexcept(noexcept(ranges::iter_swap(declval<const I&>(), declval<const I2&>()))) { throw 0; }
+};
+
+// Used in common_iterator::operator->
+template<class T>
+concept has_arrow_helper = input_iterator<T> && (is_pointer_v<T> || requires(T t) { t.operator->(); });
+
+// https://en.cppreference.com/w/cpp/iterator/common_iterator (incrementable_traits/indirectly_readable_traits)
+template<class I, class S>
+struct incrementable_traits<common_iterator<I, S>> {
+    using difference_type = iter_difference_t<I>;
+};
+template<indirectly_readable I, class S>
+struct indirectly_readable_traits<common_iterator<I, S>> {
+    using value_type = iter_value_t<I>;
 };
 
 // https://en.cppreference.com/w/cpp/iterator/counted_iterator
@@ -391,25 +518,61 @@ public:
     using iterator_category = typename iterator_traits<I>::iterator_category;
     using value_type = iter_value_t<I>;
     using difference_type = iter_difference_t<I>;
-    constexpr counted_iterator() = default;
+    constexpr counted_iterator() requires default_initializable<I> = default;
     constexpr counted_iterator(I i, iter_difference_t<I> n) : iter_(static_cast<I&&>(i)), count_(n) {}
-    template<class I2> constexpr counted_iterator(const counted_iterator<I2>& other) { throw 0; }
+    template<class I2>
+        requires convertible_to<const I2&, I>
+    constexpr counted_iterator(const counted_iterator<I2>& other) { throw 0; }
+    template<class I2>
+        requires assignable_from<I&, const I2&>
+    constexpr counted_iterator& operator=(const counted_iterator<I2>&) { throw 0; }
     constexpr const I& base() const& noexcept { return iter_; }
     constexpr I base() && { return static_cast<I&&>(iter_); }
     constexpr iter_difference_t<I> count() const noexcept { return count_; }
     constexpr decltype(auto) operator*() { return *iter_; }
-    constexpr decltype(auto) operator*() const { return *iter_; }
+    constexpr decltype(auto) operator*() const requires requires(const I& i) { *i; } { return *iter_; }
+    constexpr auto operator->() const noexcept requires contiguous_iterator<I> { throw 0; }
     constexpr counted_iterator& operator++() { ++iter_; --count_; return *this; }
     constexpr decltype(auto) operator++(int) { throw 0; }
-    constexpr counted_iterator& operator--() { --iter_; ++count_; return *this; }
-    constexpr counted_iterator operator--(int) { auto t = *this; --(*this); return t; }
-    constexpr counted_iterator operator+(iter_difference_t<I> n) const { return counted_iterator(iter_ + n, count_ - n); }
-    constexpr counted_iterator& operator+=(iter_difference_t<I> n) { iter_ += n; count_ -= n; return *this; }
-    constexpr counted_iterator operator-(iter_difference_t<I> n) const { return counted_iterator(iter_ - n, count_ + n); }
-    constexpr counted_iterator& operator-=(iter_difference_t<I> n) { iter_ -= n; count_ += n; return *this; }
-    constexpr decltype(auto) operator[](iter_difference_t<I> n) const { return iter_[n]; }
-    template<class I2> friend constexpr bool operator==(const counted_iterator& x, const counted_iterator<I2>& y) { return x.count() == y.count(); }
+    constexpr counted_iterator operator++(int) requires forward_iterator<I> { auto t = *this; ++*this; return t; }
+    constexpr counted_iterator& operator--() requires bidirectional_iterator<I> { --iter_; ++count_; return *this; }
+    constexpr counted_iterator operator--(int) requires bidirectional_iterator<I> { auto t = *this; --(*this); return t; }
+    constexpr counted_iterator operator+(iter_difference_t<I> n) const requires random_access_iterator<I> { return counted_iterator(iter_ + n, count_ - n); }
+    constexpr counted_iterator& operator+=(iter_difference_t<I> n) requires random_access_iterator<I> { iter_ += n; count_ -= n; return *this; }
+    constexpr counted_iterator operator-(iter_difference_t<I> n) const requires random_access_iterator<I> { return counted_iterator(iter_ - n, count_ + n); }
+    constexpr counted_iterator& operator-=(iter_difference_t<I> n) requires random_access_iterator<I> { iter_ -= n; count_ += n; return *this; }
+    constexpr decltype(auto) operator[](iter_difference_t<I> n) const requires random_access_iterator<I> { return iter_[n]; }
+
+    template<class I2>
+        requires common_with<I2, I>
+    friend constexpr iter_difference_t<I2> operator-(const counted_iterator& x, const counted_iterator<I2>& y) { return y.count() - x.count(); }
+    friend constexpr iter_difference_t<I> operator-(const counted_iterator& x, default_sentinel_t) { return -x.count(); }
+    friend constexpr iter_difference_t<I> operator-(default_sentinel_t, const counted_iterator& x) { return x.count(); }
+    friend constexpr counted_iterator operator+(iter_difference_t<I> n, const counted_iterator& x) requires random_access_iterator<I> { return x + n; }
+
+    template<class I2>
+        requires common_with<I2, I>
+    friend constexpr bool operator==(const counted_iterator& x, const counted_iterator<I2>& y) { return x.count() == y.count(); }
     friend constexpr bool operator==(const counted_iterator& x, default_sentinel_t) { return x.count() == 0; }
+    template<class I2>
+        requires common_with<I2, I>
+    friend constexpr strong_ordering operator<=>(const counted_iterator& x, const counted_iterator<I2>& y) { return y.count() <=> x.count(); }
+
+    friend constexpr iter_rvalue_reference_t<I> iter_move(const counted_iterator& i)
+        noexcept(noexcept(ranges::iter_move(declval<const I&>())))
+        requires input_iterator<I> { throw 0; }
+    template<indirectly_swappable<I> I2>
+    friend constexpr void iter_swap(const counted_iterator& x, const counted_iterator<I2>& y)
+        noexcept(noexcept(ranges::iter_swap(declval<const I&>(), declval<const I2&>()))) { throw 0; }
+};
+
+template<class I>
+struct incrementable_traits<counted_iterator<I>> {
+    using difference_type = iter_difference_t<I>;
+};
+template<input_iterator I>
+struct iterator_traits<counted_iterator<I>> : iterator_traits<I> {
+    using pointer = conditional_t<contiguous_iterator<I>, add_pointer_t<iter_reference_t<I>>, void>;
 };
 
 // https://en.cppreference.com/w/cpp/iterator/default_sentinel_t

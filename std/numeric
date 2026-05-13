@@ -56,6 +56,24 @@ template<class M, class N> constexpr common_type_t<M, N> lcm(M m, N n) { throw 0
 template<class T> constexpr T midpoint(T a, T b) noexcept { throw 0; }
 template<class T> constexpr T* midpoint(T* a, T* b) { throw 0; }
 
+// https://en.cppreference.com/w/cpp/algorithm/reduce (ExecutionPolicy overloads)
+template<class ExPo, class FwdIt> auto reduce(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt, class T> T reduce(ExPo&&, FwdIt, FwdIt, T) { throw 0; }
+template<class ExPo, class FwdIt, class T, class BinOp> T reduce(ExPo&&, FwdIt, FwdIt, T, BinOp) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class T> T transform_reduce(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class T, class BinOp1, class BinOp2> T transform_reduce(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T, BinOp1, BinOp2) { throw 0; }
+template<class ExPo, class FwdIt, class T, class BinOp, class UnaryOp> T transform_reduce(ExPo&&, FwdIt, FwdIt, T, BinOp, UnaryOp) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 adjacent_difference(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class BinOp> FwdIt2 adjacent_difference(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class T> FwdIt2 exclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class T, class BinOp> FwdIt2 exclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T, BinOp) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class BinOp> FwdIt2 inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class T> FwdIt2 inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp, T) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class T, class UnaryOp, class BinOp> FwdIt2 transform_exclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T, BinOp, UnaryOp) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class UnaryOp> FwdIt2 transform_inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp, UnaryOp) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class UnaryOp, class T> FwdIt2 transform_inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp, UnaryOp, T) { throw 0; }
+
 namespace ranges {
 inline constexpr auto iota = [](auto&&...) { throw 0; };
 }

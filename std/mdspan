@@ -33,11 +33,22 @@ public:
     friend constexpr bool operator==(const extents&, const extents&) noexcept = default;
 };
 
+// https://en.cppreference.com/w/cpp/container/mdspan/dextents
+namespace __mdspan_detail {
+template<class IndexType, size_t Rank, class = make_index_sequence<Rank>>
+struct dextents_helper;
+template<class IndexType, size_t Rank, size_t... Is>
+struct dextents_helper<IndexType, Rank, index_sequence<Is...>> {
+    template<size_t> static constexpr size_t dyn = dynamic_extent;
+    using type = extents<IndexType, dyn<Is>...>;
+};
+}
 template<class IndexType, size_t Rank>
-using dextents = extents<IndexType, Rank>;
+using dextents = typename __mdspan_detail::dextents_helper<IndexType, Rank>::type;
 
-template<size_t... Extents>
-using dims = void;
+// https://en.cppreference.com/w/cpp/container/mdspan/dims
+template<size_t Rank, class IndexType = size_t>
+using dims = dextents<IndexType, Rank>;
 
 // https://en.cppreference.com/w/cpp/container/mdspan/layout_left
 struct layout_left {
@@ -184,6 +195,10 @@ public:
     constexpr mdspan(data_handle_type, const extents_type&) { throw 0; }
     constexpr mdspan(data_handle_type, const mapping_type&) { throw 0; }
     constexpr mdspan(data_handle_type, const mapping_type&, const accessor_type&) { throw 0; }
+    template<class OtherIndexType, size_t N> constexpr explicit mdspan(data_handle_type, span<OtherIndexType, N>) { throw 0; }
+    template<class OtherIndexType, size_t N> constexpr explicit mdspan(data_handle_type, const array<OtherIndexType, N>&) { throw 0; }
+    template<class OtherElementType, class OtherExtents, class OtherLayoutPolicy, class OtherAccessor>
+    constexpr mdspan(const mdspan<OtherElementType, OtherExtents, OtherLayoutPolicy, OtherAccessor>&) { throw 0; }
 
     constexpr mdspan& operator=(const mdspan&) = default;
     constexpr mdspan& operator=(mdspan&&) = default;

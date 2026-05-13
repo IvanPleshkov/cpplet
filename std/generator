@@ -25,6 +25,10 @@ public:
         auto yield_value(const remove_reference_t<yielded>& lval) { throw 0; }
         template<class R2, class V2, class Alloc2, class Unused>
         auto yield_value(generator<R2, V2, Alloc2>&& g) noexcept { throw 0; }
+        template<class R2, class V2, class Alloc2, class Unused>
+        auto yield_value(ranges::elements_of<generator<R2, V2, Alloc2>&&, Unused>) noexcept { throw 0; }
+        template<class R2, class Alloc2>
+        auto yield_value(ranges::elements_of<R2, Alloc2>) { throw 0; }
         void await_transform() = delete;
         void return_void() const noexcept {}
         void unhandled_exception() { throw 0; }

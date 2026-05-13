@@ -6,6 +6,7 @@
 #include "parser/parser.h"
 #include "preprocessor/preprocessor.h"
 #include "semantics/instantiate.h"
+#include "semantics/overload.h"
 #include "semantics/resolver.h"
 #include "semantics/scope_builder.h"
 #include "semantics/substitute.h"
@@ -576,6 +577,7 @@ int Compiler::dump_resolved_ast() {
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    resolve_overloads(st, *root);
     print_ast(*root, std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -611,6 +613,7 @@ int Compiler::dump_instantiations() {
 
     InstanceRegistry registry;
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    resolve_overloads(st, *root);
 
     print_ast(*root, std::cout);
     std::cout << '\n';
@@ -650,6 +653,7 @@ int Compiler::dump_instance_symbols() {
 
     InstanceRegistry registry;
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    resolve_overloads(st, *root);
 
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);

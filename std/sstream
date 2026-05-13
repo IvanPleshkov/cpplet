@@ -7,6 +7,7 @@
 #include "ostream"
 #include "streambuf"
 #include "string"
+#include "memory_resource"
 
 namespace std {
 
@@ -88,5 +89,24 @@ public:
     void str(const basic_string<CharT, Traits, Allocator>&) { throw 0; }
     basic_string_view<CharT, Traits> view() const noexcept { throw 0; }
 };
+
+namespace pmr {
+template<class CharT, class Traits = char_traits<CharT>>
+using basic_stringbuf = std::basic_stringbuf<CharT, Traits, polymorphic_allocator<CharT>>;
+template<class CharT, class Traits = char_traits<CharT>>
+using basic_istringstream = std::basic_istringstream<CharT, Traits, polymorphic_allocator<CharT>>;
+template<class CharT, class Traits = char_traits<CharT>>
+using basic_ostringstream = std::basic_ostringstream<CharT, Traits, polymorphic_allocator<CharT>>;
+template<class CharT, class Traits = char_traits<CharT>>
+using basic_stringstream = std::basic_stringstream<CharT, Traits, polymorphic_allocator<CharT>>;
+using stringbuf  = basic_stringbuf<char>;
+using wstringbuf = basic_stringbuf<wchar_t>;
+using istringstream  = basic_istringstream<char>;
+using wistringstream = basic_istringstream<wchar_t>;
+using ostringstream  = basic_ostringstream<char>;
+using wostringstream = basic_ostringstream<wchar_t>;
+using stringstream  = basic_stringstream<char>;
+using wstringstream = basic_stringstream<wchar_t>;
+}
 
 }  // namespace std

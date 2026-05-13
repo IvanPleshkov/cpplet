@@ -259,6 +259,63 @@ double sph_bessel(unsigned, double) { throw 0; }
 double sph_legendre(unsigned, unsigned, double) { throw 0; }
 double sph_neumann(unsigned, double) { throw 0; }
 
+// https://en.cppreference.com/w/cpp/numeric/lerp
+constexpr float lerp(float a, float b, float t) noexcept { throw 0; }
+constexpr double lerp(double a, double b, double t) noexcept { throw 0; }
+constexpr long double lerp(long double a, long double b, long double t) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/math/nextup
+float nextup(float) { throw 0; }
+double nextup(double) { throw 0; }
+long double nextup(long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/nextdown
+float nextdown(float) { throw 0; }
+double nextdown(double) { throw 0; }
+long double nextdown(long double) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/math/fmaximum
+float fmaximum(float, float) { throw 0; }
+double fmaximum(double, double) { throw 0; }
+long double fmaximum(long double, long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/fminimum
+float fminimum(float, float) { throw 0; }
+double fminimum(double, double) { throw 0; }
+long double fminimum(long double, long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/fmaximum_num
+float fmaximum_num(float, float) { throw 0; }
+double fmaximum_num(double, double) { throw 0; }
+long double fmaximum_num(long double, long double) { throw 0; }
+float fminimum_num(float, float) { throw 0; }
+double fminimum_num(double, double) { throw 0; }
+long double fminimum_num(long double, long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/fmaximum_mag
+float fmaximum_mag(float, float) { throw 0; }
+double fmaximum_mag(double, double) { throw 0; }
+long double fmaximum_mag(long double, long double) { throw 0; }
+float fminimum_mag(float, float) { throw 0; }
+double fminimum_mag(double, double) { throw 0; }
+long double fminimum_mag(long double, long double) { throw 0; }
+float fmaximum_mag_num(float, float) { throw 0; }
+double fmaximum_mag_num(double, double) { throw 0; }
+long double fmaximum_mag_num(long double, long double) { throw 0; }
+float fminimum_mag_num(float, float) { throw 0; }
+double fminimum_mag_num(double, double) { throw 0; }
+long double fminimum_mag_num(long double, long double) { throw 0; }
+
+// C-suffix variants
+float sinf(float) { throw 0; }       long double sinl(long double) { throw 0; }
+float cosf(float) { throw 0; }       long double cosl(long double) { throw 0; }
+float tanf(float) { throw 0; }       long double tanl(long double) { throw 0; }
+float expf(float) { throw 0; }       long double expl(long double) { throw 0; }
+float logf(float) { throw 0; }       long double logl(long double) { throw 0; }
+float sqrtf(float) { throw 0; }      long double sqrtl(long double) { throw 0; }
+float powf(float, float) { throw 0; } long double powl(long double, long double) { throw 0; }
+float fabsf(float) { throw 0; }      long double fabsl(long double) { throw 0; }
+float ceilf(float) { throw 0; }      long double ceill(long double) { throw 0; }
+float floorf(float) { throw 0; }     long double floorl(long double) { throw 0; }
+float lerpf(float, float, float) noexcept { throw 0; }
+long double lerpl(long double, long double, long double) noexcept { throw 0; }
+
 }  // namespace std
 
 #define HUGE_VAL  (__builtin_huge_val())

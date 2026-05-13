@@ -1,8 +1,8 @@
 (Scope Global
-  (Decl Type Box<Box<int>>
+  (Decl Type Box<Box<int>> specialization
     (Scope Class
       (Decl Variable value)))
-  (Decl Type Box<int>
+  (Decl Type Box<int> specialization
     (Scope Class
       (Decl Variable value)))
   (Decl Type Box template
@@ -10,6 +10,8 @@
       (Decl TemplateParam T dependent)
       (Scope Class
         (Decl Variable value))))
+  (Decl Type Box specialization)
+  (Decl Type Box specialization)
   (Decl Function main
     (Scope Function
       (Scope Block

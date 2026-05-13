@@ -1,0 +1,15 @@
+(Scope Global
+  (Decl Function identity<int> specialization
+    (Scope Function
+      (Decl Variable x)
+      (Scope Block)))
+  (Decl Function identity template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)
+      (Scope Function
+        (Decl Variable x)
+        (Scope Block))))
+  (Decl Function identity specialization)
+  (Decl Function main
+    (Scope Function
+      (Scope Block))))

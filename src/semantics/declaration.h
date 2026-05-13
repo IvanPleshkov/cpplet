@@ -51,6 +51,11 @@ struct Declaration {
     // Step 9+ uses these to implement two-phase / dependent-name lookup.
     bool is_dependent = false;
     bool is_template = false;
+    // Slice 7: true when this declaration was produced by the
+    // instantiator (template specialization, e.g. `identity<int>`).
+    // Used by the overload picker to break ties in favour of user-
+    // written concrete declarations over auto-generated ones.
+    bool is_specialization = false;
 };
 
 const char* decl_kind_name(DeclKind kind);

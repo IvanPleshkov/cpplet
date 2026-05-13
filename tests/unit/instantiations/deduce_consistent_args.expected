@@ -1,0 +1,63 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef sum)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x))
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef y)))
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (NameRef x)
+            (NameRef y))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (CallExpr
+          (NameRef sum -> sum@2:1)
+          (ArgList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (CallExpr
+          (NameRef sum -> sum@2:1)
+          (ArgList
+            (BoolLit true)
+            (IntegerLit 1))))
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef a)
+          (NameRef b))))))
+
+== Instance: sum<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef sum<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef y)))
+  (Block
+    (ReturnStmt
+      (BinaryOp +
+        (NameRef x)
+        (NameRef y)))))
+

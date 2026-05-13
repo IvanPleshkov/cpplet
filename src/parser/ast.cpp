@@ -1,5 +1,7 @@
 #include "parser/ast.h"
 
+#include "semantics/declaration.h"
+
 #include <cstdio>
 #include <ostream>
 #include <variant>
@@ -342,6 +344,16 @@ void dump(const Node& n, std::ostream& out, int indent) {
     // Slice-2 dependent-name marker — rendered after the kind-specific
     // payload (e.g. `(NameRef T dependent)`).
     if (n.is_dependent) out << " dependent";
+    // Slice-5 overload-resolution marker — `-> name@line:col` chip on
+    // callee NameRefs / QualifiedNames that the overload pass tied
+    // to a specific Declaration. The `@line:col` disambiguates when
+    // two declarations share a name (template + mangled instance,
+    // shadows from re-opened namespaces, etc.).
+    if (n.resolved_decl) {
+        out << " -> " << n.resolved_decl->name
+            << '@' << n.resolved_decl->location.line
+            << ':' << n.resolved_decl->location.column;
+    }
     if (n.children.empty()) {
         out << ')';
         return;

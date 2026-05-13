@@ -19,6 +19,20 @@ using NodePtr = std::unique_ptr<Node>;
 // would allocate per-lookup with no upside.
 using SubstitutionMap = std::unordered_map<std::string_view, const Node*>;
 
+// Result of one substitution pass.  Always carries a tree (so the
+// caller can dump the ill-formed shape for diagnostics), and a
+// success flag that the slice-6 SFINAE pruner consults.
+//
+// `ok = false` means the substituted tree contains a shape that
+// can't be valid C++ — today, a `QualifiedName` whose first part is
+// not a name-like node (i.e. a template parameter was substituted
+// into a qualifier slot with a type that doesn't have member
+// lookup).
+struct SubstitutionResult {
+    NodePtr tree;
+    bool ok = true;
+};
+
 // Deep-copy `subtree` with every node `n` for which
 // `n.is_dependent && n.kind == NameRef && mapping.count(n.text)` replaced
 // by a fresh deep-copy of `mapping[n.text]`. Other nodes are copied
@@ -30,4 +44,8 @@ using SubstitutionMap = std::unordered_map<std::string_view, const Node*>;
 // the source locations from `subtree` for the frame and from the
 // mapping target for each replacement. Re-binding to fresh
 // declarations / scopes is slice-4 territory.
-NodePtr substitute(const Node& subtree, const SubstitutionMap& mapping);
+//
+// SFINAE detection (slice 6): the walker flips `ok = false` when a
+// substitution produces an ill-formed `QualifiedName`. The full tree
+// is still returned so consumers can inspect the failure shape.
+SubstitutionResult substitute(const Node& subtree, const SubstitutionMap& mapping);

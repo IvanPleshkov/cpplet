@@ -199,6 +199,10 @@ public:
     const error_code& code() const noexcept { return code_; }
 };
 
+// https://en.cppreference.com/w/cpp/error/error_code/operator_ltlt
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const error_code& ec);
+
 // https://en.cppreference.com/w/cpp/utility/hash
 template<class T> struct hash;
 template<> struct hash<error_code> { size_t operator()(const error_code& ec) const noexcept { throw 0; } };

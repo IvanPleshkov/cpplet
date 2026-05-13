@@ -87,6 +87,11 @@ struct formatter<T*, CharT> {
     constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
     template<class FormatContext> auto format(T*, FormatContext&) const { throw 0; }
 };
+template<class CharT>
+struct formatter<nullptr_t, CharT> {
+    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
+    template<class FormatContext> auto format(nullptr_t, FormatContext&) const { throw 0; }
+};
 
 // https://en.cppreference.com/w/cpp/utility/format/range_formatter
 enum class range_format { disabled, map, set, sequence, string, debug_string };
@@ -127,8 +132,50 @@ public:
     constexpr void check_arg_id(size_t id) { throw 0; }
 };
 
-template<class Context> class basic_format_arg;
-template<class Context> class basic_format_args;
+// https://en.cppreference.com/w/cpp/utility/format/basic_format_arg
+template<class Context>
+class basic_format_arg {
+public:
+    class handle {
+        const void* ptr_ = nullptr;
+        void (*format_)(basic_format_parse_context<typename Context::char_type>&, Context&, const void*) = nullptr;
+    public:
+        void format(basic_format_parse_context<typename Context::char_type>& pc, Context& fc) const { throw 0; }
+    };
+    basic_format_arg() noexcept = default;
+    explicit operator bool() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/format/basic_format_args
+template<class Context>
+class basic_format_args {
+public:
+    basic_format_args() noexcept = default;
+    template<class... Args>
+    basic_format_args(const format_arg_store<Context, Args...>&) noexcept { throw 0; }
+    basic_format_arg<Context> get(size_t i) const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/format/enable_nonlocking_formatter_optimization
+template<class T>
+constexpr bool enable_nonlocking_formatter_optimization = false;
+
+// https://en.cppreference.com/w/cpp/utility/format/formatter (pair/tuple specializations, C++23 P2286)
+template<class CharT, class... Ts>
+struct formatter<pair<Ts...>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const pair<Ts...>&, FormatContext&) const { throw 0; }
+    constexpr void set_separator(basic_string_view<CharT>) { throw 0; }
+    constexpr void set_brackets(basic_string_view<CharT>, basic_string_view<CharT>) { throw 0; }
+};
+
+template<class CharT, class... Ts>
+struct formatter<tuple<Ts...>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const tuple<Ts...>&, FormatContext&) const { throw 0; }
+    constexpr void set_separator(basic_string_view<CharT>) { throw 0; }
+    constexpr void set_brackets(basic_string_view<CharT>, basic_string_view<CharT>) { throw 0; }
+};
 using format_args = basic_format_args<format_context>;
 using wformat_args = basic_format_args<wformat_context>;
 

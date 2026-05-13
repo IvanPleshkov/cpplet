@@ -1,0 +1,13 @@
+(Scope Global
+  (Decl Type MyClass
+    (Scope Class))
+  (Decl Function get_value<MyClass> specialization)
+  (Decl Function get_value template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)))
+  (Decl Function get_value specialization)
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable c)
+        (Decl Variable v)))))

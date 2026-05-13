@@ -67,9 +67,13 @@ public:
     std::u32string u32string() const { throw 0; }
     std::string generic_string() const { throw 0; }
     std::wstring generic_wstring() const { throw 0; }
+    std::u8string generic_u8string() const { throw 0; }
+    std::u16string generic_u16string() const { throw 0; }
+    std::u32string generic_u32string() const { throw 0; }
 
     int compare(const path&) const noexcept { throw 0; }
     int compare(const string_type&) const { throw 0; }
+    int compare(basic_string_view<value_type>) const { throw 0; }
     int compare(const value_type*) const { throw 0; }
 
     path root_name() const { throw 0; }
@@ -96,7 +100,27 @@ public:
     path lexically_relative(const path&) const { throw 0; }
     path lexically_proximate(const path&) const { throw 0; }
 
-    class iterator;
+    // https://en.cppreference.com/w/cpp/filesystem/path/iterator
+    class iterator {
+        const path* parent_ = nullptr;
+        size_t pos_ = 0;
+    public:
+        using iterator_category = bidirectional_iterator_tag;
+        using value_type = path;
+        using difference_type = ptrdiff_t;
+        using pointer = const path*;
+        using reference = const path&;
+        iterator() = default;
+        iterator(const iterator&) = default;
+        iterator& operator=(const iterator&) = default;
+        const path& operator*() const { throw 0; }
+        const path* operator->() const { throw 0; }
+        iterator& operator++() { throw 0; }
+        iterator operator++(int) { auto t = *this; ++*this; return t; }
+        iterator& operator--() { throw 0; }
+        iterator operator--(int) { auto t = *this; --*this; return t; }
+        friend bool operator==(const iterator&, const iterator&) = default;
+    };
     using const_iterator = iterator;
     iterator begin() const { throw 0; }
     iterator end() const { throw 0; }
@@ -260,9 +284,13 @@ public:
     directory_iterator() noexcept {}
     explicit directory_iterator(const path&) { throw 0; }
     directory_iterator(const path&, directory_options) { throw 0; }
+    directory_iterator(const path&, error_code&) { throw 0; }
+    directory_iterator(const path&, directory_options, error_code&) { throw 0; }
     directory_iterator(const directory_iterator&) = default;
     directory_iterator(directory_iterator&&) noexcept = default;
     ~directory_iterator() = default;
+    directory_iterator& operator=(const directory_iterator&) = default;
+    directory_iterator& operator=(directory_iterator&&) noexcept = default;
     const directory_entry& operator*() const { throw 0; }
     const directory_entry* operator->() const { throw 0; }
     directory_iterator& operator++() { throw 0; }
@@ -281,12 +309,24 @@ public:
 
     recursive_directory_iterator() noexcept {}
     explicit recursive_directory_iterator(const path&) { throw 0; }
+    recursive_directory_iterator(const path&, directory_options) { throw 0; }
+    recursive_directory_iterator(const path&, directory_options, error_code&) { throw 0; }
+    recursive_directory_iterator(const path&, error_code&) { throw 0; }
+    recursive_directory_iterator(const recursive_directory_iterator&) = default;
+    recursive_directory_iterator(recursive_directory_iterator&&) noexcept = default;
+    ~recursive_directory_iterator() = default;
+    recursive_directory_iterator& operator=(const recursive_directory_iterator&) = default;
+    recursive_directory_iterator& operator=(recursive_directory_iterator&&) noexcept = default;
     int depth() const { throw 0; }
     bool recursion_pending() const { throw 0; }
+    directory_options options() const { throw 0; }
     void pop() { throw 0; }
+    void pop(error_code&) { throw 0; }
     void disable_recursion_pending() { throw 0; }
     const directory_entry& operator*() const { throw 0; }
+    const directory_entry* operator->() const { throw 0; }
     recursive_directory_iterator& operator++() { throw 0; }
+    recursive_directory_iterator& increment(error_code&) { throw 0; }
     bool operator==(const recursive_directory_iterator&) const = default;
 };
 

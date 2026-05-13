@@ -1,0 +1,8 @@
+template <typename T>
+T sum(T x, T y) { return x + y; }
+
+int main() {
+    int a = sum(1, 2);     // consistent: T = int
+    int b = sum(true, 1);  // inconsistent: bool vs int → deduction fails
+    return a + b;
+}

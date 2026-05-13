@@ -84,6 +84,12 @@ public:
     const_reference at(size_type) const { throw 0; }
     // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/swap
     void swap(basic_stacktrace&) noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/operator_cmp
+    template<class Allocator2>
+    friend bool operator==(const basic_stacktrace& lhs, const basic_stacktrace<Allocator2>& rhs) noexcept { throw 0; }
+    template<class Allocator2>
+    friend strong_ordering operator<=>(const basic_stacktrace& lhs, const basic_stacktrace<Allocator2>& rhs) noexcept { throw 0; }
 };
 
 // https://en.cppreference.com/w/cpp/utility/basic_stacktrace

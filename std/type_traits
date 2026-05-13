@@ -86,8 +86,16 @@ template<class T> struct is_rvalue_reference<T&&> : true_type {};
 
 // https://en.cppreference.com/w/cpp/types/is_member_object_pointer
 template<class T> struct is_member_object_pointer : false_type {};
+template<class T, class C> struct is_member_object_pointer<T C::*> : bool_constant<!is_function<T>::value> {};
+template<class T> struct is_member_object_pointer<const T> : is_member_object_pointer<T> {};
+template<class T> struct is_member_object_pointer<volatile T> : is_member_object_pointer<T> {};
+template<class T> struct is_member_object_pointer<const volatile T> : is_member_object_pointer<T> {};
 // https://en.cppreference.com/w/cpp/types/is_member_function_pointer
 template<class T> struct is_member_function_pointer : false_type {};
+template<class T, class C> struct is_member_function_pointer<T C::*> : bool_constant<is_function<T>::value> {};
+template<class T> struct is_member_function_pointer<const T> : is_member_function_pointer<T> {};
+template<class T> struct is_member_function_pointer<volatile T> : is_member_function_pointer<T> {};
+template<class T> struct is_member_function_pointer<const volatile T> : is_member_function_pointer<T> {};
 
 // https://en.cppreference.com/w/cpp/types/is_enum
 template<class T> struct is_enum : bool_constant<__is_enum(T)> {};
@@ -96,7 +104,7 @@ template<class T> struct is_union : bool_constant<__is_union(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_class
 template<class T> struct is_class : bool_constant<__is_class(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_function
-template<class T> struct is_function : false_type {};
+template<class T> struct is_function : bool_constant<!is_const<const T>::value && !is_reference<T>::value> {};
 
 // Composite type categories
 // https://en.cppreference.com/w/cpp/types/is_reference
@@ -277,10 +285,14 @@ template<class T> struct type_identity { using type = T; };
 template<class T> using type_identity_t = typename type_identity<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/is_invocable
-template<class Fn, class... Args> struct is_invocable;
-template<class R, class Fn, class... Args> struct is_invocable_r;
-template<class Fn, class... Args> struct is_nothrow_invocable;
-template<class R, class Fn, class... Args> struct is_nothrow_invocable_r;
+template<class Fn, class... Args> struct is_invocable : false_type {};
+template<class R, class Fn, class... Args> struct is_invocable_r : false_type {};
+template<class Fn, class... Args> struct is_nothrow_invocable : false_type {};
+template<class R, class Fn, class... Args> struct is_nothrow_invocable_r : false_type {};
+template<class Fn, class... Args> constexpr bool is_invocable_v = is_invocable<Fn, Args...>::value;
+template<class R, class Fn, class... Args> constexpr bool is_invocable_r_v = is_invocable_r<R, Fn, Args...>::value;
+template<class Fn, class... Args> constexpr bool is_nothrow_invocable_v = is_nothrow_invocable<Fn, Args...>::value;
+template<class R, class Fn, class... Args> constexpr bool is_nothrow_invocable_r_v = is_nothrow_invocable_r<R, Fn, Args...>::value;
 
 // Type modifications
 // https://en.cppreference.com/w/cpp/types/remove_cv
@@ -508,6 +520,9 @@ template<class T> constexpr size_t alignment_of_v = alignment_of<T>::value;
 template<class T> constexpr size_t rank_v = rank<T>::value;
 template<class T, unsigned N = 0> constexpr size_t extent_v = extent<T, N>::value;
 template<class T, class U> constexpr bool is_same_v = is_same<T, U>::value;
+template<class T> constexpr bool is_member_pointer_v = is_member_pointer<T>::value;
+template<class T> constexpr bool is_member_object_pointer_v = is_member_object_pointer<T>::value;
+template<class T> constexpr bool is_member_function_pointer_v = is_member_function_pointer<T>::value;
 template<class Base, class Derived> constexpr bool is_base_of_v = is_base_of<Base, Derived>::value;
 template<class From, class To> constexpr bool is_convertible_v = is_convertible<From, To>::value;
 

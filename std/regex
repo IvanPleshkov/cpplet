@@ -10,6 +10,7 @@
 #include "initializer_list"
 #include "stdexcept"
 #include "compare"
+#include "memory_resource"
 
 namespace std {
 
@@ -170,8 +171,48 @@ using wcsub_match = sub_match<const wchar_t*>;
 using ssub_match = sub_match<string::const_iterator>;
 using wssub_match = sub_match<wstring::const_iterator>;
 
+// https://en.cppreference.com/w/cpp/regex/sub_match/operator_cmp
+template<class BidirIt>
+bool operator==(const sub_match<BidirIt>&, const sub_match<BidirIt>&) { throw 0; }
+template<class BidirIt>
+auto operator<=>(const sub_match<BidirIt>&, const sub_match<BidirIt>&) { throw 0; }
+template<class BidirIt, class ST, class SA>
+bool operator==(const sub_match<BidirIt>&, const basic_string<typename iterator_traits<BidirIt>::value_type, ST, SA>&) { throw 0; }
+template<class BidirIt, class ST, class SA>
+auto operator<=>(const sub_match<BidirIt>&, const basic_string<typename iterator_traits<BidirIt>::value_type, ST, SA>&) { throw 0; }
+template<class BidirIt>
+bool operator==(const sub_match<BidirIt>&, const typename iterator_traits<BidirIt>::value_type*) { throw 0; }
+template<class BidirIt>
+auto operator<=>(const sub_match<BidirIt>&, const typename iterator_traits<BidirIt>::value_type*) { throw 0; }
+template<class BidirIt>
+bool operator==(const sub_match<BidirIt>&, const typename iterator_traits<BidirIt>::value_type&) { throw 0; }
+template<class BidirIt>
+auto operator<=>(const sub_match<BidirIt>&, const typename iterator_traits<BidirIt>::value_type&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/regex/sub_match/operator_ltlt
+template<class CharT, class Traits, class BidirIt>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const sub_match<BidirIt>&);
+
+template<class BidirIt, class Allocator = allocator<sub_match<BidirIt>>> class match_results;
+
+// https://en.cppreference.com/w/cpp/regex/match_results/swap2
+template<class BidirIt, class Allocator>
+void swap(match_results<BidirIt, Allocator>& a, match_results<BidirIt, Allocator>& b) { a.swap(b); }
+
+// https://en.cppreference.com/w/cpp/regex/match_results/operator_cmp
+template<class BidirIt, class Allocator>
+bool operator==(const match_results<BidirIt, Allocator>&, const match_results<BidirIt, Allocator>&) { throw 0; }
+
+namespace pmr {
+template<class BidirIt> using match_results = std::match_results<BidirIt, polymorphic_allocator<sub_match<BidirIt>>>;
+using cmatch = match_results<const char*>;
+using wcmatch = match_results<const wchar_t*>;
+using smatch = match_results<string::const_iterator>;
+using wsmatch = match_results<wstring::const_iterator>;
+}
+
 // https://en.cppreference.com/w/cpp/regex/match_results
-template<class BidirIt, class Allocator = allocator<sub_match<BidirIt>>>
+template<class BidirIt, class Allocator>
 class match_results {
 public:
     using allocator_type = Allocator;
@@ -209,6 +250,7 @@ public:
     const_iterator cend() const { throw 0; }
     template<class OutputIt> OutputIt format(OutputIt, const char_type*, const char_type*, regex_constants::match_flag_type = regex_constants::format_default) const { throw 0; }
     template<class OutputIt> OutputIt format(OutputIt, const string_type&, regex_constants::match_flag_type = regex_constants::format_default) const { throw 0; }
+    allocator_type get_allocator() const { throw 0; }
     void swap(match_results&) { throw 0; }
 };
 
@@ -302,6 +344,17 @@ public:
     using pointer = const value_type*;
     using reference = const value_type&;
     regex_token_iterator() {}
+    regex_token_iterator(BidirIt, BidirIt, const regex_type&, int = 0, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+    regex_token_iterator(BidirIt, BidirIt, const regex_type&, const vector<int>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+    template<size_t N> regex_token_iterator(BidirIt, BidirIt, const regex_type&, const int (&)[N], regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+    regex_token_iterator(BidirIt, BidirIt, const regex_type&, initializer_list<int>, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+    regex_token_iterator(const regex_token_iterator&) = default;
+    regex_token_iterator& operator=(const regex_token_iterator&) = default;
+    bool operator==(const regex_token_iterator&) const { throw 0; }
+    const value_type& operator*() const { throw 0; }
+    const value_type* operator->() const { throw 0; }
+    regex_token_iterator& operator++() { throw 0; }
+    regex_token_iterator operator++(int) { throw 0; }
 };
 
 using cregex_token_iterator = regex_token_iterator<const char*>;

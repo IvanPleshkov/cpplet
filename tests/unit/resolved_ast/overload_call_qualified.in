@@ -1,0 +1,7 @@
+namespace ns {
+    int f(int x) { return x; }
+}
+
+int main() {
+    return ns::f(5);
+}

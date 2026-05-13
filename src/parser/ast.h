@@ -8,6 +8,11 @@
 #include <string_view>
 #include <vector>
 
+// Forward-declared so `Node` can carry a back-pointer to the semantic
+// `Declaration` it resolved to without dragging the semantics headers
+// into the parser. See `Node::resolved_decl`.
+struct Declaration;
+
 // Spike-level AST. Single Node struct, kind enum, free-form payload fields.
 // Children are ordered and owned. The tree is rewritten in-place by rules
 // in `src/parser/rules.cpp`; nodes don't survive being replaced.
@@ -134,6 +139,12 @@ struct Node {
     // meaning depends on later substitution. Future substitution pass
     // walks the AST looking for `is_dependent` nodes to rewrite.
     bool is_dependent = false;
+    // Slice-5 annotation: back-pointer to the `Declaration` this node
+    // resolved to. Set by `resolve_overloads()` on `CallExpr` callee
+    // nodes (NameRef or QualifiedName); other nodes leave it null.
+    // Not preserved by `deep_copy` — substituted / cloned subtrees
+    // re-resolve from scratch.
+    const Declaration* resolved_decl = nullptr;
 };
 
 // Wrap a lexer Token into a fresh Node. Punctuator/keyword IDs and literal

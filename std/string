@@ -9,6 +9,7 @@
 #include "compare"
 #include "stdexcept"
 #include "iosfwd"
+#include "memory_resource"
 
 namespace std {
 

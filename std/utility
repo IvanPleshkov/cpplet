@@ -33,6 +33,11 @@ constexpr T exchange(T& obj, U&& new_value) {
     return old_value;
 }
 
+// https://en.cppreference.com/w/cpp/utility/move_if_noexcept
+template<class T>
+constexpr conditional_t<!is_nothrow_move_constructible_v<T> && is_copy_constructible_v<T>, const T&, T&&>
+move_if_noexcept(T& x) noexcept { return static_cast<conditional_t<!is_nothrow_move_constructible_v<T> && is_copy_constructible_v<T>, const T&, T&&>>(x); }
+
 // https://en.cppreference.com/w/cpp/algorithm/swap
 template<class T>
 constexpr void swap(T& a, T& b) noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_move_assignable_v<T>) {

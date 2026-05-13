@@ -17,7 +17,17 @@ public:
     using pos_type = typename Traits::pos_type;
     using off_type = typename Traits::off_type;
 
-    class sentry;
+    // https://en.cppreference.com/w/cpp/io/basic_ostream/sentry
+    class sentry {
+        bool ok_;
+        basic_ostream& os_;
+    public:
+        explicit sentry(basic_ostream& os) : ok_(false), os_(os) { throw 0; }
+        sentry(const sentry&) = delete;
+        sentry& operator=(const sentry&) = delete;
+        ~sentry() { throw 0; }
+        explicit operator bool() const { return ok_; }
+    };
 
     explicit basic_ostream(basic_streambuf<CharT, Traits>* sb) { throw 0; }
     basic_ostream(const basic_ostream&) = delete;
@@ -78,6 +88,14 @@ template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, char) { throw 0; }
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const char*) { throw 0; }
+template<class Traits>
+basic_ostream<char, Traits>& operator<<(basic_ostream<char, Traits>&, signed char) { throw 0; }
+template<class Traits>
+basic_ostream<char, Traits>& operator<<(basic_ostream<char, Traits>&, unsigned char) { throw 0; }
+template<class Traits>
+basic_ostream<char, Traits>& operator<<(basic_ostream<char, Traits>&, const signed char*) { throw 0; }
+template<class Traits>
+basic_ostream<char, Traits>& operator<<(basic_ostream<char, Traits>&, const unsigned char*) { throw 0; }
 
 template<class CharT, class Traits, class T>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&& os, const T& v) { throw 0; }

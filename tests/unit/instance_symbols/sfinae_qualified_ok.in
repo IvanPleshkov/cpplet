@@ -1,0 +1,10 @@
+class MyClass {};
+
+template <typename T>
+T::value_type get_value(T x);
+
+int main() {
+    MyClass c;
+    int v = get_value<MyClass>(c);
+    return v;
+}

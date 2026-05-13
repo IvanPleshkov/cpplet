@@ -13,7 +13,11 @@ class SymbolTable;
 class Diagnostics;
 struct Declaration;
 
-// One materialised template instance.
+// One materialised template instance. Holds the substituted AST
+// regardless of whether substitution succeeded — failed instances are
+// kept so their ill-formed shape can be inspected in dumps and
+// diagnostics, but they aren't registered in the symbol table and the
+// recursive instantiation scan skips them.
 struct Instance {
     // Mangled canonical name, e.g. `identity<int>` or `Box<Box<int>>`.
     // Owned by the registry; references in declarations point into
@@ -22,10 +26,15 @@ struct Instance {
     // The substituted AST subtree (FuncDef / ClassDecl / FuncDecl).
     NodePtr tree;
     // The Declaration the instantiator added to the symbol table.
+    // Null when `pruned` is true.
     Declaration* decl = nullptr;
     // Depth at which this instance was created. Top-level requests are
     // depth 1.
     int depth = 0;
+    // Slice 6: true when SFINAE pruned this candidate. The instance
+    // stays in the registry for visibility but doesn't participate in
+    // lookup or further instantiation.
+    bool pruned = false;
 };
 
 // Append-only store of all instantiated templates, keyed by canonical
@@ -70,6 +79,8 @@ int instantiate_all(SymbolTable& st,
                     Node& root,
                     int max_depth = 1024);
 
-// Pretty-print the registry: `== Instance: <name> ==` followed by
-// the substituted AST.
+// Pretty-print the registry: `== Instance: <name> ==` for successful
+// instances, then `== Pruned: <name> ==` blocks for those rejected
+// by SFINAE-shape detection. The pruned trees ARE printed so the
+// reader can see why substitution failed.
 void print_instances(const InstanceRegistry& registry, std::ostream& out);

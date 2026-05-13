@@ -341,6 +341,17 @@ public:
 template<class CharT> bool isspace(CharT, const locale&) { throw 0; }
 template<class CharT> bool isalpha(CharT, const locale&) { throw 0; }
 template<class CharT> bool isdigit(CharT, const locale&) { throw 0; }
+template<class CharT> bool isxdigit(CharT, const locale&) { throw 0; }
+template<class CharT> bool isupper(CharT, const locale&) { throw 0; }
+template<class CharT> bool islower(CharT, const locale&) { throw 0; }
+template<class CharT> bool isalnum(CharT, const locale&) { throw 0; }
+template<class CharT> bool iscntrl(CharT, const locale&) { throw 0; }
+template<class CharT> bool ispunct(CharT, const locale&) { throw 0; }
+template<class CharT> bool isgraph(CharT, const locale&) { throw 0; }
+template<class CharT> bool isprint(CharT, const locale&) { throw 0; }
+template<class CharT> bool isblank(CharT, const locale&) { throw 0; }
+template<class CharT> CharT tolower(CharT, const locale&) { throw 0; }
+template<class CharT> CharT toupper(CharT, const locale&) { throw 0; }
 
 enum class wstring_convert_t {};
 
