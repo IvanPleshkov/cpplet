@@ -11,3 +11,4 @@ cpplet-stage2
 # Vendored upstream test inputs, populated by scripts/import-tests.sh.
 # Pin lives in the script (DEFAULT_REF).
 /tests/clang/
+/unicode/
