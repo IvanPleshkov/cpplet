@@ -213,10 +213,13 @@ const std::unordered_map<std::string_view, KeywordId>& keyword_table() {
         {"const",        KeywordId::Const},
         {"volatile",     KeywordId::Volatile},
         {"constexpr",    KeywordId::Constexpr},
+        {"consteval",    KeywordId::Consteval},
+        {"constinit",    KeywordId::Constinit},
         {"mutable",      KeywordId::Mutable},
         {"static",       KeywordId::Static},
         {"extern",       KeywordId::Extern},
         {"thread_local", KeywordId::ThreadLocal},
+        {"register",     KeywordId::Register},
         {"inline",       KeywordId::Inline},
         {"auto",         KeywordId::Auto},
 
@@ -263,17 +266,30 @@ const std::unordered_map<std::string_view, KeywordId>& keyword_table() {
         {"reinterpret_cast", KeywordId::ReinterpretCast},
 
         // Misc
-        {"sizeof",    KeywordId::Sizeof},
-        {"alignof",   KeywordId::Alignof},
-        {"alignas",   KeywordId::Alignas},
-        {"typeid",    KeywordId::Typeid},
-        {"decltype",  KeywordId::Decltype},
-        {"typename",  KeywordId::Typename},
-        {"template",  KeywordId::Template},
-        {"namespace", KeywordId::Namespace},
-        {"using",     KeywordId::Using},
-        {"typedef",   KeywordId::Typedef},
-        {"operator",  KeywordId::Operator},
+        {"sizeof",        KeywordId::Sizeof},
+        {"alignof",       KeywordId::Alignof},
+        {"alignas",       KeywordId::Alignas},
+        {"typeid",        KeywordId::Typeid},
+        {"decltype",      KeywordId::Decltype},
+        {"typename",      KeywordId::Typename},
+        {"template",      KeywordId::Template},
+        {"namespace",     KeywordId::Namespace},
+        {"using",         KeywordId::Using},
+        {"typedef",       KeywordId::Typedef},
+        {"operator",      KeywordId::Operator},
+        {"static_assert", KeywordId::StaticAssert},
+        {"asm",           KeywordId::Asm},
+
+        // C++20 modules / concepts / coroutines
+        {"concept",   KeywordId::Concept},
+        {"requires",  KeywordId::Requires},
+        {"export",    KeywordId::Export},
+        {"co_await",  KeywordId::CoAwait},
+        {"co_return", KeywordId::CoReturn},
+        {"co_yield",  KeywordId::CoYield},
+
+        // C++26 contracts
+        {"contract_assert", KeywordId::ContractAssert},
 
         // Pseudo-literals
         {"this",    KeywordId::This},
@@ -360,6 +376,7 @@ const std::unordered_map<std::string_view, PunctuatorId>& punctuator_table() {
         {">",   PunctuatorId::Greater},
         {"<=",  PunctuatorId::LessEqual},
         {">=",  PunctuatorId::GreaterEqual},
+        {"<=>", PunctuatorId::Spaceship},
 
         {"!",   PunctuatorId::LogicalNot},
         {"&&",  PunctuatorId::LogicalAnd},

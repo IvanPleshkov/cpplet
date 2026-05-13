@@ -1,0 +1,5 @@
+Identifier "数値" 1:1 start
+Identifier "関数" 1:8 ws
+Identifier "переменная" 1:15 ws
+Newline "\n" 1:35
+EndOfFile "" 2:1 start ws

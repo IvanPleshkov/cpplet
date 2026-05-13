@@ -1,0 +1,10 @@
+Identifier "final" 1:1
+Identifier "override" 1:7
+Identifier "import" 1:16
+Identifier "module" 1:23
+Keyword Int 2:1
+Identifier "final" 2:5
+Punctuator Assign 2:11
+IntegerLiteral 5 (int) 2:13
+Punctuator Semicolon 2:14
+EndOfFile 3:1

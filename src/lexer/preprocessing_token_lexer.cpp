@@ -18,7 +18,7 @@ constexpr bool is_identifier_continue(char c) {
 // Longest-match punctuator table. Multi-character entries precede the single
 // characters they start with, so a linear scan returns the longest match.
 constexpr std::string_view kPunctuators[] = {
-    "...", "->*", "<<=", ">>=",
+    "...", "->*", "<<=", ">>=", "<=>",
     "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
     "++", "--", "+=", "-=", "*=", "/=", "%=",
     "&=", "|=", "^=", "->", "::", ".*",
@@ -62,13 +62,73 @@ PreprocessingToken PreprocessingTokenLexer::make_token(
     return token;
 }
 
+bool PreprocessingTokenLexer::looks_like_ucn_at(std::size_t pos) const {
+    if (pos + 1 >= source_.size() || source_[pos] != '\\') return false;
+    int expected = 0;
+    if (source_[pos + 1] == 'u') expected = 4;
+    else if (source_[pos + 1] == 'U') expected = 8;
+    else return false;
+    if (pos + 2 + static_cast<std::size_t>(expected) > source_.size()) return false;
+    for (int k = 0; k < expected; ++k) {
+        const char h = source_[pos + 2 + static_cast<std::size_t>(k)];
+        const bool hex = (h >= '0' && h <= '9')
+                      || (h >= 'a' && h <= 'f')
+                      || (h >= 'A' && h <= 'F');
+        if (!hex) return false;
+    }
+    return true;
+}
+
+void PreprocessingTokenLexer::consume_ucn() {
+    const int expected = (source_[position_ + 1] == 'u') ? 4 : 8;
+    for (int k = 0; k < 2 + expected; ++k) advance();
+}
+
+std::size_t PreprocessingTokenLexer::utf8_sequence_length(std::size_t pos) const {
+    if (pos >= source_.size()) return 0;
+    const unsigned char lead = static_cast<unsigned char>(source_[pos]);
+    if (lead < 0x80) return 1;
+    int expected;
+    if (lead < 0xC2)      return 0;  // continuation byte or overlong start
+    else if (lead < 0xE0) expected = 2;
+    else if (lead < 0xF0) expected = 3;
+    else if (lead < 0xF5) expected = 4;
+    else                  return 0;
+    if (pos + static_cast<std::size_t>(expected) > source_.size()) return 0;
+    for (int i = 1; i < expected; ++i) {
+        const unsigned char c =
+            static_cast<unsigned char>(source_[pos + static_cast<std::size_t>(i)]);
+        if (c < 0x80 || c > 0xBF) return 0;
+    }
+    return static_cast<std::size_t>(expected);
+}
+
 PreprocessingToken PreprocessingTokenLexer::scan_identifier() {
     const SourceLocation start_location = current_location();
     const std::size_t start_position = position_;
-    advance();
-    while (position_ < source_.size()
-           && is_identifier_continue(source_[position_])) {
-        advance();
+
+    // Consume the leading "character" — ASCII identifier-start, UCN, or a
+    // multi-byte UTF-8 sequence.
+    if (looks_like_ucn_at(position_)) {
+        consume_ucn();
+    } else {
+        const std::size_t utf8_len = utf8_sequence_length(position_);
+        const std::size_t consume = (utf8_len >= 2) ? utf8_len : 1;
+        for (std::size_t k = 0; k < consume; ++k) advance();
+    }
+
+    while (position_ < source_.size()) {
+        if (is_identifier_continue(source_[position_])) {
+            advance();
+        } else if (looks_like_ucn_at(position_)) {
+            consume_ucn();
+        } else if (const std::size_t utf8_len =
+                       utf8_sequence_length(position_);
+                   utf8_len >= 2) {
+            for (std::size_t k = 0; k < utf8_len; ++k) advance();
+        } else {
+            break;
+        }
     }
     return make_token(PreprocessingTokenKind::Identifier,
                       start_position, start_location);
@@ -308,7 +368,9 @@ std::vector<PreprocessingToken> PreprocessingTokenLexer::run() {
             token = scan_header_name();
         } else if (looks_like_string_or_character_start(position_)) {
             token = scan_string_or_character_literal();
-        } else if (is_identifier_start(c)) {
+        } else if (is_identifier_start(c)
+                   || looks_like_ucn_at(position_)
+                   || utf8_sequence_length(position_) >= 2) {
             token = scan_identifier();
         } else if (is_ascii_digit(c)
                    || (c == '.'

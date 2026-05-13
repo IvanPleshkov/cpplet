@@ -1,0 +1,5 @@
+#if 0
+int dead;
+#elifndef Y
+int taken;
+#endif

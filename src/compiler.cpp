@@ -243,10 +243,13 @@ std::string_view keyword_id_name(KeywordId id) {
         case KeywordId::Const:           return "Const";
         case KeywordId::Volatile:        return "Volatile";
         case KeywordId::Constexpr:       return "Constexpr";
+        case KeywordId::Consteval:       return "Consteval";
+        case KeywordId::Constinit:       return "Constinit";
         case KeywordId::Mutable:         return "Mutable";
         case KeywordId::Static:          return "Static";
         case KeywordId::Extern:          return "Extern";
         case KeywordId::ThreadLocal:     return "ThreadLocal";
+        case KeywordId::Register:        return "Register";
         case KeywordId::Inline:          return "Inline";
         case KeywordId::Auto:            return "Auto";
         case KeywordId::Class:           return "Class";
@@ -292,6 +295,15 @@ std::string_view keyword_id_name(KeywordId id) {
         case KeywordId::Using:           return "Using";
         case KeywordId::Typedef:         return "Typedef";
         case KeywordId::Operator:        return "Operator";
+        case KeywordId::StaticAssert:    return "StaticAssert";
+        case KeywordId::Asm:             return "Asm";
+        case KeywordId::Concept:         return "Concept";
+        case KeywordId::Requires:        return "Requires";
+        case KeywordId::Export:          return "Export";
+        case KeywordId::CoAwait:         return "CoAwait";
+        case KeywordId::CoReturn:        return "CoReturn";
+        case KeywordId::CoYield:         return "CoYield";
+        case KeywordId::ContractAssert:  return "ContractAssert";
         case KeywordId::This:            return "This";
         case KeywordId::Nullptr:         return "Nullptr";
         case KeywordId::True:            return "True";
@@ -349,6 +361,7 @@ std::string_view punctuator_id_name(PunctuatorId id) {
         case PunctuatorId::Greater:          return "Greater";
         case PunctuatorId::LessEqual:        return "LessEqual";
         case PunctuatorId::GreaterEqual:     return "GreaterEqual";
+        case PunctuatorId::Spaceship:        return "Spaceship";
         case PunctuatorId::LogicalNot:       return "LogicalNot";
         case PunctuatorId::LogicalAnd:       return "LogicalAnd";
         case PunctuatorId::LogicalOr:        return "LogicalOr";

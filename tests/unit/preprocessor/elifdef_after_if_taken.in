@@ -1,0 +1,6 @@
+#define Z 1
+#if 1
+int first;
+#elifdef Z
+int dead;
+#endif

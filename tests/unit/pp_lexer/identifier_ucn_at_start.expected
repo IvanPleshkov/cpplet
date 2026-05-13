@@ -1,0 +1,4 @@
+Identifier "\\u00e9foo" 1:1 start
+Identifier "\\U0001F600bar" 1:11 ws
+Newline "\n" 1:24
+EndOfFile "" 2:1 start ws

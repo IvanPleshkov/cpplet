@@ -1,0 +1,10 @@
+#define B 1
+#if 0
+int branch_a;
+#elifdef A
+int branch_b;
+#elifdef B
+int branch_c;
+#elifdef D
+int branch_d;
+#endif

@@ -38,6 +38,21 @@ private:
     void skip_line_comment();
     void skip_block_comment();
 
+    // True if `source_[pos]` begins a valid universal-character-name escape:
+    // either `\uHHHH` (4 hex digits) or `\UHHHHHHHH` (8 hex digits). The
+    // lexeme stores the UCN verbatim — we don't decode it here, we only
+    // recognise it so it can appear inside an identifier.
+    bool looks_like_ucn_at(std::size_t pos) const;
+
+    // Consumes a UCN at the current position (caller must have verified it
+    // via looks_like_ucn_at).
+    void consume_ucn();
+
+    // Returns the length in bytes (1-4) of the UTF-8 sequence beginning at
+    // `pos`, or 0 if `source_[pos]` is not a valid UTF-8 start or the
+    // sequence is truncated / malformed. Pure ASCII (< 0x80) returns 1.
+    std::size_t utf8_sequence_length(std::size_t pos) const;
+
     void update_directive_state(const PreprocessingToken& token, bool is_newline);
 
     std::string_view source_;

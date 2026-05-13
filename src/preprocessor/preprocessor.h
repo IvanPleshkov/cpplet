@@ -73,6 +73,7 @@ private:
     void process_ifdef(bool invert);
     void process_if();
     void process_elif();
+    void process_elifdef(bool invert);
     void process_else();
     void process_endif();
     void skip_to_end_of_directive();

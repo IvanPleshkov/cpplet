@@ -1,0 +1,4 @@
+Identifier "éfoo" 1:1 start
+Identifier "πbar" 1:7 ws
+Newline "\n" 1:12
+EndOfFile "" 2:1 start ws

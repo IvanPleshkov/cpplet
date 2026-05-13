@@ -1,0 +1,4 @@
+asm static_assert register
+concept consteval constinit requires export
+co_await co_return co_yield
+contract_assert

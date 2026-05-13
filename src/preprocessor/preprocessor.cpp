@@ -133,6 +133,36 @@ void Preprocessor::process_elif() {
     if (taken) frame.any_taken = true;
 }
 
+void Preprocessor::process_elifdef(bool invert) {
+    // C++23 `#elifdef NAME` is shorthand for `#elif defined(NAME)`;
+    // `#elifndef NAME` is shorthand for `#elif !defined(NAME)`.
+    if (conditional_stack_.empty()) {
+        skip_to_end_of_directive();
+        return;
+    }
+    ConditionalFrame& frame = conditional_stack_.back();
+    if (frame.seen_else) {
+        skip_to_end_of_directive();
+        return;
+    }
+    if (!outer_emitting() || frame.any_taken) {
+        frame.branch_taken = false;
+        skip_to_end_of_directive();
+        return;
+    }
+    Source& s = top();
+    bool local_taken = false;
+    if (s.position < s.tokens.size()
+        && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier) {
+        const bool defined =
+            macros_.find(s.tokens[s.position].lexeme) != macros_.end();
+        local_taken = invert ? !defined : defined;
+    }
+    frame.branch_taken = local_taken;
+    if (local_taken) frame.any_taken = true;
+    skip_to_end_of_directive();
+}
+
 void Preprocessor::process_else() {
     if (conditional_stack_.empty()) {
         skip_to_end_of_directive();
@@ -375,6 +405,14 @@ void Preprocessor::process_directive(std::vector<PreprocessedToken>& out) {
     }
     if (name == "elif") {
         process_elif();
+        return;
+    }
+    if (name == "elifdef") {
+        process_elifdef(/*invert=*/false);
+        return;
+    }
+    if (name == "elifndef") {
+        process_elifdef(/*invert=*/true);
         return;
     }
     if (name == "else") {

@@ -1,0 +1,12 @@
+Identifier "a" 1:1
+Punctuator Spaceship 1:3
+Identifier "b" 1:7
+Identifier "x" 2:1
+Punctuator LessEqual 2:3
+Identifier "y" 2:6
+Identifier "p" 3:1
+Punctuator Less 3:3
+Identifier "q" 3:5
+Punctuator Spaceship 3:7
+Identifier "r" 3:11
+EndOfFile 4:1

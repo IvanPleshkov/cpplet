@@ -1,0 +1,8 @@
+Invalid "\\" 1:1 start
+Identifier "uABCG" 1:2
+Invalid "\\" 1:8 ws
+Identifier "u00" 1:9
+Invalid "\\" 1:13 ws
+Identifier "U1234567" 1:14
+Newline "\n" 1:22
+EndOfFile "" 2:1 start ws

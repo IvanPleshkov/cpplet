@@ -1,0 +1,4 @@
+Identifier "caf\\u00e9" 1:1 start
+Identifier "café" 1:11 ws
+Newline "\n" 1:16
+EndOfFile "" 2:1 start ws

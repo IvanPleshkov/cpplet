@@ -1,3 +1,4 @@
 Identifier "foo" 1:1 start
 Invalid "\"abc" 1:5 ws
-EndOfFile "" 1:9
+Newline "\n" 1:9
+EndOfFile "" 2:1 start ws

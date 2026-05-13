@@ -32,8 +32,8 @@ enum class KeywordId {
     Short, Int, Long, Signed, Unsigned, Float, Double,
 
     // Type modifiers
-    Const, Volatile, Constexpr, Mutable, Static, Extern, ThreadLocal,
-    Inline, Auto,
+    Const, Volatile, Constexpr, Consteval, Constinit, Mutable,
+    Static, Extern, ThreadLocal, Register, Inline, Auto,
 
     // Class / aggregate
     Class, Struct, Union, Enum,
@@ -54,7 +54,14 @@ enum class KeywordId {
 
     // Misc
     Sizeof, Alignof, Alignas, Typeid, Decltype, Typename, Template,
-    Namespace, Using, Typedef, Operator,
+    Namespace, Using, Typedef, Operator, StaticAssert, Asm,
+
+    // C++20 modules / concepts / coroutines
+    Concept, Requires, Export,
+    CoAwait, CoReturn, CoYield,
+
+    // C++26 contracts
+    ContractAssert,
 
     // Pseudo-literals (keywords per the standard)
     This, Nullptr, True, False,
@@ -92,6 +99,7 @@ enum class PunctuatorId {
     // Comparison
     Equal, NotEqual,                        // == !=
     Less, Greater, LessEqual, GreaterEqual,
+    Spaceship,                              // <=> (C++20 three-way compare)
 
     // Logical
     LogicalNot, LogicalAnd, LogicalOr,      // ! && ||

@@ -1,0 +1,3 @@
+Identifier "x𝟙y" 1:1 start
+Newline "\n" 1:7
+EndOfFile "" 2:1 start ws

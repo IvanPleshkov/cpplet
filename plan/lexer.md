@@ -48,12 +48,16 @@ References:
 - ✅ End-of-line normalisation (CRLF / CR → LF)
 - ✅ UTF-8 BOM stripping at the start of the file
 
-**Missing**
-- ❌ Universal-character-name decoding in source text (`¡` in an
-  identifier). Not handled in phase 1 nor anywhere else.
-- ❌ Source-character-set ↔ execution-character-set conversion. We treat
-  the input as UTF-8 / ASCII bytes.
+**Design decision — UTF-8 only**
+- ➖ Source-character-set ↔ execution-character-set conversion is **not
+  implemented by design**. We require the source to be UTF-8 (or pure ASCII
+  subset), and the execution character set is also UTF-8 — the case for
+  our WASM target and for virtually all modern code. Legacy encodings
+  (Windows-1252, Shift-JIS, etc.) are not supported.
 - ➖ Trigraphs (`??=` etc). N/A — removed in C++17.
+
+Raw-UTF-8 and UCN handling for identifiers is implemented in phase 3;
+see the next section.
 
 ---
 
@@ -63,10 +67,10 @@ References:
 
 **Implemented**
 - ✅ `\` followed by `\n` is deleted (standard splice).
-
-**Missing**
-- ❌ C++23: trailing whitespace permitted between `\` and `\n`.
-- ❌ C++23: final `\n` is appended if the source did not end in one.
+- ✅ C++23: horizontal whitespace (spaces / tabs) permitted between `\`
+  and `\n`.
+- ✅ C++23: a final `\n` is appended if a non-empty translation unit did
+  not end in one.
 
 ---
 
@@ -94,14 +98,25 @@ References:
 - ✅ Significant newline tokens
 - ✅ Flags `at_line_start` and `has_leading_space` on every token
 - ✅ Unterminated literals and unterminated block comments → `Invalid`
+- 🟡 Universal-character-names in identifiers: `\uHHHH` (4 hex) and
+  `\UHHHHHHHH` (8 hex) are accepted as part of identifier lexemes (both
+  at the start and as continuation). The UCN is kept verbatim in the
+  lexeme.
+- 🟡 Raw-UTF-8 (non-ASCII bytes) in identifiers: any valid UTF-8
+  multi-byte sequence (2-4 bytes, lead `0xC2-0xF4` with valid
+  continuation bytes) is accepted as part of an identifier, both at the
+  start and as continuation. We do NOT validate per-Unicode-class
+  identifier rules from [lex.name] — we accept any valid UTF-8 sequence,
+  which is more permissive than the standard. We also do NOT normalise
+  UCN-form vs raw-UTF-8 form, so `café` and `café` are distinct
+  identifiers (the lexemes are different byte sequences).
 
 **Missing**
 - ❌ **Raw string literals** `R"delim(...)delim"` (and `LR`, `u8R`, `uR`, `UR`)
-- ❌ **Unicode identifiers** (we are ASCII-only)
-- ❌ **UCN in identifiers** (`¡foo`)
 - ❌ **Digraphs**: `<:` `:>` `<%` `%>` `%:` `%:%:`
-- ❌ **`<=>`** (spaceship operator, C++20)
 - ❌ User-defined literal suffixes — deferred (see phase 7)
+- 🟡 Column counting in SourceLocation is byte-based, not Unicode-character
+  based. Diagnostics with multi-byte identifiers may show shifted columns.
 
 ---
 
@@ -123,6 +138,8 @@ References:
   (full operator precedence: ternary, logical, comparison, shift,
   arithmetic, bitwise, unary)
 - ✅ `#ifdef` / `#ifndef`
+- ✅ C++23: `#elifdef` / `#elifndef` (shorthand for `#elif defined(...)` /
+  `#elif !defined(...)`)
 - ✅ `defined NAME` and `defined(NAME)` (no macro expansion of the operand)
 - ✅ Macro expansion with **rescan + blue paint** (proper hide-set semantics
   per [cpp.rescan])
@@ -137,7 +154,6 @@ References:
 
 **Missing**
 - ❌ **Variadic macros**: `__VA_ARGS__`, `__VA_OPT__`
-- ❌ **C++23**: `#elifdef`, `#elifndef`
 - ❌ **`#line`** — silently skipped
 - ❌ **`#error`** — silently skipped (no diagnostic emitted)
 - ❌ **`#warning`** (C++23) — silently skipped
@@ -162,17 +178,31 @@ References:
 
 **Implemented**
 - ✅ Simple escapes: `\n` `\t` `\r` `\\` `\'` `\"` `\a` `\b` `\f` `\v` `\?`
-- 🟡 Hex `\xHH` — **limited to 2 digits** (standard says unlimited)
+- 🟡 Hex `\xHH` — **limited to 2 digits** (standard says unlimited; use the
+  C++23 delimited form `\x{...}` for longer values)
 - ✅ Octal `\NNN` — 1 to 3 digits (correct)
+- ✅ UCN in literals: `\uHHHH` (4 hex) and `\UHHHHHHHH` (8 hex) are decoded
+  into UTF-8 byte sequences. Surrogates (D800-DFFF) and out-of-range code
+  points (>0x10FFFF) are replaced with U+FFFD (`�`).
+- ✅ C++23 delimited escapes: `\x{H...}`, `\o{O...}`, `\u{H...}` with
+  arbitrary digit count. `\x{}` and `\o{}` emit the low byte of the
+  parsed value (values >0xFF are truncated for byte-typed literals);
+  `\u{}` UTF-8-encodes the code point with the same surrogate / range
+  rules as `\u` / `\U`.
+- 🟡 C++23 named Unicode escapes `\N{NAME}` — supported with a curated
+  subset of ~100 commonly hand-written Unicode names (Greek letters,
+  common math/punctuation/currency/arrow symbols, basic Latin diacritics,
+  a handful of widely used emoji). Names match the canonical Unicode
+  Character Database spelling, case-sensitive. Unknown names yield
+  U+FFFD. Full database support would balloon the binary by megabytes
+  with little practical gain.
 - 🟡 Unknown escape → the character is emitted as-is (UB pre-C++23,
   conditionally supported in C++23)
 
 **Missing**
-- ❌ **UCN in literals**: `\uXXXX` (4 hex), `\UXXXXXXXX` (8 hex)
-- ❌ **C++23 delimited escapes**: `\o{...}`, `\x{...}`, `\u{...}`
-- ❌ **C++23 named Unicode**: `\N{NAME}`
 - ❌ **Greedy hex escape** — `\xABCD` should yield a single value `0xABCD`;
-  we truncate to `\xAB` + literal `CD`
+  we truncate to `\xAB` + literal `CD`. Workaround: use the C++23
+  delimited form `\x{ABCD}`.
 - ❌ **Wide-character conversion** — `L"..."` should produce `wchar_t`
   units; we currently keep raw byte sequences
 
@@ -208,13 +238,16 @@ References:
 - [user_literal](https://en.cppreference.com/w/cpp/language/user_literal)
 
 **Implemented**
-- ✅ Keyword resolution with ~70 keywords covering C++98 through C++17
-  (types, control flow, OO, modifiers, casts, pseudo-literals
-  `true`/`false`/`nullptr`/`this`)
+- ✅ Keyword resolution with ~80 keywords covering C++98 through C++26,
+  including all reserved keywords through C++20 modules / concepts /
+  coroutines and the C++26 `contract_assert`. The four "identifiers with
+  special meaning" (`final`, `override`, `import`, `module`) are
+  deliberately kept as plain identifiers per the standard — they are
+  context-sensitive and will be resolved by the parser.
 - ✅ **Alternative tokens** (`and`, `or`, `not`, `bitand`, `bitor`, `xor`,
   `compl`, `and_eq`, `or_eq`, `xor_eq`, `not_eq`) are mapped to their
   punctuator equivalents per [lex.digraph]
-- ✅ Punctuator → `PunctuatorId` enum
+- ✅ Punctuator → `PunctuatorId` enum (including `<=>` spaceship, C++20)
 - ✅ **Integer literal parser**: dec / hex (`0x`) / oct (leading-`0`) / bin
   (`0b`), digit separators `'`, suffix combinations `U`/`L`/`LL`
 - ✅ `uint64_t` overflow detection → `Invalid`
@@ -224,18 +257,11 @@ References:
   stripped into `LiteralPrefix` enum, content kept as a `string_view`
 
 **Missing keywords**
-- ❌ `asm`
-- ❌ `static_assert` (C++11)
-- ❌ `register` (deprecated)
-- ❌ C++20: `concept`, `consteval`, `constinit`, `co_await`, `co_return`,
-  `co_yield`, `requires`, `export`
-- ❌ Identifiers with special meaning (NOT reserved keywords —
-  context-sensitive): `final`, `override`, `import`, `module`. These can
-  be resolved later by the parser.
-- ❌ C++26: `contract_assert`
+- ➖ `final`, `override`, `import`, `module` — NOT reserved keywords per
+  the standard, they are "identifiers with special meaning" and remain
+  plain `Identifier` tokens; the parser will resolve them by context.
 
 **Missing punctuators**
-- ❌ **`<=>`** (spaceship operator, C++20)
 - ❌ Digraphs (covered above under phase 3)
 
 **Missing literal features**
@@ -250,32 +276,59 @@ References:
 
 ## Real-world Impact (priority order)
 
-What real C++ code will hit first, in roughly decreasing severity:
+What real C++ code will hit first, in roughly decreasing severity. Items
+marked done are already in the codebase; the rest are listed in the order
+we will likely want to tackle them.
 
-1. **Variadic macros (`__VA_ARGS__`)** — every non-trivial header uses them
-2. **`__has_include` / `__has_cpp_attribute`** — pervasive in the standard
-   library
-3. **Predefined macros** (`__LINE__`, `__FILE__`, `__cplusplus`) — used by
-   assertions and feature detection
-4. **Raw string literals** `R"(...)"` — uncommon in headers, common in test
-   fixtures and embedded SQL/HTML
-5. **UCN in string literals** (`\uXXXX`) — Unicode-aware programs
-6. **`#error`** — for proper diagnostic flow
-7. **`<=>`** spaceship — modern C++20 code
-8. **Modules** (`module` / `import` / `export`) — only required for C++20
-   modules
+1. **Variadic macros** (`__VA_ARGS__`, `__VA_OPT__`) — every non-trivial
+   header uses them. This is the single biggest gap.
+2. **`__has_include` / `__has_cpp_attribute`** — pervasive in modern
+   standard-library and feature-detection code.
+3. **Predefined macros** (`__LINE__`, `__FILE__`, `__cplusplus`, `__DATE__`,
+   `__TIME__`, and the `__cpp_*` family) — assertions and feature
+   detection rely on them.
+4. **Raw string literals** `R"(...)"` — uncommon in production headers,
+   common in test fixtures, embedded SQL/HTML, multi-line strings.
+5. **`#error`** with diagnostic emission — important for proper error
+   reporting flow during preprocessing.
+6. **Modules** (`module` / `import` / `export` directives in phase 4) —
+   only required if we want to consume C++20 modules; module-aware code
+   bases still rare in 2026.
+
+Already done (recent work):
+- ✅ Universal-character names in string literals (`\uXXXX`, `\UXXXXXXXX`)
+- ✅ Universal-character names in identifiers
+- ✅ Raw UTF-8 in identifiers (`café`, `数値`, `π`)
+- ✅ `<=>` spaceship operator (C++20)
+- ✅ C++20 keywords: `concept`, `consteval`, `constinit`, `co_await`,
+  `co_return`, `co_yield`, `requires`, `export`
+- ✅ C++11 keyword `static_assert` and the asm/register keywords
+- ✅ C++23 line-splice: horizontal whitespace allowed between `\` and `\n`;
+  missing trailing newline auto-appended
+- ✅ C++23 conditional directives: `#elifdef`, `#elifndef`
+- ✅ C++23 delimited escape sequences in literals: `\x{...}`, `\o{...}`,
+  `\u{...}`
+- 🟡 C++23 named Unicode escape `\N{NAME}` with a curated ~100-entry table
 
 Safe to defer indefinitely for our subset:
-- Digraphs (essentially unused in practice)
-- C++23 delimited escapes
-- Trigraphs (N/A)
-- C++23 float suffixes
-- UDL suffixes
-- Strict wide-character conversion (if we stay on UTF-8 / single-byte
-  interpretation)
-- `#line` (no debug info yet)
-- Strict placemarker semantics
-- Prefix-mixing checks in phase 6
+- Digraphs (`<:`, `:>`, `<%`, `%>`, `%:`, `%:%:` — essentially unused)
+- Full Unicode database for `\N{NAME}` — we ship a curated ~100-character
+  subset; the full UCD would add megabytes of names data for minimal
+  practical benefit
+- Trigraphs (removed in C++17, N/A)
+- C++23 float suffixes (`f16`, `f32`, `f64`, `f128`, `bf16`)
+- C++23 integer suffix (`z` / `Z`)
+- User-defined literal suffixes (`123_km`, `"abc"_s`)
+- Strict wide-character set conversion for `L"..."` (we stay on UTF-8
+  bytes throughout)
+- `#line` (no debug-info infrastructure yet)
+- Strict placemarker semantics for `##` (simplified version is in place)
+- Prefix-mixing checks in phase 6 (mixed-prefix concat silently allowed)
+- Per-Unicode-class validation of identifier characters per `[lex.name]`
+  (we accept any valid UTF-8 sequence, which is more permissive than the
+  standard but never less)
+- Unicode-aware column counting (currently byte-based — diagnostics on
+  lines containing multi-byte characters may show shifted column numbers)
 
 ---
 

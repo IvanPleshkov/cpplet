@@ -1,0 +1,2 @@
+final override import module
+int final = 5;

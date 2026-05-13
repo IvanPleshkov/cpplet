@@ -1,0 +1,3 @@
+Identifier "abcd" 1:1 start
+Newline "\n" 1:5
+EndOfFile "" 2:1 start ws

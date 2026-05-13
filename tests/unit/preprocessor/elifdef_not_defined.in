@@ -1,0 +1,7 @@
+#if 0
+int dead;
+#elifdef X
+int x_branch;
+#else
+int else_branch;
+#endif
