@@ -1,0 +1,18 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cuchar
+
+#include "cstddef"
+#include "cwchar"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/string/multibyte/mbrtoc8
+size_t mbrtoc8(char8_t* pc8, const char* s, size_t n, mbstate_t* ps) { throw 0; }
+size_t c8rtomb(char* s, char8_t c8, mbstate_t* ps) { throw 0; }
+size_t mbrtoc16(char16_t* pc16, const char* s, size_t n, mbstate_t* ps) { throw 0; }
+size_t c16rtomb(char* s, char16_t c16, mbstate_t* ps) { throw 0; }
+size_t mbrtoc32(char32_t* pc32, const char* s, size_t n, mbstate_t* ps) { throw 0; }
+size_t c32rtomb(char* s, char32_t c32, mbstate_t* ps) { throw 0; }
+
+}  // namespace std

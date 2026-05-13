@@ -1,0 +1,317 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/chrono
+
+#include "cstdint"
+#include "ratio"
+#include "limits"
+#include "ctime"
+#include "type_traits"
+#include "compare"
+
+namespace std::chrono {
+
+// https://en.cppreference.com/w/cpp/chrono/duration
+template<class Rep, class Period = ratio<1>> class duration;
+// https://en.cppreference.com/w/cpp/chrono/time_point
+template<class Clock, class Duration = typename Clock::duration> class time_point;
+
+// https://en.cppreference.com/w/cpp/chrono/treat_as_floating_point
+template<class Rep>
+struct treat_as_floating_point : is_floating_point<Rep> {};
+template<class Rep> inline constexpr bool treat_as_floating_point_v = treat_as_floating_point<Rep>::value;
+
+// https://en.cppreference.com/w/cpp/chrono/duration_values
+template<class Rep>
+struct duration_values {
+    static constexpr Rep zero() noexcept { return Rep(0); }
+    static constexpr Rep min() noexcept { return numeric_limits<Rep>::lowest(); }
+    static constexpr Rep max() noexcept { return numeric_limits<Rep>::max(); }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/duration
+template<class Rep, class Period>
+class duration {
+    Rep rep_;
+public:
+    using rep = Rep;
+    using period = Period;
+    constexpr duration() = default;
+    template<class Rep2> constexpr explicit duration(const Rep2& r) : rep_(r) {}
+    template<class Rep2, class Period2> constexpr duration(const duration<Rep2, Period2>&) { throw 0; }
+    duration(const duration&) = default;
+    duration& operator=(const duration&) = default;
+    ~duration() = default;
+
+    constexpr Rep count() const { return rep_; }
+    constexpr common_type_t<duration> operator+() const { throw 0; }
+    constexpr common_type_t<duration> operator-() const { throw 0; }
+    constexpr duration& operator++() { ++rep_; return *this; }
+    constexpr duration operator++(int) { return duration(rep_++); }
+    constexpr duration& operator--() { --rep_; return *this; }
+    constexpr duration operator--(int) { return duration(rep_--); }
+    constexpr duration& operator+=(const duration& d) { rep_ += d.rep_; return *this; }
+    constexpr duration& operator-=(const duration& d) { rep_ -= d.rep_; return *this; }
+    constexpr duration& operator*=(const Rep& r) { rep_ *= r; return *this; }
+    constexpr duration& operator/=(const Rep& r) { rep_ /= r; return *this; }
+    constexpr duration& operator%=(const Rep& r) { rep_ %= r; return *this; }
+    constexpr duration& operator%=(const duration& d) { rep_ %= d.rep_; return *this; }
+    static constexpr duration zero() noexcept { return duration(duration_values<Rep>::zero()); }
+    static constexpr duration min() noexcept { return duration(duration_values<Rep>::min()); }
+    static constexpr duration max() noexcept { return duration(duration_values<Rep>::max()); }
+};
+
+using nanoseconds  = duration<int64_t, nano>;
+using microseconds = duration<int64_t, micro>;
+using milliseconds = duration<int64_t, milli>;
+using seconds      = duration<int64_t>;
+using minutes      = duration<int64_t, ratio<60>>;
+using hours        = duration<int64_t, ratio<3600>>;
+using days         = duration<int64_t, ratio<86400>>;
+using weeks        = duration<int64_t, ratio<604800>>;
+using months       = duration<int64_t, ratio<2629746>>;
+using years        = duration<int64_t, ratio<31556952>>;
+
+// https://en.cppreference.com/w/cpp/chrono/duration/duration_cast
+template<class ToDuration, class Rep, class Period>
+constexpr ToDuration duration_cast(const duration<Rep, Period>&) { throw 0; }
+template<class ToDuration, class Rep, class Period>
+constexpr ToDuration floor(const duration<Rep, Period>&) { throw 0; }
+template<class ToDuration, class Rep, class Period>
+constexpr ToDuration ceil(const duration<Rep, Period>&) { throw 0; }
+template<class ToDuration, class Rep, class Period>
+constexpr ToDuration round(const duration<Rep, Period>&) { throw 0; }
+template<class Rep, class Period>
+constexpr duration<Rep, Period> abs(duration<Rep, Period> d) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/chrono/time_point
+template<class Clock, class Duration>
+class time_point {
+    Duration d_;
+public:
+    using clock = Clock;
+    using duration = Duration;
+    using rep = typename Duration::rep;
+    using period = typename Duration::period;
+    constexpr time_point() : d_(Duration::zero()) {}
+    constexpr explicit time_point(const Duration& d) : d_(d) {}
+    template<class Duration2> constexpr time_point(const time_point<Clock, Duration2>&) { throw 0; }
+    constexpr Duration time_since_epoch() const { return d_; }
+    constexpr time_point& operator+=(const Duration& d) { d_ += d; return *this; }
+    constexpr time_point& operator-=(const Duration& d) { d_ -= d; return *this; }
+    constexpr time_point& operator++() { ++d_; return *this; }
+    constexpr time_point operator++(int) { return time_point(d_++); }
+    constexpr time_point& operator--() { --d_; return *this; }
+    constexpr time_point operator--(int) { return time_point(d_--); }
+    static constexpr time_point min() noexcept { return time_point(Duration::min()); }
+    static constexpr time_point max() noexcept { return time_point(Duration::max()); }
+};
+
+template<class ToDuration, class Clock, class Duration>
+constexpr time_point<Clock, ToDuration> time_point_cast(const time_point<Clock, Duration>&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/chrono/system_clock
+class system_clock {
+public:
+    using rep = int64_t;
+    using period = nano;
+    using duration = chrono::duration<rep, period>;
+    using time_point = chrono::time_point<system_clock>;
+    static constexpr bool is_steady = false;
+    static time_point now() noexcept { throw 0; }
+    static time_t to_time_t(const time_point&) noexcept { throw 0; }
+    static time_point from_time_t(time_t) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/steady_clock
+class steady_clock {
+public:
+    using rep = int64_t;
+    using period = nano;
+    using duration = chrono::duration<rep, period>;
+    using time_point = chrono::time_point<steady_clock>;
+    static constexpr bool is_steady = true;
+    static time_point now() noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/high_resolution_clock
+class high_resolution_clock {
+public:
+    using rep = int64_t;
+    using period = nano;
+    using duration = chrono::duration<rep, period>;
+    using time_point = chrono::time_point<high_resolution_clock>;
+    static constexpr bool is_steady = false;
+    static time_point now() noexcept { throw 0; }
+};
+
+template<class Duration> using sys_time = time_point<system_clock, Duration>;
+using sys_seconds = sys_time<seconds>;
+using sys_days = sys_time<days>;
+
+template<class Clock, class Duration> struct local_t;
+template<class Duration> using local_time = time_point<local_t<system_clock, Duration>, Duration>;
+using local_seconds = local_time<seconds>;
+using local_days = local_time<days>;
+
+// https://en.cppreference.com/w/cpp/chrono/file_clock
+class file_clock {
+public:
+    using rep = int64_t;
+    using period = nano;
+    using duration = chrono::duration<rep, period>;
+    using time_point = chrono::time_point<file_clock>;
+    static constexpr bool is_steady = false;
+    static time_point now() noexcept { throw 0; }
+};
+
+template<class Duration> using file_time = time_point<file_clock, Duration>;
+
+// https://en.cppreference.com/w/cpp/chrono/day
+class day {
+    unsigned char d_;
+public:
+    day() = default;
+    constexpr explicit day(unsigned d) noexcept : d_(d) {}
+    constexpr day& operator++() noexcept { ++d_; return *this; }
+    constexpr day operator++(int) noexcept { auto t = *this; ++d_; return t; }
+    constexpr day& operator--() noexcept { --d_; return *this; }
+    constexpr day operator--(int) noexcept { auto t = *this; --d_; return t; }
+    constexpr day& operator+=(const days&) noexcept { throw 0; }
+    constexpr day& operator-=(const days&) noexcept { throw 0; }
+    constexpr explicit operator unsigned() const noexcept { return d_; }
+    constexpr bool ok() const noexcept { return d_ >= 1 && d_ <= 31; }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/month
+class month {
+    unsigned char m_;
+public:
+    month() = default;
+    constexpr explicit month(unsigned m) noexcept : m_(m) {}
+    constexpr month& operator++() noexcept { ++m_; return *this; }
+    constexpr month& operator--() noexcept { --m_; return *this; }
+    constexpr month& operator+=(const months&) noexcept { throw 0; }
+    constexpr month& operator-=(const months&) noexcept { throw 0; }
+    constexpr explicit operator unsigned() const noexcept { return m_; }
+    constexpr bool ok() const noexcept { return m_ >= 1 && m_ <= 12; }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/year
+class year {
+    short y_;
+public:
+    year() = default;
+    constexpr explicit year(int y) noexcept : y_(y) {}
+    constexpr year& operator++() noexcept { ++y_; return *this; }
+    constexpr year& operator--() noexcept { --y_; return *this; }
+    constexpr year operator+() const noexcept { return *this; }
+    constexpr year operator-() const noexcept { return year(-y_); }
+    constexpr year& operator+=(const years&) noexcept { throw 0; }
+    constexpr year& operator-=(const years&) noexcept { throw 0; }
+    constexpr explicit operator int() const noexcept { return y_; }
+    constexpr bool is_leap() const noexcept { throw 0; }
+    static constexpr year min() noexcept { return year(-32767); }
+    static constexpr year max() noexcept { return year(32767); }
+    constexpr bool ok() const noexcept { return y_ >= -32767 && y_ <= 32767; }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/weekday
+class weekday {
+    unsigned char wd_;
+public:
+    weekday() = default;
+    constexpr explicit weekday(unsigned wd) noexcept : wd_(wd) {}
+    constexpr weekday(const sys_days&) noexcept { throw 0; }
+    constexpr weekday(const local_days<days>&) noexcept { throw 0; }
+    constexpr weekday& operator++() noexcept { ++wd_; return *this; }
+    constexpr weekday& operator--() noexcept { --wd_; return *this; }
+    constexpr unsigned c_encoding() const noexcept { return wd_; }
+    constexpr unsigned iso_encoding() const noexcept { return wd_ == 0 ? 7 : wd_; }
+    constexpr bool ok() const noexcept { return wd_ <= 6; }
+};
+
+inline constexpr month January{1}, February{2}, March{3}, April{4}, May{5}, June{6}, July{7}, August{8}, September{9}, October{10}, November{11}, December{12};
+inline constexpr weekday Sunday{0}, Monday{1}, Tuesday{2}, Wednesday{3}, Thursday{4}, Friday{5}, Saturday{6};
+struct last_spec {};
+inline constexpr last_spec last{};
+
+// https://en.cppreference.com/w/cpp/chrono/month_day
+class month_day {
+    chrono::month m_;
+    chrono::day d_;
+public:
+    month_day() = default;
+    constexpr month_day(const chrono::month& m, const chrono::day& d) noexcept : m_(m), d_(d) {}
+    constexpr chrono::month month() const noexcept { return m_; }
+    constexpr chrono::day day() const noexcept { return d_; }
+    constexpr bool ok() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/year_month_day
+class year_month_day {
+    chrono::year y_;
+    chrono::month m_;
+    chrono::day d_;
+public:
+    year_month_day() = default;
+    constexpr year_month_day(const chrono::year& y, const chrono::month& m, const chrono::day& d) noexcept : y_(y), m_(m), d_(d) {}
+    constexpr year_month_day(const sys_days&) noexcept { throw 0; }
+    constexpr year_month_day(const local_days<days>&) noexcept { throw 0; }
+    constexpr chrono::year year() const noexcept { return y_; }
+    constexpr chrono::month month() const noexcept { return m_; }
+    constexpr chrono::day day() const noexcept { return d_; }
+    constexpr operator sys_days() const noexcept { throw 0; }
+    constexpr explicit operator local_days<days>() const noexcept { throw 0; }
+    constexpr bool ok() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/hh_mm_ss
+template<class Duration>
+class hh_mm_ss {
+public:
+    static constexpr unsigned fractional_width = 0;
+    using precision = duration<int64_t, nano>;
+    constexpr hh_mm_ss() noexcept = default;
+    constexpr explicit hh_mm_ss(Duration) noexcept { throw 0; }
+    constexpr bool is_negative() const noexcept { throw 0; }
+    constexpr hours hours() const noexcept { throw 0; }
+    constexpr minutes minutes() const noexcept { throw 0; }
+    constexpr seconds seconds() const noexcept { throw 0; }
+    constexpr precision subseconds() const noexcept { throw 0; }
+    constexpr precision to_duration() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/chrono/time_zone
+class time_zone;
+const time_zone* current_zone();
+const time_zone* locate_zone(const string&);
+
+// https://en.cppreference.com/w/cpp/chrono/zoned_time
+template<class Duration, class TimeZonePtr = const time_zone*>
+class zoned_time;
+
+inline namespace literals {
+inline namespace chrono_literals {
+constexpr chrono::hours operator""h(unsigned long long h) { return chrono::hours((int64_t)h); }
+constexpr chrono::duration<long double, ratio<3600>> operator""h(long double h) { return chrono::duration<long double, ratio<3600>>(h); }
+constexpr chrono::minutes operator""min(unsigned long long m) { return chrono::minutes((int64_t)m); }
+constexpr chrono::duration<long double, ratio<60>> operator""min(long double m) { return chrono::duration<long double, ratio<60>>(m); }
+constexpr chrono::seconds operator""s(unsigned long long s) { return chrono::seconds((int64_t)s); }
+constexpr chrono::duration<long double> operator""s(long double s) { return chrono::duration<long double>(s); }
+constexpr chrono::milliseconds operator""ms(unsigned long long ms) { return chrono::milliseconds((int64_t)ms); }
+constexpr chrono::duration<long double, milli> operator""ms(long double ms) { return chrono::duration<long double, milli>(ms); }
+constexpr chrono::microseconds operator""us(unsigned long long us) { return chrono::microseconds((int64_t)us); }
+constexpr chrono::duration<long double, micro> operator""us(long double us) { return chrono::duration<long double, micro>(us); }
+constexpr chrono::nanoseconds operator""ns(unsigned long long ns) { return chrono::nanoseconds((int64_t)ns); }
+constexpr chrono::duration<long double, nano> operator""ns(long double ns) { return chrono::duration<long double, nano>(ns); }
+constexpr chrono::day operator""d(unsigned long long d) noexcept { return chrono::day{(unsigned)d}; }
+constexpr chrono::year operator""y(unsigned long long y) noexcept { return chrono::year{(int)y}; }
+}
+}
+
+}  // namespace std::chrono
+
+namespace std {
+namespace chrono_literals = chrono::literals::chrono_literals;
+}

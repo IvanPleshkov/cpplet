@@ -1,0 +1,87 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cstdio
+
+#include "cstddef"
+#include "cstdarg"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/c/FILE
+using FILE = void;
+// https://en.cppreference.com/w/cpp/io/c/fpos_t
+using fpos_t = long long;
+
+// https://en.cppreference.com/w/cpp/io/c/std_streams
+extern FILE* stdin;
+extern FILE* stdout;
+extern FILE* stderr;
+
+// https://en.cppreference.com/w/cpp/io/c/fopen
+FILE* fopen(const char*, const char*) { throw 0; }
+FILE* freopen(const char*, const char*, FILE*) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/c/fclose
+int fclose(FILE*) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/c/fflush
+int fflush(FILE*) { throw 0; }
+void setbuf(FILE*, char*) { throw 0; }
+int setvbuf(FILE*, char*, int, size_t) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/io/c/fread
+size_t fread(void*, size_t, size_t, FILE*) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/c/fwrite
+size_t fwrite(const void*, size_t, size_t, FILE*) { throw 0; }
+int fgetc(FILE*) { throw 0; }
+int getc(FILE*) { throw 0; }
+char* fgets(char*, int, FILE*) { throw 0; }
+int fputc(int, FILE*) { throw 0; }
+int putc(int, FILE*) { throw 0; }
+int fputs(const char*, FILE*) { throw 0; }
+int getchar() { throw 0; }
+int putchar(int) { throw 0; }
+int puts(const char*) { throw 0; }
+int ungetc(int, FILE*) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/c/fscanf
+int scanf(const char*, ...) { throw 0; }
+int fscanf(FILE*, const char*, ...) { throw 0; }
+int sscanf(const char*, const char*, ...) { throw 0; }
+int vscanf(const char*, va_list) { throw 0; }
+int vfscanf(FILE*, const char*, va_list) { throw 0; }
+int vsscanf(const char*, const char*, va_list) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/c/fprintf
+int printf(const char*, ...) { throw 0; }
+int fprintf(FILE*, const char*, ...) { throw 0; }
+int sprintf(char*, const char*, ...) { throw 0; }
+int snprintf(char*, size_t, const char*, ...) { throw 0; }
+int vprintf(const char*, va_list) { throw 0; }
+int vfprintf(FILE*, const char*, va_list) { throw 0; }
+int vsprintf(char*, const char*, va_list) { throw 0; }
+int vsnprintf(char*, size_t, const char*, va_list) { throw 0; }
+long ftell(FILE*) { throw 0; }
+int fgetpos(FILE*, fpos_t*) { throw 0; }
+int fseek(FILE*, long, int) { throw 0; }
+int fsetpos(FILE*, const fpos_t*) { throw 0; }
+void rewind(FILE*) { throw 0; }
+void clearerr(FILE*) { throw 0; }
+int feof(FILE*) { throw 0; }
+int ferror(FILE*) { throw 0; }
+void perror(const char*) { throw 0; }
+int remove(const char*) { throw 0; }
+int rename(const char*, const char*) { throw 0; }
+FILE* tmpfile() { throw 0; }
+char* tmpnam(char*) { throw 0; }
+
+}  // namespace std
+
+#define EOF (-1)
+#define BUFSIZ 8192
+#define FILENAME_MAX 1024
+#define FOPEN_MAX 256
+#define L_tmpnam 1024
+#define TMP_MAX 308915776
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2

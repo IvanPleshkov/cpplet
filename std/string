@@ -1,0 +1,340 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/string
+
+#include "cstddef"
+#include "memory"
+#include "iterator"
+#include "initializer_list"
+#include "compare"
+#include "stdexcept"
+#include "iosfwd"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/string/char_traits
+template<class CharT>
+struct char_traits {
+    using char_type = CharT;
+    using int_type = int;
+    using off_type = ptrdiff_t;
+    using pos_type = int;
+    using state_type = int;
+    using comparison_category = strong_ordering;
+
+    static constexpr void assign(char_type& c1, const char_type& c2) noexcept { c1 = c2; }
+    static char_type* assign(char_type* p, size_t n, char_type c) { throw 0; }
+    static constexpr bool eq(char_type c1, char_type c2) noexcept { return c1 == c2; }
+    static constexpr bool lt(char_type c1, char_type c2) noexcept { return c1 < c2; }
+    static constexpr int compare(const char_type* s1, const char_type* s2, size_t n) { throw 0; }
+    static constexpr size_t length(const char_type* s) { throw 0; }
+    static constexpr const char_type* find(const char_type* s, size_t n, const char_type& a) { throw 0; }
+    static char_type* move(char_type* s1, const char_type* s2, size_t n) { throw 0; }
+    static char_type* copy(char_type* s1, const char_type* s2, size_t n) { throw 0; }
+    static constexpr int_type not_eof(int_type c) noexcept { throw 0; }
+    static constexpr char_type to_char_type(int_type c) noexcept { return char_type(c); }
+    static constexpr int_type to_int_type(char_type c) noexcept { return int_type(c); }
+    static constexpr bool eq_int_type(int_type c1, int_type c2) noexcept { return c1 == c2; }
+    static constexpr int_type eof() noexcept { return -1; }
+};
+
+template<> struct char_traits<char>;
+template<> struct char_traits<char8_t>;
+template<> struct char_traits<char16_t>;
+template<> struct char_traits<char32_t>;
+template<> struct char_traits<wchar_t>;
+
+// https://en.cppreference.com/w/cpp/string/basic_string
+template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>>
+class basic_string {
+public:
+    using traits_type = Traits;
+    using value_type = CharT;
+    using allocator_type = Allocator;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    static constexpr size_type npos = -1;
+
+    constexpr basic_string() noexcept(noexcept(Allocator())) : basic_string(Allocator()) {}
+    constexpr explicit basic_string(const Allocator&) noexcept { throw 0; }
+    constexpr basic_string(const basic_string&) { throw 0; }
+    constexpr basic_string(basic_string&&) noexcept { throw 0; }
+    constexpr basic_string(const basic_string&, size_type, const Allocator& = Allocator()) { throw 0; }
+    constexpr basic_string(const basic_string&, size_type, size_type, const Allocator& = Allocator()) { throw 0; }
+    constexpr basic_string(basic_string&&, size_type, const Allocator& = Allocator()) { throw 0; }
+    constexpr basic_string(basic_string&&, size_type, size_type, const Allocator& = Allocator()) { throw 0; }
+    constexpr basic_string(const CharT* s, size_type n, const Allocator& = Allocator()) { throw 0; }
+    constexpr basic_string(const CharT* s, const Allocator& = Allocator()) { throw 0; }
+    constexpr basic_string(nullptr_t) = delete;
+    constexpr basic_string(size_type n, CharT c, const Allocator& = Allocator()) { throw 0; }
+    template<class InputIt> constexpr basic_string(InputIt, InputIt, const Allocator& = Allocator()) { throw 0; }
+    constexpr basic_string(initializer_list<CharT>, const Allocator& = Allocator()) { throw 0; }
+    template<class T> constexpr explicit basic_string(const T&, size_type, size_type, const Allocator& = Allocator()) { throw 0; }
+    template<class T> constexpr explicit basic_string(const T&, const Allocator& = Allocator()) { throw 0; }
+    constexpr ~basic_string() { throw 0; }
+
+    constexpr basic_string& operator=(const basic_string&) { throw 0; }
+    constexpr basic_string& operator=(basic_string&&) noexcept { throw 0; }
+    constexpr basic_string& operator=(const CharT* s) { throw 0; }
+    constexpr basic_string& operator=(CharT c) { throw 0; }
+    constexpr basic_string& operator=(initializer_list<CharT>) { throw 0; }
+    constexpr basic_string& operator=(nullptr_t) = delete;
+    template<class T> constexpr basic_string& operator=(const T&) { throw 0; }
+
+    constexpr iterator begin() noexcept { throw 0; }
+    constexpr const_iterator begin() const noexcept { throw 0; }
+    constexpr iterator end() noexcept { throw 0; }
+    constexpr const_iterator end() const noexcept { throw 0; }
+    constexpr reverse_iterator rbegin() noexcept { throw 0; }
+    constexpr const_reverse_iterator rbegin() const noexcept { throw 0; }
+    constexpr reverse_iterator rend() noexcept { throw 0; }
+    constexpr const_reverse_iterator rend() const noexcept { throw 0; }
+    constexpr const_iterator cbegin() const noexcept { throw 0; }
+    constexpr const_iterator cend() const noexcept { throw 0; }
+    constexpr const_reverse_iterator crbegin() const noexcept { throw 0; }
+    constexpr const_reverse_iterator crend() const noexcept { throw 0; }
+
+    constexpr size_type size() const noexcept { throw 0; }
+    constexpr size_type length() const noexcept { throw 0; }
+    constexpr size_type max_size() const noexcept { throw 0; }
+    constexpr void resize(size_type) { throw 0; }
+    constexpr void resize(size_type, CharT) { throw 0; }
+    template<class Operation> constexpr void resize_and_overwrite(size_type n, Operation op) { throw 0; }
+    constexpr size_type capacity() const noexcept { throw 0; }
+    constexpr void reserve(size_type res_arg) { throw 0; }
+    constexpr void shrink_to_fit() { throw 0; }
+    constexpr void clear() noexcept { throw 0; }
+    [[nodiscard]] constexpr bool empty() const noexcept { throw 0; }
+
+    constexpr const_reference operator[](size_type) const { throw 0; }
+    constexpr reference operator[](size_type) { throw 0; }
+    constexpr const_reference at(size_type) const { throw 0; }
+    constexpr reference at(size_type) { throw 0; }
+    constexpr const CharT& front() const { throw 0; }
+    constexpr CharT& front() { throw 0; }
+    constexpr const CharT& back() const { throw 0; }
+    constexpr CharT& back() { throw 0; }
+
+    constexpr basic_string& operator+=(const basic_string&) { throw 0; }
+    constexpr basic_string& operator+=(const CharT*) { throw 0; }
+    constexpr basic_string& operator+=(CharT) { throw 0; }
+    constexpr basic_string& operator+=(initializer_list<CharT>) { throw 0; }
+    template<class T> constexpr basic_string& operator+=(const T&) { throw 0; }
+
+    constexpr basic_string& append(const basic_string&) { throw 0; }
+    constexpr basic_string& append(const basic_string&, size_type, size_type = npos) { throw 0; }
+    constexpr basic_string& append(const CharT*, size_type) { throw 0; }
+    constexpr basic_string& append(const CharT*) { throw 0; }
+    constexpr basic_string& append(size_type, CharT) { throw 0; }
+    template<class InputIt> constexpr basic_string& append(InputIt, InputIt) { throw 0; }
+    constexpr basic_string& append(initializer_list<CharT>) { throw 0; }
+    constexpr void push_back(CharT) { throw 0; }
+
+    constexpr basic_string& assign(const basic_string&) { throw 0; }
+    constexpr basic_string& assign(basic_string&&) noexcept { throw 0; }
+    constexpr basic_string& assign(const basic_string&, size_type, size_type = npos) { throw 0; }
+    constexpr basic_string& assign(const CharT*, size_type) { throw 0; }
+    constexpr basic_string& assign(const CharT*) { throw 0; }
+    constexpr basic_string& assign(size_type, CharT) { throw 0; }
+    template<class InputIt> constexpr basic_string& assign(InputIt, InputIt) { throw 0; }
+    constexpr basic_string& assign(initializer_list<CharT>) { throw 0; }
+
+    constexpr basic_string& insert(size_type, const basic_string&) { throw 0; }
+    constexpr basic_string& insert(size_type, const basic_string&, size_type, size_type = npos) { throw 0; }
+    constexpr basic_string& insert(size_type, const CharT*, size_type) { throw 0; }
+    constexpr basic_string& insert(size_type, const CharT*) { throw 0; }
+    constexpr basic_string& insert(size_type, size_type, CharT) { throw 0; }
+    constexpr iterator insert(const_iterator, CharT) { throw 0; }
+    constexpr iterator insert(const_iterator, size_type, CharT) { throw 0; }
+    template<class InputIt> constexpr iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
+    constexpr iterator insert(const_iterator, initializer_list<CharT>) { throw 0; }
+
+    constexpr basic_string& erase(size_type = 0, size_type = npos) { throw 0; }
+    constexpr iterator erase(const_iterator) { throw 0; }
+    constexpr iterator erase(const_iterator, const_iterator) { throw 0; }
+    constexpr void pop_back() { throw 0; }
+
+    constexpr basic_string& replace(size_type, size_type, const basic_string&) { throw 0; }
+    constexpr basic_string& replace(size_type, size_type, const basic_string&, size_type, size_type = npos) { throw 0; }
+    constexpr basic_string& replace(size_type, size_type, const CharT*, size_type) { throw 0; }
+    constexpr basic_string& replace(size_type, size_type, const CharT*) { throw 0; }
+    constexpr basic_string& replace(size_type, size_type, size_type, CharT) { throw 0; }
+    constexpr basic_string& replace(const_iterator, const_iterator, const basic_string&) { throw 0; }
+    constexpr basic_string& replace(const_iterator, const_iterator, const CharT*, size_type) { throw 0; }
+    constexpr basic_string& replace(const_iterator, const_iterator, const CharT*) { throw 0; }
+    constexpr basic_string& replace(const_iterator, const_iterator, size_type, CharT) { throw 0; }
+    template<class InputIt> constexpr basic_string& replace(const_iterator, const_iterator, InputIt, InputIt) { throw 0; }
+    constexpr basic_string& replace(const_iterator, const_iterator, initializer_list<CharT>) { throw 0; }
+
+    constexpr size_type copy(CharT*, size_type, size_type = 0) const { throw 0; }
+    constexpr void swap(basic_string&) noexcept { throw 0; }
+
+    constexpr const CharT* c_str() const noexcept { throw 0; }
+    constexpr const CharT* data() const noexcept { throw 0; }
+    constexpr CharT* data() noexcept { throw 0; }
+    constexpr allocator_type get_allocator() const noexcept { throw 0; }
+
+    constexpr size_type find(const basic_string&, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find(const CharT*, size_type = 0) const { throw 0; }
+    constexpr size_type find(CharT, size_type = 0) const noexcept { throw 0; }
+
+    constexpr size_type rfind(const basic_string&, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type rfind(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type rfind(const CharT*, size_type = npos) const { throw 0; }
+    constexpr size_type rfind(CharT, size_type = npos) const noexcept { throw 0; }
+
+    constexpr size_type find_first_of(const basic_string&, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find_first_of(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find_first_of(const CharT*, size_type = 0) const { throw 0; }
+    constexpr size_type find_first_of(CharT, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find_last_of(const basic_string&, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type find_last_of(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find_last_of(const CharT*, size_type = npos) const { throw 0; }
+    constexpr size_type find_last_of(CharT, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type find_first_not_of(const basic_string&, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find_first_not_of(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find_first_not_of(const CharT*, size_type = 0) const { throw 0; }
+    constexpr size_type find_first_not_of(CharT, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find_last_not_of(const basic_string&, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type find_last_not_of(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find_last_not_of(const CharT*, size_type = npos) const { throw 0; }
+    constexpr size_type find_last_not_of(CharT, size_type = npos) const noexcept { throw 0; }
+
+    constexpr basic_string substr(size_type = 0, size_type = npos) const & { throw 0; }
+    constexpr basic_string substr(size_type = 0, size_type = npos) && { throw 0; }
+    constexpr int compare(const basic_string&) const noexcept { throw 0; }
+    constexpr int compare(size_type, size_type, const basic_string&) const { throw 0; }
+    constexpr int compare(size_type, size_type, const basic_string&, size_type, size_type = npos) const { throw 0; }
+    constexpr int compare(const CharT*) const { throw 0; }
+    constexpr int compare(size_type, size_type, const CharT*) const { throw 0; }
+    constexpr int compare(size_type, size_type, const CharT*, size_type) const { throw 0; }
+
+    constexpr bool starts_with(CharT c) const noexcept { throw 0; }
+    constexpr bool starts_with(const CharT* s) const { throw 0; }
+    constexpr bool ends_with(CharT c) const noexcept { throw 0; }
+    constexpr bool ends_with(const CharT* s) const { throw 0; }
+    constexpr bool contains(CharT c) const noexcept { throw 0; }
+    constexpr bool contains(const CharT* s) const { throw 0; }
+};
+
+template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+basic_string(InputIt, InputIt, Allocator = Allocator()) -> basic_string<typename iterator_traits<InputIt>::value_type, char_traits<typename iterator_traits<InputIt>::value_type>, Allocator>;
+
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(basic_string<CharT, Traits, Allocator>&&, const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, basic_string<CharT, Traits, Allocator>&&) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(basic_string<CharT, Traits, Allocator>&&, basic_string<CharT, Traits, Allocator>&&) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(const CharT*, const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(CharT, const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, const CharT*) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, CharT) { throw 0; }
+
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator==(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) noexcept { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) noexcept { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator==(const basic_string<CharT, Traits, Allocator>&, const CharT*) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>&, const CharT*) { throw 0; }
+
+template<class CharT, class Traits, class Allocator>
+constexpr void swap(basic_string<CharT, Traits, Allocator>& x, basic_string<CharT, Traits, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+template<class CharT, class Traits, class Allocator, class U>
+constexpr typename basic_string<CharT, Traits, Allocator>::size_type erase(basic_string<CharT, Traits, Allocator>&, const U&) { throw 0; }
+template<class CharT, class Traits, class Allocator, class Predicate>
+constexpr typename basic_string<CharT, Traits, Allocator>::size_type erase_if(basic_string<CharT, Traits, Allocator>&, Predicate) { throw 0; }
+
+using string = basic_string<char>;
+using u8string = basic_string<char8_t>;
+using u16string = basic_string<char16_t>;
+using u32string = basic_string<char32_t>;
+using wstring = basic_string<wchar_t>;
+
+// https://en.cppreference.com/w/cpp/string/basic_string/stol
+int stoi(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+long stol(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+unsigned long stoul(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+long long stoll(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+unsigned long long stoull(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+float stof(const string& s, size_t* pos = nullptr) { throw 0; }
+double stod(const string& s, size_t* pos = nullptr) { throw 0; }
+long double stold(const string& s, size_t* pos = nullptr) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/string/basic_string/to_string
+string to_string(int) { throw 0; }
+string to_string(long) { throw 0; }
+string to_string(long long) { throw 0; }
+string to_string(unsigned) { throw 0; }
+string to_string(unsigned long) { throw 0; }
+string to_string(unsigned long long) { throw 0; }
+string to_string(float) { throw 0; }
+string to_string(double) { throw 0; }
+string to_string(long double) { throw 0; }
+
+int stoi(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+long stol(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+unsigned long stoul(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+long long stoll(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+unsigned long long stoull(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
+float stof(const wstring& s, size_t* pos = nullptr) { throw 0; }
+double stod(const wstring& s, size_t* pos = nullptr) { throw 0; }
+long double stold(const wstring& s, size_t* pos = nullptr) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/basic_string/to_wstring
+wstring to_wstring(int) { throw 0; }
+wstring to_wstring(long) { throw 0; }
+wstring to_wstring(long long) { throw 0; }
+wstring to_wstring(unsigned) { throw 0; }
+wstring to_wstring(unsigned long) { throw 0; }
+wstring to_wstring(unsigned long long) { throw 0; }
+wstring to_wstring(float) { throw 0; }
+wstring to_wstring(double) { throw 0; }
+wstring to_wstring(long double) { throw 0; }
+
+template<class T> struct hash;
+template<> struct hash<string> { size_t operator()(const string&) const noexcept { throw 0; } };
+template<> struct hash<u8string> { size_t operator()(const u8string&) const noexcept { throw 0; } };
+template<> struct hash<u16string> { size_t operator()(const u16string&) const noexcept { throw 0; } };
+template<> struct hash<u32string> { size_t operator()(const u32string&) const noexcept { throw 0; } };
+template<> struct hash<wstring> { size_t operator()(const wstring&) const noexcept { throw 0; } };
+
+inline namespace literals {
+inline namespace string_literals {
+inline string operator""s(const char* str, size_t len) { throw 0; }
+inline u8string operator""s(const char8_t* str, size_t len) { throw 0; }
+inline u16string operator""s(const char16_t* str, size_t len) { throw 0; }
+inline u32string operator""s(const char32_t* str, size_t len) { throw 0; }
+inline wstring operator""s(const wchar_t* str, size_t len) { throw 0; }
+}
+}
+
+namespace pmr {
+template<class CharT, class Traits = char_traits<CharT>>
+using basic_string = std::basic_string<CharT, Traits, polymorphic_allocator<CharT>>;
+using string = basic_string<char>;
+using u8string = basic_string<char8_t>;
+using u16string = basic_string<char16_t>;
+using u32string = basic_string<char32_t>;
+using wstring = basic_string<wchar_t>;
+}
+
+}  // namespace std

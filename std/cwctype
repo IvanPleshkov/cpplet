@@ -1,0 +1,32 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cwctype
+
+#include "cwchar"
+
+namespace std {
+
+using wctrans_t = int;
+using wctype_t = int;
+
+// https://en.cppreference.com/w/cpp/string/wide/iswalnum
+int iswalnum(wint_t ch) { throw 0; }
+int iswalpha(wint_t ch) { throw 0; }
+int iswlower(wint_t ch) { throw 0; }
+int iswupper(wint_t ch) { throw 0; }
+int iswdigit(wint_t ch) { throw 0; }
+int iswxdigit(wint_t ch) { throw 0; }
+int iswcntrl(wint_t ch) { throw 0; }
+int iswgraph(wint_t ch) { throw 0; }
+int iswspace(wint_t ch) { throw 0; }
+int iswblank(wint_t ch) { throw 0; }
+int iswprint(wint_t ch) { throw 0; }
+int iswpunct(wint_t ch) { throw 0; }
+int iswctype(wint_t ch, wctype_t desc) { throw 0; }
+wctype_t wctype(const char* str) { throw 0; }
+wint_t towlower(wint_t ch) { throw 0; }
+wint_t towupper(wint_t ch) { throw 0; }
+wint_t towctrans(wint_t ch, wctrans_t desc) { throw 0; }
+wctrans_t wctrans(const char* str) { throw 0; }
+
+}  // namespace std

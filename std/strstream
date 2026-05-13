@@ -1,0 +1,71 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/strstream
+// Deprecated in C++98, removed in proposal but kept until further notice.
+
+#include "ios"
+#include "istream"
+#include "ostream"
+#include "streambuf"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/strstreambuf
+class strstreambuf : public streambuf {
+public:
+    explicit strstreambuf(streamsize alsize = 0) {}
+    strstreambuf(void* (*palloc)(size_t), void (*pfree)(void*)) {}
+    strstreambuf(char* gnext, streamsize n, char* pbeg = nullptr) {}
+    strstreambuf(signed char* gnext, streamsize n, signed char* pbeg = nullptr) {}
+    strstreambuf(unsigned char* gnext, streamsize n, unsigned char* pbeg = nullptr) {}
+    strstreambuf(const char* gnext, streamsize n) {}
+    strstreambuf(const signed char* gnext, streamsize n) {}
+    strstreambuf(const unsigned char* gnext, streamsize n) {}
+    virtual ~strstreambuf() = default;
+    void freeze(bool freezefl = true) { throw 0; }
+    char* str() { throw 0; }
+    int pcount() const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/istrstream
+class istrstream : public istream {
+public:
+    explicit istrstream(const char* s) : istream(nullptr) {}
+    explicit istrstream(char* s) : istream(nullptr) {}
+    istrstream(const char* s, streamsize n) : istream(nullptr) {}
+    istrstream(char* s, streamsize n) : istream(nullptr) {}
+    virtual ~istrstream() = default;
+    strstreambuf* rdbuf() const { throw 0; }
+    char* str() { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/ostrstream
+class ostrstream : public ostream {
+public:
+    ostrstream() : ostream(nullptr) {}
+    ostrstream(char*, int, ios_base::openmode = ios_base::out) : ostream(nullptr) {}
+    virtual ~ostrstream() = default;
+    strstreambuf* rdbuf() const { throw 0; }
+    void freeze(bool = true) { throw 0; }
+    char* str() { throw 0; }
+    int pcount() const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/strstream
+class strstream : public iostream {
+public:
+    using char_type = char;
+    using int_type = int;
+    using pos_type = streampos;
+    using off_type = streamoff;
+
+    strstream() : iostream(nullptr) {}
+    strstream(char*, int, ios_base::openmode = ios_base::in | ios_base::out) : iostream(nullptr) {}
+    virtual ~strstream() = default;
+    strstreambuf* rdbuf() const { throw 0; }
+    void freeze(bool = true) { throw 0; }
+    int pcount() const { throw 0; }
+    char* str() { throw 0; }
+};
+
+}  // namespace std

@@ -1,0 +1,190 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/map
+
+#include "memory"
+#include "iterator"
+#include "initializer_list"
+#include "compare"
+#include "functional"
+#include "utility"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/map
+template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<const Key, T>>>
+class map {
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = pair<const Key, T>;
+    using key_compare = Compare;
+    using allocator_type = Allocator;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using node_type = void;
+    using insert_return_type = void;
+
+    class value_compare {
+    public:
+        bool operator()(const value_type&, const value_type&) const { throw 0; }
+    protected:
+        Compare comp;
+        value_compare(Compare c) : comp(c) {}
+    };
+
+    map() : map(Compare()) {}
+    explicit map(const Compare&, const Allocator& = Allocator()) { throw 0; }
+    template<class InputIt> map(InputIt, InputIt, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
+    map(const map&) { throw 0; }
+    map(map&&) noexcept { throw 0; }
+    explicit map(const Allocator&) { throw 0; }
+    map(initializer_list<value_type>, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
+    ~map() { throw 0; }
+
+    map& operator=(const map&) { throw 0; }
+    map& operator=(map&&) noexcept { throw 0; }
+    map& operator=(initializer_list<value_type>) { throw 0; }
+    allocator_type get_allocator() const noexcept { throw 0; }
+
+    iterator begin() noexcept { throw 0; }
+    const_iterator begin() const noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    const_iterator end() const noexcept { throw 0; }
+    reverse_iterator rbegin() noexcept { throw 0; }
+    const_reverse_iterator rbegin() const noexcept { throw 0; }
+    reverse_iterator rend() noexcept { throw 0; }
+    const_reverse_iterator rend() const noexcept { throw 0; }
+    const_iterator cbegin() const noexcept { throw 0; }
+    const_iterator cend() const noexcept { throw 0; }
+    const_reverse_iterator crbegin() const noexcept { throw 0; }
+    const_reverse_iterator crend() const noexcept { throw 0; }
+
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+    size_type max_size() const noexcept { throw 0; }
+
+    mapped_type& operator[](const key_type&) { throw 0; }
+    mapped_type& operator[](key_type&&) { throw 0; }
+    mapped_type& at(const key_type&) { throw 0; }
+    const mapped_type& at(const key_type&) const { throw 0; }
+
+    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
+    template<class... Args> iterator emplace_hint(const_iterator, Args&&...) { throw 0; }
+    pair<iterator, bool> insert(const value_type&) { throw 0; }
+    pair<iterator, bool> insert(value_type&&) { throw 0; }
+    template<class P> pair<iterator, bool> insert(P&&) { throw 0; }
+    iterator insert(const_iterator, const value_type&) { throw 0; }
+    iterator insert(const_iterator, value_type&&) { throw 0; }
+    template<class P> iterator insert(const_iterator, P&&) { throw 0; }
+    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
+    void insert(initializer_list<value_type>) { throw 0; }
+
+    template<class... Args> pair<iterator, bool> try_emplace(const key_type&, Args&&...) { throw 0; }
+    template<class... Args> pair<iterator, bool> try_emplace(key_type&&, Args&&...) { throw 0; }
+    template<class M> pair<iterator, bool> insert_or_assign(const key_type&, M&&) { throw 0; }
+    template<class M> pair<iterator, bool> insert_or_assign(key_type&&, M&&) { throw 0; }
+
+    iterator erase(iterator) { throw 0; }
+    iterator erase(const_iterator) { throw 0; }
+    size_type erase(const key_type&) { throw 0; }
+    iterator erase(const_iterator, const_iterator) { throw 0; }
+    void swap(map&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+
+    key_compare key_comp() const { throw 0; }
+    value_compare value_comp() const { throw 0; }
+
+    iterator find(const key_type&) { throw 0; }
+    const_iterator find(const key_type&) const { throw 0; }
+    size_type count(const key_type&) const { throw 0; }
+    bool contains(const key_type&) const { throw 0; }
+    iterator lower_bound(const key_type&) { throw 0; }
+    const_iterator lower_bound(const key_type&) const { throw 0; }
+    iterator upper_bound(const key_type&) { throw 0; }
+    const_iterator upper_bound(const key_type&) const { throw 0; }
+    pair<iterator, iterator> equal_range(const key_type&) { throw 0; }
+    pair<const_iterator, const_iterator> equal_range(const key_type&) const { throw 0; }
+};
+
+template<class Key, class T, class Compare, class Allocator>
+bool operator==(const map<Key, T, Compare, Allocator>&, const map<Key, T, Compare, Allocator>&) { throw 0; }
+template<class Key, class T, class Compare, class Allocator>
+auto operator<=>(const map<Key, T, Compare, Allocator>&, const map<Key, T, Compare, Allocator>&) { throw 0; }
+template<class Key, class T, class Compare, class Allocator>
+void swap(map<Key, T, Compare, Allocator>& x, map<Key, T, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+template<class Key, class T, class Compare, class Allocator, class Predicate>
+typename map<Key, T, Compare, Allocator>::size_type erase_if(map<Key, T, Compare, Allocator>&, Predicate) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/container/multimap
+template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<const Key, T>>>
+class multimap {
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = pair<const Key, T>;
+    using key_compare = Compare;
+    using allocator_type = Allocator;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    multimap() : multimap(Compare()) {}
+    explicit multimap(const Compare&, const Allocator& = Allocator()) { throw 0; }
+    template<class InputIt> multimap(InputIt, InputIt, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
+    multimap(const multimap&) { throw 0; }
+    multimap(multimap&&) noexcept { throw 0; }
+    multimap(initializer_list<value_type>, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
+    ~multimap() { throw 0; }
+
+    multimap& operator=(const multimap&) { throw 0; }
+    multimap& operator=(multimap&&) noexcept { throw 0; }
+
+    iterator begin() noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+
+    template<class... Args> iterator emplace(Args&&...) { throw 0; }
+    iterator insert(const value_type&) { throw 0; }
+    iterator erase(iterator) { throw 0; }
+    size_type erase(const key_type&) { throw 0; }
+    void swap(multimap&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+
+    iterator find(const key_type&) { throw 0; }
+    const_iterator find(const key_type&) const { throw 0; }
+    size_type count(const key_type&) const { throw 0; }
+    bool contains(const key_type&) const { throw 0; }
+};
+
+template<class Key, class T, class Compare, class Allocator>
+bool operator==(const multimap<Key, T, Compare, Allocator>&, const multimap<Key, T, Compare, Allocator>&) { throw 0; }
+template<class Key, class T, class Compare, class Allocator>
+auto operator<=>(const multimap<Key, T, Compare, Allocator>&, const multimap<Key, T, Compare, Allocator>&) { throw 0; }
+template<class Key, class T, class Compare, class Allocator>
+void swap(multimap<Key, T, Compare, Allocator>& x, multimap<Key, T, Compare, Allocator>& y) noexcept { x.swap(y); }
+template<class Key, class T, class Compare, class Allocator, class Predicate>
+typename multimap<Key, T, Compare, Allocator>::size_type erase_if(multimap<Key, T, Compare, Allocator>&, Predicate) { throw 0; }
+
+namespace pmr {
+template<class Key, class T, class Compare = less<Key>> using map = std::map<Key, T, Compare, polymorphic_allocator<pair<const Key, T>>>;
+template<class Key, class T, class Compare = less<Key>> using multimap = std::multimap<Key, T, Compare, polymorphic_allocator<pair<const Key, T>>>;
+}
+
+}  // namespace std

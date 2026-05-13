@@ -1,0 +1,94 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/complex
+
+#include "cmath"
+#include "iosfwd"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/numeric/complex
+template<class T>
+class complex {
+    T re, im;
+public:
+    using value_type = T;
+    constexpr complex(const T& re = T(), const T& im = T()) : re(re), im(im) {}
+    constexpr complex(const complex&) = default;
+    template<class X> constexpr complex(const complex<X>& other) : re(other.real()), im(other.imag()) {}
+    constexpr T real() const { return re; }
+    constexpr void real(T v) { re = v; }
+    constexpr T imag() const { return im; }
+    constexpr void imag(T v) { im = v; }
+
+    constexpr complex& operator=(const T& x) { re = x; im = T(); return *this; }
+    constexpr complex& operator+=(const T& x) { re += x; return *this; }
+    constexpr complex& operator-=(const T& x) { re -= x; return *this; }
+    constexpr complex& operator*=(const T& x) { re *= x; im *= x; return *this; }
+    constexpr complex& operator/=(const T& x) { re /= x; im /= x; return *this; }
+    constexpr complex& operator=(const complex& other) = default;
+    template<class X> constexpr complex& operator=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator+=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator-=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator*=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator/=(const complex<X>&) { throw 0; }
+};
+
+template<> class complex<float>;
+template<> class complex<double>;
+template<> class complex<long double>;
+
+template<class T> constexpr complex<T> operator+(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator-(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator*(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator/(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator+(const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator-(const complex<T>&) { throw 0; }
+template<class T> constexpr bool operator==(const complex<T>&, const complex<T>&) { throw 0; }
+
+template<class T> constexpr T real(const complex<T>&) { throw 0; }
+template<class T> constexpr T imag(const complex<T>&) { throw 0; }
+template<class T> T abs(const complex<T>&) { throw 0; }
+template<class T> T arg(const complex<T>&) { throw 0; }
+template<class T> constexpr T norm(const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> conj(const complex<T>&) { throw 0; }
+template<class T> complex<T> proj(const complex<T>&) { throw 0; }
+template<class T> complex<T> polar(const T&, const T& = T()) { throw 0; }
+
+template<class T> complex<T> exp(const complex<T>&) { throw 0; }
+template<class T> complex<T> log(const complex<T>&) { throw 0; }
+template<class T> complex<T> log10(const complex<T>&) { throw 0; }
+template<class T> complex<T> pow(const complex<T>&, const T&) { throw 0; }
+template<class T> complex<T> pow(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> complex<T> pow(const T&, const complex<T>&) { throw 0; }
+template<class T> complex<T> sqrt(const complex<T>&) { throw 0; }
+template<class T> complex<T> sin(const complex<T>&) { throw 0; }
+template<class T> complex<T> cos(const complex<T>&) { throw 0; }
+template<class T> complex<T> tan(const complex<T>&) { throw 0; }
+template<class T> complex<T> asin(const complex<T>&) { throw 0; }
+template<class T> complex<T> acos(const complex<T>&) { throw 0; }
+template<class T> complex<T> atan(const complex<T>&) { throw 0; }
+template<class T> complex<T> sinh(const complex<T>&) { throw 0; }
+template<class T> complex<T> cosh(const complex<T>&) { throw 0; }
+template<class T> complex<T> tanh(const complex<T>&) { throw 0; }
+template<class T> complex<T> asinh(const complex<T>&) { throw 0; }
+template<class T> complex<T> acosh(const complex<T>&) { throw 0; }
+template<class T> complex<T> atanh(const complex<T>&) { throw 0; }
+
+template<class CharT, class Traits, class T>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, complex<T>&);
+template<class CharT, class Traits, class T>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const complex<T>&);
+
+inline namespace literals {
+inline namespace complex_literals {
+constexpr complex<double> operator""i(long double d) { return complex<double>(0, static_cast<double>(d)); }
+constexpr complex<double> operator""i(unsigned long long d) { return complex<double>(0, static_cast<double>(d)); }
+constexpr complex<float> operator""if(long double d) { return complex<float>(0, static_cast<float>(d)); }
+constexpr complex<float> operator""if(unsigned long long d) { return complex<float>(0, static_cast<float>(d)); }
+constexpr complex<long double> operator""il(long double d) { return complex<long double>(0, d); }
+constexpr complex<long double> operator""il(unsigned long long d) { return complex<long double>(0, static_cast<long double>(d)); }
+}
+}
+
+}  // namespace std

@@ -1,0 +1,221 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/vector
+
+#include "cstddef"
+#include "memory"
+#include "iterator"
+#include "initializer_list"
+#include "compare"
+#include "stdexcept"
+#include "algorithm"
+#include "type_traits"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/vector
+template<class T, class Allocator = allocator<T>>
+class vector {
+public:
+    using value_type = T;
+    using allocator_type = Allocator;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    // https://en.cppreference.com/w/cpp/container/vector/vector
+    constexpr vector() noexcept(noexcept(Allocator())) { throw 0; }
+    constexpr explicit vector(const Allocator& a) noexcept { throw 0; }
+    constexpr explicit vector(size_type n, const Allocator& a = Allocator()) { throw 0; }
+    constexpr vector(size_type n, const T& value, const Allocator& a = Allocator()) { throw 0; }
+    template<class InputIt> constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) { throw 0; }
+    template<class R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator());
+    constexpr vector(const vector& x) { throw 0; }
+    constexpr vector(vector&& x) noexcept { throw 0; }
+    constexpr vector(const vector& x, const Allocator& a) { throw 0; }
+    constexpr vector(vector&& x, const Allocator& a) { throw 0; }
+    constexpr vector(initializer_list<T> il, const Allocator& a = Allocator()) { throw 0; }
+    constexpr ~vector() { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/vector/operator%3D
+    constexpr vector& operator=(const vector& x) { throw 0; }
+    constexpr vector& operator=(vector&& x) noexcept { throw 0; }
+    constexpr vector& operator=(initializer_list<T> il) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/assign
+    template<class InputIt> constexpr void assign(InputIt first, InputIt last) { throw 0; }
+    constexpr void assign(size_type n, const T& value) { throw 0; }
+    constexpr void assign(initializer_list<T> il) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/assign_range
+    template<class R> constexpr void assign_range(R&& rg) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/get_allocator
+    constexpr allocator_type get_allocator() const noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/vector/begin
+    constexpr iterator begin() noexcept { throw 0; }
+    constexpr const_iterator begin() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/end
+    constexpr iterator end() noexcept { throw 0; }
+    constexpr const_iterator end() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/rbegin
+    constexpr reverse_iterator rbegin() noexcept { throw 0; }
+    constexpr const_reverse_iterator rbegin() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/rend
+    constexpr reverse_iterator rend() noexcept { throw 0; }
+    constexpr const_reverse_iterator rend() const noexcept { throw 0; }
+    constexpr const_iterator cbegin() const noexcept { throw 0; }
+    constexpr const_iterator cend() const noexcept { throw 0; }
+    constexpr const_reverse_iterator crbegin() const noexcept { throw 0; }
+    constexpr const_reverse_iterator crend() const noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/vector/empty
+    [[nodiscard]] constexpr bool empty() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/size
+    constexpr size_type size() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/max_size
+    constexpr size_type max_size() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/capacity
+    constexpr size_type capacity() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/resize
+    constexpr void resize(size_type sz) { throw 0; }
+    constexpr void resize(size_type sz, const T& c) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/reserve
+    constexpr void reserve(size_type n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/shrink_to_fit
+    constexpr void shrink_to_fit() { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/vector/operator_at
+    constexpr reference operator[](size_type n) { throw 0; }
+    constexpr const_reference operator[](size_type n) const { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/at
+    constexpr const_reference at(size_type n) const { throw 0; }
+    constexpr reference at(size_type n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/front
+    constexpr reference front() { throw 0; }
+    constexpr const_reference front() const { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/back
+    constexpr reference back() { throw 0; }
+    constexpr const_reference back() const { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/vector/data
+    constexpr T* data() noexcept { throw 0; }
+    constexpr const T* data() const noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/vector/emplace_back
+    template<class... Args> constexpr reference emplace_back(Args&&... args) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/push_back
+    constexpr void push_back(const T& x) { throw 0; }
+    constexpr void push_back(T&& x) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/append_range
+    template<class R> constexpr void append_range(R&& rg) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/pop_back
+    constexpr void pop_back() { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/vector/emplace
+    template<class... Args> constexpr iterator emplace(const_iterator pos, Args&&... args) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/insert
+    constexpr iterator insert(const_iterator pos, const T& x) { throw 0; }
+    constexpr iterator insert(const_iterator pos, T&& x) { throw 0; }
+    constexpr iterator insert(const_iterator pos, size_type n, const T& x) { throw 0; }
+    template<class InputIt> constexpr iterator insert(const_iterator pos, InputIt first, InputIt last) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/insert_range
+    template<class R> constexpr iterator insert_range(const_iterator pos, R&& rg) { throw 0; }
+    constexpr iterator insert(const_iterator pos, initializer_list<T> il) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/erase
+    constexpr iterator erase(const_iterator pos) { throw 0; }
+    constexpr iterator erase(const_iterator first, const_iterator last) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/swap
+    constexpr void swap(vector& x) noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector/clear
+    constexpr void clear() noexcept { throw 0; }
+};
+
+template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+vector(InputIt, InputIt, Allocator = Allocator()) -> vector<typename iterator_traits<InputIt>::value_type, Allocator>;
+
+// https://en.cppreference.com/w/cpp/container/vector/operator_cmp
+template<class T, class Allocator>
+constexpr bool operator==(const vector<T, Allocator>& x, const vector<T, Allocator>& y) { throw 0; }
+template<class T, class Allocator>
+constexpr auto operator<=>(const vector<T, Allocator>& x, const vector<T, Allocator>& y) { throw 0; }
+template<class T, class Allocator>
+constexpr void swap(vector<T, Allocator>& x, vector<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+// https://en.cppreference.com/w/cpp/container/vector/erase2
+template<class T, class Allocator, class U>
+constexpr typename vector<T, Allocator>::size_type erase(vector<T, Allocator>& c, const U& value) { throw 0; }
+template<class T, class Allocator, class Predicate>
+constexpr typename vector<T, Allocator>::size_type erase_if(vector<T, Allocator>& c, Predicate pred) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/container/vector_bool
+template<class Allocator>
+class vector<bool, Allocator> {
+public:
+    using value_type = bool;
+    using allocator_type = Allocator;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using const_reference = bool;
+    using pointer = void*;
+    using const_pointer = const void*;
+
+    // https://en.cppreference.com/w/cpp/container/vector_bool/reference
+    class reference {
+        friend class vector;
+        reference() noexcept;
+    public:
+        reference(const reference&) = default;
+        ~reference() = default;
+        constexpr operator bool() const noexcept { throw 0; }
+        constexpr reference& operator=(bool x) noexcept { throw 0; }
+        constexpr reference& operator=(const reference& x) noexcept { throw 0; }
+        constexpr void flip() noexcept { throw 0; }
+    };
+
+    using iterator = void*;
+    using const_iterator = const void*;
+
+    constexpr vector() noexcept(noexcept(Allocator())) {}
+    constexpr explicit vector(const Allocator& a) noexcept {}
+    constexpr explicit vector(size_type n, const Allocator& a = Allocator()) { throw 0; }
+    constexpr vector(size_type n, const bool& value, const Allocator& a = Allocator()) { throw 0; }
+    template<class InputIt> constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) { throw 0; }
+    vector(const vector& x) { throw 0; }
+    vector(vector&& x) noexcept { throw 0; }
+    constexpr vector(initializer_list<bool> il, const Allocator& a = Allocator()) { throw 0; }
+    ~vector() { throw 0; }
+
+    vector& operator=(const vector&) { throw 0; }
+    vector& operator=(vector&&) noexcept { throw 0; }
+    vector& operator=(initializer_list<bool>) { throw 0; }
+
+    static constexpr void swap(reference x, reference y) noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/vector_bool/flip
+    constexpr void flip() noexcept { throw 0; }
+
+    constexpr size_type size() const noexcept { throw 0; }
+    constexpr bool empty() const noexcept { throw 0; }
+    constexpr reference operator[](size_type) { throw 0; }
+    constexpr const_reference operator[](size_type) const { throw 0; }
+    constexpr void push_back(const bool&) { throw 0; }
+    constexpr void clear() noexcept { throw 0; }
+};
+
+template<class T, class Allocator>
+struct hash;
+
+namespace pmr {
+template<class T> using vector = std::vector<T, polymorphic_allocator<T>>;
+}
+
+// https://en.cppreference.com/w/cpp/ranges/from_range
+struct from_range_t { explicit from_range_t() = default; };
+inline constexpr from_range_t from_range{};
+
+}  // namespace std

@@ -1,0 +1,112 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/array
+
+#include "cstddef"
+#include "iterator"
+#include "type_traits"
+#include "utility"
+#include "tuple"
+#include "compare"
+#include "initializer_list"
+#include "algorithm"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/array
+template<class T, size_t N>
+struct array {
+    using value_type = T;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using reference = T&;
+    using const_reference = const T&;
+    using iterator = T*;
+    using const_iterator = const T*;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    T elems[N];
+
+    // https://en.cppreference.com/w/cpp/container/array/fill
+    constexpr void fill(const T& u) { for (size_t i = 0; i < N; ++i) elems[i] = u; }
+    // https://en.cppreference.com/w/cpp/container/array/swap
+    constexpr void swap(array& other) noexcept(N == 0 || is_nothrow_swappable_v<T>) { for (size_t i = 0; i < N; ++i) { auto t = elems[i]; elems[i] = other.elems[i]; other.elems[i] = t; } }
+
+    // https://en.cppreference.com/w/cpp/container/array/begin
+    constexpr iterator begin() noexcept { return elems; }
+    constexpr const_iterator begin() const noexcept { return elems; }
+    // https://en.cppreference.com/w/cpp/container/array/end
+    constexpr iterator end() noexcept { return elems + N; }
+    constexpr const_iterator end() const noexcept { return elems + N; }
+    // https://en.cppreference.com/w/cpp/container/array/rbegin
+    constexpr reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    // https://en.cppreference.com/w/cpp/container/array/rend
+    constexpr reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    constexpr const_iterator cbegin() const noexcept { return elems; }
+    constexpr const_iterator cend() const noexcept { return elems + N; }
+    constexpr const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr const_reverse_iterator crend() const noexcept { return const_reverse_iterator(begin()); }
+
+    // https://en.cppreference.com/w/cpp/container/array/size
+    constexpr size_type size() const noexcept { return N; }
+    // https://en.cppreference.com/w/cpp/container/array/max_size
+    constexpr size_type max_size() const noexcept { return N; }
+    // https://en.cppreference.com/w/cpp/container/array/empty
+    [[nodiscard]] constexpr bool empty() const noexcept { return N == 0; }
+
+    // https://en.cppreference.com/w/cpp/container/array/operator_at
+    constexpr reference operator[](size_type n) { return elems[n]; }
+    constexpr const_reference operator[](size_type n) const { return elems[n]; }
+    // https://en.cppreference.com/w/cpp/container/array/at
+    constexpr reference at(size_type n) { if (n >= N) throw 0; return elems[n]; }
+    constexpr const_reference at(size_type n) const { if (n >= N) throw 0; return elems[n]; }
+    // https://en.cppreference.com/w/cpp/container/array/front
+    constexpr reference front() { return elems[0]; }
+    constexpr const_reference front() const { return elems[0]; }
+    // https://en.cppreference.com/w/cpp/container/array/back
+    constexpr reference back() { return elems[N - 1]; }
+    constexpr const_reference back() const { return elems[N - 1]; }
+
+    // https://en.cppreference.com/w/cpp/container/array/data
+    constexpr T* data() noexcept { return elems; }
+    constexpr const T* data() const noexcept { return elems; }
+};
+
+template<class T, class... U> array(T, U...) -> array<T, 1 + sizeof...(U)>;
+
+// https://en.cppreference.com/w/cpp/container/array/operator_cmp
+template<class T, size_t N>
+constexpr bool operator==(const array<T, N>& x, const array<T, N>& y) { for (size_t i = 0; i < N; ++i) if (!(x[i] == y[i])) return false; return true; }
+template<class T, size_t N>
+constexpr auto operator<=>(const array<T, N>& x, const array<T, N>& y) { throw 0; }
+
+template<class T, size_t N>
+constexpr void swap(array<T, N>& x, array<T, N>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+// https://en.cppreference.com/w/cpp/container/array/get
+template<size_t I, class T, size_t N>
+constexpr T& get(array<T, N>& a) noexcept { return a[I]; }
+template<size_t I, class T, size_t N>
+constexpr T&& get(array<T, N>&& a) noexcept { return static_cast<T&&>(a[I]); }
+template<size_t I, class T, size_t N>
+constexpr const T& get(const array<T, N>& a) noexcept { return a[I]; }
+template<size_t I, class T, size_t N>
+constexpr const T&& get(const array<T, N>&& a) noexcept { return static_cast<const T&&>(a[I]); }
+
+// https://en.cppreference.com/w/cpp/container/array/tuple_size
+template<class T, size_t N> struct tuple_size<array<T, N>> : integral_constant<size_t, N> {};
+// https://en.cppreference.com/w/cpp/container/array/tuple_element
+template<size_t I, class T, size_t N> struct tuple_element<I, array<T, N>> { using type = T; };
+
+// https://en.cppreference.com/w/cpp/container/array/to_array
+template<class T, size_t N>
+constexpr array<remove_cv_t<T>, N> to_array(T (&a)[N]) { throw 0; }
+template<class T, size_t N>
+constexpr array<remove_cv_t<T>, N> to_array(T (&&a)[N]) { throw 0; }
+
+}  // namespace std

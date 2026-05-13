@@ -1,0 +1,17 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/csetjmp
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/program/jmp_buf
+using jmp_buf = long long[64];
+
+// https://en.cppreference.com/w/cpp/utility/program/setjmp
+int setjmp(jmp_buf env) { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/longjmp
+[[noreturn]] void longjmp(jmp_buf env, int status) { throw 0; }
+
+}  // namespace std
+
+#define setjmp(env) std::setjmp(env)

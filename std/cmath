@@ -1,0 +1,278 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cmath
+
+#include "cstdint"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/numeric/math/float_t
+using float_t = float;
+using double_t = double;
+
+// https://en.cppreference.com/w/cpp/numeric/math/fabs
+float abs(float) { throw 0; }
+double abs(double) { throw 0; }
+long double abs(long double) { throw 0; }
+float fabs(float) { throw 0; }
+double fabs(double) { throw 0; }
+long double fabs(long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/fmod
+float fmod(float, float) { throw 0; }
+double fmod(double, double) { throw 0; }
+long double fmod(long double, long double) { throw 0; }
+float remainder(float, float) { throw 0; }
+double remainder(double, double) { throw 0; }
+long double remainder(long double, long double) { throw 0; }
+float remquo(float, float, int*) { throw 0; }
+double remquo(double, double, int*) { throw 0; }
+long double remquo(long double, long double, int*) { throw 0; }
+float fma(float, float, float) { throw 0; }
+double fma(double, double, double) { throw 0; }
+long double fma(long double, long double, long double) { throw 0; }
+float fmax(float, float) { throw 0; }
+double fmax(double, double) { throw 0; }
+long double fmax(long double, long double) { throw 0; }
+float fmin(float, float) { throw 0; }
+double fmin(double, double) { throw 0; }
+long double fmin(long double, long double) { throw 0; }
+float fdim(float, float) { throw 0; }
+double fdim(double, double) { throw 0; }
+long double fdim(long double, long double) { throw 0; }
+double nan(const char*) { throw 0; }
+float nanf(const char*) { throw 0; }
+long double nanl(const char*) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/math/exp
+float exp(float) { throw 0; }
+double exp(double) { throw 0; }
+long double exp(long double) { throw 0; }
+float exp2(float) { throw 0; }
+double exp2(double) { throw 0; }
+long double exp2(long double) { throw 0; }
+float expm1(float) { throw 0; }
+double expm1(double) { throw 0; }
+long double expm1(long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/log
+float log(float) { throw 0; }
+double log(double) { throw 0; }
+long double log(long double) { throw 0; }
+float log10(float) { throw 0; }
+double log10(double) { throw 0; }
+long double log10(long double) { throw 0; }
+float log2(float) { throw 0; }
+double log2(double) { throw 0; }
+long double log2(long double) { throw 0; }
+float log1p(float) { throw 0; }
+double log1p(double) { throw 0; }
+long double log1p(long double) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/math/pow
+float pow(float, float) { throw 0; }
+double pow(double, double) { throw 0; }
+long double pow(long double, long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/sqrt
+float sqrt(float) { throw 0; }
+double sqrt(double) { throw 0; }
+long double sqrt(long double) { throw 0; }
+float cbrt(float) { throw 0; }
+double cbrt(double) { throw 0; }
+long double cbrt(long double) { throw 0; }
+float hypot(float, float) { throw 0; }
+double hypot(double, double) { throw 0; }
+long double hypot(long double, long double) { throw 0; }
+float hypot(float, float, float) { throw 0; }
+double hypot(double, double, double) { throw 0; }
+long double hypot(long double, long double, long double) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/math/sin
+float sin(float) { throw 0; }
+double sin(double) { throw 0; }
+long double sin(long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/cos
+float cos(float) { throw 0; }
+double cos(double) { throw 0; }
+long double cos(long double) { throw 0; }
+float tan(float) { throw 0; }
+double tan(double) { throw 0; }
+long double tan(long double) { throw 0; }
+float asin(float) { throw 0; }
+double asin(double) { throw 0; }
+long double asin(long double) { throw 0; }
+float acos(float) { throw 0; }
+double acos(double) { throw 0; }
+long double acos(long double) { throw 0; }
+float atan(float) { throw 0; }
+double atan(double) { throw 0; }
+long double atan(long double) { throw 0; }
+float atan2(float, float) { throw 0; }
+double atan2(double, double) { throw 0; }
+long double atan2(long double, long double) { throw 0; }
+
+float sinh(float) { throw 0; }
+double sinh(double) { throw 0; }
+long double sinh(long double) { throw 0; }
+float cosh(float) { throw 0; }
+double cosh(double) { throw 0; }
+long double cosh(long double) { throw 0; }
+float tanh(float) { throw 0; }
+double tanh(double) { throw 0; }
+long double tanh(long double) { throw 0; }
+float asinh(float) { throw 0; }
+double asinh(double) { throw 0; }
+long double asinh(long double) { throw 0; }
+float acosh(float) { throw 0; }
+double acosh(double) { throw 0; }
+long double acosh(long double) { throw 0; }
+float atanh(float) { throw 0; }
+double atanh(double) { throw 0; }
+long double atanh(long double) { throw 0; }
+
+float erf(float) { throw 0; }
+double erf(double) { throw 0; }
+long double erf(long double) { throw 0; }
+float erfc(float) { throw 0; }
+double erfc(double) { throw 0; }
+long double erfc(long double) { throw 0; }
+float lgamma(float) { throw 0; }
+double lgamma(double) { throw 0; }
+long double lgamma(long double) { throw 0; }
+float tgamma(float) { throw 0; }
+double tgamma(double) { throw 0; }
+long double tgamma(long double) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/math/ceil
+float ceil(float) { throw 0; }
+double ceil(double) { throw 0; }
+long double ceil(long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/floor
+float floor(float) { throw 0; }
+double floor(double) { throw 0; }
+long double floor(long double) { throw 0; }
+float trunc(float) { throw 0; }
+double trunc(double) { throw 0; }
+long double trunc(long double) { throw 0; }
+float round(float) { throw 0; }
+double round(double) { throw 0; }
+long double round(long double) { throw 0; }
+long lround(float) { throw 0; }
+long lround(double) { throw 0; }
+long lround(long double) { throw 0; }
+long long llround(float) { throw 0; }
+long long llround(double) { throw 0; }
+long long llround(long double) { throw 0; }
+float nearbyint(float) { throw 0; }
+double nearbyint(double) { throw 0; }
+long double nearbyint(long double) { throw 0; }
+float rint(float) { throw 0; }
+double rint(double) { throw 0; }
+long double rint(long double) { throw 0; }
+long lrint(float) { throw 0; }
+long lrint(double) { throw 0; }
+long lrint(long double) { throw 0; }
+long long llrint(float) { throw 0; }
+long long llrint(double) { throw 0; }
+long long llrint(long double) { throw 0; }
+
+float frexp(float, int*) { throw 0; }
+double frexp(double, int*) { throw 0; }
+long double frexp(long double, int*) { throw 0; }
+float ldexp(float, int) { throw 0; }
+double ldexp(double, int) { throw 0; }
+long double ldexp(long double, int) { throw 0; }
+float modf(float, float*) { throw 0; }
+double modf(double, double*) { throw 0; }
+long double modf(long double, long double*) { throw 0; }
+float scalbn(float, int) { throw 0; }
+double scalbn(double, int) { throw 0; }
+long double scalbn(long double, int) { throw 0; }
+float scalbln(float, long) { throw 0; }
+double scalbln(double, long) { throw 0; }
+long double scalbln(long double, long) { throw 0; }
+int ilogb(float) { throw 0; }
+int ilogb(double) { throw 0; }
+int ilogb(long double) { throw 0; }
+float logb(float) { throw 0; }
+double logb(double) { throw 0; }
+long double logb(long double) { throw 0; }
+float nextafter(float, float) { throw 0; }
+double nextafter(double, double) { throw 0; }
+long double nextafter(long double, long double) { throw 0; }
+float nexttoward(float, long double) { throw 0; }
+double nexttoward(double, long double) { throw 0; }
+long double nexttoward(long double, long double) { throw 0; }
+float copysign(float, float) { throw 0; }
+double copysign(double, double) { throw 0; }
+long double copysign(long double, long double) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/math/fpclassify
+int fpclassify(float) { throw 0; }
+int fpclassify(double) { throw 0; }
+int fpclassify(long double) { throw 0; }
+bool isfinite(float) { throw 0; }
+bool isfinite(double) { throw 0; }
+bool isfinite(long double) { throw 0; }
+bool isinf(float) { throw 0; }
+bool isinf(double) { throw 0; }
+bool isinf(long double) { throw 0; }
+bool isnan(float) { throw 0; }
+bool isnan(double) { throw 0; }
+bool isnan(long double) { throw 0; }
+bool isnormal(float) { throw 0; }
+bool isnormal(double) { throw 0; }
+bool isnormal(long double) { throw 0; }
+bool signbit(float) { throw 0; }
+bool signbit(double) { throw 0; }
+bool signbit(long double) { throw 0; }
+bool isgreater(float, float) { throw 0; }
+bool isgreater(double, double) { throw 0; }
+bool isgreaterequal(float, float) { throw 0; }
+bool isgreaterequal(double, double) { throw 0; }
+bool isless(float, float) { throw 0; }
+bool isless(double, double) { throw 0; }
+bool islessequal(float, float) { throw 0; }
+bool islessequal(double, double) { throw 0; }
+bool islessgreater(float, float) { throw 0; }
+bool islessgreater(double, double) { throw 0; }
+bool isunordered(float, float) { throw 0; }
+bool isunordered(double, double) { throw 0; }
+
+double assoc_laguerre(unsigned, unsigned, double) { throw 0; }
+double assoc_legendre(unsigned, unsigned, double) { throw 0; }
+double beta(double, double) { throw 0; }
+double comp_ellint_1(double) { throw 0; }
+double comp_ellint_2(double) { throw 0; }
+double comp_ellint_3(double, double) { throw 0; }
+double cyl_bessel_i(double, double) { throw 0; }
+double cyl_bessel_j(double, double) { throw 0; }
+double cyl_bessel_k(double, double) { throw 0; }
+double cyl_neumann(double, double) { throw 0; }
+double ellint_1(double, double) { throw 0; }
+double ellint_2(double, double) { throw 0; }
+double ellint_3(double, double, double) { throw 0; }
+double expint(double) { throw 0; }
+double hermite(unsigned, double) { throw 0; }
+double laguerre(unsigned, double) { throw 0; }
+double legendre(unsigned, double) { throw 0; }
+double riemann_zeta(double) { throw 0; }
+double sph_bessel(unsigned, double) { throw 0; }
+double sph_legendre(unsigned, unsigned, double) { throw 0; }
+double sph_neumann(unsigned, double) { throw 0; }
+
+}  // namespace std
+
+#define HUGE_VAL  (__builtin_huge_val())
+#define HUGE_VALF (__builtin_huge_valf())
+#define HUGE_VALL (__builtin_huge_vall())
+#define INFINITY  (__builtin_inff())
+#define NAN       (__builtin_nanf(""))
+
+#define FP_INFINITE  1
+#define FP_NAN       2
+#define FP_NORMAL    4
+#define FP_SUBNORMAL 3
+#define FP_ZERO      0
+
+#define MATH_ERRNO     1
+#define MATH_ERREXCEPT 2
+#define math_errhandling MATH_ERREXCEPT

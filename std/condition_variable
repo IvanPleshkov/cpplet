@@ -1,0 +1,67 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/condition_variable
+
+#include "chrono"
+#include "mutex"
+#include "stop_token"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/thread/cv_status
+enum class cv_status { no_timeout, timeout };
+
+// https://en.cppreference.com/w/cpp/thread/condition_variable
+class condition_variable {
+public:
+    using native_handle_type = void*;
+    condition_variable() {}
+    ~condition_variable() = default;
+    condition_variable(const condition_variable&) = delete;
+    condition_variable& operator=(const condition_variable&) = delete;
+    void notify_one() noexcept { throw 0; }
+    void notify_all() noexcept { throw 0; }
+    void wait(unique_lock<mutex>&) { throw 0; }
+    template<class Predicate> void wait(unique_lock<mutex>&, Predicate) { throw 0; }
+    template<class Rep, class Period>
+    cv_status wait_for(unique_lock<mutex>&, const chrono::duration<Rep, Period>&) { throw 0; }
+    template<class Rep, class Period, class Predicate>
+    bool wait_for(unique_lock<mutex>&, const chrono::duration<Rep, Period>&, Predicate) { throw 0; }
+    template<class Clock, class Duration>
+    cv_status wait_until(unique_lock<mutex>&, const chrono::time_point<Clock, Duration>&) { throw 0; }
+    template<class Clock, class Duration, class Predicate>
+    bool wait_until(unique_lock<mutex>&, const chrono::time_point<Clock, Duration>&, Predicate) { throw 0; }
+    native_handle_type native_handle() { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/condition_variable_any
+class condition_variable_any {
+public:
+    condition_variable_any() {}
+    ~condition_variable_any() = default;
+    condition_variable_any(const condition_variable_any&) = delete;
+    condition_variable_any& operator=(const condition_variable_any&) = delete;
+    void notify_one() noexcept { throw 0; }
+    void notify_all() noexcept { throw 0; }
+    template<class Lock> void wait(Lock&) { throw 0; }
+    template<class Lock, class Predicate> void wait(Lock&, Predicate) { throw 0; }
+    template<class Lock, class Rep, class Period>
+    cv_status wait_for(Lock&, const chrono::duration<Rep, Period>&) { throw 0; }
+    template<class Lock, class Rep, class Period, class Predicate>
+    bool wait_for(Lock&, const chrono::duration<Rep, Period>&, Predicate) { throw 0; }
+    template<class Lock, class Clock, class Duration>
+    cv_status wait_until(Lock&, const chrono::time_point<Clock, Duration>&) { throw 0; }
+    template<class Lock, class Clock, class Duration, class Predicate>
+    bool wait_until(Lock&, const chrono::time_point<Clock, Duration>&, Predicate) { throw 0; }
+    template<class Lock, class Predicate>
+    bool wait(Lock&, stop_token, Predicate) { throw 0; }
+    template<class Lock, class Rep, class Period, class Predicate>
+    bool wait_for(Lock&, stop_token, const chrono::duration<Rep, Period>&, Predicate) { throw 0; }
+    template<class Lock, class Clock, class Duration, class Predicate>
+    bool wait_until(Lock&, stop_token, const chrono::time_point<Clock, Duration>&, Predicate) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/notify_all_at_thread_exit
+void notify_all_at_thread_exit(condition_variable&, unique_lock<mutex>) { throw 0; }
+
+}  // namespace std

@@ -1,0 +1,92 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/sstream
+
+#include "ios"
+#include "istream"
+#include "ostream"
+#include "streambuf"
+#include "string"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/basic_stringbuf
+template<class CharT, class Traits, class Allocator>
+class basic_stringbuf : public basic_streambuf<CharT, Traits> {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using allocator_type = Allocator;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+
+    basic_stringbuf() {}
+    explicit basic_stringbuf(ios_base::openmode) {}
+    explicit basic_stringbuf(const basic_string<CharT, Traits, Allocator>&, ios_base::openmode = ios_base::in | ios_base::out) {}
+    basic_stringbuf(const basic_stringbuf&) = delete;
+    basic_stringbuf(basic_stringbuf&&) { throw 0; }
+    basic_stringbuf& operator=(const basic_stringbuf&) = delete;
+    basic_stringbuf& operator=(basic_stringbuf&&) { throw 0; }
+    void swap(basic_stringbuf&) { throw 0; }
+    basic_string<CharT, Traits, Allocator> str() const { throw 0; }
+    basic_string<CharT, Traits, Allocator> str() && { throw 0; }
+    void str(const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+    basic_string_view<CharT, Traits> view() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_istringstream
+template<class CharT, class Traits, class Allocator>
+class basic_istringstream : public basic_istream<CharT, Traits> {
+public:
+    basic_istringstream() : basic_istream<CharT, Traits>(nullptr) {}
+    explicit basic_istringstream(ios_base::openmode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) {}
+    explicit basic_istringstream(const basic_string<CharT, Traits, Allocator>&, ios_base::openmode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) {}
+    basic_istringstream(const basic_istringstream&) = delete;
+    basic_istringstream(basic_istringstream&&) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    basic_istringstream& operator=(const basic_istringstream&) = delete;
+    basic_istringstream& operator=(basic_istringstream&&) { throw 0; }
+    void swap(basic_istringstream&) { throw 0; }
+    basic_stringbuf<CharT, Traits, Allocator>* rdbuf() const { throw 0; }
+    basic_string<CharT, Traits, Allocator> str() const { throw 0; }
+    void str(const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+    basic_string_view<CharT, Traits> view() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_ostringstream
+template<class CharT, class Traits, class Allocator>
+class basic_ostringstream : public basic_ostream<CharT, Traits> {
+public:
+    basic_ostringstream() : basic_ostream<CharT, Traits>(nullptr) {}
+    explicit basic_ostringstream(ios_base::openmode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) {}
+    explicit basic_ostringstream(const basic_string<CharT, Traits, Allocator>&, ios_base::openmode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) {}
+    basic_ostringstream(const basic_ostringstream&) = delete;
+    basic_ostringstream(basic_ostringstream&&) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_ostringstream& operator=(const basic_ostringstream&) = delete;
+    basic_ostringstream& operator=(basic_ostringstream&&) { throw 0; }
+    void swap(basic_ostringstream&) { throw 0; }
+    basic_stringbuf<CharT, Traits, Allocator>* rdbuf() const { throw 0; }
+    basic_string<CharT, Traits, Allocator> str() const { throw 0; }
+    void str(const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+    basic_string_view<CharT, Traits> view() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_stringstream
+template<class CharT, class Traits, class Allocator>
+class basic_stringstream : public basic_iostream<CharT, Traits> {
+public:
+    basic_stringstream() : basic_iostream<CharT, Traits>(nullptr) {}
+    explicit basic_stringstream(ios_base::openmode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) {}
+    explicit basic_stringstream(const basic_string<CharT, Traits, Allocator>&, ios_base::openmode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) {}
+    basic_stringstream(const basic_stringstream&) = delete;
+    basic_stringstream(basic_stringstream&&) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_stringstream& operator=(const basic_stringstream&) = delete;
+    basic_stringstream& operator=(basic_stringstream&&) { throw 0; }
+    void swap(basic_stringstream&) { throw 0; }
+    basic_stringbuf<CharT, Traits, Allocator>* rdbuf() const { throw 0; }
+    basic_string<CharT, Traits, Allocator> str() const { throw 0; }
+    void str(const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+    basic_string_view<CharT, Traits> view() const noexcept { throw 0; }
+};
+
+}  // namespace std

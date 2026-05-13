@@ -1,0 +1,134 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/flat_map
+
+#include "memory"
+#include "vector"
+#include "functional"
+#include "utility"
+#include "initializer_list"
+#include "compare"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/flat_map/sorted_unique_t
+struct sorted_unique_t { explicit sorted_unique_t() = default; };
+inline constexpr sorted_unique_t sorted_unique{};
+struct sorted_equivalent_t { explicit sorted_equivalent_t() = default; };
+inline constexpr sorted_equivalent_t sorted_equivalent{};
+
+// https://en.cppreference.com/w/cpp/container/flat_map
+template<class Key, class T, class Compare = less<Key>, class KeyContainer = vector<Key>, class MappedContainer = vector<T>>
+class flat_map {
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = pair<key_type, mapped_type>;
+    using key_compare = Compare;
+    using key_container_type = KeyContainer;
+    using mapped_container_type = MappedContainer;
+    using reference = pair<const Key&, T&>;
+    using const_reference = pair<const Key&, const T&>;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = void*;
+    using const_iterator = const void*;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    struct containers { key_container_type keys; mapped_container_type values; };
+
+    class value_compare {
+    public:
+        bool operator()(const_reference, const_reference) const { throw 0; }
+    };
+
+    flat_map() : flat_map(Compare()) {}
+    flat_map(key_container_type, mapped_container_type, const Compare& = Compare()) { throw 0; }
+    flat_map(sorted_unique_t, key_container_type, mapped_container_type, const Compare& = Compare()) { throw 0; }
+    explicit flat_map(const Compare&) { throw 0; }
+    template<class InputIt> flat_map(InputIt, InputIt, const Compare& = Compare()) { throw 0; }
+    flat_map(initializer_list<value_type>, const Compare& = Compare()) { throw 0; }
+
+    iterator begin() noexcept { throw 0; }
+    const_iterator begin() const noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    const_iterator end() const noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+    size_type max_size() const noexcept { throw 0; }
+
+    mapped_type& operator[](const key_type&) { throw 0; }
+    mapped_type& operator[](key_type&&) { throw 0; }
+    mapped_type& at(const key_type&) { throw 0; }
+    const mapped_type& at(const key_type&) const { throw 0; }
+
+    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
+    pair<iterator, bool> insert(const value_type&) { throw 0; }
+    pair<iterator, bool> insert(value_type&&) { throw 0; }
+    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
+    void insert(initializer_list<value_type>) { throw 0; }
+    template<class... Args> pair<iterator, bool> try_emplace(const key_type&, Args&&...) { throw 0; }
+    template<class M> pair<iterator, bool> insert_or_assign(const key_type&, M&&) { throw 0; }
+    containers extract() && { throw 0; }
+    void replace(key_container_type, mapped_container_type) { throw 0; }
+
+    iterator erase(iterator) { throw 0; }
+    size_type erase(const key_type&) { throw 0; }
+    void swap(flat_map&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+
+    key_compare key_comp() const { throw 0; }
+    value_compare value_comp() const { throw 0; }
+    iterator find(const key_type&) { throw 0; }
+    const_iterator find(const key_type&) const { throw 0; }
+    size_type count(const key_type&) const { throw 0; }
+    bool contains(const key_type&) const { throw 0; }
+    const key_container_type& keys() const noexcept { throw 0; }
+    const mapped_container_type& values() const noexcept { throw 0; }
+};
+
+template<class Key, class T, class Compare, class KeyContainer, class MappedContainer>
+void swap(flat_map<Key, T, Compare, KeyContainer, MappedContainer>& x, flat_map<Key, T, Compare, KeyContainer, MappedContainer>& y) noexcept { x.swap(y); }
+template<class Key, class T, class Compare, class KeyContainer, class MappedContainer, class Predicate>
+typename flat_map<Key, T, Compare, KeyContainer, MappedContainer>::size_type erase_if(flat_map<Key, T, Compare, KeyContainer, MappedContainer>&, Predicate) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/container/flat_multimap
+template<class Key, class T, class Compare = less<Key>, class KeyContainer = vector<Key>, class MappedContainer = vector<T>>
+class flat_multimap {
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = pair<key_type, mapped_type>;
+    using key_compare = Compare;
+    using key_container_type = KeyContainer;
+    using mapped_container_type = MappedContainer;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = void*;
+    using const_iterator = const void*;
+
+    flat_multimap() {}
+    explicit flat_multimap(const Compare&) { throw 0; }
+    template<class InputIt> flat_multimap(InputIt, InputIt, const Compare& = Compare()) { throw 0; }
+    iterator begin() noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+    template<class... Args> iterator emplace(Args&&...) { throw 0; }
+    iterator insert(const value_type&) { throw 0; }
+    iterator erase(iterator) { throw 0; }
+    size_type erase(const key_type&) { throw 0; }
+    void swap(flat_multimap&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+    iterator find(const key_type&) { throw 0; }
+    const_iterator find(const key_type&) const { throw 0; }
+    size_type count(const key_type&) const { throw 0; }
+    bool contains(const key_type&) const { throw 0; }
+};
+
+template<class Key, class T, class Compare, class KeyContainer, class MappedContainer>
+void swap(flat_multimap<Key, T, Compare, KeyContainer, MappedContainer>& x, flat_multimap<Key, T, Compare, KeyContainer, MappedContainer>& y) noexcept { x.swap(y); }
+template<class Key, class T, class Compare, class KeyContainer, class MappedContainer, class Predicate>
+typename flat_multimap<Key, T, Compare, KeyContainer, MappedContainer>::size_type erase_if(flat_multimap<Key, T, Compare, KeyContainer, MappedContainer>&, Predicate) { throw 0; }
+
+}  // namespace std

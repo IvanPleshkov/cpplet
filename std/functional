@@ -1,0 +1,289 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/functional
+
+#include "type_traits"
+#include "utility"
+#include "memory"
+#include "exception"
+#include "typeinfo"
+#include "tuple"
+#include "compare"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/functional/invoke
+template<class F, class... Args>
+constexpr invoke_result_t<F, Args...> invoke(F&& f, Args&&... args)
+    noexcept(is_nothrow_invocable_v<F, Args...>) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/functional/invoke_r
+template<class R, class F, class... Args>
+constexpr R invoke_r(F&& f, Args&&... args)
+    noexcept(is_nothrow_invocable_r_v<R, F, Args...>) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/functional/plus
+template<class T = void>
+struct plus { constexpr T operator()(const T& x, const T& y) const { return x + y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/minus
+template<class T = void>
+struct minus { constexpr T operator()(const T& x, const T& y) const { return x - y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/multiplies
+template<class T = void>
+struct multiplies { constexpr T operator()(const T& x, const T& y) const { return x * y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/divides
+template<class T = void>
+struct divides { constexpr T operator()(const T& x, const T& y) const { return x / y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/modulus
+template<class T = void>
+struct modulus { constexpr T operator()(const T& x, const T& y) const { return x % y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/negate
+template<class T = void>
+struct negate { constexpr T operator()(const T& x) const { return -x; } };
+template<> struct plus<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) + static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct minus<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) - static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct multiplies<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) * static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct divides<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) / static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct modulus<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) % static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct negate<void> { template<class T> constexpr auto operator()(T&& t) const { return -static_cast<T&&>(t); } using is_transparent = void; };
+
+// https://en.cppreference.com/w/cpp/utility/functional/equal_to
+template<class T = void>
+struct equal_to { constexpr bool operator()(const T& x, const T& y) const { return x == y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/not_equal_to
+template<class T = void>
+struct not_equal_to { constexpr bool operator()(const T& x, const T& y) const { return x != y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/greater
+template<class T = void>
+struct greater { constexpr bool operator()(const T& x, const T& y) const { return x > y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/less
+template<class T = void>
+struct less { constexpr bool operator()(const T& x, const T& y) const { return x < y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/greater_equal
+template<class T = void>
+struct greater_equal { constexpr bool operator()(const T& x, const T& y) const { return x >= y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/less_equal
+template<class T = void>
+struct less_equal { constexpr bool operator()(const T& x, const T& y) const { return x <= y; } };
+template<> struct equal_to<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) == static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct not_equal_to<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) != static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct greater<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) > static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct less<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) < static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct greater_equal<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) >= static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct less_equal<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) <= static_cast<U&&>(u); } using is_transparent = void; };
+
+// https://en.cppreference.com/w/cpp/utility/functional/logical_and
+template<class T = void>
+struct logical_and { constexpr bool operator()(const T& x, const T& y) const { return x && y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/logical_or
+template<class T = void>
+struct logical_or { constexpr bool operator()(const T& x, const T& y) const { return x || y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/logical_not
+template<class T = void>
+struct logical_not { constexpr bool operator()(const T& x) const { return !x; } };
+template<> struct logical_and<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) && static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct logical_or<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) || static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct logical_not<void> { template<class T> constexpr auto operator()(T&& t) const { return !static_cast<T&&>(t); } using is_transparent = void; };
+
+// https://en.cppreference.com/w/cpp/utility/functional/bit_and
+template<class T = void>
+struct bit_and { constexpr T operator()(const T& x, const T& y) const { return x & y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/bit_or
+template<class T = void>
+struct bit_or { constexpr T operator()(const T& x, const T& y) const { return x | y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/bit_xor
+template<class T = void>
+struct bit_xor { constexpr T operator()(const T& x, const T& y) const { return x ^ y; } };
+// https://en.cppreference.com/w/cpp/utility/functional/bit_not
+template<class T = void>
+struct bit_not { constexpr T operator()(const T& x) const { return ~x; } };
+template<> struct bit_and<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) & static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct bit_or<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) | static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct bit_xor<void> { template<class T, class U> constexpr auto operator()(T&& t, U&& u) const { return static_cast<T&&>(t) ^ static_cast<U&&>(u); } using is_transparent = void; };
+template<> struct bit_not<void> { template<class T> constexpr auto operator()(T&& t) const { return ~static_cast<T&&>(t); } using is_transparent = void; };
+
+// https://en.cppreference.com/w/cpp/utility/functional/identity
+struct identity {
+    template<class T> constexpr T&& operator()(T&& t) const noexcept { return static_cast<T&&>(t); }
+    using is_transparent = void;
+};
+
+// https://en.cppreference.com/w/cpp/utility/functional/reference_wrapper
+template<class T>
+class reference_wrapper {
+    T* ptr_;
+public:
+    using type = T;
+    template<class U> constexpr reference_wrapper(U&& u) noexcept : ptr_(__builtin_addressof(static_cast<T&>(u))) {}
+    constexpr reference_wrapper(const reference_wrapper&) noexcept = default;
+    constexpr reference_wrapper& operator=(const reference_wrapper& x) noexcept = default;
+    constexpr operator T&() const noexcept { return *ptr_; }
+    constexpr T& get() const noexcept { return *ptr_; }
+    template<class... ArgTypes>
+    constexpr invoke_result_t<T&, ArgTypes...> operator()(ArgTypes&&... args) const { throw 0; }
+};
+template<class T> reference_wrapper(T&) -> reference_wrapper<T>;
+
+// https://en.cppreference.com/w/cpp/utility/functional/ref
+template<class T> constexpr reference_wrapper<T> ref(T& t) noexcept { return reference_wrapper<T>(t); }
+template<class T> constexpr reference_wrapper<const T> cref(const T& t) noexcept { return reference_wrapper<const T>(t); }
+template<class T> void ref(const T&&) = delete;
+template<class T> void cref(const T&&) = delete;
+template<class T> constexpr reference_wrapper<T> ref(reference_wrapper<T> t) noexcept { return t; }
+template<class T> constexpr reference_wrapper<const T> cref(reference_wrapper<T> t) noexcept { return cref(t.get()); }
+
+// https://en.cppreference.com/w/cpp/types/unwrap_reference
+template<class T> struct unwrap_reference { using type = T; };
+template<class T> struct unwrap_reference<reference_wrapper<T>> { using type = T&; };
+template<class T> struct unwrap_ref_decay : unwrap_reference<decay_t<T>> {};
+
+// https://en.cppreference.com/w/cpp/utility/functional/bad_function_call
+class bad_function_call : public exception {
+public:
+    bad_function_call() noexcept = default;
+    const char* what() const noexcept override { return "bad_function_call"; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/functional/function
+template<class> class function;
+template<class R, class... Args>
+class function<R(Args...)> {
+public:
+    using result_type = R;
+    function() noexcept = default;
+    function(nullptr_t) noexcept {}
+    function(const function&) { throw 0; }
+    function(function&&) noexcept { throw 0; }
+    template<class F> function(F) { throw 0; }
+    ~function() { throw 0; }
+
+    function& operator=(const function&) { throw 0; }
+    function& operator=(function&&) { throw 0; }
+    function& operator=(nullptr_t) noexcept { throw 0; }
+    template<class F> function& operator=(F&&) { throw 0; }
+    template<class F> function& operator=(reference_wrapper<F>) noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/functional/function/swap
+    void swap(function&) noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/functional/function/operator_bool
+    explicit operator bool() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/functional/function/operator()
+    R operator()(Args...) const { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/functional/function/target_type
+    const type_info& target_type() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/functional/function/target
+    template<class T> T* target() noexcept { throw 0; }
+    template<class T> const T* target() const noexcept { throw 0; }
+};
+
+template<class R, class... Args> function(R(*)(Args...)) -> function<R(Args...)>;
+
+template<class R, class... Args>
+bool operator==(const function<R(Args...)>& f, nullptr_t) noexcept { return !f; }
+
+template<class R, class... Args>
+void swap(function<R(Args...)>& lhs, function<R(Args...)>& rhs) noexcept { lhs.swap(rhs); }
+
+// https://en.cppreference.com/w/cpp/utility/functional/move_only_function
+template<class> class move_only_function;
+template<class R, class... Args>
+class move_only_function<R(Args...)> {
+public:
+    using result_type = R;
+    move_only_function() noexcept = default;
+    move_only_function(nullptr_t) noexcept {}
+    move_only_function(const move_only_function&) = delete;
+    move_only_function(move_only_function&&) noexcept { throw 0; }
+    template<class F> move_only_function(F&&) { throw 0; }
+    template<class T, class... A> explicit move_only_function(in_place_type_t<T>, A&&...) { throw 0; }
+    ~move_only_function() { throw 0; }
+    move_only_function& operator=(const move_only_function&) = delete;
+    move_only_function& operator=(move_only_function&&) { throw 0; }
+    move_only_function& operator=(nullptr_t) noexcept { throw 0; }
+    template<class F> move_only_function& operator=(F&&) { throw 0; }
+    void swap(move_only_function&) noexcept { throw 0; }
+    explicit operator bool() const noexcept { throw 0; }
+    R operator()(Args...) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/functional/function_ref
+template<class> class function_ref;
+template<class R, class... Args>
+class function_ref<R(Args...)> {
+public:
+    template<class F> function_ref(F&&) noexcept { throw 0; }
+    R operator()(Args...) const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/hash
+template<class T> class hash {
+public:
+    size_t operator()(const T& key) const noexcept { throw 0; }
+};
+template<> struct hash<bool> { size_t operator()(bool v) const noexcept { return v; } };
+template<> struct hash<char> { size_t operator()(char v) const noexcept { return v; } };
+template<> struct hash<signed char> { size_t operator()(signed char v) const noexcept { return v; } };
+template<> struct hash<unsigned char> { size_t operator()(unsigned char v) const noexcept { return v; } };
+template<> struct hash<char8_t> { size_t operator()(char8_t v) const noexcept { return v; } };
+template<> struct hash<char16_t> { size_t operator()(char16_t v) const noexcept { return v; } };
+template<> struct hash<char32_t> { size_t operator()(char32_t v) const noexcept { return v; } };
+template<> struct hash<wchar_t> { size_t operator()(wchar_t v) const noexcept { return v; } };
+template<> struct hash<short> { size_t operator()(short v) const noexcept { return v; } };
+template<> struct hash<unsigned short> { size_t operator()(unsigned short v) const noexcept { return v; } };
+template<> struct hash<int> { size_t operator()(int v) const noexcept { return v; } };
+template<> struct hash<unsigned int> { size_t operator()(unsigned int v) const noexcept { return v; } };
+template<> struct hash<long> { size_t operator()(long v) const noexcept { return v; } };
+template<> struct hash<unsigned long> { size_t operator()(unsigned long v) const noexcept { return v; } };
+template<> struct hash<long long> { size_t operator()(long long v) const noexcept { return v; } };
+template<> struct hash<unsigned long long> { size_t operator()(unsigned long long v) const noexcept { return v; } };
+template<> struct hash<float> { size_t operator()(float v) const noexcept { throw 0; } };
+template<> struct hash<double> { size_t operator()(double v) const noexcept { throw 0; } };
+template<> struct hash<long double> { size_t operator()(long double v) const noexcept { throw 0; } };
+template<> struct hash<nullptr_t> { size_t operator()(nullptr_t) const noexcept { return 0; } };
+template<class T> struct hash<T*> { size_t operator()(T* v) const noexcept { return reinterpret_cast<size_t>(v); } };
+
+// https://en.cppreference.com/w/cpp/utility/functional/bind_front
+template<class T, class U>
+auto bind_front(T&& f, U&&... args) { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/functional/bind_back
+template<class T, class... U>
+auto bind_back(T&& f, U&&... args) { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/functional/bind
+template<class F, class... BoundArgs>
+auto bind(F&& f, BoundArgs&&... args) { throw 0; }
+template<class R, class F, class... BoundArgs>
+auto bind(F&& f, BoundArgs&&... args) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/functional/is_bind_expression
+template<class T> struct is_bind_expression : false_type {};
+template<class T> constexpr bool is_bind_expression_v = is_bind_expression<T>::value;
+// https://en.cppreference.com/w/cpp/utility/functional/is_placeholder
+template<class T> struct is_placeholder : integral_constant<int, 0> {};
+template<class T> constexpr int is_placeholder_v = is_placeholder<T>::value;
+
+// https://en.cppreference.com/w/cpp/utility/functional/placeholders
+namespace placeholders {
+struct __ph_t {};
+inline constexpr __ph_t _1{}, _2{}, _3{}, _4{}, _5{}, _6{}, _7{}, _8{}, _9{}, _10{};
+}
+
+// https://en.cppreference.com/w/cpp/utility/functional/mem_fn
+template<class R, class T, class... Args> auto mem_fn(R T::*pm) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/functional/ranges/equal_to
+namespace ranges {
+struct equal_to { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) == static_cast<U&&>(u); } using is_transparent = void; };
+struct not_equal_to { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) != static_cast<U&&>(u); } using is_transparent = void; };
+struct less { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) < static_cast<U&&>(u); } using is_transparent = void; };
+struct greater { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) > static_cast<U&&>(u); } using is_transparent = void; };
+struct less_equal { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) <= static_cast<U&&>(u); } using is_transparent = void; };
+struct greater_equal { template<class T, class U> constexpr bool operator()(T&& t, U&& u) const { return static_cast<T&&>(t) >= static_cast<U&&>(u); } using is_transparent = void; };
+}
+
+template<class F, class... Args> struct is_invocable;
+template<class R, class F, class... Args> struct is_invocable_r;
+template<class F, class... Args> struct is_nothrow_invocable;
+template<class R, class F, class... Args> struct is_nothrow_invocable_r;
+
+}  // namespace std

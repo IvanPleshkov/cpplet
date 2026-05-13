@@ -1,0 +1,36 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/generator
+
+#include "coroutine"
+#include "ranges"
+#include "iterator"
+#include "memory"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/coroutine/generator
+template<class Ref, class V = void, class Allocator = void>
+class generator : public ranges::view_interface<generator<Ref, V, Allocator>> {
+public:
+    using yielded = Ref;
+    // https://en.cppreference.com/w/cpp/coroutine/generator/promise_type
+    class promise_type;
+    // https://en.cppreference.com/w/cpp/coroutine/generator/iterator
+    class iterator;
+
+    generator(const generator&) = delete;
+    generator(generator&& other) noexcept { throw 0; }
+    ~generator() { throw 0; }
+    generator& operator=(generator other) noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/coroutine/generator/begin
+    iterator begin() { throw 0; }
+    // https://en.cppreference.com/w/cpp/coroutine/generator/end
+    default_sentinel_t end() const noexcept { return default_sentinel; }
+
+private:
+    generator(coroutine_handle<promise_type>) noexcept { throw 0; }
+    coroutine_handle<promise_type> coro_;
+};
+
+}  // namespace std

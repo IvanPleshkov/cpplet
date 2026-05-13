@@ -1,0 +1,41 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/typeinfo
+
+#include "cstddef"
+#include "exception"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/types/type_info
+class type_info {
+public:
+    virtual ~type_info();
+    // https://en.cppreference.com/w/cpp/types/type_info/operator_cmp
+    bool operator==(const type_info& rhs) const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/types/type_info/before
+    bool before(const type_info& rhs) const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/types/type_info/hash_code
+    size_t hash_code() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/types/type_info/name
+    const char* name() const noexcept { throw 0; }
+
+    type_info(const type_info&) = delete;
+    type_info& operator=(const type_info&) = delete;
+};
+
+// https://en.cppreference.com/w/cpp/types/bad_cast
+class bad_cast : public exception {
+public:
+    bad_cast() noexcept {}
+    const char* what() const noexcept override { return "bad_cast"; }
+};
+
+// https://en.cppreference.com/w/cpp/types/bad_typeid
+class bad_typeid : public exception {
+public:
+    bad_typeid() noexcept {}
+    const char* what() const noexcept override { return "bad_typeid"; }
+};
+
+}  // namespace std

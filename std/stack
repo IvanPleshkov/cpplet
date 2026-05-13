@@ -1,0 +1,55 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/stack
+
+#include "deque"
+#include "compare"
+#include "memory"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/stack
+template<class T, class Container = deque<T>>
+class stack {
+public:
+    using value_type = typename Container::value_type;
+    using reference = typename Container::reference;
+    using const_reference = typename Container::const_reference;
+    using size_type = typename Container::size_type;
+    using container_type = Container;
+
+    stack() : stack(Container()) {}
+    explicit stack(const Container& c) : c(c) {}
+    explicit stack(Container&& c) : c(static_cast<Container&&>(c)) {}
+    template<class InputIt> stack(InputIt, InputIt) { throw 0; }
+    template<class Alloc> explicit stack(const Alloc&) { throw 0; }
+    template<class Alloc> stack(const Container&, const Alloc&) { throw 0; }
+    template<class Alloc> stack(Container&&, const Alloc&) { throw 0; }
+    template<class Alloc> stack(const stack&, const Alloc&) { throw 0; }
+    template<class Alloc> stack(stack&&, const Alloc&) { throw 0; }
+
+    [[nodiscard]] bool empty() const { throw 0; }
+    size_type size() const { throw 0; }
+    reference top() { throw 0; }
+    const_reference top() const { throw 0; }
+    void push(const value_type&) { throw 0; }
+    void push(value_type&&) { throw 0; }
+    template<class... Args> decltype(auto) emplace(Args&&...) { throw 0; }
+    template<class R> void push_range(R&&) { throw 0; }
+    void pop() { throw 0; }
+    void swap(stack&) noexcept { throw 0; }
+
+protected:
+    Container c;
+};
+
+template<class Container> stack(Container) -> stack<typename Container::value_type, Container>;
+
+template<class T, class Container>
+bool operator==(const stack<T, Container>&, const stack<T, Container>&) { throw 0; }
+template<class T, class Container>
+auto operator<=>(const stack<T, Container>&, const stack<T, Container>&) { throw 0; }
+template<class T, class Container>
+void swap(stack<T, Container>& x, stack<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+}  // namespace std

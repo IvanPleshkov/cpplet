@@ -1,0 +1,117 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/valarray
+
+#include "cstddef"
+#include "initializer_list"
+
+namespace std {
+
+template<class T> class valarray;
+class slice;
+template<class T> class slice_array;
+class gslice;
+template<class T> class gslice_array;
+template<class T> class mask_array;
+template<class T> class indirect_array;
+
+// https://en.cppreference.com/w/cpp/numeric/valarray
+template<class T>
+class valarray {
+public:
+    using value_type = T;
+    valarray() {}
+    explicit valarray(size_t n) { throw 0; }
+    valarray(const T& val, size_t n) { throw 0; }
+    valarray(const T* p, size_t n) { throw 0; }
+    valarray(const valarray&) { throw 0; }
+    valarray(valarray&&) noexcept { throw 0; }
+    valarray(const slice_array<T>&) { throw 0; }
+    valarray(const gslice_array<T>&) { throw 0; }
+    valarray(const mask_array<T>&) { throw 0; }
+    valarray(const indirect_array<T>&) { throw 0; }
+    valarray(initializer_list<T>) { throw 0; }
+    ~valarray() {}
+
+    valarray& operator=(const valarray&) { throw 0; }
+    valarray& operator=(valarray&&) noexcept { throw 0; }
+    valarray& operator=(const T&) { throw 0; }
+    valarray& operator=(initializer_list<T>) { throw 0; }
+
+    const T& operator[](size_t) const { throw 0; }
+    T& operator[](size_t) { throw 0; }
+    valarray operator[](slice) const { throw 0; }
+    slice_array<T> operator[](slice) { throw 0; }
+    valarray operator[](const gslice&) const { throw 0; }
+    gslice_array<T> operator[](const gslice&) { throw 0; }
+    valarray operator[](const valarray<bool>&) const { throw 0; }
+    mask_array<T> operator[](const valarray<bool>&) { throw 0; }
+    valarray operator[](const valarray<size_t>&) const { throw 0; }
+    indirect_array<T> operator[](const valarray<size_t>&) { throw 0; }
+
+    valarray operator+() const { throw 0; }
+    valarray operator-() const { throw 0; }
+    valarray operator~() const { throw 0; }
+    valarray<bool> operator!() const { throw 0; }
+
+    valarray& operator+=(const T&) { throw 0; }
+    valarray& operator-=(const T&) { throw 0; }
+    valarray& operator*=(const T&) { throw 0; }
+    valarray& operator/=(const T&) { throw 0; }
+    valarray& operator%=(const T&) { throw 0; }
+    valarray& operator+=(const valarray&) { throw 0; }
+    valarray& operator-=(const valarray&) { throw 0; }
+    valarray& operator*=(const valarray&) { throw 0; }
+    valarray& operator/=(const valarray&) { throw 0; }
+    valarray& operator%=(const valarray&) { throw 0; }
+    valarray& operator&=(const T&) { throw 0; }
+    valarray& operator|=(const T&) { throw 0; }
+    valarray& operator^=(const T&) { throw 0; }
+    valarray& operator<<=(const T&) { throw 0; }
+    valarray& operator>>=(const T&) { throw 0; }
+    valarray& operator&=(const valarray&) { throw 0; }
+    valarray& operator|=(const valarray&) { throw 0; }
+    valarray& operator^=(const valarray&) { throw 0; }
+    valarray& operator<<=(const valarray&) { throw 0; }
+    valarray& operator>>=(const valarray&) { throw 0; }
+
+    void swap(valarray&) noexcept { throw 0; }
+    size_t size() const noexcept { throw 0; }
+    T sum() const { throw 0; }
+    T min() const { throw 0; }
+    T max() const { throw 0; }
+    valarray shift(int) const { throw 0; }
+    valarray cshift(int) const { throw 0; }
+    valarray apply(T (*)(T)) const { throw 0; }
+    valarray apply(T (*)(const T&)) const { throw 0; }
+    void resize(size_t, T = T()) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/numeric/valarray/slice
+class slice {
+public:
+    slice() = default;
+    slice(size_t, size_t, size_t) {}
+    size_t start() const { throw 0; }
+    size_t size() const { throw 0; }
+    size_t stride() const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/numeric/valarray/gslice
+class gslice {
+public:
+    gslice() = default;
+    gslice(size_t, const valarray<size_t>&, const valarray<size_t>&) {}
+};
+
+template<class T> class slice_array {};
+template<class T> class gslice_array {};
+template<class T> class mask_array {};
+template<class T> class indirect_array {};
+
+template<class T> T* begin(valarray<T>&) { throw 0; }
+template<class T> const T* begin(const valarray<T>&) { throw 0; }
+template<class T> T* end(valarray<T>&) { throw 0; }
+template<class T> const T* end(const valarray<T>&) { throw 0; }
+
+}  // namespace std

@@ -1,0 +1,63 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/syncstream
+
+#include "ios"
+#include "ostream"
+#include "streambuf"
+#include "memory"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/basic_syncbuf
+template<class CharT, class Traits, class Allocator = allocator<CharT>>
+class basic_syncbuf : public basic_streambuf<CharT, Traits> {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+    using allocator_type = Allocator;
+    using streambuf_type = basic_streambuf<CharT, Traits>;
+
+    basic_syncbuf() : basic_syncbuf(nullptr) {}
+    explicit basic_syncbuf(streambuf_type* obuf, const Allocator& a = Allocator()) {}
+    basic_syncbuf(basic_syncbuf&&) { throw 0; }
+    ~basic_syncbuf() = default;
+    basic_syncbuf& operator=(basic_syncbuf&&) { throw 0; }
+    void swap(basic_syncbuf&) { throw 0; }
+
+    bool emit() { throw 0; }
+    streambuf_type* get_wrapped() const noexcept { throw 0; }
+    allocator_type get_allocator() const noexcept { throw 0; }
+    void set_emit_on_sync(bool) noexcept { throw 0; }
+};
+
+template<class CharT, class Traits, class Allocator>
+void swap(basic_syncbuf<CharT, Traits, Allocator>&, basic_syncbuf<CharT, Traits, Allocator>&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/io/basic_osyncstream
+template<class CharT, class Traits, class Allocator = allocator<CharT>>
+class basic_osyncstream : public basic_ostream<CharT, Traits> {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+    using allocator_type = Allocator;
+    using streambuf_type = basic_streambuf<CharT, Traits>;
+    using syncbuf_type = basic_syncbuf<CharT, Traits, Allocator>;
+
+    basic_osyncstream(streambuf_type*, const Allocator& = Allocator()) : basic_ostream<CharT, Traits>(nullptr) {}
+    basic_osyncstream(basic_ostream<CharT, Traits>&, const Allocator& = Allocator()) : basic_ostream<CharT, Traits>(nullptr) {}
+    basic_osyncstream(basic_osyncstream&&) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    ~basic_osyncstream() = default;
+    basic_osyncstream& operator=(basic_osyncstream&&) { throw 0; }
+    syncbuf_type* rdbuf() const noexcept { throw 0; }
+    streambuf_type* get_wrapped() const noexcept { throw 0; }
+    void emit() { throw 0; }
+};
+
+}  // namespace std

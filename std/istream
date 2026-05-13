@@ -1,0 +1,98 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/istream
+
+#include "ios"
+#include "streambuf"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/basic_istream
+template<class CharT, class Traits>
+class basic_istream : virtual public basic_ios<CharT, Traits> {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+
+    class sentry;
+
+    explicit basic_istream(basic_streambuf<CharT, Traits>* sb) { throw 0; }
+    basic_istream(const basic_istream&) = delete;
+    basic_istream& operator=(const basic_istream&) = delete;
+    virtual ~basic_istream() = default;
+
+    basic_istream& operator>>(basic_istream& (*pf)(basic_istream&)) { throw 0; }
+    basic_istream& operator>>(basic_ios<CharT, Traits>& (*pf)(basic_ios<CharT, Traits>&)) { throw 0; }
+    basic_istream& operator>>(ios_base& (*pf)(ios_base&)) { throw 0; }
+    basic_istream& operator>>(bool&) { throw 0; }
+    basic_istream& operator>>(short&) { throw 0; }
+    basic_istream& operator>>(unsigned short&) { throw 0; }
+    basic_istream& operator>>(int&) { throw 0; }
+    basic_istream& operator>>(unsigned int&) { throw 0; }
+    basic_istream& operator>>(long&) { throw 0; }
+    basic_istream& operator>>(unsigned long&) { throw 0; }
+    basic_istream& operator>>(long long&) { throw 0; }
+    basic_istream& operator>>(unsigned long long&) { throw 0; }
+    basic_istream& operator>>(float&) { throw 0; }
+    basic_istream& operator>>(double&) { throw 0; }
+    basic_istream& operator>>(long double&) { throw 0; }
+    basic_istream& operator>>(void*&) { throw 0; }
+    basic_istream& operator>>(basic_streambuf<CharT, Traits>*) { throw 0; }
+
+    streamsize gcount() const { throw 0; }
+    int_type get() { throw 0; }
+    basic_istream& get(char_type&) { throw 0; }
+    basic_istream& get(char_type*, streamsize) { throw 0; }
+    basic_istream& get(char_type*, streamsize, char_type) { throw 0; }
+    basic_istream& get(basic_streambuf<CharT, Traits>&) { throw 0; }
+    basic_istream& get(basic_streambuf<CharT, Traits>&, char_type) { throw 0; }
+    basic_istream& getline(char_type*, streamsize) { throw 0; }
+    basic_istream& getline(char_type*, streamsize, char_type) { throw 0; }
+    basic_istream& ignore(streamsize = 1, int_type = Traits::eof()) { throw 0; }
+    int_type peek() { throw 0; }
+    basic_istream& read(char_type*, streamsize) { throw 0; }
+    streamsize readsome(char_type*, streamsize) { throw 0; }
+    basic_istream& putback(char_type) { throw 0; }
+    basic_istream& unget() { throw 0; }
+    int sync() { throw 0; }
+    pos_type tellg() { throw 0; }
+    basic_istream& seekg(pos_type) { throw 0; }
+    basic_istream& seekg(off_type, ios_base::seekdir) { throw 0; }
+
+protected:
+    basic_istream(basic_istream&&) { throw 0; }
+    basic_istream& operator=(basic_istream&&) { throw 0; }
+    void swap(basic_istream&) { throw 0; }
+};
+
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& ws(basic_istream<CharT, Traits>&);
+
+template<class CharT, class Traits, class T>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&& is, T&& x) { throw 0; }
+
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, CharT&) { throw 0; }
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, CharT*) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/io/basic_iostream
+template<class CharT, class Traits>
+class basic_iostream : public basic_istream<CharT, Traits>, public basic_ostream<CharT, Traits> {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    explicit basic_iostream(basic_streambuf<CharT, Traits>*) { throw 0; }
+    virtual ~basic_iostream() = default;
+protected:
+    basic_iostream(const basic_iostream&) = delete;
+    basic_iostream(basic_iostream&&) { throw 0; }
+    basic_iostream& operator=(const basic_iostream&) = delete;
+    basic_iostream& operator=(basic_iostream&&) { throw 0; }
+    void swap(basic_iostream&) { throw 0; }
+};
+
+}  // namespace std

@@ -1,0 +1,77 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/stdexcept
+
+#include "exception"
+#include "string"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/error/logic_error
+class logic_error : public exception {
+    const char* msg;
+public:
+    explicit logic_error(const string& what_arg);
+    explicit logic_error(const char* what_arg) : msg(what_arg) {}
+    const char* what() const noexcept override { return msg; }
+};
+
+// https://en.cppreference.com/w/cpp/error/domain_error
+class domain_error : public logic_error {
+public:
+    explicit domain_error(const string& what_arg);
+    explicit domain_error(const char* what_arg) : logic_error(what_arg) {}
+};
+
+// https://en.cppreference.com/w/cpp/error/invalid_argument
+class invalid_argument : public logic_error {
+public:
+    explicit invalid_argument(const string& what_arg);
+    explicit invalid_argument(const char* what_arg) : logic_error(what_arg) {}
+};
+
+// https://en.cppreference.com/w/cpp/error/length_error
+class length_error : public logic_error {
+public:
+    explicit length_error(const string& what_arg);
+    explicit length_error(const char* what_arg) : logic_error(what_arg) {}
+};
+
+// https://en.cppreference.com/w/cpp/error/out_of_range
+class out_of_range : public logic_error {
+public:
+    explicit out_of_range(const string& what_arg);
+    explicit out_of_range(const char* what_arg) : logic_error(what_arg) {}
+};
+
+// https://en.cppreference.com/w/cpp/error/runtime_error
+class runtime_error : public exception {
+    const char* msg;
+public:
+    explicit runtime_error(const string& what_arg);
+    explicit runtime_error(const char* what_arg) : msg(what_arg) {}
+    const char* what() const noexcept override { return msg; }
+};
+
+// https://en.cppreference.com/w/cpp/error/range_error
+class range_error : public runtime_error {
+public:
+    explicit range_error(const string& what_arg);
+    explicit range_error(const char* what_arg) : runtime_error(what_arg) {}
+};
+
+// https://en.cppreference.com/w/cpp/error/overflow_error
+class overflow_error : public runtime_error {
+public:
+    explicit overflow_error(const string& what_arg);
+    explicit overflow_error(const char* what_arg) : runtime_error(what_arg) {}
+};
+
+// https://en.cppreference.com/w/cpp/error/underflow_error
+class underflow_error : public runtime_error {
+public:
+    explicit underflow_error(const string& what_arg);
+    explicit underflow_error(const char* what_arg) : runtime_error(what_arg) {}
+};
+
+}  // namespace std

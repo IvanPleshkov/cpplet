@@ -1,0 +1,145 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/mdspan
+
+#include "cstddef"
+#include "array"
+#include "type_traits"
+#include "span"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/mdspan/extents
+template<class IndexType, size_t... Extents>
+class extents {
+public:
+    using index_type = IndexType;
+    using size_type = make_unsigned_t<index_type>;
+    using rank_type = size_t;
+    static constexpr rank_type rank() noexcept { return sizeof...(Extents); }
+    static constexpr rank_type rank_dynamic() noexcept { return 0; }
+    static constexpr size_t static_extent(rank_type) noexcept { throw 0; }
+    constexpr index_type extent(rank_type) const noexcept { throw 0; }
+    constexpr extents() noexcept = default;
+    template<class OtherIndexType, size_t... OtherExtents>
+    constexpr extents(const extents<OtherIndexType, OtherExtents...>&) noexcept { throw 0; }
+    template<class... OtherIndexTypes>
+    constexpr explicit extents(OtherIndexTypes...) noexcept { throw 0; }
+    template<class OtherIndexType, size_t N>
+    constexpr explicit extents(span<OtherIndexType, N>) noexcept { throw 0; }
+    template<class OtherIndexType, size_t N>
+    constexpr explicit extents(const array<OtherIndexType, N>&) noexcept { throw 0; }
+
+    friend constexpr bool operator==(const extents&, const extents&) noexcept = default;
+};
+
+template<class IndexType, size_t Rank>
+using dextents = extents<IndexType, Rank>;
+
+template<size_t... Extents>
+using dims = void;
+
+// https://en.cppreference.com/w/cpp/container/mdspan/layout_left
+struct layout_left {
+    template<class Extents>
+    class mapping {
+    public:
+        using extents_type = Extents;
+        using index_type = typename Extents::index_type;
+        using size_type = typename Extents::size_type;
+        using rank_type = typename Extents::rank_type;
+        using layout_type = layout_left;
+        constexpr mapping() noexcept = default;
+        constexpr mapping(const extents_type&) noexcept { throw 0; }
+        constexpr const extents_type& extents() const noexcept { throw 0; }
+        constexpr index_type required_span_size() const noexcept { throw 0; }
+        template<class... Indices> constexpr index_type operator()(Indices...) const noexcept { throw 0; }
+        static constexpr bool is_always_unique() noexcept { return true; }
+        static constexpr bool is_always_exhaustive() noexcept { return true; }
+        static constexpr bool is_always_strided() noexcept { return true; }
+        constexpr bool is_unique() const noexcept { return true; }
+        constexpr bool is_exhaustive() const noexcept { return true; }
+        constexpr bool is_strided() const noexcept { return true; }
+        constexpr index_type stride(rank_type) const noexcept { throw 0; }
+    };
+};
+
+// https://en.cppreference.com/w/cpp/container/mdspan/layout_right
+struct layout_right {
+    template<class Extents>
+    class mapping {
+    public:
+        using extents_type = Extents;
+        using index_type = typename Extents::index_type;
+        using size_type = typename Extents::size_type;
+        using rank_type = typename Extents::rank_type;
+        using layout_type = layout_right;
+        constexpr mapping() noexcept = default;
+        constexpr mapping(const extents_type&) noexcept { throw 0; }
+        constexpr const extents_type& extents() const noexcept { throw 0; }
+        constexpr index_type required_span_size() const noexcept { throw 0; }
+        template<class... Indices> constexpr index_type operator()(Indices...) const noexcept { throw 0; }
+        static constexpr bool is_always_unique() noexcept { return true; }
+        static constexpr bool is_always_exhaustive() noexcept { return true; }
+        static constexpr bool is_always_strided() noexcept { return true; }
+    };
+};
+
+// https://en.cppreference.com/w/cpp/container/mdspan/layout_stride
+struct layout_stride {
+    template<class Extents> class mapping;
+};
+
+// https://en.cppreference.com/w/cpp/container/mdspan/default_accessor
+template<class ElementType>
+struct default_accessor {
+    using offset_policy = default_accessor;
+    using element_type = ElementType;
+    using reference = ElementType&;
+    using data_handle_type = ElementType*;
+    constexpr default_accessor() noexcept = default;
+    constexpr reference access(data_handle_type p, size_t i) const noexcept { return p[i]; }
+    constexpr data_handle_type offset(data_handle_type p, size_t i) const noexcept { return p + i; }
+};
+
+// https://en.cppreference.com/w/cpp/container/mdspan
+template<class ElementType, class Extents, class LayoutPolicy = layout_right, class AccessorPolicy = default_accessor<ElementType>>
+class mdspan {
+public:
+    using extents_type = Extents;
+    using layout_type = LayoutPolicy;
+    using accessor_type = AccessorPolicy;
+    using mapping_type = typename layout_type::template mapping<extents_type>;
+    using element_type = ElementType;
+    using value_type = remove_cv_t<element_type>;
+    using index_type = typename extents_type::index_type;
+    using size_type = typename extents_type::size_type;
+    using rank_type = typename extents_type::rank_type;
+    using data_handle_type = typename accessor_type::data_handle_type;
+    using reference = typename accessor_type::reference;
+
+    constexpr mdspan() = default;
+    constexpr mdspan(const mdspan&) = default;
+    constexpr mdspan(mdspan&&) = default;
+    template<class... OtherIndexTypes> constexpr explicit mdspan(data_handle_type, OtherIndexTypes...) { throw 0; }
+    constexpr mdspan(data_handle_type, const extents_type&) { throw 0; }
+    constexpr mdspan(data_handle_type, const mapping_type&) { throw 0; }
+    constexpr mdspan(data_handle_type, const mapping_type&, const accessor_type&) { throw 0; }
+
+    constexpr mdspan& operator=(const mdspan&) = default;
+    constexpr mdspan& operator=(mdspan&&) = default;
+
+    template<class... OtherIndexTypes> constexpr reference operator[](OtherIndexTypes...) const { throw 0; }
+    constexpr size_type size() const noexcept { throw 0; }
+    [[nodiscard]] constexpr bool empty() const noexcept { throw 0; }
+    constexpr const extents_type& extents() const noexcept { throw 0; }
+    constexpr const data_handle_type& data_handle() const noexcept { throw 0; }
+    constexpr const mapping_type& mapping() const noexcept { throw 0; }
+    constexpr const accessor_type& accessor() const noexcept { throw 0; }
+    static constexpr rank_type rank() noexcept { return extents_type::rank(); }
+    static constexpr rank_type rank_dynamic() noexcept { return extents_type::rank_dynamic(); }
+    static constexpr size_t static_extent(rank_type r) noexcept { return extents_type::static_extent(r); }
+    constexpr index_type extent(rank_type r) const noexcept { throw 0; }
+};
+
+}  // namespace std

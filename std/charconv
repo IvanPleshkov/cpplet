@@ -1,0 +1,81 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/charconv
+
+#include "system_error"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/chars_format
+enum class chars_format {
+    scientific = 1,
+    fixed      = 2,
+    hex        = 4,
+    general    = fixed | scientific
+};
+
+constexpr chars_format operator&(chars_format x, chars_format y) noexcept { return chars_format(int(x) & int(y)); }
+constexpr chars_format operator|(chars_format x, chars_format y) noexcept { return chars_format(int(x) | int(y)); }
+constexpr chars_format operator^(chars_format x, chars_format y) noexcept { return chars_format(int(x) ^ int(y)); }
+constexpr chars_format operator~(chars_format x) noexcept { return chars_format(~int(x)); }
+constexpr chars_format& operator&=(chars_format& x, chars_format y) noexcept { x = x & y; return x; }
+constexpr chars_format& operator|=(chars_format& x, chars_format y) noexcept { x = x | y; return x; }
+constexpr chars_format& operator^=(chars_format& x, chars_format y) noexcept { x = x ^ y; return x; }
+
+// https://en.cppreference.com/w/cpp/utility/to_chars
+struct to_chars_result {
+    char* ptr;
+    errc ec;
+    friend bool operator==(const to_chars_result&, const to_chars_result&) = default;
+    constexpr explicit operator bool() const noexcept { return ec == errc{}; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/from_chars
+struct from_chars_result {
+    const char* ptr;
+    errc ec;
+    friend bool operator==(const from_chars_result&, const from_chars_result&) = default;
+    constexpr explicit operator bool() const noexcept { return ec == errc{}; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/to_chars
+constexpr to_chars_result to_chars(char* first, char* last, char value, int base = 10) = delete;
+constexpr to_chars_result to_chars(char* first, char* last, signed char value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, unsigned char value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, short value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, unsigned short value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, int value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, unsigned int value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, long value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, unsigned long value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, long long value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, unsigned long long value, int base = 10) { throw 0; }
+
+constexpr to_chars_result to_chars(char* first, char* last, bool value, int base = 10) = delete;
+to_chars_result to_chars(char* first, char* last, float value) { throw 0; }
+to_chars_result to_chars(char* first, char* last, double value) { throw 0; }
+to_chars_result to_chars(char* first, char* last, long double value) { throw 0; }
+to_chars_result to_chars(char* first, char* last, float value, chars_format fmt) { throw 0; }
+to_chars_result to_chars(char* first, char* last, double value, chars_format fmt) { throw 0; }
+to_chars_result to_chars(char* first, char* last, long double value, chars_format fmt) { throw 0; }
+to_chars_result to_chars(char* first, char* last, float value, chars_format fmt, int precision) { throw 0; }
+to_chars_result to_chars(char* first, char* last, double value, chars_format fmt, int precision) { throw 0; }
+to_chars_result to_chars(char* first, char* last, long double value, chars_format fmt, int precision) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/from_chars
+constexpr from_chars_result from_chars(const char* first, const char* last, signed char& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned char& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, short& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned short& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, int& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned int& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, long& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned long& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, long long& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned long long& value, int base = 10) { throw 0; }
+
+from_chars_result from_chars(const char* first, const char* last, float& value, chars_format fmt = chars_format::general) { throw 0; }
+from_chars_result from_chars(const char* first, const char* last, double& value, chars_format fmt = chars_format::general) { throw 0; }
+from_chars_result from_chars(const char* first, const char* last, long double& value, chars_format fmt = chars_format::general) { throw 0; }
+
+}  // namespace std

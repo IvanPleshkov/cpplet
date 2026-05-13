@@ -1,0 +1,319 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/filesystem
+
+#include "string"
+#include "system_error"
+#include "chrono"
+#include "iosfwd"
+#include "iterator"
+#include "compare"
+
+namespace std::filesystem {
+
+// https://en.cppreference.com/w/cpp/filesystem/path
+class path {
+public:
+    using value_type = char;
+    using string_type = basic_string<value_type>;
+    static constexpr value_type preferred_separator = '/';
+
+    enum format { native_format, generic_format, auto_format };
+
+    path() noexcept = default;
+    path(const path&) = default;
+    path(path&&) noexcept = default;
+    path(string_type&&, format = auto_format) {}
+    template<class Source> path(const Source&, format = auto_format) {}
+    template<class InputIt> path(InputIt, InputIt, format = auto_format) {}
+    ~path() = default;
+
+    path& operator=(const path&) = default;
+    path& operator=(path&&) noexcept = default;
+    template<class Source> path& operator=(const Source&) { throw 0; }
+    template<class Source> path& assign(const Source&) { throw 0; }
+    template<class InputIt> path& assign(InputIt, InputIt) { throw 0; }
+
+    path& operator/=(const path&) { throw 0; }
+    template<class Source> path& operator/=(const Source&) { throw 0; }
+    template<class Source> path& append(const Source&) { throw 0; }
+    template<class InputIt> path& append(InputIt, InputIt) { throw 0; }
+    path& operator+=(const path&) { throw 0; }
+    path& operator+=(const string_type&) { throw 0; }
+    path& operator+=(string_type_view) { throw 0; }
+    path& operator+=(const value_type*) { throw 0; }
+    path& operator+=(value_type) { throw 0; }
+    template<class Source> path& operator+=(const Source&) { throw 0; }
+    template<class CharT> path& operator+=(CharT) { throw 0; }
+    template<class Source> path& concat(const Source&) { throw 0; }
+    template<class InputIt> path& concat(InputIt, InputIt) { throw 0; }
+
+    void clear() noexcept { throw 0; }
+    path& make_preferred() { throw 0; }
+    path& remove_filename() { throw 0; }
+    path& replace_filename(const path&) { throw 0; }
+    path& replace_extension(const path& = path()) { throw 0; }
+    void swap(path&) noexcept { throw 0; }
+
+    const value_type* c_str() const noexcept { throw 0; }
+    const string_type& native() const noexcept { throw 0; }
+    operator string_type() const { throw 0; }
+    template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>>
+    basic_string<CharT, Traits, Allocator> string(const Allocator& a = Allocator()) const { throw 0; }
+    std::string string() const { throw 0; }
+    std::wstring wstring() const { throw 0; }
+    std::u8string u8string() const { throw 0; }
+    std::u16string u16string() const { throw 0; }
+    std::u32string u32string() const { throw 0; }
+    std::string generic_string() const { throw 0; }
+    std::wstring generic_wstring() const { throw 0; }
+
+    int compare(const path&) const noexcept { throw 0; }
+    int compare(const string_type&) const { throw 0; }
+    int compare(const value_type*) const { throw 0; }
+
+    path root_name() const { throw 0; }
+    path root_directory() const { throw 0; }
+    path root_path() const { throw 0; }
+    path relative_path() const { throw 0; }
+    path parent_path() const { throw 0; }
+    path filename() const { throw 0; }
+    path stem() const { throw 0; }
+    path extension() const { throw 0; }
+
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    bool has_root_path() const { throw 0; }
+    bool has_root_name() const { throw 0; }
+    bool has_root_directory() const { throw 0; }
+    bool has_relative_path() const { throw 0; }
+    bool has_parent_path() const { throw 0; }
+    bool has_filename() const { throw 0; }
+    bool has_stem() const { throw 0; }
+    bool has_extension() const { throw 0; }
+    bool is_absolute() const { throw 0; }
+    bool is_relative() const { throw 0; }
+    path lexically_normal() const { throw 0; }
+    path lexically_relative(const path&) const { throw 0; }
+    path lexically_proximate(const path&) const { throw 0; }
+
+    class iterator;
+    using const_iterator = iterator;
+    iterator begin() const { throw 0; }
+    iterator end() const { throw 0; }
+
+    friend bool operator==(const path&, const path&) noexcept { throw 0; }
+    friend strong_ordering operator<=>(const path&, const path&) noexcept { throw 0; }
+    friend path operator/(const path&, const path&) { throw 0; }
+
+private:
+    using string_type_view = basic_string_view<value_type>;
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/filesystem_error
+class filesystem_error : public system_error {
+public:
+    filesystem_error(const string& msg, error_code ec) : system_error(ec, msg) {}
+    filesystem_error(const string& msg, const path& p1, error_code ec) : system_error(ec, msg) {}
+    filesystem_error(const string& msg, const path& p1, const path& p2, error_code ec) : system_error(ec, msg) {}
+    const path& path1() const noexcept { throw 0; }
+    const path& path2() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/file_type
+enum class file_type {
+    none, not_found, regular, directory, symlink, block, character, fifo, socket, unknown
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/perms
+enum class perms : unsigned {
+    none = 0,
+    owner_read = 0400, owner_write = 0200, owner_exec = 0100, owner_all = 0700,
+    group_read = 040, group_write = 020, group_exec = 010, group_all = 070,
+    others_read = 04, others_write = 02, others_exec = 01, others_all = 07,
+    all = 0777, set_uid = 04000, set_gid = 02000, sticky_bit = 01000,
+    mask = 07777, unknown = 0xFFFF
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/perm_options
+enum class perm_options : unsigned { replace, add, remove, nofollow };
+
+// https://en.cppreference.com/w/cpp/filesystem/copy_options
+enum class copy_options : unsigned {
+    none = 0, skip_existing = 1, overwrite_existing = 2, update_existing = 4,
+    recursive = 8, copy_symlinks = 16, skip_symlinks = 32,
+    directories_only = 64, create_symlinks = 128, create_hard_links = 256
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/directory_options
+enum class directory_options : unsigned { none = 0, follow_directory_symlink = 1, skip_permission_denied = 2 };
+
+// https://en.cppreference.com/w/cpp/filesystem/file_status
+class file_status {
+public:
+    file_status() noexcept : file_status(file_type::none) {}
+    explicit file_status(file_type, perms = perms::unknown) noexcept {}
+    file_type type() const noexcept { throw 0; }
+    perms permissions() const noexcept { throw 0; }
+    void type(file_type) noexcept { throw 0; }
+    void permissions(perms) noexcept { throw 0; }
+    friend bool operator==(const file_status&, const file_status&) noexcept = default;
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/directory_entry
+class directory_entry {
+public:
+    directory_entry() noexcept = default;
+    explicit directory_entry(const path&) { throw 0; }
+    void assign(const path&) { throw 0; }
+    void replace_filename(const path&) { throw 0; }
+    void refresh() { throw 0; }
+    const filesystem::path& path() const noexcept { throw 0; }
+    operator const filesystem::path&() const noexcept { throw 0; }
+    bool exists() const { throw 0; }
+    bool is_regular_file() const { throw 0; }
+    bool is_directory() const { throw 0; }
+    bool is_symlink() const { throw 0; }
+    uintmax_t file_size() const { throw 0; }
+    file_status status() const { throw 0; }
+    file_status symlink_status() const { throw 0; }
+    auto operator<=>(const directory_entry&) const noexcept = default;
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/directory_iterator
+class directory_iterator {
+public:
+    using iterator_category = input_iterator_tag;
+    using value_type = directory_entry;
+    using difference_type = ptrdiff_t;
+    using pointer = const directory_entry*;
+    using reference = const directory_entry&;
+
+    directory_iterator() noexcept {}
+    explicit directory_iterator(const path&) { throw 0; }
+    directory_iterator(const path&, directory_options) { throw 0; }
+    directory_iterator(const directory_iterator&) = default;
+    directory_iterator(directory_iterator&&) noexcept = default;
+    ~directory_iterator() = default;
+    const directory_entry& operator*() const { throw 0; }
+    const directory_entry* operator->() const { throw 0; }
+    directory_iterator& operator++() { throw 0; }
+    directory_iterator& increment(error_code&) { throw 0; }
+    bool operator==(const directory_iterator&) const = default;
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/recursive_directory_iterator
+class recursive_directory_iterator {
+public:
+    using iterator_category = input_iterator_tag;
+    using value_type = directory_entry;
+    using difference_type = ptrdiff_t;
+    using pointer = const directory_entry*;
+    using reference = const directory_entry&;
+
+    recursive_directory_iterator() noexcept {}
+    explicit recursive_directory_iterator(const path&) { throw 0; }
+    int depth() const { throw 0; }
+    bool recursion_pending() const { throw 0; }
+    void pop() { throw 0; }
+    void disable_recursion_pending() { throw 0; }
+    const directory_entry& operator*() const { throw 0; }
+    recursive_directory_iterator& operator++() { throw 0; }
+    bool operator==(const recursive_directory_iterator&) const = default;
+};
+
+inline directory_iterator begin(directory_iterator iter) noexcept { return iter; }
+inline directory_iterator end(directory_iterator) noexcept { return {}; }
+inline recursive_directory_iterator begin(recursive_directory_iterator iter) noexcept { return iter; }
+inline recursive_directory_iterator end(recursive_directory_iterator) noexcept { return {}; }
+
+// https://en.cppreference.com/w/cpp/filesystem/space_info
+class space_info {
+public:
+    uintmax_t capacity;
+    uintmax_t free;
+    uintmax_t available;
+    friend bool operator==(const space_info&, const space_info&) = default;
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/file_time_type
+using file_time_type = chrono::file_time<chrono::nanoseconds>;
+
+// https://en.cppreference.com/w/cpp/filesystem/absolute
+path absolute(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/canonical
+path canonical(const path&) { throw 0; }
+path weakly_canonical(const path&) { throw 0; }
+path relative(const path&, const path& = current_path()) { throw 0; }
+path proximate(const path&, const path& = current_path()) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/copy
+void copy(const path&, const path&) { throw 0; }
+void copy(const path&, const path&, copy_options) { throw 0; }
+bool copy_file(const path&, const path&) { throw 0; }
+bool copy_file(const path&, const path&, copy_options) { throw 0; }
+void copy_symlink(const path&, const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/create_directory
+bool create_directories(const path&) { throw 0; }
+bool create_directory(const path&) { throw 0; }
+bool create_directory(const path&, const path&) { throw 0; }
+void create_directory_symlink(const path&, const path&) { throw 0; }
+void create_hard_link(const path&, const path&) { throw 0; }
+void create_symlink(const path&, const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/current_path
+path current_path() { throw 0; }
+void current_path(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/exists
+bool exists(file_status) noexcept { throw 0; }
+bool exists(const path&) { throw 0; }
+bool equivalent(const path&, const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/file_size
+uintmax_t file_size(const path&) { throw 0; }
+uintmax_t hard_link_count(const path&) { throw 0; }
+bool is_block_file(const path&) { throw 0; }
+bool is_character_file(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/is_directory
+bool is_directory(file_status) noexcept { throw 0; }
+bool is_directory(const path&) { throw 0; }
+bool is_empty(const path&) { throw 0; }
+bool is_fifo(const path&) { throw 0; }
+bool is_other(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/is_regular_file
+bool is_regular_file(file_status) noexcept { throw 0; }
+bool is_regular_file(const path&) { throw 0; }
+bool is_socket(const path&) { throw 0; }
+bool is_symlink(file_status) noexcept { throw 0; }
+bool is_symlink(const path&) { throw 0; }
+file_time_type last_write_time(const path&) { throw 0; }
+void last_write_time(const path&, file_time_type) { throw 0; }
+void permissions(const path&, perms, perm_options = perm_options::replace) { throw 0; }
+path read_symlink(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/remove
+bool remove(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/remove
+uintmax_t remove_all(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/rename
+void rename(const path&, const path&) { throw 0; }
+void resize_file(const path&, uintmax_t) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/space
+space_info space(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/status
+file_status status(const path&) { throw 0; }
+file_status symlink_status(const path&) { throw 0; }
+// https://en.cppreference.com/w/cpp/filesystem/temp_directory_path
+path temp_directory_path() { throw 0; }
+bool status_known(file_status) noexcept { throw 0; }
+
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const path&);
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, path&);
+
+void swap(path& lhs, path& rhs) noexcept { lhs.swap(rhs); }
+size_t hash_value(const path&) noexcept { throw 0; }
+
+}  // namespace std::filesystem
+
+namespace std {
+template<> struct hash<filesystem::path> {
+    size_t operator()(const filesystem::path& p) const noexcept { throw 0; }
+};
+}

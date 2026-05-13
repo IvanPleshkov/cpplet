@@ -1,0 +1,120 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/forward_list
+
+#include "memory"
+#include "iterator"
+#include "initializer_list"
+#include "compare"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/forward_list
+template<class T, class Allocator = allocator<T>>
+class forward_list {
+public:
+    using value_type = T;
+    using allocator_type = Allocator;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+
+    // https://en.cppreference.com/w/cpp/container/forward_list/forward_list
+    forward_list() : forward_list(Allocator()) {}
+    explicit forward_list(const Allocator&) { throw 0; }
+    explicit forward_list(size_type, const Allocator& = Allocator()) { throw 0; }
+    forward_list(size_type, const T&, const Allocator& = Allocator()) { throw 0; }
+    template<class InputIt> forward_list(InputIt, InputIt, const Allocator& = Allocator()) { throw 0; }
+    forward_list(const forward_list&) { throw 0; }
+    forward_list(forward_list&&) noexcept { throw 0; }
+    forward_list(initializer_list<T>, const Allocator& = Allocator()) { throw 0; }
+    ~forward_list() { throw 0; }
+
+    forward_list& operator=(const forward_list&) { throw 0; }
+    forward_list& operator=(forward_list&&) noexcept { throw 0; }
+    forward_list& operator=(initializer_list<T>) { throw 0; }
+    template<class InputIt> void assign(InputIt, InputIt) { throw 0; }
+    void assign(size_type, const T&) { throw 0; }
+    void assign(initializer_list<T>) { throw 0; }
+    allocator_type get_allocator() const noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/forward_list/before_begin
+    iterator before_begin() noexcept { throw 0; }
+    const_iterator before_begin() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/forward_list/begin
+    iterator begin() noexcept { throw 0; }
+    const_iterator begin() const noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    const_iterator end() const noexcept { throw 0; }
+    const_iterator cbegin() const noexcept { throw 0; }
+    const_iterator cbefore_begin() const noexcept { throw 0; }
+    const_iterator cend() const noexcept { throw 0; }
+
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type max_size() const noexcept { throw 0; }
+
+    reference front() { throw 0; }
+    const_reference front() const { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/forward_list/emplace_front
+    template<class... Args> reference emplace_front(Args&&...) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/forward_list/push_front
+    void push_front(const T&) { throw 0; }
+    void push_front(T&&) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/forward_list/pop_front
+    void pop_front() { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/forward_list/emplace_after
+    template<class... Args> iterator emplace_after(const_iterator, Args&&...) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/forward_list/insert_after
+    iterator insert_after(const_iterator, const T&) { throw 0; }
+    iterator insert_after(const_iterator, T&&) { throw 0; }
+    iterator insert_after(const_iterator, size_type, const T&) { throw 0; }
+    template<class InputIt> iterator insert_after(const_iterator, InputIt, InputIt) { throw 0; }
+    iterator insert_after(const_iterator, initializer_list<T>) { throw 0; }
+    iterator erase_after(const_iterator) { throw 0; }
+    iterator erase_after(const_iterator, const_iterator) { throw 0; }
+    void resize(size_type) { throw 0; }
+    void resize(size_type, const T&) { throw 0; }
+    void swap(forward_list&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+
+    void splice_after(const_iterator, forward_list&) { throw 0; }
+    void splice_after(const_iterator, forward_list&&) { throw 0; }
+    void splice_after(const_iterator, forward_list&, const_iterator) { throw 0; }
+    void splice_after(const_iterator, forward_list&&, const_iterator) { throw 0; }
+    void splice_after(const_iterator, forward_list&, const_iterator, const_iterator) { throw 0; }
+    void splice_after(const_iterator, forward_list&&, const_iterator, const_iterator) { throw 0; }
+
+    size_type remove(const T&) { throw 0; }
+    template<class Predicate> size_type remove_if(Predicate) { throw 0; }
+    size_type unique() { throw 0; }
+    template<class BinaryPredicate> size_type unique(BinaryPredicate) { throw 0; }
+    void merge(forward_list&) { throw 0; }
+    void merge(forward_list&&) { throw 0; }
+    template<class Compare> void merge(forward_list&, Compare) { throw 0; }
+    template<class Compare> void merge(forward_list&&, Compare) { throw 0; }
+    void sort() { throw 0; }
+    template<class Compare> void sort(Compare) { throw 0; }
+    void reverse() noexcept { throw 0; }
+};
+
+template<class T, class Allocator>
+bool operator==(const forward_list<T, Allocator>&, const forward_list<T, Allocator>&) { throw 0; }
+template<class T, class Allocator>
+auto operator<=>(const forward_list<T, Allocator>&, const forward_list<T, Allocator>&) { throw 0; }
+template<class T, class Allocator>
+void swap(forward_list<T, Allocator>&, forward_list<T, Allocator>&) noexcept { throw 0; }
+template<class T, class Allocator, class U>
+typename forward_list<T, Allocator>::size_type erase(forward_list<T, Allocator>&, const U&) { throw 0; }
+template<class T, class Allocator, class Predicate>
+typename forward_list<T, Allocator>::size_type erase_if(forward_list<T, Allocator>&, Predicate) { throw 0; }
+
+namespace pmr { template<class T> using forward_list = std::forward_list<T, polymorphic_allocator<T>>; }
+
+}  // namespace std

@@ -1,0 +1,63 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/numeric
+
+#include "iterator"
+#include "functional"
+#include "type_traits"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/algorithm/accumulate
+template<class InputIt, class T> constexpr T accumulate(InputIt, InputIt, T) { throw 0; }
+template<class InputIt, class T, class BinaryOp> constexpr T accumulate(InputIt, InputIt, T, BinaryOp) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/reduce
+template<class InputIt, class T> constexpr T reduce(InputIt, InputIt, T) { throw 0; }
+template<class InputIt, class T, class BinaryOp> constexpr T reduce(InputIt, InputIt, T, BinaryOp) { throw 0; }
+template<class InputIt> constexpr typename iterator_traits<InputIt>::value_type reduce(InputIt, InputIt) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/inner_product
+template<class InputIt1, class InputIt2, class T> constexpr T inner_product(InputIt1, InputIt1, InputIt2, T) { throw 0; }
+template<class InputIt1, class InputIt2, class T, class Op1, class Op2> constexpr T inner_product(InputIt1, InputIt1, InputIt2, T, Op1, Op2) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/transform_reduce
+template<class InputIt1, class InputIt2, class T> constexpr T transform_reduce(InputIt1, InputIt1, InputIt2, T) { throw 0; }
+template<class InputIt, class T, class BinaryOp, class UnaryOp> constexpr T transform_reduce(InputIt, InputIt, T, BinaryOp, UnaryOp) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/adjacent_difference
+template<class InputIt, class OutputIt> constexpr OutputIt adjacent_difference(InputIt, InputIt, OutputIt) { throw 0; }
+template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt adjacent_difference(InputIt, InputIt, OutputIt, BinaryOp) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/partial_sum
+template<class InputIt, class OutputIt> constexpr OutputIt partial_sum(InputIt, InputIt, OutputIt) { throw 0; }
+template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt partial_sum(InputIt, InputIt, OutputIt, BinaryOp) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/exclusive_scan
+template<class InputIt, class OutputIt, class T> constexpr OutputIt exclusive_scan(InputIt, InputIt, OutputIt, T) { throw 0; }
+template<class InputIt, class OutputIt, class T, class BinaryOp> constexpr OutputIt exclusive_scan(InputIt, InputIt, OutputIt, T, BinaryOp) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/inclusive_scan
+template<class InputIt, class OutputIt> constexpr OutputIt inclusive_scan(InputIt, InputIt, OutputIt) { throw 0; }
+template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp) { throw 0; }
+template<class InputIt, class OutputIt, class BinaryOp, class T> constexpr OutputIt inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp, T) { throw 0; }
+
+template<class InputIt, class OutputIt, class T, class UnaryOp, class BinaryOp> constexpr OutputIt transform_exclusive_scan(InputIt, InputIt, OutputIt, T, BinaryOp, UnaryOp) { throw 0; }
+template<class InputIt, class OutputIt, class BinaryOp, class UnaryOp> constexpr OutputIt transform_inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp, UnaryOp) { throw 0; }
+template<class InputIt, class OutputIt, class BinaryOp, class UnaryOp, class T> constexpr OutputIt transform_inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp, UnaryOp, T) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/iota
+template<class ForwardIt, class T> constexpr void iota(ForwardIt, ForwardIt, T) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/gcd
+template<class M, class N> constexpr common_type_t<M, N> gcd(M m, N n) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/lcm
+template<class M, class N> constexpr common_type_t<M, N> lcm(M m, N n) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/midpoint
+template<class T> constexpr T midpoint(T a, T b) noexcept { throw 0; }
+template<class T> constexpr T* midpoint(T* a, T* b) { throw 0; }
+
+namespace ranges {
+inline constexpr auto iota = [](auto&&...) { throw 0; };
+}
+
+}  // namespace std

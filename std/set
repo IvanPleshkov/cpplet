@@ -1,0 +1,168 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/set
+
+#include "memory"
+#include "iterator"
+#include "initializer_list"
+#include "compare"
+#include "functional"
+#include "utility"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/set
+template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
+class set {
+public:
+    using key_type = Key;
+    using value_type = Key;
+    using key_compare = Compare;
+    using value_compare = Compare;
+    using allocator_type = Allocator;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = const_pointer;
+    using const_iterator = const_pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    set() : set(Compare()) {}
+    explicit set(const Compare&, const Allocator& = Allocator()) { throw 0; }
+    template<class InputIt> set(InputIt, InputIt, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
+    set(const set&) { throw 0; }
+    set(set&&) noexcept { throw 0; }
+    explicit set(const Allocator&) { throw 0; }
+    set(initializer_list<value_type>, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
+    ~set() { throw 0; }
+
+    set& operator=(const set&) { throw 0; }
+    set& operator=(set&&) noexcept { throw 0; }
+    set& operator=(initializer_list<value_type>) { throw 0; }
+    allocator_type get_allocator() const noexcept { throw 0; }
+
+    iterator begin() noexcept { throw 0; }
+    const_iterator begin() const noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    const_iterator end() const noexcept { throw 0; }
+    reverse_iterator rbegin() noexcept { throw 0; }
+    const_reverse_iterator rbegin() const noexcept { throw 0; }
+    reverse_iterator rend() noexcept { throw 0; }
+    const_reverse_iterator rend() const noexcept { throw 0; }
+    const_iterator cbegin() const noexcept { throw 0; }
+    const_iterator cend() const noexcept { throw 0; }
+    const_reverse_iterator crbegin() const noexcept { throw 0; }
+    const_reverse_iterator crend() const noexcept { throw 0; }
+
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+    size_type max_size() const noexcept { throw 0; }
+
+    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
+    template<class... Args> iterator emplace_hint(const_iterator, Args&&...) { throw 0; }
+    pair<iterator, bool> insert(const value_type&) { throw 0; }
+    pair<iterator, bool> insert(value_type&&) { throw 0; }
+    iterator insert(const_iterator, const value_type&) { throw 0; }
+    iterator insert(const_iterator, value_type&&) { throw 0; }
+    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
+    void insert(initializer_list<value_type>) { throw 0; }
+
+    iterator erase(iterator) { throw 0; }
+    iterator erase(const_iterator) { throw 0; }
+    size_type erase(const key_type&) { throw 0; }
+    iterator erase(const_iterator, const_iterator) { throw 0; }
+    void swap(set&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+
+    key_compare key_comp() const { throw 0; }
+    value_compare value_comp() const { throw 0; }
+
+    iterator find(const key_type&) { throw 0; }
+    const_iterator find(const key_type&) const { throw 0; }
+    size_type count(const key_type&) const { throw 0; }
+    bool contains(const key_type&) const { throw 0; }
+    iterator lower_bound(const key_type&) { throw 0; }
+    const_iterator lower_bound(const key_type&) const { throw 0; }
+    iterator upper_bound(const key_type&) { throw 0; }
+    const_iterator upper_bound(const key_type&) const { throw 0; }
+    pair<iterator, iterator> equal_range(const key_type&) { throw 0; }
+    pair<const_iterator, const_iterator> equal_range(const key_type&) const { throw 0; }
+};
+
+template<class Key, class Compare, class Allocator>
+bool operator==(const set<Key, Compare, Allocator>&, const set<Key, Compare, Allocator>&) { throw 0; }
+template<class Key, class Compare, class Allocator>
+auto operator<=>(const set<Key, Compare, Allocator>&, const set<Key, Compare, Allocator>&) { throw 0; }
+template<class Key, class Compare, class Allocator>
+void swap(set<Key, Compare, Allocator>& x, set<Key, Compare, Allocator>& y) noexcept { x.swap(y); }
+template<class Key, class Compare, class Allocator, class Predicate>
+typename set<Key, Compare, Allocator>::size_type erase_if(set<Key, Compare, Allocator>&, Predicate) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/container/multiset
+template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
+class multiset {
+public:
+    using key_type = Key;
+    using value_type = Key;
+    using key_compare = Compare;
+    using value_compare = Compare;
+    using allocator_type = Allocator;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using iterator = const_pointer;
+    using const_iterator = const_pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    multiset() : multiset(Compare()) {}
+    explicit multiset(const Compare&, const Allocator& = Allocator()) { throw 0; }
+    template<class InputIt> multiset(InputIt, InputIt, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
+    multiset(const multiset&) { throw 0; }
+    multiset(multiset&&) noexcept { throw 0; }
+    multiset(initializer_list<value_type>, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
+    ~multiset() { throw 0; }
+
+    multiset& operator=(const multiset&) { throw 0; }
+    multiset& operator=(multiset&&) noexcept { throw 0; }
+
+    iterator begin() noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+
+    template<class... Args> iterator emplace(Args&&...) { throw 0; }
+    iterator insert(const value_type&) { throw 0; }
+    iterator erase(iterator) { throw 0; }
+    size_type erase(const key_type&) { throw 0; }
+    void swap(multiset&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+
+    iterator find(const key_type&) { throw 0; }
+    const_iterator find(const key_type&) const { throw 0; }
+    size_type count(const key_type&) const { throw 0; }
+    bool contains(const key_type&) const { throw 0; }
+};
+
+template<class Key, class Compare, class Allocator>
+bool operator==(const multiset<Key, Compare, Allocator>&, const multiset<Key, Compare, Allocator>&) { throw 0; }
+template<class Key, class Compare, class Allocator>
+auto operator<=>(const multiset<Key, Compare, Allocator>&, const multiset<Key, Compare, Allocator>&) { throw 0; }
+template<class Key, class Compare, class Allocator>
+void swap(multiset<Key, Compare, Allocator>& x, multiset<Key, Compare, Allocator>& y) noexcept { x.swap(y); }
+template<class Key, class Compare, class Allocator, class Predicate>
+typename multiset<Key, Compare, Allocator>::size_type erase_if(multiset<Key, Compare, Allocator>&, Predicate) { throw 0; }
+
+namespace pmr {
+template<class Key, class Compare = less<Key>> using set = std::set<Key, Compare, polymorphic_allocator<Key>>;
+template<class Key, class Compare = less<Key>> using multiset = std::multiset<Key, Compare, polymorphic_allocator<Key>>;
+}
+
+}  // namespace std

@@ -1,0 +1,40 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/codecvt
+
+#include "locale"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/locale/codecvt_mode
+enum codecvt_mode {
+    consume_header = 4,
+    generate_header = 2,
+    little_endian = 1
+};
+
+// https://en.cppreference.com/w/cpp/locale/codecvt_utf8
+template<class Elem, unsigned long Maxcode = 0x10ffff, codecvt_mode Mode = (codecvt_mode)0>
+class codecvt_utf8 : public codecvt<Elem, char, int> {
+public:
+    explicit codecvt_utf8(size_t refs = 0) {}
+    ~codecvt_utf8() {}
+};
+
+// https://en.cppreference.com/w/cpp/locale/codecvt_utf16
+template<class Elem, unsigned long Maxcode = 0x10ffff, codecvt_mode Mode = (codecvt_mode)0>
+class codecvt_utf16 : public codecvt<Elem, char, int> {
+public:
+    explicit codecvt_utf16(size_t refs = 0) {}
+    ~codecvt_utf16() {}
+};
+
+// https://en.cppreference.com/w/cpp/locale/codecvt_utf8_utf16
+template<class Elem, unsigned long Maxcode = 0x10ffff, codecvt_mode Mode = (codecvt_mode)0>
+class codecvt_utf8_utf16 : public codecvt<Elem, char, int> {
+public:
+    explicit codecvt_utf8_utf16(size_t refs = 0) {}
+    ~codecvt_utf8_utf16() {}
+};
+
+}  // namespace std

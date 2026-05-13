@@ -1,0 +1,153 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/compare
+
+#include "cstddef"
+#include "type_traits"
+
+namespace std {
+
+class partial_ordering;
+class weak_ordering;
+class strong_ordering;
+
+// https://en.cppreference.com/w/cpp/utility/compare/partial_ordering
+class partial_ordering {
+    signed char value;
+    bool is_ordered;
+    constexpr explicit partial_ordering(signed char v, bool o) noexcept : value(v), is_ordered(o) {}
+public:
+    static const partial_ordering less;
+    static const partial_ordering equivalent;
+    static const partial_ordering greater;
+    static const partial_ordering unordered;
+
+    friend constexpr bool operator==(partial_ordering v, partial_ordering w) noexcept { return v.value == w.value && v.is_ordered == w.is_ordered; }
+    friend constexpr bool operator==(partial_ordering v, int) noexcept { return v.is_ordered && v.value == 0; }
+    friend constexpr bool operator< (partial_ordering v, int) noexcept { return v.is_ordered && v.value <  0; }
+    friend constexpr bool operator> (partial_ordering v, int) noexcept { return v.is_ordered && v.value >  0; }
+    friend constexpr bool operator<=(partial_ordering v, int) noexcept { return v.is_ordered && v.value <= 0; }
+    friend constexpr bool operator>=(partial_ordering v, int) noexcept { return v.is_ordered && v.value >= 0; }
+    friend constexpr bool operator< (int, partial_ordering v) noexcept { return v.is_ordered && v.value >  0; }
+    friend constexpr bool operator> (int, partial_ordering v) noexcept { return v.is_ordered && v.value <  0; }
+    friend constexpr bool operator<=(int, partial_ordering v) noexcept { return v.is_ordered && v.value >= 0; }
+    friend constexpr bool operator>=(int, partial_ordering v) noexcept { return v.is_ordered && v.value <= 0; }
+    friend constexpr partial_ordering operator<=>(partial_ordering v, int) noexcept { return v; }
+    friend constexpr partial_ordering operator<=>(int, partial_ordering v) noexcept { return partial_ordering(static_cast<signed char>(-v.value), v.is_ordered); }
+};
+inline constexpr partial_ordering partial_ordering::less{-1, true};
+inline constexpr partial_ordering partial_ordering::equivalent{0, true};
+inline constexpr partial_ordering partial_ordering::greater{1, true};
+inline constexpr partial_ordering partial_ordering::unordered{0, false};
+
+// https://en.cppreference.com/w/cpp/utility/compare/weak_ordering
+class weak_ordering {
+    signed char value;
+    constexpr explicit weak_ordering(signed char v) noexcept : value(v) {}
+public:
+    static const weak_ordering less;
+    static const weak_ordering equivalent;
+    static const weak_ordering greater;
+    constexpr operator partial_ordering() const noexcept { throw 0; }
+
+    friend constexpr bool operator==(weak_ordering, weak_ordering) noexcept = default;
+    friend constexpr bool operator==(weak_ordering v, int) noexcept { return v.value == 0; }
+    friend constexpr bool operator< (weak_ordering v, int) noexcept { return v.value <  0; }
+    friend constexpr bool operator> (weak_ordering v, int) noexcept { return v.value >  0; }
+    friend constexpr bool operator<=(weak_ordering v, int) noexcept { return v.value <= 0; }
+    friend constexpr bool operator>=(weak_ordering v, int) noexcept { return v.value >= 0; }
+    friend constexpr bool operator< (int, weak_ordering v) noexcept { return v.value >  0; }
+    friend constexpr bool operator> (int, weak_ordering v) noexcept { return v.value <  0; }
+    friend constexpr bool operator<=(int, weak_ordering v) noexcept { return v.value >= 0; }
+    friend constexpr bool operator>=(int, weak_ordering v) noexcept { return v.value <= 0; }
+    friend constexpr weak_ordering operator<=>(weak_ordering v, int) noexcept { return v; }
+    friend constexpr weak_ordering operator<=>(int, weak_ordering v) noexcept { return weak_ordering(static_cast<signed char>(-v.value)); }
+};
+inline constexpr weak_ordering weak_ordering::less{-1};
+inline constexpr weak_ordering weak_ordering::equivalent{0};
+inline constexpr weak_ordering weak_ordering::greater{1};
+
+// https://en.cppreference.com/w/cpp/utility/compare/strong_ordering
+class strong_ordering {
+    signed char value;
+    constexpr explicit strong_ordering(signed char v) noexcept : value(v) {}
+public:
+    static const strong_ordering less;
+    static const strong_ordering equal;
+    static const strong_ordering equivalent;
+    static const strong_ordering greater;
+    constexpr operator partial_ordering() const noexcept { throw 0; }
+    constexpr operator weak_ordering() const noexcept { throw 0; }
+
+    friend constexpr bool operator==(strong_ordering, strong_ordering) noexcept = default;
+    friend constexpr bool operator==(strong_ordering v, int) noexcept { return v.value == 0; }
+    friend constexpr bool operator< (strong_ordering v, int) noexcept { return v.value <  0; }
+    friend constexpr bool operator> (strong_ordering v, int) noexcept { return v.value >  0; }
+    friend constexpr bool operator<=(strong_ordering v, int) noexcept { return v.value <= 0; }
+    friend constexpr bool operator>=(strong_ordering v, int) noexcept { return v.value >= 0; }
+    friend constexpr bool operator< (int, strong_ordering v) noexcept { return v.value >  0; }
+    friend constexpr bool operator> (int, strong_ordering v) noexcept { return v.value <  0; }
+    friend constexpr bool operator<=(int, strong_ordering v) noexcept { return v.value >= 0; }
+    friend constexpr bool operator>=(int, strong_ordering v) noexcept { return v.value <= 0; }
+    friend constexpr strong_ordering operator<=>(strong_ordering v, int) noexcept { return v; }
+    friend constexpr strong_ordering operator<=>(int, strong_ordering v) noexcept { return strong_ordering(static_cast<signed char>(-v.value)); }
+};
+inline constexpr strong_ordering strong_ordering::less{-1};
+inline constexpr strong_ordering strong_ordering::equal{0};
+inline constexpr strong_ordering strong_ordering::equivalent{0};
+inline constexpr strong_ordering strong_ordering::greater{1};
+
+// https://en.cppreference.com/w/cpp/utility/compare/named_comparison_functions
+constexpr bool is_eq(partial_ordering c) noexcept { return c == 0; }
+constexpr bool is_neq(partial_ordering c) noexcept { return c != 0; }
+constexpr bool is_lt(partial_ordering c) noexcept { return c < 0; }
+constexpr bool is_lteq(partial_ordering c) noexcept { return c <= 0; }
+constexpr bool is_gt(partial_ordering c) noexcept { return c > 0; }
+constexpr bool is_gteq(partial_ordering c) noexcept { return c >= 0; }
+
+// https://en.cppreference.com/w/cpp/utility/compare/common_comparison_category
+template<class... Ts> struct common_comparison_category { using type = void; };
+template<class... Ts> using common_comparison_category_t = typename common_comparison_category<Ts...>::type;
+
+// https://en.cppreference.com/w/cpp/utility/compare/three_way_comparable
+template<class T, class Cat = partial_ordering>
+concept three_way_comparable = requires(const remove_reference_t<T>& a, const remove_reference_t<T>& b) {
+    { a <=> b } -> convertible_to<Cat>;
+};
+
+template<class T, class U, class Cat = partial_ordering>
+concept three_way_comparable_with = three_way_comparable<T, Cat> && three_way_comparable<U, Cat>;
+
+// https://en.cppreference.com/w/cpp/utility/compare/compare_three_way_result
+template<class T, class U = T> struct compare_three_way_result { using type = decltype(declval<T>() <=> declval<U>()); };
+template<class T, class U = T> using compare_three_way_result_t = typename compare_three_way_result<T, U>::type;
+
+// https://en.cppreference.com/w/cpp/utility/compare/compare_three_way
+struct compare_three_way {
+    template<class T, class U>
+    constexpr auto operator()(T&& t, U&& u) const { throw 0; }
+    using is_transparent = void;
+};
+
+// https://en.cppreference.com/w/cpp/utility/compare/strong_order
+// https://en.cppreference.com/w/cpp/utility/compare/weak_order
+// https://en.cppreference.com/w/cpp/utility/compare/partial_order
+// https://en.cppreference.com/w/cpp/utility/compare/compare_strong_order_fallback
+// https://en.cppreference.com/w/cpp/utility/compare/compare_weak_order_fallback
+// https://en.cppreference.com/w/cpp/utility/compare/compare_partial_order_fallback
+inline namespace __cmp_cpos {
+struct __strong_order_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
+struct __weak_order_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
+struct __partial_order_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
+struct __compare_strong_order_fallback_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
+struct __compare_weak_order_fallback_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
+struct __compare_partial_order_fallback_fn { template<class T, class U> constexpr auto operator()(T&&, U&&) const { throw 0; } };
+inline constexpr __strong_order_fn strong_order{};
+inline constexpr __weak_order_fn weak_order{};
+inline constexpr __partial_order_fn partial_order{};
+inline constexpr __compare_strong_order_fallback_fn compare_strong_order_fallback{};
+inline constexpr __compare_weak_order_fallback_fn compare_weak_order_fallback{};
+inline constexpr __compare_partial_order_fallback_fn compare_partial_order_fallback{};
+}  // namespace __cmp_cpos
+
+}  // namespace std

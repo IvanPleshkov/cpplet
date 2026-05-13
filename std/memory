@@ -1,0 +1,497 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/memory
+
+#include "cstddef"
+#include "type_traits"
+#include "utility"
+#include "new"
+#include "compare"
+#include "iterator"
+#include "limits"
+#include "exception"
+#include "typeinfo"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/memory/pointer_traits
+template<class T>
+struct pointer_traits {
+    using pointer = T;
+    using element_type = typename T::element_type;
+    using difference_type = typename T::difference_type;
+    template<class U> using rebind = typename T::template rebind<U>;
+    static pointer pointer_to(element_type& r) { throw 0; }
+};
+
+template<class T>
+struct pointer_traits<T*> {
+    using pointer = T*;
+    using element_type = T;
+    using difference_type = ptrdiff_t;
+    template<class U> using rebind = U*;
+    static constexpr pointer pointer_to(element_type& r) noexcept { return __builtin_addressof(r); }
+};
+
+// https://en.cppreference.com/w/cpp/memory/to_address
+template<class Ptr>
+constexpr auto to_address(const Ptr& p) noexcept { throw 0; }
+template<class T>
+constexpr T* to_address(T* p) noexcept { return p; }
+
+// https://en.cppreference.com/w/cpp/memory/addressof
+template<class T> constexpr T* addressof(T& r) noexcept;
+
+// https://en.cppreference.com/w/cpp/memory/allocator
+template<class T>
+struct allocator {
+    using value_type = T;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using propagate_on_container_move_assignment = true_type;
+    using is_always_equal = true_type;
+
+    constexpr allocator() noexcept = default;
+    constexpr allocator(const allocator&) noexcept = default;
+    template<class U> constexpr allocator(const allocator<U>&) noexcept {}
+    constexpr ~allocator() = default;
+
+    // https://en.cppreference.com/w/cpp/memory/allocator/allocate
+    [[nodiscard]] constexpr T* allocate(size_t n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/allocator/allocate_at_least
+    [[nodiscard]] constexpr allocation_result<T*> allocate_at_least(size_t n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/allocator/deallocate
+    constexpr void deallocate(T* p, size_t n) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/allocation_result
+template<class Pointer = void*>
+struct allocation_result {
+    Pointer ptr;
+    size_t count;
+};
+
+template<class T1, class T2>
+constexpr bool operator==(const allocator<T1>&, const allocator<T2>&) noexcept { return true; }
+
+// https://en.cppreference.com/w/cpp/memory/allocator_traits
+template<class Alloc>
+struct allocator_traits {
+    using allocator_type = Alloc;
+    using value_type = typename Alloc::value_type;
+    using pointer = value_type*;
+    using const_pointer = const value_type*;
+    using void_pointer = void*;
+    using const_void_pointer = const void*;
+    using difference_type = ptrdiff_t;
+    using size_type = size_t;
+    using propagate_on_container_copy_assignment = false_type;
+    using propagate_on_container_move_assignment = false_type;
+    using propagate_on_container_swap = false_type;
+    using is_always_equal = false_type;
+    template<class T> using rebind_alloc = typename Alloc::template rebind<T>::other;
+    template<class T> using rebind_traits = allocator_traits<rebind_alloc<T>>;
+
+    // https://en.cppreference.com/w/cpp/memory/allocator_traits/allocate
+    [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n) { throw 0; }
+    [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n, const_void_pointer hint) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/allocator_traits/allocate_at_least
+    [[nodiscard]] static constexpr allocation_result<pointer, size_type> allocate_at_least(Alloc& a, size_type n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/allocator_traits/deallocate
+    static constexpr void deallocate(Alloc& a, pointer p, size_type n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/allocator_traits/construct
+    template<class T, class... Args> static constexpr void construct(Alloc& a, T* p, Args&&... args) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
+    template<class T> static constexpr void destroy(Alloc& a, T* p) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/allocator_traits/max_size
+    static constexpr size_type max_size(const Alloc& a) noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/allocator_traits/select_on_container_copy_construction
+    static constexpr Alloc select_on_container_copy_construction(const Alloc& rhs) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/allocator_arg_t
+struct allocator_arg_t { explicit allocator_arg_t() = default; };
+inline constexpr allocator_arg_t allocator_arg{};
+
+// https://en.cppreference.com/w/cpp/memory/uses_allocator
+template<class T, class Alloc>
+struct uses_allocator : false_type {};
+template<class T, class Alloc>
+constexpr bool uses_allocator_v = uses_allocator<T, Alloc>::value;
+
+// https://en.cppreference.com/w/cpp/memory/uses_allocator_construction_args
+template<class T, class Alloc, class... Args>
+constexpr auto uses_allocator_construction_args(const Alloc& alloc, Args&&... args) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/make_obj_using_allocator
+template<class T, class Alloc, class... Args>
+constexpr T make_obj_using_allocator(const Alloc& alloc, Args&&... args) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/uninitialized_construct_using_allocator
+template<class T, class Alloc, class... Args>
+constexpr T* uninitialized_construct_using_allocator(T* p, const Alloc& alloc, Args&&... args) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/destroy_at
+template<class T> constexpr void destroy_at(T* p) { p->~T(); }
+// https://en.cppreference.com/w/cpp/memory/construct_at
+template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/destroy
+template<class InputIt> constexpr void destroy(InputIt first, InputIt last) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/destroy_n
+template<class InputIt, class Size> constexpr InputIt destroy_n(InputIt first, Size n) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/uninitialized_copy
+template<class InputIt, class ForwardIt>
+ForwardIt uninitialized_copy(InputIt first, InputIt last, ForwardIt d_first) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/uninitialized_copy_n
+template<class InputIt, class Size, class ForwardIt>
+ForwardIt uninitialized_copy_n(InputIt first, Size count, ForwardIt d_first) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/uninitialized_move
+template<class InputIt, class ForwardIt>
+ForwardIt uninitialized_move(InputIt first, InputIt last, ForwardIt d_first) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/uninitialized_move_n
+template<class InputIt, class Size, class ForwardIt>
+pair<InputIt, ForwardIt> uninitialized_move_n(InputIt first, Size count, ForwardIt d_first) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/uninitialized_default_construct
+template<class ForwardIt> void uninitialized_default_construct(ForwardIt first, ForwardIt last) { throw 0; }
+template<class ForwardIt, class Size> ForwardIt uninitialized_default_construct_n(ForwardIt first, Size n) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/uninitialized_value_construct
+template<class ForwardIt> void uninitialized_value_construct(ForwardIt first, ForwardIt last) { throw 0; }
+template<class ForwardIt, class Size> ForwardIt uninitialized_value_construct_n(ForwardIt first, Size n) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/uninitialized_fill
+template<class ForwardIt, class T> void uninitialized_fill(ForwardIt first, ForwardIt last, const T& x) { throw 0; }
+template<class ForwardIt, class Size, class T> ForwardIt uninitialized_fill_n(ForwardIt first, Size n, const T& x) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/default_delete
+template<class T> struct default_delete {
+    constexpr default_delete() noexcept = default;
+    template<class U> default_delete(const default_delete<U>&) noexcept {}
+    void operator()(T* ptr) const { delete ptr; }
+};
+template<class T> struct default_delete<T[]> {
+    constexpr default_delete() noexcept = default;
+    template<class U> default_delete(const default_delete<U[]>&) noexcept {}
+    template<class U> void operator()(U* ptr) const { delete[] ptr; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/unique_ptr
+template<class T, class Deleter = default_delete<T>>
+class unique_ptr {
+public:
+    using pointer = T*;
+    using element_type = T;
+    using deleter_type = Deleter;
+
+    constexpr unique_ptr() noexcept : ptr_(nullptr) {}
+    constexpr unique_ptr(nullptr_t) noexcept : ptr_(nullptr) {}
+    explicit unique_ptr(pointer p) noexcept : ptr_(p) {}
+    unique_ptr(pointer p, const Deleter& d) noexcept : ptr_(p), del_(d) {}
+    unique_ptr(pointer p, Deleter&& d) noexcept : ptr_(p), del_(static_cast<Deleter&&>(d)) {}
+    unique_ptr(unique_ptr&& u) noexcept : ptr_(u.release()), del_(static_cast<Deleter&&>(u.del_)) {}
+    template<class U, class E>
+    unique_ptr(unique_ptr<U, E>&& u) noexcept { throw 0; }
+    ~unique_ptr() { if (ptr_) del_(ptr_); }
+
+    unique_ptr& operator=(unique_ptr&& u) noexcept { reset(u.release()); del_ = static_cast<Deleter&&>(u.del_); return *this; }
+    template<class U, class E>
+    unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept { throw 0; }
+    unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
+    unique_ptr(const unique_ptr&) = delete;
+    unique_ptr& operator=(const unique_ptr&) = delete;
+
+    // https://en.cppreference.com/w/cpp/memory/unique_ptr/operator*
+    add_lvalue_reference_t<T> operator*() const noexcept(noexcept(*declval<pointer>())) { return *ptr_; }
+    pointer operator->() const noexcept { return ptr_; }
+    // https://en.cppreference.com/w/cpp/memory/unique_ptr/get
+    pointer get() const noexcept { return ptr_; }
+    // https://en.cppreference.com/w/cpp/memory/unique_ptr/get_deleter
+    Deleter& get_deleter() noexcept { return del_; }
+    const Deleter& get_deleter() const noexcept { return del_; }
+    // https://en.cppreference.com/w/cpp/memory/unique_ptr/operator_bool
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+    // https://en.cppreference.com/w/cpp/memory/unique_ptr/release
+    pointer release() noexcept { pointer p = ptr_; ptr_ = nullptr; return p; }
+    // https://en.cppreference.com/w/cpp/memory/unique_ptr/reset
+    void reset(pointer p = pointer()) noexcept { auto old = ptr_; ptr_ = p; if (old) del_(old); }
+    // https://en.cppreference.com/w/cpp/memory/unique_ptr/swap
+    void swap(unique_ptr& other) noexcept { auto t = ptr_; ptr_ = other.ptr_; other.ptr_ = t; }
+
+private:
+    pointer ptr_;
+    Deleter del_{};
+};
+
+template<class T, class Deleter>
+class unique_ptr<T[], Deleter> {
+public:
+    using pointer = T*;
+    using element_type = T;
+    using deleter_type = Deleter;
+
+    constexpr unique_ptr() noexcept : ptr_(nullptr) {}
+    constexpr unique_ptr(nullptr_t) noexcept : ptr_(nullptr) {}
+    template<class U> explicit unique_ptr(U p) noexcept : ptr_(p) {}
+    unique_ptr(unique_ptr&& u) noexcept : ptr_(u.release()) {}
+    ~unique_ptr() { if (ptr_) del_(ptr_); }
+    unique_ptr& operator=(unique_ptr&&) noexcept { throw 0; }
+    T& operator[](size_t i) const { return ptr_[i]; }
+    pointer get() const noexcept { return ptr_; }
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+    pointer release() noexcept { pointer p = ptr_; ptr_ = nullptr; return p; }
+    void reset(pointer p = pointer()) noexcept { auto old = ptr_; ptr_ = p; if (old) del_(old); }
+    void swap(unique_ptr& other) noexcept { auto t = ptr_; ptr_ = other.ptr_; other.ptr_ = t; }
+
+private:
+    pointer ptr_;
+    Deleter del_{};
+};
+
+// https://en.cppreference.com/w/cpp/memory/unique_ptr/make_unique
+template<class T, class... Args>
+unique_ptr<T> make_unique(Args&&... args) { return unique_ptr<T>(new T(static_cast<Args&&>(args)...)); }
+template<class T>
+unique_ptr<T> make_unique(size_t n) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/unique_ptr/make_unique_for_overwrite
+template<class T>
+unique_ptr<T> make_unique_for_overwrite() { throw 0; }
+
+template<class T, class D>
+void swap(unique_ptr<T, D>& x, unique_ptr<T, D>& y) noexcept { x.swap(y); }
+template<class T1, class D1, class T2, class D2>
+bool operator==(const unique_ptr<T1, D1>& x, const unique_ptr<T2, D2>& y) { return x.get() == y.get(); }
+template<class T1, class D1, class T2, class D2>
+auto operator<=>(const unique_ptr<T1, D1>& x, const unique_ptr<T2, D2>& y) { throw 0; }
+template<class T, class D>
+bool operator==(const unique_ptr<T, D>& x, nullptr_t) noexcept { return !x; }
+
+template<class T> class shared_ptr;
+template<class T> class weak_ptr;
+
+// https://en.cppreference.com/w/cpp/memory/bad_weak_ptr
+class bad_weak_ptr : public exception {
+public:
+    bad_weak_ptr() noexcept = default;
+    const char* what() const noexcept override { return "bad_weak_ptr"; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/shared_ptr
+template<class T>
+class shared_ptr {
+public:
+    using element_type = remove_extent_t<T>;
+    using weak_type = weak_ptr<T>;
+
+    constexpr shared_ptr() noexcept : ptr_(nullptr), ctrl_(nullptr) {}
+    constexpr shared_ptr(nullptr_t) noexcept : ptr_(nullptr), ctrl_(nullptr) {}
+    template<class Y> explicit shared_ptr(Y* p) : ptr_(p) { throw 0; }
+    template<class Y, class D> shared_ptr(Y* p, D d) { throw 0; }
+    template<class Y, class D, class A> shared_ptr(Y* p, D d, A a) { throw 0; }
+    template<class D> shared_ptr(nullptr_t p, D d) { throw 0; }
+    template<class D, class A> shared_ptr(nullptr_t p, D d, A a) { throw 0; }
+    template<class Y> shared_ptr(const shared_ptr<Y>& r, element_type* p) noexcept { throw 0; }
+    template<class Y> shared_ptr(shared_ptr<Y>&& r, element_type* p) noexcept { throw 0; }
+    shared_ptr(const shared_ptr& r) noexcept { throw 0; }
+    template<class Y> shared_ptr(const shared_ptr<Y>& r) noexcept { throw 0; }
+    shared_ptr(shared_ptr&& r) noexcept { throw 0; }
+    template<class Y> shared_ptr(shared_ptr<Y>&& r) noexcept { throw 0; }
+    template<class Y> explicit shared_ptr(const weak_ptr<Y>& r) { throw 0; }
+    template<class Y, class D> shared_ptr(unique_ptr<Y, D>&& r) { throw 0; }
+    ~shared_ptr() { throw 0; }
+
+    shared_ptr& operator=(const shared_ptr& r) noexcept { throw 0; }
+    template<class Y> shared_ptr& operator=(const shared_ptr<Y>& r) noexcept { throw 0; }
+    shared_ptr& operator=(shared_ptr&& r) noexcept { throw 0; }
+    template<class Y> shared_ptr& operator=(shared_ptr<Y>&& r) noexcept { throw 0; }
+    template<class Y, class D> shared_ptr& operator=(unique_ptr<Y, D>&& r) { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/reset
+    void reset() noexcept { throw 0; }
+    template<class Y> void reset(Y* p) { throw 0; }
+    template<class Y, class D> void reset(Y* p, D d) { throw 0; }
+    template<class Y, class D, class A> void reset(Y* p, D d, A a) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/swap
+    void swap(shared_ptr& r) noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/get
+    element_type* get() const noexcept { return ptr_; }
+    T& operator*() const noexcept { return *ptr_; }
+    T* operator->() const noexcept { return ptr_; }
+    element_type& operator[](ptrdiff_t i) const { return ptr_[i]; }
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/use_count
+    long use_count() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/operator_bool
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/owner_before
+    template<class U> bool owner_before(const shared_ptr<U>& other) const noexcept { throw 0; }
+    template<class U> bool owner_before(const weak_ptr<U>& other) const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/owner_hash
+    size_t owner_hash() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/owner_equal
+    template<class U> bool owner_equal(const shared_ptr<U>& other) const noexcept { throw 0; }
+    template<class U> bool owner_equal(const weak_ptr<U>& other) const noexcept { throw 0; }
+
+private:
+    element_type* ptr_;
+    void* ctrl_;
+};
+
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared
+template<class T, class... Args> shared_ptr<T> make_shared(Args&&... args) { throw 0; }
+template<class T> shared_ptr<T> make_shared(size_t n) { throw 0; }
+template<class T> shared_ptr<T> make_shared() { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared_for_overwrite
+template<class T> shared_ptr<T> make_shared_for_overwrite() { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/allocate_shared
+template<class T, class A, class... Args> shared_ptr<T> allocate_shared(const A& a, Args&&... args) { throw 0; }
+template<class T, class A> shared_ptr<T> allocate_shared(const A& a, size_t n) { throw 0; }
+template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& a) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/pointer_cast
+template<class T, class U> shared_ptr<T> static_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> dynamic_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> const_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> static_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> dynamic_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> const_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/get_deleter
+template<class D, class T> D* get_deleter(const shared_ptr<T>& p) noexcept { throw 0; }
+
+template<class T, class U>
+bool operator==(const shared_ptr<T>&, const shared_ptr<U>&) noexcept { throw 0; }
+template<class T, class U>
+auto operator<=>(const shared_ptr<T>&, const shared_ptr<U>&) noexcept { throw 0; }
+template<class T>
+bool operator==(const shared_ptr<T>&, nullptr_t) noexcept { throw 0; }
+
+template<class T>
+void swap(shared_ptr<T>& a, shared_ptr<T>& b) noexcept { a.swap(b); }
+
+// https://en.cppreference.com/w/cpp/memory/weak_ptr
+template<class T>
+class weak_ptr {
+public:
+    using element_type = remove_extent_t<T>;
+    constexpr weak_ptr() noexcept = default;
+    template<class Y> weak_ptr(const shared_ptr<Y>& r) noexcept { throw 0; }
+    weak_ptr(const weak_ptr& r) noexcept { throw 0; }
+    template<class Y> weak_ptr(const weak_ptr<Y>& r) noexcept { throw 0; }
+    weak_ptr(weak_ptr&& r) noexcept { throw 0; }
+    template<class Y> weak_ptr(weak_ptr<Y>&& r) noexcept { throw 0; }
+    ~weak_ptr() { throw 0; }
+
+    weak_ptr& operator=(const weak_ptr&) noexcept { throw 0; }
+    template<class Y> weak_ptr& operator=(const weak_ptr<Y>&) noexcept { throw 0; }
+    template<class Y> weak_ptr& operator=(const shared_ptr<Y>&) noexcept { throw 0; }
+    weak_ptr& operator=(weak_ptr&&) noexcept { throw 0; }
+    template<class Y> weak_ptr& operator=(weak_ptr<Y>&&) noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/memory/weak_ptr/reset
+    void reset() noexcept { throw 0; }
+    void swap(weak_ptr&) noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/weak_ptr/use_count
+    long use_count() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/weak_ptr/expired
+    bool expired() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/weak_ptr/lock
+    shared_ptr<T> lock() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/weak_ptr/owner_before
+    template<class U> bool owner_before(const weak_ptr<U>& other) const noexcept { throw 0; }
+    template<class U> bool owner_before(const shared_ptr<U>& other) const noexcept { throw 0; }
+    size_t owner_hash() const noexcept { throw 0; }
+    template<class U> bool owner_equal(const weak_ptr<U>& other) const noexcept { throw 0; }
+    template<class U> bool owner_equal(const shared_ptr<U>& other) const noexcept { throw 0; }
+};
+
+template<class T>
+void swap(weak_ptr<T>& a, weak_ptr<T>& b) noexcept { a.swap(b); }
+
+// https://en.cppreference.com/w/cpp/memory/enable_shared_from_this
+template<class T>
+class enable_shared_from_this {
+protected:
+    constexpr enable_shared_from_this() noexcept = default;
+    enable_shared_from_this(const enable_shared_from_this&) noexcept = default;
+    enable_shared_from_this& operator=(const enable_shared_from_this&) noexcept = default;
+    ~enable_shared_from_this() = default;
+public:
+    // https://en.cppreference.com/w/cpp/memory/enable_shared_from_this/shared_from_this
+    shared_ptr<T> shared_from_this() { throw 0; }
+    shared_ptr<const T> shared_from_this() const { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/enable_shared_from_this/weak_from_this
+    weak_ptr<T> weak_from_this() noexcept { throw 0; }
+    weak_ptr<const T> weak_from_this() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/owner_less
+template<class T = void> struct owner_less;
+template<class T> struct owner_less<shared_ptr<T>> {
+    bool operator()(const shared_ptr<T>& lhs, const shared_ptr<T>& rhs) const noexcept { return lhs.owner_before(rhs); }
+    bool operator()(const shared_ptr<T>& lhs, const weak_ptr<T>& rhs) const noexcept { return lhs.owner_before(rhs); }
+    bool operator()(const weak_ptr<T>& lhs, const shared_ptr<T>& rhs) const noexcept { return lhs.owner_before(rhs); }
+};
+template<class T> struct owner_less<weak_ptr<T>> {
+    bool operator()(const weak_ptr<T>& lhs, const weak_ptr<T>& rhs) const noexcept { return lhs.owner_before(rhs); }
+    bool operator()(const shared_ptr<T>& lhs, const weak_ptr<T>& rhs) const noexcept { return lhs.owner_before(rhs); }
+    bool operator()(const weak_ptr<T>& lhs, const shared_ptr<T>& rhs) const noexcept { return lhs.owner_before(rhs); }
+};
+template<> struct owner_less<void> {
+    template<class T, class U>
+    bool operator()(const shared_ptr<T>& lhs, const shared_ptr<U>& rhs) const noexcept { return lhs.owner_before(rhs); }
+    template<class T, class U>
+    bool operator()(const shared_ptr<T>& lhs, const weak_ptr<U>& rhs) const noexcept { return lhs.owner_before(rhs); }
+    template<class T, class U>
+    bool operator()(const weak_ptr<T>& lhs, const shared_ptr<U>& rhs) const noexcept { return lhs.owner_before(rhs); }
+    template<class T, class U>
+    bool operator()(const weak_ptr<T>& lhs, const weak_ptr<U>& rhs) const noexcept { return lhs.owner_before(rhs); }
+    using is_transparent = void;
+};
+
+// https://en.cppreference.com/w/cpp/memory/owner_hash
+struct owner_hash {
+    template<class T> size_t operator()(const shared_ptr<T>& p) const noexcept { return p.owner_hash(); }
+    template<class T> size_t operator()(const weak_ptr<T>& p) const noexcept { return p.owner_hash(); }
+    using is_transparent = void;
+};
+// https://en.cppreference.com/w/cpp/memory/owner_equal
+struct owner_equal {
+    template<class T, class U>
+    bool operator()(const shared_ptr<T>& lhs, const shared_ptr<U>& rhs) const noexcept { return lhs.owner_equal(rhs); }
+    template<class T, class U>
+    bool operator()(const shared_ptr<T>& lhs, const weak_ptr<U>& rhs) const noexcept { return lhs.owner_equal(rhs); }
+    template<class T, class U>
+    bool operator()(const weak_ptr<T>& lhs, const shared_ptr<U>& rhs) const noexcept { return lhs.owner_equal(rhs); }
+    template<class T, class U>
+    bool operator()(const weak_ptr<T>& lhs, const weak_ptr<U>& rhs) const noexcept { return lhs.owner_equal(rhs); }
+    using is_transparent = void;
+};
+
+// https://en.cppreference.com/w/cpp/utility/hash
+template<class T> struct hash;
+template<class T, class D> struct hash<unique_ptr<T, D>> { size_t operator()(const unique_ptr<T, D>& p) const noexcept { throw 0; } };
+template<class T> struct hash<shared_ptr<T>> { size_t operator()(const shared_ptr<T>& p) const noexcept { throw 0; } };
+
+// https://en.cppreference.com/w/cpp/memory/align
+constexpr void* align(size_t alignment, size_t size, void*& ptr, size_t& space) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/assume_aligned
+template<size_t N, class T> constexpr T* assume_aligned(T* ptr) { return ptr; }
+template<class T> constexpr T* launder(T* p) noexcept;
+
+template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args);
+
+class allocator_arg_t;
+
+template<class T> struct atomic;
+template<class T> struct atomic<shared_ptr<T>>;
+template<class T> struct atomic<weak_ptr<T>>;
+
+// https://en.cppreference.com/w/cpp/memory/out_ptr_t
+template<class T> using out_ptr_t = void*;
+// https://en.cppreference.com/w/cpp/memory/inout_ptr_t
+template<class T> using inout_ptr_t = void*;
+// https://en.cppreference.com/w/cpp/memory/out_ptr
+template<class T, class... Args> auto out_ptr(Args&&... args) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/inout_ptr
+template<class T, class... Args> auto inout_ptr(Args&&... args) { throw 0; }
+
+}  // namespace std

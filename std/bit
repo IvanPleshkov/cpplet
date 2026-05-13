@@ -1,0 +1,47 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/bit
+
+#include "cstdint"
+#include "type_traits"
+#include "concepts"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/types/endian
+enum class endian {
+    little = 0,
+    big    = 1,
+    native = little
+};
+
+// https://en.cppreference.com/w/cpp/numeric/bit_cast
+template<class To, class From>
+constexpr To bit_cast(const From& from) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/byteswap
+template<class T> constexpr T byteswap(T n) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/has_single_bit
+template<class T> constexpr bool has_single_bit(T x) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/bit_ceil
+template<class T> constexpr T bit_ceil(T x) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/bit_floor
+template<class T> constexpr T bit_floor(T x) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/bit_width
+template<class T> constexpr int bit_width(T x) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/rotl
+template<class T> [[nodiscard]] constexpr T rotl(T x, int s) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/rotr
+template<class T> [[nodiscard]] constexpr T rotr(T x, int s) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/countl_zero
+template<class T> constexpr int countl_zero(T x) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/countl_one
+template<class T> constexpr int countl_one(T x) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/countr_zero
+template<class T> constexpr int countr_zero(T x) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/countr_one
+template<class T> constexpr int countr_one(T x) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/popcount
+template<class T> constexpr int popcount(T x) noexcept { throw 0; }
+
+}  // namespace std

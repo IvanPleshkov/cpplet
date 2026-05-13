@@ -1,0 +1,5 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cstdbool
+
+#define __bool_true_false_are_defined 1

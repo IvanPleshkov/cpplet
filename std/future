@@ -1,0 +1,168 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/future
+
+#include "chrono"
+#include "memory"
+#include "exception"
+#include "system_error"
+#include "mutex"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/thread/future_errc
+enum class future_errc {
+    broken_promise = 1,
+    future_already_retrieved = 2,
+    promise_already_satisfied = 3,
+    no_state = 4
+};
+
+template<> struct is_error_code_enum<future_errc> : true_type {};
+error_code make_error_code(future_errc) noexcept;
+error_condition make_error_condition(future_errc) noexcept;
+const error_category& future_category() noexcept;
+
+// https://en.cppreference.com/w/cpp/thread/future_error
+class future_error : public logic_error {
+    error_code ec_;
+public:
+    future_error(error_code ec) : logic_error(""), ec_(ec) {}
+    const error_code& code() const noexcept { return ec_; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/launch
+enum class launch {
+    async = 1,
+    deferred = 2
+};
+
+// https://en.cppreference.com/w/cpp/thread/future_status
+enum class future_status {
+    ready,
+    timeout,
+    deferred
+};
+
+template<class T> class future;
+template<class T> class shared_future;
+template<class T> class promise;
+template<class> class packaged_task;
+
+// https://en.cppreference.com/w/cpp/thread/promise
+template<class R>
+class promise {
+public:
+    promise() {}
+    template<class Alloc> promise(allocator_arg_t, const Alloc&) { throw 0; }
+    promise(promise&&) noexcept { throw 0; }
+    promise(const promise&) = delete;
+    ~promise() { throw 0; }
+    promise& operator=(promise&&) noexcept { throw 0; }
+    promise& operator=(const promise&) = delete;
+
+    void swap(promise&) noexcept { throw 0; }
+    future<R> get_future() { throw 0; }
+
+    void set_value(const R&) { throw 0; }
+    void set_value(R&&) { throw 0; }
+    void set_exception(exception_ptr) { throw 0; }
+    void set_value_at_thread_exit(const R&) { throw 0; }
+    void set_value_at_thread_exit(R&&) { throw 0; }
+    void set_exception_at_thread_exit(exception_ptr) { throw 0; }
+};
+
+template<class R>
+class promise<R&> {
+public:
+    promise() {}
+    void swap(promise&) noexcept { throw 0; }
+    future<R&> get_future() { throw 0; }
+    void set_value(R&) { throw 0; }
+    void set_exception(exception_ptr) { throw 0; }
+};
+
+template<>
+class promise<void> {
+public:
+    promise() {}
+    void swap(promise&) noexcept { throw 0; }
+    future<void> get_future() { throw 0; }
+    void set_value() { throw 0; }
+    void set_exception(exception_ptr) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/future
+template<class R>
+class future {
+public:
+    future() noexcept {}
+    future(future&&) noexcept { throw 0; }
+    future(const future&) = delete;
+    ~future() { throw 0; }
+    future& operator=(future&&) noexcept { throw 0; }
+    future& operator=(const future&) = delete;
+    shared_future<R> share() noexcept { throw 0; }
+    R get() { throw 0; }
+    bool valid() const noexcept { throw 0; }
+    void wait() const { throw 0; }
+    template<class Rep, class Period>
+    future_status wait_for(const chrono::duration<Rep, Period>&) const { throw 0; }
+    template<class Clock, class Duration>
+    future_status wait_until(const chrono::time_point<Clock, Duration>&) const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/shared_future
+template<class R>
+class shared_future {
+public:
+    shared_future() noexcept = default;
+    shared_future(const shared_future&) noexcept = default;
+    shared_future(future<R>&&) noexcept { throw 0; }
+    shared_future(shared_future&&) noexcept = default;
+    ~shared_future() = default;
+    shared_future& operator=(const shared_future&) noexcept = default;
+    shared_future& operator=(shared_future&&) noexcept = default;
+    const R& get() const { throw 0; }
+    bool valid() const noexcept { throw 0; }
+    void wait() const { throw 0; }
+    template<class Rep, class Period>
+    future_status wait_for(const chrono::duration<Rep, Period>&) const { throw 0; }
+    template<class Clock, class Duration>
+    future_status wait_until(const chrono::time_point<Clock, Duration>&) const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/packaged_task
+template<class R, class... Args>
+class packaged_task<R(Args...)> {
+public:
+    packaged_task() noexcept {}
+    template<class F> explicit packaged_task(F&&) { throw 0; }
+    packaged_task(packaged_task&&) noexcept { throw 0; }
+    ~packaged_task() = default;
+    packaged_task& operator=(packaged_task&&) noexcept { throw 0; }
+    packaged_task(const packaged_task&) = delete;
+    packaged_task& operator=(const packaged_task&) = delete;
+    bool valid() const noexcept { throw 0; }
+    void swap(packaged_task&) noexcept { throw 0; }
+    future<R> get_future() { throw 0; }
+    void operator()(Args...) { throw 0; }
+    void make_ready_at_thread_exit(Args...) { throw 0; }
+    void reset() { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/async
+template<class F, class... Args>
+auto async(F&& f, Args&&... args) { throw 0; }
+template<class F, class... Args>
+auto async(launch policy, F&& f, Args&&... args) { throw 0; }
+
+template<class R>
+void swap(promise<R>& x, promise<R>& y) noexcept { x.swap(y); }
+template<class R, class... Args>
+void swap(packaged_task<R(Args...)>& x, packaged_task<R(Args...)>& y) noexcept { x.swap(y); }
+
+template<class T, class Alloc> struct uses_allocator;
+template<class R, class Alloc> struct uses_allocator<promise<R>, Alloc> : true_type {};
+
+}  // namespace std

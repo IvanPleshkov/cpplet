@@ -1,0 +1,80 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/new
+
+#include "cstddef"
+#include "exception"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/memory/new/bad_alloc
+class bad_alloc : public exception {
+public:
+    bad_alloc() noexcept = default;
+    const char* what() const noexcept override { return "bad_alloc"; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/new/bad_array_new_length
+class bad_array_new_length : public bad_alloc {
+public:
+    bad_array_new_length() noexcept = default;
+    const char* what() const noexcept override { return "bad_array_new_length"; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/new/nothrow_t
+struct nothrow_t { explicit nothrow_t() = default; };
+// https://en.cppreference.com/w/cpp/memory/new/nothrow
+extern const nothrow_t nothrow;
+
+// https://en.cppreference.com/w/cpp/memory/new/new_handler
+using new_handler = void(*)();
+// https://en.cppreference.com/w/cpp/memory/new/get_new_handler
+new_handler get_new_handler() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/new/set_new_handler
+new_handler set_new_handler(new_handler new_p) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/new/align_val_t
+enum class align_val_t : size_t {};
+
+// https://en.cppreference.com/w/cpp/memory/new/destroying_delete_t
+struct destroying_delete_t { explicit destroying_delete_t() = default; };
+inline constexpr destroying_delete_t destroying_delete{};
+
+// https://en.cppreference.com/w/cpp/utility/launder
+template<class T>
+constexpr T* launder(T* p) noexcept { return p; }
+
+// https://en.cppreference.com/w/cpp/thread/hardware_destructive_interference_size
+constexpr size_t hardware_destructive_interference_size = 64;
+constexpr size_t hardware_constructive_interference_size = 64;
+
+}  // namespace std
+
+// https://en.cppreference.com/w/cpp/memory/new/operator_new
+[[nodiscard]] void* operator new(std::size_t count);
+[[nodiscard]] void* operator new[](std::size_t count);
+[[nodiscard]] void* operator new(std::size_t count, std::align_val_t al);
+[[nodiscard]] void* operator new[](std::size_t count, std::align_val_t al);
+[[nodiscard]] void* operator new(std::size_t count, const std::nothrow_t&) noexcept;
+[[nodiscard]] void* operator new[](std::size_t count, const std::nothrow_t&) noexcept;
+[[nodiscard]] void* operator new(std::size_t count, std::align_val_t al, const std::nothrow_t&) noexcept;
+[[nodiscard]] void* operator new[](std::size_t count, std::align_val_t al, const std::nothrow_t&) noexcept;
+
+// https://en.cppreference.com/w/cpp/memory/new/operator_delete
+void operator delete(void* ptr) noexcept;
+void operator delete[](void* ptr) noexcept;
+void operator delete(void* ptr, std::size_t sz) noexcept;
+void operator delete[](void* ptr, std::size_t sz) noexcept;
+void operator delete(void* ptr, std::align_val_t al) noexcept;
+void operator delete[](void* ptr, std::align_val_t al) noexcept;
+void operator delete(void* ptr, std::size_t sz, std::align_val_t al) noexcept;
+void operator delete[](void* ptr, std::size_t sz, std::align_val_t al) noexcept;
+void operator delete(void* ptr, const std::nothrow_t&) noexcept;
+void operator delete[](void* ptr, const std::nothrow_t&) noexcept;
+void operator delete(void* ptr, std::align_val_t al, const std::nothrow_t&) noexcept;
+void operator delete[](void* ptr, std::align_val_t al, const std::nothrow_t&) noexcept;
+
+[[nodiscard]] inline void* operator new(std::size_t, void* p) noexcept { return p; }
+[[nodiscard]] inline void* operator new[](std::size_t, void* p) noexcept { return p; }
+inline void operator delete(void*, void*) noexcept {}
+inline void operator delete[](void*, void*) noexcept {}

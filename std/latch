@@ -1,0 +1,25 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/latch
+
+#include "cstddef"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/thread/latch
+class latch {
+public:
+    static constexpr ptrdiff_t max() noexcept { return -1; }
+    constexpr explicit latch(ptrdiff_t expected) : count_(expected) {}
+    ~latch() = default;
+    latch(const latch&) = delete;
+    latch& operator=(const latch&) = delete;
+    void count_down(ptrdiff_t update = 1) { throw 0; }
+    [[nodiscard]] bool try_wait() const noexcept { throw 0; }
+    void wait() const { throw 0; }
+    void arrive_and_wait(ptrdiff_t update = 1) { throw 0; }
+private:
+    ptrdiff_t count_;
+};
+
+}  // namespace std

@@ -1,0 +1,47 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cstddef
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/types/size_t
+using size_t = decltype(sizeof(0));
+// https://en.cppreference.com/w/cpp/types/ptrdiff_t
+using ptrdiff_t = decltype((char*)0 - (char*)0);
+// https://en.cppreference.com/w/cpp/types/nullptr_t
+using nullptr_t = decltype(nullptr);
+// https://en.cppreference.com/w/cpp/types/max_align_t
+using max_align_t = long double;
+
+// https://en.cppreference.com/w/cpp/types/byte
+enum class byte : unsigned char {};
+
+// https://en.cppreference.com/w/cpp/types/byte/operator_ltltgtgteq
+template<class IntType>
+constexpr byte& operator<<=(byte& b, IntType shift) noexcept { throw 0; }
+template<class IntType>
+constexpr byte operator<<(byte b, IntType shift) noexcept { throw 0; }
+template<class IntType>
+constexpr byte& operator>>=(byte& b, IntType shift) noexcept { throw 0; }
+template<class IntType>
+constexpr byte operator>>(byte b, IntType shift) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/types/byte/operator_logiceq
+constexpr byte& operator|=(byte& l, byte r) noexcept { throw 0; }
+constexpr byte operator|(byte l, byte r) noexcept { throw 0; }
+constexpr byte& operator&=(byte& l, byte r) noexcept { throw 0; }
+constexpr byte operator&(byte l, byte r) noexcept { throw 0; }
+constexpr byte& operator^=(byte& l, byte r) noexcept { throw 0; }
+constexpr byte operator^(byte l, byte r) noexcept { throw 0; }
+constexpr byte operator~(byte b) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/types/byte/to_integer
+template<class IntType>
+constexpr IntType to_integer(byte b) noexcept { throw 0; }
+
+}  // namespace std
+
+// https://en.cppreference.com/w/cpp/types/NULL
+#define NULL nullptr
+// https://en.cppreference.com/w/cpp/types/offsetof
+#define offsetof(type, member) ((std::size_t)&(((type*)0)->member))

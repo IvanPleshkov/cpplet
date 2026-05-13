@@ -1,0 +1,26 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/iostream
+
+#include "ios"
+#include "streambuf"
+#include "istream"
+#include "ostream"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/cin
+extern istream cin;
+// https://en.cppreference.com/w/cpp/io/cout
+extern ostream cout;
+// https://en.cppreference.com/w/cpp/io/cerr
+extern ostream cerr;
+// https://en.cppreference.com/w/cpp/io/clog
+extern ostream clog;
+
+extern wistream wcin;
+extern wostream wcout;
+extern wostream wcerr;
+extern wostream wclog;
+
+}  // namespace std

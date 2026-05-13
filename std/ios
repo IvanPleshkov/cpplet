@@ -1,0 +1,182 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/ios
+
+#include "iosfwd"
+#include "system_error"
+#include "string"
+#include "exception"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/streamoff
+using streamoff = long long;
+// https://en.cppreference.com/w/cpp/io/streamsize
+using streamsize = ptrdiff_t;
+
+// https://en.cppreference.com/w/cpp/io/fpos
+template<class State>
+class fpos {
+    streamoff off;
+public:
+    fpos(streamoff o = 0) : off(o) {}
+    State state() const { throw 0; }
+    void state(State) { throw 0; }
+    operator streamoff() const { return off; }
+    fpos& operator+=(streamoff o) { off += o; return *this; }
+    fpos& operator-=(streamoff o) { off -= o; return *this; }
+    fpos operator+(streamoff o) const { return fpos(off + o); }
+    fpos operator-(streamoff o) const { return fpos(off - o); }
+    streamoff operator-(const fpos& other) const { return off - other.off; }
+    bool operator==(const fpos& other) const { return off == other.off; }
+};
+
+// https://en.cppreference.com/w/cpp/io/ios_base
+class ios_base {
+public:
+    class failure;
+    class Init;
+
+    using fmtflags = int;
+    static constexpr fmtflags boolalpha   = 0x0001;
+    static constexpr fmtflags dec         = 0x0002;
+    static constexpr fmtflags fixed       = 0x0004;
+    static constexpr fmtflags hex         = 0x0008;
+    static constexpr fmtflags internal    = 0x0010;
+    static constexpr fmtflags left        = 0x0020;
+    static constexpr fmtflags oct         = 0x0040;
+    static constexpr fmtflags right       = 0x0080;
+    static constexpr fmtflags scientific  = 0x0100;
+    static constexpr fmtflags showbase    = 0x0200;
+    static constexpr fmtflags showpoint   = 0x0400;
+    static constexpr fmtflags showpos     = 0x0800;
+    static constexpr fmtflags skipws      = 0x1000;
+    static constexpr fmtflags unitbuf     = 0x2000;
+    static constexpr fmtflags uppercase   = 0x4000;
+    static constexpr fmtflags adjustfield = left | right | internal;
+    static constexpr fmtflags basefield   = dec | oct | hex;
+    static constexpr fmtflags floatfield  = scientific | fixed;
+
+    using iostate = int;
+    static constexpr iostate badbit  = 0x01;
+    static constexpr iostate eofbit  = 0x02;
+    static constexpr iostate failbit = 0x04;
+    static constexpr iostate goodbit = 0x00;
+
+    using openmode = int;
+    static constexpr openmode app    = 0x01;
+    static constexpr openmode ate    = 0x02;
+    static constexpr openmode binary = 0x04;
+    static constexpr openmode in     = 0x08;
+    static constexpr openmode out    = 0x10;
+    static constexpr openmode trunc  = 0x20;
+    static constexpr openmode noreplace = 0x40;
+
+    using seekdir = int;
+    static constexpr seekdir beg = 0;
+    static constexpr seekdir cur = 1;
+    static constexpr seekdir end = 2;
+
+    using event_callback = void(*)(int, ios_base&, int);
+
+    fmtflags flags() const { throw 0; }
+    fmtflags flags(fmtflags) { throw 0; }
+    fmtflags setf(fmtflags) { throw 0; }
+    fmtflags setf(fmtflags, fmtflags) { throw 0; }
+    void unsetf(fmtflags) { throw 0; }
+    streamsize precision() const { throw 0; }
+    streamsize precision(streamsize) { throw 0; }
+    streamsize width() const { throw 0; }
+    streamsize width(streamsize) { throw 0; }
+    locale imbue(const locale&);
+    locale getloc() const;
+    static int xalloc() { throw 0; }
+    long& iword(int) { throw 0; }
+    void*& pword(int) { throw 0; }
+    void register_callback(event_callback, int) { throw 0; }
+    static bool sync_with_stdio(bool = true) { throw 0; }
+
+    ios_base(const ios_base&) = delete;
+    ios_base& operator=(const ios_base&) = delete;
+    virtual ~ios_base() = default;
+
+protected:
+    ios_base() = default;
+};
+
+// https://en.cppreference.com/w/cpp/io/ios_base/failure
+class ios_base::failure : public system_error {
+public:
+    explicit failure(const string& msg, const error_code& ec = io_errc::stream);
+    explicit failure(const char* msg, const error_code& ec = io_errc::stream) : system_error(ec, msg) {}
+};
+
+// https://en.cppreference.com/w/cpp/io/io_errc
+enum class io_errc { stream = 1 };
+template<> struct is_error_code_enum<io_errc> : true_type {};
+error_code make_error_code(io_errc) noexcept;
+error_condition make_error_condition(io_errc) noexcept;
+const error_category& iostream_category() noexcept;
+
+ios_base& boolalpha(ios_base&);
+ios_base& noboolalpha(ios_base&);
+ios_base& showbase(ios_base&);
+ios_base& noshowbase(ios_base&);
+ios_base& showpoint(ios_base&);
+ios_base& noshowpoint(ios_base&);
+ios_base& showpos(ios_base&);
+ios_base& noshowpos(ios_base&);
+ios_base& skipws(ios_base&);
+ios_base& noskipws(ios_base&);
+ios_base& uppercase(ios_base&);
+ios_base& nouppercase(ios_base&);
+ios_base& unitbuf(ios_base&);
+ios_base& nounitbuf(ios_base&);
+ios_base& internal(ios_base&);
+ios_base& left(ios_base&);
+ios_base& right(ios_base&);
+ios_base& dec(ios_base&);
+ios_base& hex(ios_base&);
+ios_base& oct(ios_base&);
+ios_base& fixed(ios_base&);
+ios_base& scientific(ios_base&);
+ios_base& hexfloat(ios_base&);
+ios_base& defaultfloat(ios_base&);
+
+// https://en.cppreference.com/w/cpp/io/basic_ios
+template<class CharT, class Traits>
+class basic_ios : public ios_base {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+
+    explicit operator bool() const { throw 0; }
+    bool operator!() const { throw 0; }
+    iostate rdstate() const { throw 0; }
+    void clear(iostate = goodbit) { throw 0; }
+    void setstate(iostate state) { throw 0; }
+    bool good() const { throw 0; }
+    bool eof() const { throw 0; }
+    bool fail() const { throw 0; }
+    bool bad() const { throw 0; }
+    iostate exceptions() const { throw 0; }
+    void exceptions(iostate) { throw 0; }
+    basic_ios(basic_streambuf<CharT, Traits>* sb) { throw 0; }
+    basic_ios() {}
+    virtual ~basic_ios() {}
+    basic_ostream<CharT, Traits>* tie() const { throw 0; }
+    basic_ostream<CharT, Traits>* tie(basic_ostream<CharT, Traits>*) { throw 0; }
+    basic_streambuf<CharT, Traits>* rdbuf() const { throw 0; }
+    basic_streambuf<CharT, Traits>* rdbuf(basic_streambuf<CharT, Traits>*) { throw 0; }
+    basic_ios& copyfmt(const basic_ios&) { throw 0; }
+    char_type fill() const { throw 0; }
+    char_type fill(char_type) { throw 0; }
+    locale imbue(const locale&);
+    char narrow(char_type, char) const { throw 0; }
+    char_type widen(char) const { throw 0; }
+};
+
+}  // namespace std

@@ -1,0 +1,111 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/stacktrace
+
+#include "cstdint"
+#include "string"
+#include "compare"
+#include "iosfwd"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/basic_stacktrace/stacktrace_entry
+class stacktrace_entry {
+public:
+    using native_handle_type = void*;
+    constexpr stacktrace_entry() noexcept = default;
+    constexpr stacktrace_entry(const stacktrace_entry&) noexcept = default;
+    constexpr stacktrace_entry& operator=(const stacktrace_entry&) noexcept = default;
+    ~stacktrace_entry() = default;
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/stacktrace_entry/native_handle
+    constexpr native_handle_type native_handle() const noexcept { return handle_; }
+    constexpr explicit operator bool() const noexcept { return handle_ != nullptr; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/stacktrace_entry/description
+    string description() const { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/stacktrace_entry/source_file
+    string source_file() const { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/stacktrace_entry/source_line
+    uint_least32_t source_line() const { throw 0; }
+    friend constexpr bool operator==(const stacktrace_entry&, const stacktrace_entry&) noexcept = default;
+    friend constexpr strong_ordering operator<=>(const stacktrace_entry&, const stacktrace_entry&) noexcept { throw 0; }
+private:
+    native_handle_type handle_ = nullptr;
+};
+
+// https://en.cppreference.com/w/cpp/utility/basic_stacktrace
+template<class Allocator>
+class basic_stacktrace {
+public:
+    using value_type = stacktrace_entry;
+    using const_reference = const value_type&;
+    using reference = value_type&;
+    using const_iterator = const value_type*;
+    using iterator = const_iterator;
+    using reverse_iterator = const_iterator;
+    using const_reverse_iterator = const_iterator;
+    using difference_type = ptrdiff_t;
+    using size_type = size_t;
+    using allocator_type = Allocator;
+
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/current
+    static basic_stacktrace current(const allocator_type& = allocator_type()) noexcept { throw 0; }
+    static basic_stacktrace current(size_type skip, const allocator_type& = allocator_type()) noexcept { throw 0; }
+    static basic_stacktrace current(size_type skip, size_type max_depth, const allocator_type& = allocator_type()) noexcept { throw 0; }
+
+    basic_stacktrace() noexcept(noexcept(allocator_type())) {}
+    explicit basic_stacktrace(const allocator_type&) noexcept {}
+    basic_stacktrace(const basic_stacktrace&) = default;
+    basic_stacktrace(basic_stacktrace&&) noexcept = default;
+    basic_stacktrace& operator=(const basic_stacktrace&) = default;
+    basic_stacktrace& operator=(basic_stacktrace&&) noexcept = default;
+    ~basic_stacktrace() = default;
+
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/get_allocator
+    allocator_type get_allocator() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/begin
+    const_iterator begin() const noexcept { throw 0; }
+    const_iterator end() const noexcept { throw 0; }
+    const_reverse_iterator rbegin() const noexcept { throw 0; }
+    const_reverse_iterator rend() const noexcept { throw 0; }
+    const_iterator cbegin() const noexcept { throw 0; }
+    const_iterator cend() const noexcept { throw 0; }
+    const_reverse_iterator crbegin() const noexcept { throw 0; }
+    const_reverse_iterator crend() const noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/empty
+    bool empty() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/size
+    size_type size() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/max_size
+    size_type max_size() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/operator_at
+    const_reference operator[](size_type) const { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/at
+    const_reference at(size_type) const { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/basic_stacktrace/swap
+    void swap(basic_stacktrace&) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/basic_stacktrace
+using stacktrace = basic_stacktrace<allocator<stacktrace_entry>>;
+
+template<class Allocator>
+void swap(basic_stacktrace<Allocator>& a, basic_stacktrace<Allocator>& b) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/basic_stacktrace/to_string
+string to_string(const stacktrace_entry& f) { throw 0; }
+template<class Allocator>
+string to_string(const basic_stacktrace<Allocator>& st) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/basic_stacktrace/operator_ltlt
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const stacktrace_entry& f);
+template<class CharT, class Traits, class Allocator>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const basic_stacktrace<Allocator>& st);
+
+// https://en.cppreference.com/w/cpp/utility/hash
+template<class T> struct hash;
+template<> struct hash<stacktrace_entry> { size_t operator()(const stacktrace_entry& f) const noexcept { throw 0; } };
+template<class Allocator> struct hash<basic_stacktrace<Allocator>> { size_t operator()(const basic_stacktrace<Allocator>& s) const noexcept { throw 0; } };
+
+}  // namespace std

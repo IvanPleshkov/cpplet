@@ -1,0 +1,92 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cstdlib
+
+#include "cstddef"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/numeric/math/div
+struct div_t   { int quot; int rem; };
+struct ldiv_t  { long quot; long rem; };
+struct lldiv_t { long long quot; long long rem; };
+
+// https://en.cppreference.com/w/cpp/utility/program/abort
+[[noreturn]] void abort() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/exit
+[[noreturn]] void exit(int status) { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/_Exit
+[[noreturn]] void _Exit(int status) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/quick_exit
+[[noreturn]] void quick_exit(int status) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/atexit
+int atexit(void (*func)()) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/at_quick_exit
+int at_quick_exit(void (*func)()) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/getenv
+char* getenv(const char* name) { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/system
+int system(const char* command) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/c/malloc
+void* malloc(size_t size) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/c/calloc
+void* calloc(size_t num, size_t size) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/c/realloc
+void* realloc(void* ptr, size_t new_size) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/c/free
+void free(void* ptr) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/c/aligned_alloc
+void* aligned_alloc(size_t alignment, size_t size) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/string/byte/atof
+double atof(const char* str) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/atoi
+int atoi(const char* str) { throw 0; }
+long atol(const char* str) { throw 0; }
+long long atoll(const char* str) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strtof
+double strtod(const char* str, char** str_end) { throw 0; }
+float strtof(const char* str, char** str_end) { throw 0; }
+long double strtold(const char* str, char** str_end) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strtol
+long strtol(const char* str, char** str_end, int base) { throw 0; }
+long long strtoll(const char* str, char** str_end, int base) { throw 0; }
+unsigned long strtoul(const char* str, char** str_end, int base) { throw 0; }
+unsigned long long strtoull(const char* str, char** str_end, int base) { throw 0; }
+
+int mblen(const char* s, size_t n) { throw 0; }
+int mbtowc(wchar_t* pwc, const char* s, size_t n) { throw 0; }
+int wctomb(char* s, wchar_t wc) { throw 0; }
+size_t mbstowcs(wchar_t* dst, const char* src, size_t len) { throw 0; }
+size_t wcstombs(char* dst, const wchar_t* src, size_t len) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/random/rand
+int rand() { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/random/srand
+void srand(unsigned seed) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/bsearch
+void* bsearch(const void* key, const void* base, size_t num, size_t size, int (*compar)(const void*, const void*)) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/qsort
+void qsort(void* base, size_t num, size_t size, int (*compar)(const void*, const void*)) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/numeric/math/abs
+int abs(int) noexcept { throw 0; }
+long abs(long) noexcept { throw 0; }
+long long abs(long long) noexcept { throw 0; }
+long labs(long) noexcept { throw 0; }
+long long llabs(long long) noexcept { throw 0; }
+div_t div(int, int) noexcept { throw 0; }
+ldiv_t div(long, long) noexcept { throw 0; }
+lldiv_t div(long long, long long) noexcept { throw 0; }
+ldiv_t ldiv(long, long) noexcept { throw 0; }
+lldiv_t lldiv(long long, long long) noexcept { throw 0; }
+
+}  // namespace std
+
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
+#define MB_CUR_MAX   4
+#define RAND_MAX     2147483647
+#define NULL nullptr

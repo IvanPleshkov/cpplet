@@ -1,0 +1,25 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/barrier
+
+#include "cstddef"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/thread/barrier
+template<class CompletionFunction = void>
+class barrier {
+public:
+    using arrival_token = void*;
+    static constexpr ptrdiff_t max() noexcept { return -1; }
+    constexpr explicit barrier(ptrdiff_t expected, CompletionFunction f = CompletionFunction()) {}
+    ~barrier() = default;
+    barrier(const barrier&) = delete;
+    barrier& operator=(const barrier&) = delete;
+    [[nodiscard]] arrival_token arrive(ptrdiff_t update = 1) { throw 0; }
+    void wait(arrival_token&&) const { throw 0; }
+    void arrive_and_wait() { throw 0; }
+    void arrive_and_drop() { throw 0; }
+};
+
+}  // namespace std

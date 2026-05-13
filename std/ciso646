@@ -1,0 +1,4 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/ciso646
+// This header is empty in C++. Alternative operator tokens are keywords.

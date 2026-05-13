@@ -1,0 +1,51 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/iomanip
+
+#include "ios"
+#include "string"
+
+namespace std {
+
+struct __resetiosflags { ios_base::fmtflags mask; };
+struct __setiosflags { ios_base::fmtflags mask; };
+struct __setbase { int base; };
+struct __setfill_c { char c; };
+template<class CharT> struct __setfill { CharT c; };
+struct __setprecision { int n; };
+struct __setw { int n; };
+
+// https://en.cppreference.com/w/cpp/io/manip/resetiosflags
+inline __resetiosflags resetiosflags(ios_base::fmtflags mask) { return {mask}; }
+// https://en.cppreference.com/w/cpp/io/manip/setiosflags
+inline __setiosflags setiosflags(ios_base::fmtflags mask) { return {mask}; }
+// https://en.cppreference.com/w/cpp/io/manip/setbase
+inline __setbase setbase(int base) { return {base}; }
+// https://en.cppreference.com/w/cpp/io/manip/setfill
+template<class CharT> __setfill<CharT> setfill(CharT c) { return {c}; }
+// https://en.cppreference.com/w/cpp/io/manip/setprecision
+inline __setprecision setprecision(int n) { return {n}; }
+// https://en.cppreference.com/w/cpp/io/manip/setw
+inline __setw setw(int n) { return {n}; }
+
+// https://en.cppreference.com/w/cpp/io/manip/get_money
+template<class MoneyT> auto get_money(MoneyT& mon, bool intl = false) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/manip/put_money
+template<class MoneyT> auto put_money(const MoneyT& mon, bool intl = false) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/manip/get_time
+template<class CharT> auto get_time(struct tm* tmb, const CharT* fmt) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/manip/put_time
+template<class CharT> auto put_time(const struct tm* tmb, const CharT* fmt) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/manip/quoted
+template<class CharT> auto quoted(const CharT* s, CharT delim = CharT('"'), CharT escape = CharT('\\')) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+auto quoted(const basic_string<CharT, Traits, Allocator>& s, CharT delim = CharT('"'), CharT escape = CharT('\\')) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+auto quoted(basic_string<CharT, Traits, Allocator>& s, CharT delim = CharT('"'), CharT escape = CharT('\\')) { throw 0; }
+template<class CharT, class Traits>
+auto quoted(basic_string_view<CharT, Traits> s, CharT delim = CharT('"'), CharT escape = CharT('\\')) { throw 0; }
+
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __setw&) { throw 0; }
+
+}  // namespace std

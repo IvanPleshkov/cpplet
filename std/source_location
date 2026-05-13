@@ -1,0 +1,41 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/source_location
+
+#include "cstdint"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/source_location
+struct source_location {
+    // https://en.cppreference.com/w/cpp/utility/source_location/current
+    static consteval source_location current(
+        const char* file = __builtin_FILE(),
+        const char* function = __builtin_FUNCTION(),
+        uint_least32_t line = __builtin_LINE(),
+        uint_least32_t column = 0
+    ) noexcept {
+        source_location loc;
+        loc.file_ = file;
+        loc.function_ = function;
+        loc.line_ = line;
+        loc.column_ = column;
+        return loc;
+    }
+    constexpr source_location() noexcept = default;
+    // https://en.cppreference.com/w/cpp/utility/source_location/line
+    constexpr uint_least32_t line() const noexcept { return line_; }
+    // https://en.cppreference.com/w/cpp/utility/source_location/column
+    constexpr uint_least32_t column() const noexcept { return column_; }
+    // https://en.cppreference.com/w/cpp/utility/source_location/file_name
+    constexpr const char* file_name() const noexcept { return file_; }
+    // https://en.cppreference.com/w/cpp/utility/source_location/function_name
+    constexpr const char* function_name() const noexcept { return function_; }
+
+    const char* file_ = "";
+    const char* function_ = "";
+    uint_least32_t line_ = 0;
+    uint_least32_t column_ = 0;
+};
+
+}  // namespace std

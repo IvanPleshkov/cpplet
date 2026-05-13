@@ -1,0 +1,90 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cwchar
+
+#include "cstddef"
+#include "cstdio"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/string/multibyte/mbstate_t
+using mbstate_t = int;
+// https://en.cppreference.com/w/cpp/string/wide
+using wint_t = unsigned int;
+
+struct tm;
+
+#define WEOF ((std::wint_t)-1)
+
+int fwprintf(FILE* stream, const wchar_t* format, ...) { throw 0; }
+int fwscanf(FILE* stream, const wchar_t* format, ...) { throw 0; }
+int swprintf(wchar_t* buffer, size_t bufsz, const wchar_t* format, ...) { throw 0; }
+int swscanf(const wchar_t* buffer, const wchar_t* format, ...) { throw 0; }
+int vfwprintf(FILE* stream, const wchar_t* format, va_list vlist) { throw 0; }
+int vfwscanf(FILE* stream, const wchar_t* format, va_list vlist) { throw 0; }
+int vswprintf(wchar_t* buffer, size_t bufsz, const wchar_t* format, va_list vlist) { throw 0; }
+int vswscanf(const wchar_t* buffer, const wchar_t* format, va_list vlist) { throw 0; }
+int vwprintf(const wchar_t* format, va_list vlist) { throw 0; }
+int vwscanf(const wchar_t* format, va_list vlist) { throw 0; }
+int wprintf(const wchar_t* format, ...) { throw 0; }
+int wscanf(const wchar_t* format, ...) { throw 0; }
+
+wint_t fgetwc(FILE* stream) { throw 0; }
+wchar_t* fgetws(wchar_t* str, int count, FILE* stream) { throw 0; }
+wint_t fputwc(wchar_t ch, FILE* stream) { throw 0; }
+int fputws(const wchar_t* str, FILE* stream) { throw 0; }
+wint_t getwc(FILE* stream) { throw 0; }
+wint_t getwchar() { throw 0; }
+wint_t putwc(wchar_t ch, FILE* stream) { throw 0; }
+wint_t putwchar(wchar_t ch) { throw 0; }
+wint_t ungetwc(wint_t ch, FILE* stream) { throw 0; }
+int fwide(FILE* stream, int mode) { throw 0; }
+
+double wcstod(const wchar_t* str, wchar_t** str_end) { throw 0; }
+float wcstof(const wchar_t* str, wchar_t** str_end) { throw 0; }
+long double wcstold(const wchar_t* str, wchar_t** str_end) { throw 0; }
+long wcstol(const wchar_t* str, wchar_t** str_end, int base) { throw 0; }
+long long wcstoll(const wchar_t* str, wchar_t** str_end, int base) { throw 0; }
+unsigned long wcstoul(const wchar_t* str, wchar_t** str_end, int base) { throw 0; }
+unsigned long long wcstoull(const wchar_t* str, wchar_t** str_end, int base) { throw 0; }
+
+wchar_t* wcscpy(wchar_t* dest, const wchar_t* src) { throw 0; }
+wchar_t* wcsncpy(wchar_t* dest, const wchar_t* src, size_t count) { throw 0; }
+wchar_t* wcscat(wchar_t* dest, const wchar_t* src) { throw 0; }
+wchar_t* wcsncat(wchar_t* dest, const wchar_t* src, size_t count) { throw 0; }
+size_t wcsxfrm(wchar_t* dest, const wchar_t* src, size_t count) { throw 0; }
+
+size_t wcslen(const wchar_t* str) { throw 0; }
+int wcscmp(const wchar_t* lhs, const wchar_t* rhs) { throw 0; }
+int wcsncmp(const wchar_t* lhs, const wchar_t* rhs, size_t count) { throw 0; }
+int wcscoll(const wchar_t* lhs, const wchar_t* rhs) { throw 0; }
+const wchar_t* wcschr(const wchar_t*, wchar_t) { throw 0; }
+wchar_t* wcschr(wchar_t*, wchar_t) { throw 0; }
+const wchar_t* wcsrchr(const wchar_t*, wchar_t) { throw 0; }
+wchar_t* wcsrchr(wchar_t*, wchar_t) { throw 0; }
+size_t wcsspn(const wchar_t*, const wchar_t*) { throw 0; }
+size_t wcscspn(const wchar_t*, const wchar_t*) { throw 0; }
+const wchar_t* wcspbrk(const wchar_t*, const wchar_t*) { throw 0; }
+wchar_t* wcspbrk(wchar_t*, const wchar_t*) { throw 0; }
+const wchar_t* wcsstr(const wchar_t*, const wchar_t*) { throw 0; }
+wchar_t* wcsstr(wchar_t*, const wchar_t*) { throw 0; }
+wchar_t* wcstok(wchar_t* str, const wchar_t* delim, wchar_t** ptr) { throw 0; }
+
+const wchar_t* wmemchr(const wchar_t*, wchar_t, size_t) { throw 0; }
+wchar_t* wmemchr(wchar_t*, wchar_t, size_t) { throw 0; }
+int wmemcmp(const wchar_t* lhs, const wchar_t* rhs, size_t count) { throw 0; }
+wchar_t* wmemset(wchar_t* dest, wchar_t ch, size_t count) { throw 0; }
+wchar_t* wmemcpy(wchar_t* dest, const wchar_t* src, size_t count) { throw 0; }
+wchar_t* wmemmove(wchar_t* dest, const wchar_t* src, size_t count) { throw 0; }
+
+size_t wcsftime(wchar_t* str, size_t count, const wchar_t* format, const tm* time) { throw 0; }
+size_t mbrlen(const char* s, size_t n, mbstate_t* ps) { throw 0; }
+size_t mbrtowc(wchar_t* pwc, const char* s, size_t n, mbstate_t* ps) { throw 0; }
+size_t wcrtomb(char* s, wchar_t wc, mbstate_t* ps) { throw 0; }
+int mbsinit(const mbstate_t* ps) { throw 0; }
+size_t mbsrtowcs(wchar_t* dst, const char** src, size_t len, mbstate_t* ps) { throw 0; }
+size_t wcsrtombs(char* dst, const wchar_t** src, size_t len, mbstate_t* ps) { throw 0; }
+int btowc(int c) { throw 0; }
+int wctob(wint_t c) { throw 0; }
+
+}  // namespace std

@@ -1,0 +1,199 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/utility
+
+#include "cstddef"
+#include "type_traits"
+#include "initializer_list"
+#include "compare"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/move
+template<class T>
+constexpr remove_reference_t<T>&& move(T&& t) noexcept {
+    return static_cast<remove_reference_t<T>&&>(t);
+}
+
+// https://en.cppreference.com/w/cpp/utility/forward
+template<class T>
+constexpr T&& forward(remove_reference_t<T>& t) noexcept {
+    return static_cast<T&&>(t);
+}
+template<class T>
+constexpr T&& forward(remove_reference_t<T>&& t) noexcept {
+    return static_cast<T&&>(t);
+}
+
+// https://en.cppreference.com/w/cpp/utility/exchange
+template<class T, class U = T>
+constexpr T exchange(T& obj, U&& new_value) {
+    T old_value = static_cast<T&&>(obj);
+    obj = static_cast<U&&>(new_value);
+    return old_value;
+}
+
+// https://en.cppreference.com/w/cpp/algorithm/swap
+template<class T>
+constexpr void swap(T& a, T& b) noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_move_assignable_v<T>) {
+    T tmp = static_cast<T&&>(a);
+    a = static_cast<T&&>(b);
+    b = static_cast<T&&>(tmp);
+}
+
+template<class T, size_t N>
+constexpr void swap(T (&a)[N], T (&b)[N]) noexcept(is_nothrow_swappable_v<T>) {
+    for (size_t i = 0; i < N; ++i) swap(a[i], b[i]);
+}
+
+template<class T, class U = T>
+constexpr T exchange(T& obj, U&& new_value) noexcept;
+
+// https://en.cppreference.com/w/cpp/utility/as_const
+template<class T>
+constexpr add_const_t<T>& as_const(T& t) noexcept { return t; }
+template<class T> void as_const(const T&&) = delete;
+
+// https://en.cppreference.com/w/cpp/utility/declval
+template<class T>
+typename add_rvalue_reference<T>::type declval() noexcept;
+
+// https://en.cppreference.com/w/cpp/utility/to_underlying
+template<class Enum>
+constexpr underlying_type_t<Enum> to_underlying(Enum e) noexcept {
+    return static_cast<underlying_type_t<Enum>>(e);
+}
+
+// https://en.cppreference.com/w/cpp/memory/addressof
+template<class T> constexpr T* addressof(T& r) noexcept { return __builtin_addressof(r); }
+template<class T> const T* addressof(const T&&) = delete;
+
+// https://en.cppreference.com/w/cpp/types/is_swappable
+template<class T> struct is_swappable : true_type {};
+template<class T> struct is_nothrow_swappable : true_type {};
+template<class T> constexpr bool is_swappable_v = is_swappable<T>::value;
+template<class T> constexpr bool is_nothrow_swappable_v = is_nothrow_swappable<T>::value;
+
+template<class T, class U> struct is_swappable_with : true_type {};
+template<class T, class U> struct is_nothrow_swappable_with : true_type {};
+template<class T, class U> constexpr bool is_swappable_with_v = is_swappable_with<T, U>::value;
+template<class T, class U> constexpr bool is_nothrow_swappable_with_v = is_nothrow_swappable_with<T, U>::value;
+
+// https://en.cppreference.com/w/cpp/utility/forward_like
+template<bool C, class T, class U> constexpr auto&& forward_like(U&& x) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/intcmp
+constexpr int cmp_equal(auto t, auto u) noexcept { return t == u; }
+constexpr int cmp_not_equal(auto t, auto u) noexcept { return t != u; }
+constexpr int cmp_less(auto t, auto u) noexcept { return t < u; }
+constexpr int cmp_greater(auto t, auto u) noexcept { return t > u; }
+constexpr int cmp_less_equal(auto t, auto u) noexcept { return t <= u; }
+constexpr int cmp_greater_equal(auto t, auto u) noexcept { return t >= u; }
+// https://en.cppreference.com/w/cpp/utility/in_range
+template<class R, class T> constexpr bool in_range(T t) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/piecewise_construct_t
+struct piecewise_construct_t { explicit piecewise_construct_t() = default; };
+// https://en.cppreference.com/w/cpp/utility/piecewise_construct
+inline constexpr piecewise_construct_t piecewise_construct{};
+
+// https://en.cppreference.com/w/cpp/utility/in_place
+struct in_place_t { explicit in_place_t() = default; };
+inline constexpr in_place_t in_place{};
+template<class T> struct in_place_type_t { explicit in_place_type_t() = default; };
+template<class T> inline constexpr in_place_type_t<T> in_place_type{};
+template<size_t I> struct in_place_index_t { explicit in_place_index_t() = default; };
+template<size_t I> inline constexpr in_place_index_t<I> in_place_index{};
+
+// https://en.cppreference.com/w/cpp/utility/nontype_t
+struct nontype_t {};
+template<auto V> struct nontype_t_impl {};
+
+template<class... T> class tuple;
+
+// https://en.cppreference.com/w/cpp/utility/pair
+template<class T1, class T2>
+struct pair {
+    using first_type = T1;
+    using second_type = T2;
+    T1 first;
+    T2 second;
+
+    constexpr pair() : first(), second() {}
+    constexpr pair(const T1& x, const T2& y) : first(x), second(y) {}
+    template<class U1, class U2>
+    constexpr pair(U1&& x, U2&& y) : first(static_cast<U1&&>(x)), second(static_cast<U2&&>(y)) {}
+    template<class U1, class U2>
+    constexpr pair(const pair<U1, U2>& p) : first(p.first), second(p.second) {}
+    template<class U1, class U2>
+    constexpr pair(pair<U1, U2>&& p) : first(static_cast<U1&&>(p.first)), second(static_cast<U2&&>(p.second)) {}
+    pair(const pair&) = default;
+    pair(pair&&) = default;
+
+    // https://en.cppreference.com/w/cpp/utility/pair/operator%3D
+    constexpr pair& operator=(const pair& p) { first = p.first; second = p.second; return *this; }
+    constexpr pair& operator=(pair&& p) noexcept { first = static_cast<T1&&>(p.first); second = static_cast<T2&&>(p.second); return *this; }
+    template<class U1, class U2>
+    constexpr pair& operator=(const pair<U1, U2>& p) { first = p.first; second = p.second; return *this; }
+    template<class U1, class U2>
+    constexpr pair& operator=(pair<U1, U2>&& p) { first = static_cast<U1&&>(p.first); second = static_cast<U2&&>(p.second); return *this; }
+
+    // https://en.cppreference.com/w/cpp/utility/pair/swap
+    constexpr void swap(pair& p) noexcept { std::swap(first, p.first); std::swap(second, p.second); }
+};
+
+template<class T1, class T2>
+pair(T1, T2) -> pair<T1, T2>;
+
+// https://en.cppreference.com/w/cpp/utility/pair/operator_cmp
+template<class T1, class T2>
+constexpr bool operator==(const pair<T1, T2>& x, const pair<T1, T2>& y) { return x.first == y.first && x.second == y.second; }
+template<class T1, class T2>
+constexpr auto operator<=>(const pair<T1, T2>& x, const pair<T1, T2>& y) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/pair/make_pair
+template<class T1, class T2>
+constexpr pair<decay_t<T1>, decay_t<T2>> make_pair(T1&& t, T2&& u) {
+    return pair<decay_t<T1>, decay_t<T2>>(static_cast<T1&&>(t), static_cast<T2&&>(u));
+}
+
+template<class T1, class T2>
+constexpr void swap(pair<T1, T2>& x, pair<T1, T2>& y) noexcept { x.swap(y); }
+
+// https://en.cppreference.com/w/cpp/utility/tuple_size
+template<class T> struct tuple_size;
+template<class T1, class T2> struct tuple_size<pair<T1, T2>> : integral_constant<size_t, 2> {};
+// https://en.cppreference.com/w/cpp/utility/tuple_element
+template<size_t I, class T> struct tuple_element;
+template<class T1, class T2> struct tuple_element<0, pair<T1, T2>> { using type = T1; };
+template<class T1, class T2> struct tuple_element<1, pair<T1, T2>> { using type = T2; };
+template<size_t I, class T> using tuple_element_t = typename tuple_element<I, T>::type;
+
+// https://en.cppreference.com/w/cpp/utility/pair/get
+template<size_t I, class T1, class T2>
+constexpr tuple_element_t<I, pair<T1, T2>>& get(pair<T1, T2>& p) noexcept { if constexpr (I == 0) return p.first; else return p.second; }
+template<size_t I, class T1, class T2>
+constexpr const tuple_element_t<I, pair<T1, T2>>& get(const pair<T1, T2>& p) noexcept { if constexpr (I == 0) return p.first; else return p.second; }
+template<size_t I, class T1, class T2>
+constexpr tuple_element_t<I, pair<T1, T2>>&& get(pair<T1, T2>&& p) noexcept { if constexpr (I == 0) return static_cast<T1&&>(p.first); else return static_cast<T2&&>(p.second); }
+template<size_t I, class T1, class T2>
+constexpr const tuple_element_t<I, pair<T1, T2>>&& get(const pair<T1, T2>&& p) noexcept { throw 0; }
+
+template<class T, class U, class V>
+constexpr T& get(pair<U, V>& p) noexcept { throw 0; }
+template<class T, class U, class V>
+constexpr const T& get(const pair<U, V>& p) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/integer_sequence
+template<size_t... I> struct index_sequence {};
+template<size_t N> struct __make_index_sequence_impl;
+template<class T, T... I> struct integer_sequence { using value_type = T; static constexpr size_t size() noexcept { return sizeof...(I); } };
+template<size_t... I> using __index_sequence = index_sequence<I...>;
+template<class T, T N> using make_integer_sequence = __make_integer_seq<integer_sequence, T, N>;
+template<size_t N> using make_index_sequence = make_integer_sequence<size_t, N>;
+template<class... T> using index_sequence_for = make_index_sequence<sizeof...(T)>;
+
+// https://en.cppreference.com/w/cpp/utility/unreachable
+[[noreturn]] inline void unreachable() { __builtin_unreachable(); }
+
+}  // namespace std

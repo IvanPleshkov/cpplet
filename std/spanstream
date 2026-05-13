@@ -1,0 +1,73 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/spanstream
+
+#include "ios"
+#include "istream"
+#include "ostream"
+#include "streambuf"
+#include "span"
+#include "string_view"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/basic_spanbuf
+template<class CharT, class Traits>
+class basic_spanbuf : public basic_streambuf<CharT, Traits> {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+
+    basic_spanbuf() : basic_spanbuf(ios_base::in | ios_base::out) {}
+    explicit basic_spanbuf(ios_base::openmode) {}
+    explicit basic_spanbuf(span<CharT>, ios_base::openmode = ios_base::in | ios_base::out) {}
+    basic_spanbuf(const basic_spanbuf&) = delete;
+    basic_spanbuf(basic_spanbuf&&) { throw 0; }
+    basic_spanbuf& operator=(const basic_spanbuf&) = delete;
+    basic_spanbuf& operator=(basic_spanbuf&&) { throw 0; }
+    void swap(basic_spanbuf&) { throw 0; }
+    span<CharT> span() const noexcept { throw 0; }
+    void span(std::span<CharT>) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_ispanstream
+template<class CharT, class Traits>
+class basic_ispanstream : public basic_istream<CharT, Traits> {
+public:
+    basic_ispanstream(span<CharT>, ios_base::openmode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) {}
+    template<class ROS> explicit basic_ispanstream(ROS&&) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    basic_ispanstream(const basic_ispanstream&) = delete;
+    basic_ispanstream(basic_ispanstream&&) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    basic_spanbuf<CharT, Traits>* rdbuf() const noexcept { throw 0; }
+    std::span<const CharT> span() const noexcept { throw 0; }
+    void span(std::span<CharT>) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_ospanstream
+template<class CharT, class Traits>
+class basic_ospanstream : public basic_ostream<CharT, Traits> {
+public:
+    basic_ospanstream(span<CharT>, ios_base::openmode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) {}
+    basic_ospanstream(const basic_ospanstream&) = delete;
+    basic_ospanstream(basic_ospanstream&&) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_spanbuf<CharT, Traits>* rdbuf() const noexcept { throw 0; }
+    std::span<CharT> span() const noexcept { throw 0; }
+    void span(std::span<CharT>) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_spanstream
+template<class CharT, class Traits>
+class basic_spanstream : public basic_iostream<CharT, Traits> {
+public:
+    explicit basic_spanstream(span<CharT>, ios_base::openmode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) {}
+    basic_spanstream(const basic_spanstream&) = delete;
+    basic_spanstream(basic_spanstream&&) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_spanbuf<CharT, Traits>* rdbuf() const noexcept { throw 0; }
+    std::span<CharT> span() const noexcept { throw 0; }
+    void span(std::span<CharT>) noexcept { throw 0; }
+};
+
+}  // namespace std

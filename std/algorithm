@@ -1,0 +1,288 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/algorithm
+
+#include "iterator"
+#include "functional"
+#include "utility"
+#include "initializer_list"
+#include "type_traits"
+
+namespace std {
+
+template<class T> struct pair;
+
+template<class T, class Proj = identity, class Comp = ranges::less>
+struct min_max_result { T min; T max; };
+template<class I1, class I2 = I1> struct in_in_result { I1 in1; I2 in2; };
+template<class I, class O> struct in_out_result { I in; O out; };
+template<class I, class O1, class O2> struct in_out_out_result { I in; O1 out1; O2 out2; };
+template<class I1, class I2, class O> struct in_in_out_result { I1 in1; I2 in2; O out; };
+template<class I, class F> struct in_fun_result { I in; F fun; };
+
+namespace ranges {
+template<class I, class F> using for_each_result = in_fun_result<I, F>;
+template<class I, class F> using for_each_n_result = in_fun_result<I, F>;
+template<class I1, class I2> using mismatch_result = in_in_result<I1, I2>;
+template<class I, class O> using copy_result = in_out_result<I, O>;
+template<class I, class O> using copy_n_result = in_out_result<I, O>;
+template<class I, class O> using copy_if_result = in_out_result<I, O>;
+template<class I1, class I2> using copy_backward_result = in_out_result<I1, I2>;
+template<class I, class O> using move_result = in_out_result<I, O>;
+template<class I1, class I2> using move_backward_result = in_out_result<I1, I2>;
+template<class I1, class I2> using swap_ranges_result = in_in_result<I1, I2>;
+template<class I, class O> using unary_transform_result = in_out_result<I, O>;
+template<class I1, class I2, class O> using binary_transform_result = in_in_out_result<I1, I2, O>;
+template<class I, class O> using replace_copy_result = in_out_result<I, O>;
+template<class I, class O> using replace_copy_if_result = in_out_result<I, O>;
+template<class I, class O> using remove_copy_result = in_out_result<I, O>;
+template<class I, class O> using remove_copy_if_result = in_out_result<I, O>;
+template<class I, class O> using unique_copy_result = in_out_result<I, O>;
+template<class I, class O> using reverse_copy_result = in_out_result<I, O>;
+template<class I, class O> using rotate_copy_result = in_out_result<I, O>;
+template<class I, class O> using partial_sort_copy_result = in_out_result<I, O>;
+template<class I, class O1, class O2> using partition_copy_result = in_out_out_result<I, O1, O2>;
+template<class I1, class I2, class O> using merge_result = in_in_out_result<I1, I2, O>;
+template<class I1, class I2, class O> using set_union_result = in_in_out_result<I1, I2, O>;
+template<class I1, class I2, class O> using set_intersection_result = in_in_out_result<I1, I2, O>;
+template<class I, class O> using set_difference_result = in_out_result<I, O>;
+template<class I1, class I2, class O> using set_symmetric_difference_result = in_in_out_result<I1, I2, O>;
+template<class T> using min_max_result = std::min_max_result<T>;
+template<class T> using minmax_result = std::min_max_result<T>;
+template<class I> using minmax_element_result = std::min_max_result<I>;
+template<class I> using next_permutation_result = in_fun_result<I, bool>;
+template<class I> using prev_permutation_result = in_fun_result<I, bool>;
+}
+
+// https://en.cppreference.com/w/cpp/algorithm/find
+template<class InputIt, class T> constexpr InputIt find(InputIt, InputIt, const T&) { throw 0; }
+template<class InputIt, class UnaryPredicate> constexpr InputIt find_if(InputIt, InputIt, UnaryPredicate) { throw 0; }
+template<class InputIt, class UnaryPredicate> constexpr InputIt find_if_not(InputIt, InputIt, UnaryPredicate) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/find_end
+template<class ForwardIt1, class ForwardIt2> constexpr ForwardIt1 find_end(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2) { throw 0; }
+template<class ForwardIt1, class ForwardIt2, class BinaryPred> constexpr ForwardIt1 find_end(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2, BinaryPred) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/find_first_of
+template<class InputIt, class ForwardIt> constexpr InputIt find_first_of(InputIt, InputIt, ForwardIt, ForwardIt) { throw 0; }
+template<class InputIt, class ForwardIt, class BinaryPred> constexpr InputIt find_first_of(InputIt, InputIt, ForwardIt, ForwardIt, BinaryPred) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/adjacent_find
+template<class ForwardIt> constexpr ForwardIt adjacent_find(ForwardIt, ForwardIt) { throw 0; }
+template<class ForwardIt, class BinaryPred> constexpr ForwardIt adjacent_find(ForwardIt, ForwardIt, BinaryPred) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/count
+template<class InputIt, class T> constexpr typename iterator_traits<InputIt>::difference_type count(InputIt, InputIt, const T&) { throw 0; }
+template<class InputIt, class UnaryPredicate> constexpr typename iterator_traits<InputIt>::difference_type count_if(InputIt, InputIt, UnaryPredicate) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/mismatch
+template<class InputIt1, class InputIt2> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1, InputIt1, InputIt2) { throw 0; }
+template<class InputIt1, class InputIt2> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/equal
+template<class InputIt1, class InputIt2> constexpr bool equal(InputIt1, InputIt1, InputIt2) { throw 0; }
+template<class InputIt1, class InputIt2> constexpr bool equal(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/search
+template<class ForwardIt1, class ForwardIt2> constexpr ForwardIt1 search(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/search_n
+template<class ForwardIt, class Size, class T> constexpr ForwardIt search_n(ForwardIt, ForwardIt, Size, const T&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/for_each
+template<class InputIt, class UnaryFunction> constexpr UnaryFunction for_each(InputIt, InputIt, UnaryFunction) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/for_each_n
+template<class InputIt, class Size, class UnaryFunction> constexpr InputIt for_each_n(InputIt, Size, UnaryFunction) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/copy
+template<class InputIt, class OutputIt> constexpr OutputIt copy(InputIt, InputIt, OutputIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/copy_n
+template<class InputIt, class Size, class OutputIt> constexpr OutputIt copy_n(InputIt, Size, OutputIt) { throw 0; }
+template<class InputIt, class OutputIt, class UnaryPredicate> constexpr OutputIt copy_if(InputIt, InputIt, OutputIt, UnaryPredicate) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/copy_backward
+template<class BidirIt1, class BidirIt2> constexpr BidirIt2 copy_backward(BidirIt1, BidirIt1, BidirIt2) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/move
+template<class InputIt, class OutputIt> constexpr OutputIt move(InputIt, InputIt, OutputIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/move_backward
+template<class BidirIt1, class BidirIt2> constexpr BidirIt2 move_backward(BidirIt1, BidirIt1, BidirIt2) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/fill
+template<class ForwardIt, class T> constexpr void fill(ForwardIt, ForwardIt, const T&) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/fill_n
+template<class OutputIt, class Size, class T> constexpr OutputIt fill_n(OutputIt, Size, const T&) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/generate
+template<class ForwardIt, class Generator> constexpr void generate(ForwardIt, ForwardIt, Generator) { throw 0; }
+template<class OutputIt, class Size, class Generator> constexpr OutputIt generate_n(OutputIt, Size, Generator) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/transform
+template<class InputIt, class OutputIt, class UnaryOperation> constexpr OutputIt transform(InputIt, InputIt, OutputIt, UnaryOperation) { throw 0; }
+template<class InputIt1, class InputIt2, class OutputIt, class BinaryOperation> constexpr OutputIt transform(InputIt1, InputIt1, InputIt2, OutputIt, BinaryOperation) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/replace
+template<class ForwardIt, class T> constexpr void replace(ForwardIt, ForwardIt, const T&, const T&) { throw 0; }
+template<class ForwardIt, class UnaryPredicate, class T> constexpr void replace_if(ForwardIt, ForwardIt, UnaryPredicate, const T&) { throw 0; }
+template<class InputIt, class OutputIt, class T> constexpr OutputIt replace_copy(InputIt, InputIt, OutputIt, const T&, const T&) { throw 0; }
+template<class InputIt, class OutputIt, class UnaryPredicate, class T> constexpr OutputIt replace_copy_if(InputIt, InputIt, OutputIt, UnaryPredicate, const T&) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/remove
+template<class ForwardIt, class T> constexpr ForwardIt remove(ForwardIt, ForwardIt, const T&) { throw 0; }
+template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt remove_if(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
+template<class InputIt, class OutputIt, class T> constexpr OutputIt remove_copy(InputIt, InputIt, OutputIt, const T&) { throw 0; }
+template<class InputIt, class OutputIt, class UnaryPredicate> constexpr OutputIt remove_copy_if(InputIt, InputIt, OutputIt, UnaryPredicate) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/unique
+template<class ForwardIt> constexpr ForwardIt unique(ForwardIt, ForwardIt) { throw 0; }
+template<class ForwardIt, class BinaryPredicate> constexpr ForwardIt unique(ForwardIt, ForwardIt, BinaryPredicate) { throw 0; }
+template<class InputIt, class OutputIt> constexpr OutputIt unique_copy(InputIt, InputIt, OutputIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/reverse
+template<class BidirIt> constexpr void reverse(BidirIt, BidirIt) { throw 0; }
+template<class BidirIt, class OutputIt> constexpr OutputIt reverse_copy(BidirIt, BidirIt, OutputIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/rotate
+template<class ForwardIt> constexpr ForwardIt rotate(ForwardIt, ForwardIt, ForwardIt) { throw 0; }
+template<class ForwardIt, class OutputIt> constexpr OutputIt rotate_copy(ForwardIt, ForwardIt, ForwardIt, OutputIt) { throw 0; }
+template<class ForwardIt> constexpr ForwardIt shift_left(ForwardIt, ForwardIt, typename iterator_traits<ForwardIt>::difference_type) { throw 0; }
+template<class ForwardIt> constexpr ForwardIt shift_right(ForwardIt, ForwardIt, typename iterator_traits<ForwardIt>::difference_type) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/shuffle
+template<class RandomIt, class URBG> void shuffle(RandomIt, RandomIt, URBG&&) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/sample
+template<class PopulationIt, class SampleIt, class Distance, class URBG> SampleIt sample(PopulationIt, PopulationIt, SampleIt, Distance, URBG&&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/is_partitioned
+template<class InputIt, class UnaryPredicate> constexpr bool is_partitioned(InputIt, InputIt, UnaryPredicate) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/partition
+template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt partition(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
+template<class InputIt, class OutputIt1, class OutputIt2, class UnaryPredicate> constexpr pair<OutputIt1, OutputIt2> partition_copy(InputIt, InputIt, OutputIt1, OutputIt2, UnaryPredicate) { throw 0; }
+template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt stable_partition(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
+template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt partition_point(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/sort
+template<class RandomIt> constexpr void sort(RandomIt, RandomIt) { throw 0; }
+template<class RandomIt, class Compare> constexpr void sort(RandomIt, RandomIt, Compare) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/stable_sort
+template<class RandomIt> constexpr void stable_sort(RandomIt, RandomIt) { throw 0; }
+template<class RandomIt, class Compare> constexpr void stable_sort(RandomIt, RandomIt, Compare) { throw 0; }
+template<class RandomIt> constexpr void partial_sort(RandomIt, RandomIt, RandomIt) { throw 0; }
+template<class InputIt, class RandomIt> constexpr RandomIt partial_sort_copy(InputIt, InputIt, RandomIt, RandomIt) { throw 0; }
+template<class ForwardIt> constexpr bool is_sorted(ForwardIt, ForwardIt) { throw 0; }
+template<class ForwardIt> constexpr ForwardIt is_sorted_until(ForwardIt, ForwardIt) { throw 0; }
+template<class RandomIt> constexpr void nth_element(RandomIt, RandomIt, RandomIt) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/lower_bound
+template<class ForwardIt, class T> constexpr ForwardIt lower_bound(ForwardIt, ForwardIt, const T&) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/upper_bound
+template<class ForwardIt, class T> constexpr ForwardIt upper_bound(ForwardIt, ForwardIt, const T&) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/equal_range
+template<class ForwardIt, class T> constexpr pair<ForwardIt, ForwardIt> equal_range(ForwardIt, ForwardIt, const T&) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/binary_search
+template<class ForwardIt, class T> constexpr bool binary_search(ForwardIt, ForwardIt, const T&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/merge
+template<class InputIt1, class InputIt2, class OutputIt> constexpr OutputIt merge(InputIt1, InputIt1, InputIt2, InputIt2, OutputIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/inplace_merge
+template<class BidirIt> constexpr void inplace_merge(BidirIt, BidirIt, BidirIt) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/includes
+template<class InputIt1, class InputIt2> constexpr bool includes(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+template<class InputIt1, class InputIt2, class OutputIt> constexpr OutputIt set_union(InputIt1, InputIt1, InputIt2, InputIt2, OutputIt) { throw 0; }
+template<class InputIt1, class InputIt2, class OutputIt> constexpr OutputIt set_intersection(InputIt1, InputIt1, InputIt2, InputIt2, OutputIt) { throw 0; }
+template<class InputIt1, class InputIt2, class OutputIt> constexpr OutputIt set_difference(InputIt1, InputIt1, InputIt2, InputIt2, OutputIt) { throw 0; }
+template<class InputIt1, class InputIt2, class OutputIt> constexpr OutputIt set_symmetric_difference(InputIt1, InputIt1, InputIt2, InputIt2, OutputIt) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/push_heap
+template<class RandomIt> constexpr void push_heap(RandomIt, RandomIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/pop_heap
+template<class RandomIt> constexpr void pop_heap(RandomIt, RandomIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/make_heap
+template<class RandomIt> constexpr void make_heap(RandomIt, RandomIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/sort_heap
+template<class RandomIt> constexpr void sort_heap(RandomIt, RandomIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/is_heap
+template<class RandomIt> constexpr bool is_heap(RandomIt, RandomIt) { throw 0; }
+template<class RandomIt> constexpr RandomIt is_heap_until(RandomIt, RandomIt) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/min
+template<class T> constexpr const T& min(const T& a, const T& b) { return b < a ? b : a; }
+template<class T, class Compare> constexpr const T& min(const T& a, const T& b, Compare) { throw 0; }
+template<class T> constexpr T min(initializer_list<T>) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/max
+template<class T> constexpr const T& max(const T& a, const T& b) { return a < b ? b : a; }
+template<class T, class Compare> constexpr const T& max(const T& a, const T& b, Compare) { throw 0; }
+template<class T> constexpr T max(initializer_list<T>) { throw 0; }
+template<class T> constexpr pair<const T&, const T&> minmax(const T& a, const T& b) { throw 0; }
+template<class ForwardIt> constexpr ForwardIt min_element(ForwardIt, ForwardIt) { throw 0; }
+template<class ForwardIt> constexpr ForwardIt max_element(ForwardIt, ForwardIt) { throw 0; }
+template<class ForwardIt> constexpr pair<ForwardIt, ForwardIt> minmax_element(ForwardIt, ForwardIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/clamp
+template<class T> constexpr const T& clamp(const T& v, const T& lo, const T& hi) { return v < lo ? lo : (hi < v ? hi : v); }
+template<class T, class Compare> constexpr const T& clamp(const T& v, const T& lo, const T& hi, Compare) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/lexicographical_compare
+template<class InputIt1, class InputIt2> constexpr bool lexicographical_compare(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+template<class InputIt1, class InputIt2, class Cmp> constexpr auto lexicographical_compare_three_way(InputIt1, InputIt1, InputIt2, InputIt2, Cmp) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/next_permutation
+template<class BidirIt> constexpr bool next_permutation(BidirIt, BidirIt) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/prev_permutation
+template<class BidirIt> constexpr bool prev_permutation(BidirIt, BidirIt) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/all_any_none_of
+template<class InputIt, class UnaryPredicate> constexpr bool all_of(InputIt, InputIt, UnaryPredicate) { throw 0; }
+template<class InputIt, class UnaryPredicate> constexpr bool any_of(InputIt, InputIt, UnaryPredicate) { throw 0; }
+template<class InputIt, class UnaryPredicate> constexpr bool none_of(InputIt, InputIt, UnaryPredicate) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/is_permutation
+template<class ForwardIt1, class ForwardIt2> constexpr bool is_permutation(ForwardIt1, ForwardIt1, ForwardIt2) { throw 0; }
+
+template<class InputIt> constexpr bool contains(InputIt, InputIt, const auto&) { throw 0; }
+template<class InputIt> constexpr bool contains_subrange(InputIt, InputIt, InputIt, InputIt) { throw 0; }
+
+template<class InputIt, class T> constexpr InputIt find_last(InputIt, InputIt, const T&) { throw 0; }
+template<class InputIt, class T> constexpr InputIt find_last_if(InputIt, InputIt, const T&) { throw 0; }
+
+template<class InputIt1, class InputIt2> constexpr bool starts_with(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+template<class InputIt1, class InputIt2> constexpr bool ends_with(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+
+template<class InputIt, class T> constexpr T fold_left(InputIt, InputIt, T, auto) { throw 0; }
+template<class InputIt, class T> constexpr T fold_right(InputIt, InputIt, T, auto) { throw 0; }
+template<class InputIt> constexpr auto fold_left_first(InputIt, InputIt, auto) { throw 0; }
+template<class InputIt> constexpr auto fold_right_last(InputIt, InputIt, auto) { throw 0; }
+
+namespace ranges {
+inline constexpr auto find = [](auto&&...) { throw 0; };
+inline constexpr auto find_if = [](auto&&...) { throw 0; };
+inline constexpr auto find_if_not = [](auto&&...) { throw 0; };
+inline constexpr auto sort = [](auto&&...) { throw 0; };
+inline constexpr auto stable_sort = [](auto&&...) { throw 0; };
+inline constexpr auto for_each = [](auto&&...) { throw 0; };
+inline constexpr auto copy = [](auto&&...) { throw 0; };
+inline constexpr auto count = [](auto&&...) { throw 0; };
+inline constexpr auto count_if = [](auto&&...) { throw 0; };
+inline constexpr auto fill = [](auto&&...) { throw 0; };
+inline constexpr auto min = [](auto&&...) { throw 0; };
+inline constexpr auto max = [](auto&&...) { throw 0; };
+inline constexpr auto equal = [](auto&&...) { throw 0; };
+inline constexpr auto all_of = [](auto&&...) { throw 0; };
+inline constexpr auto any_of = [](auto&&...) { throw 0; };
+inline constexpr auto none_of = [](auto&&...) { throw 0; };
+inline constexpr auto contains = [](auto&&...) { throw 0; };
+inline constexpr auto transform = [](auto&&...) { throw 0; };
+inline constexpr auto reverse = [](auto&&...) { throw 0; };
+inline constexpr auto remove = [](auto&&...) { throw 0; };
+inline constexpr auto remove_if = [](auto&&...) { throw 0; };
+inline constexpr auto unique = [](auto&&...) { throw 0; };
+inline constexpr auto lower_bound = [](auto&&...) { throw 0; };
+inline constexpr auto upper_bound = [](auto&&...) { throw 0; };
+inline constexpr auto binary_search = [](auto&&...) { throw 0; };
+inline constexpr auto merge = [](auto&&...) { throw 0; };
+inline constexpr auto search = [](auto&&...) { throw 0; };
+inline constexpr auto starts_with = [](auto&&...) { throw 0; };
+inline constexpr auto ends_with = [](auto&&...) { throw 0; };
+inline constexpr auto fold_left = [](auto&&...) { throw 0; };
+inline constexpr auto fold_right = [](auto&&...) { throw 0; };
+}
+
+template<class ForwardIt1, class ForwardIt2, class BinaryPredicate>
+class default_searcher;
+template<class RandomIt, class Hash = void, class BinaryPredicate = equal_to<>>
+class boyer_moore_searcher {
+public:
+    boyer_moore_searcher(RandomIt, RandomIt, Hash = Hash(), BinaryPredicate = BinaryPredicate()) { throw 0; }
+    template<class RandomIt2> pair<RandomIt2, RandomIt2> operator()(RandomIt2, RandomIt2) const { throw 0; }
+};
+template<class RandomIt, class Hash = void, class BinaryPredicate = equal_to<>>
+class boyer_moore_horspool_searcher {
+public:
+    boyer_moore_horspool_searcher(RandomIt, RandomIt, Hash = Hash(), BinaryPredicate = BinaryPredicate()) { throw 0; }
+};
+
+template<class ForwardIt, class Searcher>
+constexpr ForwardIt search(ForwardIt first, ForwardIt last, const Searcher& searcher) { throw 0; }
+
+}  // namespace std

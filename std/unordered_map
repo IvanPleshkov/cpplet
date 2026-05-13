@@ -1,0 +1,171 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/unordered_map
+
+#include "memory"
+#include "iterator"
+#include "initializer_list"
+#include "compare"
+#include "functional"
+#include "utility"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/unordered_map
+template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<pair<const Key, T>>>
+class unordered_map {
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = pair<const Key, T>;
+    using hasher = Hash;
+    using key_equal = Pred;
+    using allocator_type = Allocator;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+    using local_iterator = iterator;
+    using const_local_iterator = const_iterator;
+
+    unordered_map() : unordered_map(0) {}
+    explicit unordered_map(size_type n, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
+    template<class InputIt> unordered_map(InputIt, InputIt, size_type = 0, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
+    unordered_map(const unordered_map&) { throw 0; }
+    unordered_map(unordered_map&&) noexcept { throw 0; }
+    unordered_map(initializer_list<value_type>, size_type = 0, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
+    ~unordered_map() { throw 0; }
+
+    unordered_map& operator=(const unordered_map&) { throw 0; }
+    unordered_map& operator=(unordered_map&&) noexcept { throw 0; }
+    unordered_map& operator=(initializer_list<value_type>) { throw 0; }
+    allocator_type get_allocator() const noexcept { throw 0; }
+
+    iterator begin() noexcept { throw 0; }
+    const_iterator begin() const noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    const_iterator end() const noexcept { throw 0; }
+    const_iterator cbegin() const noexcept { throw 0; }
+    const_iterator cend() const noexcept { throw 0; }
+
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+    size_type max_size() const noexcept { throw 0; }
+
+    mapped_type& operator[](const key_type&) { throw 0; }
+    mapped_type& operator[](key_type&&) { throw 0; }
+    mapped_type& at(const key_type&) { throw 0; }
+    const mapped_type& at(const key_type&) const { throw 0; }
+
+    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
+    template<class... Args> iterator emplace_hint(const_iterator, Args&&...) { throw 0; }
+    pair<iterator, bool> insert(const value_type&) { throw 0; }
+    pair<iterator, bool> insert(value_type&&) { throw 0; }
+    template<class P> pair<iterator, bool> insert(P&&) { throw 0; }
+    iterator insert(const_iterator, const value_type&) { throw 0; }
+    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
+    void insert(initializer_list<value_type>) { throw 0; }
+
+    template<class... Args> pair<iterator, bool> try_emplace(const key_type&, Args&&...) { throw 0; }
+    template<class M> pair<iterator, bool> insert_or_assign(const key_type&, M&&) { throw 0; }
+
+    iterator erase(iterator) { throw 0; }
+    iterator erase(const_iterator) { throw 0; }
+    size_type erase(const key_type&) { throw 0; }
+    iterator erase(const_iterator, const_iterator) { throw 0; }
+    void swap(unordered_map&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+
+    hasher hash_function() const { throw 0; }
+    key_equal key_eq() const { throw 0; }
+
+    iterator find(const key_type&) { throw 0; }
+    const_iterator find(const key_type&) const { throw 0; }
+    size_type count(const key_type&) const { throw 0; }
+    bool contains(const key_type&) const { throw 0; }
+    pair<iterator, iterator> equal_range(const key_type&) { throw 0; }
+    pair<const_iterator, const_iterator> equal_range(const key_type&) const { throw 0; }
+
+    size_type bucket_count() const noexcept { throw 0; }
+    size_type max_bucket_count() const noexcept { throw 0; }
+    size_type bucket_size(size_type) const { throw 0; }
+    size_type bucket(const key_type&) const { throw 0; }
+
+    float load_factor() const noexcept { throw 0; }
+    float max_load_factor() const noexcept { throw 0; }
+    void max_load_factor(float) { throw 0; }
+    void rehash(size_type) { throw 0; }
+    void reserve(size_type) { throw 0; }
+};
+
+template<class Key, class T, class Hash, class Pred, class Allocator>
+bool operator==(const unordered_map<Key, T, Hash, Pred, Allocator>&, const unordered_map<Key, T, Hash, Pred, Allocator>&) { throw 0; }
+template<class Key, class T, class Hash, class Pred, class Allocator>
+void swap(unordered_map<Key, T, Hash, Pred, Allocator>& x, unordered_map<Key, T, Hash, Pred, Allocator>& y) noexcept { x.swap(y); }
+template<class Key, class T, class Hash, class Pred, class Allocator, class Predicate>
+typename unordered_map<Key, T, Hash, Pred, Allocator>::size_type erase_if(unordered_map<Key, T, Hash, Pred, Allocator>&, Predicate) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/container/unordered_multimap
+template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<pair<const Key, T>>>
+class unordered_multimap {
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = pair<const Key, T>;
+    using hasher = Hash;
+    using key_equal = Pred;
+    using allocator_type = Allocator;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+
+    unordered_multimap() {}
+    explicit unordered_multimap(size_type, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
+    template<class InputIt> unordered_multimap(InputIt, InputIt) { throw 0; }
+    unordered_multimap(const unordered_multimap&) { throw 0; }
+    unordered_multimap(unordered_multimap&&) noexcept { throw 0; }
+    unordered_multimap(initializer_list<value_type>) { throw 0; }
+    ~unordered_multimap() { throw 0; }
+
+    unordered_multimap& operator=(const unordered_multimap&) { throw 0; }
+    unordered_multimap& operator=(unordered_multimap&&) noexcept { throw 0; }
+    iterator begin() noexcept { throw 0; }
+    iterator end() noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+    template<class... Args> iterator emplace(Args&&...) { throw 0; }
+    iterator insert(const value_type&) { throw 0; }
+    iterator erase(iterator) { throw 0; }
+    size_type erase(const key_type&) { throw 0; }
+    void swap(unordered_multimap&) noexcept { throw 0; }
+    void clear() noexcept { throw 0; }
+    iterator find(const key_type&) { throw 0; }
+    const_iterator find(const key_type&) const { throw 0; }
+    size_type count(const key_type&) const { throw 0; }
+    bool contains(const key_type&) const { throw 0; }
+};
+
+template<class Key, class T, class Hash, class Pred, class Allocator>
+bool operator==(const unordered_multimap<Key, T, Hash, Pred, Allocator>&, const unordered_multimap<Key, T, Hash, Pred, Allocator>&) { throw 0; }
+template<class Key, class T, class Hash, class Pred, class Allocator>
+void swap(unordered_multimap<Key, T, Hash, Pred, Allocator>& x, unordered_multimap<Key, T, Hash, Pred, Allocator>& y) noexcept { x.swap(y); }
+template<class Key, class T, class Hash, class Pred, class Allocator, class Predicate>
+typename unordered_multimap<Key, T, Hash, Pred, Allocator>::size_type erase_if(unordered_multimap<Key, T, Hash, Pred, Allocator>&, Predicate) { throw 0; }
+
+namespace pmr {
+template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>>
+using unordered_map = std::unordered_map<Key, T, Hash, Pred, polymorphic_allocator<pair<const Key, T>>>;
+template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>>
+using unordered_multimap = std::unordered_multimap<Key, T, Hash, Pred, polymorphic_allocator<pair<const Key, T>>>;
+}
+
+}  // namespace std

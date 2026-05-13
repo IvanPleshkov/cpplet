@@ -1,0 +1,95 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/ostream
+
+#include "ios"
+#include "streambuf"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/basic_ostream
+template<class CharT, class Traits>
+class basic_ostream : virtual public basic_ios<CharT, Traits> {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+
+    class sentry;
+
+    explicit basic_ostream(basic_streambuf<CharT, Traits>* sb) { throw 0; }
+    basic_ostream(const basic_ostream&) = delete;
+    basic_ostream& operator=(const basic_ostream&) = delete;
+    virtual ~basic_ostream() = default;
+
+    basic_ostream& operator<<(basic_ostream& (*pf)(basic_ostream&)) { throw 0; }
+    basic_ostream& operator<<(basic_ios<CharT, Traits>& (*pf)(basic_ios<CharT, Traits>&)) { throw 0; }
+    basic_ostream& operator<<(ios_base& (*pf)(ios_base&)) { throw 0; }
+    basic_ostream& operator<<(bool) { throw 0; }
+    basic_ostream& operator<<(short) { throw 0; }
+    basic_ostream& operator<<(unsigned short) { throw 0; }
+    basic_ostream& operator<<(int) { throw 0; }
+    basic_ostream& operator<<(unsigned int) { throw 0; }
+    basic_ostream& operator<<(long) { throw 0; }
+    basic_ostream& operator<<(unsigned long) { throw 0; }
+    basic_ostream& operator<<(long long) { throw 0; }
+    basic_ostream& operator<<(unsigned long long) { throw 0; }
+    basic_ostream& operator<<(float) { throw 0; }
+    basic_ostream& operator<<(double) { throw 0; }
+    basic_ostream& operator<<(long double) { throw 0; }
+    basic_ostream& operator<<(const void*) { throw 0; }
+    basic_ostream& operator<<(nullptr_t) { throw 0; }
+    basic_ostream& operator<<(basic_streambuf<CharT, Traits>*) { throw 0; }
+
+    basic_ostream& put(char_type) { throw 0; }
+    basic_ostream& write(const char_type*, streamsize) { throw 0; }
+    basic_ostream& flush() { throw 0; }
+    pos_type tellp() { throw 0; }
+    basic_ostream& seekp(pos_type) { throw 0; }
+    basic_ostream& seekp(off_type, ios_base::seekdir) { throw 0; }
+
+protected:
+    basic_ostream(basic_ostream&&) { throw 0; }
+    basic_ostream& operator=(basic_ostream&&) { throw 0; }
+    void swap(basic_ostream&) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/manip/endl
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& endl(basic_ostream<CharT, Traits>&);
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& ends(basic_ostream<CharT, Traits>&);
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& flush(basic_ostream<CharT, Traits>&);
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& emit_on_flush(basic_ostream<CharT, Traits>&);
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& noemit_on_flush(basic_ostream<CharT, Traits>&);
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& flush_emit(basic_ostream<CharT, Traits>&);
+
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, CharT) { throw 0; }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const CharT*) { throw 0; }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, char) { throw 0; }
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const char*) { throw 0; }
+
+template<class CharT, class Traits, class T>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&& os, const T& v) { throw 0; }
+
+template<class... Args>
+void print(ostream& os, format_string<Args...> fmt, Args&&... args) { throw 0; }
+template<class... Args>
+void println(ostream& os, format_string<Args...> fmt, Args&&... args) { throw 0; }
+inline void println(ostream& os) { throw 0; }
+template<class... Args>
+void vprint_unicode(ostream& os, string_view fmt, format_args args) { throw 0; }
+template<class... Args>
+void vprint_nonunicode(ostream& os, string_view fmt, format_args args) { throw 0; }
+
+}  // namespace std

@@ -1,0 +1,62 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cstring
+
+#include "cstddef"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/string/byte/memcpy
+void* memcpy(void* dest, const void* src, size_t count) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/memmove
+void* memmove(void* dest, const void* src, size_t count) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strcpy
+char* strcpy(char* dest, const char* src) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strncpy
+char* strncpy(char* dest, const char* src, size_t count) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strcat
+char* strcat(char* dest, const char* src) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strncat
+char* strncat(char* dest, const char* src, size_t count) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strxfrm
+char* strxfrm(char* dest, const char* src, size_t count) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/string/byte/strlen
+size_t strlen(const char* str) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strcmp
+int strcmp(const char* lhs, const char* rhs) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strncmp
+int strncmp(const char* lhs, const char* rhs, size_t count) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strcoll
+int strcoll(const char* lhs, const char* rhs) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strchr
+const char* strchr(const char* str, int ch) { throw 0; }
+char* strchr(char* str, int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strrchr
+const char* strrchr(const char* str, int ch) { throw 0; }
+char* strrchr(char* str, int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strspn
+size_t strspn(const char* dest, const char* src) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strcspn
+size_t strcspn(const char* dest, const char* src) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strpbrk
+const char* strpbrk(const char* dest, const char* breakset) { throw 0; }
+char* strpbrk(char* dest, const char* breakset) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strstr
+const char* strstr(const char* str, const char* substr) { throw 0; }
+char* strstr(char* str, const char* substr) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/strtok
+char* strtok(char* str, const char* delim) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/string/byte/memchr
+const void* memchr(const void* ptr, int ch, size_t count) { throw 0; }
+void* memchr(void* ptr, int ch, size_t count) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/memcmp
+int memcmp(const void* lhs, const void* rhs, size_t count) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/memset
+void* memset(void* dest, int ch, size_t count) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/string/byte/strerror
+char* strerror(int errnum) { throw 0; }
+
+}  // namespace std

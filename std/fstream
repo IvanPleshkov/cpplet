@@ -1,0 +1,102 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/fstream
+
+#include "ios"
+#include "istream"
+#include "ostream"
+#include "streambuf"
+#include "string"
+#include "filesystem"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/basic_filebuf
+template<class CharT, class Traits>
+class basic_filebuf : public basic_streambuf<CharT, Traits> {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+
+    basic_filebuf() { throw 0; }
+    basic_filebuf(const basic_filebuf&) = delete;
+    basic_filebuf(basic_filebuf&&) { throw 0; }
+    virtual ~basic_filebuf() = default;
+    basic_filebuf& operator=(const basic_filebuf&) = delete;
+    basic_filebuf& operator=(basic_filebuf&&) { throw 0; }
+    void swap(basic_filebuf&) { throw 0; }
+    bool is_open() const { throw 0; }
+    basic_filebuf* open(const char*, ios_base::openmode) { throw 0; }
+    basic_filebuf* open(const string&, ios_base::openmode) { throw 0; }
+    basic_filebuf* open(const filesystem::path&, ios_base::openmode) { throw 0; }
+    basic_filebuf* close() { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_ifstream
+template<class CharT, class Traits>
+class basic_ifstream : public basic_istream<CharT, Traits> {
+public:
+    using char_type = CharT;
+    basic_ifstream() : basic_istream<CharT, Traits>(nullptr) {}
+    explicit basic_ifstream(const char* s, ios_base::openmode mode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_ifstream(const string& s, ios_base::openmode mode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_ifstream(const filesystem::path&, ios_base::openmode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    basic_ifstream(const basic_ifstream&) = delete;
+    basic_ifstream(basic_ifstream&& other) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    basic_ifstream& operator=(const basic_ifstream&) = delete;
+    basic_ifstream& operator=(basic_ifstream&&) { throw 0; }
+    void swap(basic_ifstream&) { throw 0; }
+    basic_filebuf<CharT, Traits>* rdbuf() const { throw 0; }
+    bool is_open() const { throw 0; }
+    void open(const char*, ios_base::openmode = ios_base::in) { throw 0; }
+    void open(const string&, ios_base::openmode = ios_base::in) { throw 0; }
+    void open(const filesystem::path&, ios_base::openmode = ios_base::in) { throw 0; }
+    void close() { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_ofstream
+template<class CharT, class Traits>
+class basic_ofstream : public basic_ostream<CharT, Traits> {
+public:
+    basic_ofstream() : basic_ostream<CharT, Traits>(nullptr) {}
+    explicit basic_ofstream(const char* s, ios_base::openmode mode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_ofstream(const string& s, ios_base::openmode mode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_ofstream(const filesystem::path&, ios_base::openmode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_ofstream(const basic_ofstream&) = delete;
+    basic_ofstream(basic_ofstream&&) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_ofstream& operator=(const basic_ofstream&) = delete;
+    basic_ofstream& operator=(basic_ofstream&&) { throw 0; }
+    void swap(basic_ofstream&) { throw 0; }
+    basic_filebuf<CharT, Traits>* rdbuf() const { throw 0; }
+    bool is_open() const { throw 0; }
+    void open(const char*, ios_base::openmode = ios_base::out) { throw 0; }
+    void open(const string&, ios_base::openmode = ios_base::out) { throw 0; }
+    void open(const filesystem::path&, ios_base::openmode = ios_base::out) { throw 0; }
+    void close() { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/io/basic_fstream
+template<class CharT, class Traits>
+class basic_fstream : public basic_iostream<CharT, Traits> {
+public:
+    basic_fstream() : basic_iostream<CharT, Traits>(nullptr) {}
+    explicit basic_fstream(const char* s, ios_base::openmode mode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_fstream(const string& s, ios_base::openmode mode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_fstream(const filesystem::path&, ios_base::openmode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_fstream(const basic_fstream&) = delete;
+    basic_fstream(basic_fstream&&) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_fstream& operator=(const basic_fstream&) = delete;
+    basic_fstream& operator=(basic_fstream&&) { throw 0; }
+    void swap(basic_fstream&) { throw 0; }
+    basic_filebuf<CharT, Traits>* rdbuf() const { throw 0; }
+    bool is_open() const { throw 0; }
+    void open(const char*, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
+    void open(const string&, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
+    void open(const filesystem::path&, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
+    void close() { throw 0; }
+};
+
+}  // namespace std

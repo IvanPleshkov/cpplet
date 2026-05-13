@@ -1,0 +1,153 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/locale
+
+#include "iosfwd"
+#include "string"
+#include "memory"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/locale/locale
+class locale {
+public:
+    class facet;
+    class id;
+    using category = int;
+    static const category none     = 0;
+    static const category collate  = 0x0010;
+    static const category ctype    = 0x0020;
+    static const category monetary = 0x0040;
+    static const category numeric  = 0x0080;
+    static const category time     = 0x0100;
+    static const category messages = 0x0200;
+    static const category all      = collate | ctype | monetary | numeric | time | messages;
+
+    locale() noexcept {}
+    locale(const locale&) noexcept {}
+    explicit locale(const char*) { throw 0; }
+    explicit locale(const string&) { throw 0; }
+    locale(const locale&, const char*, category) { throw 0; }
+    locale(const locale&, const string&, category) { throw 0; }
+    template<class Facet> locale(const locale&, Facet*) { throw 0; }
+    locale(const locale&, const locale&, category) { throw 0; }
+    ~locale() {}
+    locale& operator=(const locale&) noexcept = default;
+
+    template<class Facet> locale combine(const locale&) const { throw 0; }
+    string name() const { throw 0; }
+    bool operator==(const locale&) const { throw 0; }
+    template<class CharT, class Traits, class Allocator>
+    bool operator()(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) const { throw 0; }
+
+    static locale global(const locale&) { throw 0; }
+    static const locale& classic() { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/locale/locale/facet
+class locale::facet {
+public:
+    facet(const facet&) = delete;
+    facet& operator=(const facet&) = delete;
+protected:
+    explicit facet(size_t = 0) {}
+    virtual ~facet() = default;
+};
+
+// https://en.cppreference.com/w/cpp/locale/locale/id
+class locale::id {
+public:
+    id() {}
+    id(const id&) = delete;
+    id& operator=(const id&) = delete;
+};
+
+// https://en.cppreference.com/w/cpp/locale/has_facet
+template<class Facet> bool has_facet(const locale&) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/locale/use_facet
+template<class Facet> const Facet& use_facet(const locale&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/locale/ctype
+template<class CharT> class ctype;
+// https://en.cppreference.com/w/cpp/locale/codecvt
+template<class InternT, class ExternT, class StateT> class codecvt;
+// https://en.cppreference.com/w/cpp/locale/num_get
+template<class CharT, class InputIt = const CharT*> class num_get;
+// https://en.cppreference.com/w/cpp/locale/num_put
+template<class CharT, class OutputIt = CharT*> class num_put;
+// https://en.cppreference.com/w/cpp/locale/numpunct
+template<class CharT> class numpunct;
+// https://en.cppreference.com/w/cpp/locale/collate
+template<class CharT> class collate;
+// https://en.cppreference.com/w/cpp/locale/time_get
+template<class CharT, class InputIt = const CharT*> class time_get;
+template<class CharT, class InputIt = const CharT*> class time_get_byname;
+// https://en.cppreference.com/w/cpp/locale/time_put
+template<class CharT, class OutputIt = CharT*> class time_put;
+template<class CharT, class OutputIt = CharT*> class time_put_byname;
+// https://en.cppreference.com/w/cpp/locale/money_get
+template<class CharT, bool Intl = false> class money_get;
+// https://en.cppreference.com/w/cpp/locale/money_put
+template<class CharT, bool Intl = false> class money_put;
+// https://en.cppreference.com/w/cpp/locale/moneypunct
+template<class CharT, bool Intl = false> class moneypunct;
+template<class CharT, bool Intl = false> class moneypunct_byname;
+// https://en.cppreference.com/w/cpp/locale/messages
+template<class CharT> class messages;
+template<class CharT> class messages_byname;
+
+// https://en.cppreference.com/w/cpp/locale/isspace
+template<class CharT> bool isspace(CharT, const locale&) { throw 0; }
+template<class CharT> bool isalpha(CharT, const locale&) { throw 0; }
+template<class CharT> bool isdigit(CharT, const locale&) { throw 0; }
+
+enum class wstring_convert_t {};
+
+// https://en.cppreference.com/w/cpp/locale/wstring_convert
+template<class Codecvt, class Elem = wchar_t, class WideAlloc = allocator<Elem>, class ByteAlloc = allocator<char>>
+class wstring_convert {
+public:
+    using byte_string = basic_string<char, char_traits<char>, ByteAlloc>;
+    using wide_string = basic_string<Elem, char_traits<Elem>, WideAlloc>;
+    wstring_convert() {}
+    explicit wstring_convert(Codecvt*) { throw 0; }
+    ~wstring_convert() {}
+    wide_string from_bytes(char) { throw 0; }
+    wide_string from_bytes(const char*) { throw 0; }
+    wide_string from_bytes(const byte_string&) { throw 0; }
+    byte_string to_bytes(Elem) { throw 0; }
+    byte_string to_bytes(const Elem*) { throw 0; }
+    byte_string to_bytes(const wide_string&) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/locale/ctype_base
+class ctype_base {
+public:
+    using mask = unsigned short;
+    static const mask space  = 1 << 0;
+    static const mask print  = 1 << 1;
+    static const mask cntrl  = 1 << 2;
+    static const mask upper  = 1 << 3;
+    static const mask lower  = 1 << 4;
+    static const mask alpha  = 1 << 5;
+    static const mask digit  = 1 << 6;
+    static const mask punct  = 1 << 7;
+    static const mask xdigit = 1 << 8;
+    static const mask blank  = 1 << 9;
+    static const mask alnum  = alpha | digit;
+    static const mask graph  = alnum | punct;
+};
+
+template<class CharT>
+class ctype : public locale::facet, public ctype_base {
+public:
+    using char_type = CharT;
+    explicit ctype(size_t refs = 0) : locale::facet(refs) {}
+    bool is(mask m, CharT c) const { throw 0; }
+    const CharT* is(const CharT*, const CharT*, mask*) const { throw 0; }
+    CharT toupper(CharT) const { throw 0; }
+    CharT tolower(CharT) const { throw 0; }
+    static locale::id id;
+};
+
+}  // namespace std

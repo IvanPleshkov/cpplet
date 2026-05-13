@@ -1,0 +1,276 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/regex
+
+#include "string"
+#include "string_view"
+#include "iterator"
+#include "memory"
+#include "vector"
+#include "initializer_list"
+#include "stdexcept"
+#include "compare"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/regex/syntax_option_type
+namespace regex_constants {
+
+// https://en.cppreference.com/w/cpp/regex/syntax_option_type
+enum syntax_option_type : unsigned {
+    icase      = 1,
+    nosubs     = 2,
+    optimize   = 4,
+    collate    = 8,
+    multiline  = 16,
+    ECMAScript = 0,
+    basic      = 256,
+    extended   = 512,
+    awk        = 1024,
+    grep       = 2048,
+    egrep      = 4096
+};
+
+constexpr syntax_option_type operator&(syntax_option_type x, syntax_option_type y) { return syntax_option_type(unsigned(x) & unsigned(y)); }
+constexpr syntax_option_type operator|(syntax_option_type x, syntax_option_type y) { return syntax_option_type(unsigned(x) | unsigned(y)); }
+constexpr syntax_option_type operator^(syntax_option_type x, syntax_option_type y) { return syntax_option_type(unsigned(x) ^ unsigned(y)); }
+constexpr syntax_option_type operator~(syntax_option_type x) { return syntax_option_type(~unsigned(x)); }
+
+// https://en.cppreference.com/w/cpp/regex/match_flag_type
+enum match_flag_type : unsigned {
+    match_default = 0,
+    match_not_bol = 1,
+    match_not_eol = 2,
+    match_not_bow = 4,
+    match_not_eow = 8,
+    match_any = 16,
+    match_not_null = 32,
+    match_continuous = 64,
+    match_prev_avail = 128,
+    format_default = 0,
+    format_sed = 256,
+    format_no_copy = 512,
+    format_first_only = 1024
+};
+
+// https://en.cppreference.com/w/cpp/regex/error_type
+enum error_type {
+    error_collate, error_ctype, error_escape, error_backref, error_brack, error_paren,
+    error_brace, error_badbrace, error_range, error_space, error_badrepeat, error_complexity, error_stack
+};
+
+}  // namespace regex_constants
+
+// https://en.cppreference.com/w/cpp/regex/regex_error
+class regex_error : public runtime_error {
+    regex_constants::error_type code_;
+public:
+    regex_error(regex_constants::error_type ecode) : runtime_error(""), code_(ecode) {}
+    regex_constants::error_type code() const { return code_; }
+};
+
+// https://en.cppreference.com/w/cpp/regex/regex_traits
+template<class CharT> struct regex_traits {
+    using char_type = CharT;
+    using string_type = basic_string<CharT>;
+    using locale_type = locale;
+    using char_class_type = unsigned;
+    regex_traits() {}
+    static size_t length(const char_type*) { throw 0; }
+    char_type translate(char_type c) const { return c; }
+    char_type translate_nocase(char_type) const { throw 0; }
+    locale_type imbue(locale_type) { throw 0; }
+    locale_type getloc() const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/regex/basic_regex
+template<class CharT, class Traits = regex_traits<CharT>>
+class basic_regex {
+public:
+    using value_type = CharT;
+    using traits_type = Traits;
+    using string_type = typename Traits::string_type;
+    using flag_type = regex_constants::syntax_option_type;
+    using locale_type = typename Traits::locale_type;
+
+    static constexpr flag_type ECMAScript = regex_constants::ECMAScript;
+    static constexpr flag_type basic = regex_constants::basic;
+    static constexpr flag_type extended = regex_constants::extended;
+    static constexpr flag_type awk = regex_constants::awk;
+    static constexpr flag_type grep = regex_constants::grep;
+    static constexpr flag_type egrep = regex_constants::egrep;
+    static constexpr flag_type icase = regex_constants::icase;
+    static constexpr flag_type nosubs = regex_constants::nosubs;
+    static constexpr flag_type optimize = regex_constants::optimize;
+    static constexpr flag_type collate = regex_constants::collate;
+    static constexpr flag_type multiline = regex_constants::multiline;
+
+    basic_regex() {}
+    explicit basic_regex(const CharT*, flag_type = ECMAScript) { throw 0; }
+    basic_regex(const CharT*, size_t, flag_type = ECMAScript) { throw 0; }
+    basic_regex(const basic_regex&) { throw 0; }
+    basic_regex(basic_regex&&) noexcept { throw 0; }
+    basic_regex(const string_type&, flag_type = ECMAScript) { throw 0; }
+    template<class InputIt> basic_regex(InputIt, InputIt, flag_type = ECMAScript) { throw 0; }
+    basic_regex(initializer_list<CharT>, flag_type = ECMAScript) { throw 0; }
+    ~basic_regex() = default;
+
+    basic_regex& operator=(const basic_regex&) { throw 0; }
+    basic_regex& operator=(basic_regex&&) noexcept { throw 0; }
+    basic_regex& operator=(const CharT*) { throw 0; }
+    basic_regex& operator=(initializer_list<CharT>) { throw 0; }
+    basic_regex& operator=(const string_type&) { throw 0; }
+
+    basic_regex& assign(const basic_regex&) { throw 0; }
+    basic_regex& assign(basic_regex&&) noexcept { throw 0; }
+    basic_regex& assign(const CharT*, flag_type = ECMAScript) { throw 0; }
+    basic_regex& assign(const CharT*, size_t, flag_type = ECMAScript) { throw 0; }
+    basic_regex& assign(const string_type&, flag_type = ECMAScript) { throw 0; }
+    template<class InputIt> basic_regex& assign(InputIt, InputIt, flag_type = ECMAScript) { throw 0; }
+    basic_regex& assign(initializer_list<CharT>, flag_type = ECMAScript) { throw 0; }
+
+    unsigned mark_count() const { throw 0; }
+    flag_type flags() const { throw 0; }
+    locale_type imbue(locale_type) { throw 0; }
+    locale_type getloc() const { throw 0; }
+    void swap(basic_regex&) { throw 0; }
+};
+
+template<class CharT, class Traits>
+void swap(basic_regex<CharT, Traits>& a, basic_regex<CharT, Traits>& b) { a.swap(b); }
+
+using regex = basic_regex<char>;
+using wregex = basic_regex<wchar_t>;
+
+// https://en.cppreference.com/w/cpp/regex/sub_match
+template<class BidirIt> class sub_match : public pair<BidirIt, BidirIt> {
+public:
+    using value_type = typename iterator_traits<BidirIt>::value_type;
+    using difference_type = typename iterator_traits<BidirIt>::difference_type;
+    using iterator = BidirIt;
+    using string_type = basic_string<value_type>;
+    bool matched = false;
+
+    difference_type length() const { throw 0; }
+    operator string_type() const { throw 0; }
+    string_type str() const { throw 0; }
+    int compare(const sub_match&) const { throw 0; }
+    int compare(const string_type&) const { throw 0; }
+    int compare(const value_type*) const { throw 0; }
+};
+
+using csub_match = sub_match<const char*>;
+using wcsub_match = sub_match<const wchar_t*>;
+using ssub_match = sub_match<string::const_iterator>;
+using wssub_match = sub_match<wstring::const_iterator>;
+
+// https://en.cppreference.com/w/cpp/regex/match_results
+template<class BidirIt, class Allocator = allocator<sub_match<BidirIt>>>
+class match_results {
+public:
+    using allocator_type = Allocator;
+    using value_type = sub_match<BidirIt>;
+    using const_reference = const value_type&;
+    using reference = value_type&;
+    using const_iterator = const value_type*;
+    using iterator = const_iterator;
+    using difference_type = typename iterator_traits<BidirIt>::difference_type;
+    using size_type = size_t;
+    using char_type = typename iterator_traits<BidirIt>::value_type;
+    using string_type = basic_string<char_type>;
+
+    match_results() = default;
+    explicit match_results(const Allocator&) {}
+    match_results(const match_results&) = default;
+    match_results(match_results&&) noexcept = default;
+    ~match_results() = default;
+    match_results& operator=(const match_results&) = default;
+    match_results& operator=(match_results&&) noexcept = default;
+
+    bool ready() const { throw 0; }
+    size_type size() const noexcept { throw 0; }
+    size_type max_size() const noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    difference_type length(size_type = 0) const { throw 0; }
+    difference_type position(size_type = 0) const { throw 0; }
+    string_type str(size_type = 0) const { throw 0; }
+    const_reference operator[](size_type) const { throw 0; }
+    const_reference prefix() const { throw 0; }
+    const_reference suffix() const { throw 0; }
+    const_iterator begin() const { throw 0; }
+    const_iterator end() const { throw 0; }
+    const_iterator cbegin() const { throw 0; }
+    const_iterator cend() const { throw 0; }
+    template<class OutputIt> OutputIt format(OutputIt, const char_type*, const char_type*, regex_constants::match_flag_type = regex_constants::format_default) const { throw 0; }
+    template<class OutputIt> OutputIt format(OutputIt, const string_type&, regex_constants::match_flag_type = regex_constants::format_default) const { throw 0; }
+    void swap(match_results&) { throw 0; }
+};
+
+using cmatch  = match_results<const char*>;
+using wcmatch = match_results<const wchar_t*>;
+using smatch  = match_results<string::const_iterator>;
+using wsmatch = match_results<wstring::const_iterator>;
+
+// https://en.cppreference.com/w/cpp/regex/regex_match
+template<class BidirIt, class Allocator, class CharT, class Traits>
+bool regex_match(BidirIt, BidirIt, match_results<BidirIt, Allocator>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class BidirIt, class CharT, class Traits>
+bool regex_match(BidirIt, BidirIt, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class CharT, class Allocator, class Traits>
+bool regex_match(const CharT*, match_results<const CharT*, Allocator>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_match(const basic_string<CharT, STraits, SAlloc>&, match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/regex/regex_search
+template<class BidirIt, class Allocator, class CharT, class Traits>
+bool regex_search(BidirIt, BidirIt, match_results<BidirIt, Allocator>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/regex/regex_replace
+template<class OutputIt, class BidirIt, class Traits, class CharT>
+OutputIt regex_replace(OutputIt, BidirIt, BidirIt, const basic_regex<CharT, Traits>&, const basic_string<CharT>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/regex/regex_iterator
+template<class BidirIt, class CharT = typename iterator_traits<BidirIt>::value_type, class Traits = regex_traits<CharT>>
+class regex_iterator {
+public:
+    using regex_type = basic_regex<CharT, Traits>;
+    using iterator_category = forward_iterator_tag;
+    using value_type = match_results<BidirIt>;
+    using difference_type = ptrdiff_t;
+    using pointer = const value_type*;
+    using reference = const value_type&;
+    regex_iterator() {}
+    regex_iterator(BidirIt, BidirIt, const regex_type&, regex_constants::match_flag_type = regex_constants::match_default) {}
+    regex_iterator(const regex_iterator&) = default;
+    regex_iterator& operator=(const regex_iterator&) = default;
+    bool operator==(const regex_iterator&) const { throw 0; }
+    const value_type& operator*() const { throw 0; }
+    const value_type* operator->() const { throw 0; }
+    regex_iterator& operator++() { throw 0; }
+    regex_iterator operator++(int) { throw 0; }
+};
+
+using cregex_iterator = regex_iterator<const char*>;
+using wcregex_iterator = regex_iterator<const wchar_t*>;
+using sregex_iterator = regex_iterator<string::const_iterator>;
+using wsregex_iterator = regex_iterator<wstring::const_iterator>;
+
+// https://en.cppreference.com/w/cpp/regex/regex_token_iterator
+template<class BidirIt, class CharT = typename iterator_traits<BidirIt>::value_type, class Traits = regex_traits<CharT>>
+class regex_token_iterator {
+public:
+    using regex_type = basic_regex<CharT, Traits>;
+    using iterator_category = forward_iterator_tag;
+    using value_type = sub_match<BidirIt>;
+    using difference_type = ptrdiff_t;
+    using pointer = const value_type*;
+    using reference = const value_type&;
+    regex_token_iterator() {}
+};
+
+using cregex_token_iterator = regex_token_iterator<const char*>;
+using wcregex_token_iterator = regex_token_iterator<const wchar_t*>;
+using sregex_token_iterator = regex_token_iterator<string::const_iterator>;
+using wsregex_token_iterator = regex_token_iterator<wstring::const_iterator>;
+
+}  // namespace std

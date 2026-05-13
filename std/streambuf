@@ -1,0 +1,68 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/streambuf
+
+#include "ios"
+#include "string"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/io/basic_streambuf
+template<class CharT, class Traits>
+class basic_streambuf {
+public:
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using pos_type = typename Traits::pos_type;
+    using off_type = typename Traits::off_type;
+
+    virtual ~basic_streambuf() = default;
+    locale pubimbue(const locale&);
+    locale getloc() const;
+    basic_streambuf* pubsetbuf(char_type*, streamsize) { throw 0; }
+    pos_type pubseekoff(off_type, ios_base::seekdir, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
+    pos_type pubseekpos(pos_type, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
+    int pubsync() { throw 0; }
+    streamsize in_avail() { throw 0; }
+    int_type snextc() { throw 0; }
+    int_type sbumpc() { throw 0; }
+    int_type sgetc() { throw 0; }
+    streamsize sgetn(char_type*, streamsize) { throw 0; }
+    int_type sputbackc(char_type) { throw 0; }
+    int_type sungetc() { throw 0; }
+    int_type sputc(char_type) { throw 0; }
+    streamsize sputn(const char_type*, streamsize) { throw 0; }
+
+protected:
+    basic_streambuf() = default;
+    basic_streambuf(const basic_streambuf&) = default;
+    basic_streambuf& operator=(const basic_streambuf&) = default;
+    void swap(basic_streambuf&) { throw 0; }
+
+    char_type* eback() const { throw 0; }
+    char_type* gptr() const { throw 0; }
+    char_type* egptr() const { throw 0; }
+    void gbump(int) { throw 0; }
+    void setg(char_type*, char_type*, char_type*) { throw 0; }
+    char_type* pbase() const { throw 0; }
+    char_type* pptr() const { throw 0; }
+    char_type* epptr() const { throw 0; }
+    void pbump(int) { throw 0; }
+    void setp(char_type*, char_type*) { throw 0; }
+
+    virtual void imbue(const locale&);
+    virtual basic_streambuf* setbuf(char_type*, streamsize) { throw 0; }
+    virtual pos_type seekoff(off_type, ios_base::seekdir, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
+    virtual pos_type seekpos(pos_type, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
+    virtual int sync() { throw 0; }
+    virtual streamsize showmanyc() { throw 0; }
+    virtual streamsize xsgetn(char_type*, streamsize) { throw 0; }
+    virtual int_type underflow() { throw 0; }
+    virtual int_type uflow() { throw 0; }
+    virtual int_type pbackfail(int_type = Traits::eof()) { throw 0; }
+    virtual streamsize xsputn(const char_type*, streamsize) { throw 0; }
+    virtual int_type overflow(int_type = Traits::eof()) { throw 0; }
+};
+
+}  // namespace std

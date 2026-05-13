@@ -1,0 +1,200 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/expected
+
+#include "type_traits"
+#include "utility"
+#include "exception"
+#include "initializer_list"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/expected/unexpected
+template<class E>
+class unexpected {
+    E value_;
+public:
+    constexpr unexpected(const unexpected&) = default;
+    constexpr unexpected(unexpected&&) = default;
+    template<class Err = E> constexpr explicit unexpected(Err&& e) : value_(static_cast<Err&&>(e)) {}
+    template<class... Args> constexpr explicit unexpected(in_place_t, Args&&... args) : value_(static_cast<Args&&>(args)...) {}
+    template<class U, class... Args> constexpr explicit unexpected(in_place_t, initializer_list<U> il, Args&&... args) : value_(il, static_cast<Args&&>(args)...) {}
+
+    // https://en.cppreference.com/w/cpp/utility/expected/unexpected/error
+    constexpr E& error() & noexcept { return value_; }
+    constexpr const E& error() const& noexcept { return value_; }
+    constexpr E&& error() && noexcept { return static_cast<E&&>(value_); }
+    constexpr const E&& error() const&& noexcept { return static_cast<const E&&>(value_); }
+
+    // https://en.cppreference.com/w/cpp/utility/expected/unexpected/swap
+    constexpr void swap(unexpected& other) noexcept { auto t = value_; value_ = other.value_; other.value_ = t; }
+
+    template<class E2>
+    friend constexpr bool operator==(const unexpected& x, const unexpected<E2>& y) { return x.error() == y.error(); }
+    friend constexpr void swap(unexpected& x, unexpected& y) noexcept { x.swap(y); }
+};
+
+template<class E> unexpected(E) -> unexpected<E>;
+
+// https://en.cppreference.com/w/cpp/utility/expected/unexpect_t
+struct unexpect_t { explicit unexpect_t() = default; };
+inline constexpr unexpect_t unexpect{};
+
+// https://en.cppreference.com/w/cpp/utility/expected/bad_expected_access
+template<class E>
+class bad_expected_access;
+
+template<>
+class bad_expected_access<void> : public exception {
+protected:
+    bad_expected_access() noexcept = default;
+    bad_expected_access(const bad_expected_access&) = default;
+    bad_expected_access(bad_expected_access&&) = default;
+    bad_expected_access& operator=(const bad_expected_access&) = default;
+    bad_expected_access& operator=(bad_expected_access&&) = default;
+public:
+    const char* what() const noexcept override { return "bad_expected_access"; }
+};
+
+template<class E>
+class bad_expected_access : public bad_expected_access<void> {
+    E value_;
+public:
+    explicit bad_expected_access(E e) : value_(static_cast<E&&>(e)) {}
+    E& error() & noexcept { return value_; }
+    const E& error() const& noexcept { return value_; }
+    E&& error() && noexcept { return static_cast<E&&>(value_); }
+    const E&& error() const&& noexcept { return static_cast<const E&&>(value_); }
+};
+
+// https://en.cppreference.com/w/cpp/utility/expected
+template<class T, class E>
+class expected {
+public:
+    using value_type = T;
+    using error_type = E;
+    using unexpected_type = unexpected<E>;
+    template<class U> using rebind = expected<U, error_type>;
+
+    constexpr expected() { throw 0; }
+    constexpr expected(const expected&) { throw 0; }
+    constexpr expected(expected&&) noexcept { throw 0; }
+    template<class U, class G> constexpr expected(const expected<U, G>&) { throw 0; }
+    template<class U, class G> constexpr expected(expected<U, G>&&) { throw 0; }
+    template<class U = T> constexpr expected(U&&) { throw 0; }
+    template<class G> constexpr expected(const unexpected<G>&) { throw 0; }
+    template<class G> constexpr expected(unexpected<G>&&) { throw 0; }
+    template<class... Args> constexpr explicit expected(in_place_t, Args&&...) { throw 0; }
+    template<class U, class... Args> constexpr explicit expected(in_place_t, initializer_list<U>, Args&&...) { throw 0; }
+    template<class... Args> constexpr explicit expected(unexpect_t, Args&&...) { throw 0; }
+    template<class U, class... Args> constexpr explicit expected(unexpect_t, initializer_list<U>, Args&&...) { throw 0; }
+    ~expected() { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/expected/operator%3D
+    constexpr expected& operator=(const expected&) { throw 0; }
+    constexpr expected& operator=(expected&&) noexcept { throw 0; }
+    template<class U = T> constexpr expected& operator=(U&&) { throw 0; }
+    template<class G> constexpr expected& operator=(const unexpected<G>&) { throw 0; }
+    template<class G> constexpr expected& operator=(unexpected<G>&&) { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/expected/emplace
+    template<class... Args> constexpr T& emplace(Args&&...) noexcept { throw 0; }
+    template<class U, class... Args> constexpr T& emplace(initializer_list<U>, Args&&...) noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/expected/swap
+    constexpr void swap(expected&) noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/expected/operator*
+    constexpr const T* operator->() const noexcept { throw 0; }
+    constexpr T* operator->() noexcept { throw 0; }
+    constexpr const T& operator*() const& noexcept { throw 0; }
+    constexpr T& operator*() & noexcept { throw 0; }
+    constexpr const T&& operator*() const&& noexcept { throw 0; }
+    constexpr T&& operator*() && noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/expected/operator_bool
+    constexpr explicit operator bool() const noexcept { throw 0; }
+    constexpr bool has_value() const noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/expected/value
+    constexpr T& value() & { throw 0; }
+    constexpr const T& value() const& { throw 0; }
+    constexpr T&& value() && { throw 0; }
+    constexpr const T&& value() const&& { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/expected/error
+    constexpr E& error() & noexcept { throw 0; }
+    constexpr const E& error() const& noexcept { throw 0; }
+    constexpr E&& error() && noexcept { throw 0; }
+    constexpr const E&& error() const&& noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/expected/value_or
+    template<class U> constexpr T value_or(U&&) const& { throw 0; }
+    template<class U> constexpr T value_or(U&&) && { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/expected/error_or
+    template<class G = E> constexpr E error_or(G&&) const& { throw 0; }
+    template<class G = E> constexpr E error_or(G&&) && { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/expected/and_then
+    template<class F> constexpr auto and_then(F&&) & { throw 0; }
+    template<class F> constexpr auto and_then(F&&) const& { throw 0; }
+    template<class F> constexpr auto and_then(F&&) && { throw 0; }
+    template<class F> constexpr auto and_then(F&&) const&& { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/expected/or_else
+    template<class F> constexpr auto or_else(F&&) & { throw 0; }
+    template<class F> constexpr auto or_else(F&&) const& { throw 0; }
+    template<class F> constexpr auto or_else(F&&) && { throw 0; }
+    template<class F> constexpr auto or_else(F&&) const&& { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/expected/transform
+    template<class F> constexpr auto transform(F&&) & { throw 0; }
+    template<class F> constexpr auto transform(F&&) const& { throw 0; }
+    template<class F> constexpr auto transform(F&&) && { throw 0; }
+    template<class F> constexpr auto transform(F&&) const&& { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/expected/transform_error
+    template<class F> constexpr auto transform_error(F&&) & { throw 0; }
+    template<class F> constexpr auto transform_error(F&&) const& { throw 0; }
+    template<class F> constexpr auto transform_error(F&&) && { throw 0; }
+    template<class F> constexpr auto transform_error(F&&) const&& { throw 0; }
+
+    template<class T2, class E2>
+    friend constexpr bool operator==(const expected& x, const expected<T2, E2>& y) { throw 0; }
+    template<class T2>
+    friend constexpr bool operator==(const expected& x, const T2& v) { throw 0; }
+    template<class E2>
+    friend constexpr bool operator==(const expected& x, const unexpected<E2>& e) { throw 0; }
+    friend constexpr void swap(expected& x, expected& y) noexcept { x.swap(y); }
+};
+
+template<class E>
+class expected<void, E> {
+public:
+    using value_type = void;
+    using error_type = E;
+    using unexpected_type = unexpected<E>;
+    constexpr expected() noexcept { throw 0; }
+    constexpr expected(const expected&) { throw 0; }
+    constexpr expected(expected&&) noexcept { throw 0; }
+    template<class U, class G> constexpr expected(const expected<U, G>&) { throw 0; }
+    template<class U, class G> constexpr expected(expected<U, G>&&) { throw 0; }
+    template<class G> constexpr expected(const unexpected<G>&) { throw 0; }
+    template<class G> constexpr expected(unexpected<G>&&) { throw 0; }
+    constexpr explicit expected(in_place_t) noexcept { throw 0; }
+    template<class... Args> constexpr explicit expected(unexpect_t, Args&&...) { throw 0; }
+    template<class U, class... Args> constexpr explicit expected(unexpect_t, initializer_list<U>, Args&&...) { throw 0; }
+    ~expected() { throw 0; }
+
+    constexpr expected& operator=(const expected&) { throw 0; }
+    constexpr expected& operator=(expected&&) noexcept { throw 0; }
+    template<class G> constexpr expected& operator=(const unexpected<G>&) { throw 0; }
+    template<class G> constexpr expected& operator=(unexpected<G>&&) { throw 0; }
+    constexpr void emplace() noexcept { throw 0; }
+    constexpr void swap(expected&) noexcept { throw 0; }
+
+    constexpr explicit operator bool() const noexcept { throw 0; }
+    constexpr bool has_value() const noexcept { throw 0; }
+    constexpr void operator*() const noexcept { throw 0; }
+    constexpr void value() const& { throw 0; }
+    constexpr void value() && { throw 0; }
+    constexpr E& error() & noexcept { throw 0; }
+    constexpr const E& error() const& noexcept { throw 0; }
+    constexpr E&& error() && noexcept { throw 0; }
+    constexpr const E&& error() const&& noexcept { throw 0; }
+};
+
+}  // namespace std

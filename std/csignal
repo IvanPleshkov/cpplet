@@ -1,0 +1,28 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/csignal
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/program/sig_atomic_t
+using sig_atomic_t = int;
+
+using __sighandler_t = void(*)(int);
+
+// https://en.cppreference.com/w/cpp/utility/program/signal
+__sighandler_t signal(int signum, __sighandler_t handler) { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/program/raise
+int raise(int signum) { throw 0; }
+
+}  // namespace std
+
+#define SIG_DFL ((std::__sighandler_t)0)
+#define SIG_IGN ((std::__sighandler_t)1)
+#define SIG_ERR ((std::__sighandler_t)-1)
+
+#define SIGABRT 6
+#define SIGFPE  8
+#define SIGILL  4
+#define SIGINT  2
+#define SIGSEGV 11
+#define SIGTERM 15

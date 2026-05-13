@@ -1,0 +1,144 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/list
+
+#include "memory"
+#include "iterator"
+#include "initializer_list"
+#include "compare"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/container/list
+template<class T, class Allocator = allocator<T>>
+class list {
+public:
+    using value_type = T;
+    using allocator_type = Allocator;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    // https://en.cppreference.com/w/cpp/container/list/list
+    list() : list(Allocator()) {}
+    explicit list(const Allocator&) { throw 0; }
+    explicit list(size_type, const Allocator& = Allocator()) { throw 0; }
+    list(size_type, const T&, const Allocator& = Allocator()) { throw 0; }
+    template<class InputIt> list(InputIt, InputIt, const Allocator& = Allocator()) { throw 0; }
+    list(const list&) { throw 0; }
+    list(list&&) noexcept { throw 0; }
+    list(initializer_list<T>, const Allocator& = Allocator()) { throw 0; }
+    ~list() { throw 0; }
+
+    list& operator=(const list&) { throw 0; }
+    list& operator=(list&&) noexcept { throw 0; }
+    list& operator=(initializer_list<T>) { throw 0; }
+    template<class InputIt> void assign(InputIt, InputIt) { throw 0; }
+    void assign(size_type, const T&) { throw 0; }
+    void assign(initializer_list<T>) { throw 0; }
+    allocator_type get_allocator() const noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/list/begin
+    iterator begin() noexcept { throw 0; }
+    const_iterator begin() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/end
+    iterator end() noexcept { throw 0; }
+    const_iterator end() const noexcept { throw 0; }
+    reverse_iterator rbegin() noexcept { throw 0; }
+    const_reverse_iterator rbegin() const noexcept { throw 0; }
+    reverse_iterator rend() noexcept { throw 0; }
+    const_reverse_iterator rend() const noexcept { throw 0; }
+    const_iterator cbegin() const noexcept { throw 0; }
+    const_iterator cend() const noexcept { throw 0; }
+    const_reverse_iterator crbegin() const noexcept { throw 0; }
+    const_reverse_iterator crend() const noexcept { throw 0; }
+
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    size_type size() const noexcept { throw 0; }
+    size_type max_size() const noexcept { throw 0; }
+    void resize(size_type) { throw 0; }
+    void resize(size_type, const T&) { throw 0; }
+
+    reference front() { throw 0; }
+    const_reference front() const { throw 0; }
+    reference back() { throw 0; }
+    const_reference back() const { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/list/emplace_front
+    template<class... Args> reference emplace_front(Args&&...) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/emplace_back
+    template<class... Args> reference emplace_back(Args&&...) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/push_front
+    void push_front(const T&) { throw 0; }
+    void push_front(T&&) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/pop_front
+    void pop_front() { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/push_back
+    void push_back(const T&) { throw 0; }
+    void push_back(T&&) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/pop_back
+    void pop_back() { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/list/emplace
+    template<class... Args> iterator emplace(const_iterator, Args&&...) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/insert
+    iterator insert(const_iterator, const T&) { throw 0; }
+    iterator insert(const_iterator, T&&) { throw 0; }
+    iterator insert(const_iterator, size_type, const T&) { throw 0; }
+    template<class InputIt> iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
+    iterator insert(const_iterator, initializer_list<T>) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/erase
+    iterator erase(const_iterator) { throw 0; }
+    iterator erase(const_iterator, const_iterator) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/swap
+    void swap(list&) noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/clear
+    void clear() noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/list/splice
+    void splice(const_iterator, list&) { throw 0; }
+    void splice(const_iterator, list&&) { throw 0; }
+    void splice(const_iterator, list&, const_iterator) { throw 0; }
+    void splice(const_iterator, list&&, const_iterator) { throw 0; }
+    void splice(const_iterator, list&, const_iterator, const_iterator) { throw 0; }
+    void splice(const_iterator, list&&, const_iterator, const_iterator) { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/list/remove
+    size_type remove(const T&) { throw 0; }
+    template<class Predicate> size_type remove_if(Predicate) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/unique
+    size_type unique() { throw 0; }
+    template<class BinaryPredicate> size_type unique(BinaryPredicate) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/merge
+    void merge(list&) { throw 0; }
+    void merge(list&&) { throw 0; }
+    template<class Compare> void merge(list&, Compare) { throw 0; }
+    template<class Compare> void merge(list&&, Compare) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/sort
+    void sort() { throw 0; }
+    template<class Compare> void sort(Compare) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/list/reverse
+    void reverse() noexcept { throw 0; }
+};
+
+template<class T, class Allocator>
+bool operator==(const list<T, Allocator>&, const list<T, Allocator>&) { throw 0; }
+template<class T, class Allocator>
+auto operator<=>(const list<T, Allocator>&, const list<T, Allocator>&) { throw 0; }
+template<class T, class Allocator>
+void swap(list<T, Allocator>& x, list<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+template<class T, class Allocator, class U>
+typename list<T, Allocator>::size_type erase(list<T, Allocator>&, const U&) { throw 0; }
+template<class T, class Allocator, class Predicate>
+typename list<T, Allocator>::size_type erase_if(list<T, Allocator>&, Predicate) { throw 0; }
+
+namespace pmr { template<class T> using list = std::list<T, polymorphic_allocator<T>>; }
+
+}  // namespace std

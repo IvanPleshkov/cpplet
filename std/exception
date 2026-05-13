@@ -1,0 +1,77 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/exception
+
+#include "cstddef"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/error/exception
+class exception {
+public:
+    exception() noexcept = default;
+    exception(const exception&) noexcept = default;
+    exception& operator=(const exception&) noexcept = default;
+    virtual ~exception() = default;
+    // https://en.cppreference.com/w/cpp/error/exception/what
+    virtual const char* what() const noexcept { return "exception"; }
+};
+
+// https://en.cppreference.com/w/cpp/error/bad_exception
+class bad_exception : public exception {
+public:
+    bad_exception() noexcept {}
+    const char* what() const noexcept override { return "bad_exception"; }
+};
+
+// https://en.cppreference.com/w/cpp/error/nested_exception
+class nested_exception {
+public:
+    nested_exception() noexcept = default;
+    nested_exception(const nested_exception&) noexcept = default;
+    nested_exception& operator=(const nested_exception&) noexcept = default;
+    virtual ~nested_exception() = default;
+    // https://en.cppreference.com/w/cpp/error/nested_exception/rethrow_nested
+    [[noreturn]] void rethrow_nested() const { throw 0; }
+    // https://en.cppreference.com/w/cpp/error/nested_exception/nested_ptr
+    void* nested_ptr() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/error/terminate_handler
+using terminate_handler = void(*)();
+// https://en.cppreference.com/w/cpp/error/terminate
+[[noreturn]] void terminate() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/error/get_terminate
+terminate_handler get_terminate() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/error/set_terminate
+terminate_handler set_terminate(terminate_handler f) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/error/uncaught_exception
+int uncaught_exceptions() noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/error/exception_ptr
+class exception_ptr {
+    void* ptr;
+public:
+    exception_ptr() noexcept : ptr(nullptr) {}
+    exception_ptr(nullptr_t) noexcept : ptr(nullptr) {}
+    exception_ptr(const exception_ptr&) noexcept = default;
+    exception_ptr& operator=(const exception_ptr&) noexcept = default;
+    ~exception_ptr() = default;
+    explicit operator bool() const noexcept { return ptr != nullptr; }
+    friend bool operator==(const exception_ptr&, const exception_ptr&) noexcept = default;
+};
+
+// https://en.cppreference.com/w/cpp/error/current_exception
+exception_ptr current_exception() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/error/rethrow_exception
+[[noreturn]] void rethrow_exception(exception_ptr p) { throw 0; }
+// https://en.cppreference.com/w/cpp/error/make_exception_ptr
+template<class E> exception_ptr make_exception_ptr(E e) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/error/throw_with_nested
+template<class T> [[noreturn]] void throw_with_nested(T&& t) { throw 0; }
+// https://en.cppreference.com/w/cpp/error/rethrow_if_nested
+template<class E> void rethrow_if_nested(const E& e) { throw 0; }
+
+}  // namespace std

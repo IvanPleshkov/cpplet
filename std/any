@@ -1,0 +1,73 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/any
+
+#include "type_traits"
+#include "utility"
+#include "exception"
+#include "typeinfo"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/any/bad_any_cast
+class bad_any_cast : public exception {
+public:
+    bad_any_cast() noexcept = default;
+    const char* what() const noexcept override { return "bad_any_cast"; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/any
+class any {
+public:
+    constexpr any() noexcept : storage_(nullptr) {}
+    any(const any& other) { throw 0; }
+    any(any&& other) noexcept { throw 0; }
+    template<class T> any(T&& value) { throw 0; }
+    template<class T, class... Args> explicit any(in_place_type_t<T>, Args&&...) { throw 0; }
+    template<class T, class U, class... Args> explicit any(in_place_type_t<T>, initializer_list<U>, Args&&...) { throw 0; }
+    ~any() { reset(); }
+
+    // https://en.cppreference.com/w/cpp/utility/any/operator%3D
+    any& operator=(const any& rhs) { throw 0; }
+    any& operator=(any&& rhs) noexcept { throw 0; }
+    template<class T> any& operator=(T&& rhs) { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/any/emplace
+    template<class T, class... Args> decay_t<T>& emplace(Args&&...) { throw 0; }
+    template<class T, class U, class... Args> decay_t<T>& emplace(initializer_list<U>, Args&&...) { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/any/reset
+    void reset() noexcept { storage_ = nullptr; }
+    // https://en.cppreference.com/w/cpp/utility/any/swap
+    void swap(any& other) noexcept { auto tmp = storage_; storage_ = other.storage_; other.storage_ = tmp; }
+
+    // https://en.cppreference.com/w/cpp/utility/any/has_value
+    bool has_value() const noexcept { return storage_ != nullptr; }
+    // https://en.cppreference.com/w/cpp/utility/any/type
+    const type_info& type() const noexcept { throw 0; }
+
+private:
+    void* storage_;
+public:
+    template<class T> friend T any_cast(const any& operand);
+    template<class T> friend T any_cast(any& operand);
+    template<class T> friend T any_cast(any&& operand);
+    template<class T> friend const T* any_cast(const any* operand) noexcept;
+    template<class T> friend T* any_cast(any* operand) noexcept;
+};
+
+inline void swap(any& x, any& y) noexcept { x.swap(y); }
+
+// https://en.cppreference.com/w/cpp/utility/any/make_any
+template<class T, class... Args>
+any make_any(Args&&... args) { throw 0; }
+template<class T, class U, class... Args>
+any make_any(initializer_list<U> il, Args&&... args) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/any/any_cast
+template<class T> T any_cast(const any& operand) { throw 0; }
+template<class T> T any_cast(any& operand) { throw 0; }
+template<class T> T any_cast(any&& operand) { throw 0; }
+template<class T> const T* any_cast(const any* operand) noexcept { throw 0; }
+template<class T> T* any_cast(any* operand) noexcept { throw 0; }
+
+}  // namespace std

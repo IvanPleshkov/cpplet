@@ -1,0 +1,31 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/semaphore
+
+#include "chrono"
+#include "cstddef"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/thread/counting_semaphore
+template<ptrdiff_t LeastMaxValue = -1>
+class counting_semaphore {
+public:
+    static constexpr ptrdiff_t max() noexcept { return LeastMaxValue; }
+    constexpr explicit counting_semaphore(ptrdiff_t desired) {}
+    ~counting_semaphore() = default;
+    counting_semaphore(const counting_semaphore&) = delete;
+    counting_semaphore& operator=(const counting_semaphore&) = delete;
+    void release(ptrdiff_t update = 1) { throw 0; }
+    void acquire() { throw 0; }
+    bool try_acquire() noexcept { throw 0; }
+    template<class Rep, class Period>
+    bool try_acquire_for(const chrono::duration<Rep, Period>&) { throw 0; }
+    template<class Clock, class Duration>
+    bool try_acquire_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/counting_semaphore (binary_semaphore alias)
+using binary_semaphore = counting_semaphore<1>;
+
+}  // namespace std

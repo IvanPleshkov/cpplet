@@ -1,0 +1,124 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/variant
+
+#include "type_traits"
+#include "utility"
+#include "exception"
+#include "compare"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/variant/variant_npos
+inline constexpr size_t variant_npos = -1;
+
+// https://en.cppreference.com/w/cpp/utility/variant/bad_variant_access
+class bad_variant_access : public exception {
+public:
+    bad_variant_access() noexcept = default;
+    const char* what() const noexcept override { return "bad_variant_access"; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/variant
+template<class... Types>
+class variant {
+public:
+    constexpr variant() noexcept { throw 0; }
+    constexpr variant(const variant&) { throw 0; }
+    constexpr variant(variant&&) noexcept { throw 0; }
+    template<class T> constexpr variant(T&&) { throw 0; }
+    template<class T, class... Args> constexpr explicit variant(in_place_type_t<T>, Args&&...) { throw 0; }
+    template<class T, class U, class... Args> constexpr explicit variant(in_place_type_t<T>, initializer_list<U>, Args&&...) { throw 0; }
+    template<size_t I, class... Args> constexpr explicit variant(in_place_index_t<I>, Args&&...) { throw 0; }
+    template<size_t I, class U, class... Args> constexpr explicit variant(in_place_index_t<I>, initializer_list<U>, Args&&...) { throw 0; }
+    ~variant() { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/variant/operator%3D
+    constexpr variant& operator=(const variant&) { throw 0; }
+    constexpr variant& operator=(variant&&) noexcept { throw 0; }
+    template<class T> variant& operator=(T&&) { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/variant/emplace
+    template<class T, class... Args> T& emplace(Args&&...) { throw 0; }
+    template<class T, class U, class... Args> T& emplace(initializer_list<U>, Args&&...) { throw 0; }
+    template<size_t I, class... Args> auto& emplace(Args&&...) { throw 0; }
+    template<size_t I, class U, class... Args> auto& emplace(initializer_list<U>, Args&&...) { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/utility/variant/index
+    constexpr size_t index() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/variant/valueless_by_exception
+    constexpr bool valueless_by_exception() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/utility/variant/swap
+    void swap(variant&) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/variant/variant_size
+template<class T> struct variant_size;
+template<class... Types> struct variant_size<variant<Types...>> : integral_constant<size_t, sizeof...(Types)> {};
+template<class T> struct variant_size<const T> : variant_size<T> {};
+template<class T> struct variant_size<volatile T> : variant_size<T> {};
+template<class T> struct variant_size<const volatile T> : variant_size<T> {};
+template<class T> inline constexpr size_t variant_size_v = variant_size<T>::value;
+
+// https://en.cppreference.com/w/cpp/utility/variant/variant_alternative
+template<size_t I, class T> struct variant_alternative;
+template<size_t I, class... Types> struct variant_alternative<I, variant<Types...>> { using type = void; };
+template<size_t I, class T> struct variant_alternative<I, const T> { using type = const typename variant_alternative<I, T>::type; };
+template<size_t I, class T> struct variant_alternative<I, volatile T> { using type = volatile typename variant_alternative<I, T>::type; };
+template<size_t I, class T> using variant_alternative_t = typename variant_alternative<I, T>::type;
+
+// https://en.cppreference.com/w/cpp/utility/variant/holds_alternative
+template<class T, class... Types>
+constexpr bool holds_alternative(const variant<Types...>& v) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/variant/get
+template<size_t I, class... Types>
+constexpr variant_alternative_t<I, variant<Types...>>& get(variant<Types...>& v) { throw 0; }
+template<size_t I, class... Types>
+constexpr const variant_alternative_t<I, variant<Types...>>& get(const variant<Types...>& v) { throw 0; }
+template<size_t I, class... Types>
+constexpr variant_alternative_t<I, variant<Types...>>&& get(variant<Types...>&& v) { throw 0; }
+template<size_t I, class... Types>
+constexpr const variant_alternative_t<I, variant<Types...>>&& get(const variant<Types...>&& v) { throw 0; }
+
+template<class T, class... Types> constexpr T& get(variant<Types...>& v) { throw 0; }
+template<class T, class... Types> constexpr const T& get(const variant<Types...>& v) { throw 0; }
+template<class T, class... Types> constexpr T&& get(variant<Types...>&& v) { throw 0; }
+template<class T, class... Types> constexpr const T&& get(const variant<Types...>&& v) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/variant/get_if
+template<size_t I, class... Types>
+constexpr auto* get_if(variant<Types...>* pv) noexcept { throw 0; }
+template<size_t I, class... Types>
+constexpr const auto* get_if(const variant<Types...>* pv) noexcept { throw 0; }
+template<class T, class... Types>
+constexpr T* get_if(variant<Types...>* pv) noexcept { throw 0; }
+template<class T, class... Types>
+constexpr const T* get_if(const variant<Types...>* pv) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/variant/visit
+template<class Visitor, class... Variants>
+constexpr decltype(auto) visit(Visitor&& vis, Variants&&... vars) { throw 0; }
+template<class R, class Visitor, class... Variants>
+constexpr R visit(Visitor&& vis, Variants&&... vars) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/variant/operator_cmp
+template<class... Types>
+constexpr bool operator==(const variant<Types...>&, const variant<Types...>&) { throw 0; }
+template<class... Types>
+constexpr auto operator<=>(const variant<Types...>&, const variant<Types...>&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/variant/monostate
+struct monostate {};
+constexpr bool operator==(monostate, monostate) noexcept { return true; }
+constexpr strong_ordering operator<=>(monostate, monostate) noexcept { return strong_ordering::equal; }
+
+template<class... Types>
+void swap(variant<Types...>& lhs, variant<Types...>& rhs) noexcept(noexcept(lhs.swap(rhs))) { lhs.swap(rhs); }
+
+// https://en.cppreference.com/w/cpp/utility/variant/hash
+template<class T> struct hash;
+template<class... Types> struct hash<variant<Types...>> { size_t operator()(const variant<Types...>&) const { throw 0; } };
+template<> struct hash<monostate> { size_t operator()(monostate) const noexcept { return 0; } };
+
+}  // namespace std

@@ -1,0 +1,153 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/string_view
+
+#include "cstddef"
+#include "iterator"
+#include "type_traits"
+#include "compare"
+#include "string"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/string/basic_string_view
+template<class CharT, class Traits = char_traits<CharT>>
+class basic_string_view {
+public:
+    using traits_type = Traits;
+    using value_type = CharT;
+    using pointer = value_type*;
+    using const_pointer = const value_type*;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using const_iterator = const value_type*;
+    using iterator = const_iterator;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using reverse_iterator = const_reverse_iterator;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    static constexpr size_type npos = size_type(-1);
+
+    constexpr basic_string_view() noexcept : data_(nullptr), size_(0) {}
+    constexpr basic_string_view(const basic_string_view&) noexcept = default;
+    constexpr basic_string_view& operator=(const basic_string_view&) noexcept = default;
+    constexpr basic_string_view(const CharT* s, size_type count) : data_(s), size_(count) {}
+    constexpr basic_string_view(const CharT* s) : data_(s), size_(Traits::length(s)) {}
+    template<class It, class End> constexpr basic_string_view(It first, End last) : data_(first), size_(last - first) {}
+    template<class R> constexpr explicit basic_string_view(R&& r) { throw 0; }
+    constexpr basic_string_view(nullptr_t) = delete;
+
+    constexpr const_iterator begin() const noexcept { return data_; }
+    constexpr const_iterator end() const noexcept { return data_ + size_; }
+    constexpr const_iterator cbegin() const noexcept { return data_; }
+    constexpr const_iterator cend() const noexcept { return data_ + size_; }
+    constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    constexpr const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr const_reverse_iterator crend() const noexcept { return const_reverse_iterator(begin()); }
+
+    constexpr size_type size() const noexcept { return size_; }
+    constexpr size_type length() const noexcept { return size_; }
+    constexpr size_type max_size() const noexcept { throw 0; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return size_ == 0; }
+
+    constexpr const_reference operator[](size_type pos) const { return data_[pos]; }
+    constexpr const_reference at(size_type pos) const { if (pos >= size_) throw 0; return data_[pos]; }
+    constexpr const_reference front() const { return data_[0]; }
+    constexpr const_reference back() const { return data_[size_ - 1]; }
+    constexpr const_pointer data() const noexcept { return data_; }
+
+    constexpr void remove_prefix(size_type n) { data_ += n; size_ -= n; }
+    constexpr void remove_suffix(size_type n) { size_ -= n; }
+    constexpr void swap(basic_string_view& s) noexcept { auto td = data_; auto ts = size_; data_ = s.data_; size_ = s.size_; s.data_ = td; s.size_ = ts; }
+
+    constexpr size_type copy(CharT* s, size_type n, size_type pos = 0) const { throw 0; }
+    constexpr basic_string_view substr(size_type pos = 0, size_type n = npos) const { throw 0; }
+    constexpr int compare(basic_string_view s) const noexcept { throw 0; }
+    constexpr int compare(size_type, size_type, basic_string_view) const { throw 0; }
+    constexpr int compare(size_type, size_type, basic_string_view, size_type, size_type) const { throw 0; }
+    constexpr int compare(const CharT*) const { throw 0; }
+    constexpr int compare(size_type, size_type, const CharT*) const { throw 0; }
+    constexpr int compare(size_type, size_type, const CharT*, size_type) const { throw 0; }
+
+    constexpr bool starts_with(basic_string_view) const noexcept { throw 0; }
+    constexpr bool starts_with(CharT) const noexcept { throw 0; }
+    constexpr bool starts_with(const CharT*) const { throw 0; }
+    constexpr bool ends_with(basic_string_view) const noexcept { throw 0; }
+    constexpr bool ends_with(CharT) const noexcept { throw 0; }
+    constexpr bool ends_with(const CharT*) const { throw 0; }
+    constexpr bool contains(basic_string_view) const noexcept { throw 0; }
+    constexpr bool contains(CharT) const noexcept { throw 0; }
+    constexpr bool contains(const CharT*) const { throw 0; }
+
+    constexpr size_type find(basic_string_view, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find(CharT, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find(const CharT*, size_type = 0) const { throw 0; }
+    constexpr size_type rfind(basic_string_view, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type rfind(CharT, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type rfind(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type rfind(const CharT*, size_type = npos) const { throw 0; }
+    constexpr size_type find_first_of(basic_string_view, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find_first_of(CharT, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find_first_of(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find_first_of(const CharT*, size_type = 0) const { throw 0; }
+    constexpr size_type find_last_of(basic_string_view, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type find_last_of(CharT, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type find_last_of(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find_last_of(const CharT*, size_type = npos) const { throw 0; }
+    constexpr size_type find_first_not_of(basic_string_view, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find_first_not_of(CharT, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find_first_not_of(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find_first_not_of(const CharT*, size_type = 0) const { throw 0; }
+    constexpr size_type find_last_not_of(basic_string_view, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type find_last_not_of(CharT, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type find_last_not_of(const CharT*, size_type, size_type) const { throw 0; }
+    constexpr size_type find_last_not_of(const CharT*, size_type = npos) const { throw 0; }
+
+private:
+    const_pointer data_;
+    size_type size_;
+};
+
+template<class It, class End>
+basic_string_view(It, End) -> basic_string_view<typename iterator_traits<It>::value_type>;
+template<class R>
+basic_string_view(R&&) -> basic_string_view<typename iterator_traits<decltype(declval<R>().begin())>::value_type>;
+
+template<class CharT, class Traits>
+constexpr bool operator==(basic_string_view<CharT, Traits>, basic_string_view<CharT, Traits>) noexcept { throw 0; }
+template<class CharT, class Traits>
+constexpr auto operator<=>(basic_string_view<CharT, Traits>, basic_string_view<CharT, Traits>) noexcept { throw 0; }
+
+using string_view = basic_string_view<char>;
+using u8string_view = basic_string_view<char8_t>;
+using u16string_view = basic_string_view<char16_t>;
+using u32string_view = basic_string_view<char32_t>;
+using wstring_view = basic_string_view<wchar_t>;
+
+template<class T> struct hash;
+template<> struct hash<string_view> { size_t operator()(string_view) const noexcept { throw 0; } };
+template<> struct hash<u8string_view> { size_t operator()(u8string_view) const noexcept { throw 0; } };
+template<> struct hash<u16string_view> { size_t operator()(u16string_view) const noexcept { throw 0; } };
+template<> struct hash<u32string_view> { size_t operator()(u32string_view) const noexcept { throw 0; } };
+template<> struct hash<wstring_view> { size_t operator()(wstring_view) const noexcept { throw 0; } };
+
+namespace ranges {
+template<class CharT, class Traits>
+inline constexpr bool enable_borrowed_range<basic_string_view<CharT, Traits>> = true;
+template<class CharT, class Traits>
+inline constexpr bool enable_view<basic_string_view<CharT, Traits>> = true;
+}
+
+inline namespace literals {
+inline namespace string_view_literals {
+constexpr string_view operator""sv(const char* str, size_t len) noexcept { return string_view(str, len); }
+constexpr u8string_view operator""sv(const char8_t* str, size_t len) noexcept { return u8string_view(str, len); }
+constexpr u16string_view operator""sv(const char16_t* str, size_t len) noexcept { return u16string_view(str, len); }
+constexpr u32string_view operator""sv(const char32_t* str, size_t len) noexcept { return u32string_view(str, len); }
+constexpr wstring_view operator""sv(const wchar_t* str, size_t len) noexcept { return wstring_view(str, len); }
+}
+}
+
+}  // namespace std

@@ -1,0 +1,146 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/memory_resource
+
+#include "cstddef"
+#include "memory"
+#include "vector"
+
+namespace std::pmr {
+
+// https://en.cppreference.com/w/cpp/memory/memory_resource
+class memory_resource {
+public:
+    memory_resource() = default;
+    memory_resource(const memory_resource&) = default;
+    virtual ~memory_resource() = default;
+    memory_resource& operator=(const memory_resource&) = default;
+
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/allocate
+    [[nodiscard]] void* allocate(size_t bytes, size_t alignment = alignof(max_align_t)) { return do_allocate(bytes, alignment); }
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/deallocate
+    void deallocate(void* p, size_t bytes, size_t alignment = alignof(max_align_t)) { return do_deallocate(p, bytes, alignment); }
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/is_equal
+    bool is_equal(const memory_resource& other) const noexcept { return do_is_equal(other); }
+
+private:
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/do_allocate
+    virtual void* do_allocate(size_t bytes, size_t alignment) = 0;
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/do_deallocate
+    virtual void do_deallocate(void* p, size_t bytes, size_t alignment) = 0;
+    // https://en.cppreference.com/w/cpp/memory/memory_resource/do_is_equal
+    virtual bool do_is_equal(const memory_resource& other) const noexcept = 0;
+};
+
+bool operator==(const memory_resource& a, const memory_resource& b) noexcept { return &a == &b || a.is_equal(b); }
+
+// https://en.cppreference.com/w/cpp/memory/polymorphic_allocator
+template<class T>
+class polymorphic_allocator {
+    memory_resource* mr_;
+public:
+    using value_type = T;
+    polymorphic_allocator() noexcept;
+    polymorphic_allocator(memory_resource* r) noexcept : mr_(r) {}
+    polymorphic_allocator(const polymorphic_allocator&) = default;
+    template<class U> polymorphic_allocator(const polymorphic_allocator<U>& other) noexcept : mr_(other.resource()) {}
+    polymorphic_allocator& operator=(const polymorphic_allocator&) = delete;
+
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate
+    [[nodiscard]] T* allocate(size_t n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/deallocate
+    void deallocate(T* p, size_t n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate_bytes
+    [[nodiscard]] void* allocate_bytes(size_t nbytes, size_t alignment = alignof(max_align_t)) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/deallocate_bytes
+    void deallocate_bytes(void* p, size_t nbytes, size_t alignment = alignof(max_align_t)) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate_object
+    template<class U> [[nodiscard]] U* allocate_object(size_t n = 1) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/deallocate_object
+    template<class U> void deallocate_object(U* p, size_t n = 1) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/new_object
+    template<class U, class... Args> [[nodiscard]] U* new_object(Args&&... args) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/delete_object
+    template<class U> void delete_object(U* p) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/construct
+    template<class U, class... Args> void construct(U* p, Args&&... args) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/select_on_container_copy_construction
+    polymorphic_allocator select_on_container_copy_construction() const { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/resource
+    memory_resource* resource() const noexcept { return mr_; }
+};
+
+template<class T1, class T2>
+bool operator==(const polymorphic_allocator<T1>& a, const polymorphic_allocator<T2>& b) noexcept { return *a.resource() == *b.resource(); }
+
+// https://en.cppreference.com/w/cpp/memory/new_delete_resource
+memory_resource* new_delete_resource() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/null_memory_resource
+memory_resource* null_memory_resource() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/set_default_resource
+memory_resource* set_default_resource(memory_resource* r) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/get_default_resource
+memory_resource* get_default_resource() noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/pool_options
+struct pool_options {
+    size_t max_blocks_per_chunk = 0;
+    size_t largest_required_pool_block = 0;
+};
+
+// https://en.cppreference.com/w/cpp/memory/synchronized_pool_resource
+class synchronized_pool_resource : public memory_resource {
+public:
+    synchronized_pool_resource(const pool_options& opts, memory_resource* upstream) { throw 0; }
+    synchronized_pool_resource();
+    explicit synchronized_pool_resource(memory_resource* upstream);
+    explicit synchronized_pool_resource(const pool_options& opts);
+    synchronized_pool_resource(const synchronized_pool_resource&) = delete;
+    ~synchronized_pool_resource() override = default;
+    void release() { throw 0; }
+    memory_resource* upstream_resource() const { throw 0; }
+    pool_options options() const { throw 0; }
+private:
+    void* do_allocate(size_t, size_t) override { throw 0; }
+    void do_deallocate(void*, size_t, size_t) override { throw 0; }
+    bool do_is_equal(const memory_resource&) const noexcept override { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/unsynchronized_pool_resource
+class unsynchronized_pool_resource : public memory_resource {
+public:
+    unsynchronized_pool_resource(const pool_options& opts, memory_resource* upstream) { throw 0; }
+    unsynchronized_pool_resource();
+    explicit unsynchronized_pool_resource(memory_resource* upstream);
+    explicit unsynchronized_pool_resource(const pool_options& opts);
+    unsynchronized_pool_resource(const unsynchronized_pool_resource&) = delete;
+    ~unsynchronized_pool_resource() override = default;
+    void release() { throw 0; }
+    memory_resource* upstream_resource() const { throw 0; }
+    pool_options options() const { throw 0; }
+private:
+    void* do_allocate(size_t, size_t) override { throw 0; }
+    void do_deallocate(void*, size_t, size_t) override { throw 0; }
+    bool do_is_equal(const memory_resource&) const noexcept override { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/memory/monotonic_buffer_resource
+class monotonic_buffer_resource : public memory_resource {
+public:
+    explicit monotonic_buffer_resource(memory_resource* upstream) { throw 0; }
+    monotonic_buffer_resource(size_t initial_size, memory_resource* upstream) { throw 0; }
+    monotonic_buffer_resource(void* buffer, size_t buffer_size, memory_resource* upstream) { throw 0; }
+    monotonic_buffer_resource();
+    explicit monotonic_buffer_resource(size_t initial_size);
+    monotonic_buffer_resource(void* buffer, size_t buffer_size);
+    monotonic_buffer_resource(const monotonic_buffer_resource&) = delete;
+    ~monotonic_buffer_resource() override = default;
+    void release() { throw 0; }
+    memory_resource* upstream_resource() const { throw 0; }
+private:
+    void* do_allocate(size_t, size_t) override { throw 0; }
+    void do_deallocate(void*, size_t, size_t) override { throw 0; }
+    bool do_is_equal(const memory_resource&) const noexcept override { throw 0; }
+};
+
+}  // namespace std::pmr

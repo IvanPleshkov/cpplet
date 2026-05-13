@@ -1,0 +1,36 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/cctype
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/string/byte/isalnum
+int isalnum(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/isalpha
+int isalpha(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/islower
+int islower(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/isupper
+int isupper(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/isdigit
+int isdigit(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/isxdigit
+int isxdigit(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/iscntrl
+int iscntrl(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/isgraph
+int isgraph(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/isspace
+int isspace(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/isblank
+int isblank(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/isprint
+int isprint(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/ispunct
+int ispunct(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/tolower
+int tolower(int ch) { throw 0; }
+// https://en.cppreference.com/w/cpp/string/byte/toupper
+int toupper(int ch) { throw 0; }
+
+}  // namespace std

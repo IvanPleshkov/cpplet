@@ -1,0 +1,69 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/scoped_allocator
+
+#include "memory"
+#include "type_traits"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor
+template<class OuterAlloc, class... InnerAllocs>
+class scoped_allocator_adaptor : public OuterAlloc {
+public:
+    using outer_allocator_type = OuterAlloc;
+    using inner_allocator_type = scoped_allocator_adaptor<InnerAllocs...>;
+    using value_type = typename OuterAlloc::value_type;
+    using size_type = typename OuterAlloc::size_type;
+    using difference_type = typename OuterAlloc::difference_type;
+    using pointer = value_type*;
+    using const_pointer = const value_type*;
+
+    scoped_allocator_adaptor() = default;
+    template<class OuterA2> scoped_allocator_adaptor(OuterA2&&, const InnerAllocs&...) noexcept { throw 0; }
+    scoped_allocator_adaptor(const scoped_allocator_adaptor&) noexcept = default;
+    scoped_allocator_adaptor(scoped_allocator_adaptor&&) noexcept = default;
+    ~scoped_allocator_adaptor() = default;
+
+    // https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor/inner_allocator
+    inner_allocator_type& inner_allocator() noexcept { throw 0; }
+    const inner_allocator_type& inner_allocator() const noexcept { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor/outer_allocator
+    outer_allocator_type& outer_allocator() noexcept { throw 0; }
+    const outer_allocator_type& outer_allocator() const noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor/allocate
+    pointer allocate(size_type n) { throw 0; }
+    pointer allocate(size_type n, const_pointer hint) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor/deallocate
+    void deallocate(pointer p, size_type n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor/max_size
+    size_type max_size() const { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor/construct
+    template<class T, class... Args> void construct(T* p, Args&&... args) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor/destroy
+    template<class T> void destroy(T* p) { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/memory/scoped_allocator_adaptor/select_on_container_copy_construction
+    scoped_allocator_adaptor select_on_container_copy_construction() const { throw 0; }
+};
+
+template<class OuterAlloc>
+class scoped_allocator_adaptor<OuterAlloc> : public OuterAlloc {
+public:
+    using outer_allocator_type = OuterAlloc;
+    using inner_allocator_type = scoped_allocator_adaptor;
+    using value_type = typename OuterAlloc::value_type;
+    scoped_allocator_adaptor() = default;
+    template<class OuterA2> scoped_allocator_adaptor(OuterA2&&) noexcept { throw 0; }
+    inner_allocator_type& inner_allocator() noexcept { return *this; }
+    const inner_allocator_type& inner_allocator() const noexcept { return *this; }
+    outer_allocator_type& outer_allocator() noexcept { return *this; }
+    const outer_allocator_type& outer_allocator() const noexcept { return *this; }
+};
+
+template<class OuterA1, class OuterA2, class... InnerAllocs>
+bool operator==(const scoped_allocator_adaptor<OuterA1, InnerAllocs...>&, const scoped_allocator_adaptor<OuterA2, InnerAllocs...>&) noexcept { throw 0; }
+
+}  // namespace std
