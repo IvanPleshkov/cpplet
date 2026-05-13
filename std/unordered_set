@@ -54,6 +54,29 @@ public:
     size_type size() const noexcept { throw 0; }
     size_type max_size() const noexcept { throw 0; }
 
+    // https://en.cppreference.com/w/cpp/container/node_handle
+    class node_type {
+    public:
+        using value_type = Key;
+        using allocator_type = Allocator;
+        constexpr node_type() noexcept = default;
+        node_type(node_type&&) noexcept = default;
+        node_type& operator=(node_type&&) = default;
+        ~node_type() = default;
+        [[nodiscard]] bool empty() const noexcept { return !has_value_; }
+        explicit operator bool() const noexcept { return has_value_; }
+        allocator_type get_allocator() const { throw 0; }
+        value_type& value() const { throw 0; }
+        void swap(node_type&) noexcept { throw 0; }
+    private:
+        bool has_value_ = false;
+    };
+    struct insert_return_type {
+        iterator position;
+        bool inserted;
+        node_type node;
+    };
+
     template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
     template<class... Args> iterator emplace_hint(const_iterator, Args&&...) { throw 0; }
     pair<iterator, bool> insert(const value_type&) { throw 0; }
@@ -68,6 +91,17 @@ public:
     iterator erase(const_iterator, const_iterator) { throw 0; }
     void swap(unordered_set&) noexcept { throw 0; }
     void clear() noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/container/unordered_set/extract
+    node_type extract(const_iterator) { throw 0; }
+    node_type extract(const key_type&) { throw 0; }
+    insert_return_type insert(node_type&&) { throw 0; }
+    iterator insert(const_iterator, node_type&&) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/unordered_set/merge
+    template<class H2, class P2> void merge(unordered_set<Key, H2, P2, Allocator>&) { throw 0; }
+    template<class H2, class P2> void merge(unordered_set<Key, H2, P2, Allocator>&&) { throw 0; }
+    template<class H2, class P2> void merge(unordered_multiset<Key, H2, P2, Allocator>&) { throw 0; }
+    template<class H2, class P2> void merge(unordered_multiset<Key, H2, P2, Allocator>&&) { throw 0; }
 
     hasher hash_function() const { throw 0; }
     key_equal key_eq() const { throw 0; }
@@ -89,6 +123,14 @@ public:
     void rehash(size_type) { throw 0; }
     void reserve(size_type) { throw 0; }
 };
+
+// https://en.cppreference.com/w/cpp/container/unordered_set/deduction_guides
+template<class InputIt, class Hash = hash<typename iterator_traits<InputIt>::value_type>, class Pred = equal_to<typename iterator_traits<InputIt>::value_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+unordered_set(InputIt, InputIt, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator())
+    -> unordered_set<typename iterator_traits<InputIt>::value_type, Hash, Pred, Allocator>;
+template<class T, class Hash = hash<T>, class Pred = equal_to<T>, class Allocator = allocator<T>>
+unordered_set(initializer_list<T>, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator())
+    -> unordered_set<T, Hash, Pred, Allocator>;
 
 template<class Key, class Hash, class Pred, class Allocator>
 bool operator==(const unordered_set<Key, Hash, Pred, Allocator>&, const unordered_set<Key, Hash, Pred, Allocator>&) { throw 0; }

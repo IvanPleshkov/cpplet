@@ -30,8 +30,30 @@ public:
     using const_iterator = const_pointer;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
-    using node_type = void;
-    using insert_return_type = void;
+    // https://en.cppreference.com/w/cpp/container/node_handle
+    class node_type {
+    public:
+        using key_type = Key;
+        using mapped_type = T;
+        using allocator_type = Allocator;
+        constexpr node_type() noexcept = default;
+        node_type(node_type&&) noexcept = default;
+        node_type& operator=(node_type&&) = default;
+        ~node_type() = default;
+        [[nodiscard]] bool empty() const noexcept { return !has_value_; }
+        explicit operator bool() const noexcept { return has_value_; }
+        allocator_type get_allocator() const { throw 0; }
+        key_type& key() const { throw 0; }
+        mapped_type& mapped() const { throw 0; }
+        void swap(node_type&) noexcept { throw 0; }
+    private:
+        bool has_value_ = false;
+    };
+    struct insert_return_type {
+        iterator position;
+        bool inserted;
+        node_type node;
+    };
 
     class value_compare {
     public:
@@ -100,20 +122,57 @@ public:
     void swap(map&) noexcept { throw 0; }
     void clear() noexcept { throw 0; }
 
+    // https://en.cppreference.com/w/cpp/container/map/extract
+    node_type extract(const_iterator position) { throw 0; }
+    node_type extract(const key_type& k) { throw 0; }
+    insert_return_type insert(node_type&& nh) { throw 0; }
+    iterator insert(const_iterator hint, node_type&& nh) { throw 0; }
+    // https://en.cppreference.com/w/cpp/container/map/merge
+    template<class Compare2> void merge(map<Key, T, Compare2, Allocator>&) { throw 0; }
+    template<class Compare2> void merge(map<Key, T, Compare2, Allocator>&&) { throw 0; }
+    template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>&) { throw 0; }
+    template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>&&) { throw 0; }
+
     key_compare key_comp() const { throw 0; }
     value_compare value_comp() const { throw 0; }
 
     iterator find(const key_type&) { throw 0; }
     const_iterator find(const key_type&) const { throw 0; }
+    template<class K> iterator find(const K&) { throw 0; }
+    template<class K> const_iterator find(const K&) const { throw 0; }
     size_type count(const key_type&) const { throw 0; }
+    template<class K> size_type count(const K&) const { throw 0; }
     bool contains(const key_type&) const { throw 0; }
+    template<class K> bool contains(const K&) const { throw 0; }
     iterator lower_bound(const key_type&) { throw 0; }
     const_iterator lower_bound(const key_type&) const { throw 0; }
+    template<class K> iterator lower_bound(const K&) { throw 0; }
+    template<class K> const_iterator lower_bound(const K&) const { throw 0; }
     iterator upper_bound(const key_type&) { throw 0; }
     const_iterator upper_bound(const key_type&) const { throw 0; }
+    template<class K> iterator upper_bound(const K&) { throw 0; }
+    template<class K> const_iterator upper_bound(const K&) const { throw 0; }
     pair<iterator, iterator> equal_range(const key_type&) { throw 0; }
     pair<const_iterator, const_iterator> equal_range(const key_type&) const { throw 0; }
+    template<class K> pair<iterator, iterator> equal_range(const K&) { throw 0; }
+    template<class K> pair<const_iterator, const_iterator> equal_range(const K&) const { throw 0; }
 };
+
+// https://en.cppreference.com/w/cpp/container/map/deduction_guides
+template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type::first_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+map(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
+    -> map<typename iterator_traits<InputIt>::value_type::first_type,
+           typename iterator_traits<InputIt>::value_type::second_type, Compare, Allocator>;
+template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<const Key, T>>>
+map(initializer_list<pair<Key, T>>, Compare = Compare(), Allocator = Allocator())
+    -> map<Key, T, Compare, Allocator>;
+template<class InputIt, class Allocator>
+map(InputIt, InputIt, Allocator)
+    -> map<typename iterator_traits<InputIt>::value_type::first_type,
+           typename iterator_traits<InputIt>::value_type::second_type,
+           less<typename iterator_traits<InputIt>::value_type::first_type>, Allocator>;
+template<class Key, class T, class Allocator>
+map(initializer_list<pair<Key, T>>, Allocator) -> map<Key, T, less<Key>, Allocator>;
 
 template<class Key, class T, class Compare, class Allocator>
 bool operator==(const map<Key, T, Compare, Allocator>&, const map<Key, T, Compare, Allocator>&) { throw 0; }
@@ -172,6 +231,15 @@ public:
     size_type count(const key_type&) const { throw 0; }
     bool contains(const key_type&) const { throw 0; }
 };
+
+// https://en.cppreference.com/w/cpp/container/multimap/deduction_guides
+template<class InputIt, class Compare = less<typename iterator_traits<InputIt>::value_type::first_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+multimap(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
+    -> multimap<typename iterator_traits<InputIt>::value_type::first_type,
+                typename iterator_traits<InputIt>::value_type::second_type, Compare, Allocator>;
+template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<const Key, T>>>
+multimap(initializer_list<pair<Key, T>>, Compare = Compare(), Allocator = Allocator())
+    -> multimap<Key, T, Compare, Allocator>;
 
 template<class Key, class T, class Compare, class Allocator>
 bool operator==(const multimap<Key, T, Compare, Allocator>&, const multimap<Key, T, Compare, Allocator>&) { throw 0; }

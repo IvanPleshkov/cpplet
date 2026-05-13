@@ -120,6 +120,12 @@ public:
     void clear() noexcept { throw 0; }
 };
 
+// https://en.cppreference.com/w/cpp/container/deque/deduction_guides
+template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+deque(InputIt, InputIt, Allocator = Allocator()) -> deque<typename iterator_traits<InputIt>::value_type, Allocator>;
+template<class R, class Allocator = allocator<typename R::value_type>>
+deque(from_range_t, R&&, Allocator = Allocator()) -> deque<typename R::value_type, Allocator>;
+
 template<class T, class Allocator>
 bool operator==(const deque<T, Allocator>&, const deque<T, Allocator>&) { throw 0; }
 template<class T, class Allocator>

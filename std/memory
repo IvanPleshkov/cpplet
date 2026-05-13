@@ -363,9 +363,26 @@ template<class T, class U>
 auto operator<=>(const shared_ptr<T>&, const shared_ptr<U>&) noexcept { throw 0; }
 template<class T>
 bool operator==(const shared_ptr<T>&, nullptr_t) noexcept { throw 0; }
+template<class T>
+auto operator<=>(const shared_ptr<T>&, nullptr_t) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/operator_ltlt
+template<class CharT, class Traits, class T>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const shared_ptr<T>& p);
 
 template<class T>
 void swap(shared_ptr<T>& a, shared_ptr<T>& b) noexcept { a.swap(b); }
+
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/atomic (deprecated since C++20)
+template<class T> [[deprecated]] bool atomic_is_lock_free(const shared_ptr<T>* p) { throw 0; }
+template<class T> [[deprecated]] shared_ptr<T> atomic_load(const shared_ptr<T>* p) { throw 0; }
+template<class T> [[deprecated]] shared_ptr<T> atomic_load_explicit(const shared_ptr<T>* p, int order) { throw 0; }
+template<class T> [[deprecated]] void atomic_store(shared_ptr<T>* p, shared_ptr<T> r) { throw 0; }
+template<class T> [[deprecated]] void atomic_store_explicit(shared_ptr<T>* p, shared_ptr<T> r, int order) { throw 0; }
+template<class T> [[deprecated]] shared_ptr<T> atomic_exchange(shared_ptr<T>* p, shared_ptr<T> r) { throw 0; }
+template<class T> [[deprecated]] shared_ptr<T> atomic_exchange_explicit(shared_ptr<T>* p, shared_ptr<T> r, int order) { throw 0; }
+template<class T> [[deprecated]] bool atomic_compare_exchange_weak(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired) { throw 0; }
+template<class T> [[deprecated]] bool atomic_compare_exchange_strong(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> desired) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/memory/weak_ptr
 template<class T>
@@ -475,6 +492,17 @@ template<class T> struct hash<shared_ptr<T>> { size_t operator()(const shared_pt
 constexpr void* align(size_t alignment, size_t size, void*& ptr, size_t& space) { throw 0; }
 // https://en.cppreference.com/w/cpp/memory/assume_aligned
 template<size_t N, class T> constexpr T* assume_aligned(T* ptr) { return ptr; }
+
+// https://en.cppreference.com/w/cpp/memory/start_lifetime_as
+template<class T> T* start_lifetime_as(void* p) noexcept { throw 0; }
+template<class T> const T* start_lifetime_as(const void* p) noexcept { throw 0; }
+template<class T> volatile T* start_lifetime_as(volatile void* p) noexcept { throw 0; }
+template<class T> const volatile T* start_lifetime_as(const volatile void* p) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/start_lifetime_as_array
+template<class T> T* start_lifetime_as_array(void* p, size_t n) noexcept { throw 0; }
+template<class T> const T* start_lifetime_as_array(const void* p, size_t n) noexcept { throw 0; }
+template<class T> volatile T* start_lifetime_as_array(volatile void* p, size_t n) noexcept { throw 0; }
+template<class T> const volatile T* start_lifetime_as_array(const volatile void* p, size_t n) noexcept { throw 0; }
 template<class T> constexpr T* launder(T* p) noexcept;
 
 template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args);
@@ -486,12 +514,38 @@ template<class T> struct atomic<shared_ptr<T>>;
 template<class T> struct atomic<weak_ptr<T>>;
 
 // https://en.cppreference.com/w/cpp/memory/out_ptr_t
-template<class T> using out_ptr_t = void*;
+template<class Smart, class Pointer, class... Args>
+class out_ptr_t {
+    Smart* smart_;
+    tuple<Args...> args_;
+    Pointer p_{};
+public:
+    explicit out_ptr_t(Smart& s, Args... args) : smart_(__builtin_addressof(s)), args_(static_cast<Args&&>(args)...) {}
+    out_ptr_t(const out_ptr_t&) = delete;
+    ~out_ptr_t() { throw 0; }
+    operator Pointer*() const noexcept { return const_cast<Pointer*>(&p_); }
+    operator void**() const noexcept { return reinterpret_cast<void**>(const_cast<Pointer*>(&p_)); }
+};
+
 // https://en.cppreference.com/w/cpp/memory/inout_ptr_t
-template<class T> using inout_ptr_t = void*;
+template<class Smart, class Pointer, class... Args>
+class inout_ptr_t {
+    Smart* smart_;
+    tuple<Args...> args_;
+    Pointer p_{};
+public:
+    explicit inout_ptr_t(Smart& s, Args... args) : smart_(__builtin_addressof(s)), args_(static_cast<Args&&>(args)...) {}
+    inout_ptr_t(const inout_ptr_t&) = delete;
+    ~inout_ptr_t() { throw 0; }
+    operator Pointer*() const noexcept { return const_cast<Pointer*>(&p_); }
+    operator void**() const noexcept { return reinterpret_cast<void**>(const_cast<Pointer*>(&p_)); }
+};
+
 // https://en.cppreference.com/w/cpp/memory/out_ptr
-template<class T, class... Args> auto out_ptr(Args&&... args) { throw 0; }
+template<class Pointer = void, class Smart, class... Args>
+auto out_ptr(Smart& s, Args&&... args) { throw 0; }
 // https://en.cppreference.com/w/cpp/memory/inout_ptr
-template<class T, class... Args> auto inout_ptr(Args&&... args) { throw 0; }
+template<class Pointer = void, class Smart, class... Args>
+auto inout_ptr(Smart& s, Args&&... args) { throw 0; }
 
 }  // namespace std

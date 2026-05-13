@@ -10,7 +10,7 @@ namespace std {
 // https://en.cppreference.com/w/cpp/types/type_info
 class type_info {
 public:
-    virtual ~type_info();
+    virtual ~type_info() = default;
     // https://en.cppreference.com/w/cpp/types/type_info/operator_cmp
     bool operator==(const type_info& rhs) const noexcept { throw 0; }
     // https://en.cppreference.com/w/cpp/types/type_info/before

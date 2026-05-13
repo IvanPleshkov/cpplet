@@ -138,6 +138,8 @@ public:
 
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 vector(InputIt, InputIt, Allocator = Allocator()) -> vector<typename iterator_traits<InputIt>::value_type, Allocator>;
+template<class R, class Allocator = allocator<typename R::value_type>>
+vector(from_range_t, R&&, Allocator = Allocator()) -> vector<typename R::value_type, Allocator>;
 
 // https://en.cppreference.com/w/cpp/container/vector/operator_cmp
 template<class T, class Allocator>
@@ -213,6 +215,14 @@ struct hash;
 namespace pmr {
 template<class T> using vector = std::vector<T, polymorphic_allocator<T>>;
 }
+
+// https://en.cppreference.com/w/cpp/utility/format/range_formatter
+template<class T, class CharT> struct formatter;
+template<class T, class Allocator, class CharT>
+struct formatter<vector<T, Allocator>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const vector<T, Allocator>&, FormatContext&) const { throw 0; }
+};
 
 // https://en.cppreference.com/w/cpp/ranges/from_range
 struct from_range_t { explicit from_range_t() = default; };

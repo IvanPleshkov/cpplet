@@ -29,6 +29,79 @@ struct formatter {
     formatter& operator=(const formatter&) = delete;
 };
 
+#define _STD_FORMATTER_SPEC(T) \
+template<class CharT> struct formatter<T, CharT> { \
+    constexpr auto parse(basic_format_parse_context<CharT>& pc) { throw 0; } \
+    template<class FormatContext> auto format(T, FormatContext& fc) const { throw 0; } \
+}
+
+_STD_FORMATTER_SPEC(bool);
+_STD_FORMATTER_SPEC(char);
+_STD_FORMATTER_SPEC(wchar_t);
+_STD_FORMATTER_SPEC(signed char);
+_STD_FORMATTER_SPEC(unsigned char);
+_STD_FORMATTER_SPEC(short);
+_STD_FORMATTER_SPEC(unsigned short);
+_STD_FORMATTER_SPEC(int);
+_STD_FORMATTER_SPEC(unsigned int);
+_STD_FORMATTER_SPEC(long);
+_STD_FORMATTER_SPEC(unsigned long);
+_STD_FORMATTER_SPEC(long long);
+_STD_FORMATTER_SPEC(unsigned long long);
+_STD_FORMATTER_SPEC(float);
+_STD_FORMATTER_SPEC(double);
+_STD_FORMATTER_SPEC(long double);
+
+#undef _STD_FORMATTER_SPEC
+
+// https://en.cppreference.com/w/cpp/utility/format/formattable
+template<class T, class CharT>
+concept formattable = requires { typename formatter<remove_cvref_t<T>, CharT>; };
+
+template<class CharT> struct formatter<CharT*, CharT> {
+    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
+    template<class FormatContext> auto format(const CharT*, FormatContext&) const { throw 0; }
+};
+template<class CharT> struct formatter<const CharT*, CharT> {
+    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
+    template<class FormatContext> auto format(const CharT*, FormatContext&) const { throw 0; }
+};
+template<class CharT, size_t N> struct formatter<const CharT[N], CharT> {
+    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
+    template<class FormatContext> auto format(const CharT*, FormatContext&) const { throw 0; }
+};
+template<class CharT, class Traits, class Allocator>
+struct formatter<basic_string<CharT, Traits, Allocator>, CharT> {
+    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
+    template<class FormatContext>
+    auto format(const basic_string<CharT, Traits, Allocator>&, FormatContext&) const { throw 0; }
+};
+template<class CharT, class Traits>
+struct formatter<basic_string_view<CharT, Traits>, CharT> {
+    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
+    template<class FormatContext>
+    auto format(basic_string_view<CharT, Traits>, FormatContext&) const { throw 0; }
+};
+template<class T, class CharT>
+struct formatter<T*, CharT> {
+    constexpr auto parse(basic_format_parse_context<CharT>&) { throw 0; }
+    template<class FormatContext> auto format(T*, FormatContext&) const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/format/range_formatter
+enum class range_format { disabled, map, set, sequence, string, debug_string };
+template<class T> constexpr range_format format_kind = range_format::disabled;
+template<class T, class CharT = char>
+class range_formatter {
+public:
+    constexpr void set_separator(basic_string_view<CharT>) noexcept {}
+    constexpr void set_brackets(basic_string_view<CharT>, basic_string_view<CharT>) noexcept {}
+    constexpr formatter<T, CharT>& underlying() noexcept { throw 0; }
+    constexpr const formatter<T, CharT>& underlying() const noexcept { throw 0; }
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class R, class FormatContext> auto format(R&&, FormatContext&) const { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/utility/format/format_error
 class format_error : public runtime_error {
 public:
@@ -121,8 +194,37 @@ template<class... Args>
 size_t formatted_size(wformat_string<Args...> fmt, Args&&... args) { throw 0; }
 
 string vformat(string_view fmt, format_args args) { throw 0; }
+string vformat(const locale& loc, string_view fmt, format_args args) { throw 0; }
 wstring vformat(wstring_view fmt, wformat_args args) { throw 0; }
+wstring vformat(const locale& loc, wstring_view fmt, wformat_args args) { throw 0; }
 template<class Out> Out vformat_to(Out out, string_view fmt, format_args args) { throw 0; }
 template<class Out> Out vformat_to(Out out, wstring_view fmt, wformat_args args) { throw 0; }
+template<class Out> Out vformat_to(Out out, const locale& loc, string_view fmt, format_args args) { throw 0; }
+template<class Out> Out vformat_to(Out out, const locale& loc, wstring_view fmt, wformat_args args) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/format/vformat_to_n
+template<class Out, class... Args>
+format_to_n_result<Out> vformat_to_n(Out out, ptrdiff_t n, string_view fmt, format_args args) { throw 0; }
+template<class Out, class... Args>
+format_to_n_result<Out> vformat_to_n(Out out, ptrdiff_t n, wstring_view fmt, wformat_args args) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/format/runtime_format (C++26 actually but often used)
+// Note: C++23 doesn't have runtime_format - users construct format_string{string_view} unchecked
+
+// https://en.cppreference.com/w/cpp/utility/format/format_to (with locale)
+template<class Out, class... Args>
+Out format_to(Out out, const locale& loc, format_string<Args...> fmt, Args&&... args) { throw 0; }
+template<class Out, class... Args>
+Out format_to(Out out, const locale& loc, wformat_string<Args...> fmt, Args&&... args) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/format/format_to_n (with locale)
+template<class Out, class... Args>
+format_to_n_result<Out> format_to_n(Out out, ptrdiff_t n, const locale& loc, format_string<Args...> fmt, Args&&... args) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/utility/format/formatted_size (with locale)
+template<class... Args>
+size_t formatted_size(const locale& loc, format_string<Args...> fmt, Args&&... args) { throw 0; }
+template<class... Args>
+size_t formatted_size(const locale& loc, wformat_string<Args...> fmt, Args&&... args) { throw 0; }
 
 }  // namespace std

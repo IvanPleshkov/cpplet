@@ -79,6 +79,12 @@ template<class CharT> struct regex_traits {
     static size_t length(const char_type*) { throw 0; }
     char_type translate(char_type c) const { return c; }
     char_type translate_nocase(char_type) const { throw 0; }
+    template<class ForwardIt> string_type transform(ForwardIt, ForwardIt) const { throw 0; }
+    template<class ForwardIt> string_type transform_primary(ForwardIt, ForwardIt) const { throw 0; }
+    template<class ForwardIt> string_type lookup_collatename(ForwardIt, ForwardIt) const { throw 0; }
+    template<class ForwardIt> char_class_type lookup_classname(ForwardIt, ForwardIt, bool icase = false) const { throw 0; }
+    bool isctype(char_type, char_class_type) const { throw 0; }
+    int value(char_type, int radix) const { throw 0; }
     locale_type imbue(locale_type) { throw 0; }
     locale_type getloc() const { throw 0; }
 };
@@ -225,9 +231,39 @@ bool regex_match(const basic_string<CharT, STraits, SAlloc>&, match_results<type
 template<class BidirIt, class Allocator, class CharT, class Traits>
 bool regex_search(BidirIt, BidirIt, match_results<BidirIt, Allocator>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
 
+// https://en.cppreference.com/w/cpp/regex/regex_search additional overloads
+template<class BidirIt, class CharT, class Traits>
+bool regex_search(BidirIt first, BidirIt last, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class CharT, class Traits>
+bool regex_search(const CharT* s, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class CharT, class Alloc, class Traits>
+bool regex_search(const CharT* s, match_results<const CharT*, Alloc>& m, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class STraits, class SAlloc, class CharT, class Traits>
+bool regex_search(const basic_string<CharT, STraits, SAlloc>& s, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_search(const basic_string<CharT, STraits, SAlloc>& s, match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>& m, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+
 // https://en.cppreference.com/w/cpp/regex/regex_replace
 template<class OutputIt, class BidirIt, class Traits, class CharT>
 OutputIt regex_replace(OutputIt, BidirIt, BidirIt, const basic_regex<CharT, Traits>&, const basic_string<CharT>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class OutputIt, class BidirIt, class Traits, class CharT, class STraits, class SAlloc>
+OutputIt regex_replace(OutputIt, BidirIt, BidirIt, const basic_regex<CharT, Traits>&, const basic_string<CharT, STraits, SAlloc>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class OutputIt, class BidirIt, class Traits, class CharT>
+OutputIt regex_replace(OutputIt, BidirIt, BidirIt, const basic_regex<CharT, Traits>&, const CharT*, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class Traits, class CharT, class STraits, class SAlloc, class STraits2, class SAlloc2>
+basic_string<CharT, STraits, SAlloc> regex_replace(const basic_string<CharT, STraits, SAlloc>& s, const basic_regex<CharT, Traits>& re, const basic_string<CharT, STraits2, SAlloc2>& fmt, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class Traits, class CharT>
+basic_string<CharT> regex_replace(const CharT* s, const basic_regex<CharT, Traits>& re, const CharT* fmt, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class Traits, class CharT, class STraits, class SAlloc>
+basic_string<CharT> regex_replace(const CharT* s, const basic_regex<CharT, Traits>& re, const basic_string<CharT, STraits, SAlloc>& fmt, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class Traits, class CharT, class STraits, class SAlloc>
+basic_string<CharT, STraits, SAlloc> regex_replace(const basic_string<CharT, STraits, SAlloc>& s, const basic_regex<CharT, Traits>& re, const CharT* fmt, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+
+// additional regex_match overloads
+template<class CharT, class Traits>
+bool regex_match(const CharT* s, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class STraits, class SAlloc, class CharT, class Traits>
+bool regex_match(const basic_string<CharT, STraits, SAlloc>& s, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/regex/regex_iterator
 template<class BidirIt, class CharT = typename iterator_traits<BidirIt>::value_type, class Traits = regex_traits<CharT>>

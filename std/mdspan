@@ -61,6 +61,9 @@ struct layout_left {
         constexpr bool is_exhaustive() const noexcept { return true; }
         constexpr bool is_strided() const noexcept { return true; }
         constexpr index_type stride(rank_type) const noexcept { throw 0; }
+        // https://en.cppreference.com/w/cpp/container/mdspan/layout_left/mapping/submdspan_mapping
+        template<class... SliceSpecifiers>
+        constexpr auto submdspan_mapping(SliceSpecifiers...) const { throw 0; }
     };
 };
 
@@ -82,12 +85,47 @@ struct layout_right {
         static constexpr bool is_always_unique() noexcept { return true; }
         static constexpr bool is_always_exhaustive() noexcept { return true; }
         static constexpr bool is_always_strided() noexcept { return true; }
+        constexpr bool is_unique() const noexcept { return true; }
+        constexpr bool is_exhaustive() const noexcept { return true; }
+        constexpr bool is_strided() const noexcept { return true; }
+        constexpr index_type stride(rank_type) const noexcept { throw 0; }
+        // https://en.cppreference.com/w/cpp/container/mdspan/layout_right/mapping/submdspan_mapping
+        template<class... SliceSpecifiers>
+        constexpr auto submdspan_mapping(SliceSpecifiers...) const { throw 0; }
     };
 };
 
 // https://en.cppreference.com/w/cpp/container/mdspan/layout_stride
 struct layout_stride {
-    template<class Extents> class mapping;
+    template<class Extents>
+    class mapping {
+    public:
+        using extents_type = Extents;
+        using index_type = typename Extents::index_type;
+        using size_type = typename Extents::size_type;
+        using rank_type = typename Extents::rank_type;
+        using layout_type = layout_stride;
+        constexpr mapping() noexcept = default;
+        constexpr mapping(const mapping&) noexcept = default;
+        template<class OtherIndexType>
+        constexpr mapping(const extents_type&, const array<OtherIndexType, Extents::rank()>&) noexcept { throw 0; }
+        template<class OtherIndexType>
+        constexpr mapping(const extents_type&, const span<OtherIndexType, Extents::rank()>&) noexcept { throw 0; }
+        constexpr mapping& operator=(const mapping&) noexcept = default;
+        constexpr const extents_type& extents() const noexcept { throw 0; }
+        constexpr auto strides() const noexcept { throw 0; }
+        constexpr index_type required_span_size() const noexcept { throw 0; }
+        template<class... Indices> constexpr index_type operator()(Indices...) const noexcept { throw 0; }
+        static constexpr bool is_always_unique() noexcept { return true; }
+        static constexpr bool is_always_exhaustive() noexcept { return false; }
+        static constexpr bool is_always_strided() noexcept { return true; }
+        constexpr bool is_unique() const noexcept { return true; }
+        constexpr bool is_exhaustive() const noexcept { throw 0; }
+        constexpr bool is_strided() const noexcept { return true; }
+        constexpr index_type stride(rank_type) const noexcept { throw 0; }
+        template<class... SliceSpecifiers>
+        constexpr auto submdspan_mapping(SliceSpecifiers...) const { throw 0; }
+    };
 };
 
 // https://en.cppreference.com/w/cpp/container/mdspan/default_accessor
@@ -100,6 +138,27 @@ struct default_accessor {
     constexpr default_accessor() noexcept = default;
     constexpr reference access(data_handle_type p, size_t i) const noexcept { return p[i]; }
     constexpr data_handle_type offset(data_handle_type p, size_t i) const noexcept { return p + i; }
+};
+
+// https://en.cppreference.com/w/cpp/container/mdspan/aligned_accessor
+template<class ElementType, size_t ByteAlignment>
+struct aligned_accessor {
+    using offset_policy = default_accessor<ElementType>;
+    using element_type = ElementType;
+    using reference = ElementType&;
+    using data_handle_type = ElementType*;
+    static constexpr size_t byte_alignment = ByteAlignment;
+    constexpr aligned_accessor() noexcept = default;
+    constexpr reference access(data_handle_type p, size_t i) const noexcept { return p[i]; }
+    constexpr data_handle_type offset(data_handle_type p, size_t i) const noexcept { return p + i; }
+};
+
+// https://en.cppreference.com/w/cpp/container/mdspan/strided_slice
+template<class OffsetType, class ExtentType, class StrideType>
+struct strided_slice {
+    OffsetType offset{};
+    ExtentType extent{};
+    StrideType stride{};
 };
 
 // https://en.cppreference.com/w/cpp/container/mdspan
@@ -140,6 +199,25 @@ public:
     static constexpr rank_type rank_dynamic() noexcept { return extents_type::rank_dynamic(); }
     static constexpr size_t static_extent(rank_type r) noexcept { return extents_type::static_extent(r); }
     constexpr index_type extent(rank_type r) const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/container/mdspan/full_extent
+struct full_extent_t { explicit full_extent_t() = default; };
+inline constexpr full_extent_t full_extent{};
+
+// https://en.cppreference.com/w/cpp/container/mdspan/submdspan
+template<class ElementType, class Extents, class LayoutPolicy, class AccessorPolicy, class... SliceSpecifiers>
+constexpr auto submdspan(const mdspan<ElementType, Extents, LayoutPolicy, AccessorPolicy>& src, SliceSpecifiers... slices) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/container/mdspan/submdspan_extents
+template<class IndexType, size_t... Extents, class... SliceSpecifiers>
+constexpr auto submdspan_extents(const extents<IndexType, Extents...>& src, SliceSpecifiers... slices) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/container/mdspan/submdspan_mapping_result
+template<class LayoutMapping>
+struct submdspan_mapping_result {
+    LayoutMapping mapping;
+    size_t offset;
 };
 
 }  // namespace std

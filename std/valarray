@@ -104,10 +104,117 @@ public:
     gslice(size_t, const valarray<size_t>&, const valarray<size_t>&) {}
 };
 
-template<class T> class slice_array {};
-template<class T> class gslice_array {};
-template<class T> class mask_array {};
-template<class T> class indirect_array {};
+// https://en.cppreference.com/w/cpp/numeric/valarray/slice_array
+template<class T> class slice_array {
+public:
+    using value_type = T;
+    void operator=(const valarray<T>&) const { throw 0; }
+    void operator=(const T&) const { throw 0; }
+    void operator+=(const valarray<T>&) const { throw 0; }
+    void operator-=(const valarray<T>&) const { throw 0; }
+    void operator*=(const valarray<T>&) const { throw 0; }
+    void operator/=(const valarray<T>&) const { throw 0; }
+    void operator%=(const valarray<T>&) const { throw 0; }
+    void operator&=(const valarray<T>&) const { throw 0; }
+    void operator|=(const valarray<T>&) const { throw 0; }
+    void operator^=(const valarray<T>&) const { throw 0; }
+    void operator<<=(const valarray<T>&) const { throw 0; }
+    void operator>>=(const valarray<T>&) const { throw 0; }
+    slice_array(const slice_array&) = default;
+    ~slice_array() = default;
+private:
+    slice_array() = default;
+    slice_array& operator=(const slice_array&) = delete;
+    friend class valarray<T>;
+};
+
+// https://en.cppreference.com/w/cpp/numeric/valarray/gslice_array
+template<class T> class gslice_array {
+public:
+    using value_type = T;
+    void operator=(const valarray<T>&) const { throw 0; }
+    void operator=(const T&) const { throw 0; }
+    void operator+=(const valarray<T>&) const { throw 0; }
+    void operator-=(const valarray<T>&) const { throw 0; }
+    void operator*=(const valarray<T>&) const { throw 0; }
+    void operator/=(const valarray<T>&) const { throw 0; }
+    void operator%=(const valarray<T>&) const { throw 0; }
+    void operator&=(const valarray<T>&) const { throw 0; }
+    void operator|=(const valarray<T>&) const { throw 0; }
+    void operator^=(const valarray<T>&) const { throw 0; }
+    void operator<<=(const valarray<T>&) const { throw 0; }
+    void operator>>=(const valarray<T>&) const { throw 0; }
+    gslice_array(const gslice_array&) = default;
+    ~gslice_array() = default;
+private:
+    gslice_array() = default;
+    gslice_array& operator=(const gslice_array&) = delete;
+    friend class valarray<T>;
+};
+
+// https://en.cppreference.com/w/cpp/numeric/valarray/mask_array
+template<class T> class mask_array {
+public:
+    using value_type = T;
+    void operator=(const valarray<T>&) const { throw 0; }
+    void operator=(const T&) const { throw 0; }
+    void operator+=(const valarray<T>&) const { throw 0; }
+    void operator-=(const valarray<T>&) const { throw 0; }
+    void operator*=(const valarray<T>&) const { throw 0; }
+    void operator/=(const valarray<T>&) const { throw 0; }
+    void operator%=(const valarray<T>&) const { throw 0; }
+    void operator&=(const valarray<T>&) const { throw 0; }
+    void operator|=(const valarray<T>&) const { throw 0; }
+    void operator^=(const valarray<T>&) const { throw 0; }
+    void operator<<=(const valarray<T>&) const { throw 0; }
+    void operator>>=(const valarray<T>&) const { throw 0; }
+    mask_array(const mask_array&) = default;
+    ~mask_array() = default;
+private:
+    mask_array() = default;
+    mask_array& operator=(const mask_array&) = delete;
+    friend class valarray<T>;
+};
+
+// https://en.cppreference.com/w/cpp/numeric/valarray/indirect_array
+template<class T> class indirect_array {
+public:
+    using value_type = T;
+    void operator=(const valarray<T>&) const { throw 0; }
+    void operator=(const T&) const { throw 0; }
+    void operator+=(const valarray<T>&) const { throw 0; }
+    void operator-=(const valarray<T>&) const { throw 0; }
+    void operator*=(const valarray<T>&) const { throw 0; }
+    void operator/=(const valarray<T>&) const { throw 0; }
+    void operator%=(const valarray<T>&) const { throw 0; }
+    void operator&=(const valarray<T>&) const { throw 0; }
+    void operator|=(const valarray<T>&) const { throw 0; }
+    void operator^=(const valarray<T>&) const { throw 0; }
+    void operator<<=(const valarray<T>&) const { throw 0; }
+    void operator>>=(const valarray<T>&) const { throw 0; }
+    indirect_array(const indirect_array&) = default;
+    ~indirect_array() = default;
+private:
+    indirect_array() = default;
+    indirect_array& operator=(const indirect_array&) = delete;
+    friend class valarray<T>;
+};
+
+// https://en.cppreference.com/w/cpp/numeric/valarray/operator_arith3
+template<class T> valarray<T> operator+(const valarray<T>&, const valarray<T>&) { throw 0; }
+template<class T> valarray<T> operator-(const valarray<T>&, const valarray<T>&) { throw 0; }
+template<class T> valarray<T> operator*(const valarray<T>&, const valarray<T>&) { throw 0; }
+template<class T> valarray<T> operator/(const valarray<T>&, const valarray<T>&) { throw 0; }
+template<class T> valarray<T> operator%(const valarray<T>&, const valarray<T>&) { throw 0; }
+template<class T> valarray<bool> operator==(const valarray<T>&, const valarray<T>&) { throw 0; }
+template<class T> valarray<bool> operator<(const valarray<T>&, const valarray<T>&) { throw 0; }
+template<class T> valarray<T> abs(const valarray<T>&) { throw 0; }
+template<class T> valarray<T> exp(const valarray<T>&) { throw 0; }
+template<class T> valarray<T> log(const valarray<T>&) { throw 0; }
+template<class T> valarray<T> sqrt(const valarray<T>&) { throw 0; }
+template<class T> valarray<T> pow(const valarray<T>&, const valarray<T>&) { throw 0; }
+template<class T> valarray<T> sin(const valarray<T>&) { throw 0; }
+template<class T> valarray<T> cos(const valarray<T>&) { throw 0; }
 
 template<class T> T* begin(valarray<T>&) { throw 0; }
 template<class T> const T* begin(const valarray<T>&) { throw 0; }

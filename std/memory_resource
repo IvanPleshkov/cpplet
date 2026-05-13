@@ -48,6 +48,8 @@ public:
 
     // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate
     [[nodiscard]] T* allocate(size_t n) { throw 0; }
+    // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate_at_least
+    [[nodiscard]] allocation_result<T*> allocate_at_least(size_t n) { throw 0; }
     // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/deallocate
     void deallocate(T* p, size_t n) { throw 0; }
     // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator/allocate_bytes

@@ -195,6 +195,28 @@ public:
     constexpr const E& error() const& noexcept { throw 0; }
     constexpr E&& error() && noexcept { throw 0; }
     constexpr const E&& error() const&& noexcept { throw 0; }
+    template<class G = E> constexpr E error_or(G&&) const& { throw 0; }
+    template<class G = E> constexpr E error_or(G&&) && { throw 0; }
+
+    // monadic ops
+    template<class F> constexpr auto and_then(F&&) & { throw 0; }
+    template<class F> constexpr auto and_then(F&&) const& { throw 0; }
+    template<class F> constexpr auto and_then(F&&) && { throw 0; }
+    template<class F> constexpr auto and_then(F&&) const&& { throw 0; }
+    template<class F> constexpr auto or_else(F&&) & { throw 0; }
+    template<class F> constexpr auto or_else(F&&) const& { throw 0; }
+    template<class F> constexpr auto or_else(F&&) && { throw 0; }
+    template<class F> constexpr auto or_else(F&&) const&& { throw 0; }
+    template<class F> constexpr auto transform(F&&) & { throw 0; }
+    template<class F> constexpr auto transform(F&&) const& { throw 0; }
+    template<class F> constexpr auto transform(F&&) && { throw 0; }
+    template<class F> constexpr auto transform(F&&) const&& { throw 0; }
+    template<class F> constexpr auto transform_error(F&&) & { throw 0; }
+    template<class F> constexpr auto transform_error(F&&) const& { throw 0; }
+    template<class F> constexpr auto transform_error(F&&) && { throw 0; }
+    template<class F> constexpr auto transform_error(F&&) const&& { throw 0; }
+
+    friend constexpr void swap(expected& x, expected& y) noexcept { x.swap(y); }
 };
 
 }  // namespace std

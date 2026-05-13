@@ -38,4 +38,9 @@ struct source_location {
     uint_least32_t column_ = 0;
 };
 
+// https://en.cppreference.com/w/cpp/utility/source_location/operator_cmp
+constexpr bool operator==(const source_location& a, const source_location& b) noexcept {
+    return a.line() == b.line() && a.column() == b.column();
+}
+
 }  // namespace std

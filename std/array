@@ -109,4 +109,12 @@ constexpr array<remove_cv_t<T>, N> to_array(T (&a)[N]) { throw 0; }
 template<class T, size_t N>
 constexpr array<remove_cv_t<T>, N> to_array(T (&&a)[N]) { throw 0; }
 
+// https://en.cppreference.com/w/cpp/utility/format/range_formatter
+template<class T, class CharT> struct formatter;
+template<class T, size_t N, class CharT>
+struct formatter<array<T, N>, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const array<T, N>&, FormatContext&) const { throw 0; }
+};
+
 }  // namespace std

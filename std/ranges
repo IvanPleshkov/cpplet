@@ -154,11 +154,67 @@ template<class I, class S> subrange(I, S) -> subrange<I, S>;
 template<class R> subrange(R&&) -> subrange<iterator_t<R>, sentinel_t<R>>;
 
 // https://en.cppreference.com/w/cpp/ranges/single_view
-template<class T> class single_view;
+template<class T>
+class single_view : public view_interface<single_view<T>> {
+    T value_;
+public:
+    single_view() = default;
+    constexpr explicit single_view(const T& t) : value_(t) {}
+    constexpr explicit single_view(T&& t) : value_(static_cast<T&&>(t)) {}
+    template<class... Args> constexpr explicit single_view(in_place_t, Args&&... args) { throw 0; }
+    constexpr T* begin() noexcept { return &value_; }
+    constexpr const T* begin() const noexcept { return &value_; }
+    constexpr T* end() noexcept { return &value_ + 1; }
+    constexpr const T* end() const noexcept { return &value_ + 1; }
+    static constexpr size_t size() noexcept { return 1; }
+    constexpr T* data() noexcept { return &value_; }
+    constexpr const T* data() const noexcept { return &value_; }
+};
+template<class T> single_view(T) -> single_view<T>;
+
 // https://en.cppreference.com/w/cpp/ranges/iota_view
-template<class W, class Bound = unreachable_sentinel_t> class iota_view;
+template<class W, class Bound = unreachable_sentinel_t>
+class iota_view : public view_interface<iota_view<W, Bound>> {
+    W value_;
+    Bound bound_;
+public:
+    iota_view() = default;
+    constexpr explicit iota_view(W v) : value_(v), bound_() {}
+    constexpr iota_view(W v, Bound b) : value_(v), bound_(b) {}
+    class iterator {
+        W cur_;
+    public:
+        using iterator_concept = random_access_iterator_tag;
+        using value_type = W;
+        using difference_type = iter_difference_t<W>;
+        constexpr iterator() = default;
+        constexpr explicit iterator(W v) : cur_(v) {}
+        constexpr W operator*() const noexcept { return cur_; }
+        constexpr iterator& operator++() { ++cur_; return *this; }
+        constexpr iterator operator++(int) { auto t = *this; ++cur_; return t; }
+        constexpr iterator& operator--() { --cur_; return *this; }
+        constexpr iterator operator--(int) { auto t = *this; --cur_; return t; }
+        friend constexpr bool operator==(const iterator&, const iterator&) = default;
+    };
+    class sentinel { Bound bound_; public: sentinel() = default; constexpr explicit sentinel(Bound b) : bound_(b) {} };
+    constexpr iterator begin() const { return iterator{value_}; }
+    constexpr auto end() const { throw 0; }
+    constexpr auto size() const { throw 0; }
+};
+template<class W, class Bound> iota_view(W, Bound) -> iota_view<W, Bound>;
+
 // https://en.cppreference.com/w/cpp/ranges/repeat_view
-template<class T = void> class repeat_view;
+template<class T = void>
+class repeat_view : public view_interface<repeat_view<T>> {
+    T value_;
+public:
+    repeat_view() = default;
+    constexpr explicit repeat_view(const T& v) : value_(v) {}
+    constexpr explicit repeat_view(T&& v) : value_(static_cast<T&&>(v)) {}
+    constexpr auto begin() const { throw 0; }
+    constexpr auto end() const { throw 0; }
+    constexpr auto size() const { throw 0; }
+};
 class empty_view_t {};
 // https://en.cppreference.com/w/cpp/ranges/empty_view
 template<class T> class empty_view : public view_interface<empty_view<T>> {
@@ -170,62 +226,325 @@ public:
     static constexpr bool empty() noexcept { return true; }
 };
 
+// Helper macro for trivial view types with V base
+#define _STD_DEFINE_TRIVIAL_VIEW(NAME) \
+    public: \
+        NAME() = default; \
+        constexpr explicit NAME(V v) : base_(static_cast<V&&>(v)) {} \
+        constexpr V base() const& { return base_; } \
+        constexpr V base() && { return static_cast<V&&>(base_); } \
+        constexpr auto begin() { throw 0; } \
+        constexpr auto begin() const { throw 0; } \
+        constexpr auto end() { throw 0; } \
+        constexpr auto end() const { throw 0; } \
+        constexpr auto size() { throw 0; } \
+        constexpr auto size() const { throw 0; } \
+    private: \
+        V base_{}
+
 // https://en.cppreference.com/w/cpp/ranges/ref_view
-template<class V> class ref_view;
+template<class R>
+class ref_view : public view_interface<ref_view<R>> {
+    R* r_;
+public:
+    constexpr ref_view(R& r) noexcept : r_(__builtin_addressof(r)) {}
+    constexpr R& base() const { return *r_; }
+    constexpr auto begin() const { throw 0; }
+    constexpr auto end() const { throw 0; }
+    constexpr bool empty() const { throw 0; }
+    constexpr auto size() const { throw 0; }
+    constexpr auto data() const { throw 0; }
+};
+template<class R> ref_view(R&) -> ref_view<R>;
+
 // https://en.cppreference.com/w/cpp/ranges/owning_view
-template<class V> class owning_view;
+template<class R>
+class owning_view : public view_interface<owning_view<R>> {
+    R r_;
+public:
+    owning_view() = default;
+    constexpr owning_view(R&& r) : r_(static_cast<R&&>(r)) {}
+    owning_view(owning_view&&) = default;
+    owning_view& operator=(owning_view&&) = default;
+    constexpr R& base() & noexcept { return r_; }
+    constexpr const R& base() const& noexcept { return r_; }
+    constexpr R&& base() && noexcept { return static_cast<R&&>(r_); }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr bool empty() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/common_view
-template<class V> class common_view;
+template<class V> class common_view : public view_interface<common_view<V>> { _STD_DEFINE_TRIVIAL_VIEW(common_view); };
 // https://en.cppreference.com/w/cpp/ranges/reverse_view
-template<class V> class reverse_view;
+template<class V> class reverse_view : public view_interface<reverse_view<V>> { _STD_DEFINE_TRIVIAL_VIEW(reverse_view); };
+
 // https://en.cppreference.com/w/cpp/ranges/filter_view
-template<class V, class Pred> class filter_view;
+template<class V, class Pred>
+class filter_view : public view_interface<filter_view<V, Pred>> {
+    V base_;
+    Pred pred_;
+public:
+    filter_view() = default;
+    constexpr filter_view(V v, Pred p) : base_(static_cast<V&&>(v)), pred_(static_cast<Pred&&>(p)) {}
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return static_cast<V&&>(base_); }
+    constexpr const Pred& pred() const { return pred_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/transform_view
-template<class V, class F> class transform_view;
+template<class V, class F>
+class transform_view : public view_interface<transform_view<V, F>> {
+    V base_;
+    F fun_;
+public:
+    transform_view() = default;
+    constexpr transform_view(V v, F f) : base_(static_cast<V&&>(v)), fun_(static_cast<F&&>(f)) {}
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return static_cast<V&&>(base_); }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/take_view
-template<class V> class take_view;
+template<class V>
+class take_view : public view_interface<take_view<V>> {
+    V base_;
+    range_difference_t<V> count_;
+public:
+    take_view() = default;
+    constexpr take_view(V v, range_difference_t<V> n) : base_(static_cast<V&&>(v)), count_(n) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/take_while_view
-template<class V, class Pred> class take_while_view;
+template<class V, class Pred>
+class take_while_view : public view_interface<take_while_view<V, Pred>> {
+    V base_;
+    Pred pred_;
+public:
+    take_while_view() = default;
+    constexpr take_while_view(V v, Pred p) : base_(static_cast<V&&>(v)), pred_(static_cast<Pred&&>(p)) {}
+    constexpr V base() const& { return base_; }
+    constexpr const Pred& pred() const { return pred_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/drop_view
-template<class V> class drop_view;
+template<class V>
+class drop_view : public view_interface<drop_view<V>> {
+    V base_;
+    range_difference_t<V> count_;
+public:
+    drop_view() = default;
+    constexpr drop_view(V v, range_difference_t<V> n) : base_(static_cast<V&&>(v)), count_(n) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/drop_while_view
-template<class V, class Pred> class drop_while_view;
+template<class V, class Pred>
+class drop_while_view : public view_interface<drop_while_view<V, Pred>> {
+    V base_;
+    Pred pred_;
+public:
+    drop_while_view() = default;
+    constexpr drop_while_view(V v, Pred p) : base_(static_cast<V&&>(v)), pred_(static_cast<Pred&&>(p)) {}
+    constexpr V base() const& { return base_; }
+    constexpr const Pred& pred() const { return pred_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/join_view
-template<class V> class join_view;
+template<class V> class join_view : public view_interface<join_view<V>> { _STD_DEFINE_TRIVIAL_VIEW(join_view); };
 // https://en.cppreference.com/w/cpp/ranges/split_view
-template<class V, class Pattern> class split_view;
+template<class V, class Pattern>
+class split_view : public view_interface<split_view<V, Pattern>> {
+    V base_;
+    Pattern pattern_;
+public:
+    split_view() = default;
+    constexpr split_view(V v, Pattern p) : base_(static_cast<V&&>(v)), pattern_(static_cast<Pattern&&>(p)) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/elements_view
-template<class V> class elements_view;
-template<class V> class keys_view;
-template<class V> class values_view;
+template<class V, size_t N>
+class elements_view : public view_interface<elements_view<V, N>> {
+    V base_;
+public:
+    elements_view() = default;
+    constexpr explicit elements_view(V v) : base_(static_cast<V&&>(v)) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+template<class V> using keys_view = elements_view<V, 0>;
+template<class V> using values_view = elements_view<V, 1>;
+
 // https://en.cppreference.com/w/cpp/ranges/lazy_split_view
-template<class V> class lazy_split_view;
+template<class V, class Pattern>
+class lazy_split_view : public view_interface<lazy_split_view<V, Pattern>> {
+    V base_;
+    Pattern pattern_;
+public:
+    lazy_split_view() = default;
+    constexpr lazy_split_view(V v, Pattern p) : base_(static_cast<V&&>(v)), pattern_(static_cast<Pattern&&>(p)) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/as_const_view
-template<class V> class as_const_view;
+template<class V> class as_const_view : public view_interface<as_const_view<V>> { _STD_DEFINE_TRIVIAL_VIEW(as_const_view); };
 // https://en.cppreference.com/w/cpp/ranges/as_rvalue_view
-template<class V> class as_rvalue_view;
+template<class V> class as_rvalue_view : public view_interface<as_rvalue_view<V>> { _STD_DEFINE_TRIVIAL_VIEW(as_rvalue_view); };
+
 // https://en.cppreference.com/w/cpp/ranges/zip_view
-template<class V, class W> class zip_view;
+template<class... Vs>
+class zip_view : public view_interface<zip_view<Vs...>> {
+    tuple<Vs...> bases_;
+public:
+    zip_view() = default;
+    constexpr explicit zip_view(Vs... vs) : bases_(static_cast<Vs&&>(vs)...) {}
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/zip_transform_view
-template<class V, class W, class F> class zip_transform_view;
+template<class F, class... Vs>
+class zip_transform_view : public view_interface<zip_transform_view<F, Vs...>> {
+    F fun_;
+    tuple<Vs...> bases_;
+public:
+    zip_transform_view() = default;
+    constexpr explicit zip_transform_view(F f, Vs... vs) : fun_(static_cast<F&&>(f)), bases_(static_cast<Vs&&>(vs)...) {}
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/adjacent_view
-template<class V, size_t N> class adjacent_view;
+template<class V, size_t N> class adjacent_view : public view_interface<adjacent_view<V, N>> { _STD_DEFINE_TRIVIAL_VIEW(adjacent_view); };
 // https://en.cppreference.com/w/cpp/ranges/adjacent_transform_view
-template<class V, size_t N, class F> class adjacent_transform_view;
+template<class V, class F, size_t N>
+class adjacent_transform_view : public view_interface<adjacent_transform_view<V, F, N>> {
+    V base_;
+    F fun_;
+public:
+    adjacent_transform_view() = default;
+    constexpr adjacent_transform_view(V v, F f) : base_(static_cast<V&&>(v)), fun_(static_cast<F&&>(f)) {}
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/chunk_view
-template<class V> class chunk_view;
+template<class V>
+class chunk_view : public view_interface<chunk_view<V>> {
+    V base_;
+    range_difference_t<V> n_;
+public:
+    chunk_view() = default;
+    constexpr chunk_view(V v, range_difference_t<V> n) : base_(static_cast<V&&>(v)), n_(n) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/chunk_by_view
-template<class V, class Pred> class chunk_by_view;
+template<class V, class Pred>
+class chunk_by_view : public view_interface<chunk_by_view<V, Pred>> {
+    V base_;
+    Pred pred_;
+public:
+    chunk_by_view() = default;
+    constexpr chunk_by_view(V v, Pred p) : base_(static_cast<V&&>(v)), pred_(static_cast<Pred&&>(p)) {}
+    constexpr V base() const& { return base_; }
+    constexpr const Pred& pred() const { return pred_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/slide_view
-template<class V> class slide_view;
+template<class V>
+class slide_view : public view_interface<slide_view<V>> {
+    V base_;
+    range_difference_t<V> n_;
+public:
+    slide_view() = default;
+    constexpr slide_view(V v, range_difference_t<V> n) : base_(static_cast<V&&>(v)), n_(n) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/stride_view
-template<class V> class stride_view;
+template<class V>
+class stride_view : public view_interface<stride_view<V>> {
+    V base_;
+    range_difference_t<V> stride_;
+public:
+    stride_view() = default;
+    constexpr stride_view(V v, range_difference_t<V> n) : base_(static_cast<V&&>(v)), stride_(n) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/join_with_view
-template<class V> class join_with_view;
+template<class V, class Pattern>
+class join_with_view : public view_interface<join_with_view<V, Pattern>> {
+    V base_;
+    Pattern pattern_;
+public:
+    join_with_view() = default;
+    constexpr join_with_view(V v, Pattern p) : base_(static_cast<V&&>(v)), pattern_(static_cast<Pattern&&>(p)) {}
+    constexpr V base() const& { return base_; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/cartesian_product_view
-template<class V> class cartesian_product_view;
+template<class... Vs>
+class cartesian_product_view : public view_interface<cartesian_product_view<Vs...>> {
+    tuple<Vs...> bases_;
+public:
+    cartesian_product_view() = default;
+    constexpr explicit cartesian_product_view(Vs... vs) : bases_(static_cast<Vs&&>(vs)...) {}
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/ranges/enumerate_view
-template<class V> class enumerate_view;
+template<class V> class enumerate_view : public view_interface<enumerate_view<V>> { _STD_DEFINE_TRIVIAL_VIEW(enumerate_view); };
+
+// https://en.cppreference.com/w/cpp/ranges/basic_istream_view
+template<class Val, class CharT, class Traits = char_traits<CharT>>
+class basic_istream_view : public view_interface<basic_istream_view<Val, CharT, Traits>> {
+public:
+    basic_istream_view() = default;
+    constexpr explicit basic_istream_view(basic_istream<CharT, Traits>&) noexcept {}
+    constexpr auto begin() { throw 0; }
+    constexpr default_sentinel_t end() const noexcept { return default_sentinel; }
+};
+
+#undef _STD_DEFINE_TRIVIAL_VIEW
 
 namespace views {
 // https://en.cppreference.com/w/cpp/ranges/all_view
@@ -296,6 +615,30 @@ inline constexpr auto istream = [](auto& s) { throw 0; };
 
 namespace views = views;
 
+// View type aliases
+// https://en.cppreference.com/w/cpp/ranges/all_view
+template<class R> using all_t = decltype(views::all(declval<R>()));
+template<class R> using join_t = decltype(views::join());
+template<class R> using common_t = decltype(views::common());
+template<class R> using reverse_t = decltype(views::reverse());
+template<class R> using as_const_t = decltype(views::as_const());
+template<class R> using as_rvalue_t = decltype(views::as_rvalue());
+
+// https://en.cppreference.com/w/cpp/ranges/range_adaptor_closure
+template<class D>
+class range_adaptor_closure {
+public:
+    template<class R> constexpr auto operator()(R&& r) const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/ranges#Range_adaptors (pipe operator)
+template<class R, class C>
+    requires (range<R>)
+constexpr auto operator|(R&& r, C&& c) { throw 0; }
+
+template<class C1, class C2>
+constexpr auto operator|(C1&& c1, C2&& c2) { throw 0; }
+
 // https://en.cppreference.com/w/cpp/ranges/to
 template<class R, class T>
 constexpr auto to(R&& r) { throw 0; }
@@ -305,9 +648,12 @@ template<template<class...> class C, class R, class... Args>
 constexpr auto to(R&& r, Args&&... args) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/ranges/dangling
-template<class T> using dangling = void;
-template<class R> using borrowed_iterator_t = iterator_t<R>;
-template<class R> using borrowed_subrange_t = subrange<iterator_t<R>>;
+struct dangling {
+    constexpr dangling() noexcept = default;
+    template<class... Args> constexpr dangling(Args&&...) noexcept {}
+};
+template<class R> using borrowed_iterator_t = conditional_t<borrowed_range<R>, iterator_t<R>, dangling>;
+template<class R> using borrowed_subrange_t = conditional_t<borrowed_range<R>, subrange<iterator_t<R>>, dangling>;
 
 }  // namespace std::ranges
 

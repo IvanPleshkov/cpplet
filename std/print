@@ -27,9 +27,12 @@ inline void println() { throw 0; }
 inline void println(FILE* stream) { throw 0; }
 inline void println(ostream& os) { throw 0; }
 
+// https://en.cppreference.com/w/cpp/io/print/vprint_unicode
 void vprint_unicode(string_view fmt, format_args args) { throw 0; }
 void vprint_unicode(FILE* stream, string_view fmt, format_args args) { throw 0; }
 void vprint_unicode(ostream& os, string_view fmt, format_args args) { throw 0; }
+void vprint_unicode_buffered(FILE* stream, string_view fmt, format_args args) { throw 0; }
+// https://en.cppreference.com/w/cpp/io/print/vprint_nonunicode
 void vprint_nonunicode(string_view fmt, format_args args) { throw 0; }
 void vprint_nonunicode(FILE* stream, string_view fmt, format_args args) { throw 0; }
 void vprint_nonunicode(ostream& os, string_view fmt, format_args args) { throw 0; }

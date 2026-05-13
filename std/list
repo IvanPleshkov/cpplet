@@ -128,6 +128,12 @@ public:
     void reverse() noexcept { throw 0; }
 };
 
+// https://en.cppreference.com/w/cpp/container/list/deduction_guides
+template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+list(InputIt, InputIt, Allocator = Allocator()) -> list<typename iterator_traits<InputIt>::value_type, Allocator>;
+template<class R, class Allocator = allocator<typename R::value_type>>
+list(from_range_t, R&&, Allocator = Allocator()) -> list<typename R::value_type, Allocator>;
+
 template<class T, class Allocator>
 bool operator==(const list<T, Allocator>&, const list<T, Allocator>&) { throw 0; }
 template<class T, class Allocator>

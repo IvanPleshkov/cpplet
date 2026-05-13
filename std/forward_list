@@ -104,6 +104,12 @@ public:
     void reverse() noexcept { throw 0; }
 };
 
+// https://en.cppreference.com/w/cpp/container/forward_list/deduction_guides
+template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+forward_list(InputIt, InputIt, Allocator = Allocator()) -> forward_list<typename iterator_traits<InputIt>::value_type, Allocator>;
+template<class R, class Allocator = allocator<typename R::value_type>>
+forward_list(from_range_t, R&&, Allocator = Allocator()) -> forward_list<typename R::value_type, Allocator>;
+
 template<class T, class Allocator>
 bool operator==(const forward_list<T, Allocator>&, const forward_list<T, Allocator>&) { throw 0; }
 template<class T, class Allocator>

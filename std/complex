@@ -34,17 +34,105 @@ public:
     template<class X> constexpr complex& operator/=(const complex<X>&) { throw 0; }
 };
 
-template<> class complex<float>;
-template<> class complex<double>;
-template<> class complex<long double>;
+template<>
+class complex<float> {
+    float re, im;
+public:
+    using value_type = float;
+    constexpr complex(float re = 0, float im = 0) : re(re), im(im) {}
+    constexpr complex(const complex&) = default;
+    constexpr explicit complex(const complex<double>&);
+    constexpr explicit complex(const complex<long double>&);
+    constexpr float real() const { return re; }
+    constexpr void real(float v) { re = v; }
+    constexpr float imag() const { return im; }
+    constexpr void imag(float v) { im = v; }
+    constexpr complex& operator=(float x) { re = x; im = 0; return *this; }
+    constexpr complex& operator+=(float x) { re += x; return *this; }
+    constexpr complex& operator-=(float x) { re -= x; return *this; }
+    constexpr complex& operator*=(float x) { re *= x; im *= x; return *this; }
+    constexpr complex& operator/=(float x) { re /= x; im /= x; return *this; }
+    constexpr complex& operator=(const complex&) = default;
+    template<class X> constexpr complex& operator=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator+=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator-=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator*=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator/=(const complex<X>&) { throw 0; }
+};
+
+template<>
+class complex<double> {
+    double re, im;
+public:
+    using value_type = double;
+    constexpr complex(double re = 0, double im = 0) : re(re), im(im) {}
+    constexpr complex(const complex&) = default;
+    constexpr complex(const complex<float>& z) : re(z.real()), im(z.imag()) {}
+    constexpr explicit complex(const complex<long double>&);
+    constexpr double real() const { return re; }
+    constexpr void real(double v) { re = v; }
+    constexpr double imag() const { return im; }
+    constexpr void imag(double v) { im = v; }
+    constexpr complex& operator=(double x) { re = x; im = 0; return *this; }
+    constexpr complex& operator+=(double x) { re += x; return *this; }
+    constexpr complex& operator-=(double x) { re -= x; return *this; }
+    constexpr complex& operator*=(double x) { re *= x; im *= x; return *this; }
+    constexpr complex& operator/=(double x) { re /= x; im /= x; return *this; }
+    constexpr complex& operator=(const complex&) = default;
+    template<class X> constexpr complex& operator=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator+=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator-=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator*=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator/=(const complex<X>&) { throw 0; }
+};
+
+template<>
+class complex<long double> {
+    long double re, im;
+public:
+    using value_type = long double;
+    constexpr complex(long double re = 0, long double im = 0) : re(re), im(im) {}
+    constexpr complex(const complex&) = default;
+    constexpr complex(const complex<float>& z) : re(z.real()), im(z.imag()) {}
+    constexpr complex(const complex<double>& z) : re(z.real()), im(z.imag()) {}
+    constexpr long double real() const { return re; }
+    constexpr void real(long double v) { re = v; }
+    constexpr long double imag() const { return im; }
+    constexpr void imag(long double v) { im = v; }
+    constexpr complex& operator=(long double x) { re = x; im = 0; return *this; }
+    constexpr complex& operator+=(long double x) { re += x; return *this; }
+    constexpr complex& operator-=(long double x) { re -= x; return *this; }
+    constexpr complex& operator*=(long double x) { re *= x; im *= x; return *this; }
+    constexpr complex& operator/=(long double x) { re /= x; im /= x; return *this; }
+    constexpr complex& operator=(const complex&) = default;
+    template<class X> constexpr complex& operator=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator+=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator-=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator*=(const complex<X>&) { throw 0; }
+    template<class X> constexpr complex& operator/=(const complex<X>&) { throw 0; }
+};
+
+constexpr complex<float>::complex(const complex<double>& z) : re((float)z.real()), im((float)z.imag()) {}
+constexpr complex<float>::complex(const complex<long double>& z) : re((float)z.real()), im((float)z.imag()) {}
+constexpr complex<double>::complex(const complex<long double>& z) : re((double)z.real()), im((double)z.imag()) {}
 
 template<class T> constexpr complex<T> operator+(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator+(const complex<T>&, const T&) { throw 0; }
+template<class T> constexpr complex<T> operator+(const T&, const complex<T>&) { throw 0; }
 template<class T> constexpr complex<T> operator-(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator-(const complex<T>&, const T&) { throw 0; }
+template<class T> constexpr complex<T> operator-(const T&, const complex<T>&) { throw 0; }
 template<class T> constexpr complex<T> operator*(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator*(const complex<T>&, const T&) { throw 0; }
+template<class T> constexpr complex<T> operator*(const T&, const complex<T>&) { throw 0; }
 template<class T> constexpr complex<T> operator/(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr complex<T> operator/(const complex<T>&, const T&) { throw 0; }
+template<class T> constexpr complex<T> operator/(const T&, const complex<T>&) { throw 0; }
 template<class T> constexpr complex<T> operator+(const complex<T>&) { throw 0; }
 template<class T> constexpr complex<T> operator-(const complex<T>&) { throw 0; }
 template<class T> constexpr bool operator==(const complex<T>&, const complex<T>&) { throw 0; }
+template<class T> constexpr bool operator==(const complex<T>&, const T&) { throw 0; }
+template<class T> constexpr bool operator==(const T&, const complex<T>&) { throw 0; }
 
 template<class T> constexpr T real(const complex<T>&) { throw 0; }
 template<class T> constexpr T imag(const complex<T>&) { throw 0; }

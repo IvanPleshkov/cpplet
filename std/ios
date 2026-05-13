@@ -35,7 +35,15 @@ public:
 class ios_base {
 public:
     class failure;
-    class Init;
+    // https://en.cppreference.com/w/cpp/io/ios_base/Init
+    class Init {
+        static int init_cnt_;
+    public:
+        Init() {}
+        Init(const Init&) = default;
+        ~Init() = default;
+        Init& operator=(const Init&) = default;
+    };
 
     using fmtflags = int;
     static constexpr fmtflags boolalpha   = 0x0001;

@@ -113,28 +113,64 @@ template<class RealType, class URBG> RealType generate_canonical(URBG&) { throw 
 template<class IntType = int> class uniform_int_distribution {
 public:
     using result_type = IntType;
-    struct param_type {};
+    class param_type {
+    public:
+        using distribution_type = uniform_int_distribution;
+        param_type() : param_type(0) {}
+        explicit param_type(IntType a, IntType b = numeric_limits<IntType>::max()) : a_(a), b_(b) {}
+        IntType a() const { return a_; }
+        IntType b() const { return b_; }
+        friend bool operator==(const param_type&, const param_type&) = default;
+    private:
+        IntType a_, b_;
+    };
     uniform_int_distribution() : uniform_int_distribution(0) {}
     explicit uniform_int_distribution(IntType a, IntType b = numeric_limits<IntType>::max()) { throw 0; }
+    explicit uniform_int_distribution(const param_type&) { throw 0; }
     template<class URBG> result_type operator()(URBG&) { throw 0; }
+    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
     result_type min() const { throw 0; }
     result_type max() const { throw 0; }
     IntType a() const { throw 0; }
     IntType b() const { throw 0; }
+    param_type param() const { throw 0; }
+    void param(const param_type&) { throw 0; }
     void reset() {}
+    friend bool operator==(const uniform_int_distribution&, const uniform_int_distribution&) = default;
+    template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const uniform_int_distribution&);
+    template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, uniform_int_distribution&);
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/uniform_real_distribution
 template<class RealType = double> class uniform_real_distribution {
 public:
     using result_type = RealType;
-    struct param_type {};
+    class param_type {
+    public:
+        using distribution_type = uniform_real_distribution;
+        param_type() : param_type(0) {}
+        explicit param_type(RealType a, RealType b = 1.0) : a_(a), b_(b) {}
+        RealType a() const { return a_; }
+        RealType b() const { return b_; }
+        friend bool operator==(const param_type&, const param_type&) = default;
+    private:
+        RealType a_, b_;
+    };
     uniform_real_distribution() : uniform_real_distribution(0.0) {}
     explicit uniform_real_distribution(RealType a, RealType b = 1.0) { throw 0; }
+    explicit uniform_real_distribution(const param_type&) { throw 0; }
     template<class URBG> result_type operator()(URBG&) { throw 0; }
+    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
     result_type min() const { throw 0; }
     result_type max() const { throw 0; }
+    RealType a() const { throw 0; }
+    RealType b() const { throw 0; }
+    param_type param() const { throw 0; }
+    void param(const param_type&) { throw 0; }
     void reset() {}
+    friend bool operator==(const uniform_real_distribution&, const uniform_real_distribution&) = default;
+    template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const uniform_real_distribution&);
+    template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, uniform_real_distribution&);
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/bernoulli_distribution

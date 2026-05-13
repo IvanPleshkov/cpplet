@@ -147,6 +147,42 @@ enum class copy_options : unsigned {
 // https://en.cppreference.com/w/cpp/filesystem/directory_options
 enum class directory_options : unsigned { none = 0, follow_directory_symlink = 1, skip_permission_denied = 2 };
 
+// Bitmask operators for perms
+constexpr perms operator&(perms x, perms y) noexcept { return perms(unsigned(x) & unsigned(y)); }
+constexpr perms operator|(perms x, perms y) noexcept { return perms(unsigned(x) | unsigned(y)); }
+constexpr perms operator^(perms x, perms y) noexcept { return perms(unsigned(x) ^ unsigned(y)); }
+constexpr perms operator~(perms x) noexcept { return perms(~unsigned(x)); }
+constexpr perms& operator&=(perms& x, perms y) noexcept { x = x & y; return x; }
+constexpr perms& operator|=(perms& x, perms y) noexcept { x = x | y; return x; }
+constexpr perms& operator^=(perms& x, perms y) noexcept { x = x ^ y; return x; }
+
+// Bitmask operators for perm_options
+constexpr perm_options operator&(perm_options x, perm_options y) noexcept { return perm_options(unsigned(x) & unsigned(y)); }
+constexpr perm_options operator|(perm_options x, perm_options y) noexcept { return perm_options(unsigned(x) | unsigned(y)); }
+constexpr perm_options operator^(perm_options x, perm_options y) noexcept { return perm_options(unsigned(x) ^ unsigned(y)); }
+constexpr perm_options operator~(perm_options x) noexcept { return perm_options(~unsigned(x)); }
+constexpr perm_options& operator&=(perm_options& x, perm_options y) noexcept { x = x & y; return x; }
+constexpr perm_options& operator|=(perm_options& x, perm_options y) noexcept { x = x | y; return x; }
+constexpr perm_options& operator^=(perm_options& x, perm_options y) noexcept { x = x ^ y; return x; }
+
+// Bitmask operators for copy_options
+constexpr copy_options operator&(copy_options x, copy_options y) noexcept { return copy_options(unsigned(x) & unsigned(y)); }
+constexpr copy_options operator|(copy_options x, copy_options y) noexcept { return copy_options(unsigned(x) | unsigned(y)); }
+constexpr copy_options operator^(copy_options x, copy_options y) noexcept { return copy_options(unsigned(x) ^ unsigned(y)); }
+constexpr copy_options operator~(copy_options x) noexcept { return copy_options(~unsigned(x)); }
+constexpr copy_options& operator&=(copy_options& x, copy_options y) noexcept { x = x & y; return x; }
+constexpr copy_options& operator|=(copy_options& x, copy_options y) noexcept { x = x | y; return x; }
+constexpr copy_options& operator^=(copy_options& x, copy_options y) noexcept { x = x ^ y; return x; }
+
+// Bitmask operators for directory_options
+constexpr directory_options operator&(directory_options x, directory_options y) noexcept { return directory_options(unsigned(x) & unsigned(y)); }
+constexpr directory_options operator|(directory_options x, directory_options y) noexcept { return directory_options(unsigned(x) | unsigned(y)); }
+constexpr directory_options operator^(directory_options x, directory_options y) noexcept { return directory_options(unsigned(x) ^ unsigned(y)); }
+constexpr directory_options operator~(directory_options x) noexcept { return directory_options(~unsigned(x)); }
+constexpr directory_options& operator&=(directory_options& x, directory_options y) noexcept { x = x & y; return x; }
+constexpr directory_options& operator|=(directory_options& x, directory_options y) noexcept { x = x | y; return x; }
+constexpr directory_options& operator^=(directory_options& x, directory_options y) noexcept { x = x ^ y; return x; }
+
 // https://en.cppreference.com/w/cpp/filesystem/file_status
 class file_status {
 public:
@@ -163,19 +199,52 @@ public:
 class directory_entry {
 public:
     directory_entry() noexcept = default;
-    explicit directory_entry(const path&) { throw 0; }
-    void assign(const path&) { throw 0; }
-    void replace_filename(const path&) { throw 0; }
+    explicit directory_entry(const filesystem::path&) { throw 0; }
+    directory_entry(const filesystem::path&, error_code&) { throw 0; }
+    directory_entry(const directory_entry&) = default;
+    directory_entry(directory_entry&&) noexcept = default;
+    ~directory_entry() = default;
+    directory_entry& operator=(const directory_entry&) = default;
+    directory_entry& operator=(directory_entry&&) noexcept = default;
+
+    void assign(const filesystem::path&) { throw 0; }
+    void assign(const filesystem::path&, error_code&) { throw 0; }
+    void replace_filename(const filesystem::path&) { throw 0; }
+    void replace_filename(const filesystem::path&, error_code&) { throw 0; }
     void refresh() { throw 0; }
+    void refresh(error_code&) noexcept { throw 0; }
+
     const filesystem::path& path() const noexcept { throw 0; }
     operator const filesystem::path&() const noexcept { throw 0; }
     bool exists() const { throw 0; }
-    bool is_regular_file() const { throw 0; }
+    bool exists(error_code&) const noexcept { throw 0; }
+    bool is_block_file() const { throw 0; }
+    bool is_block_file(error_code&) const noexcept { throw 0; }
+    bool is_character_file() const { throw 0; }
+    bool is_character_file(error_code&) const noexcept { throw 0; }
     bool is_directory() const { throw 0; }
+    bool is_directory(error_code&) const noexcept { throw 0; }
+    bool is_fifo() const { throw 0; }
+    bool is_fifo(error_code&) const noexcept { throw 0; }
+    bool is_other() const { throw 0; }
+    bool is_other(error_code&) const noexcept { throw 0; }
+    bool is_regular_file() const { throw 0; }
+    bool is_regular_file(error_code&) const noexcept { throw 0; }
+    bool is_socket() const { throw 0; }
+    bool is_socket(error_code&) const noexcept { throw 0; }
     bool is_symlink() const { throw 0; }
+    bool is_symlink(error_code&) const noexcept { throw 0; }
     uintmax_t file_size() const { throw 0; }
+    uintmax_t file_size(error_code&) const noexcept { throw 0; }
+    uintmax_t hard_link_count() const { throw 0; }
+    uintmax_t hard_link_count(error_code&) const noexcept { throw 0; }
+    file_time_type last_write_time() const { throw 0; }
+    file_time_type last_write_time(error_code&) const noexcept { throw 0; }
     file_status status() const { throw 0; }
+    file_status status(error_code&) const noexcept { throw 0; }
     file_status symlink_status() const { throw 0; }
+    file_status symlink_status(error_code&) const noexcept { throw 0; }
+    bool operator==(const directory_entry&) const noexcept = default;
     auto operator<=>(const directory_entry&) const noexcept = default;
 };
 
@@ -300,7 +369,55 @@ file_status status(const path&) { throw 0; }
 file_status symlink_status(const path&) { throw 0; }
 // https://en.cppreference.com/w/cpp/filesystem/temp_directory_path
 path temp_directory_path() { throw 0; }
+path temp_directory_path(error_code&) { throw 0; }
 bool status_known(file_status) noexcept { throw 0; }
+
+// error_code overloads for all free functions
+path absolute(const path&, error_code&) { throw 0; }
+path canonical(const path&, error_code&) { throw 0; }
+path weakly_canonical(const path&, error_code&) { throw 0; }
+path relative(const path&, error_code&) { throw 0; }
+path relative(const path&, const path&, error_code&) { throw 0; }
+path proximate(const path&, error_code&) { throw 0; }
+path proximate(const path&, const path&, error_code&) { throw 0; }
+void copy(const path&, const path&, error_code&) { throw 0; }
+void copy(const path&, const path&, copy_options, error_code&) { throw 0; }
+bool copy_file(const path&, const path&, error_code&) { throw 0; }
+bool copy_file(const path&, const path&, copy_options, error_code&) { throw 0; }
+void copy_symlink(const path&, const path&, error_code&) noexcept { throw 0; }
+bool create_directories(const path&, error_code&) noexcept { throw 0; }
+bool create_directory(const path&, error_code&) noexcept { throw 0; }
+bool create_directory(const path&, const path&, error_code&) noexcept { throw 0; }
+void create_directory_symlink(const path&, const path&, error_code&) noexcept { throw 0; }
+void create_hard_link(const path&, const path&, error_code&) noexcept { throw 0; }
+void create_symlink(const path&, const path&, error_code&) noexcept { throw 0; }
+path current_path(error_code&) { throw 0; }
+void current_path(const path&, error_code&) noexcept { throw 0; }
+bool exists(const path&, error_code&) noexcept { throw 0; }
+bool equivalent(const path&, const path&, error_code&) noexcept { throw 0; }
+uintmax_t file_size(const path&, error_code&) noexcept { throw 0; }
+uintmax_t hard_link_count(const path&, error_code&) noexcept { throw 0; }
+bool is_block_file(const path&, error_code&) noexcept { throw 0; }
+bool is_character_file(const path&, error_code&) noexcept { throw 0; }
+bool is_directory(const path&, error_code&) noexcept { throw 0; }
+bool is_empty(const path&, error_code&) noexcept { throw 0; }
+bool is_fifo(const path&, error_code&) noexcept { throw 0; }
+bool is_other(const path&, error_code&) noexcept { throw 0; }
+bool is_regular_file(const path&, error_code&) noexcept { throw 0; }
+bool is_socket(const path&, error_code&) noexcept { throw 0; }
+bool is_symlink(const path&, error_code&) noexcept { throw 0; }
+file_time_type last_write_time(const path&, error_code&) noexcept { throw 0; }
+void last_write_time(const path&, file_time_type, error_code&) noexcept { throw 0; }
+void permissions(const path&, perms, error_code&) noexcept { throw 0; }
+void permissions(const path&, perms, perm_options, error_code&) noexcept { throw 0; }
+path read_symlink(const path&, error_code&) { throw 0; }
+bool remove(const path&, error_code&) noexcept { throw 0; }
+uintmax_t remove_all(const path&, error_code&) { throw 0; }
+void rename(const path&, const path&, error_code&) noexcept { throw 0; }
+void resize_file(const path&, uintmax_t, error_code&) noexcept { throw 0; }
+space_info space(const path&, error_code&) noexcept { throw 0; }
+file_status status(const path&, error_code&) noexcept { throw 0; }
+file_status symlink_status(const path&, error_code&) noexcept { throw 0; }
 
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const path&);
@@ -315,5 +432,18 @@ size_t hash_value(const path&) noexcept { throw 0; }
 namespace std {
 template<> struct hash<filesystem::path> {
     size_t operator()(const filesystem::path& p) const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/filesystem/path/formatter
+template<class T, class CharT> struct formatter;
+template<class CharT> struct formatter<filesystem::path, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const filesystem::path&, FormatContext&) const { throw 0; }
+};
+
+template<class CharT> struct formatter<thread::id, CharT>;
+template<class CharT> struct formatter<stacktrace_entry, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const stacktrace_entry&, FormatContext&) const { throw 0; }
 };
 }

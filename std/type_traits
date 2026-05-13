@@ -243,9 +243,38 @@ template<class From, class To> struct is_convertible : bool_constant<__is_conver
 template<class From, class To> struct is_nothrow_convertible;
 
 // https://en.cppreference.com/w/cpp/types/is_layout_compatible
-template<class T, class U> struct is_layout_compatible;
+template<class T, class U> struct is_layout_compatible : bool_constant<__is_layout_compatible(T, U)> {};
+template<class T, class U> constexpr bool is_layout_compatible_v = is_layout_compatible<T, U>::value;
 // https://en.cppreference.com/w/cpp/types/is_pointer_interconvertible_base_of
-template<class Base, class Derived> struct is_pointer_interconvertible_base_of;
+template<class Base, class Derived> struct is_pointer_interconvertible_base_of : bool_constant<__is_pointer_interconvertible_base_of(Base, Derived)> {};
+template<class Base, class Derived> constexpr bool is_pointer_interconvertible_base_of_v = is_pointer_interconvertible_base_of<Base, Derived>::value;
+
+// https://en.cppreference.com/w/cpp/types/is_pointer_interconvertible_with_class
+template<class S, class M>
+constexpr bool is_pointer_interconvertible_with_class(M S::* m) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/types/is_corresponding_member
+template<class S1, class S2, class M1, class M2>
+constexpr bool is_corresponding_member(M1 S1::* m1, M2 S2::* m2) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/types/reference_constructs_from_temporary
+template<class T, class U> struct reference_constructs_from_temporary : bool_constant<__reference_constructs_from_temporary(T, U)> {};
+template<class T, class U> constexpr bool reference_constructs_from_temporary_v = reference_constructs_from_temporary<T, U>::value;
+// https://en.cppreference.com/w/cpp/types/reference_converts_from_temporary
+template<class T, class U> struct reference_converts_from_temporary : bool_constant<__reference_converts_from_temporary(T, U)> {};
+template<class T, class U> constexpr bool reference_converts_from_temporary_v = reference_converts_from_temporary<T, U>::value;
+
+// https://en.cppreference.com/w/cpp/types/is_implicit_lifetime
+template<class T> struct is_implicit_lifetime : bool_constant<__is_trivially_copyable(T)> {};
+template<class T> constexpr bool is_implicit_lifetime_v = is_implicit_lifetime<T>::value;
+
+// https://en.cppreference.com/w/cpp/types/is_nothrow_convertible
+template<class From, class To> struct is_nothrow_convertible : bool_constant<is_convertible_v<From, To>> {};
+template<class From, class To> constexpr bool is_nothrow_convertible_v = is_nothrow_convertible<From, To>::value;
+
+// https://en.cppreference.com/w/cpp/types/type_identity
+template<class T> struct type_identity { using type = T; };
+template<class T> using type_identity_t = typename type_identity<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/is_invocable
 template<class Fn, class... Args> struct is_invocable;

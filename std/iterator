@@ -140,7 +140,12 @@ template<class F, class I1, class I2 = I1> concept indirect_strict_weak_order = 
 template<class F, class... Is> using indirect_result_t = invoke_result_t<F, iter_reference_t<Is>...>;
 
 // https://en.cppreference.com/w/cpp/iterator/projected
-template<class I, class Proj> struct projected;
+template<class I, class Proj>
+struct projected {
+    using value_type = remove_cvref_t<invoke_result_t<Proj&, iter_reference_t<I>>>;
+    using difference_type = iter_difference_t<I>;
+    invoke_result_t<Proj&, iter_reference_t<I>> operator*() const;
+};
 template<class I, class Proj> using projected_value_t = remove_cvref_t<invoke_result_t<Proj&, iter_value_t<I>&>>;
 
 // https://en.cppreference.com/w/cpp/iterator/indirectly_movable
@@ -327,37 +332,201 @@ public:
 template<class Iter> constexpr move_iterator<Iter> make_move_iterator(Iter i) { return move_iterator<Iter>(i); }
 
 // https://en.cppreference.com/w/cpp/iterator/move_sentinel
-template<class S> class move_sentinel {
+template<class S>
+class move_sentinel {
     S last;
 public:
     constexpr move_sentinel() = default;
     constexpr explicit move_sentinel(S s) : last(static_cast<S&&>(s)) {}
+    template<class S2> constexpr move_sentinel(const move_sentinel<S2>& other) : last(other.base()) {}
+    template<class S2> constexpr move_sentinel& operator=(const move_sentinel<S2>& other) { last = other.base(); return *this; }
     constexpr S base() const { return last; }
 };
 
+// https://en.cppreference.com/w/cpp/iterator/move_iterator/operator_cmp
+template<class I1, class I2>
+constexpr bool operator==(const move_iterator<I1>&, const move_iterator<I2>&) { throw 0; }
+template<class I1, class I2>
+constexpr auto operator<=>(const move_iterator<I1>&, const move_iterator<I2>&) { throw 0; }
+template<class I, class S>
+constexpr bool operator==(const move_iterator<I>&, const move_sentinel<S>&) { throw 0; }
+template<class I, class S>
+constexpr iter_difference_t<I> operator-(const move_sentinel<S>&, const move_iterator<I>&) { throw 0; }
+template<class I, class S>
+constexpr iter_difference_t<I> operator-(const move_iterator<I>&, const move_sentinel<S>&) { throw 0; }
+template<class I>
+constexpr move_iterator<I> operator+(iter_difference_t<I> n, const move_iterator<I>& x) { return x + n; }
+template<class I1, class I2>
+constexpr iter_difference_t<I1> operator-(const move_iterator<I1>&, const move_iterator<I2>&) { throw 0; }
+
 // https://en.cppreference.com/w/cpp/iterator/common_iterator
-template<class I, class S> class common_iterator;
+template<class I, class S>
+class common_iterator {
+    I iter_;
+    S sent_;
+    bool has_iter_ = true;
+public:
+    using iterator_category = forward_iterator_tag;
+    using value_type = iter_value_t<I>;
+    using difference_type = iter_difference_t<I>;
+    constexpr common_iterator() = default;
+    constexpr common_iterator(I i) : iter_(static_cast<I&&>(i)), has_iter_(true) {}
+    constexpr common_iterator(S s) : sent_(static_cast<S&&>(s)), has_iter_(false) {}
+    template<class I2, class S2> constexpr common_iterator(const common_iterator<I2, S2>&) { throw 0; }
+    constexpr decltype(auto) operator*() { throw 0; }
+    constexpr decltype(auto) operator*() const { throw 0; }
+    constexpr common_iterator& operator++() { ++iter_; return *this; }
+    constexpr decltype(auto) operator++(int) { throw 0; }
+    friend constexpr bool operator==(const common_iterator&, const common_iterator&) { throw 0; }
+    friend constexpr iter_difference_t<I> operator-(const common_iterator&, const common_iterator&) { throw 0; }
+};
+
 // https://en.cppreference.com/w/cpp/iterator/counted_iterator
-template<class I> class counted_iterator;
+template<class I>
+class counted_iterator {
+    I iter_;
+    iter_difference_t<I> count_ = 0;
+public:
+    using iterator_concept = typename iterator_traits<I>::iterator_concept;
+    using iterator_category = typename iterator_traits<I>::iterator_category;
+    using value_type = iter_value_t<I>;
+    using difference_type = iter_difference_t<I>;
+    constexpr counted_iterator() = default;
+    constexpr counted_iterator(I i, iter_difference_t<I> n) : iter_(static_cast<I&&>(i)), count_(n) {}
+    template<class I2> constexpr counted_iterator(const counted_iterator<I2>& other) { throw 0; }
+    constexpr const I& base() const& noexcept { return iter_; }
+    constexpr I base() && { return static_cast<I&&>(iter_); }
+    constexpr iter_difference_t<I> count() const noexcept { return count_; }
+    constexpr decltype(auto) operator*() { return *iter_; }
+    constexpr decltype(auto) operator*() const { return *iter_; }
+    constexpr counted_iterator& operator++() { ++iter_; --count_; return *this; }
+    constexpr decltype(auto) operator++(int) { throw 0; }
+    constexpr counted_iterator& operator--() { --iter_; ++count_; return *this; }
+    constexpr counted_iterator operator--(int) { auto t = *this; --(*this); return t; }
+    constexpr counted_iterator operator+(iter_difference_t<I> n) const { return counted_iterator(iter_ + n, count_ - n); }
+    constexpr counted_iterator& operator+=(iter_difference_t<I> n) { iter_ += n; count_ -= n; return *this; }
+    constexpr counted_iterator operator-(iter_difference_t<I> n) const { return counted_iterator(iter_ - n, count_ + n); }
+    constexpr counted_iterator& operator-=(iter_difference_t<I> n) { iter_ -= n; count_ += n; return *this; }
+    constexpr decltype(auto) operator[](iter_difference_t<I> n) const { return iter_[n]; }
+    template<class I2> friend constexpr bool operator==(const counted_iterator& x, const counted_iterator<I2>& y) { return x.count() == y.count(); }
+    friend constexpr bool operator==(const counted_iterator& x, default_sentinel_t) { return x.count() == 0; }
+};
+
 // https://en.cppreference.com/w/cpp/iterator/default_sentinel_t
 class default_sentinel_t {};
 inline constexpr default_sentinel_t default_sentinel{};
 // https://en.cppreference.com/w/cpp/iterator/unreachable_sentinel_t
-class unreachable_sentinel_t {};
+class unreachable_sentinel_t {
+public:
+    template<class I> friend constexpr bool operator==(unreachable_sentinel_t, const I&) noexcept { return false; }
+};
 inline constexpr unreachable_sentinel_t unreachable_sentinel{};
 
 // https://en.cppreference.com/w/cpp/iterator/istream_iterator
 template<class T, class CharT = char, class Traits = char_traits<CharT>, class Distance = ptrdiff_t>
-class istream_iterator;
+class istream_iterator {
+public:
+    using iterator_category = input_iterator_tag;
+    using value_type = T;
+    using difference_type = Distance;
+    using pointer = const T*;
+    using reference = const T&;
+    using char_type = CharT;
+    using traits_type = Traits;
+    using istream_type = basic_istream<CharT, Traits>;
+    constexpr istream_iterator() = default;
+    istream_iterator(istream_type& s) : stream_(&s) { throw 0; }
+    istream_iterator(default_sentinel_t) noexcept : istream_iterator() {}
+    istream_iterator(const istream_iterator&) = default;
+    ~istream_iterator() = default;
+    const T& operator*() const { return value_; }
+    const T* operator->() const { return &value_; }
+    istream_iterator& operator++() { throw 0; }
+    istream_iterator operator++(int) { throw 0; }
+    friend bool operator==(const istream_iterator& x, const istream_iterator& y) { return x.stream_ == y.stream_; }
+    friend bool operator==(const istream_iterator& x, default_sentinel_t) { return x.stream_ == nullptr; }
+private:
+    istream_type* stream_ = nullptr;
+    T value_{};
+};
+
 // https://en.cppreference.com/w/cpp/iterator/ostream_iterator
 template<class T, class CharT = char, class Traits = char_traits<CharT>>
-class ostream_iterator;
+class ostream_iterator {
+public:
+    using iterator_category = output_iterator_tag;
+    using value_type = void;
+    using difference_type = ptrdiff_t;
+    using pointer = void;
+    using reference = void;
+    using char_type = CharT;
+    using traits_type = Traits;
+    using ostream_type = basic_ostream<CharT, Traits>;
+    ostream_iterator(ostream_type& s) noexcept : stream_(&s), delim_(nullptr) {}
+    ostream_iterator(ostream_type& s, const CharT* d) noexcept : stream_(&s), delim_(d) {}
+    ostream_iterator(const ostream_iterator&) = default;
+    ~ostream_iterator() = default;
+    ostream_iterator& operator=(const T&) { throw 0; }
+    ostream_iterator& operator*() { return *this; }
+    ostream_iterator& operator++() { return *this; }
+    ostream_iterator& operator++(int) { return *this; }
+private:
+    ostream_type* stream_;
+    const CharT* delim_;
+};
+
 // https://en.cppreference.com/w/cpp/iterator/istreambuf_iterator
 template<class CharT, class Traits = char_traits<CharT>>
-class istreambuf_iterator;
+class istreambuf_iterator {
+public:
+    using iterator_category = input_iterator_tag;
+    using value_type = CharT;
+    using difference_type = typename Traits::off_type;
+    using pointer = void;
+    using reference = CharT;
+    using char_type = CharT;
+    using traits_type = Traits;
+    using int_type = typename Traits::int_type;
+    using streambuf_type = basic_streambuf<CharT, Traits>;
+    using istream_type = basic_istream<CharT, Traits>;
+    constexpr istreambuf_iterator() noexcept = default;
+    constexpr istreambuf_iterator(default_sentinel_t) noexcept {}
+    istreambuf_iterator(const istreambuf_iterator&) noexcept = default;
+    istreambuf_iterator(istream_type& s) noexcept { throw 0; }
+    istreambuf_iterator(streambuf_type* s) noexcept : sbuf_(s) {}
+    CharT operator*() const { throw 0; }
+    istreambuf_iterator& operator++() { throw 0; }
+    auto operator++(int) { throw 0; }
+    bool equal(const istreambuf_iterator&) const { throw 0; }
+    friend bool operator==(const istreambuf_iterator& x, default_sentinel_t) { return x.sbuf_ == nullptr; }
+    friend bool operator==(const istreambuf_iterator& x, const istreambuf_iterator& y) { return x.equal(y); }
+private:
+    streambuf_type* sbuf_ = nullptr;
+};
+
 // https://en.cppreference.com/w/cpp/iterator/ostreambuf_iterator
 template<class CharT, class Traits = char_traits<CharT>>
-class ostreambuf_iterator;
+class ostreambuf_iterator {
+public:
+    using iterator_category = output_iterator_tag;
+    using value_type = void;
+    using difference_type = ptrdiff_t;
+    using pointer = void;
+    using reference = void;
+    using char_type = CharT;
+    using traits_type = Traits;
+    using streambuf_type = basic_streambuf<CharT, Traits>;
+    using ostream_type = basic_ostream<CharT, Traits>;
+    ostreambuf_iterator(ostream_type& s) noexcept { throw 0; }
+    ostreambuf_iterator(streambuf_type* s) noexcept : sbuf_(s) {}
+    ostreambuf_iterator& operator=(CharT) { throw 0; }
+    ostreambuf_iterator& operator*() { return *this; }
+    ostreambuf_iterator& operator++() { return *this; }
+    ostreambuf_iterator& operator++(int) { return *this; }
+    bool failed() const noexcept { throw 0; }
+private:
+    streambuf_type* sbuf_;
+};
 
 // https://en.cppreference.com/w/cpp/iterator/begin
 template<class T, size_t N> constexpr T* begin(T (&a)[N]) noexcept { return a; }

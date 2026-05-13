@@ -117,6 +117,22 @@ template<class ForwardIt, class T> constexpr ForwardIt remove(ForwardIt, Forward
 template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt remove_if(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
 template<class InputIt, class OutputIt, class T> constexpr OutputIt remove_copy(InputIt, InputIt, OutputIt, const T&) { throw 0; }
 template<class InputIt, class OutputIt, class UnaryPredicate> constexpr OutputIt remove_copy_if(InputIt, InputIt, OutputIt, UnaryPredicate) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm/iter_swap
+template<class ForwardIt1, class ForwardIt2>
+constexpr void iter_swap(ForwardIt1 a, ForwardIt2 b) { auto t = *a; *a = *b; *b = t; }
+
+// https://en.cppreference.com/w/cpp/algorithm/swap_ranges
+template<class ForwardIt1, class ForwardIt2>
+constexpr ForwardIt2 swap_ranges(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/lexicographical_compare_three_way
+template<class InputIt1, class InputIt2>
+constexpr auto lexicographical_compare_three_way(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm/partial_sort_copy
+template<class InputIt, class RandomIt>
+constexpr RandomIt partial_sort_copy(InputIt, InputIt, RandomIt, RandomIt) { throw 0; }
+
 // https://en.cppreference.com/w/cpp/algorithm/unique
 template<class ForwardIt> constexpr ForwardIt unique(ForwardIt, ForwardIt) { throw 0; }
 template<class ForwardIt, class BinaryPredicate> constexpr ForwardIt unique(ForwardIt, ForwardIt, BinaryPredicate) { throw 0; }
@@ -218,7 +234,43 @@ template<class InputIt, class UnaryPredicate> constexpr bool any_of(InputIt, Inp
 template<class InputIt, class UnaryPredicate> constexpr bool none_of(InputIt, InputIt, UnaryPredicate) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/algorithm/is_permutation
+// https://en.cppreference.com/w/cpp/algorithm/is_permutation
 template<class ForwardIt1, class ForwardIt2> constexpr bool is_permutation(ForwardIt1, ForwardIt1, ForwardIt2) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/algorithm with ExecutionPolicy overloads
+template<class ExPo, class FwdIt, class T> void fill(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+template<class ExPo, class FwdIt> FwdIt unique(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt> void sort(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt> void stable_sort(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryOp> void for_each(ExPo&&, FwdIt, FwdIt, UnaryOp) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 copy(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 copy_if(ExPo&&, FwdIt1, FwdIt1, FwdIt2, auto) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 move(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+template<class ExPo, class FwdIt, class T> typename iterator_traits<FwdIt>::difference_type count(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryPred> typename iterator_traits<FwdIt>::difference_type count_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class UnaryOp> FwdIt2 transform(ExPo&&, FwdIt1, FwdIt1, FwdIt2, UnaryOp) { throw 0; }
+template<class ExPo, class FwdIt, class T> FwdIt find(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryPred> FwdIt find_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryPred> bool all_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryPred> bool any_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryPred> bool none_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2> bool equal(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+template<class ExPo, class FwdIt, class T> FwdIt remove(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryPred> FwdIt remove_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+template<class ExPo, class FwdIt> void reverse(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt> FwdIt rotate(ExPo&&, FwdIt, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt, class T> void replace(ExPo&&, FwdIt, FwdIt, const T&, const T&) { throw 0; }
+template<class ExPo, class FwdIt> FwdIt min_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt> FwdIt max_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt> pair<FwdIt, FwdIt> minmax_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt, class T> FwdIt lower_bound(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryPred> bool is_partitioned(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+template<class ExPo, class FwdIt, class UnaryPred> FwdIt partition(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+template<class ExPo, class FwdIt, class Gen> void generate(ExPo&&, FwdIt, FwdIt, Gen) { throw 0; }
+template<class ExPo, class FwdIt> bool is_sorted(ExPo&&, FwdIt, FwdIt) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2> pair<FwdIt1, FwdIt2> mismatch(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2> FwdIt1 search(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2) { throw 0; }
+template<class ExPo, class FwdIt1, class FwdIt2, class FwdIt3> FwdIt3 merge(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2, FwdIt3) { throw 0; }
 
 template<class InputIt> constexpr bool contains(InputIt, InputIt, const auto&) { throw 0; }
 template<class InputIt> constexpr bool contains_subrange(InputIt, InputIt, InputIt, InputIt) { throw 0; }
@@ -235,51 +287,254 @@ template<class InputIt> constexpr auto fold_left_first(InputIt, InputIt, auto) {
 template<class InputIt> constexpr auto fold_right_last(InputIt, InputIt, auto) { throw 0; }
 
 namespace ranges {
-inline constexpr auto find = [](auto&&...) { throw 0; };
-inline constexpr auto find_if = [](auto&&...) { throw 0; };
-inline constexpr auto find_if_not = [](auto&&...) { throw 0; };
-inline constexpr auto sort = [](auto&&...) { throw 0; };
-inline constexpr auto stable_sort = [](auto&&...) { throw 0; };
-inline constexpr auto for_each = [](auto&&...) { throw 0; };
-inline constexpr auto copy = [](auto&&...) { throw 0; };
-inline constexpr auto count = [](auto&&...) { throw 0; };
-inline constexpr auto count_if = [](auto&&...) { throw 0; };
-inline constexpr auto fill = [](auto&&...) { throw 0; };
-inline constexpr auto min = [](auto&&...) { throw 0; };
-inline constexpr auto max = [](auto&&...) { throw 0; };
-inline constexpr auto equal = [](auto&&...) { throw 0; };
-inline constexpr auto all_of = [](auto&&...) { throw 0; };
-inline constexpr auto any_of = [](auto&&...) { throw 0; };
-inline constexpr auto none_of = [](auto&&...) { throw 0; };
-inline constexpr auto contains = [](auto&&...) { throw 0; };
-inline constexpr auto transform = [](auto&&...) { throw 0; };
-inline constexpr auto reverse = [](auto&&...) { throw 0; };
-inline constexpr auto remove = [](auto&&...) { throw 0; };
-inline constexpr auto remove_if = [](auto&&...) { throw 0; };
-inline constexpr auto unique = [](auto&&...) { throw 0; };
-inline constexpr auto lower_bound = [](auto&&...) { throw 0; };
-inline constexpr auto upper_bound = [](auto&&...) { throw 0; };
-inline constexpr auto binary_search = [](auto&&...) { throw 0; };
-inline constexpr auto merge = [](auto&&...) { throw 0; };
-inline constexpr auto search = [](auto&&...) { throw 0; };
-inline constexpr auto starts_with = [](auto&&...) { throw 0; };
-inline constexpr auto ends_with = [](auto&&...) { throw 0; };
-inline constexpr auto fold_left = [](auto&&...) { throw 0; };
-inline constexpr auto fold_right = [](auto&&...) { throw 0; };
+// https://en.cppreference.com/w/cpp/algorithm/ranges/find
+struct __find_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __find_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __find_if_not_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __find_last_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __find_last_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __find_last_if_not_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __find_end_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __find_first_of_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __adjacent_find_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __sort_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __stable_sort_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __partial_sort_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __is_sorted_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __is_sorted_until_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __nth_element_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __for_each_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __for_each_n_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __copy_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __copy_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __copy_n_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __copy_backward_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __move_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __move_backward_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __count_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __count_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __fill_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __fill_n_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __generate_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __generate_n_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __min_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __max_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __minmax_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __min_element_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __max_element_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __minmax_element_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __clamp_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __equal_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __all_of_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __any_of_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __none_of_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __contains_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __contains_subrange_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __transform_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __reverse_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __reverse_copy_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __rotate_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __rotate_copy_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __remove_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __remove_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __remove_copy_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __remove_copy_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __replace_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __replace_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __replace_copy_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __replace_copy_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __unique_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __unique_copy_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __lower_bound_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __upper_bound_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __equal_range_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __binary_search_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __merge_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __inplace_merge_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __includes_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __set_union_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __set_intersection_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __set_difference_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __set_symmetric_difference_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __search_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __search_n_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __starts_with_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __ends_with_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __partition_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __stable_partition_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __is_partitioned_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __partition_copy_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __partition_point_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __push_heap_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __pop_heap_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __make_heap_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __sort_heap_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __is_heap_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __is_heap_until_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __next_permutation_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __prev_permutation_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __is_permutation_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __mismatch_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __shuffle_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __sample_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __shift_left_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __shift_right_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __lexicographical_compare_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __fold_left_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __fold_right_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __fold_left_first_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __fold_right_last_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __fold_left_with_iter_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __fold_left_first_with_iter_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+
+inline constexpr __find_fn find{};
+inline constexpr __find_if_fn find_if{};
+inline constexpr __find_if_not_fn find_if_not{};
+inline constexpr __find_last_fn find_last{};
+inline constexpr __find_last_if_fn find_last_if{};
+inline constexpr __find_last_if_not_fn find_last_if_not{};
+inline constexpr __find_end_fn find_end{};
+inline constexpr __find_first_of_fn find_first_of{};
+inline constexpr __adjacent_find_fn adjacent_find{};
+inline constexpr __sort_fn sort{};
+inline constexpr __stable_sort_fn stable_sort{};
+inline constexpr __partial_sort_fn partial_sort{};
+inline constexpr __is_sorted_fn is_sorted{};
+inline constexpr __is_sorted_until_fn is_sorted_until{};
+inline constexpr __nth_element_fn nth_element{};
+inline constexpr __for_each_fn for_each{};
+inline constexpr __for_each_n_fn for_each_n{};
+inline constexpr __copy_fn copy{};
+inline constexpr __copy_if_fn copy_if{};
+inline constexpr __copy_n_fn copy_n{};
+inline constexpr __copy_backward_fn copy_backward{};
+inline constexpr __move_fn move{};
+inline constexpr __move_backward_fn move_backward{};
+inline constexpr __count_fn count{};
+inline constexpr __count_if_fn count_if{};
+inline constexpr __fill_fn fill{};
+inline constexpr __fill_n_fn fill_n{};
+inline constexpr __generate_fn generate{};
+inline constexpr __generate_n_fn generate_n{};
+inline constexpr __min_fn min{};
+inline constexpr __max_fn max{};
+inline constexpr __minmax_fn minmax{};
+inline constexpr __min_element_fn min_element{};
+inline constexpr __max_element_fn max_element{};
+inline constexpr __minmax_element_fn minmax_element{};
+inline constexpr __clamp_fn clamp{};
+inline constexpr __equal_fn equal{};
+inline constexpr __all_of_fn all_of{};
+inline constexpr __any_of_fn any_of{};
+inline constexpr __none_of_fn none_of{};
+inline constexpr __contains_fn contains{};
+inline constexpr __contains_subrange_fn contains_subrange{};
+inline constexpr __transform_fn transform{};
+inline constexpr __reverse_fn reverse{};
+inline constexpr __reverse_copy_fn reverse_copy{};
+inline constexpr __rotate_fn rotate{};
+inline constexpr __rotate_copy_fn rotate_copy{};
+inline constexpr __remove_fn remove{};
+inline constexpr __remove_if_fn remove_if{};
+inline constexpr __remove_copy_fn remove_copy{};
+inline constexpr __remove_copy_if_fn remove_copy_if{};
+inline constexpr __replace_fn replace{};
+inline constexpr __replace_if_fn replace_if{};
+inline constexpr __replace_copy_fn replace_copy{};
+inline constexpr __replace_copy_if_fn replace_copy_if{};
+inline constexpr __unique_fn unique{};
+inline constexpr __unique_copy_fn unique_copy{};
+inline constexpr __lower_bound_fn lower_bound{};
+inline constexpr __upper_bound_fn upper_bound{};
+inline constexpr __equal_range_fn equal_range{};
+inline constexpr __binary_search_fn binary_search{};
+inline constexpr __merge_fn merge{};
+inline constexpr __inplace_merge_fn inplace_merge{};
+inline constexpr __includes_fn includes{};
+inline constexpr __set_union_fn set_union{};
+inline constexpr __set_intersection_fn set_intersection{};
+inline constexpr __set_difference_fn set_difference{};
+inline constexpr __set_symmetric_difference_fn set_symmetric_difference{};
+inline constexpr __search_fn search{};
+inline constexpr __search_n_fn search_n{};
+inline constexpr __starts_with_fn starts_with{};
+inline constexpr __ends_with_fn ends_with{};
+inline constexpr __partition_fn partition{};
+inline constexpr __stable_partition_fn stable_partition{};
+inline constexpr __is_partitioned_fn is_partitioned{};
+inline constexpr __partition_copy_fn partition_copy{};
+inline constexpr __partition_point_fn partition_point{};
+inline constexpr __push_heap_fn push_heap{};
+inline constexpr __pop_heap_fn pop_heap{};
+inline constexpr __make_heap_fn make_heap{};
+inline constexpr __sort_heap_fn sort_heap{};
+inline constexpr __is_heap_fn is_heap{};
+inline constexpr __is_heap_until_fn is_heap_until{};
+inline constexpr __next_permutation_fn next_permutation{};
+inline constexpr __prev_permutation_fn prev_permutation{};
+inline constexpr __is_permutation_fn is_permutation{};
+inline constexpr __mismatch_fn mismatch{};
+inline constexpr __shuffle_fn shuffle{};
+inline constexpr __sample_fn sample{};
+inline constexpr __shift_left_fn shift_left{};
+inline constexpr __shift_right_fn shift_right{};
+inline constexpr __lexicographical_compare_fn lexicographical_compare{};
+inline constexpr __fold_left_fn fold_left{};
+inline constexpr __fold_right_fn fold_right{};
+inline constexpr __fold_left_first_fn fold_left_first{};
+inline constexpr __fold_right_last_fn fold_right_last{};
+inline constexpr __fold_left_with_iter_fn fold_left_with_iter{};
+inline constexpr __fold_left_first_with_iter_fn fold_left_first_with_iter{};
+
+// additional missing niebloids
+struct __iota_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __swap_ranges_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __lexicographical_compare_three_way_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __partial_sort_copy_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
+struct __construct_at_fn { template<class T, class... A> constexpr T* operator()(T*, A&&...) const { throw 0; } };
+inline constexpr __iota_fn iota{};
+inline constexpr __swap_ranges_fn swap_ranges{};
+inline constexpr __lexicographical_compare_three_way_fn lexicographical_compare_three_way{};
+inline constexpr __partial_sort_copy_fn partial_sort_copy{};
+inline constexpr __construct_at_fn construct_at{};
 }
 
-template<class ForwardIt1, class ForwardIt2, class BinaryPredicate>
-class default_searcher;
+// https://en.cppreference.com/w/cpp/utility/functional/default_searcher
+template<class ForwardIt, class BinaryPredicate = equal_to<>>
+class default_searcher {
+    ForwardIt first_, last_;
+    BinaryPredicate pred_;
+public:
+    constexpr default_searcher(ForwardIt pat_first, ForwardIt pat_last, BinaryPredicate pred = BinaryPredicate())
+        : first_(pat_first), last_(pat_last), pred_(pred) {}
+    template<class ForwardIt2>
+    constexpr pair<ForwardIt2, ForwardIt2> operator()(ForwardIt2 first, ForwardIt2 last) const { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/functional/boyer_moore_searcher
 template<class RandomIt, class Hash = void, class BinaryPredicate = equal_to<>>
 class boyer_moore_searcher {
+    RandomIt first_, last_;
+    Hash hash_;
+    BinaryPredicate pred_;
 public:
-    boyer_moore_searcher(RandomIt, RandomIt, Hash = Hash(), BinaryPredicate = BinaryPredicate()) { throw 0; }
-    template<class RandomIt2> pair<RandomIt2, RandomIt2> operator()(RandomIt2, RandomIt2) const { throw 0; }
+    boyer_moore_searcher(RandomIt pat_first, RandomIt pat_last, Hash hf = Hash(), BinaryPredicate pred = BinaryPredicate())
+        : first_(pat_first), last_(pat_last), hash_(hf), pred_(pred) { throw 0; }
+    template<class RandomIt2>
+    pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const { throw 0; }
 };
+
+// https://en.cppreference.com/w/cpp/utility/functional/boyer_moore_horspool_searcher
 template<class RandomIt, class Hash = void, class BinaryPredicate = equal_to<>>
 class boyer_moore_horspool_searcher {
+    RandomIt first_, last_;
+    Hash hash_;
+    BinaryPredicate pred_;
 public:
-    boyer_moore_horspool_searcher(RandomIt, RandomIt, Hash = Hash(), BinaryPredicate = BinaryPredicate()) { throw 0; }
+    boyer_moore_horspool_searcher(RandomIt pat_first, RandomIt pat_last, Hash hf = Hash(), BinaryPredicate pred = BinaryPredicate())
+        : first_(pat_first), last_(pat_last), hash_(hf), pred_(pred) { throw 0; }
+    template<class RandomIt2>
+    pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const { throw 0; }
 };
 
 template<class ForwardIt, class Searcher>

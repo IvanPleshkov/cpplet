@@ -14,10 +14,35 @@ template<class Ref, class V = void, class Allocator = void>
 class generator : public ranges::view_interface<generator<Ref, V, Allocator>> {
 public:
     using yielded = Ref;
+
     // https://en.cppreference.com/w/cpp/coroutine/generator/promise_type
-    class promise_type;
+    class promise_type {
+    public:
+        generator get_return_object() noexcept { throw 0; }
+        suspend_always initial_suspend() const noexcept { return {}; }
+        auto final_suspend() noexcept { return suspend_always{}; }
+        suspend_always yield_value(yielded val) noexcept { throw 0; }
+        auto yield_value(const remove_reference_t<yielded>& lval) { throw 0; }
+        template<class R2, class V2, class Alloc2, class Unused>
+        auto yield_value(generator<R2, V2, Alloc2>&& g) noexcept { throw 0; }
+        void await_transform() = delete;
+        void return_void() const noexcept {}
+        void unhandled_exception() { throw 0; }
+    };
+
     // https://en.cppreference.com/w/cpp/coroutine/generator/iterator
-    class iterator;
+    class iterator {
+        coroutine_handle<promise_type> coro_;
+    public:
+        using value_type = V;
+        using difference_type = ptrdiff_t;
+        iterator(iterator&&) noexcept = default;
+        iterator& operator=(iterator&&) noexcept = default;
+        Ref operator*() const noexcept(is_nothrow_copy_constructible_v<Ref>) { throw 0; }
+        iterator& operator++() { throw 0; }
+        void operator++(int) { ++*this; }
+        friend bool operator==(const iterator&, default_sentinel_t) { throw 0; }
+    };
 
     generator(const generator&) = delete;
     generator(generator&& other) noexcept { throw 0; }

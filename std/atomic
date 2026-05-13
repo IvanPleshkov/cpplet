@@ -73,6 +73,56 @@ private:
     T value_;
 };
 
+// https://en.cppreference.com/w/cpp/atomic/atomic for shared_ptr
+template<class T> class shared_ptr;
+template<class T> class weak_ptr;
+
+template<class T>
+struct atomic<shared_ptr<T>> {
+    using value_type = shared_ptr<T>;
+    static constexpr bool is_always_lock_free = false;
+    constexpr atomic() noexcept = default;
+    atomic(shared_ptr<T> desired) noexcept : value_(desired) {}
+    atomic(const atomic&) = delete;
+    void operator=(const atomic&) = delete;
+    bool is_lock_free() const noexcept { throw 0; }
+    void store(shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    shared_ptr<T> load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    operator shared_ptr<T>() const noexcept { throw 0; }
+    shared_ptr<T> exchange(shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    bool compare_exchange_weak(shared_ptr<T>&, shared_ptr<T>, memory_order, memory_order) noexcept { throw 0; }
+    bool compare_exchange_weak(shared_ptr<T>&, shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    bool compare_exchange_strong(shared_ptr<T>&, shared_ptr<T>, memory_order, memory_order) noexcept { throw 0; }
+    bool compare_exchange_strong(shared_ptr<T>&, shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    void wait(shared_ptr<T>, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    void notify_one() noexcept { throw 0; }
+    void notify_all() noexcept { throw 0; }
+private:
+    shared_ptr<T> value_;
+};
+
+template<class T>
+struct atomic<weak_ptr<T>> {
+    using value_type = weak_ptr<T>;
+    static constexpr bool is_always_lock_free = false;
+    constexpr atomic() noexcept = default;
+    atomic(weak_ptr<T> desired) noexcept : value_(desired) {}
+    atomic(const atomic&) = delete;
+    void operator=(const atomic&) = delete;
+    bool is_lock_free() const noexcept { throw 0; }
+    void store(weak_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    weak_ptr<T> load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    operator weak_ptr<T>() const noexcept { throw 0; }
+    weak_ptr<T> exchange(weak_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    bool compare_exchange_weak(weak_ptr<T>&, weak_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    bool compare_exchange_strong(weak_ptr<T>&, weak_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    void wait(weak_ptr<T>, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    void notify_one() noexcept { throw 0; }
+    void notify_all() noexcept { throw 0; }
+private:
+    weak_ptr<T> value_;
+};
+
 // https://en.cppreference.com/w/cpp/atomic/atomic_ref
 template<class T>
 struct atomic_ref {
@@ -94,6 +144,49 @@ struct atomic_ref {
 };
 
 // https://en.cppreference.com/w/cpp/atomic/atomic_flag
+// https://en.cppreference.com/w/cpp/atomic/atomic_ref for arithmetic types
+template<class T>
+struct __atomic_ref_arith : atomic_ref<T> {
+    using atomic_ref<T>::atomic_ref;
+    T fetch_add(T arg, memory_order order = memory_order_seq_cst) const noexcept { throw 0; }
+    T fetch_sub(T arg, memory_order order = memory_order_seq_cst) const noexcept { throw 0; }
+    T operator+=(T arg) const noexcept { throw 0; }
+    T operator-=(T arg) const noexcept { throw 0; }
+};
+
+template<> struct atomic_ref<float> : __atomic_ref_arith<float> {
+    using __atomic_ref_arith<float>::__atomic_ref_arith;
+    static constexpr bool is_always_lock_free = false;
+    static constexpr size_t required_alignment = alignof(float);
+};
+template<> struct atomic_ref<double> : __atomic_ref_arith<double> {
+    using __atomic_ref_arith<double>::__atomic_ref_arith;
+    static constexpr bool is_always_lock_free = false;
+    static constexpr size_t required_alignment = alignof(double);
+};
+template<> struct atomic_ref<long double> : __atomic_ref_arith<long double> {
+    using __atomic_ref_arith<long double>::__atomic_ref_arith;
+    static constexpr bool is_always_lock_free = false;
+    static constexpr size_t required_alignment = alignof(long double);
+};
+
+// https://en.cppreference.com/w/cpp/atomic/atomic_ref for pointers
+template<class T>
+struct atomic_ref<T*> {
+    using value_type = T*;
+    using difference_type = ptrdiff_t;
+    static constexpr size_t required_alignment = alignof(T*);
+    static constexpr bool is_always_lock_free = false;
+    explicit atomic_ref(T*&) {}
+    atomic_ref(const atomic_ref&) noexcept = default;
+    atomic_ref& operator=(const atomic_ref&) = delete;
+    T* load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    void store(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    T* exchange(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    T* fetch_add(difference_type, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    T* fetch_sub(difference_type, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+};
+
 struct atomic_flag {
     constexpr atomic_flag() noexcept = default;
     atomic_flag(const atomic_flag&) = delete;
@@ -170,7 +263,27 @@ template<class T> T atomic_fetch_xor(atomic<T>* obj, T arg) noexcept { return ob
 bool atomic_flag_test(const atomic_flag* obj) noexcept;
 bool atomic_flag_test_and_set(atomic_flag* obj) noexcept;
 void atomic_flag_clear(atomic_flag* obj) noexcept;
+bool atomic_flag_test_explicit(const atomic_flag* obj, memory_order) noexcept;
+bool atomic_flag_test_and_set_explicit(atomic_flag* obj, memory_order) noexcept;
+void atomic_flag_clear_explicit(atomic_flag* obj, memory_order) noexcept;
+void atomic_flag_wait(const atomic_flag* obj, bool old) noexcept;
+void atomic_flag_wait_explicit(const atomic_flag* obj, bool old, memory_order) noexcept;
+void atomic_flag_notify_one(atomic_flag* obj) noexcept;
+void atomic_flag_notify_all(atomic_flag* obj) noexcept;
 
 template<class T> void atomic_init(atomic<T>*, T) noexcept;
+
+// https://en.cppreference.com/w/cpp/atomic/atomic_compare_exchange_strong
+template<class T> bool atomic_compare_exchange_weak_explicit(atomic<T>* obj, T* expected, T desired, memory_order success, memory_order failure) noexcept { throw 0; }
+template<class T> bool atomic_compare_exchange_strong_explicit(atomic<T>* obj, T* expected, T desired, memory_order success, memory_order failure) noexcept { throw 0; }
+template<class T> T atomic_fetch_add_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
+template<class T> T atomic_fetch_sub_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
+template<class T> T atomic_fetch_and_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
+template<class T> T atomic_fetch_or_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
+template<class T> T atomic_fetch_xor_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
+template<class T> void atomic_wait(const atomic<T>* obj, T old) noexcept { throw 0; }
+template<class T> void atomic_wait_explicit(const atomic<T>* obj, T old, memory_order) noexcept { throw 0; }
+template<class T> void atomic_notify_one(atomic<T>* obj) noexcept { throw 0; }
+template<class T> void atomic_notify_all(atomic<T>* obj) noexcept { throw 0; }
 
 }  // namespace std

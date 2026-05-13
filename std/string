@@ -38,11 +38,122 @@ struct char_traits {
     static constexpr int_type eof() noexcept { return -1; }
 };
 
-template<> struct char_traits<char>;
-template<> struct char_traits<char8_t>;
-template<> struct char_traits<char16_t>;
-template<> struct char_traits<char32_t>;
-template<> struct char_traits<wchar_t>;
+// https://en.cppreference.com/w/cpp/string/char_traits
+template<> struct char_traits<char> {
+    using char_type = char;
+    using int_type = int;
+    using off_type = ptrdiff_t;
+    using pos_type = int;
+    using state_type = int;
+    using comparison_category = strong_ordering;
+
+    static constexpr void assign(char_type& c1, const char_type& c2) noexcept { c1 = c2; }
+    static char_type* assign(char_type* p, size_t n, char_type c) { throw 0; }
+    static constexpr bool eq(char_type c1, char_type c2) noexcept { return c1 == c2; }
+    static constexpr bool lt(char_type c1, char_type c2) noexcept { return c1 < c2; }
+    static constexpr int compare(const char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr size_t length(const char_type*) { throw 0; }
+    static constexpr const char_type* find(const char_type*, size_t, const char_type&) { throw 0; }
+    static char_type* move(char_type*, const char_type*, size_t) { throw 0; }
+    static char_type* copy(char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr int_type not_eof(int_type c) noexcept { return c == eof() ? 0 : c; }
+    static constexpr char_type to_char_type(int_type c) noexcept { return char_type(c); }
+    static constexpr int_type to_int_type(char_type c) noexcept { return int_type((unsigned char)c); }
+    static constexpr bool eq_int_type(int_type c1, int_type c2) noexcept { return c1 == c2; }
+    static constexpr int_type eof() noexcept { return -1; }
+};
+
+template<> struct char_traits<wchar_t> {
+    using char_type = wchar_t;
+    using int_type = int;
+    using off_type = ptrdiff_t;
+    using pos_type = int;
+    using state_type = int;
+    using comparison_category = strong_ordering;
+    static constexpr void assign(char_type& c1, const char_type& c2) noexcept { c1 = c2; }
+    static char_type* assign(char_type*, size_t, char_type) { throw 0; }
+    static constexpr bool eq(char_type c1, char_type c2) noexcept { return c1 == c2; }
+    static constexpr bool lt(char_type c1, char_type c2) noexcept { return c1 < c2; }
+    static constexpr int compare(const char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr size_t length(const char_type*) { throw 0; }
+    static constexpr const char_type* find(const char_type*, size_t, const char_type&) { throw 0; }
+    static char_type* move(char_type*, const char_type*, size_t) { throw 0; }
+    static char_type* copy(char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr int_type not_eof(int_type c) noexcept { return c == eof() ? 0 : c; }
+    static constexpr char_type to_char_type(int_type c) noexcept { return char_type(c); }
+    static constexpr int_type to_int_type(char_type c) noexcept { return int_type(c); }
+    static constexpr bool eq_int_type(int_type c1, int_type c2) noexcept { return c1 == c2; }
+    static constexpr int_type eof() noexcept { return -1; }
+};
+
+template<> struct char_traits<char8_t> {
+    using char_type = char8_t;
+    using int_type = unsigned int;
+    using off_type = ptrdiff_t;
+    using pos_type = int;
+    using state_type = int;
+    using comparison_category = strong_ordering;
+    static constexpr void assign(char_type& c1, const char_type& c2) noexcept { c1 = c2; }
+    static char_type* assign(char_type*, size_t, char_type) { throw 0; }
+    static constexpr bool eq(char_type c1, char_type c2) noexcept { return c1 == c2; }
+    static constexpr bool lt(char_type c1, char_type c2) noexcept { return c1 < c2; }
+    static constexpr int compare(const char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr size_t length(const char_type*) { throw 0; }
+    static constexpr const char_type* find(const char_type*, size_t, const char_type&) { throw 0; }
+    static char_type* move(char_type*, const char_type*, size_t) { throw 0; }
+    static char_type* copy(char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr int_type not_eof(int_type c) noexcept { return c == eof() ? 0 : c; }
+    static constexpr char_type to_char_type(int_type c) noexcept { return char_type(c); }
+    static constexpr int_type to_int_type(char_type c) noexcept { return int_type(c); }
+    static constexpr bool eq_int_type(int_type c1, int_type c2) noexcept { return c1 == c2; }
+    static constexpr int_type eof() noexcept { return (int_type)-1; }
+};
+
+template<> struct char_traits<char16_t> {
+    using char_type = char16_t;
+    using int_type = uint_least16_t;
+    using off_type = ptrdiff_t;
+    using pos_type = int;
+    using state_type = int;
+    using comparison_category = strong_ordering;
+    static constexpr void assign(char_type& c1, const char_type& c2) noexcept { c1 = c2; }
+    static char_type* assign(char_type*, size_t, char_type) { throw 0; }
+    static constexpr bool eq(char_type c1, char_type c2) noexcept { return c1 == c2; }
+    static constexpr bool lt(char_type c1, char_type c2) noexcept { return c1 < c2; }
+    static constexpr int compare(const char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr size_t length(const char_type*) { throw 0; }
+    static constexpr const char_type* find(const char_type*, size_t, const char_type&) { throw 0; }
+    static char_type* move(char_type*, const char_type*, size_t) { throw 0; }
+    static char_type* copy(char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr int_type not_eof(int_type c) noexcept { return c == eof() ? 0 : c; }
+    static constexpr char_type to_char_type(int_type c) noexcept { return char_type(c); }
+    static constexpr int_type to_int_type(char_type c) noexcept { return int_type(c); }
+    static constexpr bool eq_int_type(int_type c1, int_type c2) noexcept { return c1 == c2; }
+    static constexpr int_type eof() noexcept { return (int_type)-1; }
+};
+
+template<> struct char_traits<char32_t> {
+    using char_type = char32_t;
+    using int_type = uint_least32_t;
+    using off_type = ptrdiff_t;
+    using pos_type = int;
+    using state_type = int;
+    using comparison_category = strong_ordering;
+    static constexpr void assign(char_type& c1, const char_type& c2) noexcept { c1 = c2; }
+    static char_type* assign(char_type*, size_t, char_type) { throw 0; }
+    static constexpr bool eq(char_type c1, char_type c2) noexcept { return c1 == c2; }
+    static constexpr bool lt(char_type c1, char_type c2) noexcept { return c1 < c2; }
+    static constexpr int compare(const char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr size_t length(const char_type*) { throw 0; }
+    static constexpr const char_type* find(const char_type*, size_t, const char_type&) { throw 0; }
+    static char_type* move(char_type*, const char_type*, size_t) { throw 0; }
+    static char_type* copy(char_type*, const char_type*, size_t) { throw 0; }
+    static constexpr int_type not_eof(int_type c) noexcept { return c == eof() ? 0 : c; }
+    static constexpr char_type to_char_type(int_type c) noexcept { return char_type(c); }
+    static constexpr int_type to_int_type(char_type c) noexcept { return int_type(c); }
+    static constexpr bool eq_int_type(int_type c1, int_type c2) noexcept { return c1 == c2; }
+    static constexpr int_type eof() noexcept { return (int_type)-1; }
+};
 
 // https://en.cppreference.com/w/cpp/string/basic_string
 template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>>
@@ -246,6 +357,14 @@ template<class CharT, class Traits, class Allocator>
 constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, const CharT*) { throw 0; }
 template<class CharT, class Traits, class Allocator>
 constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, CharT) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(basic_string<CharT, Traits, Allocator>&&, const CharT*) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(const CharT*, basic_string<CharT, Traits, Allocator>&&) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(basic_string<CharT, Traits, Allocator>&&, CharT) { throw 0; }
+template<class CharT, class Traits, class Allocator>
+constexpr basic_string<CharT, Traits, Allocator> operator+(CharT, basic_string<CharT, Traits, Allocator>&&) { throw 0; }
 
 template<class CharT, class Traits, class Allocator>
 constexpr bool operator==(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) noexcept { throw 0; }
@@ -258,6 +377,22 @@ constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>&, const 
 
 template<class CharT, class Traits, class Allocator>
 constexpr void swap(basic_string<CharT, Traits, Allocator>& x, basic_string<CharT, Traits, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+// https://en.cppreference.com/w/cpp/string/basic_string/operator_ltltgtgt
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str);
+template<class CharT, class Traits, class Allocator>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const basic_string<CharT, Traits, Allocator>& str);
+
+// https://en.cppreference.com/w/cpp/string/basic_string/getline
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str, CharT delim);
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str);
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>&& is, basic_string<CharT, Traits, Allocator>& str, CharT delim);
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>&& is, basic_string<CharT, Traits, Allocator>& str);
 
 template<class CharT, class Traits, class Allocator, class U>
 constexpr typename basic_string<CharT, Traits, Allocator>::size_type erase(basic_string<CharT, Traits, Allocator>&, const U&) { throw 0; }
