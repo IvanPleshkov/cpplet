@@ -1,0 +1,20 @@
+class Base {
+public:
+    static int counter;
+    virtual int foo();
+    virtual int bar() = 0;
+};
+
+class Derived : public Base {
+public:
+    int foo() override;
+    int bar() override;
+};
+
+class Final final : public Base {
+public:
+    int foo() final;
+};
+
+static int g = 5;
+inline int h() { return 1; }

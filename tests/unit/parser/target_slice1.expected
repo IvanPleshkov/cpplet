@@ -1,0 +1,116 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ClassDecl class
+      (NameRef Box)
+      (ClassBody class
+        (AccessSpec public)
+        (CtorDecl
+          (NameRef Box)
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef v))))
+        (FuncDecl const
+          (NameRef T)
+          (NameRef get)
+          (ParamList))
+        (AccessSpec private)
+        (VarDecl
+          (NameRef T)
+          (NameRef value_)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (NameRef T)
+      (NameRef identity)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef K))
+      (TemplateTypeParam typename
+        (NameRef V)))
+    (ClassDecl class
+      (NameRef Pair)
+      (ClassBody class
+        (AccessSpec public)
+        (VarDecl
+          (NameRef K)
+          (NameRef first))
+        (VarDecl
+          (NameRef V)
+          (NameRef second)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef build)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef vector)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef v))
+      (TemplateId
+        (NameRef Box)
+        (TemplateArgList
+          (BuiltinType int)))
+      (NameRef b)
+      (ExprStmt
+        (ParenExpr
+          (IntegerLit 7)))
+      (TemplateId
+        (NameRef Box)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Box)
+            (TemplateArgList
+              (BuiltinType int)))))
+      (NameRef bb)
+      (ExprStmt
+        (ParenExpr
+          (NameRef b)))
+      (VarDecl
+        (TemplateId
+          (NameRef map)
+          (TemplateArgList
+            (BuiltinType int)
+            (BuiltinType int)))
+        (NameRef m))
+      (ReturnStmt
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef casts)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (NamedCast static_cast
+          (BuiltinType int)
+          (NameRef x)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef z)
+        (NamedCast reinterpret_cast
+          (BuiltinType int)
+          (NameRef x)))
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef y)
+          (NameRef z))))))

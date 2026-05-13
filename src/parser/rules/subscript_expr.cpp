@@ -20,6 +20,10 @@ public:
         if (!tail || tail->kind != NodeKind::BracketGroup) return {};
         if (tail->children.size() != 1) return {};
         if (!is_expr_kind(tail->children[0]->kind)) return {};
+        // A Type-shaped sibling to our left means `Type Name [...]` is
+        // an array declarator, not a subscript expression. Defer to
+        // the array-decl rule.
+        if (i > 0 && is_type_kind(peek(p, i - 1)->kind)) return {};
 
         auto rep = fresh(NodeKind::SubscriptExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));

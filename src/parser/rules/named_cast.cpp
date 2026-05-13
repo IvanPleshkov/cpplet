@@ -1,0 +1,58 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[static_cast | dynamic_cast | const_cast | reinterpret_cast,
+//   <, Type, >, ParenGroup-or-ParenExpr]` → `NamedCast`. Unambiguous
+// because the cast keyword can't appear as an Expr — the `<` is
+// always the template-arg open here, never a comparison.
+//
+// The arg wrapper may arrive as a `ParenGroup{single Expr}` (before
+// `paren-expr` runs at this level) or as a `ParenExpr` (after). We
+// accept both and extract the inner Expr.
+class NamedCastRule : public Rule {
+public:
+    std::string_view name() const override { return "named-cast"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* kw = peek(p, i);
+        const Node* lt = peek(p, i + 1);
+        const Node* type = peek(p, i + 2);
+        const Node* gt = peek(p, i + 3);
+        const Node* arg_wrap = peek(p, i + 4);
+        if (!kw || kw->kind != NodeKind::TokenKw) return {};
+        if (kw->keyword_id != KeywordId::StaticCast
+            && kw->keyword_id != KeywordId::DynamicCast
+            && kw->keyword_id != KeywordId::ConstCast
+            && kw->keyword_id != KeywordId::ReinterpretCast) return {};
+        if (!is_punct(lt, PunctuatorId::Less)) return {};
+        if (!type || !is_type_kind(type->kind)) return {};
+        if (!is_punct(gt, PunctuatorId::Greater)) return {};
+        if (!arg_wrap) return {};
+
+        // Extract the single Expr from either ParenExpr or
+        // ParenGroup{single Expr}.
+        bool ok = false;
+        if (arg_wrap->kind == NodeKind::ParenExpr
+            && arg_wrap->children.size() == 1) {
+            ok = true;
+        } else if (arg_wrap->kind == NodeKind::ParenGroup
+                   && arg_wrap->children.size() == 1
+                   && is_expr_kind(arg_wrap->children[0]->kind)) {
+            ok = true;
+        }
+        if (!ok) return {};
+
+        auto rep = fresh(NodeKind::NamedCast, *kw, *arg_wrap);
+        rep->keyword_id = kw->keyword_id;
+        rep->children.push_back(std::move(p.children[i + 2]));
+        rep->children.push_back(std::move(p.children[i + 4]->children[0]));
+        return {5, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_named_cast_rule() { return std::make_unique<NamedCastRule>(); }

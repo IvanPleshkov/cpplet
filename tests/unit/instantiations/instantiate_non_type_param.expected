@@ -1,0 +1,46 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef times_n)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (BinaryOp *
+            (NameRef x)
+            (NameRef N dependent))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef call)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (TemplateId
+            (NameRef times_n)
+            (TemplateArgList
+              (IntegerLit 5)))
+          (ArgList
+            (IntegerLit 2)))))))
+
+== Instance: times_n<5> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef times_n<5>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (BinaryOp *
+        (NameRef x)
+        (IntegerLit 5)))))
+

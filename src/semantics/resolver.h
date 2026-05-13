@@ -12,3 +12,10 @@ struct Node;
 // and second child is `BinaryOp(*|&, ParenExpr(NameRef/QualifiedName), …)`.
 // Other Ambiguous shapes (none today) need their own pattern entries.
 void resolve_ambiguous(SymbolTable& st, Node& root);
+
+// Slice 2 — walk the resolved AST and set `Node::is_dependent` on
+// every `NameRef` (or `QualifiedName` whose first part is a
+// TemplateParam) that lookup resolves to a declaration with
+// `is_dependent`. Substitution / instantiation use this marker to
+// find what to rewrite without re-doing lookups.
+void mark_dependent_names(SymbolTable& st, Node& root);

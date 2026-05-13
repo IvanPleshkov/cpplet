@@ -2,6 +2,7 @@
 #include "file_system/disk_file_system.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -19,6 +20,9 @@ int main(int argc, char** argv) {
     bool dump_ast = false;
     bool dump_symbols = false;
     bool dump_resolved_ast = false;
+    bool dump_instantiations = false;
+    bool dump_instance_symbols = false;
+    int max_instantiation_depth = 1024;
     std::vector<std::filesystem::path> include_paths;
 
     for (int i = 1; i < argc; ++i) {
@@ -45,6 +49,16 @@ int main(int argc, char** argv) {
             dump_symbols = true;
         } else if (arg == "--dump-resolved-ast") {
             dump_resolved_ast = true;
+        } else if (arg == "--dump-instantiations") {
+            dump_instantiations = true;
+        } else if (arg == "--dump-instance-symbols") {
+            dump_instance_symbols = true;
+        } else if (arg.size() > 26
+                    && arg.substr(0, 26) == "--max-instantiation-depth=") {
+            // argv strings are null-terminated, so we can read from
+            // the original `argv[i]` past the prefix safely.
+            max_instantiation_depth = std::atoi(argv[i] + 26);
+            if (max_instantiation_depth < 1) max_instantiation_depth = 1;
         } else if (!arg.empty() && arg[0] != '-') {
             if (!input.empty()) {
                 std::fputs("cpplet: multiple inputs not supported\n", stderr);
@@ -66,6 +80,7 @@ int main(int argc, char** argv) {
 
     DiskFileSystem file_system(std::move(include_paths));
     Compiler compiler(std::move(input), std::move(output), file_system);
+    compiler.set_max_instantiation_depth(max_instantiation_depth);
     if (dump_pp_tokens) return compiler.dump_pp_tokens();
     if (dump_preprocessed_tokens) return compiler.dump_preprocessed_tokens();
     if (dump_escape_resolved_tokens) return compiler.dump_escape_resolved_tokens();
@@ -74,5 +89,7 @@ int main(int argc, char** argv) {
     if (dump_ast) return compiler.dump_ast();
     if (dump_symbols) return compiler.dump_symbols();
     if (dump_resolved_ast) return compiler.dump_resolved_ast();
+    if (dump_instantiations) return compiler.dump_instantiations();
+    if (dump_instance_symbols) return compiler.dump_instance_symbols();
     return compiler.run();
 }

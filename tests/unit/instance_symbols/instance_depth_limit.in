@@ -1,0 +1,9 @@
+template <typename T>
+struct Inf {
+    Inf<T*>* next;
+};
+
+int main() {
+    Inf<int> i;
+    return 0;
+}

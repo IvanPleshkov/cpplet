@@ -16,6 +16,7 @@ namespace rules {
 inline bool is_expr_kind(NodeKind k) {
     switch (k) {
         case NodeKind::IntegerLit:
+        case NodeKind::FloatLit:
         case NodeKind::StringLit:
         case NodeKind::CharLit:
         case NodeKind::BoolLit:
@@ -31,9 +32,12 @@ inline bool is_expr_kind(NodeKind k) {
         case NodeKind::MemberAccess:
         case NodeKind::ParenExpr:
         case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
         case NodeKind::SizeofExpr:
         case NodeKind::SizeofType:
         case NodeKind::ThisExpr:
+        case NodeKind::TemplateId:
+        case NodeKind::InitList:
         // Treat Ambiguous as an Expr so outer rules (return-stmt,
         // var-decl, …) can carry it upward until the resolver collapses
         // it.
@@ -52,7 +56,9 @@ inline bool is_type_kind(NodeKind k) {
         || k == NodeKind::QualifiedName
         || k == NodeKind::PointerType
         || k == NodeKind::ReferenceType
-        || k == NodeKind::QualifiedType;
+        || k == NodeKind::ArrayType
+        || k == NodeKind::QualifiedType
+        || k == NodeKind::TemplateId;
 }
 
 // Where ordinary top-level-shaped declarations may appear: at file
@@ -115,6 +121,7 @@ inline bool is_type_kw(KeywordId k) {
         case KeywordId::Char:
         case KeywordId::Bool:
         case KeywordId::Void:
+        case KeywordId::Auto:
             return true;
         default:
             return false;

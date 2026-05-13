@@ -1,0 +1,3 @@
+int call_unknown(int z) {
+    return undeclared<a>(z);
+}

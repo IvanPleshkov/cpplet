@@ -1,0 +1,23 @@
+(Root
+  (TypedefDecl
+    (BuiltinType int)
+    (NameRef MyInt))
+  (TypedefDecl
+    (PointerType
+      (BuiltinType int))
+    (NameRef IntPtr))
+  (TypedefDecl
+    (QualifiedType const
+      (BuiltinType int))
+    (NameRef ConstInt))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef MyInt)
+        (NameRef x)
+        (IntegerLit 5))
+      (ReturnStmt
+        (NameRef x)))))

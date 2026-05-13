@@ -1,0 +1,22 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef x)))
+      (Block
+        (VarDecl
+          (BuiltinType int)
+          (NameRef y)
+          (BinaryOp +
+            (NameRef x)
+            (NameRef N dependent)))
+        (ReturnStmt
+          (NameRef y))))))

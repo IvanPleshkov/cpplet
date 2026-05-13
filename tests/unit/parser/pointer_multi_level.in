@@ -1,0 +1,7 @@
+int **q;
+
+int f(int **p, int ***r) {
+    return 0;
+}
+
+int ***g;

@@ -1,0 +1,13 @@
+(Scope Global
+  (Decl Type Pair<int, int>
+    (Scope Class
+      (Decl Variable first)
+      (Decl Variable second)))
+  (Decl Type Pair template
+    (Scope TemplateParams
+      (Decl TemplateParam K dependent)
+      (Decl TemplateParam V dependent)
+      (Scope Class
+        (Decl Variable first)
+        (Decl Variable second))))
+  (Decl Variable p))

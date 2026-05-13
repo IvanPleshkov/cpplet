@@ -1,0 +1,8 @@
+typedef int MyInt;
+typedef int *IntPtr;
+typedef const int ConstInt;
+
+int f() {
+    MyInt x = 5;
+    return x;
+}

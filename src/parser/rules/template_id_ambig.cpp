@@ -1,0 +1,116 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[NameRef|QualifiedName, <, NameRef|IntegerLit, >, ParenGroup-or-ParenExpr]`
+// → `Ambiguous { CallExpr(TemplateId, ArgList), BinaryOpChain }`.
+//
+// This is the genuinely ambiguous case: `f<a>(b)` could be a
+// template call (if `f` names a template) or `((f < a) > (b))` (if
+// `f` names a value). Both interpretations survive as fully-formed
+// subtrees. The resolver picks one by looking up `f`.
+//
+// When the binary-op-chain interpretation isn't syntactically
+// constructable (empty parens, multi-arg parens, ArgList shape),
+// we collapse to the template-call interpretation directly — there's
+// no real ambiguity.
+class TemplateIdAmbigRule : public Rule {
+public:
+    std::string_view name() const override { return "template-id-ambig"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* nm = peek(p, i);
+        const Node* lt = peek(p, i + 1);
+        const Node* arg = peek(p, i + 2);
+        const Node* gt = peek(p, i + 3);
+        const Node* tail = peek(p, i + 4);
+        if (!nm) return {};
+        if (nm->kind != NodeKind::NameRef
+            && nm->kind != NodeKind::QualifiedName) return {};
+        if (!is_punct(lt, PunctuatorId::Less)) return {};
+        // Single simple-expression arg — the multi-arg / unambig-
+        // type cases are handled by `template-id-typed`. Accept a
+        // bare NameRef (`f<a>(b)`) or a bare IntegerLit
+        // (`g<5>(x)` — non-type template-arg shape).
+        if (!arg) return {};
+        if (arg->kind != NodeKind::NameRef
+            && arg->kind != NodeKind::IntegerLit) return {};
+        if (!is_punct(gt, PunctuatorId::Greater)) return {};
+        if (!tail) return {};
+        if (tail->kind != NodeKind::ParenGroup
+            && tail->kind != NodeKind::ParenExpr) return {};
+
+        // Build TemplateId(name, ArgList(arg)).
+        auto template_id = fresh(NodeKind::TemplateId, *nm, *gt);
+        template_id->children.push_back(deep_copy(*nm));
+        auto t_args = fresh(NodeKind::TemplateArgList, *arg, *arg);
+        t_args->children.push_back(deep_copy(*arg));
+        template_id->children.push_back(std::move(t_args));
+
+        // Build call's ArgList from the tail.
+        auto call_args = fresh(NodeKind::ArgList, *tail, *tail);
+        bool tail_is_single_expr = false;       // can we form alt 1?
+        const Node* single_expr_for_alt1 = nullptr;
+        if (tail->kind == NodeKind::ParenExpr) {
+            call_args->children.push_back(deep_copy(*tail->children[0]));
+            tail_is_single_expr = true;
+            single_expr_for_alt1 = tail->children[0].get();
+        } else {  // ParenGroup
+            if (tail->children.empty()) {
+                // `f<a>()` — empty args.
+            } else if (tail->children.size() == 1
+                       && tail->children[0]->kind == NodeKind::ArgList) {
+                for (const auto& a : tail->children[0]->children) {
+                    call_args->children.push_back(deep_copy(*a));
+                }
+            } else if (tail->children.size() == 1
+                       && is_expr_kind(tail->children[0]->kind)) {
+                call_args->children.push_back(deep_copy(*tail->children[0]));
+                tail_is_single_expr = true;
+                single_expr_for_alt1 = tail->children[0].get();
+            } else {
+                // Doesn't fit any expected shape — bail.
+                return {};
+            }
+        }
+
+        auto call = fresh(NodeKind::CallExpr, *nm, *tail);
+        call->children.push_back(std::move(template_id));
+        call->children.push_back(std::move(call_args));
+
+        // Build alt 1: BinaryOp(>, BinaryOp(<, name, arg), tail-as-PE).
+        // Only viable when tail wraps a single Expr — otherwise the
+        // RHS of `>` has no valid form (empty parens, ArgList shape).
+        // In those cases the only sensible parse is the template-
+        // call interpretation; emit it directly (no Ambiguous).
+        if (!tail_is_single_expr) {
+            return {5, std::move(call)};
+        }
+
+        auto inner_cmp = fresh(NodeKind::BinaryOp, *nm, *arg);
+        inner_cmp->punct_id = PunctuatorId::Less;
+        inner_cmp->children.push_back(deep_copy(*nm));
+        inner_cmp->children.push_back(deep_copy(*arg));
+
+        auto rhs_paren = fresh(NodeKind::ParenExpr, *tail, *tail);
+        rhs_paren->children.push_back(deep_copy(*single_expr_for_alt1));
+
+        auto outer_cmp = fresh(NodeKind::BinaryOp, *nm, *tail);
+        outer_cmp->punct_id = PunctuatorId::Greater;
+        outer_cmp->children.push_back(std::move(inner_cmp));
+        outer_cmp->children.push_back(std::move(rhs_paren));
+
+        auto amb = fresh(NodeKind::Ambiguous, *nm, *tail);
+        amb->children.push_back(std::move(call));
+        amb->children.push_back(std::move(outer_cmp));
+        return {5, std::move(amb)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_template_id_ambig_rule() {
+    return std::make_unique<TemplateIdAmbigRule>();
+}

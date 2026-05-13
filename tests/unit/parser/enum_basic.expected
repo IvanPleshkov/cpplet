@@ -1,0 +1,20 @@
+(Root
+  (EnumDecl
+    (NameRef Color)
+    (Enumerator
+      (NameRef Red))
+    (Enumerator
+      (NameRef Green)
+      (IntegerLit 5))
+    (Enumerator
+      (NameRef Blue)))
+  (EnumDecl class
+    (NameRef Mode)
+    (Enumerator
+      (NameRef Read))
+    (Enumerator
+      (NameRef Write)))
+  (EnumDecl
+    (Enumerator
+      (NameRef KMax)
+      (IntegerLit 100))))

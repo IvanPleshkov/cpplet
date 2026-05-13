@@ -1,0 +1,5 @@
+template <int N>
+int g(int x) {
+    int y = x + N;
+    return y;
+}

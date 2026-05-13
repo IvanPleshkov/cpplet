@@ -1,0 +1,10 @@
+int sum(int arr[10]) {
+    int total = 0;
+    for (int x : arr) {
+        total = total + x;
+    }
+    for (auto& y : arr) {
+        total = total + y;
+    }
+    return total;
+}

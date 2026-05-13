@@ -1,0 +1,40 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef sum)
+    (ParamList
+      (ParamDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 10))
+        (NameRef arr)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef total)
+        (IntegerLit 0))
+      (RangeForStmt
+        (BuiltinType int)
+        (NameRef x)
+        (NameRef arr)
+        (Block
+          (ExprStmt
+            (BinaryOp =
+              (NameRef total)
+              (BinaryOp +
+                (NameRef total)
+                (NameRef x))))))
+      (RangeForStmt
+        (ReferenceType
+          (BuiltinType auto))
+        (NameRef y)
+        (NameRef arr)
+        (Block
+          (ExprStmt
+            (BinaryOp =
+              (NameRef total)
+              (BinaryOp +
+                (NameRef total)
+                (NameRef y))))))
+      (ReturnStmt
+        (NameRef total)))))

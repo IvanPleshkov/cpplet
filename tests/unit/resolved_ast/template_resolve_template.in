@@ -1,0 +1,11 @@
+template <typename T>
+int g(T x) {
+    return 0;
+}
+
+int var_a;
+int var_z;
+
+int call_template() {
+    return g<var_a>(var_z);
+}

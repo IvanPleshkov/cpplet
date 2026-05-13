@@ -1,0 +1,23 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ClassDecl class
+      (NameRef Box)
+      (ClassBody class
+        (AccessSpec public)
+        (CtorDecl
+          (NameRef Box)
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef v))))
+        (FuncDecl const
+          (NameRef T)
+          (NameRef get)
+          (ParamList))
+        (AccessSpec private)
+        (VarDecl
+          (NameRef T)
+          (NameRef value_))))))

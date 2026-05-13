@@ -1,0 +1,67 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef identity)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef call_a)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (TemplateId
+            (NameRef identity)
+            (TemplateArgList
+              (BuiltinType int)))
+          (ArgList
+            (IntegerLit 1))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef call_b)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (TemplateId
+            (NameRef identity)
+            (TemplateArgList
+              (BuiltinType int)))
+          (ArgList
+            (IntegerLit 2))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef call_c)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (TemplateId
+            (NameRef identity)
+            (TemplateArgList
+              (BuiltinType int)))
+          (ArgList
+            (IntegerLit 3)))))))
+
+== Instance: identity<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef identity<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+

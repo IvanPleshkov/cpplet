@@ -1,0 +1,20 @@
+(Scope Global
+  (Decl Type Inf<int**>
+    (Scope Class
+      (Decl Variable next)))
+  (Decl Type Inf<int*>
+    (Scope Class
+      (Decl Variable next)))
+  (Decl Type Inf<int>
+    (Scope Class
+      (Decl Variable next)))
+  (Decl Type Inf template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)
+      (Scope Class
+        (Decl Variable next))))
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable i)))))
+<unknown>: error: instantiation depth exceeded (max=3); aborting expansion of further requests in this chain

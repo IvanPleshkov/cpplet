@@ -1,0 +1,5 @@
+int nested() {
+    vector<vector<int>> vv;
+    Box<Box<int>> bb;
+    return 0;
+}

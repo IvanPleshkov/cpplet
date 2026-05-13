@@ -1,0 +1,8 @@
+template <int N>
+int times_n(int x) {
+    return x * N;
+}
+
+int call() {
+    return times_n<5>(2);
+}

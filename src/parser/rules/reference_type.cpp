@@ -19,7 +19,44 @@ public:
         const Node* name = peek(p, i + 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!is_punct(amp, PunctuatorId::Amp)) return {};
+        // Name-less reference type: `[Type, &, terminator]` covers
+        // `using A = int&;`, template-arg `vector<int&>`, and
+        // similar bare-type contexts.
+        if (name && name->kind == NodeKind::TokenPunct) {
+            bool ok = false;
+            switch (name->punct_id) {
+                case PunctuatorId::Semicolon:
+                case PunctuatorId::Assign:
+                case PunctuatorId::Comma:
+                case PunctuatorId::RightParen:
+                case PunctuatorId::Greater:
+                    ok = true;
+                    break;
+                default:
+                    break;
+            }
+            if (ok) {
+                if (i > 0) {
+                    const Node* prev = peek(p, i - 1);
+                    if (prev && is_expr_kind(prev->kind)) return {};
+                }
+                auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+                rep->children.push_back(std::move(p.children[i]));
+                return {2, std::move(rep)};
+            }
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
+        // Same expression-context guard as pointer-type: `NameRef &
+        // NameRef ;` after `return` / `case` is bitwise-AND, not a
+        // reference declarator.
+        if (t->kind == NodeKind::NameRef && i > 0) {
+            const Node* prev = peek(p, i - 1);
+            if (prev && prev->kind == NodeKind::TokenKw
+                && (prev->keyword_id == KeywordId::Return
+                    || prev->keyword_id == KeywordId::Case)) {
+                return {};
+            }
+        }
 
         const Node* term = peek(p, i + 3);
         bool right_ok = false;
@@ -29,6 +66,8 @@ public:
                 case PunctuatorId::Assign:
                 case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
+                // `:` — range-based for declarator (`for (auto& x : v)`).
+                case PunctuatorId::Colon:
                 // `::` — qualified declarator (`int& Class::method()`).
                 case PunctuatorId::ScopeResolution:
                     right_ok = true;
@@ -45,8 +84,29 @@ public:
             // pointer-type for the same caveat. `(int & Name)` and
             // `(const int & Name)` are reference params; `(a & b)`
             // (a is NameRef) stays ambiguous and we let the binary-op
-            // rule claim it.
-            if (t->kind != NodeKind::NameRef) right_ok = true;
+            // rule claim it. We resolve the NameRef-type case via the
+            // left context: a leading `,` (or position 0 inside a
+            // multi-param list whose head is already a Type) marks a
+            // new param slot, so user-typed names like `IntArray& out`
+            // are legitimate references.
+            if (t->kind != NodeKind::NameRef) {
+                right_ok = true;
+            } else if (i > 0 && is_punct(peek(p, i - 1), PunctuatorId::Comma)) {
+                // After a comma we're definitely in a fresh param slot —
+                // `, IntArray & out)` is unambiguous.
+                right_ok = true;
+            } else if (i == 0) {
+                // At the head of the ParenGroup the NameRef-type case is
+                // ambiguous with `(a & b)`. Disambiguate by looking for
+                // any later Comma sibling — if present, this is a
+                // multi-param list and the leading slot is a param.
+                for (std::size_t k = i + 3; k < p.children.size(); ++k) {
+                    if (is_punct(p.children[k].get(), PunctuatorId::Comma)) {
+                        right_ok = true;
+                        break;
+                    }
+                }
+            }
         }
         if (!right_ok) return {};
 

@@ -1,0 +1,30 @@
+(Root
+  (VarDecl
+    (PointerType
+      (PointerType
+        (BuiltinType int)))
+    (NameRef q))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (PointerType
+            (BuiltinType int)))
+        (NameRef p))
+      (ParamDecl
+        (PointerType
+          (PointerType
+            (PointerType
+              (BuiltinType int))))
+        (NameRef r)))
+    (Block
+      (ReturnStmt
+        (IntegerLit 0))))
+  (VarDecl
+    (PointerType
+      (PointerType
+        (PointerType
+          (BuiltinType int))))
+    (NameRef g)))

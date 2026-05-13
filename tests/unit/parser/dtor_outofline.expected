@@ -1,0 +1,12 @@
+(Root
+  (ClassDecl class
+    (NameRef Resource)
+    (ClassBody class
+      (AccessSpec public)
+      (DtorDecl
+        (NameRef Resource))))
+  (OutOfLineDtorDef
+    (NameRef Resource)
+    (NameRef Resource)
+    (Block
+      (ReturnStmt))))

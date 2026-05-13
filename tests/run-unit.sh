@@ -41,6 +41,8 @@ run_cpplet_for() {
         parser)                      "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-ast "${input}" 2>&1 ;;
         symbols)                     "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-symbols "${input}" 2>&1 ;;
         resolved_ast)                "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-resolved-ast "${input}" 2>&1 ;;
+        instantiations)              "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-instantiations "${input}" 2>&1 ;;
+        instance_symbols)            "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-instance-symbols "${input}" 2>&1 ;;
         *)                           echo "unknown test kind: ${kind}" >&2; return 2 ;;
     esac
 }

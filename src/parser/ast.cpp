@@ -1,5 +1,6 @@
 #include "parser/ast.h"
 
+#include <cstdio>
 #include <ostream>
 #include <variant>
 
@@ -8,6 +9,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::TokenKw:        return "TokenKw";
         case NodeKind::TokenId:        return "TokenId";
         case NodeKind::TokenIntLit:    return "TokenIntLit";
+        case NodeKind::TokenFloatLit:  return "TokenFloatLit";
         case NodeKind::TokenStringLit: return "TokenStringLit";
         case NodeKind::TokenCharLit:   return "TokenCharLit";
         case NodeKind::TokenPunct:     return "TokenPunct";
@@ -19,6 +21,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::CharLit:        return "CharLit";
         case NodeKind::BoolLit:        return "BoolLit";
         case NodeKind::NullPtrLit:     return "NullPtrLit";
+        case NodeKind::FloatLit:       return "FloatLit";
         case NodeKind::ParenGroup:   return "ParenGroup";
         case NodeKind::BracketGroup: return "BracketGroup";
         case NodeKind::Block:        return "Block";
@@ -60,14 +63,31 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::BaseSpec:     return "BaseSpec";
         case NodeKind::FuncDef:      return "FuncDef";
         case NodeKind::FuncDecl:     return "FuncDecl";
+        case NodeKind::DeclModifierList: return "DeclModifierList";
         case NodeKind::CtorDecl:     return "CtorDecl";
         case NodeKind::CtorDef:      return "CtorDef";
         case NodeKind::MemInitList:  return "MemInitList";
         case NodeKind::MemInit:      return "MemInit";
         case NodeKind::DtorDecl:     return "DtorDecl";
         case NodeKind::DtorDef:      return "DtorDef";
+        case NodeKind::OutOfLineDtorDef: return "OutOfLineDtorDef";
+        case NodeKind::ArrayType:    return "ArrayType";
+        case NodeKind::InitList:     return "InitList";
+        case NodeKind::EmptyStmt:    return "EmptyStmt";
+        case NodeKind::RangeForStmt: return "RangeForStmt";
         case NodeKind::NamespaceDecl: return "NamespaceDecl";
         case NodeKind::NamespaceBody: return "NamespaceBody";
+        case NodeKind::TypedefDecl:  return "TypedefDecl";
+        case NodeKind::UsingAliasDecl: return "UsingAliasDecl";
+        case NodeKind::EnumDecl:     return "EnumDecl";
+        case NodeKind::Enumerator:   return "Enumerator";
+        case NodeKind::TemplateDecl: return "TemplateDecl";
+        case NodeKind::TemplateParamList: return "TemplateParamList";
+        case NodeKind::TemplateTypeParam: return "TemplateTypeParam";
+        case NodeKind::TemplateNonTypeParam: return "TemplateNonTypeParam";
+        case NodeKind::TemplateId:   return "TemplateId";
+        case NodeKind::TemplateArgList: return "TemplateArgList";
+        case NodeKind::NamedCast:    return "NamedCast";
         case NodeKind::Root:        return "Root";
         case NodeKind::Ambiguous:   return "Ambiguous";
     }
@@ -83,6 +103,8 @@ NodePtr deep_copy(const Node& node) {
     out->punct_id = node.punct_id;
     out->text = node.text;
     out->int_value = node.int_value;
+    out->float_value = node.float_value;
+    out->is_dependent = node.is_dependent;
     out->children.reserve(node.children.size());
     for (const auto& c : node.children) {
         out->children.push_back(deep_copy(*c));
@@ -123,18 +145,19 @@ NodePtr wrap_token_as_node(const Token& token) {
         case TokenKind::EndOfFile:
             node->kind = NodeKind::TokenEof;
             break;
-        // FloatingLiteral and Invalid stay as a TokenEof placeholder
-        // until we genuinely need float expressions. Anything that
-        // reaches `Invalid` is already a lexer-side diagnostic.
         case TokenKind::FloatingLiteral:
+            node->kind = NodeKind::TokenFloatLit;
+            node->float_value =
+                std::get<FloatingValue>(token.payload).value;
+            break;
+        // `Invalid` reaches us only when the lexer already emitted a
+        // diagnostic; keep the placeholder so the AST still builds.
         case TokenKind::Invalid:
             node->kind = NodeKind::TokenEof;
             break;
     }
     return node;
 }
-
-namespace {
 
 std::string_view keyword_spelling(KeywordId id) {
     switch (id) {
@@ -143,6 +166,7 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::Void:   return "void";
         case KeywordId::Bool:   return "bool";
         case KeywordId::Char:   return "char";
+        case KeywordId::Auto:   return "auto";
         case KeywordId::If:     return "if";
         case KeywordId::Else:   return "else";
         case KeywordId::While:  return "while";
@@ -164,6 +188,21 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::Break:  return "break";
         case KeywordId::Continue: return "continue";
         case KeywordId::Sizeof: return "sizeof";
+        case KeywordId::Template: return "template";
+        case KeywordId::Typename: return "typename";
+        case KeywordId::Typedef: return "typedef";
+        case KeywordId::Using:  return "using";
+        case KeywordId::Enum:   return "enum";
+        case KeywordId::Static: return "static";
+        case KeywordId::Virtual: return "virtual";
+        case KeywordId::Inline: return "inline";
+        case KeywordId::Extern: return "extern";
+        case KeywordId::Friend: return "friend";
+        case KeywordId::Explicit: return "explicit";
+        case KeywordId::StaticCast: return "static_cast";
+        case KeywordId::DynamicCast: return "dynamic_cast";
+        case KeywordId::ConstCast: return "const_cast";
+        case KeywordId::ReinterpretCast: return "reinterpret_cast";
         default: return "<kw>";
     }
 }
@@ -224,6 +263,8 @@ std::string_view punct_spelling(PunctuatorId id) {
     }
 }
 
+namespace {
+
 void dump(const Node& n, std::ostream& out, int indent) {
     for (int k = 0; k < indent; ++k) out.put(' ');
     out.put('(');
@@ -253,6 +294,16 @@ void dump(const Node& n, std::ostream& out, int indent) {
                 out << ' ' << keyword_spelling(n.keyword_id);
             }
             break;
+        case NodeKind::EnumDecl:
+            // `enum class` shows up as `EnumDecl class`; unscoped stays bare.
+            if (n.keyword_id != KeywordId::Invalid) {
+                out << ' ' << keyword_spelling(n.keyword_id);
+            }
+            break;
+        case NodeKind::TemplateTypeParam:
+        case NodeKind::NamedCast:
+            out << ' ' << keyword_spelling(n.keyword_id);
+            break;
         case NodeKind::TokenId:
         case NodeKind::NameRef:
             out << ' ' << n.text;
@@ -272,6 +323,13 @@ void dump(const Node& n, std::ostream& out, int indent) {
         case NodeKind::IntegerLit:
             out << ' ' << n.int_value;
             break;
+        case NodeKind::TokenFloatLit:
+        case NodeKind::FloatLit: {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%g", n.float_value);
+            out << ' ' << buf;
+            break;
+        }
         case NodeKind::TokenPunct:
         case NodeKind::BinaryOp:
         case NodeKind::UnaryOp:
@@ -281,6 +339,9 @@ void dump(const Node& n, std::ostream& out, int indent) {
             break;
         default: break;
     }
+    // Slice-2 dependent-name marker — rendered after the kind-specific
+    // payload (e.g. `(NameRef T dependent)`).
+    if (n.is_dependent) out << " dependent";
     if (n.children.empty()) {
         out << ')';
         return;

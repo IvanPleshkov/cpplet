@@ -1,0 +1,4 @@
+template <int N>
+int fixed_size() {
+    return N;
+}

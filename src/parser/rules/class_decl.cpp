@@ -22,10 +22,18 @@ public:
             && k->keyword_id != KeywordId::Struct) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
 
-        // Optional BaseSpec slot.
+        // Optional contextual `final` after the class name
+        // (`class Foo final : Base { … };`). Absorbed silently.
         std::size_t body_idx = i + 2;
+        const Node* maybe_final = peek(p, body_idx);
+        if (maybe_final && maybe_final->kind == NodeKind::NameRef
+            && maybe_final->text == "final") {
+            ++body_idx;
+        }
+        std::size_t base_idx = SIZE_MAX;
         const Node* maybe_base = peek(p, body_idx);
         if (maybe_base && maybe_base->kind == NodeKind::BaseSpec) {
+            base_idx = body_idx;
             ++body_idx;
         }
         const Node* b = peek(p, body_idx);
@@ -36,8 +44,8 @@ public:
         auto rep = fresh(NodeKind::ClassDecl, *k, *s);
         rep->keyword_id = k->keyword_id;
         rep->children.push_back(std::move(p.children[i + 1]));
-        if (body_idx == i + 3) {
-            rep->children.push_back(std::move(p.children[i + 2]));  // BaseSpec
+        if (base_idx != SIZE_MAX) {
+            rep->children.push_back(std::move(p.children[base_idx]));
         }
         rep->children.push_back(std::move(p.children[body_idx]));   // ClassBody
         return {body_idx + 2 - i, std::move(rep)};

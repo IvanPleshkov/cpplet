@@ -1,0 +1,158 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[template, <, params, >]` → TemplateParamList. Runs at high
+// priority so the `<` / `>` of the parameter list don't get
+// swallowed by `binary-op`. After this rule fires the trailing
+// declaration (ClassDecl / FuncDef / FuncDecl) can form against the
+// already-clean TemplateParamList without interference. The
+// wrapping into `TemplateDecl` is then done by a separate rule that
+// matches `[TemplateParamList, decl]`.
+//
+// Param kinds:
+//   - `typename T` / `class T` [`= default-type`] → TemplateTypeParam.
+//   - `Type N` [`= default-expr`] → TemplateNonTypeParam.
+// All comma-separated. Default args optional.
+class TemplateParamListRule : public Rule {
+public:
+    std::string_view name() const override { return "template-param-list"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* tkw = peek(p, i);
+        const Node* lt = peek(p, i + 1);
+        if (!is_kw(tkw, KeywordId::Template)) return {};
+        if (!is_punct(lt, PunctuatorId::Less)) return {};
+
+        // Find matching `>`, allowing `>>` to count as two `>`s.
+        std::size_t j = i + 2;
+        int depth = 1;
+        bool split_close = false;
+        while (j < p.children.size()) {
+            const Node* x = peek(p, j);
+            if (is_punct(x, PunctuatorId::Less)) {
+                ++depth;
+            } else if (is_punct(x, PunctuatorId::Greater)) {
+                if (--depth == 0) break;
+            } else if (is_punct(x, PunctuatorId::RightShift)) {
+                depth -= 2;
+                if (depth <= 0) {
+                    split_close = (depth < 0);
+                    depth = 0;
+                    break;
+                }
+            }
+            ++j;
+        }
+        if (j >= p.children.size() || depth != 0) return {};
+        const std::size_t gt_idx = j;
+
+        // Walk param region, build TemplateParamList.
+        auto param_list = fresh(NodeKind::TemplateParamList, *tkw, *peek(p, gt_idx));
+        std::size_t k = i + 2;
+        bool expect_param = true;
+        while (k < gt_idx) {
+            const Node* x = peek(p, k);
+            if (is_punct(x, PunctuatorId::Comma)) {
+                if (expect_param) return {};
+                expect_param = true;
+                ++k;
+                continue;
+            }
+            if (!expect_param) return {};
+
+            // typename T / class T [= default-type]
+            if (x && x->kind == NodeKind::TokenKw
+                && (x->keyword_id == KeywordId::Typename
+                    || x->keyword_id == KeywordId::Class)) {
+                const Node* name = peek(p, k + 1);
+                if (!name || name->kind != NodeKind::NameRef) return {};
+                auto tp = fresh(NodeKind::TemplateTypeParam, *x, *name);
+                tp->keyword_id = x->keyword_id;
+                tp->children.push_back(std::move(p.children[k + 1]));
+                std::size_t consume = 2;
+                if (k + consume < gt_idx
+                    && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
+                    const Node* def = peek(p, k + consume + 1);
+                    if (!def || !is_type_kind(def->kind)) return {};
+                    tp->children.push_back(std::move(p.children[k + consume + 1]));
+                    consume += 2;
+                }
+                param_list->children.push_back(std::move(tp));
+                k += consume;
+                expect_param = false;
+                continue;
+            }
+
+            // Type Name [= default-expr] — non-type parameter.
+            if (x && is_type_kind(x->kind)) {
+                const Node* name = peek(p, k + 1);
+                if (!name || name->kind != NodeKind::NameRef) return {};
+                auto ntp = fresh(NodeKind::TemplateNonTypeParam, *x, *name);
+                ntp->children.push_back(std::move(p.children[k]));
+                ntp->children.push_back(std::move(p.children[k + 1]));
+                std::size_t consume = 2;
+                if (k + consume < gt_idx
+                    && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
+                    const Node* def = peek(p, k + consume + 1);
+                    if (!def || !is_expr_kind(def->kind)) return {};
+                    ntp->children.push_back(std::move(p.children[k + consume + 1]));
+                    consume += 2;
+                }
+                param_list->children.push_back(std::move(ntp));
+                k += consume;
+                expect_param = false;
+                continue;
+            }
+
+            return {};
+        }
+        if (expect_param) return {};
+
+        RuleResult result;
+        result.consumed = gt_idx + 1 - i;
+        result.replacement = std::move(param_list);
+        if (split_close) {
+            const Node& src = *peek(p, gt_idx);
+            auto gt_tok = std::make_unique<Node>();
+            gt_tok->kind = NodeKind::TokenPunct;
+            gt_tok->punct_id = PunctuatorId::Greater;
+            gt_tok->start_loc = src.start_loc;
+            gt_tok->end_loc = src.end_loc;
+            result.trailing = std::move(gt_tok);
+        }
+        return result;
+    }
+};
+
+// `[TemplateParamList, decl]` → TemplateDecl(params, decl). Runs at
+// the top-level declaration cluster after the inner decl has formed.
+class TemplateDeclRule : public Rule {
+public:
+    std::string_view name() const override { return "template-decl"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (!is_decl_scope_kind(p.kind)) return {};
+        const Node* pl = peek(p, i);
+        const Node* dec = peek(p, i + 1);
+        if (!pl || pl->kind != NodeKind::TemplateParamList) return {};
+        if (!dec) return {};
+        if (dec->kind != NodeKind::ClassDecl
+            && dec->kind != NodeKind::FuncDecl
+            && dec->kind != NodeKind::FuncDef) {
+            return {};
+        }
+        auto rep = fresh(NodeKind::TemplateDecl, *pl, *dec);
+        rep->children.push_back(std::move(p.children[i]));
+        rep->children.push_back(std::move(p.children[i + 1]));
+        return {2, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_template_param_list_rule() {
+    return std::make_unique<TemplateParamListRule>();
+}
+RulePtr make_template_decl_rule() { return std::make_unique<TemplateDeclRule>(); }

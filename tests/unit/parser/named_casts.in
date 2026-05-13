@@ -1,0 +1,7 @@
+int cast_examples(int x) {
+    int y = static_cast<int>(x);
+    int z = reinterpret_cast<int>(x);
+    int w = const_cast<int>(x);
+    int u = dynamic_cast<int>(x);
+    return y + z + w + u;
+}

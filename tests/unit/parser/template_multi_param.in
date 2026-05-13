@@ -1,0 +1,12 @@
+template <typename K, typename V>
+class Pair {
+public:
+    K first;
+    V second;
+};
+
+template <typename T, int N = 0>
+class FixedArray {
+public:
+    int size() const;
+};

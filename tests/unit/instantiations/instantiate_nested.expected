@@ -1,0 +1,50 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ClassDecl class
+      (NameRef Box)
+      (ClassBody class
+        (AccessSpec public)
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef value)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (TemplateId
+              (NameRef Box)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (NameRef bb))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: Box<Box<int>> ==
+(ClassDecl class
+  (NameRef Box<Box<int>>)
+  (ClassBody class
+    (AccessSpec public)
+    (VarDecl
+      (TemplateId
+        (NameRef Box)
+        (TemplateArgList
+          (BuiltinType int)))
+      (NameRef value))))
+
+== Instance: Box<int> ==
+(ClassDecl class
+  (NameRef Box<int>)
+  (ClassBody class
+    (AccessSpec public)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef value))))
+

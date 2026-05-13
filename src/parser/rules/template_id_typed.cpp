@@ -1,0 +1,155 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+#include <vector>
+
+using namespace rules;
+
+namespace {
+
+// `[NameRef|QualifiedName, <, args, >]` → TemplateId. The
+// unambiguous half of the `<` ambiguity: we fire when the surrounding
+// shape leaves no room for a comparison-chain interpretation.
+//
+// Specifically, at least one of the following must hold:
+//   - An argument is unambiguously a type (BuiltinType, PointerType,
+//     ReferenceType, QualifiedType, nested TemplateId).
+//   - Multiple args (commas) — `T<A, B>` can't be a comparison chain
+//     because `(T < A) , B` isn't a binary expr.
+//   - Trailing context indicates type-position: the next sibling is
+//     a NameRef (declarator), `::`, `;`, `=`, `,`, `)`, or `*`/`&`
+//     (pointer / reference to template-id).
+//
+// When only a single NameRef-as-arg appears AND the trailing context
+// could be either a call or a comparison-chain, this rule defers;
+// `template-id-ambig` (step 6) will produce an Ambiguous instead.
+class TemplateIdTypedRule : public Rule {
+public:
+    std::string_view name() const override { return "template-id-typed"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* nm = peek(p, i);
+        const Node* lt = peek(p, i + 1);
+        if (!nm) return {};
+        if (nm->kind != NodeKind::NameRef
+            && nm->kind != NodeKind::QualifiedName) return {};
+        if (!is_punct(lt, PunctuatorId::Less)) return {};
+
+        // Find the matching close. We treat `>>` as TWO `>` tokens
+        // — common in nested template-ids like `vector<vector<int>>`.
+        // If a `>>` appears at depth 1, we close at the first `>` and
+        // leave the second behind via RuleResult::trailing for the
+        // outer template-id to consume on the next pass.
+        std::size_t j = i + 2;
+        int depth = 1;
+        bool split_close = false;
+        while (j < p.children.size()) {
+            const Node* x = peek(p, j);
+            if (!x) break;
+            if (is_punct(x, PunctuatorId::Less)) {
+                ++depth;
+            } else if (is_punct(x, PunctuatorId::Greater)) {
+                if (--depth == 0) break;
+            } else if (is_punct(x, PunctuatorId::RightShift)) {
+                // `>>` = two `>`s.
+                depth -= 2;
+                if (depth <= 0) {
+                    split_close = (depth < 0);
+                    depth = 0;
+                    break;
+                }
+            }
+            ++j;
+        }
+        if (j >= p.children.size() || depth != 0) return {};
+        const std::size_t gt_idx = j;
+
+        // Collect comma-separated args between `<` and `>`.
+        std::vector<std::size_t> args;
+        bool has_unambig_type = false;
+        bool expect_arg = true;
+        for (std::size_t k = i + 2; k < gt_idx; ++k) {
+            const Node* x = peek(p, k);
+            if (is_punct(x, PunctuatorId::Comma)) {
+                if (expect_arg) return {};
+                expect_arg = true;
+                continue;
+            }
+            if (!expect_arg) return {};
+            if (!x || (!is_type_kind(x->kind) && !is_expr_kind(x->kind))) return {};
+            expect_arg = false;
+            args.push_back(k);
+            if (x->kind == NodeKind::BuiltinType
+                || x->kind == NodeKind::PointerType
+                || x->kind == NodeKind::ReferenceType
+                || x->kind == NodeKind::QualifiedType
+                || x->kind == NodeKind::TemplateId) {
+                has_unambig_type = true;
+            }
+        }
+        if (args.empty() || expect_arg) return {};
+
+        const bool multiple_args = args.size() >= 2;
+
+        // Look at what follows `>`. NameRef / `::` / declarator-
+        // terminators / `*` / `&` mean type position.
+        bool unambig_trailing = false;
+        const Node* after = peek(p, gt_idx + 1);
+        if (after) {
+            if (after->kind == NodeKind::NameRef
+                || after->kind == NodeKind::QualifiedName) {
+                unambig_trailing = true;
+            } else if (after->kind == NodeKind::TokenPunct) {
+                switch (after->punct_id) {
+                    case PunctuatorId::ScopeResolution:
+                    case PunctuatorId::Semicolon:
+                    case PunctuatorId::Assign:
+                    case PunctuatorId::Comma:
+                    case PunctuatorId::RightParen:
+                    case PunctuatorId::Star:
+                    case PunctuatorId::Amp:
+                        unambig_trailing = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+
+        if (!has_unambig_type && !multiple_args && !unambig_trailing) {
+            return {};
+        }
+
+        auto rep = fresh(NodeKind::TemplateId, *nm, *peek(p, gt_idx));
+        rep->children.push_back(std::move(p.children[i]));
+        auto al = fresh(NodeKind::TemplateArgList,
+                        *peek(p, i + 2),
+                        *peek(p, gt_idx - 1));
+        for (std::size_t idx : args) {
+            al->children.push_back(std::move(p.children[idx]));
+        }
+        rep->children.push_back(std::move(al));
+
+        RuleResult result;
+        result.consumed = gt_idx + 1 - i;
+        result.replacement = std::move(rep);
+        if (split_close) {
+            // The closing token was `>>`; we consumed one `>` to
+            // close ourselves and leave the other behind for the
+            // outer template-id.
+            const Node& src = *peek(p, gt_idx);
+            auto gt_tok = std::make_unique<Node>();
+            gt_tok->kind = NodeKind::TokenPunct;
+            gt_tok->punct_id = PunctuatorId::Greater;
+            gt_tok->start_loc = src.start_loc;
+            gt_tok->end_loc = src.end_loc;
+            result.trailing = std::move(gt_tok);
+        }
+        return result;
+    }
+};
+
+}  // namespace
+
+RulePtr make_template_id_typed_rule() {
+    return std::make_unique<TemplateIdTypedRule>();
+}

@@ -13,9 +13,16 @@
 // the window. If the rule matches, it returns the number of children to
 // consume and a fresh node to replace them with. If it doesn't match,
 // `replacement` is null and `consumed` is ignored.
+//
+// The optional `trailing` slot lets a rule splay a token back into the
+// parent's child list — specifically used by template-id closing to
+// split a `>>` punctuator into two `>` (one closes the inner template
+// id, one is left behind for the outer one). When non-null, `trailing`
+// is inserted at position i+1 after the consumed range is erased.
 struct RuleResult {
     std::size_t consumed = 0;
     NodePtr replacement;
+    NodePtr trailing;
 };
 
 // Abstract base for every rewrite rule. Implementations live in

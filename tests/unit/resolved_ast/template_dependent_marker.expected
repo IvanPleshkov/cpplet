@@ -1,0 +1,19 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef y)
+          (NameRef x))
+        (ReturnStmt
+          (NameRef y))))))

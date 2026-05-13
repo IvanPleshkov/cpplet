@@ -1,0 +1,38 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (ForStmt
+        (EmptyStmt)
+        (EmptyStmt)
+        (EmptyStmt)
+        (Block
+          (BreakStmt)))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)
+          (IntegerLit 0))
+        (EmptyStmt)
+        (UnaryOp ++
+          (NameRef i))
+        (Block
+          (BreakStmt)))
+      (ForStmt
+        (EmptyStmt)
+        (ExprStmt
+          (BinaryOp <
+            (NameRef i)
+            (IntegerLit 10)))
+        (EmptyStmt)
+        (Block
+          (ExprStmt
+            (BinaryOp =
+              (NameRef i)
+              (BinaryOp +
+                (NameRef i)
+                (IntegerLit 1))))))
+      (ReturnStmt
+        (IntegerLit 0)))))

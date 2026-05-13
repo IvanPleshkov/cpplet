@@ -1,0 +1,8 @@
+template <typename T>
+class Box {
+public:
+    Box(T v);
+    T get() const;
+private:
+    T value_;
+};

@@ -1,0 +1,33 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef K))
+      (TemplateTypeParam typename
+        (NameRef V)))
+    (ClassDecl class
+      (NameRef Pair)
+      (ClassBody class
+        (AccessSpec public)
+        (VarDecl
+          (NameRef K)
+          (NameRef first))
+        (VarDecl
+          (NameRef V)
+          (NameRef second)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)
+        (IntegerLit 0)))
+    (ClassDecl class
+      (NameRef FixedArray)
+      (ClassBody class
+        (AccessSpec public)
+        (FuncDecl const
+          (BuiltinType int)
+          (NameRef size)
+          (ParamList))))))

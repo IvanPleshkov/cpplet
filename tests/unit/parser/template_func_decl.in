@@ -1,0 +1,4 @@
+template <class T>
+T identity(T x) {
+    return x;
+}

@@ -25,7 +25,73 @@ public:
         const Node* name = peek(p, i + 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!is_punct(star, PunctuatorId::Star)) return {};
+        // Multi-star: `[Type, *, *, ...]` — fold `[Type, *]` into a
+        // PointerType so the next iteration can re-apply with the
+        // PointerType as the new head. Left-context guards still
+        // apply.
+        if (is_punct(name, PunctuatorId::Star)) {
+            if (i > 0) {
+                const Node* prev = peek(p, i - 1);
+                if (prev) {
+                    if (is_expr_kind(prev->kind)) return {};
+                    if (prev->kind == NodeKind::TokenPunct
+                        && op_precedence(prev->punct_id) > 0) return {};
+                }
+            }
+            auto rep = fresh(NodeKind::PointerType, *t, *star);
+            rep->children.push_back(std::move(p.children[i]));
+            return {2, std::move(rep)};
+        }
+        // Name-less pointer type: `[Type, *, terminator]` where the
+        // slot following `*` is a punctuator that can't be a name
+        // (`;`, `=`, `,`, `)`, `>`). This covers `typedef int* IP;`
+        // shapes after the name has been peeled off, `using A = int*;`,
+        // template-arg `vector<int*>`, and trailing-return contexts.
+        if (name && name->kind == NodeKind::TokenPunct) {
+            bool ok = false;
+            switch (name->punct_id) {
+                case PunctuatorId::Semicolon:
+                case PunctuatorId::Assign:
+                case PunctuatorId::Comma:
+                case PunctuatorId::RightParen:
+                case PunctuatorId::Greater:
+                    ok = true;
+                    break;
+                default:
+                    break;
+            }
+            if (ok) {
+                // Name-less branch: the Type slot is already a Type
+                // (BuiltinType / PointerType / NameRef-as-type). An
+                // expression interpretation would require an Expr-
+                // shaped left operand, which Type isn't — so we don't
+                // need the binary-op left-context guard here. Still
+                // refuse if the immediately preceding sibling is an
+                // Expr (rare and ambiguous shapes).
+                if (i > 0) {
+                    const Node* prev = peek(p, i - 1);
+                    if (prev && is_expr_kind(prev->kind)) return {};
+                }
+                auto rep = fresh(NodeKind::PointerType, *t, *star);
+                rep->children.push_back(std::move(p.children[i]));
+                return {2, std::move(rep)};
+            }
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
+        // NameRef-as-Type inside a function-body Block after a
+        // keyword that always opens an expression context (`return`,
+        // `case`) is the multiplication `a * b`, not a pointer decl.
+        // Without scope info we can't tell `MyType * p` from `a * b` —
+        // bias toward expression in these unambiguously-expression
+        // positions.
+        if (t->kind == NodeKind::NameRef && i > 0) {
+            const Node* prev = peek(p, i - 1);
+            if (prev && prev->kind == NodeKind::TokenKw
+                && (prev->keyword_id == KeywordId::Return
+                    || prev->keyword_id == KeywordId::Case)) {
+                return {};
+            }
+        }
 
         const Node* term = peek(p, i + 3);
         bool right_ok = false;
@@ -57,11 +123,26 @@ public:
             // could be at the end of a single-param declarator (e.g.
             // `(int *p)`, `(const int *p)`) OR inside a parenthesised
             // expression `(a * b)`. The unambiguous shapes all have a
-            // non-NameRef Type — when the Type is a bare NameRef the
-            // construct is ambiguous (user-typed pointer param vs.
-            // multiplication) and we defer to the binary-op
-            // interpretation.
-            if (t->kind != NodeKind::NameRef) right_ok = true;
+            // non-NameRef Type — for a bare-NameRef Type we look at
+            // the left context: a leading `,` (or position 0) marks a
+            // fresh param slot, so user-typed pointer params like
+            // `IntArray* p` are legitimate.
+            if (t->kind != NodeKind::NameRef) {
+                right_ok = true;
+            } else if (i > 0 && is_punct(peek(p, i - 1), PunctuatorId::Comma)) {
+                // After a comma the slot is unambiguously a fresh param.
+                right_ok = true;
+            } else if (i == 0) {
+                // At the head: NameRef-type is ambiguous with `(a * b)`.
+                // Resolve only when a later Comma confirms a multi-param
+                // shape; otherwise defer to the binary-op interpretation.
+                for (std::size_t k = i + 3; k < p.children.size(); ++k) {
+                    if (is_punct(p.children[k].get(), PunctuatorId::Comma)) {
+                        right_ok = true;
+                        break;
+                    }
+                }
+            }
         }
         if (!right_ok) return {};
 

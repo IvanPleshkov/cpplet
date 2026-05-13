@@ -31,6 +31,10 @@ public:
         // `int* f(...)`, reference `int& f(...)`, qualified
         // `const int* C::method(...)`, etc.
         if (i > 0 && is_type_kind(peek(p, i - 1)->kind)) return {};
+        // A `~` immediately to our left means we're inside a dtor
+        // shape (`~Name(...)` in-class, or `Class::~Name(...)` out-
+        // of-line). Defer to the dtor rules.
+        if (i > 0 && is_punct(peek(p, i - 1), PunctuatorId::Tilde)) return {};
         if (!tail) return {};
 
         bool is_call_tail = false;

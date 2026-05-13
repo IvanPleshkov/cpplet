@@ -27,6 +27,7 @@ std::vector<RulePtr> spike_rules() {
     std::vector<RulePtr> rules;
     rules.push_back(make_type_keyword_rule());
     rules.push_back(make_int_literal_rule());
+    rules.push_back(make_float_literal_rule());
     rules.push_back(make_string_literal_rule());
     rules.push_back(make_char_literal_rule());
     rules.push_back(make_bool_literal_rule());
@@ -37,10 +38,17 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_paren_group_rule());
     rules.push_back(make_bracket_group_rule());
     rules.push_back(make_block_rule());
+    // `init-list` re-classifies an expression-position `{ … }` Block
+    // as an InitList; must run after `block` (which forms the Block)
+    // but before var-decl / return-stmt try to absorb it as an Expr.
+    rules.push_back(make_init_list_rule());
 
     rules.push_back(make_qualified_type_const_rule());
     rules.push_back(make_pointer_type_rule());
     rules.push_back(make_reference_type_rule());
+    // `array-type` runs before subscript-expr so `int arr[10];` folds
+    // into an ArrayType declarator rather than a subscript expression.
+    rules.push_back(make_array_type_rule());
     rules.push_back(make_qualified_name_rule());
 
     // Cast/grouping shape rules. `cast-unary-ambig` MUST precede
@@ -49,6 +57,25 @@ std::vector<RulePtr> spike_rules() {
     // and we never get to record the ambiguity.
     rules.push_back(make_cast_unary_ambig_rule());
     rules.push_back(make_cast_builtin_rule());
+    rules.push_back(make_named_cast_rule());
+    // Template-id rules MUST run before `binary-op`: otherwise
+    // `vector < int` is folded into `BinaryOp(<, vector, int)` and
+    // `vector<int>` becomes unrecoverable. The typed variant fires
+    // when at least one syntactic hint makes the template
+    // interpretation unambiguous (a BuiltinType / pointer / ref /
+    // qualified / nested-TemplateId arg, multiple args, or a type-
+    // position trailing context).
+    rules.push_back(make_template_id_typed_rule());
+    // `template-id-ambig` follows: handles `f<a>(b)` shape where
+    // both template-call and comparison-chain are syntactically
+    // valid. Produces `Ambiguous`; resolver picks via lookup.
+    rules.push_back(make_template_id_ambig_rule());
+    // `template-param-list` recognises `template < params >` early
+    // so the `<` / `>` of the parameter list don't get swallowed by
+    // `binary-op` when uses of the parameter names follow to the
+    // right (e.g. `template <class T> T identity(T x)` has `T >`
+    // that binary-op would greedily fold).
+    rules.push_back(make_template_param_list_rule());
     rules.push_back(make_member_access_rule());
     // `subscript-expr` belongs in the postfix-operations cluster
     // alongside `member-access`: chains like `a[i].f(x)` need
@@ -107,6 +134,9 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_continue_stmt_rule());
     rules.push_back(make_expr_stmt_rule());
 
+    // `enum-decl` outranks `class-decl` because `enum class Name { … }`
+    // would otherwise be eaten by class-decl on the `class Name` head.
+    rules.push_back(make_enum_decl_rule());
     rules.push_back(make_base_spec_rule());
     rules.push_back(make_class_decl_rule());
     rules.push_back(make_access_spec_rule());
@@ -114,8 +144,20 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_ctor_def_rule());
     rules.push_back(make_dtor_decl_rule());
     rules.push_back(make_dtor_def_rule());
+    rules.push_back(make_out_of_line_dtor_rule());
     rules.push_back(make_func_decl_rule());
     rules.push_back(make_func_def_rule());
+    // `decl-modifier` runs after the decl rules so it sees a fully-
+    // formed FuncDecl / FuncDef / VarDecl / ClassDecl etc. to wrap.
+    rules.push_back(make_decl_modifier_rule());
+    // `typedef-decl` consumes `[typedef, VarDecl]` after var-decl has
+    // formed; `using-alias` matches `using Name = Type ;` directly.
+    rules.push_back(make_typedef_decl_rule());
+    rules.push_back(make_using_alias_rule());
+    // `template-decl` wraps an already-formed ClassDecl / FuncDecl /
+    // FuncDef. Sits next to the other top-level declaration rules so
+    // the inner decl has been classified by the time we see it.
+    rules.push_back(make_template_decl_rule());
 
     // `namespace-decl` runs at the same level as the other top-level
     // constructors. Its body's inner declarations form first (under

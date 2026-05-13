@@ -61,6 +61,8 @@ void print_scope(std::ostream& out, const Scope& scope, int indent);
 void print_decl(std::ostream& out, const Declaration& d, int indent) {
     for (int i = 0; i < indent; ++i) out.put(' ');
     out << "(Decl " << decl_kind_name(d.kind) << ' ' << d.name;
+    if (d.is_template) out << " template";
+    if (d.is_dependent) out << " dependent";
     if (d.introduced_scope) {
         out << '\n';
         print_scope(out, *d.introduced_scope, indent + 2);

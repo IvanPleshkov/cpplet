@@ -1,0 +1,27 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef build)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef vector)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef v))
+      (VarDecl
+        (TemplateId
+          (NameRef map)
+          (TemplateArgList
+            (BuiltinType int)
+            (BuiltinType int)))
+        (NameRef m))
+      (VarDecl
+        (TemplateId
+          (NameRef vector)
+          (TemplateArgList
+            (NameRef MyType)))
+        (NameRef vt))
+      (ReturnStmt
+        (IntegerLit 0)))))

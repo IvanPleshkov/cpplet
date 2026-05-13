@@ -1,0 +1,5 @@
+template <typename T>
+T identity(T x) {
+    T y = x;
+    return y;
+}

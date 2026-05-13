@@ -30,6 +30,25 @@ public:
             is_const = true;
             ++after_pg;
         }
+        // Trailing contextual `override` / `final` (the lexer tokenises
+        // them as identifiers, so they arrive as NameRefs). Absorbed and
+        // discarded; semantics doesn't yet care about them.
+        while (true) {
+            const Node* t2 = peek(p, after_pg);
+            if (t2 && t2->kind == NodeKind::NameRef
+                && (t2->text == "override" || t2->text == "final")) {
+                ++after_pg;
+                continue;
+            }
+            break;
+        }
+        // Pure-virtual marker `= 0` between `)` and `;`.
+        if (is_punct(peek(p, after_pg), PunctuatorId::Assign)
+            && peek(p, after_pg + 1)
+            && peek(p, after_pg + 1)->kind == NodeKind::IntegerLit
+            && peek(p, after_pg + 1)->int_value == 0) {
+            after_pg += 2;
+        }
         const Node* term = peek(p, after_pg);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 

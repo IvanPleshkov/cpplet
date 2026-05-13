@@ -10,6 +10,7 @@
 
 RulePtr make_type_keyword_rule();
 RulePtr make_int_literal_rule();
+RulePtr make_float_literal_rule();
 RulePtr make_string_literal_rule();
 RulePtr make_char_literal_rule();
 RulePtr make_bool_literal_rule();
@@ -24,10 +25,17 @@ RulePtr make_block_rule();
 RulePtr make_qualified_type_const_rule();
 RulePtr make_pointer_type_rule();
 RulePtr make_reference_type_rule();
+RulePtr make_array_type_rule();
+RulePtr make_init_list_rule();
 RulePtr make_qualified_name_rule();
 
 RulePtr make_cast_unary_ambig_rule();
 RulePtr make_cast_builtin_rule();
+RulePtr make_named_cast_rule();
+RulePtr make_template_id_typed_rule();
+RulePtr make_template_id_ambig_rule();
+RulePtr make_template_param_list_rule();
+RulePtr make_template_decl_rule();
 RulePtr make_member_access_rule();
 RulePtr make_paren_expr_rule();
 RulePtr make_unary_prefix_rule();
@@ -64,6 +72,11 @@ RulePtr make_ctor_decl_rule();
 RulePtr make_ctor_def_rule();
 RulePtr make_dtor_decl_rule();
 RulePtr make_dtor_def_rule();
+RulePtr make_out_of_line_dtor_rule();
 RulePtr make_func_decl_rule();
 RulePtr make_func_def_rule();
+RulePtr make_decl_modifier_rule();
+RulePtr make_typedef_decl_rule();
+RulePtr make_using_alias_rule();
+RulePtr make_enum_decl_rule();
 RulePtr make_namespace_decl_rule();

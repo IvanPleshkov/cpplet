@@ -1,0 +1,22 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef call_compare)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (ReturnStmt
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef a)
+            (NameRef b))
+          (ParenExpr
+            (NameRef c)))))))

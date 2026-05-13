@@ -28,6 +28,16 @@ public:
             is_const = true;
             ++after_pg;
         }
+        // Trailing contextual `override` / `final` (parsed as NameRef).
+        while (true) {
+            const Node* t2 = peek(p, after_pg);
+            if (t2 && t2->kind == NodeKind::NameRef
+                && (t2->text == "override" || t2->text == "final")) {
+                ++after_pg;
+                continue;
+            }
+            break;
+        }
         const Node* b = peek(p, after_pg);
         if (!b || b->kind != NodeKind::Block) return {};
 

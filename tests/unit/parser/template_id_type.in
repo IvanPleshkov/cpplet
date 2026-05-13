@@ -1,0 +1,6 @@
+int build() {
+    vector<int> v;
+    map<int, int> m;
+    vector<MyType> vt;
+    return 0;
+}

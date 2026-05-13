@@ -1,0 +1,31 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 0)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef call_template)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef z)))
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (TemplateId
+            (NameRef g)
+            (TemplateArgList
+              (BuiltinType int)))
+          (ArgList
+            (NameRef z)))))))

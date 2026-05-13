@@ -28,6 +28,10 @@ bool TreeRewriter::step(Node& node) {
                     node.children.begin() + i + 1,
                     node.children.begin() + i + res.consumed);
             }
+            if (res.trailing) {
+                node.children.insert(node.children.begin() + i + 1,
+                                     std::move(res.trailing));
+            }
             ++total_applications;
             return true;
         }

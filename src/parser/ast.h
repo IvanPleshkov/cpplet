@@ -22,6 +22,7 @@ enum class NodeKind {
     TokenKw,
     TokenId,
     TokenIntLit,
+    TokenFloatLit,
     TokenStringLit,
     TokenCharLit,
     TokenPunct,
@@ -35,6 +36,7 @@ enum class NodeKind {
     CharLit,       // 'a' — text holds the (UTF-8) content
     BoolLit,       // `true` / `false` — keyword_id distinguishes
     NullPtrLit,    // `nullptr` — no payload
+    FloatLit,      // floating-point literal — float_value holds the parsed value
 
     // Compound nodes.
     ParenGroup,    // `( ... )` before disambiguation
@@ -43,6 +45,8 @@ enum class NodeKind {
     ClassBody,     // body of a class/struct (Block-shaped, holds member decls). keyword_id distinguishes class vs struct.
     PointerType,   // `T *` — single child is the pointee Type
     ReferenceType, // `T &` — single child is the referenced Type
+    ArrayType,     // `T[N]` — children = (elem-Type, [size-Expr]?). Size is omitted for incomplete arrays.
+    InitList,      // `{e1, e2, …}` brace-enclosed initialiser list.
     QualifiedType, // qualifier-wrapped Type. keyword_id holds the qualifier (Const, …).
     ParenExpr,     // `( Expr )` — single Expr child; an Expr in its own right
     CastExpr,      // `( Type ) Expr` — children = (Type, Expr)
@@ -63,6 +67,7 @@ enum class NodeKind {
     IfStmt,        // if (cond) then-stmt [else-stmt]
     WhileStmt,     // while (cond) body-stmt
     ForStmt,       // for (init; cond; iter) body — 4 children
+    RangeForStmt,  // for (Type Name : range) body — children = (Type, NameRef, range-Expr, body).
     DoStmt,        // do body while (cond) ; — 2 children
     SwitchStmt,    // switch (cond) body — 2 children
     CaseLabel,     // case <Expr> : — single Expr child
@@ -71,11 +76,14 @@ enum class NodeKind {
     ContinueStmt,
     ReturnStmt,
     ExprStmt,
+    EmptyStmt,     // a missing slot in a for-header (`for(;;)`); no children
     VarDecl,
     FieldDecl,     // type + name inside a ClassBody
     ClassDecl,     // `(class|struct) <NameRef> [BaseSpec] ClassBody ;`. keyword_id records class vs struct.
     AccessSpec,    // `public:` / `private:` / `protected:` inside ClassBody. keyword_id is the access keyword.
     BaseSpec,      // `: [access] Name` after a class head. keyword_id holds the access (Invalid = unspecified).
+    DeclModifierList, // `static/virtual/inline/extern/explicit/friend …` prefix wrapping a decl.
+                      // Children: [TokenKw, …, inner-decl]. Inner-decl is the last child.
     FuncDecl,      // function declaration (no body). Children mirror FuncDef minus the trailing Block.
     CtorDecl,      // `Name ( params ) ;` inside ClassBody. Children = (NameRef, ParamList).
     CtorDef,       // `Name ( params ) [MemInitList] Block`. Children = (NameRef, ParamList, [MemInitList], Block).
@@ -83,9 +91,24 @@ enum class NodeKind {
     MemInit,       // `name(args)` — children = (NameRef, ArgList).
     DtorDecl,      // `~ Name () ;` inside ClassBody. Children = (NameRef).
     DtorDef,       // `~ Name () Block`. Children = (NameRef, Block).
+    OutOfLineDtorDef, // `Class::~Class () Block`. Children = (Qualifier, NameRef, Block).
     FuncDef,
     NamespaceDecl, // `namespace <NameRef> NamespaceBody`
     NamespaceBody, // body of a namespace, holding declaration children
+    TypedefDecl,   // `typedef Type Name ;`. Children = (Type, NameRef).
+    UsingAliasDecl,// `using Name = Type ;`. Children = (NameRef, Type).
+    EnumDecl,      // `enum [class] [Name] { Enumerator, … } ;`. keyword_id=Class for scoped, Invalid for unscoped.
+                   // Children = ([NameRef]?, Enumerator…).
+    Enumerator,    // `Name [= Expr]` inside EnumDecl. Children = (NameRef, [Expr]?).
+
+    // Templates (slice 1 — parser-only).
+    TemplateDecl,         // `template <params> <decl>`. Children = (TemplateParamList, decl).
+    TemplateParamList,    // comma-separated TemplateTypeParam / TemplateNonTypeParam.
+    TemplateTypeParam,    // `typename T` / `class T` [`= default-type`]. keyword_id records typename vs class.
+    TemplateNonTypeParam, // `Type Name` [`= default-expr`]. Children = (Type, NameRef [, default-Expr]).
+    TemplateId,           // `Name <args>`. Children = (NameRef|QualifiedName, TemplateArgList).
+    TemplateArgList,      // comma-separated template-args; each arg is a Type, Expr, or TemplateId.
+    NamedCast,            // `static_cast<T>(e)` family. keyword_id selects which. Children = (Type, Expr).
 
     // Special.
     Root,
@@ -105,6 +128,12 @@ struct Node {
     PunctuatorId punct_id = PunctuatorId::Invalid; // TokenPunct
     std::string_view text;                        // TokenId, NameRef
     std::int64_t int_value = 0;                   // TokenIntLit, IntegerLit
+    double float_value = 0.0;                     // TokenFloatLit, FloatLit
+    // Slice-2 marker: set on a `NameRef` (or other simple leaf) when the
+    // resolver determines it refers to a template parameter — i.e. its
+    // meaning depends on later substitution. Future substitution pass
+    // walks the AST looking for `is_dependent` nodes to rewrite.
+    bool is_dependent = false;
 };
 
 // Wrap a lexer Token into a fresh Node. Punctuator/keyword IDs and literal
@@ -125,3 +154,9 @@ void print_ast(const Node& node, std::ostream& out);
 
 // Human-readable name of the kind, used by dump_ast.
 std::string_view node_kind_name(NodeKind kind);
+
+// Spelling helpers — exported so semantic code (substitute / instance
+// printing) can render keyword + punctuator tokens consistently with
+// `print_ast`. Unknown values map to `<kw>` / `<punct>`.
+std::string_view keyword_spelling(KeywordId id);
+std::string_view punct_spelling(PunctuatorId id);

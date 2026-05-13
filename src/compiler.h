@@ -44,6 +44,25 @@ public:
     // lookup decides): prints the post-resolution AST.
     int dump_resolved_ast();
 
+    // Slice-3 substitution. After resolving + marking dependent names,
+    // walk the AST collecting every `TemplateId` whose template-name
+    // resolves to a TemplateDecl, build a parameter→argument mapping,
+    // and dump `substitute(wrapped, mapping)` for each unique
+    // instantiation. Original AST is printed first, then one block
+    // per unique substitution sorted by canonical spelling.
+    int dump_instantiations();
+
+    // Slice-4 instantiator output. Runs the full pipeline including
+    // the instance work queue, then dumps the post-instantiation
+    // SymbolTable. Lets goldens verify the instance Declarations and
+    // their fresh sub-scopes land in the symbol table correctly.
+    int dump_instance_symbols();
+
+    // Override the default instantiation depth limit (1024). Used by
+    // the CLI flag `--max-instantiation-depth=N`; mostly for tests
+    // that need a small, predictable cutoff.
+    void set_max_instantiation_depth(int d) { max_instantiation_depth_ = d; }
+
 private:
     std::string input_path_;
     std::string output_path_;
@@ -52,4 +71,5 @@ private:
     // entry points above. Each entry point flushes this to stderr before
     // returning, and the exit code reflects `has_errors()`.
     Diagnostics diagnostics_;
+    int max_instantiation_depth_ = 1024;
 };

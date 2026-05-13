@@ -5,9 +5,12 @@
 #include "parser/ast.h"
 #include "parser/parser.h"
 #include "preprocessor/preprocessor.h"
+#include "semantics/instantiate.h"
 #include "semantics/resolver.h"
 #include "semantics/scope_builder.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+
 
 #include <cstdio>
 #include <iostream>
@@ -572,7 +575,83 @@ int Compiler::dump_resolved_ast() {
     SymbolTable st;
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
+    mark_dependent_names(st, *root);
     print_ast(*root, std::cout);
+    diagnostics_.emit_to(std::cerr);
+    return diagnostics_.has_errors() ? 1 : 0;
+}
+
+int Compiler::dump_instantiations() {
+    auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    Preprocessor preprocessor(file_system_,
+                              diagnostics_,
+                              std::move(source_file->path),
+                              std::move(source_file->contents));
+    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
+
+    LiteralEscapeResolver resolver(diagnostics_, input_path_);
+    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
+
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
+    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
+
+    TokenLexer token_lexer(diagnostics_, input_path_);
+    const std::vector<Token> tokens = token_lexer.run(concatenated);
+
+    NodePtr root = parse_tokens_spike(tokens);
+    SymbolTable st;
+    build_scopes(st, *root);
+    resolve_ambiguous(st, *root);
+    mark_dependent_names(st, *root);
+
+    InstanceRegistry registry;
+    instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+
+    print_ast(*root, std::cout);
+    std::cout << '\n';
+    print_instances(registry, std::cout);
+
+    diagnostics_.emit_to(std::cerr);
+    return diagnostics_.has_errors() ? 1 : 0;
+}
+
+int Compiler::dump_instance_symbols() {
+    auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    Preprocessor preprocessor(file_system_,
+                              diagnostics_,
+                              std::move(source_file->path),
+                              std::move(source_file->contents));
+    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
+
+    LiteralEscapeResolver resolver(diagnostics_, input_path_);
+    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
+
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
+    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
+
+    TokenLexer token_lexer(diagnostics_, input_path_);
+    const std::vector<Token> tokens = token_lexer.run(concatenated);
+
+    NodePtr root = parse_tokens_spike(tokens);
+    SymbolTable st;
+    build_scopes(st, *root);
+    resolve_ambiguous(st, *root);
+    mark_dependent_names(st, *root);
+
+    InstanceRegistry registry;
+    instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+
+    st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
 }

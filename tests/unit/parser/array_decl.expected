@@ -1,0 +1,33 @@
+(Root
+  (VarDecl
+    (ArrayType
+      (BuiltinType int)
+      (IntegerLit 10))
+    (NameRef arr))
+  (VarDecl
+    (ArrayType
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 4))
+      (IntegerLit 3))
+    (NameRef matrix))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 5))
+        (NameRef local)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)
+          (IntegerLit 3)
+          (IntegerLit 4)
+          (IntegerLit 5)))
+      (ReturnStmt
+        (SubscriptExpr
+          (NameRef arr)
+          (IntegerLit 0))))))

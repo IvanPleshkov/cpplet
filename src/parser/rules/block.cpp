@@ -41,10 +41,18 @@ public:
             const Node* x = peek(p, scan);
             if (!x) break;
             if (x->kind == NodeKind::TokenKw) {
+                if (x->keyword_id == KeywordId::Enum) {
+                    // `enum class Name { … }` and `enum Name { … }` —
+                    // the body is an enumerator list, not a class body.
+                    is_class_body = false;
+                    class_kw = KeywordId::Invalid;
+                    break;
+                }
                 if (x->keyword_id == KeywordId::Class
                     || x->keyword_id == KeywordId::Struct) {
                     is_class_body = true;
                     class_kw = x->keyword_id;
+                    continue;  // keep scanning — `enum class …` overrides.
                 } else if (x->keyword_id == KeywordId::Public
                            || x->keyword_id == KeywordId::Private
                            || x->keyword_id == KeywordId::Protected) {

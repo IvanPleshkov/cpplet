@@ -1,0 +1,41 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef cast_examples)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (NamedCast static_cast
+          (BuiltinType int)
+          (NameRef x)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef z)
+        (NamedCast reinterpret_cast
+          (BuiltinType int)
+          (NameRef x)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef w)
+        (NamedCast const_cast
+          (BuiltinType int)
+          (NameRef x)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef u)
+        (NamedCast dynamic_cast
+          (BuiltinType int)
+          (NameRef x)))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (BinaryOp +
+              (NameRef y)
+              (NameRef z))
+            (NameRef w))
+          (NameRef u))))))

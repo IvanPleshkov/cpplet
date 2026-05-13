@@ -1,0 +1,38 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef K dependent))
+      (TemplateTypeParam typename
+        (NameRef V dependent)))
+    (ClassDecl class
+      (NameRef Pair)
+      (ClassBody class
+        (AccessSpec public)
+        (VarDecl
+          (NameRef K dependent)
+          (NameRef first))
+        (VarDecl
+          (NameRef V dependent)
+          (NameRef second)))))
+  (VarDecl
+    (PointerType
+      (TemplateId
+        (NameRef Pair)
+        (TemplateArgList
+          (BuiltinType int)
+          (BuiltinType int))))
+    (NameRef p)))
+
+== Instance: Pair<int, int> ==
+(ClassDecl class
+  (NameRef Pair<int, int>)
+  (ClassBody class
+    (AccessSpec public)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef first))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef second))))
+

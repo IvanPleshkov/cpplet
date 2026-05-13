@@ -1,0 +1,61 @@
+(Root
+  (ClassDecl class
+    (NameRef Base)
+    (ClassBody class
+      (AccessSpec public)
+      (DeclModifierList
+        (TokenKw static)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef counter)))
+      (DeclModifierList
+        (TokenKw virtual)
+        (FuncDecl
+          (BuiltinType int)
+          (NameRef foo)
+          (ParamList)))
+      (DeclModifierList
+        (TokenKw virtual)
+        (FuncDecl
+          (BuiltinType int)
+          (NameRef bar)
+          (ParamList)))))
+  (ClassDecl class
+    (NameRef Derived)
+    (BaseSpec public
+      (NameRef Base))
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef foo)
+        (ParamList))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef bar)
+        (ParamList))))
+  (ClassDecl class
+    (NameRef Final)
+    (BaseSpec public
+      (NameRef Base))
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef foo)
+        (ParamList))))
+  (DeclModifierList
+    (TokenKw static)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef g)
+      (IntegerLit 5)))
+  (DeclModifierList
+    (TokenKw inline)
+    (FuncDef
+      (BuiltinType int)
+      (NameRef h)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 1))))))

@@ -1,0 +1,12 @@
+(Root
+  (UsingAliasDecl
+    (NameRef MyInt)
+    (BuiltinType int))
+  (UsingAliasDecl
+    (NameRef IntPtr)
+    (PointerType
+      (BuiltinType int)))
+  (UsingAliasDecl
+    (NameRef IntRef)
+    (ReferenceType
+      (BuiltinType int))))

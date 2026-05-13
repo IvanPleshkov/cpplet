@@ -1,0 +1,3 @@
+using MyInt = int;
+using IntPtr = int*;
+using IntRef = int&;

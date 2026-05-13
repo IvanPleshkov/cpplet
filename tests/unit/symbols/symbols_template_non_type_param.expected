@@ -1,0 +1,6 @@
+(Scope Global
+  (Decl Function fixed_size template
+    (Scope TemplateParams
+      (Decl TemplateParam N dependent)
+      (Scope Function
+        (Scope Block)))))
