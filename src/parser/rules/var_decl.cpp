@@ -1,0 +1,50 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `Type Name [= Expr] ;` → VarDecl. Fires at Root, NamespaceBody,
+// Block (function body locals), or ClassBody (fields).
+class VarDeclRule : public Rule {
+public:
+    std::string_view name() const override { return "var-decl"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (!is_decl_scope_kind(p.kind)
+            && p.kind != NodeKind::Block
+            && p.kind != NodeKind::ClassBody
+            && p.kind != NodeKind::ParenGroup) return {};
+        const Node* t = peek(p, i);
+        const Node* n = peek(p, i + 1);
+        const Node* third = peek(p, i + 2);
+        if (!t || !is_type_kind(t->kind)) return {};
+        if (!n || n->kind != NodeKind::NameRef) return {};
+        if (!third) return {};
+
+        // No-init form: `Type Name ;`
+        if (is_punct(third, PunctuatorId::Semicolon)) {
+            auto rep = fresh(NodeKind::VarDecl, *t, *third);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[i + 1]));
+            return {3, std::move(rep)};
+        }
+        // With-init form: `Type Name = Expr ;`
+        if (is_punct(third, PunctuatorId::Assign)) {
+            const Node* e = peek(p, i + 3);
+            const Node* s = peek(p, i + 4);
+            if (!e || !is_expr_kind(e->kind)) return {};
+            if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+            auto rep = fresh(NodeKind::VarDecl, *t, *s);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[i + 1]));
+            rep->children.push_back(std::move(p.children[i + 3]));
+            return {5, std::move(rep)};
+        }
+        return {};
+    }
+};
+
+}  // namespace
+
+RulePtr make_var_decl_rule() { return std::make_unique<VarDeclRule>(); }

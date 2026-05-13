@@ -1,0 +1,34 @@
+(Root
+  (ClassDecl class
+    (NameRef Base)
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef value)
+        (ParamList))))
+  (ClassDecl class
+    (NameRef Derived)
+    (BaseSpec public
+      (NameRef Base))
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDef
+        (BuiltinType int)
+        (NameRef doubled)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (CallExpr
+              (MemberAccess ->
+                (ThisExpr)
+                (NameRef value))
+              (ArgList)))))))
+  (ClassDecl struct
+    (NameRef Plain)
+    (BaseSpec
+      (NameRef Base))
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)))))

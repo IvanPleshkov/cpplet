@@ -1,0 +1,8 @@
+class Counter {
+public:
+    int read() {
+        return this->x_;
+    }
+private:
+    int x_;
+};

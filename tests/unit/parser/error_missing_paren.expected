@@ -1,0 +1,7 @@
+(Root
+  (BuiltinType int)
+  (NameRef f)
+  (TokenPunct ()
+  (BuiltinType int)
+  (NameRef y)
+  (Block))

@@ -1,0 +1,66 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `Expr <tail>` → CallExpr, where `tail` is one of three call shapes:
+//   - empty `ParenGroup` (zero args)
+//   - `ParenGroup{ArgList}` (≥2 args, already grouped by `arg-list`)
+//   - `ParenExpr` (single arg, lifted by `paren-expr`)
+// We normalise to `CallExpr(callee, ArgList)`. Two guards:
+//   - parent is ClassBody → defer (declaration context, not call).
+//   - preceding sibling is BuiltinType → defer to func-def/func-decl.
+class FuncCallRule : public Rule {
+public:
+    std::string_view name() const override { return "func-call"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        // Only fire in horizontal source-order containers. Without
+        // this, after `binary-op` folds `(a) + (b)` into a BinaryOp,
+        // func-call sees `[ParenExpr, ParenExpr]` inside the BinaryOp
+        // and incorrectly produces a call.
+        if (!is_sequence_kind(p.kind)) return {};
+        const Node* callee = peek(p, i);
+        const Node* tail = peek(p, i + 1);
+        if (!callee || !is_expr_kind(callee->kind)) return {};
+        // Look-behind: a type-shaped thing immediately to our left
+        // means this isn't a call but a function declarator — defer
+        // to func-def / func-decl. Covers ordinary `int f(...)`,
+        // user-typed return `MyType f(...)`, pointer return
+        // `int* f(...)`, reference `int& f(...)`, qualified
+        // `const int* C::method(...)`, etc.
+        if (i > 0 && is_type_kind(peek(p, i - 1)->kind)) return {};
+        if (!tail) return {};
+
+        bool is_call_tail = false;
+        if (tail->kind == NodeKind::ParenExpr) {
+            is_call_tail = true;
+        } else if (tail->kind == NodeKind::ParenGroup) {
+            if (tail->children.empty()) {
+                is_call_tail = true;
+            } else if (tail->children.size() == 1
+                       && tail->children[0]->kind == NodeKind::ArgList) {
+                is_call_tail = true;
+            }
+        }
+        if (!is_call_tail) return {};
+
+        auto rep = fresh(NodeKind::CallExpr, *callee, *tail);
+        rep->children.push_back(std::move(p.children[i]));
+        if (tail->kind == NodeKind::ParenExpr) {
+            auto list = fresh(NodeKind::ArgList, *tail, *tail);
+            list->children.push_back(std::move(p.children[i + 1]->children[0]));
+            rep->children.push_back(std::move(list));
+        } else if (tail->children.empty()) {
+            rep->children.push_back(fresh(NodeKind::ArgList, *tail, *tail));
+        } else {
+            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        }
+        return {2, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_func_call_rule() { return std::make_unique<FuncCallRule>(); }

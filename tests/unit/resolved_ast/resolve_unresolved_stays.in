@@ -1,0 +1,3 @@
+int f(int b) {
+    return (undeclared_thing) * b;
+}

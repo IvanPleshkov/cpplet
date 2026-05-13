@@ -1,0 +1,21 @@
+int add(int a, int b) {
+    return a + b;
+}
+
+int max(int a, int b) {
+    if (a > b) {
+        return a;
+    } else {
+        return b;
+    }
+}
+
+int main() {
+    int x = 3;
+    int y = 5;
+    int z = add(x, y);
+    while (z > 0) {
+        z = z - 1;
+    }
+    return max(x, y);
+}

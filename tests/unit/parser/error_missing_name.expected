@@ -1,0 +1,5 @@
+(Root
+  (BuiltinType int)
+  (TokenPunct =)
+  (IntegerLit 42)
+  (TokenPunct ;))

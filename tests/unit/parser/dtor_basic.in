@@ -1,0 +1,12 @@
+class Resource {
+public:
+    Resource();
+    ~Resource();
+};
+
+class Buffer {
+public:
+    ~Buffer() {
+        return;
+    }
+};

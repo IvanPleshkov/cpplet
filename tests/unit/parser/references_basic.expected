@@ -1,0 +1,31 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef read)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef v)))
+    (Block
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 5))
+      (VarDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef r)
+        (NameRef x))
+      (ReturnStmt
+        (CallExpr
+          (NameRef read)
+          (ArgList
+            (NameRef r)))))))

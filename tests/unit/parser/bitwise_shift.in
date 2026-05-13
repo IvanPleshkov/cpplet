@@ -1,0 +1,6 @@
+int bits(int a, int b) {
+    int x = a << 2;
+    int y = a >> b;
+    int z = (a & b) | (a ^ b);
+    return x + y + z;
+}

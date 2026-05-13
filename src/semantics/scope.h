@@ -1,0 +1,55 @@
+#pragma once
+
+#include "semantics/module_id.h"
+
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+struct Declaration;
+struct Node;
+
+// Kinds of lexical scope we recognise. Step 6 actively builds Global,
+// Namespace, Function, and Block; Class is created (empty) for struct
+// bodies so future member-access lookup has a place to populate fields.
+// TemplateParams / ModulePurview are reserved for the steps where they
+// matter.
+enum class ScopeKind {
+    Global,
+    Namespace,
+    Class,
+    Function,
+    Block,
+    // Reserved.
+    TemplateParams,
+    ModulePurview,
+};
+
+// A node in the scope tree. Mirrors the AST's nesting of namespace /
+// function / block but does not embed in the AST itself: the AST stays
+// pure-syntax, scopes are owned by `SymbolTable`.
+struct Scope {
+    ScopeKind kind = ScopeKind::Global;
+    Scope* parent = nullptr;
+    const Node* ast_node = nullptr;        // back-pointer (NamespaceDecl, FuncDef, ...)
+    std::vector<Scope*> children;          // sub-scopes
+
+    // Names declared *directly* in this scope. A name may have multiple
+    // declarations (overload set or — for namespaces — re-opens). Lookup
+    // returns the whole vector; overload resolution narrows later.
+    std::unordered_map<std::string_view,
+                       std::vector<Declaration*>> by_name;
+
+    // --- Placeholders for future lookup features. ---
+    // `using namespace foo;` adds `foo`'s scope here; lookup unions
+    // declarations found through these references with direct ones.
+    std::vector<Scope*> using_directives;
+    // Module attachment of this scope (typically inherited from parent).
+    ModuleId module{};
+
+    // Iterate every declaration with `name` reachable in this scope
+    // (direct map lookup; using-directives are not yet consulted).
+    const std::vector<Declaration*>* find_direct(std::string_view name) const;
+};
+
+const char* scope_kind_name(ScopeKind kind);

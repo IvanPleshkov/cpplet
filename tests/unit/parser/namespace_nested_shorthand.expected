@@ -1,0 +1,10 @@
+(Root
+  (NamespaceDecl
+    (NameRef a)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef b)
+        (NamespaceBody
+          (VarDecl
+            (BuiltinType int)
+            (NameRef z)))))))

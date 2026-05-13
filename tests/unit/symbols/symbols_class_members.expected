@@ -1,0 +1,8 @@
+(Scope Global
+  (Decl Type Counter
+    (Scope Class
+      (Decl Function Counter)
+      (Decl Function Counter)
+      (Decl Function read)
+      (Decl Function inc)
+      (Decl Variable value_))))

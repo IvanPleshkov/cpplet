@@ -1,0 +1,77 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `{ … }` → `Block` (general case) or `ClassBody` (when the brace
+// block is preceded by a `class/struct NameRef [optional inheritance]`
+// header). The class-body classification is done here rather than via
+// a post-pass because expression rules (notably func-call) inside the
+// body must not see it as a generic Block — `Foo();` in a class is a
+// ctor declaration, not a call statement.
+class BlockRule : public Rule {
+public:
+    std::string_view name() const override { return "block"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* lb = peek(p, i);
+        if (!is_punct(lb, PunctuatorId::LeftBrace)) return {};
+        int depth = 1;
+        std::size_t j = i + 1;
+        while (j < p.children.size()) {
+            const Node* x = p.children[j].get();
+            if (is_punct(x, PunctuatorId::LeftBrace)) ++depth;
+            else if (is_punct(x, PunctuatorId::RightBrace)) {
+                if (--depth == 0) break;
+            }
+            ++j;
+        }
+        if (j >= p.children.size()) return {};
+        const Node* rb = p.children[j].get();
+
+        // Scan leftward through tokens that can appear in a class head
+        // (the name, optional inheritance shape). If we hit a
+        // class/struct keyword, this is a ClassBody. Anything outside
+        // the allowed set stops the scan.
+        bool is_class_body = false;
+        KeywordId class_kw = KeywordId::Invalid;
+        for (std::size_t scan = i; scan > 0;) {
+            --scan;
+            const Node* x = peek(p, scan);
+            if (!x) break;
+            if (x->kind == NodeKind::TokenKw) {
+                if (x->keyword_id == KeywordId::Class
+                    || x->keyword_id == KeywordId::Struct) {
+                    is_class_body = true;
+                    class_kw = x->keyword_id;
+                } else if (x->keyword_id == KeywordId::Public
+                           || x->keyword_id == KeywordId::Private
+                           || x->keyword_id == KeywordId::Protected) {
+                    continue;  // base-spec access keyword
+                }
+                break;
+            }
+            if (x->kind == NodeKind::NameRef
+                || x->kind == NodeKind::QualifiedName
+                || x->kind == NodeKind::BaseSpec
+                || is_punct(x, PunctuatorId::Colon)
+                || is_punct(x, PunctuatorId::Comma)) {
+                continue;
+            }
+            break;
+        }
+
+        auto rep = fresh(is_class_body ? NodeKind::ClassBody : NodeKind::Block,
+                         *lb, *rb);
+        if (is_class_body) rep->keyword_id = class_kw;
+        for (std::size_t k = i + 1; k < j; ++k) {
+            rep->children.push_back(std::move(p.children[k]));
+        }
+        return {j - i + 1, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_block_rule() { return std::make_unique<BlockRule>(); }

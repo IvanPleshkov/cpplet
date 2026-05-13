@@ -1,0 +1,56 @@
+#pragma once
+
+#include "lexer/source_location.h"
+#include "semantics/module_id.h"
+
+#include <string_view>
+
+struct Node;
+struct Scope;
+
+// What category a declaration falls into for lookup purposes. This is the
+// minimum set step 6 needs to populate; the trailing entries are reserved
+// so future passes (member-access, templates, concepts) plug in without
+// touching the enum's existing values.
+enum class DeclKind {
+    Variable,         // local, parameter, namespace-scope variable
+    Function,         // free function or member function
+    Type,             // struct / class / enum / typedef / using-alias
+    Namespace,
+    // Reserved for future steps. Lookup does not yet produce these.
+    Concept,
+    TemplateParam,
+    TypeAlias,
+    Enumerator,
+};
+
+// Canonical record of "what was declared, where, of what kind." The fields
+// at the top are the active step-6 surface; the placeholder block at the
+// bottom holds the hooks for modules and templates that we want
+// pre-positioned but unused for now.
+struct Declaration {
+    std::string_view name;
+    DeclKind kind = DeclKind::Variable;
+    Scope* owning_scope = nullptr;        // scope where this name lives
+    const Node* ast_node = nullptr;       // back-pointer to the AST
+    SourceLocation location{};
+
+    // Scope this declaration *introduces* (namespace body, class body,
+    // function body, ...). null for declarations that don't open a scope.
+    Scope* introduced_scope = nullptr;
+
+    // --- Module-aware placeholders. ---
+    // Defaults give the legacy "non-module" behaviour; lookup ignores them
+    // until step 8 wires module visibility into the dispatch.
+    ModuleId module{};
+    bool is_exported = false;
+    bool is_imported = false;             // brought in by `import`
+    bool is_using_decl = false;           // brought in by `using foo::bar`
+
+    // --- Template-aware placeholders. ---
+    // Step 9+ uses these to implement two-phase / dependent-name lookup.
+    bool is_dependent = false;
+    bool is_template = false;
+};
+
+const char* decl_kind_name(DeclKind kind);

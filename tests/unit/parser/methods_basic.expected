@@ -1,0 +1,31 @@
+(Root
+  (ClassDecl class
+    (NameRef Counter)
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef read)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef read_const)
+        (ParamList))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef read_inline)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (IntegerLit 0))))
+      (FuncDef const
+        (BuiltinType int)
+        (NameRef read_inline_const)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (IntegerLit 1))))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef free_func)
+    (ParamList)))

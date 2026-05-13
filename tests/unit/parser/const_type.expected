@@ -1,0 +1,27 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (QualifiedType const
+          (BuiltinType int))
+        (NameRef x))
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (BuiltinType int)))
+        (NameRef r))
+      (ParamDecl
+        (PointerType
+          (QualifiedType const
+            (BuiltinType int)))
+        (NameRef p)))
+    (Block
+      (VarDecl
+        (QualifiedType const
+          (BuiltinType int))
+        (NameRef y)
+        (IntegerLit 7))
+      (ReturnStmt
+        (NameRef y)))))

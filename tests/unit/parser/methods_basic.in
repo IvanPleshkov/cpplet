@@ -1,0 +1,13 @@
+class Counter {
+public:
+    int read();
+    int read_const() const;
+    int read_inline() {
+        return 0;
+    }
+    int read_inline_const() const {
+        return 1;
+    }
+};
+
+int free_func();

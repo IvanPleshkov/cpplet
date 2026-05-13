@@ -1,0 +1,12 @@
+int f(int x) {
+    int y = (int)x;
+    return y;
+}
+
+int g(int a, int b, int c) {
+    return (a + b) * c;
+}
+
+int h(int a, int b) {
+    return (a) * b;
+}

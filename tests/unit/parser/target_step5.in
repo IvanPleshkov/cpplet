@@ -1,0 +1,14 @@
+namespace foo {
+    int x;
+    int f(int y) {
+        return y;
+    }
+}
+
+namespace a::b {
+    int z;
+}
+
+int g() {
+    return foo::f(foo::x);
+}

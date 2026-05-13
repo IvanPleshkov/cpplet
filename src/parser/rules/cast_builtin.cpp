@@ -1,0 +1,30 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[ParenGroup{single BuiltinType}, Expr]` → `CastExpr(Type, Expr)`.
+// Unambiguous: a `BuiltinType` like `int` can't also be a value.
+class CastBuiltinRule : public Rule {
+public:
+    std::string_view name() const override { return "cast-builtin"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* lhs = peek(p, i);
+        const Node* rhs = peek(p, i + 1);
+        if (!lhs || lhs->kind != NodeKind::ParenGroup) return {};
+        if (lhs->children.size() != 1) return {};
+        if (lhs->children[0]->kind != NodeKind::BuiltinType) return {};
+        if (!rhs || !is_expr_kind(rhs->kind)) return {};
+
+        auto rep = fresh(NodeKind::CastExpr, *lhs, *rhs);
+        rep->children.push_back(std::move(p.children[i]->children[0]));
+        rep->children.push_back(std::move(p.children[i + 1]));
+        return {2, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_cast_builtin_rule() { return std::make_unique<CastBuiltinRule>(); }

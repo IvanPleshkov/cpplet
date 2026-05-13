@@ -1,0 +1,102 @@
+(Root
+  (ClassDecl class
+    (NameRef Base)
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef value)
+        (ParamList))))
+  (ClassDecl class
+    (NameRef Point)
+    (BaseSpec public
+      (NameRef Base))
+    (ClassBody class
+      (AccessSpec public)
+      (CtorDecl
+        (NameRef Point)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef y))))
+      (DtorDecl
+        (NameRef Point))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef distance_sq)
+        (ParamList))
+      (AccessSpec private)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x_))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y_))))
+  (CtorDef
+    (QualifiedName
+      (NameRef Point)
+      (NameRef Point))
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef y)))
+    (MemInitList
+      (MemInit
+        (NameRef x_)
+        (ArgList
+          (NameRef x)))
+      (MemInit
+        (NameRef y_)
+        (ArgList
+          (NameRef y))))
+    (Block
+      (ReturnStmt)))
+  (FuncDef const
+    (BuiltinType int)
+    (QualifiedName
+      (NameRef Point)
+      (NameRef distance_sq))
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp *
+            (NameRef x_)
+            (NameRef x_))
+          (BinaryOp *
+            (NameRef y_)
+            (NameRef y_))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef read)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (BuiltinType int)))
+        (NameRef v)))
+    (Block
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef add)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)
+        (IntegerLit 0)))
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef a)
+          (NameRef b))))))

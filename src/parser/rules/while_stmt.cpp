@@ -1,0 +1,31 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `while (cond) body` → WhileStmt.
+class WhileStmtRule : public Rule {
+public:
+    std::string_view name() const override { return "while-stmt"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::Block) return {};
+        const Node* k = peek(p, i);
+        const Node* cond = peek(p, i + 1);
+        const Node* body = peek(p, i + 2);
+        if (!is_kw(k, KeywordId::While)) return {};
+        if (!cond || cond->kind != NodeKind::ParenExpr) return {};
+        if (cond->children.size() != 1) return {};
+        if (!body || !is_stmt_kind(body->kind)) return {};
+
+        auto rep = fresh(NodeKind::WhileStmt, *k, *body);
+        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        rep->children.push_back(std::move(p.children[i + 2]));
+        return {3, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_while_stmt_rule() { return std::make_unique<WhileStmtRule>(); }

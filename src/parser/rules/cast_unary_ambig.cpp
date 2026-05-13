@@ -1,0 +1,61 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[ParenGroup{single NameRef}, * | &, Expr]` → `Ambiguous { cast,
+// binop }`. The ambiguity is real: without name lookup we can't tell
+// whether the NameRef inside the parens is a type (→ cast of a unary
+// expression) or a value (→ a parenthesised left operand of a binary
+// `*` / `&`). Both interpretations survive as fully-formed subtrees,
+// each owning a deep-copy of the shared inputs.
+//
+// Priority: must fire BEFORE `paren-expr` (which would lift the
+// ParenGroup{NameRef} into a ParenExpr and commit to the binop
+// reading) and BEFORE `unary-prefix` (which would fold `* Expr` into
+// a UnaryOp and commit to the cast reading).
+class CastUnaryAmbigRule : public Rule {
+public:
+    std::string_view name() const override { return "cast-unary-ambig"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* lhs = peek(p, i);
+        const Node* op = peek(p, i + 1);
+        const Node* rhs = peek(p, i + 2);
+        if (!lhs || lhs->kind != NodeKind::ParenGroup) return {};
+        if (lhs->children.size() != 1) return {};
+        if (lhs->children[0]->kind != NodeKind::NameRef) return {};
+        if (!op || op->kind != NodeKind::TokenPunct) return {};
+        if (op->punct_id != PunctuatorId::Star
+            && op->punct_id != PunctuatorId::Amp) return {};
+        if (!rhs || !is_expr_kind(rhs->kind)) return {};
+
+        const Node& inner = *lhs->children[0];
+
+        // Alt 1 — cast: CastExpr(NameRef, UnaryOp(op, Expr)).
+        auto cast = fresh(NodeKind::CastExpr, *lhs, *rhs);
+        cast->children.push_back(deep_copy(inner));
+        auto unary = fresh(NodeKind::UnaryOp, *op, *rhs);
+        unary->punct_id = op->punct_id;
+        unary->children.push_back(deep_copy(*rhs));
+        cast->children.push_back(std::move(unary));
+
+        // Alt 2 — binary: BinaryOp(op, ParenExpr(NameRef), Expr).
+        auto bin = fresh(NodeKind::BinaryOp, *lhs, *rhs);
+        bin->punct_id = op->punct_id;
+        auto paren = fresh(NodeKind::ParenExpr, *lhs, *lhs);
+        paren->children.push_back(deep_copy(inner));
+        bin->children.push_back(std::move(paren));
+        bin->children.push_back(deep_copy(*rhs));
+
+        auto rep = fresh(NodeKind::Ambiguous, *lhs, *rhs);
+        rep->children.push_back(std::move(cast));
+        rep->children.push_back(std::move(bin));
+        return {3, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_cast_unary_ambig_rule() { return std::make_unique<CastUnaryAmbigRule>(); }

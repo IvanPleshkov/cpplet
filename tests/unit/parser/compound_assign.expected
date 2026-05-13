@@ -1,0 +1,34 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef merge)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ExprStmt
+        (BinaryOp +=
+          (NameRef a)
+          (NameRef b)))
+      (ExprStmt
+        (BinaryOp -=
+          (NameRef a)
+          (NameRef b)))
+      (ExprStmt
+        (BinaryOp *=
+          (NameRef a)
+          (NameRef b)))
+      (ExprStmt
+        (BinaryOp |=
+          (NameRef a)
+          (IntegerLit 1)))
+      (ExprStmt
+        (BinaryOp <<=
+          (NameRef a)
+          (IntegerLit 2)))
+      (ReturnStmt
+        (NameRef a)))))

@@ -1,0 +1,13 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef make)
+    (ParamList)
+    (Block
+      (VarDecl
+        (QualifiedName
+          (NameRef foo)
+          (NameRef Bar))
+        (NameRef b))
+      (ReturnStmt
+        (IntegerLit 0)))))

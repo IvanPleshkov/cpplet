@@ -1,0 +1,18 @@
+(Root
+  (ClassDecl class
+    (NameRef Counter)
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDef
+        (BuiltinType int)
+        (NameRef read)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (MemberAccess ->
+              (ThisExpr)
+              (NameRef x_)))))
+      (AccessSpec private)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x_)))))

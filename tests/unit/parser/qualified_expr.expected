@@ -1,0 +1,18 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef z)))
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (QualifiedName
+            (NameRef foo)
+            (NameRef f))
+          (ArgList
+            (QualifiedName
+              (NameRef foo)
+              (NameRef x))))))))

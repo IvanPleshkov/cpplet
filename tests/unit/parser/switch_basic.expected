@@ -1,0 +1,63 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef classify)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (SwitchStmt
+        (NameRef x)
+        (Block
+          (CaseLabel
+            (IntegerLit 0))
+          (ReturnStmt
+            (IntegerLit 0))
+          (CaseLabel
+            (IntegerLit 1))
+          (CaseLabel
+            (IntegerLit 2))
+          (ReturnStmt
+            (BinaryOp +
+              (NameRef x)
+              (IntegerLit 10)))
+          (DefaultLabel)
+          (ReturnStmt
+            (UnaryOp -
+              (IntegerLit 1)))))
+      (ReturnStmt
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef loop)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef n)))
+    (Block
+      (WhileStmt
+        (BinaryOp >
+          (NameRef n)
+          (IntegerLit 0))
+        (Block
+          (IfStmt
+            (BinaryOp >
+              (NameRef n)
+              (IntegerLit 100))
+            (Block
+              (BreakStmt)))
+          (IfStmt
+            (BinaryOp >
+              (NameRef n)
+              (IntegerLit 50))
+            (Block
+              (ContinueStmt)))
+          (ExprStmt
+            (BinaryOp =
+              (NameRef n)
+              (BinaryOp -
+                (NameRef n)
+                (IntegerLit 1))))))
+      (ReturnStmt
+        (NameRef n)))))

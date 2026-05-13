@@ -1,0 +1,15 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef greet)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (StringLit "hello"))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef letter)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CharLit 'a')))))

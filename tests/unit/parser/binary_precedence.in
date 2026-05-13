@@ -1,0 +1,4 @@
+int f() {
+    int r = a + b * c;
+    return r;
+}

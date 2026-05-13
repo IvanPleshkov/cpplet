@@ -1,0 +1,35 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// Prefix unary `&` or `*` followed by an Expr. The "no Expr to the
+// left" check is what disambiguates from multiplication / bitwise-and:
+// a unary only fires when there's nothing left (start of children) or
+// the left neighbour is not itself an expression.
+class UnaryPrefixRule : public Rule {
+public:
+    std::string_view name() const override { return "unary-prefix"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* op = peek(p, i);
+        const Node* operand = peek(p, i + 1);
+        if (!op || op->kind != NodeKind::TokenPunct) return {};
+        if (op->punct_id != PunctuatorId::Amp
+            && op->punct_id != PunctuatorId::Star) return {};
+        if (!operand || !is_expr_kind(operand->kind)) return {};
+        if (i > 0) {
+            const Node* left = peek(p, i - 1);
+            if (left && is_expr_kind(left->kind)) return {};
+        }
+        auto rep = fresh(NodeKind::UnaryOp, *op, *operand);
+        rep->punct_id = op->punct_id;
+        rep->children.push_back(std::move(p.children[i + 1]));
+        return {2, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_unary_prefix_rule() { return std::make_unique<UnaryPrefixRule>(); }

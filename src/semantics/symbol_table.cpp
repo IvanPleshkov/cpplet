@@ -1,0 +1,124 @@
+#include "semantics/symbol_table.h"
+
+#include <algorithm>
+#include <ostream>
+#include <vector>
+
+SymbolTable::SymbolTable() {
+    auto root = std::make_unique<Scope>();
+    root->kind = ScopeKind::Global;
+    root_ = root.get();
+    scopes_.push_back(std::move(root));
+}
+
+Scope* SymbolTable::make_scope(ScopeKind kind, Scope* parent, const Node* ast_node) {
+    auto s = std::make_unique<Scope>();
+    s->kind = kind;
+    s->parent = parent;
+    s->ast_node = ast_node;
+    Scope* raw = s.get();
+    if (parent) {
+        parent->children.push_back(raw);
+        raw->module = parent->module;
+    }
+    scopes_.push_back(std::move(s));
+    return raw;
+}
+
+Declaration* SymbolTable::make_declaration(std::string_view name,
+                                           DeclKind kind,
+                                           Scope* owning_scope,
+                                           const Node* ast_node) {
+    auto d = std::make_unique<Declaration>();
+    d->name = name;
+    d->kind = kind;
+    d->owning_scope = owning_scope;
+    d->ast_node = ast_node;
+    if (owning_scope) {
+        d->module = owning_scope->module;
+    }
+    Declaration* raw = d.get();
+    if (owning_scope) {
+        owning_scope->by_name[name].push_back(raw);
+    }
+    decls_.push_back(std::move(d));
+    return raw;
+}
+
+void SymbolTable::bind_node_scope(const Node* ast_node, Scope* scope) {
+    node_to_scope_[ast_node] = scope;
+}
+
+Scope* SymbolTable::scope_for(const Node* ast_node) const {
+    auto it = node_to_scope_.find(ast_node);
+    return it == node_to_scope_.end() ? nullptr : it->second;
+}
+
+namespace {
+
+void print_scope(std::ostream& out, const Scope& scope, int indent);
+
+void print_decl(std::ostream& out, const Declaration& d, int indent) {
+    for (int i = 0; i < indent; ++i) out.put(' ');
+    out << "(Decl " << decl_kind_name(d.kind) << ' ' << d.name;
+    if (d.introduced_scope) {
+        out << '\n';
+        print_scope(out, *d.introduced_scope, indent + 2);
+    }
+    out << ')';
+}
+
+void print_scope(std::ostream& out, const Scope& scope, int indent) {
+    for (int i = 0; i < indent; ++i) out.put(' ');
+    out << "(Scope " << scope_kind_name(scope.kind);
+
+    // Declarations directly in this scope, deterministically ordered by
+    // source location so the golden output is stable across runs of an
+    // unordered map.
+    std::vector<const Declaration*> direct_decls;
+    for (const auto& [name, vec] : scope.by_name) {
+        for (const Declaration* d : vec) direct_decls.push_back(d);
+    }
+    std::sort(direct_decls.begin(), direct_decls.end(),
+              [](const Declaration* a, const Declaration* b) {
+                  if (a->location.line != b->location.line)
+                      return a->location.line < b->location.line;
+                  return a->location.column < b->location.column;
+              });
+
+    // Anonymous sub-scopes — Block scopes inside a function body, for
+    // example, have no representing Declaration. Show them inline after
+    // the named decls so locals declared in nested blocks aren't lost
+    // from the dump.
+    std::vector<const Scope*> anon_subs;
+    for (const Scope* c : scope.children) {
+        bool referenced = false;
+        for (const Declaration* d : direct_decls) {
+            if (d->introduced_scope == c) { referenced = true; break; }
+        }
+        if (!referenced) anon_subs.push_back(c);
+    }
+
+    const bool has_body = !direct_decls.empty() || !anon_subs.empty();
+    if (has_body) out << '\n';
+
+    bool first = true;
+    for (const Declaration* d : direct_decls) {
+        if (!first) out << '\n';
+        first = false;
+        print_decl(out, *d, indent + 2);
+    }
+    for (const Scope* sub : anon_subs) {
+        if (!first) out << '\n';
+        first = false;
+        print_scope(out, *sub, indent + 2);
+    }
+    out << ')';
+}
+
+}  // namespace
+
+void SymbolTable::dump(std::ostream& out) const {
+    print_scope(out, *root_, 0);
+    out << '\n';
+}

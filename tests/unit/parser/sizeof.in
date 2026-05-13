@@ -1,0 +1,5 @@
+int test(int x) {
+    int w = sizeof(int);
+    int v = sizeof(x);
+    return w + v;
+}

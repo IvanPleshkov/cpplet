@@ -1,0 +1,22 @@
+(Root
+  (FuncDef
+    (BuiltinType bool)
+    (NameRef always)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BoolLit true))))
+  (FuncDef
+    (BuiltinType bool)
+    (NameRef never)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BoolLit false))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef origin)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (NullPtrLit)))))

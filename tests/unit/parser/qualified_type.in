@@ -1,0 +1,4 @@
+int make() {
+    foo::Bar b;
+    return 0;
+}

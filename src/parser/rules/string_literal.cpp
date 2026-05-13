@@ -1,0 +1,24 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `TokenStringLit` → `StringLit`. Pure leaf rule. The decoded content
+// is already carried in `text` by `wrap_token_as_node`.
+class StringLiteralRule : public Rule {
+public:
+    std::string_view name() const override { return "string->literal"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* c = peek(p, i);
+        if (!c || c->kind != NodeKind::TokenStringLit) return {};
+        auto rep = fresh(NodeKind::StringLit, *c, *c);
+        rep->text = c->text;
+        return {1, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_string_literal_rule() { return std::make_unique<StringLiteralRule>(); }

@@ -1,0 +1,301 @@
+#include "parser/ast.h"
+
+#include <ostream>
+#include <variant>
+
+std::string_view node_kind_name(NodeKind kind) {
+    switch (kind) {
+        case NodeKind::TokenKw:        return "TokenKw";
+        case NodeKind::TokenId:        return "TokenId";
+        case NodeKind::TokenIntLit:    return "TokenIntLit";
+        case NodeKind::TokenStringLit: return "TokenStringLit";
+        case NodeKind::TokenCharLit:   return "TokenCharLit";
+        case NodeKind::TokenPunct:     return "TokenPunct";
+        case NodeKind::TokenEof:       return "TokenEof";
+        case NodeKind::BuiltinType:    return "BuiltinType";
+        case NodeKind::NameRef:        return "NameRef";
+        case NodeKind::IntegerLit:     return "IntegerLit";
+        case NodeKind::StringLit:      return "StringLit";
+        case NodeKind::CharLit:        return "CharLit";
+        case NodeKind::BoolLit:        return "BoolLit";
+        case NodeKind::NullPtrLit:     return "NullPtrLit";
+        case NodeKind::ParenGroup:   return "ParenGroup";
+        case NodeKind::BracketGroup: return "BracketGroup";
+        case NodeKind::Block:        return "Block";
+        case NodeKind::ClassBody:    return "ClassBody";
+        case NodeKind::PointerType:  return "PointerType";
+        case NodeKind::ReferenceType: return "ReferenceType";
+        case NodeKind::QualifiedType: return "QualifiedType";
+        case NodeKind::ParenExpr:    return "ParenExpr";
+        case NodeKind::CastExpr:     return "CastExpr";
+        case NodeKind::UnaryOp:      return "UnaryOp";
+        case NodeKind::PostfixUnaryOp: return "PostfixUnaryOp";
+        case NodeKind::MemberAccess: return "MemberAccess";
+        case NodeKind::ThisExpr:     return "ThisExpr";
+        case NodeKind::ParamDecl:    return "ParamDecl";
+        case NodeKind::ParamList:    return "ParamList";
+        case NodeKind::ArgList:      return "ArgList";
+        case NodeKind::QualifiedName: return "QualifiedName";
+        case NodeKind::BinaryOp:     return "BinaryOp";
+        case NodeKind::TernaryExpr:  return "TernaryExpr";
+        case NodeKind::SizeofExpr:   return "SizeofExpr";
+        case NodeKind::SizeofType:   return "SizeofType";
+        case NodeKind::SubscriptExpr: return "SubscriptExpr";
+        case NodeKind::CallExpr:     return "CallExpr";
+        case NodeKind::IfStmt:       return "IfStmt";
+        case NodeKind::WhileStmt:    return "WhileStmt";
+        case NodeKind::ForStmt:      return "ForStmt";
+        case NodeKind::DoStmt:       return "DoStmt";
+        case NodeKind::SwitchStmt:   return "SwitchStmt";
+        case NodeKind::CaseLabel:    return "CaseLabel";
+        case NodeKind::DefaultLabel: return "DefaultLabel";
+        case NodeKind::BreakStmt:    return "BreakStmt";
+        case NodeKind::ContinueStmt: return "ContinueStmt";
+        case NodeKind::ReturnStmt:   return "ReturnStmt";
+        case NodeKind::ExprStmt:     return "ExprStmt";
+        case NodeKind::VarDecl:      return "VarDecl";
+        case NodeKind::FieldDecl:    return "FieldDecl";
+        case NodeKind::ClassDecl:    return "ClassDecl";
+        case NodeKind::AccessSpec:   return "AccessSpec";
+        case NodeKind::BaseSpec:     return "BaseSpec";
+        case NodeKind::FuncDef:      return "FuncDef";
+        case NodeKind::FuncDecl:     return "FuncDecl";
+        case NodeKind::CtorDecl:     return "CtorDecl";
+        case NodeKind::CtorDef:      return "CtorDef";
+        case NodeKind::MemInitList:  return "MemInitList";
+        case NodeKind::MemInit:      return "MemInit";
+        case NodeKind::DtorDecl:     return "DtorDecl";
+        case NodeKind::DtorDef:      return "DtorDef";
+        case NodeKind::NamespaceDecl: return "NamespaceDecl";
+        case NodeKind::NamespaceBody: return "NamespaceBody";
+        case NodeKind::Root:        return "Root";
+        case NodeKind::Ambiguous:   return "Ambiguous";
+    }
+    return "?";
+}
+
+NodePtr deep_copy(const Node& node) {
+    auto out = std::make_unique<Node>();
+    out->kind = node.kind;
+    out->start_loc = node.start_loc;
+    out->end_loc = node.end_loc;
+    out->keyword_id = node.keyword_id;
+    out->punct_id = node.punct_id;
+    out->text = node.text;
+    out->int_value = node.int_value;
+    out->children.reserve(node.children.size());
+    for (const auto& c : node.children) {
+        out->children.push_back(deep_copy(*c));
+    }
+    return out;
+}
+
+NodePtr wrap_token_as_node(const Token& token) {
+    auto node = std::make_unique<Node>();
+    node->start_loc = token.location;
+    node->end_loc = token.location;  // no per-token end yet; aggregate later
+    switch (token.kind) {
+        case TokenKind::Keyword:
+            node->kind = NodeKind::TokenKw;
+            node->keyword_id = std::get<KeywordId>(token.payload);
+            break;
+        case TokenKind::Identifier:
+            node->kind = NodeKind::TokenId;
+            node->text = std::get<std::string_view>(token.payload);
+            break;
+        case TokenKind::IntegerLiteral:
+            node->kind = NodeKind::TokenIntLit;
+            node->int_value = static_cast<std::int64_t>(
+                std::get<IntegerValue>(token.payload).magnitude);
+            break;
+        case TokenKind::Punctuator:
+            node->kind = NodeKind::TokenPunct;
+            node->punct_id = std::get<PunctuatorId>(token.payload);
+            break;
+        case TokenKind::StringLiteral:
+            node->kind = NodeKind::TokenStringLit;
+            node->text = std::get<LiteralContent>(token.payload).content;
+            break;
+        case TokenKind::CharacterLiteral:
+            node->kind = NodeKind::TokenCharLit;
+            node->text = std::get<LiteralContent>(token.payload).content;
+            break;
+        case TokenKind::EndOfFile:
+            node->kind = NodeKind::TokenEof;
+            break;
+        // FloatingLiteral and Invalid stay as a TokenEof placeholder
+        // until we genuinely need float expressions. Anything that
+        // reaches `Invalid` is already a lexer-side diagnostic.
+        case TokenKind::FloatingLiteral:
+        case TokenKind::Invalid:
+            node->kind = NodeKind::TokenEof;
+            break;
+    }
+    return node;
+}
+
+namespace {
+
+std::string_view keyword_spelling(KeywordId id) {
+    switch (id) {
+        case KeywordId::Int:    return "int";
+        case KeywordId::Return: return "return";
+        case KeywordId::Void:   return "void";
+        case KeywordId::Bool:   return "bool";
+        case KeywordId::Char:   return "char";
+        case KeywordId::If:     return "if";
+        case KeywordId::Else:   return "else";
+        case KeywordId::While:  return "while";
+        case KeywordId::Struct: return "struct";
+        case KeywordId::Class:  return "class";
+        case KeywordId::Public: return "public";
+        case KeywordId::Private: return "private";
+        case KeywordId::Protected: return "protected";
+        case KeywordId::Const:  return "const";
+        case KeywordId::Namespace: return "namespace";
+        case KeywordId::True:   return "true";
+        case KeywordId::False:  return "false";
+        case KeywordId::Nullptr: return "nullptr";
+        case KeywordId::For:    return "for";
+        case KeywordId::Do:     return "do";
+        case KeywordId::Switch: return "switch";
+        case KeywordId::Case:   return "case";
+        case KeywordId::Default: return "default";
+        case KeywordId::Break:  return "break";
+        case KeywordId::Continue: return "continue";
+        case KeywordId::Sizeof: return "sizeof";
+        default: return "<kw>";
+    }
+}
+
+std::string_view punct_spelling(PunctuatorId id) {
+    switch (id) {
+        case PunctuatorId::Amp:          return "&";
+        case PunctuatorId::Tilde:        return "~";
+        case PunctuatorId::Dot:          return ".";
+        case PunctuatorId::Arrow:        return "->";
+        case PunctuatorId::Plus:         return "+";
+        case PunctuatorId::Minus:        return "-";
+        case PunctuatorId::Star:         return "*";
+        case PunctuatorId::Slash:        return "/";
+        case PunctuatorId::Percent:      return "%";
+        case PunctuatorId::Less:         return "<";
+        case PunctuatorId::Greater:      return ">";
+        case PunctuatorId::LessEqual:    return "<=";
+        case PunctuatorId::GreaterEqual: return ">=";
+        case PunctuatorId::Equal:        return "==";
+        case PunctuatorId::NotEqual:     return "!=";
+        case PunctuatorId::LogicalAnd:   return "&&";
+        case PunctuatorId::LogicalOr:    return "||";
+        case PunctuatorId::LogicalNot:   return "!";
+        case PunctuatorId::Pipe:         return "|";
+        case PunctuatorId::Caret:        return "^";
+        case PunctuatorId::LeftShift:    return "<<";
+        case PunctuatorId::RightShift:   return ">>";
+        case PunctuatorId::Spaceship:    return "<=>";
+        case PunctuatorId::Question:     return "?";
+        case PunctuatorId::Ellipsis:     return "...";
+        case PunctuatorId::PlusPlus:     return "++";
+        case PunctuatorId::MinusMinus:   return "--";
+        case PunctuatorId::PlusAssign:   return "+=";
+        case PunctuatorId::MinusAssign:  return "-=";
+        case PunctuatorId::StarAssign:   return "*=";
+        case PunctuatorId::SlashAssign:  return "/=";
+        case PunctuatorId::PercentAssign: return "%=";
+        case PunctuatorId::AmpAssign:    return "&=";
+        case PunctuatorId::PipeAssign:   return "|=";
+        case PunctuatorId::CaretAssign:  return "^=";
+        case PunctuatorId::LeftShiftAssign: return "<<=";
+        case PunctuatorId::RightShiftAssign: return ">>=";
+        case PunctuatorId::ArrowStar:    return "->*";
+        case PunctuatorId::DotStar:      return ".*";
+        case PunctuatorId::Assign:       return "=";
+        case PunctuatorId::Semicolon:    return ";";
+        case PunctuatorId::Comma:        return ",";
+        case PunctuatorId::Colon:        return ":";
+        case PunctuatorId::ScopeResolution: return "::";
+        case PunctuatorId::LeftParen:    return "(";
+        case PunctuatorId::RightParen:   return ")";
+        case PunctuatorId::LeftBrace:    return "{";
+        case PunctuatorId::RightBrace:   return "}";
+        case PunctuatorId::LeftBracket:  return "[";
+        case PunctuatorId::RightBracket: return "]";
+        default: return "<punct>";
+    }
+}
+
+void dump(const Node& n, std::ostream& out, int indent) {
+    for (int k = 0; k < indent; ++k) out.put(' ');
+    out.put('(');
+    out << node_kind_name(n.kind);
+    // Per-kind payload formatting.
+    switch (n.kind) {
+        case NodeKind::TokenKw:
+        case NodeKind::BuiltinType:
+        case NodeKind::ClassDecl:
+        case NodeKind::ClassBody:
+        case NodeKind::AccessSpec:
+        case NodeKind::QualifiedType:
+            out << ' ' << keyword_spelling(n.keyword_id);
+            break;
+        case NodeKind::BaseSpec:
+            // Access keyword may be Invalid (omitted in source) — only
+            // emit when present so the dump stays clean.
+            if (n.keyword_id != KeywordId::Invalid) {
+                out << ' ' << keyword_spelling(n.keyword_id);
+            }
+            break;
+        case NodeKind::FuncDef:
+        case NodeKind::FuncDecl:
+            // Optional qualifier on member functions; emit it as a
+            // visible chip only when present (mostly `const`).
+            if (n.keyword_id != KeywordId::Invalid) {
+                out << ' ' << keyword_spelling(n.keyword_id);
+            }
+            break;
+        case NodeKind::TokenId:
+        case NodeKind::NameRef:
+            out << ' ' << n.text;
+            break;
+        case NodeKind::TokenStringLit:
+        case NodeKind::StringLit:
+            out << " \"" << n.text << '"';
+            break;
+        case NodeKind::TokenCharLit:
+        case NodeKind::CharLit:
+            out << " '" << n.text << '\'';
+            break;
+        case NodeKind::BoolLit:
+            out << ' ' << keyword_spelling(n.keyword_id);
+            break;
+        case NodeKind::TokenIntLit:
+        case NodeKind::IntegerLit:
+            out << ' ' << n.int_value;
+            break;
+        case NodeKind::TokenPunct:
+        case NodeKind::BinaryOp:
+        case NodeKind::UnaryOp:
+        case NodeKind::PostfixUnaryOp:
+        case NodeKind::MemberAccess:
+            out << ' ' << punct_spelling(n.punct_id);
+            break;
+        default: break;
+    }
+    if (n.children.empty()) {
+        out << ')';
+        return;
+    }
+    out << '\n';
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        dump(*n.children[i], out, indent + 2);
+        if (i + 1 < n.children.size()) out << '\n';
+    }
+    out << ')';
+}
+
+}  // namespace
+
+void print_ast(const Node& node, std::ostream& out) {
+    dump(node, out, 0);
+    out << '\n';
+}

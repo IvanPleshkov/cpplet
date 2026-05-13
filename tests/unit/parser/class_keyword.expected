@@ -1,0 +1,7 @@
+(Root
+  (ClassDecl class
+    (NameRef Empty)
+    (ClassBody class))
+  (ClassDecl struct
+    (NameRef Same)
+    (ClassBody struct)))

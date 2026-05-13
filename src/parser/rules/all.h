@@ -1,0 +1,69 @@
+#pragma once
+
+#include "parser/rule.h"
+
+// Factory declarations for every rule. Each one lives in its own
+// `src/parser/rules/<name>.cpp` and constructs an instance of a Rule-
+// derived class defined in an anonymous namespace within that file.
+// `spike_rules.cpp` is the only consumer; it assembles them into the
+// priority-ordered list returned from `spike_rules()`.
+
+RulePtr make_type_keyword_rule();
+RulePtr make_int_literal_rule();
+RulePtr make_string_literal_rule();
+RulePtr make_char_literal_rule();
+RulePtr make_bool_literal_rule();
+RulePtr make_nullptr_literal_rule();
+RulePtr make_name_ref_rule();
+RulePtr make_this_expr_rule();
+
+RulePtr make_paren_group_rule();
+RulePtr make_bracket_group_rule();
+RulePtr make_block_rule();
+
+RulePtr make_qualified_type_const_rule();
+RulePtr make_pointer_type_rule();
+RulePtr make_reference_type_rule();
+RulePtr make_qualified_name_rule();
+
+RulePtr make_cast_unary_ambig_rule();
+RulePtr make_cast_builtin_rule();
+RulePtr make_member_access_rule();
+RulePtr make_paren_expr_rule();
+RulePtr make_unary_prefix_rule();
+RulePtr make_unary_logical_sign_rule();
+RulePtr make_postfix_inc_dec_rule();
+RulePtr make_subscript_expr_rule();
+RulePtr make_sizeof_rule();
+RulePtr make_ternary_expr_rule();
+
+RulePtr make_param_list_rule();
+RulePtr make_arg_list_rule();
+
+RulePtr make_var_decl_rule();
+RulePtr make_mem_init_list_rule();
+RulePtr make_func_call_rule();
+RulePtr make_binary_op_rule();
+
+RulePtr make_return_stmt_rule();
+RulePtr make_if_stmt_rule();
+RulePtr make_while_stmt_rule();
+RulePtr make_for_stmt_rule();
+RulePtr make_do_stmt_rule();
+RulePtr make_switch_stmt_rule();
+RulePtr make_case_label_rule();
+RulePtr make_default_label_rule();
+RulePtr make_break_stmt_rule();
+RulePtr make_continue_stmt_rule();
+RulePtr make_expr_stmt_rule();
+
+RulePtr make_base_spec_rule();
+RulePtr make_class_decl_rule();
+RulePtr make_access_spec_rule();
+RulePtr make_ctor_decl_rule();
+RulePtr make_ctor_def_rule();
+RulePtr make_dtor_decl_rule();
+RulePtr make_dtor_def_rule();
+RulePtr make_func_decl_rule();
+RulePtr make_func_def_rule();
+RulePtr make_namespace_decl_rule();

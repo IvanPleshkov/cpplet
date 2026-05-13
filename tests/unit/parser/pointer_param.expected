@@ -1,0 +1,13 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef read_int)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef ptr)))
+    (Block
+      (ReturnStmt
+        (UnaryOp *
+          (NameRef ptr))))))

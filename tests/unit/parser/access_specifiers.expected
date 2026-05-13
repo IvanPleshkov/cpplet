@@ -1,0 +1,16 @@
+(Root
+  (ClassDecl class
+    (NameRef Foo)
+    (ClassBody class
+      (AccessSpec public)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a))
+      (AccessSpec private)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b))
+      (AccessSpec protected)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)))))

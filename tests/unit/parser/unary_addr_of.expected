@@ -1,0 +1,19 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 5))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (UnaryOp &
+          (NameRef x)))
+      (ReturnStmt
+        (UnaryOp *
+          (NameRef p))))))

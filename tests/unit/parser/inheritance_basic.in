@@ -1,0 +1,15 @@
+class Base {
+public:
+    int value();
+};
+
+class Derived : public Base {
+public:
+    int doubled() {
+        return this->value();
+    }
+};
+
+struct Plain : Base {
+    int x;
+};

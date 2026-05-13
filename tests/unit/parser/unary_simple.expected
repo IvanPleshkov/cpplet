@@ -1,0 +1,34 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef negate)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (UnaryOp -
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef identity)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (UnaryOp +
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType bool)
+    (NameRef not_zero)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (UnaryOp !
+          (NameRef x))))))

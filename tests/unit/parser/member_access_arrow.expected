@@ -1,0 +1,10 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (MemberAccess ->
+          (NameRef p)
+          (NameRef x))))))

@@ -1,0 +1,5 @@
+(Root
+  (VarDecl
+    (BuiltinType int)
+    (NameRef x)
+    (IntegerLit 42)))

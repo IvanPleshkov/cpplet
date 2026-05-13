@@ -1,0 +1,10 @@
+(Scope Global
+  (Decl Namespace a
+    (Scope Namespace
+      (Decl Namespace b
+        (Scope Namespace
+          (Decl Variable z)
+          (Decl Function f
+            (Scope Function
+              (Decl Variable y)
+              (Scope Block))))))))

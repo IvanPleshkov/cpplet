@@ -1,0 +1,9 @@
+class Counter {
+public:
+    Counter(int n);
+    ~Counter();
+    int read() const;
+    void inc();
+private:
+    int value_;
+};

@@ -1,0 +1,68 @@
+(Root
+  (ClassDecl struct
+    (NameRef Point)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef read_int)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef ptr)))
+    (Block
+      (ReturnStmt
+        (UnaryOp *
+          (NameRef ptr)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Point)
+        (NameRef p))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef p)
+            (NameRef x))
+          (IntegerLit 1)))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef p)
+            (NameRef y))
+          (IntegerLit 2)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (BinaryOp +
+          (MemberAccess .
+            (NameRef p)
+            (NameRef x))
+          (MemberAccess .
+            (NameRef p)
+            (NameRef y))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef sum)
+        (IntegerLit 0))
+      (ExprStmt
+        (BinaryOp =
+          (NameRef sum)
+          (BinaryOp +
+            (CallExpr
+              (NameRef read_int)
+              (ArgList
+                (UnaryOp &
+                  (NameRef sum))))
+            (NameRef v))))
+      (ReturnStmt
+        (NameRef sum)))))

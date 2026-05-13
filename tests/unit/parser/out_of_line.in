@@ -1,0 +1,13 @@
+class Point {
+public:
+    Point(int x, int y);
+    int distance_sq() const;
+};
+
+Point::Point(int x, int y) : x_(x), y_(y) {
+    return;
+}
+
+int Point::distance_sq() const {
+    return x_ * x_ + y_ * y_;
+}

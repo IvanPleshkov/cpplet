@@ -1,0 +1,41 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[NameRef|QualifiedName, ::, NameRef]` → `QualifiedName`. Builds
+// left-to-right: `a::b::c` reduces in two passes, first folding `a::b`
+// into a QualifiedName, then appending `c`. The output is syntactic
+// only — whether the parts name namespaces, types, values, or members
+// is decided by lookup later.
+class QualifiedNameRule : public Rule {
+public:
+    std::string_view name() const override { return "qualified-name"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* lhs = peek(p, i);
+        const Node* sep = peek(p, i + 1);
+        const Node* rhs = peek(p, i + 2);
+        if (!lhs) return {};
+        if (lhs->kind != NodeKind::NameRef
+            && lhs->kind != NodeKind::QualifiedName) return {};
+        if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
+        if (!rhs || rhs->kind != NodeKind::NameRef) return {};
+
+        auto rep = fresh(NodeKind::QualifiedName, *lhs, *rhs);
+        if (lhs->kind == NodeKind::QualifiedName) {
+            for (auto& part : p.children[i]->children) {
+                rep->children.push_back(std::move(part));
+            }
+        } else {
+            rep->children.push_back(std::move(p.children[i]));
+        }
+        rep->children.push_back(std::move(p.children[i + 2]));
+        return {3, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_qualified_name_rule() { return std::make_unique<QualifiedNameRule>(); }

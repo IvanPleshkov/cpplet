@@ -1,0 +1,11 @@
+bool always() {
+    return true;
+}
+
+bool never() {
+    return false;
+}
+
+int origin() {
+    return nullptr;
+}

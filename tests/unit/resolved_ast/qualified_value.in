@@ -1,0 +1,7 @@
+namespace n {
+    int x;
+}
+
+int q() {
+    return n::x;
+}

@@ -1,0 +1,3 @@
+int read_int(int *ptr) {
+    return *ptr;
+}

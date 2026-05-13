@@ -1,0 +1,5 @@
+int main() {
+    Point p;
+    int v = p.x;
+    return v;
+}

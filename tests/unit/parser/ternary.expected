@@ -1,0 +1,40 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef max)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp >
+            (NameRef a)
+            (NameRef b))
+          (NameRef a)
+          (NameRef b)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef classify)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp >
+            (NameRef x)
+            (IntegerLit 0))
+          (IntegerLit 1)
+          (TernaryExpr
+            (BinaryOp <
+              (NameRef x)
+              (IntegerLit 0))
+            (UnaryOp -
+              (IntegerLit 1))
+            (IntegerLit 0)))))))

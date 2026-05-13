@@ -1,0 +1,4 @@
+int f(const int x, const int& r, const int* p) {
+    const int y = 7;
+    return y;
+}

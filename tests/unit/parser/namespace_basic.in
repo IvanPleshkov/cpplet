@@ -1,0 +1,6 @@
+namespace foo {
+    int x;
+    int f(int y) {
+        return y;
+    }
+}

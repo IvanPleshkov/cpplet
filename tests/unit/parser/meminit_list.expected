@@ -1,0 +1,45 @@
+(Root
+  (ClassDecl class
+    (NameRef Point)
+    (ClassBody class
+      (AccessSpec public)
+      (CtorDef
+        (NameRef Point)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef y)))
+        (MemInitList
+          (MemInit
+            (NameRef x_)
+            (ArgList
+              (NameRef x)))
+          (MemInit
+            (NameRef y_)
+            (ArgList
+              (NameRef y))))
+        (Block
+          (ReturnStmt)))
+      (CtorDef
+        (NameRef Point)
+        (ParamList)
+        (MemInitList
+          (MemInit
+            (NameRef x_)
+            (ArgList
+              (IntegerLit 0)))
+          (MemInit
+            (NameRef y_)
+            (ArgList
+              (IntegerLit 0))))
+        (Block))
+      (AccessSpec private)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x_))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y_)))))

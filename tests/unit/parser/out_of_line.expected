@@ -1,0 +1,55 @@
+(Root
+  (ClassDecl class
+    (NameRef Point)
+    (ClassBody class
+      (AccessSpec public)
+      (CtorDecl
+        (NameRef Point)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef y))))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef distance_sq)
+        (ParamList))))
+  (CtorDef
+    (QualifiedName
+      (NameRef Point)
+      (NameRef Point))
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef y)))
+    (MemInitList
+      (MemInit
+        (NameRef x_)
+        (ArgList
+          (NameRef x)))
+      (MemInit
+        (NameRef y_)
+        (ArgList
+          (NameRef y))))
+    (Block
+      (ReturnStmt)))
+  (FuncDef const
+    (BuiltinType int)
+    (QualifiedName
+      (NameRef Point)
+      (NameRef distance_sq))
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp *
+            (NameRef x_)
+            (NameRef x_))
+          (BinaryOp *
+            (NameRef y_)
+            (NameRef y_)))))))

@@ -1,0 +1,11 @@
+int negate(int x) {
+    return -x;
+}
+
+int identity(int x) {
+    return +x;
+}
+
+bool not_zero(int x) {
+    return !x;
+}

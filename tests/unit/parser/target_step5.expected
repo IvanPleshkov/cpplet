@@ -1,0 +1,40 @@
+(Root
+  (NamespaceDecl
+    (NameRef foo)
+    (NamespaceBody
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef f)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef y)))
+        (Block
+          (ReturnStmt
+            (NameRef y))))))
+  (NamespaceDecl
+    (NameRef a)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef b)
+        (NamespaceBody
+          (VarDecl
+            (BuiltinType int)
+            (NameRef z))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (QualifiedName
+            (NameRef foo)
+            (NameRef f))
+          (ArgList
+            (QualifiedName
+              (NameRef foo)
+              (NameRef x))))))))

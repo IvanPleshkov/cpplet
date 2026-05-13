@@ -1,0 +1,36 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[~, NameRef, ParenGroup, ;]` inside ClassBody → DtorDecl. The
+// destructor's name is the bare NameRef following `~`; semantics
+// validates that it matches the enclosing class. The parens must be
+// empty (no params for a destructor); we accept the func-param shape
+// to keep the family uniform but real C++ requires `()`.
+class DtorDeclRule : public Rule {
+public:
+    std::string_view name() const override { return "dtor-decl"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::ClassBody) return {};
+        if (!at_member_decl_start(p, i)) return {};
+        const Node* tilde = peek(p, i);
+        const Node* n = peek(p, i + 1);
+        const Node* pg = peek(p, i + 2);
+        const Node* term = peek(p, i + 3);
+        if (!is_punct(tilde, PunctuatorId::Tilde)) return {};
+        if (!n || n->kind != NodeKind::NameRef) return {};
+        if (!is_func_param_paren(pg)) return {};
+        if (!is_punct(term, PunctuatorId::Semicolon)) return {};
+
+        auto rep = fresh(NodeKind::DtorDecl, *tilde, *term);
+        rep->children.push_back(std::move(p.children[i + 1]));
+        return {4, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_dtor_decl_rule() { return std::make_unique<DtorDeclRule>(); }

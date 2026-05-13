@@ -1,0 +1,9 @@
+int read(int& v) {
+    return v;
+}
+
+int main() {
+    int x = 5;
+    int& r = x;
+    return read(r);
+}

@@ -1,0 +1,41 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[break, ;]` → BreakStmt and `[continue, ;]` → ContinueStmt, both
+// inside a Block. Both are leaf statements with no children.
+class BreakStmtRule : public Rule {
+public:
+    std::string_view name() const override { return "break-stmt"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::Block) return {};
+        const Node* k = peek(p, i);
+        const Node* s = peek(p, i + 1);
+        if (!is_kw(k, KeywordId::Break)) return {};
+        if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+        auto rep = fresh(NodeKind::BreakStmt, *k, *s);
+        return {2, std::move(rep)};
+    }
+};
+
+class ContinueStmtRule : public Rule {
+public:
+    std::string_view name() const override { return "continue-stmt"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::Block) return {};
+        const Node* k = peek(p, i);
+        const Node* s = peek(p, i + 1);
+        if (!is_kw(k, KeywordId::Continue)) return {};
+        if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+        auto rep = fresh(NodeKind::ContinueStmt, *k, *s);
+        return {2, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_break_stmt_rule() { return std::make_unique<BreakStmtRule>(); }
+RulePtr make_continue_stmt_rule() { return std::make_unique<ContinueStmtRule>(); }

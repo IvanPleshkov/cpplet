@@ -1,0 +1,40 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `Expr <op> Expr` → BinaryOp. Single generic rule for every binary
+// punctuator; precedence is honoured by deferring when the next
+// sibling is a binary op of strictly higher precedence.
+class BinaryOpRule : public Rule {
+public:
+    std::string_view name() const override { return "binary-op"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* l = peek(p, i);
+        const Node* o = peek(p, i + 1);
+        const Node* r = peek(p, i + 2);
+        if (!l || !is_expr_kind(l->kind)) return {};
+        if (!o || o->kind != NodeKind::TokenPunct) return {};
+        const int my_prec = op_precedence(o->punct_id);
+        if (my_prec == 0) return {};
+        if (!r || !is_expr_kind(r->kind)) return {};
+
+        const Node* next = peek(p, i + 3);
+        if (next && next->kind == NodeKind::TokenPunct
+            && op_precedence(next->punct_id) > my_prec) {
+            return {};
+        }
+
+        auto rep = fresh(NodeKind::BinaryOp, *l, *r);
+        rep->punct_id = o->punct_id;
+        rep->children.push_back(std::move(p.children[i]));
+        rep->children.push_back(std::move(p.children[i + 2]));
+        return {3, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_binary_op_rule() { return std::make_unique<BinaryOpRule>(); }

@@ -1,0 +1,51 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[Type, Name, ParenGroup, [const]?, ;]` → FuncDecl. Forward
+// declaration without a body — valid at file/namespace scope and as a
+// member-function declaration inside a class. The Name may be a
+// `NameRef` (ordinary form) or a `QualifiedName` (out-of-line member
+// forward-decl). The optional `const` qualifier is meaningful for
+// class methods; we accept it everywhere and let semantics enforce.
+class FuncDeclRule : public Rule {
+public:
+    std::string_view name() const override { return "func-decl"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
+        const Node* t = peek(p, i);
+        const Node* n = peek(p, i + 1);
+        const Node* pg = peek(p, i + 2);
+        if (!t || !is_type_kind(t->kind)) return {};
+        if (!n || (n->kind != NodeKind::NameRef
+                   && n->kind != NodeKind::QualifiedName)) return {};
+        if (!is_func_param_paren(pg)) return {};
+
+        std::size_t after_pg = i + 3;
+        bool is_const = false;
+        if (is_kw(peek(p, after_pg), KeywordId::Const)) {
+            is_const = true;
+            ++after_pg;
+        }
+        const Node* term = peek(p, after_pg);
+        if (!is_punct(term, PunctuatorId::Semicolon)) return {};
+
+        auto rep = fresh(NodeKind::FuncDecl, *t, *term);
+        if (is_const) rep->keyword_id = KeywordId::Const;
+        rep->children.push_back(std::move(p.children[i]));
+        rep->children.push_back(std::move(p.children[i + 1]));
+        if (pg->children.empty()) {
+            rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
+        } else {
+            rep->children.push_back(std::move(p.children[i + 2]->children[0]));
+        }
+        return {after_pg + 1 - i, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_func_decl_rule() { return std::make_unique<FuncDeclRule>(); }

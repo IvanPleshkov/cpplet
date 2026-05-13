@@ -1,0 +1,22 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef h)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (Ambiguous
+          (CastExpr
+            (NameRef a)
+            (UnaryOp *
+              (NameRef b)))
+          (BinaryOp *
+            (ParenExpr
+              (NameRef a))
+            (NameRef b)))))))

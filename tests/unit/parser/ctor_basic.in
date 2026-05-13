@@ -1,0 +1,8 @@
+class Point {
+public:
+    Point();
+    Point(int x);
+    Point(int x, int y) {
+        return;
+    }
+};

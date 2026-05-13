@@ -1,0 +1,30 @@
+class Base {
+public:
+    int value() const;
+};
+
+class Point : public Base {
+public:
+    Point(int x, int y);
+    ~Point();
+    int distance_sq() const;
+private:
+    int x_;
+    int y_;
+};
+
+Point::Point(int x, int y) : x_(x), y_(y) {
+    return;
+}
+
+int Point::distance_sq() const {
+    return x_ * x_ + y_ * y_;
+}
+
+int read(const int& v) {
+    return v;
+}
+
+int add(int a, int b = 0) {
+    return a + b;
+}

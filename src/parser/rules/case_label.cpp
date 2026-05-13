@@ -1,0 +1,30 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[case, Expr, :]` inside a Block → CaseLabel(Expr). The Block here
+// is the switch body (we don't separately mark switch bodies — case
+// rules are conservative and only fire when the shape matches).
+class CaseLabelRule : public Rule {
+public:
+    std::string_view name() const override { return "case-label"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::Block) return {};
+        const Node* k = peek(p, i);
+        const Node* e = peek(p, i + 1);
+        const Node* colon = peek(p, i + 2);
+        if (!is_kw(k, KeywordId::Case)) return {};
+        if (!e || !is_expr_kind(e->kind)) return {};
+        if (!is_punct(colon, PunctuatorId::Colon)) return {};
+        auto rep = fresh(NodeKind::CaseLabel, *k, *colon);
+        rep->children.push_back(std::move(p.children[i + 1]));
+        return {3, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_case_label_rule() { return std::make_unique<CaseLabelRule>(); }

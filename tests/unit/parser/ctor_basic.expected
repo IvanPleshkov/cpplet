@@ -1,0 +1,25 @@
+(Root
+  (ClassDecl class
+    (NameRef Point)
+    (ClassBody class
+      (AccessSpec public)
+      (CtorDecl
+        (NameRef Point)
+        (ParamList))
+      (CtorDecl
+        (NameRef Point)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x))))
+      (CtorDef
+        (NameRef Point)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef y)))
+        (Block
+          (ReturnStmt))))))

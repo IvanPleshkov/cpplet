@@ -16,6 +16,9 @@ int main(int argc, char** argv) {
     bool dump_escape_resolved_tokens = false;
     bool dump_concatenated_tokens = false;
     bool dump_tokens = false;
+    bool dump_ast = false;
+    bool dump_symbols = false;
+    bool dump_resolved_ast = false;
     std::vector<std::filesystem::path> include_paths;
 
     for (int i = 1; i < argc; ++i) {
@@ -36,6 +39,12 @@ int main(int argc, char** argv) {
             dump_concatenated_tokens = true;
         } else if (arg == "--dump-tokens") {
             dump_tokens = true;
+        } else if (arg == "--dump-ast") {
+            dump_ast = true;
+        } else if (arg == "--dump-symbols") {
+            dump_symbols = true;
+        } else if (arg == "--dump-resolved-ast") {
+            dump_resolved_ast = true;
         } else if (!arg.empty() && arg[0] != '-') {
             if (!input.empty()) {
                 std::fputs("cpplet: multiple inputs not supported\n", stderr);
@@ -62,5 +71,8 @@ int main(int argc, char** argv) {
     if (dump_escape_resolved_tokens) return compiler.dump_escape_resolved_tokens();
     if (dump_concatenated_tokens) return compiler.dump_concatenated_tokens();
     if (dump_tokens) return compiler.dump_tokens();
+    if (dump_ast) return compiler.dump_ast();
+    if (dump_symbols) return compiler.dump_symbols();
+    if (dump_resolved_ast) return compiler.dump_resolved_ast();
     return compiler.run();
 }

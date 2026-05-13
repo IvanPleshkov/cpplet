@@ -1,0 +1,17 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Point)
+        (NameRef p))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (MemberAccess .
+          (NameRef p)
+          (NameRef x)))
+      (ReturnStmt
+        (NameRef v)))))

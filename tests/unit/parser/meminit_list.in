@@ -1,0 +1,10 @@
+class Point {
+public:
+    Point(int x, int y) : x_(x), y_(y) {
+        return;
+    }
+    Point() : x_(0), y_(0) {}
+private:
+    int x_;
+    int y_;
+};

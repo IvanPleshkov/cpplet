@@ -32,6 +32,18 @@ public:
     // Phases 1-7: full lexer pipeline producing the parser-facing Token stream.
     int dump_tokens();
 
+    // Phases 1-7 then parser spike: prints the AST as an indented
+    // S-expression for golden tests.
+    int dump_ast();
+
+    // Parser + semantics scope build: prints the SymbolTable scope tree
+    // as an indented S-expression for golden tests.
+    int dump_symbols();
+
+    // Parser + semantics resolution (collapses Ambiguous nodes where
+    // lookup decides): prints the post-resolution AST.
+    int dump_resolved_ast();
+
 private:
     std::string input_path_;
     std::string output_path_;
