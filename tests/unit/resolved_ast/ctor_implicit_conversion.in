@@ -1,0 +1,27 @@
+class Wrapper {
+public:
+    Wrapper(int);
+};
+
+class ExplWrapper {
+public:
+    explicit ExplWrapper(int);
+};
+
+class WithDefault {
+public:
+    WithDefault(int x, int y = 0);
+};
+
+int eat_wrap(Wrapper w);
+int eat_expl(ExplWrapper w);
+int eat_default(WithDefault w);
+
+int main() {
+    int r1 = eat_wrap(5);
+    int r2 = eat_expl(5);
+    int r3 = eat_default(42);
+    char c = 'a';
+    int r4 = eat_wrap(c);
+    return r1 + r2 + r3 + r4;
+}

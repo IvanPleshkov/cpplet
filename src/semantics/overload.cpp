@@ -196,39 +196,133 @@ std::string_view conversion_op_name(const Node& target, SymbolTable& st) {
     return {};
 }
 
-// Check whether `arg_type` (a NameRef naming a class) has a
-// `operator <param-type>()` declared in its class scope. Returns
-// kRankUserConversion if found, kRankIncompat otherwise.
+// Forward decl: `conversion_rank` has an optional final argument we
+// use to suppress further user-defined-conversion recursion when
+// matching a constructor's parameter type against an arg type.
+int conversion_rank(const Node& arg_type, const Node& param_type,
+                     SymbolTable& st, const Scope* scope,
+                     const Scope* param_scope,
+                     bool allow_udc);
+
+const Declaration* resolve_class_decl(const Node& t,
+                                       SymbolTable& st,
+                                       const Scope* from);
+
+// Check user-defined conversion paths between `arg_type` and
+// `param_type`:
+//   (a) `arg_type` is a class with `operator <param_type>()` —
+//       conversion via the source's conversion operator.
+//   (b) `param_type` is a class with a non-explicit constructor
+//       accepting `arg_type` (possibly via a standard conversion).
+//       Single-non-default-arg constructors only; multi-arg ctors
+//       qualify when all-but-the-first param has a default.
+//
+// Both paths skip `is_explicit` declarations — those are reserved
+// for explicit-cast contexts. Returns `kRankUserConversion` on
+// match, `kRankIncompat` otherwise.
 int user_defined_conversion(const Node& arg_type,
                              const Node& param_type,
                              SymbolTable& st,
                              const Scope* scope) {
-    if (arg_type.kind != NodeKind::NameRef) return kRankIncompat;
     if (!scope) return kRankIncompat;
-    LookupRequest req;
-    req.path = {arg_type.text};
-    req.from_scope = const_cast<Scope*>(scope);
-    req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return kRankIncompat;
-    if (res.candidates.size() != 1) return kRankIncompat;
-    const Declaration* cls = res.candidates.front();
-    if (cls->kind != DeclKind::Type || !cls->introduced_scope) {
-        return kRankIncompat;
+
+    // Path (a): source-side `operator <param_type>()`.
+    if (arg_type.kind == NodeKind::NameRef) {
+        LookupRequest req;
+        req.path = {arg_type.text};
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (res.found_any() && !res.is_ambiguous
+            && res.candidates.size() == 1) {
+            const Declaration* cls = res.candidates.front();
+            if (cls->kind == DeclKind::Type && cls->introduced_scope) {
+                auto op_name = conversion_op_name(strip_const(param_type), st);
+                if (!op_name.empty()) {
+                    if (const auto* hit =
+                            cls->introduced_scope->find_direct(op_name)) {
+                        for (const Declaration* d : *hit) {
+                            if (d->kind != DeclKind::Function) continue;
+                            if (d->is_explicit) continue;
+                            return kRankUserConversion;
+                        }
+                    }
+                }
+            }
+        }
     }
-    auto op_name = conversion_op_name(strip_const(param_type), st);
-    if (op_name.empty()) return kRankIncompat;
-    const auto* hit = cls->introduced_scope->find_direct(op_name);
-    if (!hit || hit->empty()) return kRankIncompat;
-    for (const Declaration* d : *hit) {
-        if (d->kind != DeclKind::Function) continue;
-        // `explicit` conversion operators don't participate in
-        // implicit conversion overload resolution. They remain
-        // available for explicit casts (`static_cast<T>(obj)`),
-        // which don't reach this rank computation.
-        if (d->is_explicit) continue;
-        return kRankUserConversion;
+
+    // Path (b): target-side constructor accepting `arg_type`.
+    if (param_type.kind == NodeKind::NameRef
+        || param_type.kind == NodeKind::QualifiedName) {
+        const Declaration* target_cls =
+            resolve_class_decl(strip_const(param_type), st, scope);
+        if (target_cls && target_cls->introduced_scope
+            && target_cls->kind == DeclKind::Type) {
+            // Ctors live in class scope under the class's bare name.
+            if (const auto* hit =
+                    target_cls->introduced_scope->find_direct(target_cls->name)) {
+                for (const Declaration* d : *hit) {
+                    if (d->is_explicit) continue;
+                    if (!d->ast_node) continue;
+                    const Node& cd = *d->ast_node;
+                    if (cd.kind != NodeKind::CtorDecl
+                        && cd.kind != NodeKind::CtorDef) continue;
+                    // Children layout: (NameRef, ParamList, [MemInitList?, Block?]).
+                    if (cd.children.size() < 2) continue;
+                    const Node& pl = *cd.children[1];
+                    if (pl.kind != NodeKind::ParamList) continue;
+
+                    // Collect ParamDecls and validate "single-effective-
+                    // arg" requirement: the first ParamDecl is what
+                    // arg binds to; any later ParamDecls must carry
+                    // default arguments.
+                    std::vector<const Node*> params;
+                    for (const auto& c : pl.children) {
+                        if (c->kind == NodeKind::ParamDecl) {
+                            params.push_back(c.get());
+                        }
+                    }
+                    if (params.empty()) continue;
+                    bool rest_have_defaults = true;
+                    for (std::size_t k = 1; k < params.size(); ++k) {
+                        // ParamDecl children layout:
+                        //   (Type, [NameRef]?, [Init]?)
+                        // Param-list parses default args as a 3rd
+                        // child after `=`. Detect the default by
+                        // child count.
+                        const Node& pd = *params[k];
+                        const bool has_default = pd.children.size() >= 3;
+                        if (!has_default) {
+                            rest_have_defaults = false;
+                            break;
+                        }
+                    }
+                    if (!rest_have_defaults) continue;
+
+                    // Compare arg_type against the first ctor param's
+                    // type. Allow standard conversions (numeric promote,
+                    // etc.) but NOT further user-defined conversions
+                    // — recursion is suppressed via `allow_udc=false`.
+                    const Node& first = *params[0];
+                    if (first.children.empty()) continue;
+                    const Node& ctor_param_type = *first.children[0];
+                    // The ctor's param-type is spelled in the class's
+                    // enclosing scope; same scope as the class decl
+                    // itself lives in.
+                    const Scope* ctor_param_scope = target_cls->owning_scope;
+                    int inner = conversion_rank(arg_type, ctor_param_type,
+                                                  st, scope,
+                                                  ctor_param_scope,
+                                                  /*allow_udc=*/false);
+                    if (inner != kRankIncompat) {
+                        return kRankUserConversion;
+                    }
+                }
+            }
+        }
     }
+
     return kRankIncompat;
 }
 
@@ -270,7 +364,8 @@ const Declaration* resolve_class_decl(const Node& t,
 
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
-                     const Scope* param_scope) {
+                     const Scope* param_scope,
+                     bool allow_udc) {
     if (types_equal(arg_type, param_type)) return kRankExact;
     const Node& a = strip_const(arg_type);
     const Node& p = strip_const(param_type);
@@ -293,10 +388,12 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     }
     if (a.kind == NodeKind::PointerType && p.kind == NodeKind::PointerType
         && !a.children.empty() && !p.children.empty()) {
-        return conversion_rank(*a.children[0], *p.children[0], st, scope, param_scope);
+        return conversion_rank(*a.children[0], *p.children[0],
+                                st, scope, param_scope, allow_udc);
     }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
-        return conversion_rank(a, *p.children[0], st, scope, param_scope);
+        return conversion_rank(a, *p.children[0],
+                                st, scope, param_scope, allow_udc);
     }
     if (is_numeric_builtin(a) && is_numeric_builtin(p)) {
         if (is_integral_promotion(a, p) || is_floating_promotion(a, p)) {
@@ -304,9 +401,14 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         }
         return kRankConversion;
     }
-    // User-defined conversion via `operator <p>()` on a's class.
-    int udc = user_defined_conversion(a, p, st, scope);
-    if (udc != kRankIncompat) return udc;
+    // User-defined conversion. Suppressed when we're already inside
+    // a UDC computation (no chains of user conversions allowed —
+    // standard conversion + UDC + standard conversion is fine, but
+    // UDC + UDC is not).
+    if (allow_udc) {
+        int udc = user_defined_conversion(a, p, st, scope);
+        if (udc != kRankIncompat) return udc;
+    }
     return kRankIncompat;
 }
 
@@ -328,7 +430,8 @@ int rank_args_vec(const Declaration& cand,
         if (!inferred) continue;
         const Node* param_type = param_type_at(cand, static_cast<int>(i));
         if (!param_type) return kRankIncompat;
-        int r = conversion_rank(*inferred, *param_type, st, scope, param_scope);
+        int r = conversion_rank(*inferred, *param_type, st, scope, param_scope,
+                                  /*allow_udc=*/true);
         if (r == kRankIncompat) return kRankIncompat;
         total += r;
     }
@@ -438,7 +541,8 @@ int rank_template_candidate(const Declaration& cand,
         NodePtr inferred = infer_type(*args[arg_i], st, scope);
         int r = 0;
         if (inferred) {
-            r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope);
+            r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope,
+                                 /*allow_udc=*/true);
         }
         out_storage.push_back(std::move(sub.tree));
         return r;
