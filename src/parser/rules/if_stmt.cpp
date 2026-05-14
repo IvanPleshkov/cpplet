@@ -16,13 +16,28 @@ public:
         const Node* cond = peek(p, i + 1);
         if (!is_kw(k, KeywordId::If)) return {};
         if (!cond) return {};
+        // `if constexpr (cond) …` (C++17) — absorb the `constexpr`
+        // keyword silently. We don't model "constexpr-if" semantics
+        // separately at parse time; downstream sees an ordinary IfStmt.
+        std::size_t cond_off = 1;
+        if (is_kw(cond, KeywordId::Constexpr)) {
+            cond = peek(p, i + 2);
+            if (!cond) return {};
+            cond_off = 2;
+        }
 
         // C++17 init-statement form: `if (init-stmt; cond) …`. After
         // the inner `;` triggers var-decl / expr-stmt on the
         // init-stmt and binary-op folds the condition, the ParenGroup
         // holds exactly [init-stmt, cond-expr]. Same shape for switch.
+        //
+        // Condition-with-declaration form: `if (T name = expr) …`. The
+        // inner `T name = expr` has no `;`, so param-list grabs it as
+        // a single-param ParamList. We recognise that shape and
+        // rebuild a synthetic VarDecl to sit in the cond slot.
         const Node* init_stmt = nullptr;
         const Node* cond_expr = nullptr;
+        bool cond_is_var_decl = false;
         if (cond->kind == NodeKind::ParenExpr
             && cond->children.size() == 1) {
             cond_expr = cond->children[0].get();
@@ -32,6 +47,13 @@ public:
                     && is_expr_kind(cond->children[1]->kind)) {
             init_stmt = cond->children[0].get();
             cond_expr = cond->children[1].get();
+        } else if (cond->kind == NodeKind::ParenGroup
+                    && cond->children.size() == 1
+                    && cond->children[0]->kind == NodeKind::ParamList
+                    && cond->children[0]->children.size() == 1
+                    && cond->children[0]->children[0]->kind
+                         == NodeKind::ParamDecl) {
+            cond_is_var_decl = true;
         } else {
             return {};
         }
@@ -41,7 +63,7 @@ public:
         // Optional `[[likely]]` / `[[unlikely]]` attribute between
         // the condition and the then-branch (C++20). Absorbed
         // silently — we don't model branch-prediction hints.
-        std::size_t then_idx = i + 2;
+        std::size_t then_idx = i + cond_off + 1;
         while (peek(p, then_idx)
                && peek(p, then_idx)->kind == NodeKind::AttributeList) {
             ++then_idx;
@@ -60,9 +82,14 @@ public:
                 ++else_body;
             }
             const Node* else_s = peek(p, else_body);
-            if (else_s && is_stmt_kind(else_s->kind)) {
-                else_idx = else_body;
-            }
+            // If `else` is here but the else-body hasn't folded into a
+            // statement yet (e.g. `else if (…)` where the inner `if`
+            // is still raw `[if, constexpr?, ParenExpr, Block]`), defer
+            // this whole match. Re-trying on the next fixpoint pass
+            // gives the inner if-stmt time to fold first so we can
+            // claim it as our else-branch on the second go.
+            if (!else_s || !is_stmt_kind(else_s->kind)) return {};
+            else_idx = else_body;
         }
 
         const std::size_t end_idx = (else_idx == SIZE_MAX)
@@ -70,12 +97,21 @@ public:
         auto rep = fresh(NodeKind::IfStmt, *k, *peek(p, end_idx));
         // ParenExpr → single child = cond_expr at index 0.
         // ParenGroup init form → child 0 = init-stmt, child 1 = cond.
-        const bool has_init = (cond->kind == NodeKind::ParenGroup);
-        if (has_init) {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-            rep->children.push_back(std::move(p.children[i + 1]->children[1]));
+        const std::size_t cond_idx = i + cond_off;
+        if (cond_is_var_decl) {
+            // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl
+            // and stand it in the cond slot.
+            auto& pd = *cond->children[0]->children[0];
+            auto vd = fresh(NodeKind::VarDecl, pd, pd);
+            for (auto& c : pd.children) {
+                vd->children.push_back(std::move(c));
+            }
+            rep->children.push_back(std::move(vd));
+        } else if (cond->kind == NodeKind::ParenGroup) {
+            rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
+            rep->children.push_back(std::move(p.children[cond_idx]->children[1]));
         } else {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+            rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
         }
         rep->children.push_back(std::move(p.children[then_idx]));
         if (else_idx != SIZE_MAX) {

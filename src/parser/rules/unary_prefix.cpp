@@ -21,7 +21,25 @@ public:
         if (!operand || !is_expr_kind(operand->kind)) return {};
         if (i > 0) {
             const Node* left = peek(p, i - 1);
-            if (left && is_expr_kind(left->kind)) return {};
+            if (left && is_expr_kind(left->kind)) {
+                // Exception: `while (cond) *p++;` — the ParenExpr is
+                // a control-flow condition, not an Expr operand for
+                // unary-prefix to multiply against. Look two slots
+                // back; if it's `while`/`if`/`switch`, allow the
+                // unary-prefix to fire on this `*`/`&`/`++`/`--`.
+                if (left->kind == NodeKind::ParenExpr && i >= 2) {
+                    const Node* prev2 = peek(p, i - 2);
+                    if (is_kw(prev2, KeywordId::While)
+                        || is_kw(prev2, KeywordId::If)
+                        || is_kw(prev2, KeywordId::Switch)) {
+                        // Fall through to fire.
+                    } else {
+                        return {};
+                    }
+                } else {
+                    return {};
+                }
+            }
         }
         auto rep = fresh(NodeKind::UnaryOp, *op, *operand);
         rep->punct_id = op->punct_id;

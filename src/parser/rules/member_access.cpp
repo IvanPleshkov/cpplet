@@ -32,6 +32,21 @@ public:
             const Node* prev = peek(p, i - 1);
             if (prev && is_expr_kind(prev->kind)) return {};
         }
+        // Guard against a chain like `a->b[0]->c.d` collapsing the
+        // inner `c.d` before subscript-expr forms `(a->b)[0]`. If the
+        // lhs is a bare NameRef and the slot just before it is `->`
+        // or `.`, we're the member-name of an outer access whose
+        // intervening subscript hasn't folded yet. Defer so the outer
+        // `[..., SubscriptExpr, ->, c]` can fire with `c` as its
+        // NameRef member slot on a later pass; the trailing `.d` then
+        // folds on top of the resulting MemberAccess.
+        if (obj->kind == NodeKind::NameRef && i > 0) {
+            const Node* prev = peek(p, i - 1);
+            if (is_punct(prev, PunctuatorId::Arrow)
+                || is_punct(prev, PunctuatorId::Dot)) {
+                return {};
+            }
+        }
 
         auto rep = fresh(NodeKind::MemberAccess, *obj, *member);
         rep->punct_id = op->punct_id;

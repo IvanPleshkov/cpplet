@@ -30,7 +30,23 @@ public:
         if (!operand || !is_expr_kind(operand->kind)) return {};
         if (i > 0) {
             const Node* left = peek(p, i - 1);
-            if (left && is_expr_kind(left->kind)) return {};
+            if (left && is_expr_kind(left->kind)) {
+                // Same `while (cond) ++x;` exception as unary-prefix:
+                // a ParenExpr preceded by `while`/`if`/`switch` is a
+                // control-flow condition, not an Expr operand.
+                if (left->kind == NodeKind::ParenExpr && i >= 2) {
+                    const Node* prev2 = peek(p, i - 2);
+                    if (is_kw(prev2, KeywordId::While)
+                        || is_kw(prev2, KeywordId::If)
+                        || is_kw(prev2, KeywordId::Switch)) {
+                        // Fall through to fire.
+                    } else {
+                        return {};
+                    }
+                } else {
+                    return {};
+                }
+            }
         }
         // Dtor-shape guard for `~`: when followed by `NameRef
         // ParenGroup`, defer to dtor-decl / dtor-def. The unary

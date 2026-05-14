@@ -19,6 +19,21 @@ public:
         if (!op || op->kind != NodeKind::TokenPunct) return {};
         if (op->punct_id != PunctuatorId::PlusPlus
             && op->punct_id != PunctuatorId::MinusMinus) return {};
+        // Guard: `while (cond) ++x;` / `if (cond) --y;` — the body's
+        // prefix-`++`/`--` would otherwise be eaten as a postfix
+        // operator on the `(cond)` ParenExpr. Defer when our operand
+        // is a ParenExpr whose immediate left sibling is `while`/
+        // `if`/`switch` (with optional `else` in front of `if`) —
+        // that pins the ParenExpr as a control-flow condition, not an
+        // expression operand.
+        if (operand->kind == NodeKind::ParenExpr && i > 0) {
+            const Node* prev = peek(p, i - 1);
+            if (is_kw(prev, KeywordId::While)
+                || is_kw(prev, KeywordId::If)
+                || is_kw(prev, KeywordId::Switch)) {
+                return {};
+            }
+        }
         auto rep = fresh(NodeKind::PostfixUnaryOp, *operand, *op);
         rep->punct_id = op->punct_id;
         rep->children.push_back(std::move(p.children[i]));

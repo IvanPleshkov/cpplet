@@ -46,11 +46,11 @@
       (VarDecl
         (BuiltinType int)
         (NameRef w))))
-  (TokenKw namespace)
-  (Block
-    (VarDecl
-      (BuiltinType int)
-      (NameRef hidden)))
+  (NamespaceDecl
+    (NamespaceBody
+      (VarDecl
+        (BuiltinType int)
+        (NameRef hidden))))
   (UsingDirective namespace
     (QualifiedName
       (NameRef ns)

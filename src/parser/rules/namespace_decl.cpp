@@ -30,6 +30,18 @@ public:
         const Node* b = peek(p, cur + 2);
         if (!is_kw(k, KeywordId::Namespace)) return {};
         if (!nm) return {};
+        // Anonymous namespace `namespace { … }` — no name slot, nm is
+        // already the Block body.
+        if (nm->kind == NodeKind::Block) {
+            auto inner_body = fresh(NodeKind::NamespaceBody, *nm, *nm);
+            for (auto& c : p.children[cur + 1]->children) {
+                inner_body->children.push_back(std::move(c));
+            }
+            auto rep = fresh(NodeKind::NamespaceDecl, *k, *nm);
+            if (inlined) rep->keyword_id = KeywordId::Inline;
+            rep->children.push_back(std::move(inner_body));
+            return {cur + 2 - i, std::move(rep)};
+        }
         // Namespace alias `namespace name = path ;`. Detected BEFORE
         // the strict NameRef/QualifiedName check on `nm` because
         // binary-op typically folds `name = path` into a

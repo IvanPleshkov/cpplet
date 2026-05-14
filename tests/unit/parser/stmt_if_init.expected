@@ -20,23 +20,22 @@
           (IntegerLit 0))
         (Block
           (ReturnStmt
-            (NameRef x))))
-      (TokenKw else)
-      (IfStmt
-        (VarDecl
-          (BuiltinType int)
-          (NameRef y)
-          (BinaryOp *
-            (CallExpr
-              (NameRef get)
-              (ArgList))
-            (IntegerLit 2)))
-        (BinaryOp <
-          (NameRef y)
-          (IntegerLit 100))
-        (Block
-          (ReturnStmt
-            (NameRef y))))
+            (NameRef x)))
+        (IfStmt
+          (VarDecl
+            (BuiltinType int)
+            (NameRef y)
+            (BinaryOp *
+              (CallExpr
+                (NameRef get)
+                (ArgList))
+              (IntegerLit 2)))
+          (BinaryOp <
+            (NameRef y)
+            (IntegerLit 100))
+          (Block
+            (ReturnStmt
+              (NameRef y)))))
       (SwitchStmt
         (VarDecl
           (BuiltinType int)

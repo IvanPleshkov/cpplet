@@ -1,0 +1,28 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList)
+      (Block
+        (IfStmt
+          (BinaryOp >
+            (NameRef N)
+            (IntegerLit 0))
+          (Block
+            (ReturnStmt
+              (IntegerLit 1)))
+          (IfStmt
+            (BinaryOp <
+              (NameRef N)
+              (IntegerLit 0))
+            (Block
+              (ReturnStmt
+                (UnaryOp -
+                  (IntegerLit 1))))))
+        (ReturnStmt
+          (IntegerLit 0))))))

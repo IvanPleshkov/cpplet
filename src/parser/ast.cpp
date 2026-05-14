@@ -292,6 +292,24 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::DynamicCast: return "dynamic_cast";
         case KeywordId::ConstCast: return "const_cast";
         case KeywordId::ReinterpretCast: return "reinterpret_cast";
+        case KeywordId::Volatile: return "volatile";
+        case KeywordId::Goto:    return "goto";
+        case KeywordId::This:    return "this";
+        case KeywordId::Decltype: return "decltype";
+        case KeywordId::Typeid:  return "typeid";
+        case KeywordId::CoAwait: return "co_await";
+        case KeywordId::CoYield: return "co_yield";
+        case KeywordId::CoReturn: return "co_return";
+        case KeywordId::Char8T:  return "char8_t";
+        case KeywordId::Char16T: return "char16_t";
+        case KeywordId::Char32T: return "char32_t";
+        case KeywordId::WCharT:  return "wchar_t";
+        case KeywordId::ThreadLocal: return "thread_local";
+        case KeywordId::Register: return "register";
+        case KeywordId::Asm:     return "asm";
+        case KeywordId::Export:  return "export";
+        case KeywordId::ContractAssert: return "contract_assert";
+        case KeywordId::StaticAssert: return "static_assert";
         default: return "<kw>";
     }
 }

@@ -1,0 +1,7 @@
+(Root
+  (NamespaceDecl
+    (NamespaceBody
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 0)))))

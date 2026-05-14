@@ -60,6 +60,10 @@ public:
                 case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
                 case PunctuatorId::Greater:
+                // Treat `>>` (which template-id-typed splits into two
+                // `>`s) the same as `>` for the name-less pointer-
+                // type case — `vector<const Node*>>` and friends.
+                case PunctuatorId::RightShift:
                     ok = true;
                     break;
                 default:
@@ -130,6 +134,11 @@ public:
                 // behind for qualified-name to combine into a
                 // QualifiedName.
                 case PunctuatorId::ScopeResolution:
+                // `:` after the name covers two cases:
+                //   - range-based for `for (T* x : range)`
+                //   - bit-field declarator `T* p : Width` (rare)
+                // Both are unambiguous declarator contexts.
+                case PunctuatorId::Colon:
                     right_ok = true;
                     break;
                 default:

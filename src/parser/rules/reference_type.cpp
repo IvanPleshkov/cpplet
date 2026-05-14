@@ -43,6 +43,8 @@ public:
                 case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
                 case PunctuatorId::Greater:
+                // `>>` as a template-id close (split into two `>`s).
+                case PunctuatorId::RightShift:
                     ok = true;
                     break;
                 default:

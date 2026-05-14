@@ -41,14 +41,26 @@ public:
             rep->children.push_back(std::move(p.children[i + 3]));
             return {5, std::move(rep)};
         }
-        // Direct-init form: `Type Name ( Expr ) ;`. The paren-expr
-        // rule already lifted the single-Expr `(Expr)` into a
-        // `ParenExpr`. func-decl can't grab this shape — it requires
-        // a ParenGroup (param-list-style); ParenExpr only forms over
-        // a single Expr-kind operand, which is unambiguously an arg.
+        // Direct-init form: `Type Name ( Expr ) ;` or
+        // `Type Name ( a, b, … ) ;`. paren-expr lifts the single-Expr
+        // case into a ParenExpr; arg-list folds the multi-arg case
+        // into a ParenGroup{ArgList}. Either shape is unambiguously a
+        // direct-init slot (func-decl wants a ParamList-style
+        // ParenGroup which neither of these match).
         if (third->kind == NodeKind::ParenExpr
             && third->children.size() == 1
             && is_expr_kind(third->children[0]->kind)) {
+            const Node* s = peek(p, i + 3);
+            if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+            auto rep = fresh(NodeKind::VarDecl, *t, *s);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[i + 1]));
+            rep->children.push_back(std::move(p.children[i + 2]));
+            return {4, std::move(rep)};
+        }
+        if (third->kind == NodeKind::ParenGroup
+            && third->children.size() == 1
+            && third->children[0]->kind == NodeKind::ArgList) {
             const Node* s = peek(p, i + 3);
             if (!is_punct(s, PunctuatorId::Semicolon)) return {};
             auto rep = fresh(NodeKind::VarDecl, *t, *s);

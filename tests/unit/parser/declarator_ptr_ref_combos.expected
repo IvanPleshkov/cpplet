@@ -60,7 +60,7 @@
         (NameRef rr)
         (IntegerLit 0))
       (BuiltinType int)
-      (TokenKw <kw>)
+      (TokenKw volatile)
       (ExprStmt
         (BinaryOp =
           (NameRef vx)

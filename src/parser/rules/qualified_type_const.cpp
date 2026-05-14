@@ -28,6 +28,23 @@ public:
             if (i > 0 && is_punct(peek(p, i - 1), PunctuatorId::Star)) {
                 return {};
             }
+            // Guard against `const std::vector<T>` ordering issue:
+            // qualified-name needs to fold `std :: vector` first.
+            // If the bare-Type next-slot is a NameRef followed by `::`,
+            // wait for qualified-name to produce a QualifiedName before
+            // wrapping it in QualifiedType.
+            if (b->kind == NodeKind::NameRef
+                && is_punct(peek(p, i + 2), PunctuatorId::ScopeResolution)) {
+                return {};
+            }
+            // Same idea for `const X<T>` and `const N::X<T>`: defer
+            // when a `<` follows a NameRef/QualifiedName so template-
+            // id-typed can fold the `< args >` into a TemplateId.
+            if ((b->kind == NodeKind::NameRef
+                  || b->kind == NodeKind::QualifiedName)
+                && is_punct(peek(p, i + 2), PunctuatorId::Less)) {
+                return {};
+            }
             auto rep = fresh(NodeKind::QualifiedType, *a, *b);
             rep->keyword_id = KeywordId::Const;
             rep->children.push_back(std::move(p.children[i + 1]));

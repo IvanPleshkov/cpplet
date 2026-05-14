@@ -33,6 +33,31 @@ public:
             ok = (p.kind == NodeKind::ParenGroup
                   || p.kind == NodeKind::BracketGroup
                   || p.kind == NodeKind::ArgList);
+            // Position 0 inside a Block — nested init-list element of
+            // an array-of-aggregate init: `{ {1,2}, {3,4}, … }`. The
+            // outer Block contains only nested Blocks separated by
+            // commas; recognise that shape and reclassify the first
+            // inner Block as an InitList so the outer Block can be
+            // folded by `init-list` on a later pass.
+            if (!ok && p.kind == NodeKind::Block
+                && p.children.size() >= 2) {
+                bool aggregate_shape = true;
+                for (std::size_t k = 0; k < p.children.size(); ++k) {
+                    const Node* c = p.children[k].get();
+                    if (k % 2 == 0) {
+                        if (!c || c->kind != NodeKind::Block) {
+                            aggregate_shape = false;
+                            break;
+                        }
+                    } else {
+                        if (!is_punct(c, PunctuatorId::Comma)) {
+                            aggregate_shape = false;
+                            break;
+                        }
+                    }
+                }
+                if (aggregate_shape) ok = true;
+            }
         } else {
             const Node* prev = peek(p, i - 1);
             if (is_punct(prev, PunctuatorId::Assign)) ok = true;
