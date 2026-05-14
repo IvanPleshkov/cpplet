@@ -1,0 +1,9 @@
+template<auto N> struct Wrap {
+    int unwrap() { return N; }
+};
+
+int main() {
+    Wrap<7> a;
+    Wrap<42> b;
+    return 0;
+}

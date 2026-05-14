@@ -1,0 +1,60 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType auto)
+        (NameRef N dependent)))
+    (ClassDecl struct
+      (NameRef Wrap)
+      (ClassBody struct
+        (FuncDef
+          (BuiltinType int)
+          (NameRef unwrap)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef N dependent)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Wrap)
+          (TemplateArgList
+            (IntegerLit 7)))
+        (NameRef a))
+      (VarDecl
+        (TemplateId
+          (NameRef Wrap)
+          (TemplateArgList
+            (IntegerLit 42)))
+        (NameRef b))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: Wrap<7> ==
+(ClassDecl struct
+  (NameRef Wrap<7>)
+  (ClassBody struct
+    (FuncDef
+      (BuiltinType int)
+      (NameRef unwrap)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 7))))))
+
+== Instance: Wrap<42> ==
+(ClassDecl struct
+  (NameRef Wrap<42>)
+  (ClassBody struct
+    (FuncDef
+      (BuiltinType int)
+      (NameRef unwrap)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 42))))))
+

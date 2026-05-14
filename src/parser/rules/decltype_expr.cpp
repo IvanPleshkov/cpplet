@@ -17,24 +17,30 @@ public:
         if (!is_kw(kw, KeywordId::Decltype)) return {};
         if (!arg) return {};
 
-        Node* inner = nullptr;
+        // Accept three operand shapes:
+        //   ParenExpr{Expr}                 → ordinary `decltype(e)`.
+        //   ParenGroup{Expr}                → ditto, paren-expr hasn't fired
+        //                                     yet for this raw form.
+        //   ParenGroup{BuiltinType auto}    → C++14 `decltype(auto)` — the
+        //                                     placeholder type. The auto
+        //                                     becomes a child of DecltypeExpr
+        //                                     and resolve_auto inflates it.
+        bool ok = false;
         if (arg->kind == NodeKind::ParenExpr && !arg->children.empty()) {
-            inner = p.children[i + 1]->children[0].get();
+            ok = true;
         } else if (arg->kind == NodeKind::ParenGroup
-                    && arg->children.size() == 1
-                    && is_expr_kind(arg->children[0]->kind)) {
-            inner = p.children[i + 1]->children[0].get();
-        } else {
-            return {};
+                    && arg->children.size() == 1) {
+            const Node& only = *arg->children[0];
+            if (is_expr_kind(only.kind)
+                || (only.kind == NodeKind::BuiltinType
+                     && only.keyword_id == KeywordId::Auto)) {
+                ok = true;
+            }
         }
-        (void)inner;
+        if (!ok) return {};
 
         auto rep = fresh(NodeKind::DecltypeExpr, *kw, *arg);
-        if (arg->kind == NodeKind::ParenExpr) {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-        } else {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-        }
+        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
         return {2, std::move(rep)};
     }
 };

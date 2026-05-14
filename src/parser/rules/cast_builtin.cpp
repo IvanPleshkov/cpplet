@@ -16,6 +16,10 @@ public:
         if (!lhs || lhs->kind != NodeKind::ParenGroup) return {};
         if (lhs->children.size() != 1) return {};
         if (lhs->children[0]->kind != NodeKind::BuiltinType) return {};
+        // `auto` is never a valid cast destination — leaves room for
+        // `decltype(auto)` to form via decltype-expr instead of being
+        // mis-claimed as a `(auto) operand` cast.
+        if (lhs->children[0]->keyword_id == KeywordId::Auto) return {};
         if (!rhs || !is_expr_kind(rhs->kind)) return {};
 
         auto rep = fresh(NodeKind::CastExpr, *lhs, *rhs);

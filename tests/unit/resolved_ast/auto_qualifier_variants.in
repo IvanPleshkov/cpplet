@@ -1,0 +1,11 @@
+int main() {
+    int x = 5;
+    auto a = x;             // plain auto → int
+    auto& b = x;            // auto& → int&
+    const auto c = x;       // const auto → const int
+    const auto& d = x;      // const auto& → const int&
+    decltype(auto) e = x;   // decltype(auto) → int (simplified — full
+                            // value-category preservation deferred)
+    decltype(auto) f = 42;  // → int
+    return 0;
+}

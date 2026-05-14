@@ -1,0 +1,40 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 5))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (NameRef x))
+      (VarDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef b)
+        (NameRef x))
+      (VarDecl
+        (QualifiedType const
+          (BuiltinType int))
+        (NameRef c)
+        (NameRef x))
+      (VarDecl
+        (ReferenceType
+          (QualifiedType const
+            (BuiltinType int)))
+        (NameRef d)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef e)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef f)
+        (IntegerLit 42))
+      (ReturnStmt
+        (IntegerLit 0)))))
