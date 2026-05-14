@@ -1,0 +1,8 @@
+class Error {};
+int run() {
+    try {
+        return 0;
+    } catch (const Error& e) {
+        return 1;
+    }
+}

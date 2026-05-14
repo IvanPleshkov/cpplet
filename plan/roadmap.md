@@ -14,8 +14,8 @@ estimates for the cpplet pace, not days of human-only work.
 
 ## Current state
 
-~21k lines of C++17. 71 parser rule files. 10 semantic modules.
-370 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
+~21k lines of C++17. 72 parser rule files. 11 semantic modules.
+381 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
 lines of C++) parses with zero loose tokens. Binary ~545 KB.
 
 ### What's done
@@ -107,9 +107,30 @@ lines of C++) parses with zero loose tokens. Binary ~545 KB.
   `resolve_overloads()`, `instantiate_all()`.
 - ✅ SymbolTable string-pool (`intern()`) for synthesised composite
   names.
-- 🟡 Two-phase lookup — single-phase with dependent-name retry.
-  Edge cases (POI rules, ADL inside templates) need full
-  two-phase; tracked as M8.
+- ✅ ADL (argument-dependent lookup) for free functions and free
+  operators — associated-namespace computation from class types,
+  wrappers (pointer / reference / cv) transparent, dedup with
+  ordinary-lookup candidates. Cross-scope type-equivalence via
+  Declaration identity (so `Foo` inside `ns` matches `ns::Foo`
+  at the call site).
+- ✅ C3 overload picker: templates participate in overload
+  resolution via deduce-and-synth-rank, pick_best returns a
+  PickResult (concrete | template+mapping), caller materialises
+  template wins via `instantiate_on_demand`. Pure picker contract
+  — no symbol-table mutation in pick_best. Enables ADL+template
+  patterns (e.g. `algo(x)` → ADL into `ns::algo<T>` template →
+  deduction → on-demand instantiation). resolve_overloads also
+  walks instance bodies so nested calls inside instantiated
+  templates get resolved.
+- 🟡 Two-phase lookup — ordinary + ADL phase done. Phase-1
+  pre-resolution of non-dependent names at template definition
+  time, POI rules, post-substitute re-lookup of QualifiedNames
+  through template params still pending. Tracked as M8.
+- 🟡 ADL limitations: no associated CLASSES (so the "hidden
+  friend" idiom `friend bool operator==(Foo, Foo);` declared
+  inside `Foo` isn't found via ADL on Foo). No base-class
+  propagation. No template type-argument associated set
+  (`vector<MyT>` doesn't pull in MyT's namespace).
 
 #### CLI & test infrastructure
 
@@ -134,7 +155,7 @@ multi-session slice, **XL** = month-scale.
 | ❌ | B2 | **Modules** (C++20: `import`, `export`, module units, header units) | XL | Changes the preprocessor phase model. Heavy infrastructure: module interface units, BMIs (or our equivalent), import graph. |
 | ❌ | B3 | **Coroutines** (`co_await`, `co_yield`, `co_return`) | L | Parser + state-machine lowering. Touches type system (promise types). |
 | ❌ | B4 | **Concepts** (`concept`, `requires` clauses + expressions) | L | Integrates into lookup + overload (constrained candidates). Builds on slice-6 SFINAE machinery. |
-| ❌ | B5 | **Exceptions** (`try`/`catch`/`throw`/`noexcept` spec + operator) | M | Parser straightforward; runtime is its own beast (deferred with codegen). |
+| 🟡 | B5 | **Exceptions** (`try`/`catch`/`throw`/`noexcept` spec + operator) | M | Parse + scope-bind landed (`try`/`catch (T [name]) / catch (...)`, `throw expr` / `throw;` rethrow, function-try-block on free functions AND on ctors with mem-init-list; catch param registered in handler scope). Type matching (derived-to-base, cv rules) deferred with runtime. `noexcept(expr)` operator deferred with B6 constexpr. |
 | ❌ | B6 | **Constexpr evaluation** | L | AST-walking interpreter for `int`/`bool`/`char`/`double` constants, control flow, function calls. Unlocks `if constexpr`, `static_assert`, NTTP arithmetic. |
 | ❌ | B7 | **Codegen → WASM** | XL | Nothing today. README's stated goal. The biggest single piece left for any "real compiler" outcome. |
 
@@ -142,14 +163,14 @@ multi-session slice, **XL** = month-scale.
 
 | | ID | Feature | Size | Notes |
 |--|----|---------|------|-------|
-| ❌ | M1 | **Explicit / partial template specialization** (`template<> struct X<int>`, `template<T> struct X<T*>`) | M | Pattern matching against existing templates. Feature-completes the template subsystem. |
+| 🟡 | M1 | **Explicit / partial template specialization** (`template<> struct X<int>`, `template<T> struct X<T*>`) | M | Phase 1 done — function-template partial ordering ([temp.func.order]) integrated as the tie-break in pick_best. Algorithm in `is_more_specialized` (deduce.cpp); reuses `deduce_pattern`. `scan_calls_for_deduction` removed (C3 picker handles implicit deduction with proper overload visibility). Phase 2 (class explicit specialization) and Phase 3 (class partial specialization) pending. |
 | ❌ | M2 | **Variadic templates / parameter packs** (`template<typename... Ts>`, `sizeof...(Ts)`, fold expressions) | L | Big surface area: pack expansion in many contexts. Required for `std::tuple`, `std::variant`. |
 | ❌ | M3 | **`if constexpr`** | S (after B6) | One rule + integration with constexpr eval to drop the dead branch. |
 | ❌ | M4 | **Structured bindings** (`auto [a, b] = ...`) | M | Parser + scope (binds members of an aggregate / tuple-like). |
 | 🟡 | M5 | **`auto` deduction** | M | `auto` parses as a type but isn't deduced. Wire `infer_type` to rewrite the var-decl's type slot after resolving its initializer. |
 | ❌ | M6 | **Designated initializers** (`{.x = 1, .y = 2}`) | S-M | Parse + match against struct fields. |
 | ❌ | M7 | **Attributes** (`[[nodiscard]]`, `[[deprecated]]`, `[[maybe_unused]]`, `[[noreturn]]`) | S | Parse generically; each attribute is its own semantic question. |
-| 🟡 | M8 | **Two-phase lookup** (strict standard) | M | Today's lookup is single-phase with dependent-name retry. Edge cases (POI rules, ADL inside templates) need real two-phase. |
+| 🟡 | M8 | **Two-phase lookup** (strict standard) | M | ADL done for free functions and operators. What remains: phase-1 pre-resolution of non-dependent names at template definition time, post-substitute re-lookup of QualifiedNames through template params (e.g. `T::value_type`), associated classes for hidden-friend ADL, base-class propagation, template-type-arg propagation. |
 | ❌ | M9 | **Member initializer for non-static fields** (`class C { int x = 5; };`) | S | Currently var-decl-shaped; needs class-body acceptance + ctor synthesis. |
 | ❌ | M10 | **`explicit operator T()`** | S | Blocks the implicit-conversion path in `conversion_rank`. |
 
@@ -160,7 +181,7 @@ multi-session slice, **XL** = month-scale.
 | ✅ | S1 | `noexcept` specifier + operator | S | Trailing `noexcept[(expr)]` absorbed by func-decl / func-def. |
 | ✅ | S2 | `alignas` / `alignof` | S | `alignas(N)` strips at decl-prefix and inside class heads; `alignof(T)` shares the `sizeof` rule. |
 | ✅ | S3 | `asm` block | S | `asm("string");` → AsmStmt. |
-| ❌ | S4 | Function-try-block | S | Depends on B5. |
+| ✅ | S4 | Function-try-block | S | Free functions, ctors (with or without mem-init-list), dtors. The `try` keyword between param-list and `:` is now skipped by mem-init-list; try-stmt absorbs the resulting MemInitList as its first child. |
 | ✅ | S5 | `goto` / labels | S | GotoStmt + LabelStmt rules. |
 | ✅ | S6 | `using enum` (C++20) | S | Unified UsingDirective covers `using X;`, `using namespace X;`, `using enum X;`. |
 | ✅ | S7 | Inline namespaces | S | `inline namespace X { … }` recorded on NamespaceDecl via `keyword_id`. |

@@ -42,3 +42,16 @@ bool deduce_template_args(const Node& template_decl,
                            const Scope* scope,
                            SubstitutionMap& out_mapping,
                            std::vector<NodePtr>& owned_storage);
+
+// Function-template partial-ordering ([temp.func.order]). True iff
+// `a` is strictly more specialised than `b` — i.e. b's parameter
+// patterns can match a's parameter types (treating a's template
+// type-params as opaque names), but a's patterns can NOT match b's.
+//
+// Both arguments must be TemplateDecl nodes whose wrapped decl is a
+// FuncDef / FuncDecl. Returns false when the relation is "equally
+// specialised" or "unrelated".
+//
+// Used by the overload picker as a tie-break among template
+// candidates that all rank equally after deduction-and-synth-rank.
+bool is_more_specialized(const Node& a, const Node& b);

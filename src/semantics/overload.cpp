@@ -1,10 +1,13 @@
 #include "semantics/overload.h"
 
 #include "parser/ast.h"
+#include "semantics/adl.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
 #include <memory>
@@ -223,20 +226,71 @@ int user_defined_conversion(const Node& arg_type,
     return kRankIncompat;
 }
 
+// Resolve a class-type-shape node (NameRef / QualifiedName) to its
+// underlying Type Declaration. Used to recognise that `Foo` and
+// `ns::Foo` denote the same type when spelled from different scopes
+// — crucial for ADL where the function's param-type is spelled in
+// the function's namespace and the caller's arg-type is spelled
+// from the call site's scope.
+const Declaration* resolve_class_decl(const Node& t,
+                                       SymbolTable& st,
+                                       const Scope* from) {
+    if (!from) return nullptr;
+    std::vector<std::string_view> path;
+    if (t.kind == NodeKind::NameRef) {
+        path = {t.text};
+    } else if (t.kind == NodeKind::QualifiedName) {
+        path.reserve(t.children.size());
+        for (const auto& c : t.children) {
+            if (c->kind != NodeKind::NameRef) return nullptr;
+            path.push_back(c->text);
+        }
+    } else {
+        return nullptr;
+    }
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = const_cast<Scope*>(from);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return nullptr;
+    for (const Declaration* d : res.candidates) {
+        if (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias) {
+            return d;
+        }
+    }
+    return nullptr;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
-                     SymbolTable& st, const Scope* scope) {
+                     SymbolTable& st, const Scope* scope,
+                     const Scope* param_scope) {
     if (types_equal(arg_type, param_type)) return kRankExact;
     const Node& a = strip_const(arg_type);
     const Node& p = strip_const(param_type);
     if ((&a != &arg_type || &p != &param_type) && types_equal(a, p)) {
         return kRankCvAdjust;
     }
+    // Different spellings, same type: resolve both names through their
+    // scope and compare Declarations. Handles the ADL pattern where the
+    // function param-type `Foo` and the caller's arg-type `ns::Foo`
+    // refer to the same class.
+    if ((a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName)
+        && (p.kind == NodeKind::NameRef || p.kind == NodeKind::QualifiedName)) {
+        const Declaration* da = resolve_class_decl(a, st, scope);
+        const Declaration* dp = resolve_class_decl(p, st, param_scope ? param_scope : scope);
+        if (da && dp && da->ast_node && da->ast_node == dp->ast_node) {
+            // Cv-adjust rank: not "exact" in the structural sense, but
+            // semantically the same type. One step up from incompatible.
+            return kRankCvAdjust;
+        }
+    }
     if (a.kind == NodeKind::PointerType && p.kind == NodeKind::PointerType
         && !a.children.empty() && !p.children.empty()) {
-        return conversion_rank(*a.children[0], *p.children[0], st, scope);
+        return conversion_rank(*a.children[0], *p.children[0], st, scope, param_scope);
     }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
-        return conversion_rank(a, *p.children[0], st, scope);
+        return conversion_rank(a, *p.children[0], st, scope, param_scope);
     }
     if (is_numeric_builtin(a) && is_numeric_builtin(p)) {
         if (is_integral_promotion(a, p) || is_floating_promotion(a, p)) {
@@ -259,12 +313,16 @@ int rank_args_vec(const Declaration& cand,
                    SymbolTable& st,
                    const Scope* scope) {
     int total = 0;
+    // Param types are spelled in the candidate's owning_scope. That's
+    // the right scope to resolve them through for the cross-scope
+    // name-equivalence check inside conversion_rank.
+    const Scope* param_scope = cand.owning_scope;
     for (std::size_t i = 0; i < args.size(); ++i) {
         NodePtr inferred = infer_type(*args[i], st, scope);
         if (!inferred) continue;
         const Node* param_type = param_type_at(cand, static_cast<int>(i));
         if (!param_type) return kRankIncompat;
-        int r = conversion_rank(*inferred, *param_type, st, scope);
+        int r = conversion_rank(*inferred, *param_type, st, scope, param_scope);
         if (r == kRankIncompat) return kRankIncompat;
         total += r;
     }
@@ -282,39 +340,266 @@ int args_total_rank(const Declaration& cand,
     return rank_args_vec(cand, v, st, scope);
 }
 
-// Run the slice-8 rank-and-tie-break selection over a candidate set
-// and an arg vector. Returns the picked Declaration or nullptr if
-// no winner (no candidates, all incompatible, or unresolved tie).
-const Declaration* pick_best(const std::vector<const Declaration*>& functions,
-                              const std::vector<const Node*>& args,
-                              SymbolTable& st,
-                              const Scope* scope) {
-    if (functions.empty()) return nullptr;
-    const int n_args = static_cast<int>(args.size());
-    struct Candidate { const Declaration* decl; int rank; };
-    std::vector<Candidate> survivors;
-    for (const Declaration* d : functions) {
-        if (param_count(*d) != n_args) continue;
-        if (d->is_template) continue;
-        int r = rank_args_vec(*d, args, st, scope);
-        if (r == kRankIncompat) continue;
-        survivors.push_back({d, r});
+// Result of overload picking. Exactly one of `concrete` / `template_decl`
+// is set on success; both null means no winner. Template wins carry the
+// deduced SubstitutionMap and lifetime storage so the caller can
+// materialise the instance via `instantiate_on_demand`.
+//
+// This split contract is the slice-C3 design: the picker analyses
+// candidates and produces a verdict, but does not mutate the symbol
+// table. Materialisation is the caller's responsibility — keeps
+// pick_best pure and side-effect-free.
+struct PickResult {
+    const Declaration* concrete = nullptr;
+    const Declaration* template_decl = nullptr;
+    SubstitutionMap template_mapping;
+    std::vector<NodePtr> mapping_storage;
+};
+
+// Rank a template candidate against an arg vector via deduce + synth
+// + standard rank ladder.
+//
+// On success returns a non-incompat rank and populates `out_mapping`
+// (with backing storage in `out_storage`). On deduction failure or
+// any post-substitution param-incompat returns kRankIncompat and the
+// out-params are unspecified.
+//
+// The synth-and-rank approach: after deduction, for each param we
+// substitute(param_type, mapping) → hypothetical concrete param-type,
+// then call `conversion_rank` against the inferred arg-type. The
+// hypothetical concrete signature lives only on the stack — we never
+// register it in the symbol table.
+int rank_template_candidate(const Declaration& cand,
+                             const std::vector<const Node*>& args,
+                             SymbolTable& st,
+                             const Scope* scope,
+                             SubstitutionMap& out_mapping,
+                             std::vector<NodePtr>& out_storage) {
+    if (!cand.template_decl_node) return kRankIncompat;
+    const Node& template_decl = *cand.template_decl_node;
+    if (template_decl.kind != NodeKind::TemplateDecl) return kRankIncompat;
+    if (template_decl.children.size() < 2) return kRankIncompat;
+    const Node& wrapped = *template_decl.children[1];
+    if (wrapped.kind != NodeKind::FuncDef
+        && wrapped.kind != NodeKind::FuncDecl) return kRankIncompat;
+    if (wrapped.children.size() < 3) return kRankIncompat;
+    const Node& param_list = *wrapped.children[2];
+    if (param_list.kind != NodeKind::ParamList) return kRankIncompat;
+
+    // Wrap the picker's args vector in a synthetic ArgList so
+    // deduce_template_args (which iterates `call_args.children`)
+    // sees the expected shape. The wrapper holds non-owning pointers
+    // — its children get reset before destruction so the picker's
+    // owners stay intact.
+    Node synth_args;
+    synth_args.kind = NodeKind::ArgList;
+    synth_args.children.reserve(args.size());
+    for (const Node* a : args) {
+        // We need NodePtrs in children; build owned holders pointing
+        // at the same data via deep_copy to keep deduce's
+        // `infer_type(*call_args.children[i], …)` happy with a
+        // legitimate Node&. Storage lives on the stack until function
+        // returns — `infer_type` doesn't capture.
+        synth_args.children.push_back(deep_copy(*a));
     }
-    if (survivors.empty()) return nullptr;
-    int best = survivors.front().rank;
-    for (const Candidate& c : survivors) if (c.rank < best) best = c.rank;
-    std::vector<const Declaration*> user_written;
-    std::vector<const Declaration*> specializations;
-    for (const Candidate& c : survivors) {
-        if (c.rank != best) continue;
-        if (c.decl->is_specialization) specializations.push_back(c.decl);
-        else user_written.push_back(c.decl);
+
+    if (!deduce_template_args(template_decl, synth_args, st, scope,
+                               out_mapping, out_storage)) {
+        return kRankIncompat;
     }
-    if (user_written.size() == 1) return user_written.front();
-    if (user_written.empty() && specializations.size() == 1) {
-        return specializations.front();
+
+    // Now synthesise hypothetical param types via substitute(), rank
+    // each against the inferred arg type.
+    std::vector<const Node*> param_decls;
+    for (const auto& c : param_list.children) {
+        if (c->kind == NodeKind::ParamDecl) param_decls.push_back(c.get());
+    }
+    if (param_decls.size() != args.size()) return kRankIncompat;
+
+    const Scope* param_scope = cand.owning_scope;
+    int total = 0;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node& pd = *param_decls[i];
+        if (pd.children.empty()) return kRankIncompat;
+        const Node& pattern = *pd.children[0];
+
+        SubstitutionResult sub = substitute(pattern, out_mapping);
+        if (!sub.ok || !sub.tree) return kRankIncompat;
+
+        NodePtr inferred = infer_type(*args[i], st, scope);
+        if (!inferred) continue;  // can't rank; treat as zero-cost.
+
+        int r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope);
+        if (r == kRankIncompat) return kRankIncompat;
+        total += r;
+
+        // Keep the synthesised tree alive in case caller inspects.
+        out_storage.push_back(std::move(sub.tree));
+    }
+    return total;
+}
+
+// Materialise a PickResult into a concrete Declaration. If the pick
+// is already concrete, returns it as-is. If it's a template win,
+// triggers on-demand instantiation and returns the resulting
+// specialization's Declaration. Returns nullptr on materialisation
+// failure (depth limit, malformed) or when the pick is empty.
+const Declaration* materialise_pick(PickResult& pick,
+                                     SymbolTable& st,
+                                     InstanceRegistry& registry,
+                                     Diagnostics& diagnostics) {
+    if (pick.concrete) return pick.concrete;
+    if (pick.template_decl && pick.template_decl->template_decl_node) {
+        return instantiate_on_demand(
+            *pick.template_decl->template_decl_node,
+            pick.template_mapping,
+            st, registry, diagnostics);
     }
     return nullptr;
+}
+
+// Filter out raw template Declarations from a candidate list. Used by
+// callsites that don't (yet) support member-function or UDL templates
+// — keeps pick_best in concrete-only mode for those paths.
+std::vector<const Declaration*> drop_templates(
+    const std::vector<const Declaration*>& in) {
+    std::vector<const Declaration*> out;
+    out.reserve(in.size());
+    for (const Declaration* d : in) {
+        if (!d->is_template) out.push_back(d);
+    }
+    return out;
+}
+
+// Run the slice-8 rank-and-tie-break selection over a candidate set
+// and an arg vector. Returns a PickResult describing the winner. The
+// caller materialises template wins via `instantiate_on_demand`.
+PickResult pick_best(const std::vector<const Declaration*>& functions,
+                      const std::vector<const Node*>& args,
+                      SymbolTable& st,
+                      const Scope* scope) {
+    PickResult none;
+    if (functions.empty()) return none;
+    const int n_args = static_cast<int>(args.size());
+
+    // Per-candidate scratch: rank for concretes; rank + mapping for
+    // templates. Indexing into `template_state` is by candidate index
+    // in `functions`, so we keep parallel structure here.
+    struct Candidate {
+        const Declaration* decl;
+        int rank;
+        bool is_template;
+        // Template-specific bits — populated only when is_template.
+        SubstitutionMap mapping;
+        std::vector<NodePtr> storage;
+    };
+    std::vector<Candidate> survivors;
+
+    for (const Declaration* d : functions) {
+        if (param_count(*d) != n_args) continue;
+        if (d->is_template) {
+            SubstitutionMap mapping;
+            std::vector<NodePtr> storage;
+            int r = rank_template_candidate(*d, args, st, scope,
+                                             mapping, storage);
+            if (r == kRankIncompat) continue;
+            Candidate c;
+            c.decl = d;
+            c.rank = r;
+            c.is_template = true;
+            c.mapping = std::move(mapping);
+            c.storage = std::move(storage);
+            survivors.push_back(std::move(c));
+        } else {
+            int r = rank_args_vec(*d, args, st, scope);
+            if (r == kRankIncompat) continue;
+            Candidate c;
+            c.decl = d;
+            c.rank = r;
+            c.is_template = false;
+            survivors.push_back(std::move(c));
+        }
+    }
+    if (survivors.empty()) return none;
+    int best = survivors.front().rank;
+    for (const Candidate& c : survivors) if (c.rank < best) best = c.rank;
+
+    // Partition best-rank survivors. Order of preference:
+    //   1) user-written concrete decl (highest priority).
+    //   2) instantiated specialization concrete decl.
+    //   3) raw template — to be materialised by the caller.
+    // The user-written-vs-specialization preference mirrors
+    // slice-7's behaviour. Templates participate as a third tier so
+    // that an explicit non-template overload wins ties cleanly.
+    std::vector<std::size_t> user_written;
+    std::vector<std::size_t> specializations;
+    std::vector<std::size_t> templates;
+    for (std::size_t i = 0; i < survivors.size(); ++i) {
+        if (survivors[i].rank != best) continue;
+        if (survivors[i].is_template) templates.push_back(i);
+        else if (survivors[i].decl->is_specialization) specializations.push_back(i);
+        else user_written.push_back(i);
+    }
+
+    auto make_concrete = [](const Candidate& c) {
+        PickResult r;
+        r.concrete = c.decl;
+        return r;
+    };
+    auto make_template = [](Candidate& c) {
+        PickResult r;
+        r.template_decl = c.decl;
+        r.template_mapping = std::move(c.mapping);
+        r.mapping_storage = std::move(c.storage);
+        return r;
+    };
+
+    if (user_written.size() == 1) {
+        return make_concrete(survivors[user_written.front()]);
+    }
+    if (user_written.empty() && specializations.size() == 1) {
+        return make_concrete(survivors[specializations.front()]);
+    }
+    if (user_written.empty() && specializations.empty()) {
+        if (templates.size() == 1) {
+            return make_template(survivors[templates.front()]);
+        }
+        if (templates.size() > 1) {
+            // Partial-ordering tie-break ([temp.func.order]): pick the
+            // unique most-specialised template. Iterate looking for an
+            // index `i` such that for every other index `j`,
+            // `is_more_specialized(template_i, template_j)` holds.
+            // If exactly one such index exists → winner. Otherwise
+            // truly ambiguous; leave unresolved.
+            std::size_t winner = SIZE_MAX;
+            for (std::size_t a : templates) {
+                const Node* td_a = survivors[a].decl->template_decl_node;
+                if (!td_a) continue;
+                bool dominates_all_others = true;
+                for (std::size_t b : templates) {
+                    if (a == b) continue;
+                    const Node* td_b = survivors[b].decl->template_decl_node;
+                    if (!td_b || !is_more_specialized(*td_a, *td_b)) {
+                        dominates_all_others = false;
+                        break;
+                    }
+                }
+                if (dominates_all_others) {
+                    if (winner != SIZE_MAX) {
+                        // Two templates each dominate everyone else —
+                        // impossible per strict ordering, but bail
+                        // defensively to keep the picker total.
+                        return none;
+                    }
+                    winner = a;
+                }
+            }
+            if (winner != SIZE_MAX) {
+                return make_template(survivors[winner]);
+            }
+        }
+    }
+    return none;
 }
 
 // Filter a raw lookup result to function decls, deduplicating by
@@ -331,26 +616,76 @@ std::vector<const Declaration*> filter_functions(const LookupResult& res) {
     return out;
 }
 
-void resolve_callee(SymbolTable& st, Node& callee, Scope* scope,
+// Dedupe a function-decl list by `ast_node` while preserving order.
+// Used to merge ordinary-lookup and ADL-lookup candidate sets.
+std::vector<const Declaration*> dedupe_by_ast_node(
+    const std::vector<const Declaration*>& a,
+    const std::vector<const Declaration*>& b) {
+    std::vector<const Declaration*> out;
+    std::unordered_set<const Node*> seen;
+    auto push = [&](const Declaration* d) {
+        if (d->ast_node && !seen.insert(d->ast_node).second) return;
+        out.push_back(d);
+    };
+    for (const Declaration* d : a) push(d);
+    for (const Declaration* d : b) push(d);
+    return out;
+}
+
+// True if ADL should fire for an unqualified call. Suppressed when
+// ordinary lookup found a block-scope variable / type / nested-class
+// member that hides namespace-scope functions (then the user clearly
+// meant the local entity, not an ADL-found function).
+bool adl_allowed(const LookupResult& ordinary) {
+    for (const Declaration* d : ordinary.candidates) {
+        if (d->kind == DeclKind::Function) continue;
+        if (!d->owning_scope) continue;
+        ScopeKind k = d->owning_scope->kind;
+        if (k == ScopeKind::Block || k == ScopeKind::Function
+            || k == ScopeKind::Class) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void resolve_callee(SymbolTable& st,
+                     InstanceRegistry& registry,
+                     Diagnostics& diagnostics,
+                     Node& callee, Scope* scope,
                      const Node& args) {
     auto path = callee_path(callee);
     if (path.empty()) return;
 
     LookupRequest req;
-    req.path = std::move(path);
+    req.path = path;
     req.from_scope = scope;
     req.kind = LookupKind::Ordinary;
     LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return;
     auto functions = filter_functions(res);
-    if (functions.empty()) return;
 
+    // Collect args once — both ADL and the picker need them.
     std::vector<const Node*> args_v;
     if (args.kind == NodeKind::ArgList) {
         args_v.reserve(args.children.size());
         for (const auto& c : args.children) args_v.push_back(c.get());
     }
-    if (const Declaration* picked = pick_best(functions, args_v, st, scope)) {
+
+    // Argument-dependent lookup: only for unqualified callees, and
+    // only when ordinary lookup didn't surface a hiding local. We
+    // extend (never replace) the candidate set, so passing through
+    // both sources and deduping by ast_node is the safe merge.
+    if (path.size() == 1 && adl_allowed(res)) {
+        auto ns = associated_namespaces(args_v, st, scope);
+        auto adl = adl_lookup_functions(path[0], ns);
+        if (!adl.empty()) {
+            functions = dedupe_by_ast_node(functions, adl);
+        }
+    }
+
+    if (functions.empty()) return;
+    PickResult pick = pick_best(functions, args_v, st, scope);
+    if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
         callee.resolved_decl = picked;
     }
 }
@@ -414,8 +749,13 @@ void resolve_member_call(SymbolTable& st, Node& member_access, Scope* scope,
         args_v.reserve(args.children.size());
         for (const auto& c : args.children) args_v.push_back(c.get());
     }
-    if (const Declaration* picked = pick_best(member_fns, args_v, st, scope)) {
-        method.resolved_decl = picked;
+    // Member-function templates aren't materialised on demand from
+    // this path yet; drop them so pick_best stays concrete-only here.
+    member_fns = drop_templates(member_fns);
+    if (member_fns.empty()) return;
+    PickResult pick = pick_best(member_fns, args_v, st, scope);
+    if (pick.concrete) {
+        method.resolved_decl = pick.concrete;
     }
 }
 
@@ -496,8 +836,12 @@ const Declaration* try_member_operator(SymbolTable& st,
         member_fns.push_back(d);
     }
     if (member_fns.empty()) return nullptr;
+    // Member-operator templates not handled here yet; concrete-only.
+    member_fns = drop_templates(member_fns);
+    if (member_fns.empty()) return nullptr;
     std::vector<const Node*> explicit_args(args.begin() + 1, args.end());
-    return pick_best(member_fns, explicit_args, st, scope);
+    PickResult pick = pick_best(member_fns, explicit_args, st, scope);
+    return pick.concrete;
 }
 
 // Resolve an operator-shaped node (BinaryOp / UnaryOp /
@@ -507,7 +851,10 @@ const Declaration* try_member_operator(SymbolTable& st,
 // declarations; the member form is preferred when both yield a
 // viable unique candidate (matching the C++ convention that
 // member operators "own" the receiver type).
-void resolve_operator(SymbolTable& st, Node& op_node, Scope* scope,
+void resolve_operator(SymbolTable& st,
+                       InstanceRegistry& registry,
+                       Diagnostics& diagnostics,
+                       Node& op_node, Scope* scope,
                        const std::vector<const Node*>& args,
                        std::string_view name) {
     if (name.empty()) return;
@@ -522,10 +869,24 @@ void resolve_operator(SymbolTable& st, Node& op_node, Scope* scope,
     req.from_scope = scope;
     req.kind = LookupKind::Ordinary;
     LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return;
     auto functions = filter_functions(res);
+
+    // ADL for free operators: `a + b` may find `operator+` in the
+    // namespace of `a` or `b`. Same merge-and-dedupe approach as the
+    // call-site path. Operators are always unqualified at the call
+    // site (no `ns::operator+` syntax), so the qualification-suppression
+    // check used by resolve_callee doesn't apply here.
+    if (adl_allowed(res)) {
+        auto ns = associated_namespaces(args, st, scope);
+        auto adl = adl_lookup_functions(name, ns);
+        if (!adl.empty()) {
+            functions = dedupe_by_ast_node(functions, adl);
+        }
+    }
+
     if (functions.empty()) return;
-    if (const Declaration* picked = pick_best(functions, args, st, scope)) {
+    PickResult pick = pick_best(functions, args, st, scope);
+    if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
         op_node.resolved_decl = picked;
     }
 }
@@ -545,16 +906,23 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     if (!res.found_any() || res.is_ambiguous) return;
     auto functions = filter_functions(res);
     if (functions.empty()) return;
+    // UDL templates aren't materialised on demand here; concrete-only.
+    functions = drop_templates(functions);
+    if (functions.empty()) return;
     // Synthetic argument: the literal itself. The UDL operator's
     // single parameter is normally the closest builtin type for the
     // literal kind (unsigned long long, long double, const char*).
     std::vector<const Node*> args = {&lit};
-    if (const Declaration* picked = pick_best(functions, args, st, scope)) {
-        lit.resolved_decl = picked;
+    PickResult pick = pick_best(functions, args, st, scope);
+    if (pick.concrete) {
+        lit.resolved_decl = pick.concrete;
     }
 }
 
-void walk(SymbolTable& st, Node& node, Scope* current) {
+void walk(SymbolTable& st,
+          InstanceRegistry& registry,
+          Diagnostics& diagnostics,
+          Node& node, Scope* current) {
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
 
@@ -562,7 +930,7 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     // (`a << b << c`) and nested calls have inner `resolved_decl`
     // available when `infer_type` queries the outer's operands.
     for (auto& c : node.children) {
-        walk(st, *c, here);
+        walk(st, registry, diagnostics, *c, here);
     }
 
     // UDLs: any literal kind may carry a `ud_suffix`.
@@ -588,7 +956,7 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
                 node.resolved_decl = callee.children[1]->resolved_decl;
             }
         } else {
-            resolve_callee(st, callee, here, args);
+            resolve_callee(st, registry, diagnostics, callee, here, args);
             if (callee.resolved_decl) {
                 node.resolved_decl = callee.resolved_decl;
             }
@@ -597,10 +965,12 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
         std::vector<const Node*> args = {
             node.children[0].get(), node.children[1].get()
         };
-        resolve_operator(st, node, here, args, op_name_for_punct(node.punct_id));
+        resolve_operator(st, registry, diagnostics, node, here, args,
+                          op_name_for_punct(node.punct_id));
     } else if (node.kind == NodeKind::UnaryOp && node.children.size() == 1) {
         std::vector<const Node*> args = {node.children[0].get()};
-        resolve_operator(st, node, here, args, op_name_for_punct(node.punct_id));
+        resolve_operator(st, registry, diagnostics, node, here, args,
+                          op_name_for_punct(node.punct_id));
     } else if (node.kind == NodeKind::PostfixUnaryOp
                 && node.children.size() == 1) {
         // C++ postfix `a++` / `a--` carry a dummy `int` parameter
@@ -610,18 +980,35 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
         Node dummy;
         dummy.kind = NodeKind::IntegerLit;
         std::vector<const Node*> args = {node.children[0].get(), &dummy};
-        resolve_operator(st, node, here, args, op_name_for_punct(node.punct_id));
+        resolve_operator(st, registry, diagnostics, node, here, args,
+                          op_name_for_punct(node.punct_id));
     } else if (node.kind == NodeKind::SubscriptExpr
                 && node.children.size() == 2) {
         std::vector<const Node*> args = {
             node.children[0].get(), node.children[1].get()
         };
-        resolve_operator(st, node, here, args, "operator[]");
+        resolve_operator(st, registry, diagnostics, node, here, args, "operator[]");
     }
 }
 
 }  // namespace
 
-void resolve_overloads(SymbolTable& st, Node& root) {
-    walk(st, root, &st.root());
+void resolve_overloads(SymbolTable& st,
+                       InstanceRegistry& registry,
+                       Diagnostics& diagnostics,
+                       Node& root) {
+    walk(st, registry, diagnostics, root, &st.root());
+    // Also walk every materialised instance's body so calls *inside*
+    // template bodies (e.g. `describe(x)` inside an instantiated
+    // `run<T>`) get their callee resolved. The picker may itself
+    // create new instances during this walk; we iterate by index so
+    // newly-appended entries get visited too.
+    const auto& entries = registry.entries();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& entry = entries[i];
+        if (entry->pruned || !entry->tree) continue;
+        Scope* tree_scope = st.scope_for(entry->tree.get());
+        walk(st, registry, diagnostics, *entry->tree,
+              tree_scope ? tree_scope : &st.root());
+    }
 }

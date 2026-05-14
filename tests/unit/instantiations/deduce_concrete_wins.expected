@@ -36,15 +36,3 @@
           (ArgList
             (IntegerLit 5)))))))
 
-== Instance: f<int> ==
-(FuncDef
-  (BuiltinType int)
-  (NameRef f<int>)
-  (ParamList
-    (ParamDecl
-      (BuiltinType int)
-      (NameRef x)))
-  (Block
-    (ReturnStmt
-      (NameRef x))))
-

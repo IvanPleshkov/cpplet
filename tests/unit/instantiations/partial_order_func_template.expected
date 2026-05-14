@@ -1,0 +1,88 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (NameRef T dependent))
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 2)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (PointerType
+              (NameRef T dependent)))
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 3)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n)
+        (IntegerLit 0))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (UnaryOp &
+          (NameRef n)))
+      (VarDecl
+        (PointerType
+          (PointerType
+            (BuiltinType int)))
+        (NameRef pp)
+        (UnaryOp &
+          (NameRef p)))
+      (ReturnStmt
+        (CallExpr -> f@3:22
+          (NameRef f -> f@3:22)
+          (ArgList
+            (NameRef pp)))))))
+
+== Instance: f<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef f<int>)
+  (ParamList
+    (ParamDecl
+      (PointerType
+        (PointerType
+          (BuiltinType int)))
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 3))))
+

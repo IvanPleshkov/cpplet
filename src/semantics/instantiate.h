@@ -1,6 +1,7 @@
 #pragma once
 
 #include "parser/ast.h"
+#include "semantics/substitute.h"
 
 #include <iosfwd>
 #include <memory>
@@ -26,8 +27,12 @@ struct Instance {
     // The substituted AST subtree (FuncDef / ClassDecl / FuncDecl).
     NodePtr tree;
     // The Declaration the instantiator added to the symbol table.
-    // Null when `pruned` is true.
+    // Null when `pruned` is true. `decl` is the mangled-name entry
+    // (e.g. `identity<int>`); `bare_name_alias` mirrors it under the
+    // template's bare name (`identity`) so unqualified calls resolve
+    // to a user-friendly name in dumps.
     Declaration* decl = nullptr;
+    Declaration* bare_name_alias = nullptr;
     // Depth at which this instance was created. Top-level requests are
     // depth 1.
     int depth = 0;
@@ -84,3 +89,30 @@ int instantiate_all(SymbolTable& st,
 // by SFINAE-shape detection. The pruned trees ARE printed so the
 // reader can see why substitution failed.
 void print_instances(const InstanceRegistry& registry, std::ostream& out);
+
+// On-demand materialisation of a single template instance from a
+// known (TemplateDecl, SubstitutionMap). Returns the concrete
+// Declaration registered in the symbol table, or nullptr if
+// substitution was malformed / pruned. Idempotent: a repeated call
+// with the same canonical spelling returns the previously-cached
+// Declaration.
+//
+// Used by the overload picker (slice-C3) to materialise a template
+// candidate after it wins overload resolution. The instantiator's
+// batch path (`instantiate_all`) uses the same materialisation
+// internally — both paths produce identical Instance / Declaration
+// shapes.
+//
+// This call does NOT transitively materialise nested template
+// references in the new instance's body. The caller may receive a
+// Declaration whose body contains as-yet-unresolved TemplateIds /
+// implicit-deduction calls; orchestration of transitive
+// instantiation is the caller's responsibility.
+Declaration* instantiate_on_demand(
+    const Node& template_decl,
+    const SubstitutionMap& mapping,
+    SymbolTable& st,
+    InstanceRegistry& registry,
+    Diagnostics& diagnostics,
+    int depth = 1,
+    int max_depth = 1024);

@@ -1,0 +1,15 @@
+class Error {};
+class Specific {};
+
+int run() {
+    try {
+        throw Specific();
+    } catch (const Specific& s) {
+        return 1;
+    } catch (const Error&) {
+        return 2;
+    } catch (...) {
+        return 99;
+    }
+    return 0;
+}

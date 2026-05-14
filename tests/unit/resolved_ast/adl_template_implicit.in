@@ -1,0 +1,10 @@
+namespace ns {
+    struct Foo {};
+    template<typename T>
+    int describe(T x) { return 0; }
+}
+
+int main() {
+    ns::Foo f;
+    return describe(f);
+}

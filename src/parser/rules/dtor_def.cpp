@@ -19,7 +19,8 @@ public:
         if (!is_punct(tilde, PunctuatorId::Tilde)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_func_param_paren(pg)) return {};
-        if (!b || b->kind != NodeKind::Block) return {};
+        // Function-try-block on a destructor.
+        if (!b || (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt)) return {};
 
         auto rep = fresh(NodeKind::DtorDef, *tilde, *b);
         rep->children.push_back(std::move(p.children[i + 1]));

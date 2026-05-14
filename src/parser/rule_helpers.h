@@ -39,6 +39,7 @@ inline bool is_expr_kind(NodeKind k) {
         case NodeKind::TemplateId:
         case NodeKind::InitList:
         case NodeKind::RequiresExpr:
+        case NodeKind::ThrowExpr:
         // Treat Ambiguous as an Expr so outer rules (return-stmt,
         // var-decl, …) can carry it upward until the resolver collapses
         // it.
@@ -114,6 +115,7 @@ inline bool is_stmt_kind(NodeKind k) {
         case NodeKind::GotoStmt:
         case NodeKind::LabelStmt:
         case NodeKind::AsmStmt:
+        case NodeKind::TryStmt:
         case NodeKind::Block:
             return true;
         default:

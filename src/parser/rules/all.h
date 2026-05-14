@@ -91,5 +91,8 @@ RulePtr make_using_alias_rule();
 RulePtr make_using_directive_rule();
 RulePtr make_concept_decl_rule();
 RulePtr make_requires_expr_rule();
+RulePtr make_catch_clause_rule();
+RulePtr make_try_stmt_rule();
+RulePtr make_throw_expr_rule();
 RulePtr make_enum_decl_rule();
 RulePtr make_namespace_decl_rule();

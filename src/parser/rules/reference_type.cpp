@@ -136,6 +136,9 @@ public:
                 if (is_expr_kind(prev->kind)) return {};
                 if (prev->kind == NodeKind::TokenPunct
                     && op_precedence(prev->punct_id) > 0) return {};
+                // Mirror pointer-type: defer when an unfolded qualified-
+                // name's `::` is sitting just left of the type slot.
+                if (is_punct(prev, PunctuatorId::ScopeResolution)) return {};
             }
         }
 

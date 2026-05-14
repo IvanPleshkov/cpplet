@@ -1,0 +1,67 @@
+(Root
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (ClassDecl struct
+        (NameRef Foo)
+        (ClassBody struct))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef describe)
+        (ParamList
+          (ParamDecl
+            (NameRef Foo)
+            (NameRef f)))
+        (Block
+          (ReturnStmt
+            (IntegerLit 1))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef run)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (CallExpr
+            (NameRef describe)
+            (ArgList
+              (NameRef x)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (QualifiedName
+          (NameRef ns)
+          (NameRef Foo))
+        (NameRef f))
+      (ReturnStmt
+        (CallExpr -> run@7:1
+          (NameRef run -> run@7:1)
+          (ArgList
+            (NameRef f)))))))
+
+== Instance: run<ns::Foo> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef run<ns::Foo>)
+  (ParamList
+    (ParamDecl
+      (QualifiedName
+        (NameRef ns)
+        (NameRef Foo))
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (CallExpr -> describe@3:5
+        (NameRef describe -> describe@3:5)
+        (ArgList
+          (NameRef x))))))
+

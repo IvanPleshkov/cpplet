@@ -1,0 +1,13 @@
+namespace ns {
+    class Foo {};
+    int by_ref(Foo& f) { return 1; }
+    int by_ptr(Foo* p) { return 2; }
+}
+
+int main() {
+    ns::Foo f;
+    ns::Foo* p;
+    by_ref(f);
+    by_ptr(p);
+    return 0;
+}

@@ -194,17 +194,6 @@ void scan_for_requests(const Node& n,
     }
 }
 
-// Get the callee path name (or empty if not a NameRef / QualifiedName).
-std::string_view callee_name_of(const Node& callee) {
-    if (callee.kind == NodeKind::NameRef) return callee.text;
-    if (callee.kind == NodeKind::QualifiedName
-        && !callee.children.empty()
-        && callee.children.back()->kind == NodeKind::NameRef) {
-        return callee.children.back()->text;
-    }
-    return {};
-}
-
 // Synthesize a `TemplateId(NameRef(template-name), TemplateArgList(deduced-args))`
 // node from a successful deduction.  The new node's children own
 // deep-copies of the deduced types; the template name is taken from
@@ -219,6 +208,11 @@ NodePtr synth_template_id(const Node& template_decl,
         if (wrapped.children.size() >= 2
             && wrapped.children[1]->kind == NodeKind::NameRef) {
             tmpl_name_node = wrapped.children[1].get();
+        }
+    } else if (wrapped.kind == NodeKind::ClassDecl) {
+        if (!wrapped.children.empty()
+            && wrapped.children[0]->kind == NodeKind::NameRef) {
+            tmpl_name_node = wrapped.children[0].get();
         }
     }
     if (!tmpl_name_node) return nullptr;
@@ -259,53 +253,6 @@ NodePtr synth_template_id(const Node& template_decl,
     return tid;
 }
 
-// Scan `n` for `CallExpr` nodes whose callee names a template; for
-// each, attempt slice-7 deduction. On success, push a request keyed
-// on a freshly synthesised TemplateId. Uses the SymbolTable for
-// scope-aware lookup inside `infer_type`.
-void scan_calls_for_deduction(
-        Node& n,
-        const std::unordered_map<std::string_view, const Node*>& templates,
-        SymbolTable& st,
-        Scope* current,
-        int depth,
-        std::deque<Request>& queue) {
-    Scope* here = current;
-    if (Scope* s = st.scope_for(&n)) here = s;
-
-    if (n.kind == NodeKind::CallExpr && n.children.size() >= 2) {
-        const Node& callee = *n.children[0];
-        // The slice-7 deducer only fires on the bare NameRef /
-        // QualifiedName callee shapes — TemplateId callees already
-        // have explicit args and go through `scan_for_requests`.
-        if (callee.kind == NodeKind::NameRef
-            || callee.kind == NodeKind::QualifiedName) {
-            const std::string_view nm = callee_name_of(callee);
-            auto it = templates.find(nm);
-            if (it != templates.end()) {
-                const Node& args = *n.children[1];
-                SubstitutionMap mapping;
-                std::vector<NodePtr> owned;
-                if (deduce_template_args(*it->second, args, st, here,
-                                          mapping, owned)) {
-                    NodePtr tid = synth_template_id(*it->second, mapping);
-                    if (tid) {
-                        Request req;
-                        req.template_decl = it->second;
-                        req.template_id = tid.get();
-                        req.owned_template_id = std::move(tid);
-                        req.depth = depth;
-                        queue.push_back(std::move(req));
-                    }
-                }
-            }
-        }
-    }
-    for (auto& c : n.children) {
-        scan_calls_for_deduction(*c, templates, st, here, depth, queue);
-    }
-}
-
 }  // namespace
 
 const Instance* InstanceRegistry::find(std::string_view canonical_name) const {
@@ -326,6 +273,145 @@ Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth) {
     return raw;
 }
 
+namespace {
+
+// Single-instance materialisation: substitute, register, alias. Does
+// NOT scan the new instance body for nested instantiations — that's
+// the caller's job. Returns the materialised Instance (which the
+// caller can inspect for pruning / Declaration / tree), or nullptr
+// on depth-overflow / mapping-malformed / cache-hit-not-real-decl.
+Instance* materialize_one(const Node& template_decl,
+                          const SubstitutionMap& mapping,
+                          SymbolTable& st,
+                          InstanceRegistry& registry,
+                          Diagnostics& diagnostics,
+                          int depth,
+                          int max_depth) {
+    if (depth > max_depth) {
+        diagnostics.error({},
+            "instantiation depth exceeded (max=" + std::to_string(max_depth)
+            + "); aborting expansion of further requests in this chain");
+        return nullptr;
+    }
+    if (template_decl.children.size() < 2) return nullptr;
+
+    // Compute canonical name via a synthesised TemplateId mirror of
+    // the mapping so naming is stable regardless of whether the
+    // request came from an explicit `f<T>` or implicit deduction.
+    NodePtr synth = synth_template_id(template_decl, mapping);
+    if (!synth) return nullptr;
+    std::string canonical;
+    spell(*synth, canonical);
+    if (Instance* existing = const_cast<Instance*>(registry.find(canonical))) {
+        return existing;
+    }
+
+    SubstitutionResult sub_result =
+        substitute(*template_decl.children[1], mapping);
+    Instance* inst = registry.add(std::move(canonical),
+                                   std::move(sub_result.tree),
+                                   depth);
+
+    // SFINAE-shape failure. Keep the instance entry so the dump can
+    // show the ill-formed tree, but don't register a Declaration,
+    // don't build scopes, don't rescan.
+    if (!sub_result.ok) {
+        inst->pruned = true;
+        diagnostics.note({},
+            "instantiation pruned: " + inst->name
+            + " (substitution failure in immediate context)");
+        return inst;
+    }
+
+    // The outer scope is the same scope the original TemplateDecl
+    // lived in — for this slice templates live at file scope (Root).
+    // When templates appear inside a namespace, the instance should
+    // land in the same namespace; deferred.
+    Scope* outer = &st.root();
+
+    // Rename the wrapped declaration's NameRef to the canonical
+    // mangled name BEFORE handing it to the scope builder. The
+    // visitor will then register the Declaration under the right
+    // (mangled) name and create the Function / Class scope as a
+    // child of `outer`. The `text` view points into the Instance's
+    // owned `name` string, so the lifetime is tied to the registry.
+    Node* name_node = nullptr;
+    const NodeKind wk = inst->tree->kind;
+    if (wk == NodeKind::FuncDef || wk == NodeKind::FuncDecl) {
+        if (inst->tree->children.size() >= 2
+            && inst->tree->children[1]->kind == NodeKind::NameRef) {
+            name_node = inst->tree->children[1].get();
+        }
+    } else if (wk == NodeKind::ClassDecl) {
+        if (!inst->tree->children.empty()
+            && inst->tree->children[0]->kind == NodeKind::NameRef) {
+            name_node = inst->tree->children[0].get();
+        }
+    }
+    if (name_node) {
+        name_node->text = std::string_view(inst->name);
+    }
+
+    register_declaration(st, *inst->tree, outer);
+
+    // Recover the freshly-added Declaration so the Instance has a
+    // back-pointer. find_direct returns the per-name overload set;
+    // the last entry is the one we just added.
+    if (const auto* hit = outer->find_direct(std::string_view(inst->name));
+            hit && !hit->empty()) {
+        inst->decl = hit->back();
+        // Mark the instance Decl as a specialization so the slice-7
+        // overload picker can prefer user-written concrete decls
+        // over auto-generated ones on a tie.
+        inst->decl->is_specialization = true;
+    }
+
+    // Expose the instance under the bare template name too so an
+    // `f(x)` call (which looks up `f`, not `f<int>`) finds the
+    // deduced specialization in its candidate set. The alias Decl
+    // shares the instance's `ast_node` so dedup-by-ast_node logic
+    // in the picker still works.
+    const Node& wrapped_orig = *template_decl.children[1];
+    std::string_view bare_name;
+    if (wrapped_orig.kind == NodeKind::FuncDef
+        || wrapped_orig.kind == NodeKind::FuncDecl) {
+        if (wrapped_orig.children.size() >= 2
+            && wrapped_orig.children[1]->kind == NodeKind::NameRef) {
+            bare_name = wrapped_orig.children[1]->text;
+        }
+    } else if (wrapped_orig.kind == NodeKind::ClassDecl) {
+        if (!wrapped_orig.children.empty()
+            && wrapped_orig.children[0]->kind == NodeKind::NameRef) {
+            bare_name = wrapped_orig.children[0]->text;
+        }
+    }
+    if (!bare_name.empty() && bare_name != std::string_view(inst->name)) {
+        DeclKind dk = DeclKind::Variable;
+        if (wrapped_orig.kind == NodeKind::FuncDef
+            || wrapped_orig.kind == NodeKind::FuncDecl) {
+            dk = DeclKind::Function;
+        } else if (wrapped_orig.kind == NodeKind::ClassDecl) {
+            dk = DeclKind::Type;
+        }
+        Declaration* alias = st.make_declaration(bare_name, dk,
+                                                 outer, inst->tree.get());
+        alias->is_specialization = true;
+        alias->location = inst->tree->start_loc;
+        inst->bare_name_alias = alias;
+    }
+
+    // Resolve any Ambiguous and re-mark dependent inside the instance.
+    // Usually a no-op (substituted args are concrete) but matters when
+    // the args themselves contained dependent shapes the outer
+    // template's resolver hadn't seen.
+    resolve_ambiguous(st, *inst->tree);
+    mark_dependent_names(st, *inst->tree);
+
+    return inst;
+}
+
+}  // namespace
+
 int instantiate_all(SymbolTable& st,
                     InstanceRegistry& registry,
                     Diagnostics& diagnostics,
@@ -335,150 +421,60 @@ int instantiate_all(SymbolTable& st,
     collect_templates(root, templates);
 
     std::deque<Request> queue;
+    // Only explicit-TemplateId requests are pre-materialised here.
+    // Implicit deduction from `f(args)` calls is handled later by the
+    // C3 overload picker through `instantiate_on_demand`, so partial-
+    // ordering tie-breaks across overloaded function templates work
+    // uniformly (an earlier batch-pass version pre-picked one template
+    // by name and hid the rest from the picker).
     scan_for_requests(root, templates, /*depth=*/1, queue);
-    scan_calls_for_deduction(root, templates, st, &st.root(),
-                              /*depth=*/1, queue);
 
     int created = 0;
     while (!queue.empty()) {
         Request req = std::move(queue.front());
         queue.pop_front();
 
-        if (req.depth > max_depth) {
-            diagnostics.error({},
-                "instantiation depth exceeded (max=" + std::to_string(max_depth)
-                + "); aborting expansion of further requests in this chain");
-            continue;
-        }
-
-        std::string canonical;
-        spell(*req.template_id, canonical);
-        if (registry.find(canonical)) continue;  // cache hit
-
         SubstitutionMap mapping;
         if (!build_mapping(*req.template_decl, *req.template_id, mapping)) {
-            // Malformed request — count mismatch, etc. Silent skip;
-            // the dump still emits the original AST.
+            // Malformed request — count mismatch, etc. Silent skip.
             continue;
         }
 
-        SubstitutionResult sub_result =
-            substitute(*req.template_decl->children[1], mapping);
-        Instance* inst = registry.add(std::move(canonical),
-                                       std::move(sub_result.tree),
-                                       req.depth);
+        Instance* inst = materialize_one(*req.template_decl, mapping, st,
+                                          registry, diagnostics,
+                                          req.depth, max_depth);
+        if (!inst) continue;
         ++created;
+        if (inst->pruned) continue;
 
-        // Slice 6: SFINAE-shape failure. Keep the instance entry so
-        // the dump can show the ill-formed tree, but don't register
-        // it as a Declaration, don't build scopes for it, and don't
-        // rescan it for nested template-ids. A `note` diagnostic
-        // tells the reader the candidate was pruned.
-        if (!sub_result.ok) {
-            inst->pruned = true;
-            diagnostics.note({},
-                "instantiation pruned: " + inst->name
-                + " (substitution failure in immediate context)");
-            continue;
-        }
-
-        // The outer scope is the same scope the original TemplateDecl
-        // lived in — for this slice templates live at file scope (Root).
-        // When templates appear inside a namespace, the instance should
-        // land in the same namespace; deferred.
-        Scope* outer = &st.root();
-
-        // Rename the wrapped declaration's NameRef to the canonical
-        // mangled name BEFORE handing it to the scope builder. The
-        // visitor will then register the Declaration under the right
-        // (mangled) name and create the Function / Class scope as a
-        // child of `outer`. The `text` view points into the Instance's
-        // owned `name` string, so the lifetime is tied to the registry.
-        Node* name_node = nullptr;
-        const NodeKind wk = inst->tree->kind;
-        if (wk == NodeKind::FuncDef || wk == NodeKind::FuncDecl) {
-            if (inst->tree->children.size() >= 2
-                && inst->tree->children[1]->kind == NodeKind::NameRef) {
-                name_node = inst->tree->children[1].get();
-            }
-        } else if (wk == NodeKind::ClassDecl) {
-            if (!inst->tree->children.empty()
-                && inst->tree->children[0]->kind == NodeKind::NameRef) {
-                name_node = inst->tree->children[0].get();
-            }
-        }
-        if (name_node) {
-            name_node->text = std::string_view(inst->name);
-        }
-
-        register_declaration(st, *inst->tree, outer);
-
-        // Recover the freshly-added Declaration so the Instance has a
-        // back-pointer. find_direct returns the per-name overload set;
-        // the last entry is the one we just added.
-        if (const auto* hit = outer->find_direct(std::string_view(inst->name));
-                hit && !hit->empty()) {
-            inst->decl = hit->back();
-            // Mark the instance Decl as a specialization so the slice-7
-            // overload picker can prefer user-written concrete decls
-            // over auto-generated ones on a tie.
-            inst->decl->is_specialization = true;
-        }
-
-        // Slice-7: also expose the instance under the bare template
-        // name so an `f(x)` call (which looks up `f`, not `f<int>`)
-        // finds the deduced specialization in its candidate set.
-        // The alias Decl shares the instance's `ast_node` so the
-        // slice-5 dedup-by-ast_node logic still works.
-        const Node& wrapped_orig = *req.template_decl->children[1];
-        std::string_view bare_name;
-        if (wrapped_orig.kind == NodeKind::FuncDef
-            || wrapped_orig.kind == NodeKind::FuncDecl) {
-            if (wrapped_orig.children.size() >= 2
-                && wrapped_orig.children[1]->kind == NodeKind::NameRef) {
-                bare_name = wrapped_orig.children[1]->text;
-            }
-        } else if (wrapped_orig.kind == NodeKind::ClassDecl) {
-            if (!wrapped_orig.children.empty()
-                && wrapped_orig.children[0]->kind == NodeKind::NameRef) {
-                bare_name = wrapped_orig.children[0]->text;
-            }
-        }
-        if (!bare_name.empty() && bare_name != std::string_view(inst->name)) {
-            DeclKind dk = DeclKind::Variable;
-            if (wrapped_orig.kind == NodeKind::FuncDef
-                || wrapped_orig.kind == NodeKind::FuncDecl) {
-                dk = DeclKind::Function;
-            } else if (wrapped_orig.kind == NodeKind::ClassDecl) {
-                dk = DeclKind::Type;
-            }
-            Declaration* alias = st.make_declaration(bare_name, dk,
-                                                     outer, inst->tree.get());
-            alias->is_specialization = true;
-            alias->location = inst->tree->start_loc;
-        }
-
-        // Resolve any Ambiguous and re-mark dependent inside the
-        // instance. Usually a no-op (substituted args are concrete)
-        // but matters when the args themselves contained dependent
-        // shapes the outer template's resolver hadn't seen.
-        resolve_ambiguous(st, *inst->tree);
-        mark_dependent_names(st, *inst->tree);
-
-        // Rescan the substituted subtree for nested TemplateIds —
-        // those become the next round of requests at depth+1.
+        // Rescan the substituted subtree for nested explicit TemplateIds.
+        // Implicit-deduction calls inside the body are handled by the
+        // C3 picker when resolve_overloads walks this instance.
         scan_for_requests(*inst->tree, templates, req.depth + 1, queue);
-        // Also rescan for deduction-driven calls so a templated
-        // body using `g(x)` (where `g` is itself a template) gets
-        // its instances queued.
-        scan_calls_for_deduction(*inst->tree, templates, st,
-                                  st.scope_for(inst->tree.get())
-                                      ? st.scope_for(inst->tree.get())
-                                      : outer,
-                                  req.depth + 1, queue);
     }
 
     return created;
+}
+
+Declaration* instantiate_on_demand(const Node& template_decl,
+                                    const SubstitutionMap& mapping,
+                                    SymbolTable& st,
+                                    InstanceRegistry& registry,
+                                    Diagnostics& diagnostics,
+                                    int depth,
+                                    int max_depth) {
+    Instance* inst = materialize_one(template_decl, mapping, st,
+                                      registry, diagnostics,
+                                      depth, max_depth);
+    if (!inst) return nullptr;
+    if (inst->pruned) return nullptr;
+    // Prefer the bare-name alias for resolved_decl annotation — it
+    // reads more naturally in dumps (`identity` instead of
+    // `identity<int>`) and matches the spelling users wrote. Fall
+    // back to the mangled Decl when no alias exists (e.g. a template
+    // whose bare name equals its mangled name).
+    if (inst->bare_name_alias) return inst->bare_name_alias;
+    return inst->decl;
 }
 
 void print_instances(const InstanceRegistry& registry, std::ostream& out) {

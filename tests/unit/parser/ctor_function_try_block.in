@@ -1,0 +1,8 @@
+struct Resource {
+    int x;
+    int y;
+    Resource(int v, int w) try : x(v), y(w) {
+    } catch (...) {
+        x = -1;
+    }
+};

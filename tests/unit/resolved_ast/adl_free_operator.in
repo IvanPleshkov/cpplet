@@ -1,0 +1,14 @@
+namespace ns {
+    class Vec {
+    public:
+        int x;
+    };
+    Vec operator+(Vec a, Vec b) { return a; }
+}
+
+int main() {
+    ns::Vec u;
+    ns::Vec v;
+    ns::Vec w = u + v;
+    return w.x;
+}

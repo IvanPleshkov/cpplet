@@ -1,0 +1,42 @@
+(Root
+  (ClassDecl class
+    (NameRef Error)
+    (ClassBody class))
+  (ClassDecl class
+    (NameRef Specific)
+    (ClassBody class))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef run)
+    (ParamList)
+    (Block
+      (TryStmt
+        (Block
+          (ExprStmt
+            (ThrowExpr
+              (CallExpr
+                (NameRef Specific)
+                (ArgList)))))
+        (CatchClause
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Specific)))
+            (NameRef s))
+          (Block
+            (ReturnStmt
+              (IntegerLit 1))))
+        (CatchClause
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Error))))
+          (Block
+            (ReturnStmt
+              (IntegerLit 2))))
+        (CatchClause ...
+          (Block
+            (ReturnStmt
+              (IntegerLit 99)))))
+      (ReturnStmt
+        (IntegerLit 0)))))

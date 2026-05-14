@@ -333,3 +333,78 @@ bool types_equal(const Node& a, const Node& b) {
     }
     return true;
 }
+
+namespace {
+
+// Extract the parameter-type list and the set of template-type-param
+// names from a TemplateDecl wrapping a FuncDef / FuncDecl. Returns
+// false when the shape is not what we expect (non-template, class
+// template, malformed). On success, `out_param_types` points into
+// the source AST (lifetime = the TemplateDecl's).
+bool extract_function_template_shape(
+    const Node& template_decl,
+    std::vector<const Node*>& out_param_types,
+    std::unordered_set<std::string_view>& out_type_param_names) {
+    if (template_decl.kind != NodeKind::TemplateDecl) return false;
+    if (template_decl.children.size() < 2) return false;
+    const Node& params = *template_decl.children[0];
+    const Node& wrapped = *template_decl.children[1];
+    if (params.kind != NodeKind::TemplateParamList) return false;
+    if (wrapped.kind != NodeKind::FuncDef
+        && wrapped.kind != NodeKind::FuncDecl) return false;
+    if (wrapped.children.size() < 3) return false;
+    const Node& param_list = *wrapped.children[2];
+    if (param_list.kind != NodeKind::ParamList) return false;
+
+    for (const auto& p : params.children) {
+        if (p->kind != NodeKind::TemplateTypeParam) continue;
+        if (p->children.empty()) continue;
+        if (p->children[0]->kind != NodeKind::NameRef) continue;
+        out_type_param_names.insert(p->children[0]->text);
+    }
+    for (const auto& pd : param_list.children) {
+        if (pd->kind != NodeKind::ParamDecl) continue;
+        if (pd->children.empty()) continue;
+        out_param_types.push_back(pd->children[0].get());
+    }
+    return true;
+}
+
+// Can pattern-set B's parameter patterns match arg-set A's parameter
+// types? I.e., treating A's template params as opaque (they're not in
+// B's deducible names), does deduce_pattern succeed at every position?
+//
+// Returns true iff every position matched. Mappings are discarded —
+// this is a yes/no question, not a deduction-with-output.
+bool patterns_match(const std::vector<const Node*>& a_param_types,
+                    const std::vector<const Node*>& b_param_types,
+                    const std::unordered_set<std::string_view>& b_type_params) {
+    if (a_param_types.size() != b_param_types.size()) return false;
+    SubstitutionMap throwaway_mapping;
+    std::vector<NodePtr> throwaway_storage;
+    for (std::size_t i = 0; i < a_param_types.size(); ++i) {
+        if (!deduce_pattern(*b_param_types[i], *a_param_types[i],
+                             b_type_params, throwaway_mapping,
+                             throwaway_storage)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool is_more_specialized(const Node& a, const Node& b) {
+    std::vector<const Node*> a_params, b_params;
+    std::unordered_set<std::string_view> a_tp, b_tp;
+    if (!extract_function_template_shape(a, a_params, a_tp)) return false;
+    if (!extract_function_template_shape(b, b_params, b_tp)) return false;
+    if (a_params.size() != b_params.size()) return false;
+
+    // A is strictly more specialised than B iff B can absorb A
+    // (B's patterns match A's parameter types treated as opaque),
+    // but A cannot absorb B.
+    const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp);
+    const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp);
+    return b_absorbs_a && !a_absorbs_b;
+}

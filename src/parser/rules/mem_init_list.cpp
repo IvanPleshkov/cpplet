@@ -22,11 +22,19 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody && !is_decl_scope_kind(p.kind)) return {};
         if (i < 2) return {};
-        const Node* prev2 = peek(p, i - 2);
-        const Node* prev1 = peek(p, i - 1);
-        if (!prev2 || (prev2->kind != NodeKind::NameRef
-                       && prev2->kind != NodeKind::QualifiedName)) return {};
-        if (!prev1 || prev1->kind != NodeKind::ParenGroup) return {};
+        // The look-back skips an optional `try` keyword for function-
+        // try-block ctors (`Foo() try : x_(v) { } catch …`). The
+        // `try` itself stays in place — try-stmt later absorbs the
+        // resulting MemInitList as the first child of the TryStmt.
+        std::size_t back = 1;
+        if (is_kw(peek(p, i - back), KeywordId::Try) && i >= 3) {
+            ++back;
+        }
+        const Node* head_name = peek(p, i - back - 1);
+        const Node* head_pg   = peek(p, i - back);
+        if (!head_name || (head_name->kind != NodeKind::NameRef
+                            && head_name->kind != NodeKind::QualifiedName)) return {};
+        if (!head_pg || head_pg->kind != NodeKind::ParenGroup) return {};
 
         const Node* colon = peek(p, i);
         if (!is_punct(colon, PunctuatorId::Colon)) return {};

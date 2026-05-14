@@ -1,0 +1,9 @@
+(Scope Global
+  (Decl Type Error
+    (Scope Class))
+  (Decl Function run
+    (Scope Function
+      (Scope Block
+        (Scope Block)
+        (Scope Block
+          (Decl Variable e))))))

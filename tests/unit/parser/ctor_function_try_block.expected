@@ -1,0 +1,37 @@
+(Root
+  (ClassDecl struct
+    (NameRef Resource)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))
+      (CtorDef
+        (NameRef Resource)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef v))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef w)))
+        (TryStmt
+          (MemInitList
+            (MemInit
+              (NameRef x)
+              (ArgList
+                (NameRef v)))
+            (MemInit
+              (NameRef y)
+              (ArgList
+                (NameRef w))))
+          (Block)
+          (CatchClause ...
+            (Block
+              (ExprStmt
+                (BinaryOp =
+                  (NameRef x)
+                  (UnaryOp -
+                    (IntegerLit 1)))))))))))

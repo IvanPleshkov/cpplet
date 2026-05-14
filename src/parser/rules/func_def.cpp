@@ -59,7 +59,9 @@ public:
             }
         }
         const Node* b = peek(p, after_pg);
-        if (!b || b->kind != NodeKind::Block) return {};
+        // Body is normally a Block, but a function-try-block puts a
+        // `try { … } catch (…) { … }` directly in the body slot.
+        if (!b || (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt)) return {};
 
         auto rep = fresh(NodeKind::FuncDef, *t, *b);
         if (is_const) rep->keyword_id = KeywordId::Const;

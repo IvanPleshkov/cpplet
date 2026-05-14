@@ -93,6 +93,9 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::UsingDirective: return "UsingDirective";
         case NodeKind::ConceptDecl:    return "ConceptDecl";
         case NodeKind::RequiresExpr:   return "RequiresExpr";
+        case NodeKind::TryStmt:        return "TryStmt";
+        case NodeKind::CatchClause:    return "CatchClause";
+        case NodeKind::ThrowExpr:      return "ThrowExpr";
         case NodeKind::EnumDecl:     return "EnumDecl";
         case NodeKind::Enumerator:   return "Enumerator";
         case NodeKind::TemplateDecl: return "TemplateDecl";
@@ -247,6 +250,9 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::Noexcept: return "noexcept";
         case KeywordId::Alignas: return "alignas";
         case KeywordId::Alignof: return "alignof";
+        case KeywordId::Try: return "try";
+        case KeywordId::Catch: return "catch";
+        case KeywordId::Throw: return "throw";
         case KeywordId::Static: return "static";
         case KeywordId::Virtual: return "virtual";
         case KeywordId::Inline: return "inline";
@@ -396,6 +402,14 @@ void dump(const Node& n, std::ostream& out, int indent) {
             // `inline namespace X` shows the inline marker; ordinary stays bare.
             if (n.keyword_id != KeywordId::Invalid) {
                 out << ' ' << keyword_spelling(n.keyword_id);
+            }
+            break;
+        case NodeKind::CatchClause:
+            // `catch (...)` shows `CatchClause ...`; typed handlers
+            // (`catch (T)` / `catch (T e)`) carry their ParamDecl as
+            // a child and punct_id stays Invalid.
+            if (n.punct_id == PunctuatorId::Ellipsis) {
+                out << " ...";
             }
             break;
         case NodeKind::TemplateTypeParam:

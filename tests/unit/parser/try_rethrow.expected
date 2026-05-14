@@ -1,0 +1,17 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef relay)
+    (ParamList)
+    (Block
+      (TryStmt
+        (Block
+          (ExprStmt
+            (ThrowExpr
+              (IntegerLit 42))))
+        (CatchClause ...
+          (Block
+            (ExprStmt
+              (ThrowExpr)))))
+      (ReturnStmt
+        (IntegerLit 0)))))

@@ -1,0 +1,36 @@
+(Root
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (ClassDecl struct
+        (NameRef Foo)
+        (ClassBody struct))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam typename
+            (NameRef T dependent)))
+        (FuncDef
+          (BuiltinType int)
+          (NameRef describe)
+          (ParamList
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (IntegerLit 0)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (QualifiedName
+          (NameRef ns)
+          (NameRef Foo))
+        (NameRef f))
+      (ReturnStmt
+        (CallExpr -> describe@4:5
+          (NameRef describe -> describe@4:5)
+          (ArgList
+            (NameRef f)))))))

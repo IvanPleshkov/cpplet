@@ -1,6 +1,8 @@
 #pragma once
 
 class SymbolTable;
+class InstanceRegistry;
+class Diagnostics;
 struct Node;
 
 // Slice-5 overload-resolution pass.
@@ -26,4 +28,7 @@ struct Node;
 // Single-candidate calls are also annotated so dumps show the link.
 // Slices 6-7 extend the picker with substitution / type matching;
 // slice 5's interface stays the same.
-void resolve_overloads(SymbolTable& st, Node& root);
+void resolve_overloads(SymbolTable& st,
+                       InstanceRegistry& registry,
+                       Diagnostics& diagnostics,
+                       Node& root);

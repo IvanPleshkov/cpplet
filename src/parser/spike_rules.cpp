@@ -140,6 +140,10 @@ std::vector<RulePtr> spike_rules() {
     // `ternary-expr` after `binary-op` so `a < b ? c : d` parses with
     // the comparison folded first into the ternary's condition slot.
     rules.push_back(make_ternary_expr_rule());
+    // `throw <expr>` / bare `throw` — produces a ThrowExpr (Expr-shape).
+    // Runs after binary-op / ternary so its operand has already folded;
+    // before expr-stmt so the trailing `;` can wrap a ThrowExpr.
+    rules.push_back(make_throw_expr_rule());
 
     rules.push_back(make_return_stmt_rule());
     rules.push_back(make_if_stmt_rule());
@@ -158,6 +162,13 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_goto_stmt_rule());
     rules.push_back(make_label_stmt_rule());
     rules.push_back(make_asm_stmt_rule());
+    // `catch-clause` and `try-stmt` are statement-tier rules.
+    // catch-clause must precede try-stmt so try-stmt sees fully-
+    // formed CatchClause siblings to absorb. Both fire before
+    // expr-stmt to keep the leading `try` / `catch` keywords from
+    // dribbling into expression position.
+    rules.push_back(make_catch_clause_rule());
+    rules.push_back(make_try_stmt_rule());
     rules.push_back(make_expr_stmt_rule());
 
     // `enum-decl` outranks `class-decl` because `enum class Name { … }`

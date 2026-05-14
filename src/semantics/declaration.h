@@ -56,6 +56,11 @@ struct Declaration {
     // Used by the overload picker to break ties in favour of user-
     // written concrete declarations over auto-generated ones.
     bool is_specialization = false;
+    // When `is_template == true`, back-pointer to the wrapping
+    // `TemplateDecl` AST node. The overload picker reads this to
+    // run argument deduction without re-traversing the AST. Null
+    // for non-templates and for instantiated specializations.
+    const Node* template_decl_node = nullptr;
 };
 
 const char* decl_kind_name(DeclKind kind);

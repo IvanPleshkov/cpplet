@@ -370,6 +370,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     if (!hit || hit->empty()) return;
     Declaration* d = hit->back();
     d->is_template = true;
+    d->template_decl_node = &td;
     if (d->introduced_scope) {
         Scope* inner = d->introduced_scope;
         if (inner->parent && inner->parent != tparam_scope) {
@@ -515,6 +516,40 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             Scope* sub = st.make_scope(ScopeKind::Block, current, &node);
             st.bind_node_scope(&node, sub);
             visit_children(st, node, sub);
+            return;
+        }
+        case NodeKind::CatchClause: {
+            // Children layout:
+            //   typed handler  : (ParamDecl, Block)
+            //   catch-all (...) : (Block)
+            // The Block already gets its own scope when we recurse on
+            // it via the Block case below — but the catch param must
+            // live in that same scope, not the outer one. So we open
+            // the scope here, bind the param, then walk the body's
+            // children directly.
+            Scope* catch_scope = st.make_scope(ScopeKind::Block, current, &node);
+            st.bind_node_scope(&node, catch_scope);
+            const Node* body = nullptr;
+            for (const auto& c : node.children) {
+                if (c->kind == NodeKind::ParamDecl) {
+                    // ParamDecl children = (Type, [Name]). Anonymous
+                    // handlers omit the name slot — nothing to bind.
+                    if (c->children.size() >= 2) {
+                        const std::string_view nm = name_of(*c->children[1], st);
+                        if (!nm.empty()) {
+                            Declaration* d = st.make_declaration(nm, DeclKind::Variable,
+                                                                 catch_scope, c.get());
+                            d->location = c->children[1]->start_loc;
+                        }
+                    }
+                } else if (c->kind == NodeKind::Block) {
+                    body = c.get();
+                }
+            }
+            if (body) {
+                st.bind_node_scope(body, catch_scope);
+                visit_children(st, *body, catch_scope);
+            }
             return;
         }
         case NodeKind::RangeForStmt: {

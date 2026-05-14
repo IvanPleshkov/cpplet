@@ -1,0 +1,14 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef safe_load)
+    (ParamList)
+    (TryStmt
+      (Block
+        (ReturnStmt
+          (IntegerLit 42)))
+      (CatchClause ...
+        (Block
+          (ReturnStmt
+            (UnaryOp -
+              (IntegerLit 1))))))))

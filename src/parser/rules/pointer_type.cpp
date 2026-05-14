@@ -158,6 +158,11 @@ public:
                 if (is_expr_kind(prev->kind)) return {};
                 if (prev->kind == NodeKind::TokenPunct
                     && op_precedence(prev->punct_id) > 0) return {};
+                // `::` to the left means we're inside a still-unfolded
+                // qualified-name (`ns :: Foo * p`). Defer so
+                // `qualified-name` can fold first; otherwise we'd
+                // grab `Foo *` and drop the `ns::` prefix.
+                if (is_punct(prev, PunctuatorId::ScopeResolution)) return {};
             }
         }
 

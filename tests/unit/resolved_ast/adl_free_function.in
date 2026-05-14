@@ -1,0 +1,9 @@
+namespace ns {
+    class Foo {};
+    int describe(Foo f) { return 0; }
+}
+
+int main() {
+    ns::Foo f;
+    return describe(f);
+}

@@ -577,7 +577,13 @@ int Compiler::dump_resolved_ast() {
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
-    resolve_overloads(st, *root);
+    InstanceRegistry registry;
+    // On-demand instantiation from the picker may add entries to
+    // `registry`; we don't run the batch `instantiate_all` here
+    // because dump-resolved-ast historically left explicit
+    // TemplateIds raw. Tests that need full instantiation use
+    // --dump-instantiations.
+    resolve_overloads(st, registry, diagnostics_, *root);
     print_ast(*root, std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -613,7 +619,7 @@ int Compiler::dump_instantiations() {
 
     InstanceRegistry registry;
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
-    resolve_overloads(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
 
     print_ast(*root, std::cout);
     std::cout << '\n';
@@ -653,7 +659,7 @@ int Compiler::dump_instance_symbols() {
 
     InstanceRegistry registry;
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
-    resolve_overloads(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
 
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);

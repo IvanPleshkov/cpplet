@@ -1,0 +1,12 @@
+namespace ns {
+    struct Foo {};
+    int describe(Foo f) { return 1; }
+}
+
+template<typename T>
+int run(T x) { return describe(x); }
+
+int main() {
+    ns::Foo f;
+    return run(f);
+}

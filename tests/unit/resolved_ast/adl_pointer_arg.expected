@@ -1,0 +1,57 @@
+(Root
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (ClassDecl class
+        (NameRef Foo)
+        (ClassBody class))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef by_ref)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (NameRef Foo))
+            (NameRef f)))
+        (Block
+          (ReturnStmt
+            (IntegerLit 1))))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef by_ptr)
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (NameRef Foo))
+            (NameRef p)))
+        (Block
+          (ReturnStmt
+            (IntegerLit 2))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (QualifiedName
+          (NameRef ns)
+          (NameRef Foo))
+        (NameRef f))
+      (VarDecl
+        (PointerType
+          (QualifiedName
+            (NameRef ns)
+            (NameRef Foo)))
+        (NameRef p))
+      (ExprStmt
+        (CallExpr -> by_ref@3:5
+          (NameRef by_ref -> by_ref@3:5)
+          (ArgList
+            (NameRef f))))
+      (ExprStmt
+        (CallExpr -> by_ptr@4:5
+          (NameRef by_ptr -> by_ptr@4:5)
+          (ArgList
+            (NameRef p))))
+      (ReturnStmt
+        (IntegerLit 0)))))

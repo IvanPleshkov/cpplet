@@ -1,0 +1,8 @@
+int relay() {
+    try {
+        throw 42;
+    } catch (...) {
+        throw;
+    }
+    return 0;
+}

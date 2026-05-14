@@ -32,7 +32,11 @@ public:
         const Node* maybe_mil = peek(p, body_idx);
         if (maybe_mil && maybe_mil->kind == NodeKind::MemInitList) ++body_idx;
         const Node* b = peek(p, body_idx);
-        if (!b || b->kind != NodeKind::Block) return {};
+        // Function-try-block on a constructor is legal and special:
+        // the `try` wraps the mem-init-list too. The TryStmt sits
+        // in the body slot; the MemInitList (if any) still precedes
+        // it.
+        if (!b || (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt)) return {};
 
         auto rep = fresh(NodeKind::CtorDef, *n, *b);
         rep->children.push_back(std::move(p.children[i]));

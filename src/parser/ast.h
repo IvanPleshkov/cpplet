@@ -120,6 +120,12 @@ enum class NodeKind {
                    // Sits inside (or beneath) a TemplateDecl in C++20.
     RequiresExpr,  // `requires (params) { reqs }`. Stored as an opaque Expr-shape.
                    // Children: optional ParenGroup-derived ParamList, then a Block-derived body.
+    TryStmt,       // `try { body } catch-clause+`. Children = (body-Block, CatchClause+).
+                   // Also appears in function-try-block form as the body of a FuncDef.
+    CatchClause,   // `catch (T [name]) { body }` or `catch (...) { body }`.
+                   // Children: either [Block] (catch-all; keyword_id = Ellipsis) or
+                   // [ParamDecl, Block] (typed handler).
+    ThrowExpr,     // `throw [expr]?`. Single optional Expr child; empty = rethrow.
     EnumDecl,      // `enum [class] [Name] { Enumerator, … } ;`. keyword_id=Class for scoped, Invalid for unscoped.
                    // Children = ([NameRef]?, Enumerator…).
     Enumerator,    // `Name [= Expr]` inside EnumDecl. Children = (NameRef, [Expr]?).

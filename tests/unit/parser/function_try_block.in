@@ -1,0 +1,5 @@
+int safe_load() try {
+    return 42;
+} catch (...) {
+    return -1;
+}
