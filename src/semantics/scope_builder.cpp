@@ -709,14 +709,35 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
         case NodeKind::TemplateDecl:
             register_template_decl(st, node, current);
             return;
-        case NodeKind::DeclModifierList:
+        case NodeKind::DeclModifierList: {
             // Modifier-prefixed declaration: dispatch to the wrapped
             // decl. The modifier keywords themselves don't introduce
-            // scopes or declarations.
-            if (!node.children.empty()) {
-                visit(st, *node.children.back(), current);
+            // scopes or declarations — but some modifiers (`explicit`)
+            // attach as flags on the inner Declaration.
+            if (node.children.empty()) return;
+            bool has_explicit = false;
+            for (const auto& c : node.children) {
+                if (c->kind == NodeKind::TokenKw
+                    && c->keyword_id == KeywordId::Explicit) {
+                    has_explicit = true;
+                    break;
+                }
+            }
+            const Node& inner = *node.children.back();
+            visit(st, inner, current);
+            if (has_explicit) {
+                // Find the Declaration the inner visit registered by
+                // its ast_node back-pointer. We walk the scope's
+                // by_name buckets — small constant-time vs scope
+                // size in practice.
+                for (auto& [_, decls] : current->by_name) {
+                    for (Declaration* d : decls) {
+                        if (d->ast_node == &inner) d->is_explicit = true;
+                    }
+                }
             }
             return;
+        }
         case NodeKind::TypedefDecl:
         case NodeKind::UsingAliasDecl: {
             // Type alias: register the alias name as a Type

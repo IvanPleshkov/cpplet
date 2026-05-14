@@ -1,0 +1,19 @@
+class Implicit {
+public:
+    operator int() const;
+};
+
+class Explicit {
+public:
+    explicit operator int() const;
+};
+
+int eat_int(int x);
+
+int main() {
+    Implicit i;
+    Explicit e;
+    int r1 = eat_int(i);
+    int r2 = eat_int(e);
+    return r1 + r2;
+}

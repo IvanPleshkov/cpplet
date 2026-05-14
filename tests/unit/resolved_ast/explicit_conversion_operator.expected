@@ -1,0 +1,55 @@
+(Root
+  (ClassDecl class
+    (NameRef Implicit)
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator int)
+        (ParamList))))
+  (ClassDecl class
+    (NameRef Explicit)
+    (ClassBody class
+      (AccessSpec public)
+      (DeclModifierList
+        (TokenKw explicit)
+        (FuncDecl const
+          (BuiltinType int)
+          (OperatorName operator int)
+          (ParamList)))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef eat_int)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Implicit)
+        (NameRef i))
+      (VarDecl
+        (NameRef Explicit)
+        (NameRef e))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r1)
+        (CallExpr -> eat_int@11:1
+          (NameRef eat_int -> eat_int@11:1)
+          (ArgList
+            (NameRef i))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r2)
+        (CallExpr
+          (NameRef eat_int)
+          (ArgList
+            (NameRef e))))
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef r1)
+          (NameRef r2))))))

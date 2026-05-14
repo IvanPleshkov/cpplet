@@ -221,7 +221,13 @@ int user_defined_conversion(const Node& arg_type,
     const auto* hit = cls->introduced_scope->find_direct(op_name);
     if (!hit || hit->empty()) return kRankIncompat;
     for (const Declaration* d : *hit) {
-        if (d->kind == DeclKind::Function) return kRankUserConversion;
+        if (d->kind != DeclKind::Function) continue;
+        // `explicit` conversion operators don't participate in
+        // implicit conversion overload resolution. They remain
+        // available for explicit casts (`static_cast<T>(obj)`),
+        // which don't reach this rank computation.
+        if (d->is_explicit) continue;
+        return kRankUserConversion;
     }
     return kRankIncompat;
 }

@@ -58,6 +58,12 @@ struct Declaration {
     // Used by the overload picker to break ties in favour of user-
     // written concrete declarations over auto-generated ones.
     bool is_specialization = false;
+    // C++ `explicit` specifier on conversion operators / single-arg
+    // ctors. When true, this Declaration is excluded from the
+    // implicit-conversion overload path (`user_defined_conversion`
+    // skips it). It still participates in explicit-cast contexts
+    // like `static_cast<T>(obj)` — those don't reach this flag.
+    bool is_explicit = false;
     // When `is_template == true`, back-pointer to the wrapping
     // `TemplateDecl` AST node. The overload picker reads this to
     // run argument deduction without re-traversing the AST. Null
