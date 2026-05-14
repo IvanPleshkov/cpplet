@@ -1,0 +1,10 @@
+template<typename... Ts>
+struct TypeList {
+    int count;
+};
+
+int main() {
+    TypeList<int, double, char> tl;
+    TypeList<int> singleton;
+    return 0;
+}

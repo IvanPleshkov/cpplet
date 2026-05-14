@@ -33,7 +33,7 @@ public:
         }
         if (!is_type_kind(first->kind)) return {};
 
-        struct ParamSlot { std::size_t type, name, init; };
+        struct ParamSlot { std::size_t type, name, init; bool is_pack; };
         constexpr std::size_t kNoName = static_cast<std::size_t>(-1);
         constexpr std::size_t kNoInit = static_cast<std::size_t>(-2);
         std::vector<ParamSlot> slots;
@@ -41,14 +41,21 @@ public:
         while (j < p.children.size()) {
             const Node* t = peek(p, j);
             if (!t || !is_type_kind(t->kind)) break;
-            ParamSlot slot{j, kNoName, kNoInit};
+            ParamSlot slot{j, kNoName, kNoInit, false};
             j += 1;
+            // Optional `...` between the type and the name — function
+            // parameter pack (`Args... args` / `T... ts`).
+            if (j < p.children.size()
+                && is_punct(peek(p, j), PunctuatorId::Ellipsis)) {
+                slot.is_pack = true;
+                ++j;
+            }
             // Optional name slot.
             const Node* maybe_name = peek(p, j);
             if (maybe_name && maybe_name->kind == NodeKind::NameRef) {
                 slot.name = j;
                 ++j;
-            } else if (t->kind == NodeKind::NameRef) {
+            } else if (t->kind == NodeKind::NameRef && !slot.is_pack) {
                 // Bare NameRef as the "type" with no following name is
                 // indistinguishable from a single-identifier argument
                 // (`f(x)`). Stay out of that interpretation — let the
@@ -100,6 +107,7 @@ public:
             if (s.init != kNoInit) end_idx = s.init;
             const Node& end_n = *p.children[end_idx];
             auto pd = fresh(NodeKind::ParamDecl, start_n, end_n);
+            pd->is_pack = s.is_pack;
             pd->children.push_back(std::move(p.children[s.type]));
             if (s.name != kNoName) {
                 pd->children.push_back(std::move(p.children[s.name]));

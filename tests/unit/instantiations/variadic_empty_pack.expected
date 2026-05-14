@@ -1,0 +1,62 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts dependent)))
+    (ClassDecl struct
+      (NameRef Set)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef count)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Set)
+          (TemplateArgList))
+        (NameRef empty))
+      (VarDecl
+        (TemplateId
+          (NameRef Set)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef single))
+      (VarDecl
+        (TemplateId
+          (NameRef Set)
+          (TemplateArgList
+            (BuiltinType int)
+            (BuiltinType double)
+            (BuiltinType char)))
+        (NameRef three))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: Set<> ==
+(ClassDecl struct
+  (NameRef Set<>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef count))))
+
+== Instance: Set<int> ==
+(ClassDecl struct
+  (NameRef Set<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef count))))
+
+== Instance: Set<int, double, char> ==
+(ClassDecl struct
+  (NameRef Set<int, double, char>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef count))))
+

@@ -1,0 +1,47 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef count_them)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args dependent)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (SizeofPack
+            (NameRef Args dependent))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr -> count_them@2:1
+          (NameRef count_them -> count_them@2:1)
+          (ArgList
+            (IntegerLit 1)
+            (FloatLit 2)
+            (CharLit 'x')))))))
+
+== Instance: count_them<int, double, char> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef count_them<int, double, char>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_0))
+    (ParamDecl
+      (BuiltinType double)
+      (NameRef args_1))
+    (ParamDecl
+      (BuiltinType char)
+      (NameRef args_2)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 3))))
+

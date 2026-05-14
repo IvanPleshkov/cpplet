@@ -1,0 +1,20 @@
+template<typename... Ts>
+struct Tuple { };
+
+template<typename... Args>
+void log(Args... args) { }
+
+template<typename... Ts>
+int count() {
+    return sizeof...(Ts);
+}
+
+template<typename... Args>
+int sum_unary(Args... args) {
+    return (args + ...);
+}
+
+template<typename... Args>
+int sum_binary(Args... args) {
+    return (args + ... + 0);
+}

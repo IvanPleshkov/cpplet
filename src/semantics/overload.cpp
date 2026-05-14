@@ -353,6 +353,7 @@ struct PickResult {
     const Declaration* concrete = nullptr;
     const Declaration* template_decl = nullptr;
     SubstitutionMap template_mapping;
+    SubstitutionPackMap template_pack_mapping;
     std::vector<NodePtr> mapping_storage;
 };
 
@@ -374,6 +375,7 @@ int rank_template_candidate(const Declaration& cand,
                              SymbolTable& st,
                              const Scope* scope,
                              SubstitutionMap& out_mapping,
+                             SubstitutionPackMap& out_pack_mapping,
                              std::vector<NodePtr>& out_storage) {
     if (!cand.template_decl_node) return kRankIncompat;
     const Node& template_decl = *cand.template_decl_node;
@@ -386,56 +388,71 @@ int rank_template_candidate(const Declaration& cand,
     const Node& param_list = *wrapped.children[2];
     if (param_list.kind != NodeKind::ParamList) return kRankIncompat;
 
-    // Wrap the picker's args vector in a synthetic ArgList so
-    // deduce_template_args (which iterates `call_args.children`)
-    // sees the expected shape. The wrapper holds non-owning pointers
-    // — its children get reset before destruction so the picker's
-    // owners stay intact.
     Node synth_args;
     synth_args.kind = NodeKind::ArgList;
     synth_args.children.reserve(args.size());
     for (const Node* a : args) {
-        // We need NodePtrs in children; build owned holders pointing
-        // at the same data via deep_copy to keep deduce's
-        // `infer_type(*call_args.children[i], …)` happy with a
-        // legitimate Node&. Storage lives on the stack until function
-        // returns — `infer_type` doesn't capture.
         synth_args.children.push_back(deep_copy(*a));
     }
 
     if (!deduce_template_args(template_decl, synth_args, st, scope,
-                               out_mapping, out_storage)) {
+                               out_mapping, out_pack_mapping, out_storage)) {
         return kRankIncompat;
     }
 
-    // Now synthesise hypothetical param types via substitute(), rank
-    // each against the inferred arg type.
     std::vector<const Node*> param_decls;
     for (const auto& c : param_list.children) {
         if (c->kind == NodeKind::ParamDecl) param_decls.push_back(c.get());
     }
-    if (param_decls.size() != args.size()) return kRankIncompat;
+    // Find pack position (if any) — supports mid-list.
+    std::size_t pack_idx = SIZE_MAX;
+    for (std::size_t i = 0; i < param_decls.size(); ++i) {
+        if (param_decls[i]->is_pack) { pack_idx = i; break; }
+    }
+    const std::size_t head_count =
+        (pack_idx == SIZE_MAX) ? param_decls.size() : pack_idx;
+    const std::size_t tail_count =
+        (pack_idx == SIZE_MAX) ? 0 : (param_decls.size() - pack_idx - 1);
+    if (pack_idx == SIZE_MAX) {
+        if (param_decls.size() != args.size()) return kRankIncompat;
+    } else {
+        if (args.size() < head_count + tail_count) return kRankIncompat;
+    }
 
     const Scope* param_scope = cand.owning_scope;
     int total = 0;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const Node& pd = *param_decls[i];
+    auto rank_pos = [&](std::size_t param_i, std::size_t arg_i) -> int {
+        const Node& pd = *param_decls[param_i];
         if (pd.children.empty()) return kRankIncompat;
         const Node& pattern = *pd.children[0];
 
-        SubstitutionResult sub = substitute(pattern, out_mapping);
+        SubstitutionResult sub = substitute(pattern, out_mapping, out_pack_mapping);
         if (!sub.ok || !sub.tree) return kRankIncompat;
 
-        NodePtr inferred = infer_type(*args[i], st, scope);
-        if (!inferred) continue;  // can't rank; treat as zero-cost.
+        NodePtr inferred = infer_type(*args[arg_i], st, scope);
+        int r = 0;
+        if (inferred) {
+            r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope);
+        }
+        out_storage.push_back(std::move(sub.tree));
+        return r;
+    };
 
-        int r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope);
+    for (std::size_t i = 0; i < head_count; ++i) {
+        int r = rank_pos(i, i);
         if (r == kRankIncompat) return kRankIncompat;
         total += r;
-
-        // Keep the synthesised tree alive in case caller inspects.
-        out_storage.push_back(std::move(sub.tree));
     }
+    if (tail_count > 0) {
+        const std::size_t tail_arg_base = args.size() - tail_count;
+        for (std::size_t k = 0; k < tail_count; ++k) {
+            int r = rank_pos(pack_idx + 1 + k, tail_arg_base + k);
+            if (r == kRankIncompat) return kRankIncompat;
+            total += r;
+        }
+    }
+    // Pack-position args contribute zero cost (any types accepted
+    // as long as deduction bound them into the pack).
     return total;
 }
 
@@ -453,6 +470,7 @@ const Declaration* materialise_pick(PickResult& pick,
         return instantiate_on_demand(
             *pick.template_decl->template_decl_node,
             pick.template_mapping,
+            pick.template_pack_mapping,
             st, registry, diagnostics);
     }
     return nullptr;
@@ -491,23 +509,57 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         bool is_template;
         // Template-specific bits — populated only when is_template.
         SubstitutionMap mapping;
+        SubstitutionPackMap pack_mapping;
         std::vector<NodePtr> storage;
     };
     std::vector<Candidate> survivors;
 
+    // Find pack position (if any) in a candidate's ParamList — pack
+    // can be anywhere, not just trailing. Returns SIZE_MAX when no
+    // pack is present.
+    auto pack_position = [](const Declaration& d) -> std::size_t {
+        if (!d.ast_node) return SIZE_MAX;
+        const Node& nd = *d.ast_node;
+        if (nd.kind != NodeKind::FuncDef
+            && nd.kind != NodeKind::FuncDecl) return SIZE_MAX;
+        if (nd.children.size() < 3) return SIZE_MAX;
+        const Node& pl = *nd.children[2];
+        if (pl.kind != NodeKind::ParamList) return SIZE_MAX;
+        std::size_t idx = 0;
+        for (const auto& c : pl.children) {
+            if (c->kind == NodeKind::ParamDecl) {
+                if (c->is_pack) return idx;
+                ++idx;
+            }
+        }
+        return SIZE_MAX;
+    };
+
     for (const Declaration* d : functions) {
-        if (param_count(*d) != n_args) continue;
+        const int pc = param_count(*d);
+        if (pc < 0) continue;
+        const std::size_t pack_pos = pack_position(*d);
+        const bool variadic = (pack_pos != SIZE_MAX);
+        if (variadic) {
+            // head_count + tail_count = pc - 1 (everything but the
+            // pack). The pack absorbs the remaining 0+ args.
+            if (n_args < pc - 1) continue;
+        } else {
+            if (pc != n_args) continue;
+        }
         if (d->is_template) {
             SubstitutionMap mapping;
+            SubstitutionPackMap pack_mapping;
             std::vector<NodePtr> storage;
             int r = rank_template_candidate(*d, args, st, scope,
-                                             mapping, storage);
+                                             mapping, pack_mapping, storage);
             if (r == kRankIncompat) continue;
             Candidate c;
             c.decl = d;
             c.rank = r;
             c.is_template = true;
             c.mapping = std::move(mapping);
+            c.pack_mapping = std::move(pack_mapping);
             c.storage = std::move(storage);
             survivors.push_back(std::move(c));
         } else {
@@ -550,6 +602,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         PickResult r;
         r.template_decl = c.decl;
         r.template_mapping = std::move(c.mapping);
+        r.template_pack_mapping = std::move(c.pack_mapping);
         r.mapping_storage = std::move(c.storage);
         return r;
     };

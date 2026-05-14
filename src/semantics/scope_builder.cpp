@@ -448,7 +448,18 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     if (cand_td.children.empty()) continue;
                     const Node& cand_params = *cand_td.children[0];
                     if (cand_params.kind != NodeKind::TemplateParamList) continue;
-                    if (cand_params.children.size() != spec_arg_count) continue;
+                    // Variadic primary: accept any spec arg count
+                    // (matching is handled by select_specialization at
+                    // instantiation time). Non-variadic primaries must
+                    // match the spec's arg count exactly.
+                    bool primary_is_variadic = false;
+                    for (const auto& p : cand_params.children) {
+                        if (p->is_pack) { primary_is_variadic = true; break; }
+                    }
+                    if (!primary_is_variadic
+                        && cand_params.children.size() != spec_arg_count) {
+                        continue;
+                    }
                     primary = cand;
                     break;
                 }

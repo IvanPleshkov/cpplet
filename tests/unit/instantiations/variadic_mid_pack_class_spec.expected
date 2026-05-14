@@ -1,0 +1,103 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts dependent)))
+    (ClassDecl struct
+      (NameRef X)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef tag)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef First dependent))
+      (TemplateTypeParam typename pack
+        (NameRef Mid dependent))
+      (TemplateTypeParam typename
+        (NameRef Last dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef X)
+        (TemplateArgList
+          (NameRef First dependent)
+          (PackExpansion
+            (NameRef Mid dependent))
+          (NameRef Last dependent)))
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef tag))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef has_head))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef has_tail)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef X)
+          (TemplateArgList
+            (BuiltinType int)
+            (BuiltinType double)
+            (BuiltinType char)
+            (BuiltinType long int)))
+        (NameRef a))
+      (VarDecl
+        (TemplateId
+          (NameRef X)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef b))
+      (VarDecl
+        (TemplateId
+          (NameRef X)
+          (TemplateArgList
+            (BuiltinType int)
+            (BuiltinType long int)))
+        (NameRef c))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: X<int, double, char, long int> ==
+(ClassDecl struct
+  (NameRef X<int, double, char, long int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef has_head))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef has_tail))))
+
+== Instance: X<int> ==
+(ClassDecl struct
+  (NameRef X<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag))))
+
+== Instance: X<int, long int> ==
+(ClassDecl struct
+  (NameRef X<int, long int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef has_head))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef has_tail))))
+

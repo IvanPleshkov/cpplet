@@ -139,24 +139,72 @@ void collect_templates(const Node& n,
 }
 
 bool build_mapping(const Node& template_decl, const Node& template_id,
-                    SubstitutionMap& out) {
+                    SubstitutionMap& out, SubstitutionPackMap& out_packs) {
     if (template_decl.children.size() < 2) return false;
     if (template_id.children.size() < 2) return false;
     const Node& params = *template_decl.children[0];
     const Node& args = *template_id.children[1];
     if (params.kind != NodeKind::TemplateParamList) return false;
     if (args.kind != NodeKind::TemplateArgList) return false;
-    if (params.children.size() != args.children.size()) return false;
+
+    // Locate the (at most one) pack template-param. Pack position
+    // may be anywhere (head, middle, tail). Multiple packs in the
+    // same list are ill-formed.
+    std::size_t pack_idx = SIZE_MAX;
     for (std::size_t i = 0; i < params.children.size(); ++i) {
-        const Node& p = *params.children[i];
-        const Node* name_node = nullptr;
-        if (p.kind == NodeKind::TemplateTypeParam) {
-            if (!p.children.empty()) name_node = p.children[0].get();
-        } else if (p.kind == NodeKind::TemplateNonTypeParam) {
-            if (p.children.size() >= 2) name_node = p.children[1].get();
+        if (params.children[i]->is_pack) {
+            if (pack_idx != SIZE_MAX) return false;
+            pack_idx = i;
         }
+    }
+    const std::size_t head_count =
+        (pack_idx == SIZE_MAX) ? params.children.size() : pack_idx;
+    const std::size_t tail_count =
+        (pack_idx == SIZE_MAX) ? 0
+                                 : (params.children.size() - pack_idx - 1);
+    if (pack_idx == SIZE_MAX) {
+        if (params.children.size() != args.children.size()) return false;
+    } else {
+        if (args.children.size() < head_count + tail_count) return false;
+    }
+
+    auto param_name = [](const Node& p) -> const Node* {
+        if (p.kind == NodeKind::TemplateTypeParam) {
+            if (!p.children.empty()) return p.children[0].get();
+        } else if (p.kind == NodeKind::TemplateNonTypeParam) {
+            if (p.children.size() >= 2) return p.children[1].get();
+        }
+        return nullptr;
+    };
+
+    // Head positions.
+    for (std::size_t i = 0; i < head_count; ++i) {
+        const Node* name_node = param_name(*params.children[i]);
         if (!name_node || name_node->kind != NodeKind::NameRef) return false;
         out[name_node->text] = args.children[i].get();
+    }
+    // Tail positions: last `tail_count` params bind to last
+    // `tail_count` args.
+    if (tail_count > 0) {
+        const std::size_t tail_arg_base =
+            args.children.size() - tail_count;
+        for (std::size_t k = 0; k < tail_count; ++k) {
+            const Node* name_node =
+                param_name(*params.children[pack_idx + 1 + k]);
+            if (!name_node || name_node->kind != NodeKind::NameRef) return false;
+            out[name_node->text] = args.children[tail_arg_base + k].get();
+        }
+    }
+    // Pack absorbs the middle.
+    if (pack_idx != SIZE_MAX) {
+        const Node* name_node = param_name(*params.children[pack_idx]);
+        if (!name_node || name_node->kind != NodeKind::NameRef) return false;
+        auto& pack_list = out_packs[name_node->text];
+        const std::size_t pack_end =
+            args.children.size() - tail_count;
+        for (std::size_t i = head_count; i < pack_end; ++i) {
+            pack_list.push_back(args.children[i].get());
+        }
     }
     return true;
 }
@@ -201,7 +249,8 @@ void scan_for_requests(const Node& n,
 // the wrapped declaration's NameRef (start_loc inherited so the
 // canonical-spelling helper's source-location heuristic stays sane).
 NodePtr synth_template_id(const Node& template_decl,
-                           const SubstitutionMap& mapping) {
+                           const SubstitutionMap& mapping,
+                           const SubstitutionPackMap& pack_mapping = {}) {
     const Node& wrapped = *template_decl.children[1];
     const Node* tmpl_name_node = nullptr;
     if (wrapped.kind == NodeKind::FuncDef
@@ -236,7 +285,8 @@ NodePtr synth_template_id(const Node& template_decl,
     args->end_loc = template_decl.end_loc;
 
     // Emit args in TemplateParamList order so canonical spelling is
-    // stable across runs.
+    // stable across runs. For pack template params, the pack's
+    // elements expand inline as separate args.
     const Node& params = *template_decl.children[0];
     for (const auto& p : params.children) {
         const Node* name_node = nullptr;
@@ -246,6 +296,14 @@ NodePtr synth_template_id(const Node& template_decl,
             if (p->children.size() >= 2) name_node = p->children[1].get();
         }
         if (!name_node) continue;
+        if (p->is_pack) {
+            auto pit = pack_mapping.find(name_node->text);
+            if (pit == pack_mapping.end()) continue;  // empty pack
+            for (const Node* elem : pit->second) {
+                args->children.push_back(deep_copy(*elem));
+            }
+            continue;
+        }
         auto it = mapping.find(name_node->text);
         if (it == mapping.end()) return nullptr;
         args->children.push_back(deep_copy(*it->second));
@@ -283,6 +341,7 @@ namespace {
 // on depth-overflow / mapping-malformed / cache-hit-not-real-decl.
 Instance* materialize_one(const Node& template_decl,
                           const SubstitutionMap& mapping,
+                          const SubstitutionPackMap& pack_mapping,
                           SymbolTable& st,
                           InstanceRegistry& registry,
                           Diagnostics& diagnostics,
@@ -299,7 +358,7 @@ Instance* materialize_one(const Node& template_decl,
     // Compute canonical name via a synthesised TemplateId mirror of
     // the mapping so naming is stable regardless of whether the
     // request came from an explicit `f<T>` or implicit deduction.
-    NodePtr synth = synth_template_id(template_decl, mapping);
+    NodePtr synth = synth_template_id(template_decl, mapping, pack_mapping);
     if (!synth) return nullptr;
     std::string canonical;
     spell(*synth, canonical);
@@ -320,17 +379,121 @@ Instance* materialize_one(const Node& template_decl,
     // a `template<T> struct Box<T*>` matched `Box<int*>`).
     const Node* body_source = template_decl.children[1].get();
     SubstitutionMap effective_mapping = mapping;
+    SubstitutionPackMap effective_pack_mapping = pack_mapping;
     SpecMatch spec_match;
     if (Declaration* primary =
             st.primary_for_template_decl(&template_decl)) {
-        spec_match = select_specialization(st, *primary, mapping);
+        // Spec matching runs against the user's actual arg list (the
+        // synthesised TemplateArgList we just built for canonical
+        // naming carries that information). For variadic primaries
+        // this list has pack elements already inlined.
+        std::vector<const Node*> requested_args;
+        if (synth && synth->children.size() >= 2
+            && synth->children[1]->kind == NodeKind::TemplateArgList) {
+            for (const auto& c : synth->children[1]->children) {
+                requested_args.push_back(c.get());
+            }
+        }
+        spec_match = select_specialization(st, *primary, requested_args);
         if (spec_match.spec) {
             body_source = spec_match.spec->ast_node;
             effective_mapping = std::move(spec_match.spec_mapping);
+            effective_pack_mapping = std::move(spec_match.spec_pack_mapping);
         }
     }
+
+    // From here on, instead of `pack_mapping` use
+    // `effective_pack_mapping` (might have been replaced with the
+    // matched spec's pack bindings).
+    (void)pack_mapping;
+    // Function parameter pack expansion: when the wrapped decl is a
+    // FuncDef / FuncDecl whose ParamList contains a pack ParamDecl,
+    // expand that ParamDecl into N concrete ParamDecls with fresh
+    // identifier names (`<orig>_0`, `<orig>_1`, …), and add a
+    // function-pack binding (`<orig>` → list of fresh-name NameRefs)
+    // to `combined_pack`. Subsequent substitute() then expands any
+    // `args...` body references via the combined map.
+    //
+    // The expansion mutates a deep-copy of the body — we never touch
+    // the source template tree.
+    NodePtr local_body = deep_copy(*body_source);
+    SubstitutionPackMap combined_pack = effective_pack_mapping;
+    if (local_body->kind == NodeKind::FuncDef
+        || local_body->kind == NodeKind::FuncDecl) {
+        if (local_body->children.size() >= 3
+            && local_body->children[2]->kind == NodeKind::ParamList) {
+            Node& pl = *local_body->children[2];
+            std::vector<NodePtr> new_children;
+            new_children.reserve(pl.children.size());
+            for (auto& pd_ptr : pl.children) {
+                if (pd_ptr->kind != NodeKind::ParamDecl || !pd_ptr->is_pack) {
+                    new_children.push_back(std::move(pd_ptr));
+                    continue;
+                }
+                Node& pd = *pd_ptr;
+                if (pd.children.size() < 1) {
+                    new_children.push_back(std::move(pd_ptr));
+                    continue;
+                }
+                const Node& pack_type = *pd.children[0];
+                if (pack_type.kind != NodeKind::NameRef) {
+                    new_children.push_back(std::move(pd_ptr));
+                    continue;
+                }
+                auto pit = effective_pack_mapping.find(pack_type.text);
+                if (pit == effective_pack_mapping.end()) {
+                    new_children.push_back(std::move(pd_ptr));
+                    continue;
+                }
+                const std::vector<const Node*>& elements = pit->second;
+                std::string_view func_pack_name;
+                if (pd.children.size() >= 2
+                    && pd.children[1]->kind == NodeKind::NameRef) {
+                    func_pack_name = pd.children[1]->text;
+                }
+                // Generate one ParamDecl per pack element.
+                std::vector<const Node*> fresh_refs;
+                for (std::size_t e = 0; e < elements.size(); ++e) {
+                    auto npd = std::make_unique<Node>();
+                    npd->kind = NodeKind::ParamDecl;
+                    npd->start_loc = pd.start_loc;
+                    npd->end_loc = pd.end_loc;
+                    // Concrete type (deep-copy from pack_mapping element).
+                    npd->children.push_back(deep_copy(*elements[e]));
+                    // Fresh identifier `<func_pack_name>_<i>`.
+                    if (!func_pack_name.empty()) {
+                        std::string fresh_str;
+                        fresh_str.reserve(func_pack_name.size() + 4);
+                        fresh_str.append(func_pack_name.data(), func_pack_name.size());
+                        fresh_str.push_back('_');
+                        fresh_str += std::to_string(e);
+                        auto fresh_name = std::make_unique<Node>();
+                        fresh_name->kind = NodeKind::NameRef;
+                        fresh_name->text = st.intern(fresh_str);
+                        fresh_name->start_loc = pd.start_loc;
+                        fresh_name->end_loc = pd.end_loc;
+                        fresh_refs.push_back(fresh_name.get());
+                        npd->children.push_back(std::move(fresh_name));
+                    }
+                    new_children.push_back(std::move(npd));
+                }
+                if (!func_pack_name.empty()) {
+                    auto& list = combined_pack[func_pack_name];
+                    for (const Node* n : fresh_refs) list.push_back(n);
+                }
+                // pd_ptr is now empty (its contents moved into the npd
+                // copies above for type/name slots — but actually we
+                // *deep_copied* from elements and built fresh names, so
+                // pd_ptr's data is still intact and would be leaked.
+                // Discard it by not appending — local_body keeps the
+                // ownership chain via children swap below.
+            }
+            pl.children = std::move(new_children);
+        }
+    }
+
     SubstitutionResult sub_result =
-        substitute(*body_source, effective_mapping);
+        substitute(*local_body, effective_mapping, combined_pack);
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth);
@@ -466,12 +629,15 @@ int instantiate_all(SymbolTable& st,
         queue.pop_front();
 
         SubstitutionMap mapping;
-        if (!build_mapping(*req.template_decl, *req.template_id, mapping)) {
+        SubstitutionPackMap pack_mapping;
+        if (!build_mapping(*req.template_decl, *req.template_id,
+                            mapping, pack_mapping)) {
             // Malformed request — count mismatch, etc. Silent skip.
             continue;
         }
 
-        Instance* inst = materialize_one(*req.template_decl, mapping, st,
+        Instance* inst = materialize_one(*req.template_decl, mapping,
+                                          pack_mapping, st,
                                           registry, diagnostics,
                                           req.depth, max_depth);
         if (!inst) continue;
@@ -494,16 +660,24 @@ Declaration* instantiate_on_demand(const Node& template_decl,
                                     Diagnostics& diagnostics,
                                     int depth,
                                     int max_depth) {
-    Instance* inst = materialize_one(template_decl, mapping, st,
+    SubstitutionPackMap empty_pack;
+    return instantiate_on_demand(template_decl, mapping, empty_pack, st,
+                                  registry, diagnostics, depth, max_depth);
+}
+
+Declaration* instantiate_on_demand(const Node& template_decl,
+                                    const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& pack_mapping,
+                                    SymbolTable& st,
+                                    InstanceRegistry& registry,
+                                    Diagnostics& diagnostics,
+                                    int depth,
+                                    int max_depth) {
+    Instance* inst = materialize_one(template_decl, mapping, pack_mapping, st,
                                       registry, diagnostics,
                                       depth, max_depth);
     if (!inst) return nullptr;
     if (inst->pruned) return nullptr;
-    // Prefer the bare-name alias for resolved_decl annotation — it
-    // reads more naturally in dumps (`identity` instead of
-    // `identity<int>`) and matches the spelling users wrote. Fall
-    // back to the mangled Decl when no alias exists (e.g. a template
-    // whose bare name equals its mangled name).
     if (inst->bare_name_alias) return inst->bare_name_alias;
     return inst->decl;
 }

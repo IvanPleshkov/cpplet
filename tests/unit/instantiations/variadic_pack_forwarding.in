@@ -1,0 +1,11 @@
+template<typename... Args>
+int take(Args... args) { return 7; }
+
+template<typename... Args>
+int forward(Args... args) {
+    return take(args...);
+}
+
+int main() {
+    return forward(1, 2.0, 'c');
+}

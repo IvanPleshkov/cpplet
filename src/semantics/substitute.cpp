@@ -4,22 +4,109 @@
 
 namespace {
 
+// Find the pack-name referenced inside a `PackExpansion` pattern.
+// Returns the first dependent NameRef whose text is in
+// `pack_mapping`. Most patterns reference a single pack (`args...`,
+// `Ts*...`); patterns referencing multiple packs are legal but
+// require equal lengths — for MVP we expand against the first.
+const Node* find_pack_name_in_pattern(
+    const Node& pattern,
+    const SubstitutionPackMap& pack_mapping) {
+    // Pack lookup accepts both *template* packs (which appear in
+    // patterns as `is_dependent` NameRefs to a TemplateParam) and
+    // *function* packs (NameRefs to a ParamDecl with `is_pack`).
+    // The latter aren't flagged dependent, so we key purely on the
+    // text matching a bound pack name.
+    if (pattern.kind == NodeKind::NameRef
+        && pack_mapping.count(pattern.text)) {
+        return &pattern;
+    }
+    for (const auto& c : pattern.children) {
+        if (const Node* found =
+                find_pack_name_in_pattern(*c, pack_mapping)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
 // Walker returns a NodePtr and flips `ok` when it detects an ill-
-// formed shape produced by substitution. Today only one detector is
-// active: a `QualifiedName` whose first child is not name-like.
+// formed shape produced by substitution. Two detectors active:
+//   - `QualifiedName` whose first child is not name-like.
+//   - `PackExpansion` referencing a pack name with no binding.
 NodePtr walk(const Node& subtree,
              const SubstitutionMap& mapping,
+             const SubstitutionPackMap& pack_mapping,
+             bool& ok);
+
+// Walk a PackExpansion's parent children-vector slot, emitting N
+// copies of the pattern with the pack-name substituted in turn.
+// Returns the expanded children list; the caller splices it into
+// the output. When the expansion's pattern doesn't reference a
+// bound pack, returns a single deep-copy of the pattern (preserves
+// the unexpanded shape for later passes).
+std::vector<NodePtr> expand_pack(
+    const Node& expansion,
+    const SubstitutionMap& mapping,
+    const SubstitutionPackMap& pack_mapping,
+    bool& ok) {
+    std::vector<NodePtr> out;
+    if (expansion.children.empty()) return out;
+    const Node& pattern = *expansion.children[0];
+
+    const Node* pack_ref = find_pack_name_in_pattern(pattern, pack_mapping);
+    if (!pack_ref) {
+        // Pack not bound — keep the original PackExpansion shape
+        // (a later substitute() pass with a wider mapping may bind
+        // it). Walk the pattern with what we have so non-pack
+        // substitutions inside still take effect.
+        auto kept = std::make_unique<Node>();
+        kept->kind = NodeKind::PackExpansion;
+        kept->start_loc = expansion.start_loc;
+        kept->end_loc = expansion.end_loc;
+        kept->children.push_back(walk(pattern, mapping, pack_mapping, ok));
+        out.push_back(std::move(kept));
+        return out;
+    }
+
+    const std::string_view pack_name = pack_ref->text;
+    auto pack_it = pack_mapping.find(pack_name);
+    if (pack_it == pack_mapping.end()) return out;
+    const std::vector<const Node*>& pack = pack_it->second;
+
+    // Emit one copy of the pattern per pack element, binding the
+    // pack name to that single element via a local copy of the
+    // single-value `mapping`.
+    out.reserve(pack.size());
+    for (const Node* elem : pack) {
+        SubstitutionMap per_iter = mapping;
+        per_iter[pack_name] = elem;
+        // Pack mapping continues to apply for OTHER pack names
+        // mentioned in the same pattern (rare in practice).
+        out.push_back(walk(pattern, per_iter, pack_mapping, ok));
+    }
+    return out;
+}
+
+NodePtr walk(const Node& subtree,
+             const SubstitutionMap& mapping,
+             const SubstitutionPackMap& pack_mapping,
              bool& ok) {
-    // Replacement: a dependent NameRef whose text is mapped becomes
-    // a deep-copy of the mapping target. The replacement subtree may
-    // itself contain `is_dependent` NameRefs (when the argument was
-    // expressed in terms of an enclosing template's parameter) —
-    // those stay flagged so a future substitute() pass with a wider
-    // mapping can rewrite them too.
-    if (subtree.is_dependent && subtree.kind == NodeKind::NameRef) {
+    // NameRef substitution. Triggered when:
+    //   (a) a dependent NameRef matches a key in `mapping` (the
+    //       classical template-param substitution path), OR
+    //   (b) a NameRef matches a key in `pack_mapping` and is also
+    //       in `mapping` — this fires from inside `expand_pack`'s
+    //       per-iteration binding where the pack-name has been
+    //       added to `mapping`. The is_dependent gate is skipped
+    //       because function-parameter packs aren't flagged
+    //       dependent at scope-build time but still need expansion.
+    if (subtree.kind == NodeKind::NameRef) {
         auto it = mapping.find(subtree.text);
         if (it != mapping.end() && it->second) {
-            return deep_copy(*it->second);
+            if (subtree.is_dependent || pack_mapping.count(subtree.text)) {
+                return deep_copy(*it->second);
+            }
         }
     }
 
@@ -33,18 +120,131 @@ NodePtr walk(const Node& subtree,
     out->int_value = subtree.int_value;
     out->float_value = subtree.float_value;
     out->is_dependent = subtree.is_dependent;
+    out->is_pack = subtree.is_pack;
     out->children.reserve(subtree.children.size());
     for (const auto& c : subtree.children) {
-        out->children.push_back(walk(*c, mapping, ok));
+        // PackExpansion children expand in place: replace one
+        // PackExpansion slot with N substituted pattern copies.
+        if (c->kind == NodeKind::PackExpansion) {
+            auto expanded = expand_pack(*c, mapping, pack_mapping, ok);
+            for (auto& e : expanded) out->children.push_back(std::move(e));
+            continue;
+        }
+        out->children.push_back(walk(*c, mapping, pack_mapping, ok));
+    }
+
+    // `sizeof...(pack)` evaluates to the pack's size as a concrete
+    // IntegerLit when the pack is bound. Leave unbound forms intact
+    // for re-pass.
+    if (out->kind == NodeKind::SizeofPack
+        && !out->children.empty()
+        && out->children[0]->kind == NodeKind::NameRef) {
+        auto it = pack_mapping.find(out->children[0]->text);
+        if (it != pack_mapping.end()) {
+            auto lit = std::make_unique<Node>();
+            lit->kind = NodeKind::IntegerLit;
+            lit->int_value = static_cast<std::int64_t>(it->second.size());
+            lit->start_loc = out->start_loc;
+            lit->end_loc = out->end_loc;
+            return lit;
+        }
+    }
+
+    // FoldExpr expansion. With function-pack bindings in
+    // `pack_mapping` (populated by materialize_one's pre-pass), we
+    // can now expand `(pack op ... [op init])` into the appropriate
+    // chain of BinaryOps. Layout per `int_value`:
+    //   0 = unary right `(pack op ...)`        children = [pack]
+    //   1 = unary left  `(... op pack)`         children = [pack]
+    //   2 = binary right `(pack op ... op init)` children = [pack, init]
+    //   3 = binary left  `(init op ... op pack)` children = [init, pack]
+    if (out->kind == NodeKind::FoldExpr && !out->children.empty()) {
+        const int form = static_cast<int>(out->int_value);
+        bool is_left = (form == 1 || form == 3);
+        const Node* pack_side = nullptr;
+        const Node* init_side = nullptr;
+        if (form == 0 || form == 1) {
+            // Unary fold — single child is the pack pattern. `is_left`
+            // already reflects the parser's tag.
+            pack_side = out->children[0].get();
+        } else if (out->children.size() >= 2) {
+            // Binary fold — both 5-token shapes (`pack op ... op init`
+            // and `init op ... op pack`) parse identically. The
+            // parser tags binary-right by default; we re-check here
+            // by asking which side contains a pack reference. If
+            // children[1] holds the pack, it's actually a binary
+            // left fold; flip `is_left` accordingly.
+            const bool left_has_pack =
+                find_pack_name_in_pattern(*out->children[0],
+                                           pack_mapping) != nullptr;
+            const bool right_has_pack =
+                find_pack_name_in_pattern(*out->children[1],
+                                           pack_mapping) != nullptr;
+            if (left_has_pack) {
+                pack_side = out->children[0].get();
+                init_side = out->children[1].get();
+                is_left = false;
+            } else if (right_has_pack) {
+                pack_side = out->children[1].get();
+                init_side = out->children[0].get();
+                is_left = true;
+            }
+        }
+
+        if (pack_side) {
+            const Node* pack_ref =
+                find_pack_name_in_pattern(*pack_side, pack_mapping);
+            if (pack_ref) {
+                const std::string_view pack_name = pack_ref->text;
+                auto pit = pack_mapping.find(pack_name);
+                if (pit != pack_mapping.end()) {
+                    const auto& elements = pit->second;
+                    std::vector<NodePtr> expanded;
+                    expanded.reserve(elements.size());
+                    for (const Node* elem : elements) {
+                        SubstitutionMap per_iter = mapping;
+                        per_iter[pack_name] = elem;
+                        expanded.push_back(
+                            walk(*pack_side, per_iter, pack_mapping, ok));
+                    }
+                    const PunctuatorId op = out->punct_id;
+                    NodePtr acc;
+                    if (init_side) acc = deep_copy(*init_side);
+                    if (is_left) {
+                        for (auto& e : expanded) {
+                            if (!acc) { acc = std::move(e); continue; }
+                            auto bop = std::make_unique<Node>();
+                            bop->kind = NodeKind::BinaryOp;
+                            bop->punct_id = op;
+                            bop->start_loc = out->start_loc;
+                            bop->end_loc = out->end_loc;
+                            bop->children.push_back(std::move(acc));
+                            bop->children.push_back(std::move(e));
+                            acc = std::move(bop);
+                        }
+                    } else {
+                        // Right fold — iterate elements in reverse.
+                        for (auto it = expanded.rbegin();
+                             it != expanded.rend(); ++it) {
+                            if (!acc) { acc = std::move(*it); continue; }
+                            auto bop = std::make_unique<Node>();
+                            bop->kind = NodeKind::BinaryOp;
+                            bop->punct_id = op;
+                            bop->start_loc = out->start_loc;
+                            bop->end_loc = out->end_loc;
+                            bop->children.push_back(std::move(*it));
+                            bop->children.push_back(std::move(acc));
+                            acc = std::move(bop);
+                        }
+                    }
+                    if (acc) return acc;
+                }
+            }
+        }
     }
 
     // SFINAE detector: a QualifiedName's qualifier slots must contain
-    // name-like nodes after substitution. The first child may be a
-    // NameRef, QualifiedName, or TemplateId; non-first children must
-    // be NameRefs (member-name slots). Anything else means a template
-    // parameter was substituted into a slot that can't be a name
-    // (e.g. `T::value_type` with `T = int` → BuiltinType-int as the
-    // qualifier). Slice 6's overload-pruning step uses this signal.
+    // name-like nodes after substitution.
     if (out->kind == NodeKind::QualifiedName) {
         for (std::size_t i = 0; i < out->children.size(); ++i) {
             const Node& c = *out->children[i];
@@ -67,8 +267,14 @@ NodePtr walk(const Node& subtree,
 
 SubstitutionResult substitute(const Node& subtree,
                                const SubstitutionMap& mapping) {
+    return substitute(subtree, mapping, SubstitutionPackMap{});
+}
+
+SubstitutionResult substitute(const Node& subtree,
+                               const SubstitutionMap& mapping,
+                               const SubstitutionPackMap& pack_mapping) {
     SubstitutionResult result;
     result.ok = true;
-    result.tree = walk(subtree, mapping, result.ok);
+    result.tree = walk(subtree, mapping, pack_mapping, result.ok);
     return result;
 }

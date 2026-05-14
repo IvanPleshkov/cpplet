@@ -1,0 +1,65 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts)))
+    (ClassDecl struct
+      (NameRef Tuple)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType void)
+      (NameRef log)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef count)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (SizeofPack
+            (NameRef Ts))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef sum_unary)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef sum_binary)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)
+              (IntegerLit 0))))))))

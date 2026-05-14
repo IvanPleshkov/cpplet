@@ -261,6 +261,18 @@ bool deduce_template_args(const Node& template_decl,
                            const Scope* scope,
                            SubstitutionMap& out_mapping,
                            std::vector<NodePtr>& owned_storage) {
+    SubstitutionPackMap discard;
+    return deduce_template_args(template_decl, call_args, st, scope,
+                                 out_mapping, discard, owned_storage);
+}
+
+bool deduce_template_args(const Node& template_decl,
+                           const Node& call_args,
+                           SymbolTable& st,
+                           const Scope* scope,
+                           SubstitutionMap& out_mapping,
+                           SubstitutionPackMap& out_pack_mapping,
+                           std::vector<NodePtr>& owned_storage) {
     if (template_decl.kind != NodeKind::TemplateDecl) return false;
     if (template_decl.children.size() < 2) return false;
     const Node& params = *template_decl.children[0];
@@ -275,33 +287,51 @@ bool deduce_template_args(const Node& template_decl,
     const Node& param_list = *wrapped.children[2];
     if (param_list.kind != NodeKind::ParamList) return false;
 
-    // Count actual ParamDecls; must match arg count.
     std::vector<const Node*> param_decls;
     for (const auto& c : param_list.children) {
         if (c->kind == NodeKind::ParamDecl) param_decls.push_back(c.get());
     }
     if (call_args.kind != NodeKind::ArgList) return false;
-    if (param_decls.size() != call_args.children.size()) return false;
 
-    // Collect template-type-param names. Slice-7 deduction handles
-    // only type params; non-type params have to be supplied
-    // explicitly via TemplateId for now.
+    // Locate the (at most one) function parameter pack. Multiple
+    // packs in the same function-param-list are ill-formed per the
+    // standard, so we reject that case. Mid-list pack position is
+    // supported: head params before the pack are matched against
+    // the first N args, tail params after the pack against the
+    // last K args, the pack absorbs the middle.
+    std::size_t pack_param_idx = SIZE_MAX;
+    for (std::size_t i = 0; i < param_decls.size(); ++i) {
+        if (param_decls[i]->is_pack) {
+            if (pack_param_idx != SIZE_MAX) return false;  // 2+ packs
+            pack_param_idx = i;
+        }
+    }
+    const std::size_t head_count = (pack_param_idx == SIZE_MAX)
+        ? param_decls.size() : pack_param_idx;
+    const std::size_t tail_count = (pack_param_idx == SIZE_MAX)
+        ? 0 : (param_decls.size() - pack_param_idx - 1);
+    if (pack_param_idx == SIZE_MAX) {
+        if (param_decls.size() != call_args.children.size()) return false;
+    } else {
+        if (call_args.children.size() < head_count + tail_count) return false;
+    }
+
+    // Collect template-type-param names AND template-pack names.
     std::unordered_set<std::string_view> type_param_names;
+    std::unordered_set<std::string_view> pack_template_names;
     for (const auto& p : params.children) {
         if (p->kind != NodeKind::TemplateTypeParam) continue;
         if (p->children.empty()) continue;
         if (p->children[0]->kind != NodeKind::NameRef) continue;
-        type_param_names.insert(p->children[0]->text);
+        const std::string_view nm = p->children[0]->text;
+        type_param_names.insert(nm);
+        if (p->is_pack) pack_template_names.insert(nm);
     }
     if (type_param_names.empty()) return false;
 
-    // For each (param-type pattern, arg) pair, recursively match the
-    // pattern against the arg's inferred type. The recursion handles
-    // `T`, `T*`, `T&`, `const T` — see `deduce_pattern`. When the
-    // pattern carries a `T` somewhere, the matching arg subtree is
-    // deep-copied into `owned_storage` and the mapping points into
-    // that storage.
-    for (std::size_t i = 0; i < param_decls.size(); ++i) {
+    // Head-position deduction: params [0, head_count) vs args
+    // [0, head_count).
+    for (std::size_t i = 0; i < head_count; ++i) {
         const Node& pd = *param_decls[i];
         if (pd.children.empty()) continue;
         const Node& param_type = *pd.children[0];
@@ -314,8 +344,52 @@ bool deduce_template_args(const Node& template_decl,
         }
     }
 
-    // All type params covered?
+    // Tail-position deduction: params [pack_idx+1, end) vs args
+    // [args.size()-tail_count, args.size()).
+    if (tail_count > 0) {
+        const std::size_t tail_arg_base =
+            call_args.children.size() - tail_count;
+        for (std::size_t k = 0; k < tail_count; ++k) {
+            const Node& pd = *param_decls[pack_param_idx + 1 + k];
+            if (pd.children.empty()) continue;
+            const Node& param_type = *pd.children[0];
+
+            NodePtr inferred =
+                infer_type(*call_args.children[tail_arg_base + k], st, scope);
+            if (!inferred) return false;
+            if (!deduce_pattern(param_type, *inferred, type_param_names,
+                                 out_mapping, owned_storage)) {
+                return false;
+            }
+        }
+    }
+
+    // Pack deduction. The pack-param's type is a bare NameRef
+    // pointing to a template pack name (`Args... args`). Args
+    // between head and tail bind into the pack's element list.
+    if (pack_param_idx != SIZE_MAX) {
+        const Node& pd = *param_decls[pack_param_idx];
+        if (pd.children.empty()) return false;
+        const Node& pack_param_type = *pd.children[0];
+        if (pack_param_type.kind != NodeKind::NameRef) return false;
+        const std::string_view pack_name = pack_param_type.text;
+        if (!pack_template_names.count(pack_name)) return false;
+
+        std::vector<const Node*>& pack_list = out_pack_mapping[pack_name];
+        const std::size_t pack_end =
+            call_args.children.size() - tail_count;
+        for (std::size_t i = head_count; i < pack_end; ++i) {
+            NodePtr inferred = infer_type(*call_args.children[i], st, scope);
+            if (!inferred) return false;
+            owned_storage.push_back(std::move(inferred));
+            pack_list.push_back(owned_storage.back().get());
+        }
+    }
+
+    // All non-pack type params must be covered. Pack params may be
+    // empty (zero-arg pack expansion is legal C++).
     for (std::string_view nm : type_param_names) {
+        if (pack_template_names.count(nm)) continue;
         if (!out_mapping.count(nm)) return false;
     }
     return true;

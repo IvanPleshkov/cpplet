@@ -65,6 +65,17 @@ enum class NodeKind {
     ParamDecl,
     ParamList,     // comma-separated ParamDecls (children of a function head). Optional trailing VariadicEllipsis child marks `, ...`.
     VariadicEllipsis, // trailing `...` in a function parameter list. Empty node.
+    PackExpansion, // `pattern ...` — a parameter-pack expansion. Single child is the pattern (Expr in arg lists, Type in template-arg lists / param-type lists).
+    SizeofPack,    // `sizeof...(name)` — yields the parameter pack's size as an integer. Single NameRef child.
+    FoldExpr,      // C++17 fold expression. `punct_id` holds the binary
+                   // operator. `int_value` encodes the form:
+                   //   0 = unary right `(pack op ...)`        children = [pack]
+                   //   1 = unary left  `(... op pack)`         children = [pack]
+                   //   2 = binary right `(pack op ... op init)` children = [pack, init]
+                   //   3 = binary left  `(init op ... op pack)` children = [init, pack]
+                   // The pack child is the pre-expansion pattern (any
+                   // Expr referencing a function- or template-param
+                   // pack); the optional init is a non-pack Expr.
     ArgList,       // comma-separated Exprs (children of a call)
     QualifiedName, // `A::B[::C...]` — 2+ NameRef children, in order
     BinaryOp,      // <Expr> <op> <Expr>; payload = punct_id
@@ -181,6 +192,12 @@ struct Node {
     // meaning depends on later substitution. Future substitution pass
     // walks the AST looking for `is_dependent` nodes to rewrite.
     bool is_dependent = false;
+    // Variadic-template marker: set on `TemplateTypeParam` /
+    // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it
+    // as a parameter pack (`typename... Ts` / `Args... args`). The
+    // substitution / deduction layer reads this to decide whether a
+    // single Node or a vector of Nodes binds to the name.
+    bool is_pack = false;
     // Slice-5 annotation: back-pointer to the `Declaration` this node
     // resolved to. Set by `resolve_overloads()` on `CallExpr` callee
     // nodes (NameRef or QualifiedName); other nodes leave it null.

@@ -1,0 +1,18 @@
+template<typename... Ts>
+struct X {
+    int tag;
+};
+
+template<typename First, typename... Mid, typename Last>
+struct X<First, Mid..., Last> {
+    int tag;
+    int has_head;
+    int has_tail;
+};
+
+int main() {
+    X<int, double, char, long> a;
+    X<int> b;
+    X<int, long> c;
+    return 0;
+}

@@ -68,15 +68,26 @@ public:
             if (!expect_param) return {};
 
             // typename T / class T [= default-type]
+            // Variadic form: `typename... T` / `class... T` — sets
+            // `is_pack` on the resulting TemplateTypeParam.
             if (x && x->kind == NodeKind::TokenKw
                 && (x->keyword_id == KeywordId::Typename
                     || x->keyword_id == KeywordId::Class)) {
-                const Node* name = peek(p, k + 1);
+                std::size_t kw_offset = 1;
+                bool is_pack = false;
+                if (k + kw_offset < gt_idx
+                    && is_punct(peek(p, k + kw_offset),
+                                  PunctuatorId::Ellipsis)) {
+                    is_pack = true;
+                    ++kw_offset;
+                }
+                const Node* name = peek(p, k + kw_offset);
                 if (!name || name->kind != NodeKind::NameRef) return {};
                 auto tp = fresh(NodeKind::TemplateTypeParam, *x, *name);
                 tp->keyword_id = x->keyword_id;
-                tp->children.push_back(std::move(p.children[k + 1]));
-                std::size_t consume = 2;
+                tp->is_pack = is_pack;
+                tp->children.push_back(std::move(p.children[k + kw_offset]));
+                std::size_t consume = kw_offset + 1;
                 if (k + consume < gt_idx
                     && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                     const Node* def = peek(p, k + consume + 1);
@@ -91,13 +102,23 @@ public:
             }
 
             // Type Name [= default-expr] — non-type parameter.
+            // Variadic form: `Type... Name` — sets `is_pack`.
             if (x && is_type_kind(x->kind)) {
-                const Node* name = peek(p, k + 1);
+                std::size_t type_consume = 1;
+                bool is_pack = false;
+                if (k + type_consume < gt_idx
+                    && is_punct(peek(p, k + type_consume),
+                                  PunctuatorId::Ellipsis)) {
+                    is_pack = true;
+                    ++type_consume;
+                }
+                const Node* name = peek(p, k + type_consume);
                 if (!name || name->kind != NodeKind::NameRef) return {};
                 auto ntp = fresh(NodeKind::TemplateNonTypeParam, *x, *name);
+                ntp->is_pack = is_pack;
                 ntp->children.push_back(std::move(p.children[k]));
-                ntp->children.push_back(std::move(p.children[k + 1]));
-                std::size_t consume = 2;
+                ntp->children.push_back(std::move(p.children[k + type_consume]));
+                std::size_t consume = type_consume + 1;
                 if (k + consume < gt_idx
                     && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                     const Node* def = peek(p, k + consume + 1);

@@ -14,8 +14,8 @@ estimates for the cpplet pace, not days of human-only work.
 
 ## Current state
 
-~21k lines of C++17. 72 parser rule files. 12 semantic modules.
-385 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
+~21k lines of C++17. 74 parser rule files. 12 semantic modules.
+391 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
 lines of C++) parses with zero loose tokens. Binary ~545 KB.
 
 ### What's done
@@ -164,7 +164,7 @@ multi-session slice, **XL** = month-scale.
 | | ID | Feature | Size | Notes |
 |--|----|---------|------|-------|
 | ✅ | M1 | **Explicit / partial template specialization** (`template<> struct X<int>`, `template<T> struct X<T*>`) | M | Done across three phases. **Phase 1:** function-template partial ordering tie-break in pick_best (`is_more_specialized`, deduce.cpp). **Phase 2:** explicit specialisation for both class (`template<> struct Box<int>`) and function (`template<> int f<int>(int)`) templates. SymbolTable side-table `specializations_of()` keyed by primary Declaration. **Phase 3:** class partial specialisation (`template<T> struct Box<T*>`). `select_specialization` now uses `deduce_pattern` for partials and returns a `SpecMatch` with the deduced mapping. Most-specialised tie-break across competing partial specs via `patterns_more_specialized`. `materialize_one` applies the spec's own mapping to the spec body. Deferred: member specialisation, function-spec attachment when primary has multiple overloaded templates with same arity. |
-| ❌ | M2 | **Variadic templates / parameter packs** (`template<typename... Ts>`, `sizeof...(Ts)`, fold expressions) | L | Big surface area: pack expansion in many contexts. Required for `std::tuple`, `std::variant`. |
+| ✅ | M2 | **Variadic templates / parameter packs** (`template<typename... Ts>`, `sizeof...(Ts)`, fold expressions) | L | Complete: parser, substitution, deduction, fold evaluation. AST: `PackExpansion`, `SizeofPack`, `FoldExpr` + `is_pack` flag. `SubstitutionPackMap` threads through substitute / deduce / materialize_one / instantiate_on_demand. `materialize_one` pre-expands pack ParamDecls into N concrete ParamDecls with fresh identifiers (`args_0, args_1, …`) and seeds combined_pack with function-pack bindings so body references like `f(args...)` unfold to `f(args_0, args_1, args_2)`. `sizeof...(pack)` folds to IntegerLit. Fold expressions evaluate at substitution time — all four forms (unary right/left, binary right/left) expand into proper left/right-associative BinaryOp chains. Empty explicit `Foo<>` parses and instantiates against variadic primaries. **Deferred:** mid-list packs (`template<T..., U>`) — rare in practice; pattern-deduce only handles trailing pack. Pack-aware partial ordering / specialization-tie-break against packs not modelled. |
 | ❌ | M3 | **`if constexpr`** | S (after B6) | One rule + integration with constexpr eval to drop the dead branch. |
 | ❌ | M4 | **Structured bindings** (`auto [a, b] = ...`) | M | Parser + scope (binds members of an aggregate / tuple-like). |
 | 🟡 | M5 | **`auto` deduction** | M | `auto` parses as a type but isn't deduced. Wire `infer_type` to rewrite the var-decl's type slot after resolving its initializer. |

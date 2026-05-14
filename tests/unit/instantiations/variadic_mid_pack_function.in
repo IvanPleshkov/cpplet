@@ -1,0 +1,6 @@
+template<typename T, typename... Mid, typename U>
+int f(T t, Mid... mid, U u) { return 7; }
+
+int main() {
+    return f(1, 2.0, 'c', "hi");
+}

@@ -86,7 +86,11 @@ public:
                 has_unambig_type = true;
             }
         }
-        if (args.empty() || expect_arg) return {};
+        // Dangling comma (`Foo<int,>` or `Foo<,>`) — reject.
+        if (expect_arg && !args.empty()) return {};
+        // Empty-args (`Foo<>`) is legal only against a variadic
+        // primary template; we accept it when the trailing context
+        // is unambiguous so the rule fires deterministically.
 
         const bool multiple_args = args.size() >= 2;
 

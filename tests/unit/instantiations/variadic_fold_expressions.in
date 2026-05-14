@@ -1,0 +1,21 @@
+template<typename... Args>
+int sum_right(Args... args) {
+    return (args + ... + 0);
+}
+
+template<typename... Args>
+int sum_left(Args... args) {
+    return (0 + ... + args);
+}
+
+template<typename... Args>
+int sum_unary_right(Args... args) {
+    return (args + ...);
+}
+
+int main() {
+    int r = sum_right(1, 2, 3);
+    int l = sum_left(1, 2, 3);
+    int u = sum_unary_right(1, 2, 3);
+    return r + l + u;
+}

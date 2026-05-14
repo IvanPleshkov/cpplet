@@ -3,6 +3,7 @@
 #include <memory>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 struct Node;
 using NodePtr = std::unique_ptr<Node>;
@@ -18,6 +19,18 @@ using NodePtr = std::unique_ptr<Node>;
 // substitute caller. Don't switch to `std::string` "for safety" — it
 // would allocate per-lookup with no upside.
 using SubstitutionMap = std::unordered_map<std::string_view, const Node*>;
+
+// Side-table for parameter packs. A pack name binds to a *list* of
+// AST subtrees; `substitute` expands a `PackExpansion(pattern)`
+// containing references to this name into N copies of the pattern
+// with each element substituted in turn. Single-value mappings stay
+// in the regular `SubstitutionMap`; only pack names land here.
+//
+// Like `SubstitutionMap`, pointer values are borrowed — the caller
+// (typically `deduce_template_args` or the partial-spec matcher)
+// owns the underlying nodes.
+using SubstitutionPackMap =
+    std::unordered_map<std::string_view, std::vector<const Node*>>;
 
 // Result of one substitution pass.  Always carries a tree (so the
 // caller can dump the ill-formed shape for diagnostics), and a
@@ -49,3 +62,13 @@ struct SubstitutionResult {
 // substitution produces an ill-formed `QualifiedName`. The full tree
 // is still returned so consumers can inspect the failure shape.
 SubstitutionResult substitute(const Node& subtree, const SubstitutionMap& mapping);
+
+// Pack-aware overload. `pack_mapping` provides bindings for any
+// parameter-pack names referenced via `PackExpansion(NameRef)` in
+// the subtree. Where a `PackExpansion(pattern)` is encountered, the
+// pattern is duplicated once per pack element with the pack-name
+// substituted in turn. Non-pack substitutions use `mapping` as
+// before. The two maps don't share keys.
+SubstitutionResult substitute(const Node& subtree,
+                                const SubstitutionMap& mapping,
+                                const SubstitutionPackMap& pack_mapping);

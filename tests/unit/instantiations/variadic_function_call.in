@@ -1,0 +1,8 @@
+template<typename... Args>
+int count_them(Args... args) {
+    return sizeof...(Args);
+}
+
+int main() {
+    return count_them(1, 2.0, 'x');
+}

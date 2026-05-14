@@ -1,0 +1,62 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent))
+      (TemplateTypeParam typename pack
+        (NameRef Mid dependent))
+      (TemplateTypeParam typename
+        (NameRef U dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef t))
+        (ParamDecl pack
+          (NameRef Mid dependent)
+          (NameRef mid))
+        (ParamDecl
+          (NameRef U dependent)
+          (NameRef u)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 7)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr -> f@2:1
+          (NameRef f -> f@2:1)
+          (ArgList
+            (IntegerLit 1)
+            (FloatLit 2)
+            (CharLit 'c')
+            (StringLit "hi")))))))
+
+== Instance: f<int, double, char, const char*> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef f<int, double, char, const char*>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef t))
+    (ParamDecl
+      (BuiltinType double)
+      (NameRef mid_0))
+    (ParamDecl
+      (BuiltinType char)
+      (NameRef mid_1))
+    (ParamDecl
+      (PointerType
+        (QualifiedType const
+          (BuiltinType char)))
+      (NameRef u)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 7))))
+

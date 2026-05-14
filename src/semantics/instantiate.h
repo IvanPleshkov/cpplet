@@ -116,3 +116,17 @@ Declaration* instantiate_on_demand(
     Diagnostics& diagnostics,
     int depth = 1,
     int max_depth = 1024);
+
+// Pack-aware overload: caller passes a `SubstitutionPackMap` for any
+// parameter packs bound by deduction (or by an explicit TemplateId
+// shape that included `pack...`). Single-value mapping continues to
+// flow through `mapping`.
+Declaration* instantiate_on_demand(
+    const Node& template_decl,
+    const SubstitutionMap& mapping,
+    const SubstitutionPackMap& pack_mapping,
+    SymbolTable& st,
+    InstanceRegistry& registry,
+    Diagnostics& diagnostics,
+    int depth = 1,
+    int max_depth = 1024);

@@ -1,0 +1,11 @@
+template<typename... Ts>
+struct Set {
+    int count;
+};
+
+int main() {
+    Set<> empty;
+    Set<int> single;
+    Set<int, double, char> three;
+    return 0;
+}

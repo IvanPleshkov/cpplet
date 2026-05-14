@@ -44,6 +44,20 @@ bool deduce_template_args(const Node& template_decl,
                            SubstitutionMap& out_mapping,
                            std::vector<NodePtr>& owned_storage);
 
+// Pack-aware deduction. Identical to the single-map overload except
+// that when the template's parameter list contains a trailing pack
+// parameter (`template<typename... Args> void f(Args... args)`), the
+// pack's bindings land in `out_pack_mapping[name]` as a list of
+// inferred arg types. Mandatory for variadic templates; the
+// single-map overload would fail at the param-count check.
+bool deduce_template_args(const Node& template_decl,
+                           const Node& call_args,
+                           SymbolTable& st,
+                           const Scope* scope,
+                           SubstitutionMap& out_mapping,
+                           SubstitutionPackMap& out_pack_mapping,
+                           std::vector<NodePtr>& owned_storage);
+
 // Function-template partial-ordering ([temp.func.order]). True iff
 // `a` is strictly more specialised than `b` — i.e. b's parameter
 // patterns can match a's parameter types (treating a's template

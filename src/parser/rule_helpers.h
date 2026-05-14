@@ -40,6 +40,12 @@ inline bool is_expr_kind(NodeKind k) {
         case NodeKind::InitList:
         case NodeKind::RequiresExpr:
         case NodeKind::ThrowExpr:
+        // PackExpansion in an arg / template-arg position is Expr-
+        // shaped; downstream rules (arg-list, template-id, etc.)
+        // accept it as one slot.
+        case NodeKind::PackExpansion:
+        case NodeKind::SizeofPack:
+        case NodeKind::FoldExpr:
         // Treat Ambiguous as an Expr so outer rules (return-stmt,
         // var-decl, …) can carry it upward until the resolver collapses
         // it.
@@ -59,6 +65,9 @@ inline bool is_type_kind(NodeKind k) {
         || k == NodeKind::PointerType
         || k == NodeKind::MemberPointerType
         || k == NodeKind::ReferenceType
+        // PackExpansion of a Type pattern (`Ts...` in template-arg
+        // list) — accepted in type-position slots.
+        || k == NodeKind::PackExpansion
         || k == NodeKind::ArrayType
         || k == NodeKind::QualifiedType
         || k == NodeKind::TemplateId

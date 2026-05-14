@@ -7,29 +7,6 @@
 
 namespace {
 
-// Walk a primary template's TemplateParamList, recording the
-// parameter-name order so we can map an indexed spec-arg-list back
-// to a SubstitutionMap key. Returns false on shape mismatch.
-bool primary_param_names(const Declaration& primary,
-                          std::vector<std::string_view>& out) {
-    if (!primary.template_decl_node) return false;
-    const Node& td = *primary.template_decl_node;
-    if (td.children.empty()) return false;
-    const Node& params = *td.children[0];
-    if (params.kind != NodeKind::TemplateParamList) return false;
-    for (const auto& p : params.children) {
-        const Node* name_node = nullptr;
-        if (p->kind == NodeKind::TemplateTypeParam) {
-            if (!p->children.empty()) name_node = p->children[0].get();
-        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
-            if (p->children.size() >= 2) name_node = p->children[1].get();
-        }
-        if (!name_node || name_node->kind != NodeKind::NameRef) return false;
-        out.push_back(name_node->text);
-    }
-    return true;
-}
-
 // Collect the spec's own template type-param names (deducible names
 // in the spec's pattern). Empty for explicit specs.
 std::unordered_set<std::string_view> spec_type_params(
@@ -49,52 +26,167 @@ std::unordered_set<std::string_view> spec_type_params(
     return out;
 }
 
-// Try to match a single spec against the requested mapping. On
-// success populates `out.spec_mapping` (empty for explicit; deduced
-// bindings for partial). Returns true on match.
+// Helper: name (string) of the spec's pack template param, if any.
+// Empty when the spec has no pack template parameter.
+std::string_view spec_pack_template_name(const Declaration& spec) {
+    if (!spec.template_decl_node) return {};
+    const Node& td = *spec.template_decl_node;
+    if (td.children.empty()) return {};
+    const Node& params = *td.children[0];
+    if (params.kind != NodeKind::TemplateParamList) return {};
+    for (const auto& p : params.children) {
+        if (!p->is_pack) continue;
+        if (p->kind == NodeKind::TemplateTypeParam
+            && !p->children.empty()
+            && p->children[0]->kind == NodeKind::NameRef) {
+            return p->children[0]->text;
+        }
+    }
+    return {};
+}
+
+// Try to match a single spec against the requested arg list. On
+// success populates `out.spec_mapping` and `out.spec_mapping_storage`
+// (for partial). Returns true on match.
+//
+// Mid-list pack handling: the spec's `specialization_args` list may
+// contain at most one `PackExpansion(NameRef)` whose name binds to
+// the spec's own pack template parameter. The pack pattern can be
+// anywhere — head fixed-positions match user args [0..pack_pos);
+// tail fixed-positions match user args at the end; the pack absorbs
+// the middle. Multiple PackExpansion entries in the same spec arg-
+// list are ill-formed.
 bool try_match_spec(const Declaration& spec,
-                    const std::vector<std::string_view>& primary_params,
-                    const SubstitutionMap& mapping,
+                    const std::vector<const Node*>& requested_args,
                     SpecMatch& out) {
     if (!spec.specialization_args) return false;
     const Node& spec_args = *spec.specialization_args;
     if (spec_args.kind != NodeKind::TemplateArgList) return false;
-    if (spec_args.children.size() != primary_params.size()) return false;
-
     auto spec_tp = spec_type_params(spec);
 
-    if (spec_tp.empty()) {
-        // Explicit spec: literal type-equality on each position.
-        for (std::size_t i = 0; i < primary_params.size(); ++i) {
-            auto it = mapping.find(primary_params[i]);
-            if (it == mapping.end() || !it->second) return false;
-            if (!types_equal(*spec_args.children[i], *it->second)) {
-                return false;
-            }
+    // Locate at most one PackExpansion in spec args.
+    std::size_t pack_pos = SIZE_MAX;
+    for (std::size_t i = 0; i < spec_args.children.size(); ++i) {
+        if (spec_args.children[i]->kind == NodeKind::PackExpansion) {
+            if (pack_pos != SIZE_MAX) return false;  // multiple packs
+            pack_pos = i;
         }
-        return true;
     }
 
-    // Partial spec: pattern-deduce each position. The deduce_pattern
-    // helper accumulates bindings in `out.spec_mapping`; consistency
-    // across positions is enforced inside deduce_pattern (a repeated
-    // T must always match the same arg).
-    for (std::size_t i = 0; i < primary_params.size(); ++i) {
-        auto it = mapping.find(primary_params[i]);
-        if (it == mapping.end() || !it->second) return false;
-        if (!deduce_pattern_public(*spec_args.children[i],
-                                    *it->second,
-                                    spec_tp,
-                                    out.spec_mapping,
-                                    out.mapping_storage)) {
+    if (pack_pos == SIZE_MAX) {
+        // No pack in spec — arity must match exactly.
+        if (spec_args.children.size() != requested_args.size()) return false;
+    } else {
+        // head + tail = spec_args.size() - 1; need at least that many.
+        if (requested_args.size() < spec_args.children.size() - 1) {
             return false;
         }
     }
-    // Every spec param must end up bound for the match to be
-    // usable downstream (substitute would otherwise leave NameRefs
-    // dangling).
+
+    const std::size_t head_count =
+        (pack_pos == SIZE_MAX) ? spec_args.children.size() : pack_pos;
+    const std::size_t tail_count =
+        (pack_pos == SIZE_MAX) ? 0
+                                : (spec_args.children.size() - pack_pos - 1);
+
+    auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
+        if (spec_tp.empty()) {
+            // Explicit spec — literal equality.
+            return types_equal(pattern, arg);
+        }
+        return deduce_pattern_public(pattern, arg, spec_tp,
+                                      out.spec_mapping,
+                                      out.mapping_storage);
+    };
+
+    // Head positions.
+    for (std::size_t i = 0; i < head_count; ++i) {
+        if (!match_at(*spec_args.children[i], *requested_args[i])) return false;
+    }
+    // Tail positions.
+    if (tail_count > 0) {
+        const std::size_t tail_base = requested_args.size() - tail_count;
+        for (std::size_t k = 0; k < tail_count; ++k) {
+            if (!match_at(*spec_args.children[pack_pos + 1 + k],
+                          *requested_args[tail_base + k])) return false;
+        }
+    }
+    // Pack position: collect middle args into the spec's pack mapping.
+    if (pack_pos != SIZE_MAX) {
+        const std::string_view spec_pack_name =
+            spec_pack_template_name(spec);
+        if (spec_pack_name.empty()) return false;
+        // PackExpansion pattern's child is the per-element pattern.
+        // For the common case `Ts...` the pattern is the bare pack
+        // name; pattern matching at each element via deduce_pattern
+        // covers more complex shapes like `T*...` if they appear.
+        const Node& pack_pattern_holder = *spec_args.children[pack_pos];
+        if (pack_pattern_holder.children.empty()) return false;
+        const Node& elem_pattern = *pack_pattern_holder.children[0];
+        // For each middle arg, run a per-element deduction. The pack
+        // template name accumulates element bindings in pack_mapping
+        // (a side-table not yet plumbed through SpecMatch; we use
+        // spec_mapping's flat keyspace for now and rely on substitute
+        // expanding pack-name references at template-pack call sites).
+        std::vector<const Node*> pack_elements;
+        const std::size_t pack_end = requested_args.size() - tail_count;
+        for (std::size_t i = head_count; i < pack_end; ++i) {
+            SubstitutionMap dummy_map;
+            std::vector<NodePtr> dummy_storage;
+            if (spec_tp.empty()) {
+                // Explicit spec with PackExpansion shouldn't really
+                // happen (explicit specs have no template params, so
+                // PackExpansion's pack ref would dangle). Require
+                // literal type-eq nonetheless.
+                if (!types_equal(elem_pattern, *requested_args[i])) {
+                    return false;
+                }
+            } else {
+                // Pattern-match this single element against the
+                // pack-pattern; the deduced bindings flow into a
+                // throwaway map (per-iteration), but for simple cases
+                // (`Ts...` where pattern == pack name), the matching
+                // pattern itself is the pack name → the element is
+                // recorded into our local list directly.
+                if (elem_pattern.kind == NodeKind::NameRef
+                    && elem_pattern.text == spec_pack_name) {
+                    // Direct case: bare pack-name pattern. The
+                    // element is the type itself.
+                    pack_elements.push_back(requested_args[i]);
+                } else {
+                    // Complex pattern (e.g. `T*...`): per-element
+                    // deduce_pattern. We need to thread bindings
+                    // carefully so cross-element T-consistency is
+                    // enforced.
+                    if (!deduce_pattern_public(elem_pattern,
+                                                *requested_args[i],
+                                                spec_tp,
+                                                out.spec_mapping,
+                                                out.mapping_storage)) {
+                        return false;
+                    }
+                    pack_elements.push_back(requested_args[i]);
+                }
+            }
+        }
+        // Record pack bindings into spec_mapping as a single
+        // "stub" mapping so downstream substitute() picks it up via
+        // pack expansion. We additionally store them into
+        // out.spec_mapping_storage to keep them alive — but the
+        // SpecMatch doesn't yet have a pack-mapping field. Stash
+        // them on the SubstitutionMap is wrong, so we instead use
+        // a parallel SubstitutionPackMap (added to SpecMatch).
+        // Record (possibly empty) pack binding so the all-bound
+        // check downstream sees the pack as satisfied.
+        auto& slot = out.spec_pack_mapping[spec_pack_name];
+        for (const Node* e : pack_elements) slot.push_back(e);
+    }
+
+    // Every non-pack spec template param must end up bound.
     for (std::string_view name : spec_tp) {
-        if (!out.spec_mapping.count(name)) return false;
+        if (out.spec_mapping.count(name)) continue;
+        if (out.spec_pack_mapping.count(name)) continue;
+        return false;
     }
     return true;
 }
@@ -103,15 +195,11 @@ bool try_match_spec(const Declaration& spec,
 
 SpecMatch select_specialization(const SymbolTable& st,
                                  const Declaration& primary,
-                                 const SubstitutionMap& mapping) {
+                                 const std::vector<const Node*>& requested_args) {
     SpecMatch none;
     const auto& specs = st.specializations_of(&primary);
     if (specs.empty()) return none;
 
-    std::vector<std::string_view> param_names;
-    if (!primary_param_names(primary, param_names)) return none;
-
-    // Collect all matching specs.
     struct Candidate {
         Declaration* spec;
         SpecMatch match;
@@ -120,7 +208,7 @@ SpecMatch select_specialization(const SymbolTable& st,
     for (Declaration* spec : specs) {
         Candidate cand;
         cand.spec = spec;
-        if (try_match_spec(*spec, param_names, mapping, cand.match)) {
+        if (try_match_spec(*spec, requested_args, cand.match)) {
             matches.push_back(std::move(cand));
         }
     }
@@ -129,14 +217,12 @@ SpecMatch select_specialization(const SymbolTable& st,
         SpecMatch out;
         out.spec = matches.front().spec;
         out.spec_mapping = std::move(matches.front().match.spec_mapping);
+        out.spec_pack_mapping = std::move(matches.front().match.spec_pack_mapping);
         out.mapping_storage = std::move(matches.front().match.mapping_storage);
         return out;
     }
 
-    // Multiple matches → partial ordering tie-break. Pick the unique
-    // spec that dominates every other matching spec. Specs are
-    // dominated when another spec's pattern subsumes them under
-    // `patterns_more_specialized`.
+    // Multiple matches → partial ordering tie-break.
     std::vector<std::vector<const Node*>> spec_args_cache(matches.size());
     std::vector<std::unordered_set<std::string_view>> spec_tp_cache(matches.size());
     for (std::size_t i = 0; i < matches.size(); ++i) {
@@ -160,7 +246,7 @@ SpecMatch select_specialization(const SymbolTable& st,
         }
         if (dominates_all) {
             if (winner != SIZE_MAX) {
-                return none;  // multiple dominators → truly ambiguous
+                return none;
             }
             winner = i;
         }
@@ -169,6 +255,7 @@ SpecMatch select_specialization(const SymbolTable& st,
     SpecMatch out;
     out.spec = matches[winner].spec;
     out.spec_mapping = std::move(matches[winner].match.spec_mapping);
+    out.spec_pack_mapping = std::move(matches[winner].match.spec_pack_mapping);
     out.mapping_storage = std::move(matches[winner].match.mapping_storage);
     return out;
 }

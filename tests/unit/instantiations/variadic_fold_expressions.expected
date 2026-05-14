@@ -1,0 +1,163 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef sum_right)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args dependent)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)
+              (IntegerLit 0)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef sum_left)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args dependent)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (IntegerLit 0)
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef sum_unary_right)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args dependent)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r)
+        (CallExpr -> sum_right@2:1
+          (NameRef sum_right -> sum_right@2:1)
+          (ArgList
+            (IntegerLit 1)
+            (IntegerLit 2)
+            (IntegerLit 3))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef l)
+        (CallExpr -> sum_left@7:1
+          (NameRef sum_left -> sum_left@7:1)
+          (ArgList
+            (IntegerLit 1)
+            (IntegerLit 2)
+            (IntegerLit 3))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef u)
+        (CallExpr -> sum_unary_right@12:1
+          (NameRef sum_unary_right -> sum_unary_right@12:1)
+          (ArgList
+            (IntegerLit 1)
+            (IntegerLit 2)
+            (IntegerLit 3))))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (NameRef r)
+            (NameRef l))
+          (NameRef u))))))
+
+== Instance: sum_right<int, int, int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef sum_right<int, int, int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_0))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_1))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_2)))
+  (Block
+    (ReturnStmt
+      (ParenExpr
+        (BinaryOp +
+          (NameRef args_0)
+          (BinaryOp +
+            (NameRef args_1)
+            (BinaryOp +
+              (NameRef args_2)
+              (IntegerLit 0))))))))
+
+== Instance: sum_left<int, int, int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef sum_left<int, int, int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_0))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_1))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_2)))
+  (Block
+    (ReturnStmt
+      (ParenExpr
+        (BinaryOp +
+          (BinaryOp +
+            (BinaryOp +
+              (IntegerLit 0)
+              (NameRef args_0))
+            (NameRef args_1))
+          (NameRef args_2))))))
+
+== Instance: sum_unary_right<int, int, int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef sum_unary_right<int, int, int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_0))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_1))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_2)))
+  (Block
+    (ReturnStmt
+      (ParenExpr
+        (BinaryOp +
+          (NameRef args_0)
+          (BinaryOp +
+            (NameRef args_1)
+            (NameRef args_2)))))))
+

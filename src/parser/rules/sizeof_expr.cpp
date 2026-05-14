@@ -21,6 +21,30 @@ public:
             && k->keyword_id != KeywordId::Alignof) return {};
         if (!wrap) return {};
 
+        // `sizeof...(pack)` — variadic-template pack size. Shape:
+        // `[sizeof, ..., (paren-wrap NameRef)]`. The trailing wrap
+        // may be ParenExpr (after paren-expr lifted the NameRef) or
+        // a still-raw ParenGroup with a single NameRef child.
+        if (k->keyword_id == KeywordId::Sizeof
+            && is_punct(wrap, PunctuatorId::Ellipsis)) {
+            const Node* wrap2 = peek(p, i + 2);
+            if (!wrap2) return {};
+            const Node* name = nullptr;
+            if (wrap2->kind == NodeKind::ParenExpr
+                && !wrap2->children.empty()
+                && wrap2->children[0]->kind == NodeKind::NameRef) {
+                name = wrap2->children[0].get();
+            } else if (wrap2->kind == NodeKind::ParenGroup
+                        && wrap2->children.size() == 1
+                        && wrap2->children[0]->kind == NodeKind::NameRef) {
+                name = wrap2->children[0].get();
+            }
+            if (!name) return {};
+            auto rep = fresh(NodeKind::SizeofPack, *k, *wrap2);
+            rep->children.push_back(std::move(p.children[i + 2]->children[0]));
+            return {3, std::move(rep)};
+        }
+
         if (wrap->kind == NodeKind::ParenExpr) {
             auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
             rep->keyword_id = k->keyword_id;

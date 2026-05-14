@@ -1,0 +1,87 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef take)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args dependent)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 7)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef forward)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args dependent)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (CallExpr
+            (NameRef take)
+            (ArgList
+              (PackExpansion
+                (NameRef args))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr -> forward@5:1
+          (NameRef forward -> forward@5:1)
+          (ArgList
+            (IntegerLit 1)
+            (FloatLit 2)
+            (CharLit 'c')))))))
+
+== Instance: forward<int, double, char> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef forward<int, double, char>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_0))
+    (ParamDecl
+      (BuiltinType double)
+      (NameRef args_1))
+    (ParamDecl
+      (BuiltinType char)
+      (NameRef args_2)))
+  (Block
+    (ReturnStmt
+      (CallExpr -> take@2:1
+        (NameRef take -> take@2:1)
+        (ArgList
+          (NameRef args_0)
+          (NameRef args_1)
+          (NameRef args_2))))))
+
+== Instance: take<int, double, char> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef take<int, double, char>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef args_0))
+    (ParamDecl
+      (BuiltinType double)
+      (NameRef args_1))
+    (ParamDecl
+      (BuiltinType char)
+      (NameRef args_2)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 7))))
+

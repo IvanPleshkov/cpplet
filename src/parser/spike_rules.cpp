@@ -55,6 +55,19 @@ std::vector<RulePtr> spike_rules() {
     // into an ArrayType declarator rather than a subscript expression.
     rules.push_back(make_array_type_rule());
     rules.push_back(make_qualified_name_rule());
+    // `fold-expr` recognises C++17 fold-expression shapes inside a
+    // `ParenGroup`. Must run before `pack-expansion` (which would
+    // otherwise fold the `...`-containing operand fragment) and
+    // before `binary-op`/`paren-expr` for the same reason — those
+    // would consume the `pattern op` portion as a regular binary
+    // expression and the fold rule could no longer recognise the
+    // shape.
+    rules.push_back(make_fold_expr_rule());
+    // `pack-expansion` folds `[Pattern, ...]` into `PackExpansion`.
+    // Sits in the early-formation cluster so subsequent rules
+    // (arg-list, template-arg-list, base-spec, ...) see expansions
+    // as single children rather than raw `Pattern + Ellipsis` pairs.
+    rules.push_back(make_pack_expansion_rule());
 
     // Cast/grouping shape rules. `cast-unary-ambig` MUST precede
     // `paren-expr` and `unary-prefix`: otherwise one of them

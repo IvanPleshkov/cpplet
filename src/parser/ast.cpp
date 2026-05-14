@@ -42,6 +42,9 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::ParamDecl:    return "ParamDecl";
         case NodeKind::ParamList:    return "ParamList";
         case NodeKind::VariadicEllipsis: return "VariadicEllipsis";
+        case NodeKind::PackExpansion: return "PackExpansion";
+        case NodeKind::SizeofPack:    return "SizeofPack";
+        case NodeKind::FoldExpr:      return "FoldExpr";
         case NodeKind::ArgList:      return "ArgList";
         case NodeKind::QualifiedName: return "QualifiedName";
         case NodeKind::BinaryOp:     return "BinaryOp";
@@ -124,6 +127,7 @@ NodePtr deep_copy(const Node& node) {
     out->ud_suffix = node.ud_suffix;
     out->type_modifiers = node.type_modifiers;
     out->is_dependent = node.is_dependent;
+    out->is_pack = node.is_pack;
     out->children.reserve(node.children.size());
     for (const auto& c : node.children) {
         out->children.push_back(deep_copy(*c));
@@ -484,6 +488,7 @@ void dump(const Node& n, std::ostream& out, int indent) {
     // Slice-2 dependent-name marker — rendered after the kind-specific
     // payload (e.g. `(NameRef T dependent)`).
     if (n.is_dependent) out << " dependent";
+    if (n.is_pack) out << " pack";
     // Slice-5 overload-resolution marker — `-> name@line:col` chip on
     // callee NameRefs / QualifiedNames that the overload pass tied
     // to a specific Declaration. The `@line:col` disambiguates when
