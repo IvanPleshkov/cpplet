@@ -1,0 +1,16 @@
+// Slice-8 conversion-rank tie-breaking in overload picking.
+// Exact match beats promotion which beats conversion. Promotions
+// follow C++ [conv.prom] / [conv.fpprom]: only small→int and
+// float→double are promotions.
+
+int f(int x) { return x; }
+int f(char x) { return x; }
+
+int main() {
+    int a = f(5);     // int→int exact (rank 0) → f(int)
+    int b = f('c');   // char→char exact (rank 0) → f(char)
+    int c = f(true);  // bool→int is integral promotion (rank 2);
+                      // bool→char is integral conversion (rank 3).
+                      // Promotion wins → f(int).
+    return a + b + c;
+}

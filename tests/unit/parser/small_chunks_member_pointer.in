@@ -1,0 +1,5 @@
+struct Point { int x; int y; };
+int Point::* mp;
+int get_via(Point& p, int Point::* mp) {
+    return p.*mp;
+}

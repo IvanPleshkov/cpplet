@@ -17,8 +17,15 @@ struct Scope;
 // type slot for NameRefs, the TemplateId itself for TemplateIds).
 // Returns nullptr for expressions whose type we can't (yet) infer.
 NodePtr infer_type(const Node& expr,
-                    const SymbolTable& st,
+                    SymbolTable& st,
                     const Scope* scope);
+
+// Recursive structural equality on type-shape nodes. Same-kind +
+// same-payload + same-children, locations ignored. Used by deduction
+// to check consistency across multiple template-param occurrences,
+// and by overload resolution to filter candidates whose param types
+// don't match the inferred arg types.
+bool types_equal(const Node& a, const Node& b);
 
 // Try to deduce a SubstitutionMap for `template_decl` from the
 // argument list of a CallExpr. `call_args` is the `ArgList` child of
@@ -31,7 +38,7 @@ NodePtr infer_type(const Node& expr,
 // same parameter, or any parameter left undeducible.
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
-                           const SymbolTable& st,
+                           SymbolTable& st,
                            const Scope* scope,
                            SubstitutionMap& out_mapping,
                            std::vector<NodePtr>& owned_storage);

@@ -1,0 +1,19 @@
+// Slice-8 ranks aligned with C++ [conv.prom] / [conv.fpprom]:
+//   integral promotion  : {bool, char, short} → int        (rank 2)
+//   floating promotion  : float → double                    (rank 2)
+//   any other numeric → numeric                             (rank 3)
+
+int g(int x) { return 0; }
+int g(long x) { return 0; }
+int g(double x) { return 0; }
+
+int main() {
+    bool b = true;
+    int a = g(b);    // bool→int promotion (2) wins over bool→long
+                     //   conversion (3) and bool→double conversion (3).
+
+    float f = 1.0f;
+    int c = g(f);    // float→double promotion (2) wins over float→long
+                     //   and float→int conversions (3).
+    return a + c;
+}

@@ -1,0 +1,118 @@
+(Root
+  (FuncDef
+    (BuiltinType double)
+    (NameRef area)
+    (ParamList
+      (ParamDecl
+        (BuiltinType double)
+        (NameRef r)))
+    (Block
+      (ReturnStmt
+        (BinaryOp *
+          (NameRef r)
+          (NameRef r)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef area)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef side)))
+    (Block
+      (ReturnStmt
+        (BinaryOp *
+          (NameRef side)
+          (NameRef side)))))
+  (FuncDef
+    (BuiltinType float)
+    (NameRef scale)
+    (ParamList
+      (ParamDecl
+        (BuiltinType float)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (NameRef x))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef identity)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType double)
+        (NameRef a)
+        (CallExpr -> area@5:1
+          (NameRef area -> area@5:1)
+          (ArgList
+            (FloatLit 3.14))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (CallExpr -> area@6:1
+          (NameRef area -> area@6:1)
+          (ArgList
+            (IntegerLit 5))))
+      (VarDecl
+        (BuiltinType float)
+        (NameRef c)
+        (CallExpr -> scale@8:1
+          (NameRef scale -> scale@8:1)
+          (ArgList
+            (FloatLit 2))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef d)
+        (CallExpr -> identity@11:1
+          (NameRef identity -> identity@11:1)
+          (ArgList
+            (IntegerLit 5))))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef e)
+        (CallExpr -> identity@11:1
+          (NameRef identity -> identity@11:1)
+          (ArgList
+            (FloatLit 2))))
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef b)
+          (NameRef d))))))
+
+== Instance: identity<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef identity<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+
+== Instance: identity<double> ==
+(FuncDef
+  (BuiltinType double)
+  (NameRef identity<double>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType double)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+

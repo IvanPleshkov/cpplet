@@ -1,0 +1,27 @@
+// Verifies the slice-8 promotion definition matches the C++ standard:
+//   - integral promotion: only {bool, char, short int} → plain int
+//   - floating promotion: only float → plain double
+//   - other widenings (int→long, double→long double) are conversions
+
+int f(int x) { return 0; }
+int f(long x) { return 0; }
+
+int g(double x) { return 0; }
+int g(long double x) { return 0; }
+
+int main() {
+    bool b = true;
+    int a = f(b);   // bool→int promotion (2); bool→long conversion (3) → f(int)
+
+    int n = 5;
+    int c = f(n);   // int→int exact (0); int→long conversion (3) → f(int)
+
+    float fl = 1.0f;
+    int d = g(fl);  // float→double promotion (2);
+                    //   float→long double conversion (3) → g(double)
+
+    double dd = 2.0;
+    int e = g(dd);  // double→double exact (0);
+                    //   double→long double conversion (3) → g(double)
+    return a + c + d + e;
+}

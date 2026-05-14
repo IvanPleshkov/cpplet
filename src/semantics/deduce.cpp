@@ -19,27 +19,10 @@ NodePtr make_builtin(KeywordId kw, const Node& loc_src) {
     return n;
 }
 
-// Recursive structural equality of two type-shape nodes. Used by
-// deduction to verify that the same template parameter, when it
-// appears more than once, was deduced to the same concrete type.
-// Compares kind + payload + children; locations are intentionally
-// ignored (they trivially differ between sites).
-bool types_equal(const Node& a, const Node& b) {
-    if (a.kind != b.kind) return false;
-    if (a.keyword_id != b.keyword_id) return false;
-    if (a.punct_id != b.punct_id) return false;
-    if (a.text != b.text) return false;
-    if (a.children.size() != b.children.size()) return false;
-    for (std::size_t i = 0; i < a.children.size(); ++i) {
-        if (!types_equal(*a.children[i], *b.children[i])) return false;
-    }
-    return true;
-}
-
 // Extract a NameRef's owning declaration, used by infer_type when the
 // expression is a variable / parameter / field reference.
 const Declaration* lookup_name_decl(const Node& name_ref,
-                                     const SymbolTable& st,
+                                     SymbolTable& st,
                                      const Scope* scope) {
     if (name_ref.kind != NodeKind::NameRef) return nullptr;
     LookupRequest req;
@@ -72,7 +55,7 @@ const Node* type_slot_of(const Declaration& d) {
 }  // namespace
 
 NodePtr infer_type(const Node& expr,
-                    const SymbolTable& st,
+                    SymbolTable& st,
                     const Scope* scope) {
     switch (expr.kind) {
         case NodeKind::IntegerLit:
@@ -81,12 +64,17 @@ NodePtr infer_type(const Node& expr,
             return make_builtin(KeywordId::Bool, expr);
         case NodeKind::CharLit:
             return make_builtin(KeywordId::Char, expr);
-        case NodeKind::FloatLit:
-            // We don't have a `double` keyword in the lexer right
-            // now; the canonical builtin we keep is `int` for the
-            // numeric flavour. Mark unknown so deduction doesn't
-            // false-equate `1.0` with `1`.
-            return nullptr;
+        case NodeKind::FloatLit: {
+            // Use the lexer-detected width: `3.14` → double, `3.14f` →
+            // float, `3.14L` → long double (encoded as
+            // BuiltinType=Double + kTypeModLong).
+            KeywordId prim = (expr.keyword_id == KeywordId::Float)
+                                ? KeywordId::Float
+                                : KeywordId::Double;
+            auto t = make_builtin(prim, expr);
+            t->type_modifiers = expr.type_modifiers;
+            return t;
+        }
         case NodeKind::TemplateId: {
             // A TemplateId is already a type-shape node; deep-copy
             // so the caller's `owned_storage` retains lifetime.
@@ -98,14 +86,178 @@ NodePtr infer_type(const Node& expr,
             }
             return nullptr;
         }
+        case NodeKind::StringLit: {
+            // `"..."` → `const char*`. Synthesise the type so the
+            // overload picker can match against
+            // `operator<<(Ostream&, const char*)` etc.
+            auto inner = make_builtin(KeywordId::Char, expr);
+            auto cv = std::make_unique<Node>();
+            cv->kind = NodeKind::QualifiedType;
+            cv->keyword_id = KeywordId::Const;
+            cv->start_loc = expr.start_loc;
+            cv->end_loc = expr.end_loc;
+            cv->children.push_back(std::move(inner));
+            auto ptr = std::make_unique<Node>();
+            ptr->kind = NodeKind::PointerType;
+            ptr->start_loc = expr.start_loc;
+            ptr->end_loc = expr.end_loc;
+            ptr->children.push_back(std::move(cv));
+            return ptr;
+        }
+        case NodeKind::CallExpr:
+        case NodeKind::BinaryOp:
+        case NodeKind::UnaryOp:
+        case NodeKind::PostfixUnaryOp:
+        case NodeKind::SubscriptExpr: {
+            // If overload resolution has already picked a target for
+            // this expression, use the picked function's declared
+            // return type as the expression's value type. Enables
+            // chained operator resolution (`a << b << c`).
+            if (!expr.resolved_decl || !expr.resolved_decl->ast_node) {
+                return nullptr;
+            }
+            const Node& fn = *expr.resolved_decl->ast_node;
+            if (fn.kind != NodeKind::FuncDef
+                && fn.kind != NodeKind::FuncDecl) return nullptr;
+            if (fn.children.empty()) return nullptr;
+            return deep_copy(*fn.children[0]);  // return-type slot
+        }
+        case NodeKind::ParenExpr:
+            if (!expr.children.empty()) {
+                return infer_type(*expr.children[0], st, scope);
+            }
+            return nullptr;
+        case NodeKind::MemberAccess: {
+            // `obj.field` / `ptr->field`. If member-call resolution
+            // annotated the inner NameRef with a function decl,
+            // produce that function's return type. Otherwise look
+            // up the member as a field in the receiver's class scope
+            // and return its declared type.
+            if (expr.children.size() != 2) return nullptr;
+            const Node& method = *expr.children[1];
+            if (method.kind != NodeKind::NameRef) return nullptr;
+            if (method.resolved_decl && method.resolved_decl->ast_node) {
+                const Node& fn = *method.resolved_decl->ast_node;
+                if ((fn.kind == NodeKind::FuncDef
+                     || fn.kind == NodeKind::FuncDecl)
+                    && !fn.children.empty()) {
+                    return deep_copy(*fn.children[0]);
+                }
+            }
+            NodePtr recv = infer_type(*expr.children[0], st, scope);
+            if (!recv) return nullptr;
+            const Node* base = recv.get();
+            if (expr.punct_id == PunctuatorId::Arrow
+                && base->kind == NodeKind::PointerType
+                && !base->children.empty()) {
+                base = base->children[0].get();
+            }
+            if (base->kind != NodeKind::NameRef) return nullptr;
+            LookupRequest req;
+            req.path = {base->text};
+            req.from_scope = const_cast<Scope*>(scope);
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (!res.found_any() || res.is_ambiguous) return nullptr;
+            if (res.candidates.size() != 1) return nullptr;
+            const Declaration* cls = res.candidates.front();
+            if (cls->kind != DeclKind::Type || !cls->introduced_scope) {
+                return nullptr;
+            }
+            const auto* hit = cls->introduced_scope->find_direct(method.text);
+            if (!hit || hit->empty()) return nullptr;
+            if (const Node* t = type_slot_of(*hit->front())) {
+                return deep_copy(*t);
+            }
+            return nullptr;
+        }
         default:
             return nullptr;
     }
 }
 
+namespace {
+
+// Recursively match a parameter-type *pattern* against an inferred
+// argument type, populating `mapping` whenever a template parameter
+// appears in the pattern. Supported shapes:
+//   - bare `T`            : T = arg
+//   - `T*`                : arg must be PointerType; recurse into pointee
+//   - `T&`                : reference parameter binds to any arg; recurse
+//                           into the referent (no reference-collapsing
+//                           subtleties for slice 8)
+//   - `const T` / qualified: strip const from arg if present, recurse
+//   - non-template type   : structural equality required
+//
+// Returns true on success. Falsifies on shape mismatch or inconsistent
+// repeated deduction of the same parameter. `owned_storage` keeps any
+// freshly-allocated subtrees referenced from `mapping` alive for the
+// caller's substitute step.
+bool deduce_pattern(const Node& pattern,
+                     const Node& arg,
+                     const std::unordered_set<std::string_view>& type_param_names,
+                     SubstitutionMap& mapping,
+                     std::vector<NodePtr>& owned_storage) {
+    // Bare-T: pattern is a NameRef whose text names a template type-
+    // parameter. Record (or consistency-check) against `arg`.
+    if (pattern.kind == NodeKind::NameRef
+        && type_param_names.count(pattern.text)) {
+        auto it = mapping.find(pattern.text);
+        if (it == mapping.end()) {
+            owned_storage.push_back(deep_copy(arg));
+            mapping[pattern.text] = owned_storage.back().get();
+            return true;
+        }
+        return types_equal(*it->second, arg);
+    }
+
+    // T* — arg must also be a PointerType.
+    if (pattern.kind == NodeKind::PointerType) {
+        if (arg.kind != NodeKind::PointerType) return false;
+        if (pattern.children.empty() || arg.children.empty()) return false;
+        return deduce_pattern(*pattern.children[0], *arg.children[0],
+                               type_param_names, mapping, owned_storage);
+    }
+
+    // T& — reference parameter binds to any argument type. Recurse
+    // into the referent against the arg unchanged.
+    if (pattern.kind == NodeKind::ReferenceType) {
+        if (pattern.children.empty()) return false;
+        // Strip a leading `const` from the arg if present (we don't
+        // yet distinguish lvalue vs rvalue reference binding).
+        if (arg.kind == NodeKind::QualifiedType
+            && arg.keyword_id == KeywordId::Const
+            && !arg.children.empty()) {
+            return deduce_pattern(*pattern.children[0], *arg.children[0],
+                                   type_param_names, mapping, owned_storage);
+        }
+        return deduce_pattern(*pattern.children[0], arg,
+                               type_param_names, mapping, owned_storage);
+    }
+
+    // `const T` — strip const from both sides.
+    if (pattern.kind == NodeKind::QualifiedType
+        && pattern.keyword_id == KeywordId::Const) {
+        if (pattern.children.empty()) return false;
+        if (arg.kind == NodeKind::QualifiedType
+            && arg.keyword_id == KeywordId::Const
+            && !arg.children.empty()) {
+            return deduce_pattern(*pattern.children[0], *arg.children[0],
+                                   type_param_names, mapping, owned_storage);
+        }
+        return deduce_pattern(*pattern.children[0], arg,
+                               type_param_names, mapping, owned_storage);
+    }
+
+    // Pattern is a non-template type — match must be structural.
+    return types_equal(pattern, arg);
+}
+
+}  // namespace
+
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
-                           const SymbolTable& st,
+                           SymbolTable& st,
                            const Scope* scope,
                            SubstitutionMap& out_mapping,
                            std::vector<NodePtr>& owned_storage) {
@@ -143,32 +295,41 @@ bool deduce_template_args(const Node& template_decl,
     }
     if (type_param_names.empty()) return false;
 
-    // For each (param-type, arg) pair: if param-type is a bare
-    // NameRef matching a template type-param, infer arg's type and
-    // record it in the mapping.
+    // For each (param-type pattern, arg) pair, recursively match the
+    // pattern against the arg's inferred type. The recursion handles
+    // `T`, `T*`, `T&`, `const T` — see `deduce_pattern`. When the
+    // pattern carries a `T` somewhere, the matching arg subtree is
+    // deep-copied into `owned_storage` and the mapping points into
+    // that storage.
     for (std::size_t i = 0; i < param_decls.size(); ++i) {
         const Node& pd = *param_decls[i];
         if (pd.children.empty()) continue;
         const Node& param_type = *pd.children[0];
-        if (param_type.kind != NodeKind::NameRef) continue;
-        if (!type_param_names.count(param_type.text)) continue;
 
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
-        if (!inferred) return false;  // undeducible position
-
-        auto it = out_mapping.find(param_type.text);
-        if (it == out_mapping.end()) {
-            owned_storage.push_back(std::move(inferred));
-            out_mapping[param_type.text] = owned_storage.back().get();
-        } else {
-            // Consistency check.
-            if (!types_equal(*it->second, *inferred)) return false;
+        if (!inferred) return false;
+        if (!deduce_pattern(param_type, *inferred, type_param_names,
+                             out_mapping, owned_storage)) {
+            return false;
         }
     }
 
     // All type params covered?
     for (std::string_view nm : type_param_names) {
         if (!out_mapping.count(nm)) return false;
+    }
+    return true;
+}
+
+bool types_equal(const Node& a, const Node& b) {
+    if (a.kind != b.kind) return false;
+    if (a.keyword_id != b.keyword_id) return false;
+    if (a.punct_id != b.punct_id) return false;
+    if (a.text != b.text) return false;
+    if (a.type_modifiers != b.type_modifiers) return false;
+    if (a.children.size() != b.children.size()) return false;
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        if (!types_equal(*a.children[i], *b.children[i])) return false;
     }
     return true;
 }

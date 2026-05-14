@@ -1,0 +1,80 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef identity)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef a)
+        (CallExpr -> identity@8:1
+          (NameRef identity -> identity@8:1)
+          (ArgList
+            (FloatLit 3.14))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef b)
+        (CallExpr -> identity@8:1
+          (NameRef identity -> identity@8:1)
+          (ArgList
+            (FloatLit 3.14))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef c)
+        (CallExpr -> identity@8:1
+          (NameRef identity -> identity@8:1)
+          (ArgList
+            (FloatLit 3.14))))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: identity<double> ==
+(FuncDef
+  (BuiltinType double)
+  (NameRef identity<double>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType double)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+
+== Instance: identity<float> ==
+(FuncDef
+  (BuiltinType float)
+  (NameRef identity<float>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType float)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+
+== Instance: identity<long double> ==
+(FuncDef
+  (BuiltinType long double)
+  (NameRef identity<long double>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType long double)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+

@@ -7,10 +7,112 @@
 
 namespace {
 
+// For an OperatorName node, map (punct_id, keyword_id) to a stable
+// string view living in static storage. Used so operator-named
+// declarations (`Vec operator+(...)`) get registered in the symbol
+// table under a consistent key that callsite resolution can look up.
+std::string_view operator_name_text(const Node& n, SymbolTable& st) {
+    if (n.keyword_id == KeywordId::New) return "operator new";
+    if (n.keyword_id == KeywordId::Delete) return "operator delete";
+    // Conversion operators with builtin-type targets.
+    if (n.keyword_id != KeywordId::Invalid
+        && n.punct_id == PunctuatorId::Invalid) {
+        if (n.type_modifiers == 0) {
+            switch (n.keyword_id) {
+                case KeywordId::Int:    return "operator int";
+                case KeywordId::Bool:   return "operator bool";
+                case KeywordId::Char:   return "operator char";
+                case KeywordId::Float:  return "operator float";
+                case KeywordId::Double: return "operator double";
+                case KeywordId::Void:   return "operator void";
+                default: break;
+            }
+        }
+        // Composite primitive type — intern the full spelling.
+        std::string name = "operator ";
+        const std::uint8_t m = n.type_modifiers;
+        if (m & kTypeModUnsigned) name += "unsigned ";
+        else if (m & kTypeModSigned) name += "signed ";
+        if (m & kTypeModShort) name += "short ";
+        if (m & kTypeModLongLong) name += "long long ";
+        else if (m & kTypeModLong) name += "long ";
+        switch (n.keyword_id) {
+            case KeywordId::Int:    name += "int"; break;
+            case KeywordId::Bool:   name += "bool"; break;
+            case KeywordId::Char:   name += "char"; break;
+            case KeywordId::Float:  name += "float"; break;
+            case KeywordId::Double: name += "double"; break;
+            case KeywordId::Void:   name += "void"; break;
+            default: break;
+        }
+        return st.intern(name);
+    }
+    // User-typed conversion operator (`operator MyClass`): text
+    // holds the type's name.
+    if (!n.text.empty() && n.punct_id == PunctuatorId::Invalid
+        && n.ud_suffix.empty()) {
+        std::string name = "operator ";
+        name.append(n.text.data(), n.text.size());
+        return st.intern(name);
+    }
+    // User-defined literal operator (`operator""_kg`): ud_suffix is
+    // the marker set by the parser rule.
+    if (!n.ud_suffix.empty() && n.punct_id == PunctuatorId::Invalid) {
+        std::string name = "operator\"\"";
+        name.append(n.ud_suffix.data(), n.ud_suffix.size());
+        return st.intern(name);
+    }
+    switch (n.punct_id) {
+        case PunctuatorId::Plus:           return "operator+";
+        case PunctuatorId::Minus:          return "operator-";
+        case PunctuatorId::Star:           return "operator*";
+        case PunctuatorId::Slash:          return "operator/";
+        case PunctuatorId::Percent:        return "operator%";
+        case PunctuatorId::Amp:            return "operator&";
+        case PunctuatorId::Pipe:           return "operator|";
+        case PunctuatorId::Caret:          return "operator^";
+        case PunctuatorId::Tilde:          return "operator~";
+        case PunctuatorId::LogicalNot:     return "operator!";
+        case PunctuatorId::Assign:         return "operator=";
+        case PunctuatorId::Less:           return "operator<";
+        case PunctuatorId::Greater:        return "operator>";
+        case PunctuatorId::Equal:          return "operator==";
+        case PunctuatorId::NotEqual:       return "operator!=";
+        case PunctuatorId::LessEqual:      return "operator<=";
+        case PunctuatorId::GreaterEqual:   return "operator>=";
+        case PunctuatorId::Spaceship:      return "operator<=>";
+        case PunctuatorId::LogicalAnd:     return "operator&&";
+        case PunctuatorId::LogicalOr:      return "operator||";
+        case PunctuatorId::LeftShift:      return "operator<<";
+        case PunctuatorId::RightShift:     return "operator>>";
+        case PunctuatorId::PlusAssign:     return "operator+=";
+        case PunctuatorId::MinusAssign:    return "operator-=";
+        case PunctuatorId::StarAssign:     return "operator*=";
+        case PunctuatorId::SlashAssign:    return "operator/=";
+        case PunctuatorId::PercentAssign:  return "operator%=";
+        case PunctuatorId::AmpAssign:      return "operator&=";
+        case PunctuatorId::PipeAssign:     return "operator|=";
+        case PunctuatorId::CaretAssign:    return "operator^=";
+        case PunctuatorId::LeftShiftAssign: return "operator<<=";
+        case PunctuatorId::RightShiftAssign: return "operator>>=";
+        case PunctuatorId::PlusPlus:       return "operator++";
+        case PunctuatorId::MinusMinus:     return "operator--";
+        case PunctuatorId::Arrow:          return "operator->";
+        case PunctuatorId::ArrowStar:      return "operator->*";
+        case PunctuatorId::Comma:          return "operator,";
+        case PunctuatorId::LeftParen:      return "operator()";
+        case PunctuatorId::LeftBracket:    return "operator[]";
+        default:                           return {};
+    }
+}
+
 // Pull a NameRef-shaped name out of a declaration's name slot. Returns
-// an empty string_view if the shape isn't what we expect — caller skips.
-std::string_view name_of(const Node& n) {
+// an empty string_view if the shape isn't what we expect — caller
+// skips. Composite OperatorName names (`operator unsigned int`,
+// `operator MyClass`, `operator""_kg`) intern into `st`'s string pool.
+std::string_view name_of(const Node& n, SymbolTable& st) {
     if (n.kind == NodeKind::NameRef) return n.text;
+    if (n.kind == NodeKind::OperatorName) return operator_name_text(n, st);
     return {};
 }
 
@@ -30,7 +132,7 @@ void visit_children(SymbolTable& st, const Node& node, Scope* current) {
 void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     if (fd.children.size() < 2) return;
     const Node& name_node = *fd.children[1];
-    const std::string_view nm = name_of(name_node);
+    const std::string_view nm = name_of(name_node, st);
     if (nm.empty()) {
         // Out-of-line (QualifiedName) — skip declaration registration
         // but still process the body so locals don't leak.
@@ -54,7 +156,7 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
         for (const auto& pd : fd.children[2]->children) {
             if (pd->kind != NodeKind::ParamDecl) continue;
             if (pd->children.size() < 2) continue;
-            const std::string_view pn = name_of(*pd->children[1]);
+            const std::string_view pn = name_of(*pd->children[1], st);
             if (pn.empty()) continue;
             Declaration* p = st.make_declaration(pn, DeclKind::Variable,
                                                  func_scope, pd.get());
@@ -76,7 +178,7 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
 // and method declarations inside a ClassBody.
 void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     if (fd.children.size() < 2) return;
-    const std::string_view nm = name_of(*fd.children[1]);
+    const std::string_view nm = name_of(*fd.children[1], st);
     if (nm.empty()) return;
     Declaration* decl = st.make_declaration(nm, DeclKind::Function,
                                             parent, &fd);
@@ -93,7 +195,7 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
 void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
                             bool is_dtor) {
     if (cd.children.empty()) return;
-    const std::string_view nm = name_of(*cd.children[0]);
+    const std::string_view nm = name_of(*cd.children[0], st);
     if (nm.empty()) return;
     // Decorate dtor name with a leading '~' would require building a
     // string; we skip that and rely on the kind context. The name
@@ -113,7 +215,7 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
             for (const auto& pd : cd.children[1]->children) {
                 if (pd->kind != NodeKind::ParamDecl) continue;
                 if (pd->children.size() < 2) continue;
-                const std::string_view pn = name_of(*pd->children[1]);
+                const std::string_view pn = name_of(*pd->children[1], st);
                 if (pn.empty()) continue;
                 Declaration* p = st.make_declaration(pn, DeclKind::Variable,
                                                      func_scope, pd.get());
@@ -131,8 +233,17 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
 }
 
 void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
-    if (sd.children.size() < 1) return;
-    const std::string_view nm = name_of(*sd.children[0]);
+    if (sd.children.empty()) return;
+    // Anonymous union/struct (no leading NameRef child) — inject members
+    // into the enclosing scope. This is the C++ semantic for
+    // `union { int a; float b; };` and the GCC-extension form for
+    // anonymous structs in a class body.
+    const bool anonymous = (sd.children.front()->kind == NodeKind::ClassBody);
+    if (anonymous) {
+        visit_children(st, *sd.children.front(), parent);
+        return;
+    }
+    const std::string_view nm = name_of(*sd.children[0], st);
     if (nm.empty()) return;
 
     Declaration* decl = st.make_declaration(nm, DeclKind::Type, parent, &sd);
@@ -156,7 +267,7 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
 
 void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     if (nd.children.size() < 2) return;
-    const std::string_view nm = name_of(*nd.children[0]);
+    const std::string_view nm = name_of(*nd.children[0], st);
     if (nm.empty()) return;
 
     // C++ namespaces may be re-opened. If a Declaration of the same name
@@ -191,7 +302,7 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
 // VarDecl children = (Type, Name) or (Type, Name, Init).
 void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent) {
     if (vd.children.size() < 2) return;
-    const std::string_view nm = name_of(*vd.children[1]);
+    const std::string_view nm = name_of(*vd.children[1], st);
     if (nm.empty()) return;
 
     Declaration* decl = st.make_declaration(nm, DeclKind::Variable,
@@ -226,7 +337,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 if (p->children.size() >= 2) name_node = p->children[1].get();
             }
             if (!name_node) continue;
-            const std::string_view pn = name_of(*name_node);
+            const std::string_view pn = name_of(*name_node, st);
             if (pn.empty()) continue;
             Declaration* pd = st.make_declaration(pn, DeclKind::TemplateParam,
                                                    tparam_scope, p.get());
@@ -245,11 +356,11 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     std::string_view nm;
     switch (wrapped.kind) {
         case NodeKind::ClassDecl:
-            if (!wrapped.children.empty()) nm = name_of(*wrapped.children[0]);
+            if (!wrapped.children.empty()) nm = name_of(*wrapped.children[0], st);
             break;
         case NodeKind::FuncDef:
         case NodeKind::FuncDecl:
-            if (wrapped.children.size() >= 2) nm = name_of(*wrapped.children[1]);
+            if (wrapped.children.size() >= 2) nm = name_of(*wrapped.children[1], st);
             break;
         default:
             break;
@@ -348,7 +459,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 name_node = node.children[0].get();
             }
             if (!name_node) return;
-            const std::string_view nm = name_of(*name_node);
+            const std::string_view nm = name_of(*name_node, st);
             if (nm.empty()) return;
             Declaration* decl = st.make_declaration(nm, DeclKind::Type,
                                                     current, &node);
@@ -369,7 +480,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             }
             Scope* enumerator_scope = current;
             if (enum_name) {
-                const std::string_view nm = name_of(*enum_name);
+                const std::string_view nm = name_of(*enum_name, st);
                 if (!nm.empty()) {
                     Declaration* decl = st.make_declaration(nm, DeclKind::Type,
                                                             current, &node);
@@ -384,7 +495,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             for (std::size_t k = first_enumerator; k < node.children.size(); ++k) {
                 const Node& e = *node.children[k];
                 if (e.kind != NodeKind::Enumerator || e.children.empty()) continue;
-                const std::string_view en = name_of(*e.children[0]);
+                const std::string_view en = name_of(*e.children[0], st);
                 if (en.empty()) continue;
                 Declaration* d = st.make_declaration(en, DeclKind::Variable,
                                                      enumerator_scope, &e);
@@ -393,6 +504,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             return;
         }
         case NodeKind::VarDecl:
+        case NodeKind::BitFieldDecl:
+            // BitFieldDecl has the same (Type, Name, …) head and shares
+            // semantics with field/var registration here.
             register_var_decl(st, node, current);
             return;
         case NodeKind::Block: {
@@ -409,7 +523,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             if (node.children.size() < 4) return;
             Scope* for_scope = st.make_scope(ScopeKind::Block, current, &node);
             st.bind_node_scope(&node, for_scope);
-            const std::string_view nm = name_of(*node.children[1]);
+            const std::string_view nm = name_of(*node.children[1], st);
             if (!nm.empty()) {
                 Declaration* d = st.make_declaration(nm, DeclKind::Variable,
                                                      for_scope, &node);

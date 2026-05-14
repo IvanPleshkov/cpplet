@@ -1,0 +1,7 @@
+struct Eq {
+    int v;
+    auto operator<=>(const Eq&) const = default;
+    bool operator==(const Eq&) const = default;
+    Eq(const Eq&) = delete;
+    Eq& operator=(const Eq&) = delete;
+};

@@ -1,0 +1,12 @@
+// Conversion operators + UDL operators register in the symbol table
+// under canonical names (interned via SymbolTable::intern).
+class Other {};
+
+class Foo {
+public:
+    operator int() const;
+    operator unsigned long long() const;
+    operator Other() const;
+};
+
+int operator""_kg(unsigned long long val);

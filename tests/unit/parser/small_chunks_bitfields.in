@@ -1,0 +1,5 @@
+struct Pixel {
+    unsigned int red : 5;
+    unsigned int green : 6;
+    unsigned int blue : 5;
+};

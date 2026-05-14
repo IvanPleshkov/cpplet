@@ -1,0 +1,143 @@
+(Root
+  (ClassDecl class
+    (NameRef Counter)
+    (ClassBody class
+      (AccessSpec public)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef value))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef get)
+        (ParamList))
+      (FuncDecl
+        (BuiltinType void)
+        (NameRef inc)
+        (ParamList))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef add)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef delta))))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef add)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef a))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef b))))))
+  (ClassDecl class
+    (NameRef Builder)
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDecl
+        (ReferenceType
+          (NameRef Builder))
+        (NameRef with_x)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef Builder))
+        (NameRef with_y)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef y))))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef build)
+        (ParamList))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Counter)
+        (NameRef c))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (CallExpr -> get@10:5
+          (MemberAccess .
+            (NameRef c)
+            (NameRef get -> get@10:5))
+          (ArgList)))
+      (ExprStmt
+        (CallExpr -> inc@11:5
+          (MemberAccess .
+            (NameRef c)
+            (NameRef inc -> inc@11:5))
+          (ArgList)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (CallExpr -> add@12:5
+          (MemberAccess .
+            (NameRef c)
+            (NameRef add -> add@12:5))
+          (ArgList
+            (IntegerLit 5))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (CallExpr -> add@13:5
+          (MemberAccess .
+            (NameRef c)
+            (NameRef add -> add@13:5))
+          (ArgList
+            (IntegerLit 2)
+            (IntegerLit 3))))
+      (VarDecl
+        (PointerType
+          (NameRef Counter))
+        (NameRef p)
+        (UnaryOp &
+          (NameRef c)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v2)
+        (CallExpr -> get@10:5
+          (MemberAccess ->
+            (NameRef p)
+            (NameRef get -> get@10:5))
+          (ArgList)))
+      (VarDecl
+        (NameRef Builder)
+        (NameRef b))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r)
+        (CallExpr
+          (MemberAccess .
+            (CallExpr
+              (MemberAccess .
+                (CallExpr -> with_x@18:5
+                  (MemberAccess .
+                    (NameRef b)
+                    (NameRef with_x -> with_x@18:5))
+                  (ArgList
+                    (IntegerLit 5)))
+                (NameRef with_y))
+              (ArgList
+                (IntegerLit 10)))
+            (NameRef build))
+          (ArgList)))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (BinaryOp +
+              (BinaryOp +
+                (NameRef v)
+                (NameRef x))
+              (NameRef y))
+            (NameRef v2))
+          (NameRef r))))))

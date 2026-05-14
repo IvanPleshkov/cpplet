@@ -1,0 +1,15 @@
+// Float literal suffixes feed into deduction:
+//   `3.14`  → double
+//   `3.14f` → float
+//   `3.14L` → long double
+// Each produces its own template specialization.
+
+template <typename T>
+T identity(T x) { return x; }
+
+int main() {
+    auto a = identity(3.14);   // T=double
+    auto b = identity(3.14f);  // T=float
+    auto c = identity(3.14L);  // T=long double
+    return 0;
+}

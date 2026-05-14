@@ -1,0 +1,6 @@
+class Foo {
+public:
+    operator int() const;
+    operator bool() const;
+    operator double() const;
+};

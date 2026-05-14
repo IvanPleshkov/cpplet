@@ -1,0 +1,38 @@
+(Root
+  (VarDecl
+    (BuiltinType int)
+    (NameRef a))
+  (VarDecl
+    (BuiltinType unsigned int)
+    (NameRef b))
+  (VarDecl
+    (BuiltinType long int)
+    (NameRef c))
+  (VarDecl
+    (BuiltinType unsigned long long int)
+    (NameRef d))
+  (VarDecl
+    (BuiltinType long long int)
+    (NameRef e))
+  (VarDecl
+    (BuiltinType signed char)
+    (NameRef f))
+  (VarDecl
+    (BuiltinType unsigned char)
+    (NameRef g))
+  (VarDecl
+    (BuiltinType short int)
+    (NameRef h))
+  (VarDecl
+    (BuiltinType long double)
+    (NameRef pi))
+  (VarDecl
+    (BuiltinType unsigned int)
+    (NameRef x))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (IntegerLit 0)))))

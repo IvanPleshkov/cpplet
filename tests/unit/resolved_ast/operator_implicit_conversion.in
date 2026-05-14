@@ -1,0 +1,23 @@
+// User-defined conversion via `operator T()` participates in
+// overload picking at rank 4 (worse than promotion/conversion among
+// builtins but better than incompatible).
+//
+// Direct overloads with exact arg types still win over user-defined
+// conversions.
+
+class Foo {
+public:
+    operator int() const;
+};
+
+int eat_int(int x);
+
+int eat_either(int x);
+int eat_either(Foo f);
+
+int main() {
+    Foo f;
+    int a = eat_int(f);       // implicit Foo→int → rank 4 → resolves
+    int b = eat_either(f);    // exact-Foo (0) beats Foo→int (4)
+    return a + b;
+}

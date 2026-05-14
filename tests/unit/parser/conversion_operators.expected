@@ -1,0 +1,17 @@
+(Root
+  (ClassDecl class
+    (NameRef Foo)
+    (ClassBody class
+      (AccessSpec public)
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator int)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator bool)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType double)
+        (OperatorName operator double)
+        (ParamList)))))

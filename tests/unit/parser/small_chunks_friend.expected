@@ -1,0 +1,22 @@
+(Root
+  (ClassDecl class
+    (NameRef Helper))
+  (ClassDecl class
+    (NameRef Owner)
+    (ClassBody class
+      (VarDecl
+        (BuiltinType int)
+        (NameRef data))
+      (DeclModifierList
+        (TokenKw friend)
+        (ClassDecl class
+          (NameRef Helper)))
+      (DeclModifierList
+        (TokenKw friend)
+        (FuncDecl
+          (BuiltinType int)
+          (NameRef peek)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (NameRef Owner)))))))))

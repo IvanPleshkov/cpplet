@@ -13,6 +13,7 @@ public:
         if (!c || c->kind != NodeKind::TokenCharLit) return {};
         auto rep = fresh(NodeKind::CharLit, *c, *c);
         rep->text = c->text;
+        rep->ud_suffix = c->ud_suffix;
         return {1, std::move(rep)};
     }
 };

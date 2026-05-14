@@ -1,0 +1,25 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef i)
+        (IntegerLit 0))
+      (LabelStmt
+        (NameRef start)
+        (ExprStmt
+          (UnaryOp ++
+            (NameRef i))))
+      (IfStmt
+        (BinaryOp <
+          (NameRef i)
+          (IntegerLit 10))
+        (GotoStmt
+          (NameRef start)))
+      (AsmStmt
+        (StringLit "nop"))
+      (ReturnStmt
+        (NameRef i)))))

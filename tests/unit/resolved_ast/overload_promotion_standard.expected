@@ -1,0 +1,98 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType long int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (BuiltinType double)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (BuiltinType long double)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef b)
+        (BoolLit true))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (CallExpr -> f@6:1
+          (NameRef f -> f@6:1)
+          (ArgList
+            (NameRef b))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n)
+        (IntegerLit 5))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (CallExpr -> f@6:1
+          (NameRef f -> f@6:1)
+          (ArgList
+            (NameRef n))))
+      (VarDecl
+        (BuiltinType float)
+        (NameRef fl)
+        (FloatLit 1))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef d)
+        (CallExpr -> g@9:1
+          (NameRef g -> g@9:1)
+          (ArgList
+            (NameRef fl))))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef dd)
+        (FloatLit 2))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef e)
+        (CallExpr -> g@9:1
+          (NameRef g -> g@9:1)
+          (ArgList
+            (NameRef dd))))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (BinaryOp +
+              (NameRef a)
+              (NameRef c))
+            (NameRef d))
+          (NameRef e))))))

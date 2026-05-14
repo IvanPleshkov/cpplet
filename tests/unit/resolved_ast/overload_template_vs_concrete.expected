@@ -31,7 +31,7 @@
     (ParamList)
     (Block
       (ReturnStmt
-        (CallExpr
+        (CallExpr -> f@4:1
           (NameRef f -> f@4:1)
           (ArgList
             (IntegerLit 5)))))))

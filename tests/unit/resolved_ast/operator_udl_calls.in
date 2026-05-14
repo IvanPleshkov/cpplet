@@ -1,0 +1,11 @@
+// User-defined literal calls: a literal with a `_suffix` resolves to
+// the corresponding `operator""_<suffix>` function.
+
+int operator""_kg(unsigned long long val);
+double operator""_kph(long double val);
+
+int main() {
+    int w = 42_kg;
+    double s = 60.5_kph;
+    return w;
+}

@@ -1,0 +1,19 @@
+// Unary operators and subscript resolve to free `operator OP`
+// declarations the same way binary operators do.
+
+class Vec {
+public:
+    int x;
+};
+
+Vec operator-(const Vec& a);
+bool operator!(const Vec& a);
+int operator[](const Vec& a, int i);
+
+int main() {
+    Vec v;
+    Vec n = -v;
+    bool nz = !v;
+    int e = v[0];
+    return 0;
+}

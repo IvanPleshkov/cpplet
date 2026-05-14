@@ -45,6 +45,10 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_init_list_rule());
 
     rules.push_back(make_qualified_type_const_rule());
+    // `member-pointer-type` MUST precede `pointer-type`: it absorbs
+    // the `Class :: *` chunk that pointer-type would otherwise see
+    // (after qualified-name folds `Class::Member` away from us).
+    rules.push_back(make_member_pointer_type_rule());
     rules.push_back(make_pointer_type_rule());
     rules.push_back(make_reference_type_rule());
     // `array-type` runs before subscript-expr so `int arr[10];` folds
@@ -112,12 +116,26 @@ std::vector<RulePtr> spike_rules() {
     // paren-expr so the inner has already been lifted when it's an
     // expression.
     rules.push_back(make_sizeof_rule());
+    // `requires (params) { reqs }` — opaque Expr. Sits with `sizeof`
+    // because it shares the "keyword + paren-shape (+ block)"
+    // family. Must run before binary-op so the `requires` keyword
+    // isn't left hanging in expression context.
+    rules.push_back(make_requires_expr_rule());
     // `decltype(expr)` produces a Type-shape node; same family as
     // sizeof-type and runs alongside it so trailing-return contexts
     // (`auto f() -> decltype(x)`) see a typed result.
     rules.push_back(make_decltype_expr_rule());
 
+    // `concept-decl` precedes binary-op so the `=` in
+    // `concept Name = expr` isn't claimed as a BinaryOp(=) before
+    // the concept rule can match. Lives in the same priority band as
+    // var-decl, which also competes with binary-op for the `=`.
+    rules.push_back(make_concept_decl_rule());
     rules.push_back(make_var_decl_rule());
+    // `bit-field-decl` sits next to var-decl. It only fires in ClassBody
+    // and on the `Type Name : WidthExpr ;` shape, so it does not compete
+    // with var-decl's `Type Name ;` / `Type Name = Expr ;` heads.
+    rules.push_back(make_bit_field_decl_rule());
     rules.push_back(make_binary_op_rule());
     // `ternary-expr` after `binary-op` so `a < b ? c : d` parses with
     // the comparison folded first into the ternary's condition slot.
@@ -137,6 +155,9 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_default_label_rule());
     rules.push_back(make_break_stmt_rule());
     rules.push_back(make_continue_stmt_rule());
+    rules.push_back(make_goto_stmt_rule());
+    rules.push_back(make_label_stmt_rule());
+    rules.push_back(make_asm_stmt_rule());
     rules.push_back(make_expr_stmt_rule());
 
     // `enum-decl` outranks `class-decl` because `enum class Name { … }`
@@ -150,15 +171,34 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_dtor_decl_rule());
     rules.push_back(make_dtor_def_rule());
     rules.push_back(make_out_of_line_dtor_rule());
+    // `func-param-rescue` rewrites the "vexing parse" single-param
+    // case `Type Name (X & Y)` from ParenExpr-of-BinaryOp into a
+    // proper ParenGroup-of-ParamList, so func-decl / func-def see
+    // it as a function-shape on the next iteration.
+    rules.push_back(make_func_param_rescue_rule());
+    // `conversion-op-decl` fires inside ClassBody on
+    // `operator <Type> () [const]? ;` shapes that lack a leading
+    // return-type slot. Runs before func-decl so the implicit
+    // return type can be synthesised.
+    rules.push_back(make_conversion_op_decl_rule());
     rules.push_back(make_func_decl_rule());
     rules.push_back(make_func_def_rule());
     // `decl-modifier` runs after the decl rules so it sees a fully-
     // formed FuncDecl / FuncDef / VarDecl / ClassDecl etc. to wrap.
     rules.push_back(make_decl_modifier_rule());
+    // `alignas(N)` is a decl-prefix specifier — runs after the decl
+    // forms so it can grab the trailing decl and discard the spec
+    // (semantics doesn't track alignment yet).
+    rules.push_back(make_alignas_spec_rule());
     // `typedef-decl` consumes `[typedef, VarDecl]` after var-decl has
     // formed; `using-alias` matches `using Name = Type ;` directly.
     rules.push_back(make_typedef_decl_rule());
     rules.push_back(make_using_alias_rule());
+    // `using-directive` covers the no-`=` shapes: `using X;`,
+    // `using namespace X;`, `using enum X;`. Runs after
+    // using-alias so the alias path takes precedence when `=` is
+    // present.
+    rules.push_back(make_using_directive_rule());
     // `template-decl` wraps an already-formed ClassDecl / FuncDecl /
     // FuncDef. Sits next to the other top-level declaration rules so
     // the inner decl has been classified by the time we see it.

@@ -1,0 +1,60 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[Type, ClassName, ::, *]` → `MemberPointerType`. ClassName is a
+// NameRef or QualifiedName naming the owning class. Trailing context
+// must be a declarator slot — either a NameRef (regular member-pointer
+// variable: `int Foo::* p;`) or `(` (function-typed member pointer:
+// `int (Foo::*pfn)(int);` — the inner paren we never actually folded
+// because the bare name appears right after; for the common `T C::*
+// name;` form a Name follows directly).
+//
+// Must run before `pointer-type` so the `*` here is interpreted as
+// part of the member-pointer declarator rather than the start of a
+// standalone pointer type.
+class MemberPointerTypeRule : public Rule {
+public:
+    std::string_view name() const override { return "member-pointer-type"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* t = peek(p, i);
+        const Node* cls = peek(p, i + 1);
+        const Node* sep = peek(p, i + 2);
+        const Node* star = peek(p, i + 3);
+        if (!t || !is_type_kind(t->kind)) return {};
+        if (!cls || (cls->kind != NodeKind::NameRef
+                      && cls->kind != NodeKind::QualifiedName)) return {};
+        if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
+        if (!is_punct(star, PunctuatorId::Star)) return {};
+
+        // Right-context guard: the next slot must be a NameRef (the
+        // member-pointer's own variable name) or a ParenGroup (for
+        // the function-pointer-member shape after the inner name has
+        // been swallowed elsewhere).
+        const Node* next = peek(p, i + 4);
+        if (!next) return {};
+        if (next->kind != NodeKind::NameRef
+            && next->kind != NodeKind::ParenGroup) return {};
+
+        // Left-context guard mirrors pointer-type: refuse when the
+        // preceding slot is an Expr (rare and ambiguous).
+        if (i > 0) {
+            const Node* prev = peek(p, i - 1);
+            if (prev && is_expr_kind(prev->kind)) return {};
+        }
+
+        auto rep = fresh(NodeKind::MemberPointerType, *t, *star);
+        rep->children.push_back(std::move(p.children[i]));
+        rep->children.push_back(std::move(p.children[i + 1]));
+        return {4, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_member_pointer_type_rule() {
+    return std::make_unique<MemberPointerTypeRule>();
+}

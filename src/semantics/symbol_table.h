@@ -5,7 +5,10 @@
 
 #include <iosfwd>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Owns the scope tree and every declaration. Constructed and populated by
@@ -33,6 +36,16 @@ public:
     void bind_node_scope(const Node* ast_node, Scope* scope);
     Scope* scope_for(const Node* ast_node) const;
 
+    // Intern a string into a per-table pool. Returns a `string_view`
+    // backed by storage owned by the table — valid for the
+    // SymbolTable's lifetime. Equal strings return the same view
+    // (cheap dedup via unordered_set).
+    //
+    // Used by callers that need a stable name for a synthesized
+    // declaration: conversion operators with composite/user types,
+    // user-defined literal operators, future mangled-name aliases.
+    std::string_view intern(std::string_view s);
+
     // Pretty-print the scope tree as an indented S-expression — used by
     // `--dump-symbols` golden tests.
     void dump(std::ostream& out) const;
@@ -42,4 +55,9 @@ private:
     std::vector<std::unique_ptr<Declaration>> decls_;
     Scope* root_ = nullptr;
     std::unordered_map<const Node*, Scope*> node_to_scope_;
+    // Each interned string lives in its own heap allocation so the
+    // string_view returned from `intern` stays valid even as the pool
+    // grows. The set keys reference the same storage.
+    std::vector<std::unique_ptr<std::string>> interned_storage_;
+    std::unordered_set<std::string_view> interned_set_;
 };

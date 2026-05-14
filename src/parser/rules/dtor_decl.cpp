@@ -19,15 +19,26 @@ public:
         const Node* tilde = peek(p, i);
         const Node* n = peek(p, i + 1);
         const Node* pg = peek(p, i + 2);
-        const Node* term = peek(p, i + 3);
         if (!is_punct(tilde, PunctuatorId::Tilde)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_func_param_paren(pg)) return {};
+
+        // Optional `= default` / `= delete` for defaulted / deleted
+        // destructors (C++11+).
+        std::size_t after_pg = i + 3;
+        if (is_punct(peek(p, after_pg), PunctuatorId::Assign)) {
+            const Node* rhs = peek(p, after_pg + 1);
+            if (is_kw(rhs, KeywordId::Default)
+                || is_kw(rhs, KeywordId::Delete)) {
+                after_pg += 2;
+            }
+        }
+        const Node* term = peek(p, after_pg);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::DtorDecl, *tilde, *term);
         rep->children.push_back(std::move(p.children[i + 1]));
-        return {4, std::move(rep)};
+        return {after_pg + 1 - i, std::move(rep)};
     }
 };
 

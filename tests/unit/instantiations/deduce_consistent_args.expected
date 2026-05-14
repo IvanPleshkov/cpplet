@@ -26,7 +26,7 @@
       (VarDecl
         (BuiltinType int)
         (NameRef a)
-        (CallExpr
+        (CallExpr -> sum@2:1
           (NameRef sum -> sum@2:1)
           (ArgList
             (IntegerLit 1)
@@ -34,7 +34,7 @@
       (VarDecl
         (BuiltinType int)
         (NameRef b)
-        (CallExpr
+        (CallExpr -> sum@2:1
           (NameRef sum -> sum@2:1)
           (ArgList
             (BoolLit true)

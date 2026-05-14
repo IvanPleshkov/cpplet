@@ -1,0 +1,17 @@
+// Slice-7 closure with slice-8 conversion ranks. Each call resolves
+// to the best-matching specialization picked by total conversion
+// rank: exact (0) < cv-adjust (1) < numeric (2).
+//
+// `sum(true, 1)` is now accepted (bool→int rank 2 + int→int rank 0
+// against the previously-instantiated `sum<int>`) rather than
+// rejected outright, matching C++'s implicit-conversion semantics.
+
+template <typename T>
+T sum(T x, T y) { return x + y; }
+
+int main() {
+    int a = sum(1, 2);        // T=int  — exact; instantiates sum<int>
+    int b = sum(true, true);  // T=bool — exact; instantiates sum<bool>
+    int c = sum(true, 1);     // bool→int conversion against sum<int>
+    return a + b + c;
+}

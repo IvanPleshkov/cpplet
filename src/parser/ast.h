@@ -50,6 +50,8 @@ enum class NodeKind {
     Block,         // `{ stmt* }`
     ClassBody,     // body of a class/struct (Block-shaped, holds member decls). keyword_id distinguishes class vs struct.
     PointerType,   // `T *` — single child is the pointee Type
+    MemberPointerType, // `T Class::*` — children = (pointee Type, class Qualifier).
+                       // The qualifier is NameRef or QualifiedName naming the owning class.
     ReferenceType, // `T &` — single child is the referenced Type
     ArrayType,     // `T[N]` — children = (elem-Type, [size-Expr]?). Size is omitted for incomplete arrays.
     InitList,      // `{e1, e2, …}` brace-enclosed initialiser list.
@@ -82,11 +84,16 @@ enum class NodeKind {
     DefaultLabel,  // default :
     BreakStmt,
     ContinueStmt,
+    GotoStmt,      // `goto Label ;`. Single NameRef child (the target label).
+    LabelStmt,     // `Label : Stmt`. Children = (NameRef label, Stmt body).
+    AsmStmt,       // `asm ( "string" ) ;`. Single StringLit child (the asm body).
     ReturnStmt,
     ExprStmt,
     EmptyStmt,     // a missing slot in a for-header (`for(;;)`); no children
     VarDecl,
     FieldDecl,     // type + name inside a ClassBody
+    BitFieldDecl,  // `Type Name : Width ;` inside a ClassBody.
+                   // Children = (Type, NameRef, WidthExpr).
     ClassDecl,     // `(class|struct) <NameRef> [BaseSpec] ClassBody ;`. keyword_id records class vs struct.
     AccessSpec,    // `public:` / `private:` / `protected:` inside ClassBody. keyword_id is the access keyword.
     BaseSpec,      // `: [access] Name` after a class head. keyword_id holds the access (Invalid = unspecified).
@@ -106,6 +113,13 @@ enum class NodeKind {
     NamespaceBody, // body of a namespace, holding declaration children
     TypedefDecl,   // `typedef Type Name ;`. Children = (Type, NameRef).
     UsingAliasDecl,// `using Name = Type ;`. Children = (NameRef, Type).
+    UsingDirective,// `using <Name>;`, `using namespace <Name>;`, `using enum <Name>;`.
+                   // keyword_id: Invalid (using-decl), Namespace, or Enum.
+                   // Single child: NameRef or QualifiedName.
+    ConceptDecl,   // `concept Name = <constraint-Expr> ;`. Children = (NameRef, Expr).
+                   // Sits inside (or beneath) a TemplateDecl in C++20.
+    RequiresExpr,  // `requires (params) { reqs }`. Stored as an opaque Expr-shape.
+                   // Children: optional ParenGroup-derived ParamList, then a Block-derived body.
     EnumDecl,      // `enum [class] [Name] { Enumerator, … } ;`. keyword_id=Class for scoped, Invalid for unscoped.
                    // Children = ([NameRef]?, Enumerator…).
     Enumerator,    // `Name [= Expr]` inside EnumDecl. Children = (NameRef, [Expr]?).
@@ -124,6 +138,15 @@ enum class NodeKind {
     Ambiguous,
 };
 
+// Bit flags attached to `BuiltinType::type_modifiers`. Multiple may
+// combine on the same type — e.g. `unsigned long long` carries
+// kTypeModUnsigned | kTypeModLongLong with `keyword_id = Int`.
+inline constexpr std::uint8_t kTypeModSigned   = 1 << 0;
+inline constexpr std::uint8_t kTypeModUnsigned = 1 << 1;
+inline constexpr std::uint8_t kTypeModShort    = 1 << 2;
+inline constexpr std::uint8_t kTypeModLong     = 1 << 3;
+inline constexpr std::uint8_t kTypeModLongLong = 1 << 4;
+
 struct Node;
 using NodePtr = std::unique_ptr<Node>;
 
@@ -138,6 +161,15 @@ struct Node {
     std::string_view text;                        // TokenId, NameRef
     std::int64_t int_value = 0;                   // TokenIntLit, IntegerLit
     double float_value = 0.0;                     // TokenFloatLit, FloatLit
+    // C++ user-defined-literal suffix (e.g. `_kg` on `42_kg`). Set
+    // on `TokenIntLit` / `TokenFloatLit` / `TokenStringLit` /
+    // `TokenCharLit` (and propagated to the corresponding parser
+    // leaves) by the lexer. Empty when no suffix is present.
+    std::string_view ud_suffix;
+    // Bitmask of `signed`/`unsigned`/`short`/`long`/`long long`
+    // attached to a `BuiltinType`. See `kTypeMod*` constants below.
+    // Zero means "plain" (e.g. `int` with no modifier).
+    std::uint8_t type_modifiers = 0;               // BuiltinType
     // Slice-2 marker: set on a `NameRef` (or other simple leaf) when the
     // resolver determines it refers to a template parameter — i.e. its
     // meaning depends on later substitution. Future substitution pass

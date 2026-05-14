@@ -1,0 +1,54 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// Three using-directive shapes:
+//   `using <Name> ;`                — using-declaration
+//   `using namespace <Name> ;`      — using-directive
+//   `using enum <Name> ;`           — using-enum-declaration (C++20)
+//
+// All produce a `UsingDirective` node. The optional kind keyword
+// (namespace / enum) lands in `keyword_id`; the qualified name lives
+// as the single child. The `using <Name> = Type;` (using-alias)
+// shape is handled by `using_alias.cpp` at higher priority — this
+// rule explicitly refuses when a `=` follows the name.
+class UsingDirectiveRule : public Rule {
+public:
+    std::string_view name() const override { return "using-directive"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (!is_decl_scope_kind(p.kind)
+            && p.kind != NodeKind::Block
+            && p.kind != NodeKind::ClassBody) return {};
+        const Node* k = peek(p, i);
+        if (!is_kw(k, KeywordId::Using)) return {};
+
+        std::size_t cur = i + 1;
+        KeywordId kind = KeywordId::Invalid;
+        if (is_kw(peek(p, cur), KeywordId::Namespace)
+            || is_kw(peek(p, cur), KeywordId::Enum)) {
+            kind = peek(p, cur)->keyword_id;
+            ++cur;
+        }
+        const Node* name = peek(p, cur);
+        if (!name || (name->kind != NodeKind::NameRef
+                       && name->kind != NodeKind::QualifiedName)) return {};
+        const Node* term = peek(p, cur + 1);
+        // Refuse if `=` follows — that's the using-alias form.
+        if (is_punct(term, PunctuatorId::Assign)) return {};
+        if (!is_punct(term, PunctuatorId::Semicolon)) return {};
+
+        auto rep = fresh(NodeKind::UsingDirective, *k, *term);
+        rep->keyword_id = kind;
+        rep->children.push_back(std::move(p.children[cur]));
+        return {cur + 2 - i, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_using_directive_rule() {
+    return std::make_unique<UsingDirectiveRule>();
+}

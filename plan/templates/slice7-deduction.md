@@ -272,21 +272,41 @@ the template's bare Decl, leaving a misleading chip. Fix: drop
 the fast path; always go through the user_written /
 specializations partition. One extra line of code in the picker.
 
-### Known slice-7 limitations
+### Known slice-7 limitations (closed)
 
-**Inconsistent-arg fallthrough to existing specializations.**
-If `sum<int>` was instantiated for an earlier consistent call,
-a later `sum(true, 1)` with deduction-failure still resolves to
-the `sum<int>` alias by arity match. Strictly wrong: arg types
-don't match. Without full type-checking in the overload picker,
-the alias-from-elsewhere can swallow the call. Slice 8+ adds
-arg-type-vs-param-type matching to fix this.
+**Inconsistent-arg fallthrough to existing specializations
+[closed post-slice-7]**.
+Originally: if `sum<int>` was instantiated for an earlier
+consistent call, a later `sum(true, 1)` with deduction-failure
+still resolved to the `sum<int>` alias by arity match. Strictly
+wrong: arg types didn't match.
+
+Closed by a follow-up addition of arg-type / param-type matching
+in `resolve_overloads`. The picker now infers each call argument's
+type (via the same `infer_type` slice 7 introduced) and drops
+candidates whose declared param types don't structurally equal the
+inferred arg types. After the closure:
+- `sum(1, 2)` → `sum<int>` (T=int deduced, types match).
+- `sum(true, true)` → `sum<bool>` (separate deduced instance).
+- `sum(true, 1)` → unresolved (the existing `sum<int>` alias's
+  params `(int, int)` don't match `(bool, int)`; no other
+  candidate left).
+
+Implementation cost: ~30 lines in `overload.cpp` plus moving
+`types_equal` out of the anonymous namespace in `deduce.cpp` and
+exposing it via `deduce.h`. One existing golden refreshed; one
+new dedicated test (`instantiations/overload_type_match.in`).
 
 ### What slice 8+ picks up
 
-- **Arg-type / param-type matching in the picker.** The largest
-  remaining correctness gap from slice 7's "alias visible
-  globally" hack. Once the picker checks param types against
+- **Implicit conversions in arg-type match.** Today we require
+  strict structural equality. C++ allows `int → double`, derived-
+  to-base pointer, lvalue-to-rvalue, etc. with a conversion-rank
+  tie-break. Slice 8 territory.
+- **Compound parameter patterns.** The closure handles bare-T
+  param types matched against `infer_type` results. `T*` against
+  `int*`, `T&` against a NameRef-of-int-var, etc. still need the
+  deduction recursor to extend.
   inferred arg types, the inconsistent-deduction case is
   diagnosed naturally.
 - **Compound parameter patterns.** `T*` against pointer args,

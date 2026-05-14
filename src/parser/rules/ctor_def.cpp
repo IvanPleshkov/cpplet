@@ -36,11 +36,7 @@ public:
 
         auto rep = fresh(NodeKind::CtorDef, *n, *b);
         rep->children.push_back(std::move(p.children[i]));
-        if (pg->children.empty()) {
-            rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
-        } else {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-        }
+        rep->children.push_back(take_param_list_from(*p.children[i + 1]));
         if (body_idx == i + 3) {
             rep->children.push_back(std::move(p.children[i + 2]));  // MemInitList
         }

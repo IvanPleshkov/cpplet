@@ -30,6 +30,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::Block:        return "Block";
         case NodeKind::ClassBody:    return "ClassBody";
         case NodeKind::PointerType:  return "PointerType";
+        case NodeKind::MemberPointerType: return "MemberPointerType";
         case NodeKind::ReferenceType: return "ReferenceType";
         case NodeKind::QualifiedType: return "QualifiedType";
         case NodeKind::ParenExpr:    return "ParenExpr";
@@ -59,10 +60,14 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::DefaultLabel: return "DefaultLabel";
         case NodeKind::BreakStmt:    return "BreakStmt";
         case NodeKind::ContinueStmt: return "ContinueStmt";
+        case NodeKind::GotoStmt:     return "GotoStmt";
+        case NodeKind::LabelStmt:    return "LabelStmt";
+        case NodeKind::AsmStmt:      return "AsmStmt";
         case NodeKind::ReturnStmt:   return "ReturnStmt";
         case NodeKind::ExprStmt:     return "ExprStmt";
         case NodeKind::VarDecl:      return "VarDecl";
         case NodeKind::FieldDecl:    return "FieldDecl";
+        case NodeKind::BitFieldDecl: return "BitFieldDecl";
         case NodeKind::ClassDecl:    return "ClassDecl";
         case NodeKind::AccessSpec:   return "AccessSpec";
         case NodeKind::BaseSpec:     return "BaseSpec";
@@ -85,6 +90,9 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::NamespaceBody: return "NamespaceBody";
         case NodeKind::TypedefDecl:  return "TypedefDecl";
         case NodeKind::UsingAliasDecl: return "UsingAliasDecl";
+        case NodeKind::UsingDirective: return "UsingDirective";
+        case NodeKind::ConceptDecl:    return "ConceptDecl";
+        case NodeKind::RequiresExpr:   return "RequiresExpr";
         case NodeKind::EnumDecl:     return "EnumDecl";
         case NodeKind::Enumerator:   return "Enumerator";
         case NodeKind::TemplateDecl: return "TemplateDecl";
@@ -110,6 +118,8 @@ NodePtr deep_copy(const Node& node) {
     out->text = node.text;
     out->int_value = node.int_value;
     out->float_value = node.float_value;
+    out->ud_suffix = node.ud_suffix;
+    out->type_modifiers = node.type_modifiers;
     out->is_dependent = node.is_dependent;
     out->children.reserve(node.children.size());
     for (const auto& c : node.children) {
@@ -131,31 +141,57 @@ NodePtr wrap_token_as_node(const Token& token) {
             node->kind = NodeKind::TokenId;
             node->text = std::get<std::string_view>(token.payload);
             break;
-        case TokenKind::IntegerLiteral:
+        case TokenKind::IntegerLiteral: {
             node->kind = NodeKind::TokenIntLit;
-            node->int_value = static_cast<std::int64_t>(
-                std::get<IntegerValue>(token.payload).magnitude);
+            const auto& iv = std::get<IntegerValue>(token.payload);
+            node->int_value = static_cast<std::int64_t>(iv.magnitude);
+            node->ud_suffix = iv.ud_suffix;
             break;
+        }
         case TokenKind::Punctuator:
             node->kind = NodeKind::TokenPunct;
             node->punct_id = std::get<PunctuatorId>(token.payload);
             break;
-        case TokenKind::StringLiteral:
+        case TokenKind::StringLiteral: {
             node->kind = NodeKind::TokenStringLit;
-            node->text = std::get<LiteralContent>(token.payload).content;
+            const auto& lc = std::get<LiteralContent>(token.payload);
+            node->text = lc.content;
+            node->ud_suffix = lc.ud_suffix;
             break;
-        case TokenKind::CharacterLiteral:
+        }
+        case TokenKind::CharacterLiteral: {
             node->kind = NodeKind::TokenCharLit;
-            node->text = std::get<LiteralContent>(token.payload).content;
+            const auto& lc = std::get<LiteralContent>(token.payload);
+            node->text = lc.content;
+            node->ud_suffix = lc.ud_suffix;
             break;
+        }
         case TokenKind::EndOfFile:
             node->kind = NodeKind::TokenEof;
             break;
-        case TokenKind::FloatingLiteral:
+        case TokenKind::FloatingLiteral: {
             node->kind = NodeKind::TokenFloatLit;
-            node->float_value =
-                std::get<FloatingValue>(token.payload).value;
+            const auto& fv = std::get<FloatingValue>(token.payload);
+            node->float_value = fv.value;
+            node->ud_suffix = fv.ud_suffix;
+            // Carry the lexer-detected width into the leaf so
+            // infer_type / overload resolution can distinguish
+            // `3.14f` (float) from `3.14` (double) and `3.14L`
+            // (long double).
+            switch (fv.width) {
+                case FloatingValue::Width::Float:
+                    node->keyword_id = KeywordId::Float;
+                    break;
+                case FloatingValue::Width::LongDouble:
+                    node->keyword_id = KeywordId::Double;
+                    node->type_modifiers = kTypeModLong;
+                    break;
+                default:
+                    node->keyword_id = KeywordId::Double;
+                    break;
+            }
             break;
+        }
         // `Invalid` reaches us only when the lexer already emitted a
         // diagnostic; keep the placeholder so the AST still builds.
         case TokenKind::Invalid:
@@ -172,12 +208,19 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::Void:   return "void";
         case KeywordId::Bool:   return "bool";
         case KeywordId::Char:   return "char";
+        case KeywordId::Float:  return "float";
+        case KeywordId::Double: return "double";
+        case KeywordId::Short:  return "short";
+        case KeywordId::Long:   return "long";
+        case KeywordId::Signed: return "signed";
+        case KeywordId::Unsigned: return "unsigned";
         case KeywordId::Auto:   return "auto";
         case KeywordId::If:     return "if";
         case KeywordId::Else:   return "else";
         case KeywordId::While:  return "while";
         case KeywordId::Struct: return "struct";
         case KeywordId::Class:  return "class";
+        case KeywordId::Union:  return "union";
         case KeywordId::Public: return "public";
         case KeywordId::Private: return "private";
         case KeywordId::Protected: return "protected";
@@ -199,12 +242,20 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::Typedef: return "typedef";
         case KeywordId::Using:  return "using";
         case KeywordId::Enum:   return "enum";
+        case KeywordId::Concept: return "concept";
+        case KeywordId::Requires: return "requires";
+        case KeywordId::Noexcept: return "noexcept";
+        case KeywordId::Alignas: return "alignas";
+        case KeywordId::Alignof: return "alignof";
         case KeywordId::Static: return "static";
         case KeywordId::Virtual: return "virtual";
         case KeywordId::Inline: return "inline";
         case KeywordId::Extern: return "extern";
         case KeywordId::Friend: return "friend";
         case KeywordId::Explicit: return "explicit";
+        case KeywordId::Operator: return "operator";
+        case KeywordId::New:    return "new";
+        case KeywordId::Delete: return "delete";
         case KeywordId::Constexpr: return "constexpr";
         case KeywordId::Consteval: return "consteval";
         case KeywordId::Constinit: return "constinit";
@@ -282,13 +333,37 @@ void dump(const Node& n, std::ostream& out, int indent) {
     // Per-kind payload formatting.
     switch (n.kind) {
         case NodeKind::TokenKw:
-        case NodeKind::BuiltinType:
         case NodeKind::ClassDecl:
         case NodeKind::ClassBody:
         case NodeKind::AccessSpec:
         case NodeKind::QualifiedType:
             out << ' ' << keyword_spelling(n.keyword_id);
             break;
+        case NodeKind::BuiltinType: {
+            // Render the full builtin spec: modifiers (signed /
+            // unsigned / short / long / long long) followed by the
+            // primary keyword. Modifier-only types (`unsigned`,
+            // `long long`) still print the implicit `int`.
+            const std::uint8_t m = n.type_modifiers;
+            if (m == 0) {
+                out << ' ' << keyword_spelling(n.keyword_id);
+            } else {
+                out << ' ';
+                bool first = true;
+                auto emit = [&](std::string_view s) {
+                    if (!first) out << ' ';
+                    out << s;
+                    first = false;
+                };
+                if (m & kTypeModUnsigned) emit("unsigned");
+                else if (m & kTypeModSigned) emit("signed");
+                if (m & kTypeModShort) emit("short");
+                if (m & kTypeModLongLong) emit("long long");
+                else if (m & kTypeModLong) emit("long");
+                emit(keyword_spelling(n.keyword_id));
+            }
+            break;
+        }
         case NodeKind::BaseSpec:
             // Access keyword may be Invalid (omitted in source) — only
             // emit when present so the dump stays clean.
@@ -310,6 +385,19 @@ void dump(const Node& n, std::ostream& out, int indent) {
                 out << ' ' << keyword_spelling(n.keyword_id);
             }
             break;
+        case NodeKind::UsingDirective:
+            // `using namespace X` / `using enum X` show the kind keyword;
+            // plain `using X;` (using-declaration) stays bare.
+            if (n.keyword_id != KeywordId::Invalid) {
+                out << ' ' << keyword_spelling(n.keyword_id);
+            }
+            break;
+        case NodeKind::NamespaceDecl:
+            // `inline namespace X` shows the inline marker; ordinary stays bare.
+            if (n.keyword_id != KeywordId::Invalid) {
+                out << ' ' << keyword_spelling(n.keyword_id);
+            }
+            break;
         case NodeKind::TemplateTypeParam:
         case NodeKind::NamedCast:
             out << ' ' << keyword_spelling(n.keyword_id);
@@ -319,10 +407,27 @@ void dump(const Node& n, std::ostream& out, int indent) {
             out << ' ' << n.text;
             break;
         case NodeKind::OperatorName:
-            // `operator+`, `operator<<`, `operator()`, …
-            if (n.keyword_id != KeywordId::Invalid) {
-                // `operator new` / `operator delete`.
-                out << " operator " << keyword_spelling(n.keyword_id);
+            // `operator+`, `operator<<`, `operator()`, `operator new`,
+            // `operator int`, `operator MyClass`, `operator""_kg`, …
+            if (n.keyword_id != KeywordId::Invalid
+                && n.punct_id == PunctuatorId::Invalid) {
+                out << " operator ";
+                const std::uint8_t m = n.type_modifiers;
+                if (m & kTypeModUnsigned) out << "unsigned ";
+                else if (m & kTypeModSigned) out << "signed ";
+                if (m & kTypeModShort) out << "short ";
+                if (m & kTypeModLongLong) out << "long long ";
+                else if (m & kTypeModLong) out << "long ";
+                out << keyword_spelling(n.keyword_id);
+            } else if (!n.text.empty()
+                        && n.punct_id == PunctuatorId::Invalid
+                        && n.ud_suffix.empty()) {
+                // User-typed conversion (`operator MyClass`).
+                out << " operator " << n.text;
+            } else if (!n.ud_suffix.empty()
+                        && n.punct_id == PunctuatorId::Invalid) {
+                // User-defined literal (`operator""_kg`).
+                out << " operator\"\"" << n.ud_suffix;
             } else if (n.punct_id == PunctuatorId::LeftParen) {
                 out << " operator()";
             } else if (n.punct_id == PunctuatorId::LeftBracket) {

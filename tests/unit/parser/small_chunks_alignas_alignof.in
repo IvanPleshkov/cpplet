@@ -1,0 +1,3 @@
+alignas(16) int aligned_var;
+class alignas(8) Padded { int x; };
+int sz = alignof(int);

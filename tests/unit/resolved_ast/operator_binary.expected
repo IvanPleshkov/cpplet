@@ -1,0 +1,125 @@
+(Root
+  (ClassDecl class
+    (NameRef Vec)
+    (ClassBody class
+      (AccessSpec public)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (FuncDecl
+    (NameRef Vec)
+    (OperatorName operator+)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef a))
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef b))))
+  (FuncDecl
+    (BuiltinType bool)
+    (OperatorName operator==)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef a))
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef b))))
+  (FuncDecl
+    (BuiltinType int)
+    (OperatorName operator<=>)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef a))
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef b))))
+  (ClassDecl class
+    (NameRef Ostream)
+    (ClassBody class
+      (AccessSpec public)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef dummy))))
+  (FuncDecl
+    (ReferenceType
+      (NameRef Ostream))
+    (OperatorName operator<<)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (NameRef Ostream))
+        (NameRef os))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (FuncDecl
+    (ReferenceType
+      (NameRef Ostream))
+    (OperatorName operator<<)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (NameRef Ostream))
+        (NameRef os))
+      (ParamDecl
+        (PointerType
+          (QualifiedType const
+            (BuiltinType char)))
+        (NameRef s))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Vec)
+        (NameRef a))
+      (VarDecl
+        (NameRef Vec)
+        (NameRef b))
+      (VarDecl
+        (NameRef Vec)
+        (NameRef c)
+        (BinaryOp + -> operator+@11:1
+          (NameRef a)
+          (NameRef b)))
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef eq)
+        (BinaryOp == -> operator==@12:1
+          (NameRef a)
+          (NameRef b)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef cmp)
+        (BinaryOp <=> -> operator<=>@13:1
+          (NameRef a)
+          (NameRef b)))
+      (VarDecl
+        (NameRef Ostream)
+        (NameRef out))
+      (ExprStmt
+        (BinaryOp << -> operator<<@20:1
+          (BinaryOp << -> operator<<@21:1
+            (BinaryOp << -> operator<<@20:1
+              (NameRef out)
+              (IntegerLit 5))
+            (StringLit " hello"))
+          (IntegerLit 42)))
+      (ReturnStmt
+        (IntegerLit 0)))))

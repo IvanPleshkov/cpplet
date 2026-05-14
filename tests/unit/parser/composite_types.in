@@ -1,0 +1,14 @@
+int a;
+unsigned int b;
+long c;
+unsigned long long d;
+long long int e;
+signed char f;
+unsigned char g;
+short int h;
+long double pi;
+unsigned x;
+
+int main() {
+    return 0;
+}

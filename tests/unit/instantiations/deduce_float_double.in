@@ -1,0 +1,20 @@
+// `double` / `float` participate in deduction and conversion rank.
+// FloatLit infers as `double` (matches default C++ literal-type rule).
+// `float` parameter accepts a double arg via numeric conversion.
+
+double area(double r) { return r * r; }    // line 5
+int area(int side) { return side * side; } // line 6
+
+float scale(float x) { return x; }         // line 8
+
+template <typename T>
+T identity(T x) { return x; }
+
+int main() {
+    double a = area(3.14);
+    int b = area(5);
+    float c = scale(2.0);     // FloatLit (double) → float param via rank-2
+    int d = identity(5);      // T=int
+    double e = identity(2.0); // T=double — deduced from FloatLit
+    return b + d;
+}

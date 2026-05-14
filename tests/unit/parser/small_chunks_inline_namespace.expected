@@ -1,0 +1,10 @@
+(Root
+  (NamespaceDecl
+    (NameRef outer)
+    (NamespaceBody
+      (NamespaceDecl inline
+        (NameRef v2)
+        (NamespaceBody
+          (VarDecl
+            (BuiltinType int)
+            (NameRef api_version)))))))

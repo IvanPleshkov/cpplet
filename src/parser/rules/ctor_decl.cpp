@@ -18,19 +18,26 @@ public:
         if (!at_member_decl_start(p, i)) return {};
         const Node* n = peek(p, i);
         const Node* pg = peek(p, i + 1);
-        const Node* term = peek(p, i + 2);
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_func_param_paren(pg)) return {};
+
+        // Optional `= default` / `= delete` between `)` and `;` for
+        // defaulted / deleted constructors.
+        std::size_t after_pg = i + 2;
+        if (is_punct(peek(p, after_pg), PunctuatorId::Assign)) {
+            const Node* rhs = peek(p, after_pg + 1);
+            if (is_kw(rhs, KeywordId::Default)
+                || is_kw(rhs, KeywordId::Delete)) {
+                after_pg += 2;
+            }
+        }
+        const Node* term = peek(p, after_pg);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::CtorDecl, *n, *term);
         rep->children.push_back(std::move(p.children[i]));
-        if (pg->children.empty()) {
-            rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
-        } else {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-        }
-        return {3, std::move(rep)};
+        rep->children.push_back(take_param_list_from(*p.children[i + 1]));
+        return {after_pg + 1 - i, std::move(rep)};
     }
 };
 

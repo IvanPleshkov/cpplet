@@ -1,0 +1,21 @@
+// Compound parameter patterns in deduction: `T*`, `T&`, `const T`.
+// Each pattern recursively peels into the inferred arg type to
+// extract the template parameter.
+
+template <typename T>
+T deref(T *p, int n) { return *p; }
+
+template <typename T>
+void modify(T &r, int n) { }
+
+template <typename T>
+T copy(const T x) { return x; }
+
+int main() {
+    int x = 5;
+    int *p = &x;
+    int a = deref(p, 0);   // T*=int* → T=int
+    modify(x, 0);          // T& bound to int lvalue → T=int
+    int b = copy(5);       // const T=int → T=int
+    return a + b;
+}

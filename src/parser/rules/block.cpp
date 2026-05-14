@@ -49,7 +49,8 @@ public:
                     break;
                 }
                 if (x->keyword_id == KeywordId::Class
-                    || x->keyword_id == KeywordId::Struct) {
+                    || x->keyword_id == KeywordId::Struct
+                    || x->keyword_id == KeywordId::Union) {
                     is_class_body = true;
                     class_kw = x->keyword_id;
                     continue;  // keep scanning — `enum class …` overrides.
@@ -57,6 +58,8 @@ public:
                            || x->keyword_id == KeywordId::Private
                            || x->keyword_id == KeywordId::Protected) {
                     continue;  // base-spec access keyword
+                } else if (x->keyword_id == KeywordId::Alignas) {
+                    continue;  // `class alignas(N) Foo { … }`
                 }
                 break;
             }
@@ -65,7 +68,11 @@ public:
                 || x->kind == NodeKind::BaseSpec
                 || x->kind == NodeKind::BaseSpecList
                 || is_punct(x, PunctuatorId::Colon)
-                || is_punct(x, PunctuatorId::Comma)) {
+                || is_punct(x, PunctuatorId::Comma)
+                // `alignas(N)` between `class` and the class name —
+                // skip the paren and the keyword.
+                || x->kind == NodeKind::ParenGroup
+                || x->kind == NodeKind::ParenExpr) {
                 continue;
             }
             break;

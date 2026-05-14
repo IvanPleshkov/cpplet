@@ -1,0 +1,3 @@
+int safe_get() noexcept;
+int safe_get_explicit() noexcept(true);
+void clear() noexcept;

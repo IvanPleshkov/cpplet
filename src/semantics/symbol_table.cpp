@@ -54,6 +54,17 @@ Scope* SymbolTable::scope_for(const Node* ast_node) const {
     return it == node_to_scope_.end() ? nullptr : it->second;
 }
 
+std::string_view SymbolTable::intern(std::string_view s) {
+    if (auto it = interned_set_.find(s); it != interned_set_.end()) {
+        return *it;
+    }
+    auto stored = std::make_unique<std::string>(s);
+    std::string_view view(*stored);
+    interned_storage_.push_back(std::move(stored));
+    interned_set_.insert(view);
+    return view;
+}
+
 namespace {
 
 void print_scope(std::ostream& out, const Scope& scope, int indent);

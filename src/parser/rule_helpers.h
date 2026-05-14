@@ -38,6 +38,7 @@ inline bool is_expr_kind(NodeKind k) {
         case NodeKind::ThisExpr:
         case NodeKind::TemplateId:
         case NodeKind::InitList:
+        case NodeKind::RequiresExpr:
         // Treat Ambiguous as an Expr so outer rules (return-stmt,
         // var-decl, …) can carry it upward until the resolver collapses
         // it.
@@ -55,6 +56,7 @@ inline bool is_type_kind(NodeKind k) {
         || k == NodeKind::NameRef
         || k == NodeKind::QualifiedName
         || k == NodeKind::PointerType
+        || k == NodeKind::MemberPointerType
         || k == NodeKind::ReferenceType
         || k == NodeKind::ArrayType
         || k == NodeKind::QualifiedType
@@ -109,6 +111,9 @@ inline bool is_stmt_kind(NodeKind k) {
         case NodeKind::DefaultLabel:
         case NodeKind::BreakStmt:
         case NodeKind::ContinueStmt:
+        case NodeKind::GotoStmt:
+        case NodeKind::LabelStmt:
+        case NodeKind::AsmStmt:
         case NodeKind::Block:
             return true;
         default:
@@ -116,6 +121,10 @@ inline bool is_stmt_kind(NodeKind k) {
     }
 }
 
+// True for any builtin-type-shaped keyword. Includes both "primary"
+// types (int / char / bool / void / auto / float / double) and the
+// "modifier-only" keywords (signed / unsigned / short / long) that
+// either compose with a primary or imply `int` when used alone.
 inline bool is_type_kw(KeywordId k) {
     switch (k) {
         case KeywordId::Int:
@@ -123,6 +132,45 @@ inline bool is_type_kw(KeywordId k) {
         case KeywordId::Bool:
         case KeywordId::Void:
         case KeywordId::Auto:
+        case KeywordId::Float:
+        case KeywordId::Double:
+        case KeywordId::Short:
+        case KeywordId::Long:
+        case KeywordId::Signed:
+        case KeywordId::Unsigned:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Subset of `is_type_kw`: keywords that compose ONTO another type
+// rather than being a standalone type. `signed int`, `unsigned long`,
+// `long double` etc. → the modifiers attach via `Node::type_modifiers`.
+inline bool is_type_modifier_kw(KeywordId k) {
+    switch (k) {
+        case KeywordId::Signed:
+        case KeywordId::Unsigned:
+        case KeywordId::Short:
+        case KeywordId::Long:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// "Primary" type keywords — the ones that fix what the BuiltinType
+// represents (int / char / void / etc.). Modifier-only keywords use
+// `Int` as the implicit primary.
+inline bool is_primary_type_kw(KeywordId k) {
+    switch (k) {
+        case KeywordId::Int:
+        case KeywordId::Char:
+        case KeywordId::Bool:
+        case KeywordId::Void:
+        case KeywordId::Auto:
+        case KeywordId::Float:
+        case KeywordId::Double:
             return true;
         default:
             return false;
@@ -155,6 +203,13 @@ inline NodePtr fresh(NodeKind k, const Node& start, const Node& end) {
 // the standard (`*` tightest, `=`/compound-assign loosest).
 inline int op_precedence(PunctuatorId p) {
     switch (p) {
+        // Pointer-to-member binds tightest among binary ops — directly
+        // above `*`/`/`/`%`. C++ standard puts `.*`/`->*` between
+        // postfix and multiplicative; we lump them with the other
+        // tight binary ops because postfix is handled by separate
+        // rules anyway.
+        case PunctuatorId::DotStar:
+        case PunctuatorId::ArrowStar:    return 75;
         case PunctuatorId::Star:
         case PunctuatorId::Slash:
         case PunctuatorId::Percent:      return 70;
@@ -162,6 +217,7 @@ inline int op_precedence(PunctuatorId p) {
         case PunctuatorId::Minus:        return 60;
         case PunctuatorId::LeftShift:
         case PunctuatorId::RightShift:   return 55;
+        case PunctuatorId::Spaceship:    return 52;  // <=> sits between shifts and comparisons
         case PunctuatorId::Less:
         case PunctuatorId::Greater:
         case PunctuatorId::LessEqual:
@@ -200,7 +256,33 @@ inline bool is_func_param_paren(const Node* pg) {
     if (pg->children.empty()) return true;
     if (pg->children.size() == 1
         && pg->children[0]->kind == NodeKind::ParamList) return true;
+    // Single-unnamed-Type child — `(const T&)`, `(int)`. The param-
+    // list rule refuses to fold this (it's ambiguous with a cast
+    // operand) so the surrounding func-decl / ctor-decl rules opt
+    // in via this helper when their context already disambiguates.
+    if (pg->children.size() == 1
+        && is_type_kind(pg->children[0]->kind)) return true;
     return false;
+}
+
+// Build a ParamList from a ParenGroup that the call-side has confirmed
+// to be in a function-head context. Handles the three shapes accepted
+// by `is_func_param_paren`:
+//   - empty ParenGroup     → empty ParamList
+//   - one ParamList child  → consume that ParamList
+//   - one Type-shape child → synthesise a ParamList of one unnamed
+//                            ParamDecl
+inline NodePtr take_param_list_from(Node& pg_node) {
+    auto pl = fresh(NodeKind::ParamList, pg_node, pg_node);
+    if (pg_node.children.empty()) return pl;
+    auto& only = pg_node.children[0];
+    if (only->kind == NodeKind::ParamList) return std::move(only);
+    if (is_type_kind(only->kind)) {
+        auto pd = fresh(NodeKind::ParamDecl, *only, *only);
+        pd->children.push_back(std::move(only));
+        pl->children.push_back(std::move(pd));
+    }
+    return pl;
 }
 
 // A member-shape rule (ctor / dtor) only fires at the start of a new

@@ -31,6 +31,16 @@ public:
             is_const = true;
             ++after_pg;
         }
+        // Trailing `noexcept` / `noexcept(expr)` specifier — absorbed
+        // and discarded; semantics doesn't track exception specs yet.
+        if (is_kw(peek(p, after_pg), KeywordId::Noexcept)) {
+            ++after_pg;
+            const Node* maybe_paren = peek(p, after_pg);
+            if (maybe_paren && (maybe_paren->kind == NodeKind::ParenGroup
+                                 || maybe_paren->kind == NodeKind::ParenExpr)) {
+                ++after_pg;
+            }
+        }
         // Trailing contextual `override` / `final` (the lexer tokenises
         // them as identifiers, so they arrive as NameRefs). Absorbed and
         // discarded; semantics doesn't yet care about them.
@@ -53,12 +63,20 @@ public:
                 after_pg += 2;
             }
         }
-        // Pure-virtual marker `= 0` between `)` and `;`.
-        if (is_punct(peek(p, after_pg), PunctuatorId::Assign)
-            && peek(p, after_pg + 1)
-            && peek(p, after_pg + 1)->kind == NodeKind::IntegerLit
-            && peek(p, after_pg + 1)->int_value == 0) {
-            after_pg += 2;
+        // Pure-virtual marker `= 0` between `)` and `;`, or the
+        // defaulted / deleted member-function specifiers
+        // `= default` / `= delete` (C++11+, used in spaceship,
+        // copy ops, etc.). Absorbed and discarded; semantics
+        // doesn't track defaulted-vs-user-provided yet.
+        if (is_punct(peek(p, after_pg), PunctuatorId::Assign)) {
+            const Node* rhs = peek(p, after_pg + 1);
+            if (rhs && rhs->kind == NodeKind::IntegerLit
+                && rhs->int_value == 0) {
+                after_pg += 2;
+            } else if (is_kw(rhs, KeywordId::Default)
+                       || is_kw(rhs, KeywordId::Delete)) {
+                after_pg += 2;
+            }
         }
         const Node* term = peek(p, after_pg);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
@@ -71,11 +89,7 @@ public:
             rep->children.push_back(std::move(p.children[i]));
         }
         rep->children.push_back(std::move(p.children[i + 1]));
-        if (pg->children.empty()) {
-            rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
-        } else {
-            rep->children.push_back(std::move(p.children[i + 2]->children[0]));
-        }
+        rep->children.push_back(take_param_list_from(*p.children[i + 2]));
         return {after_pg + 1 - i, std::move(rep)};
     }
 };

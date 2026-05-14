@@ -5,15 +5,15 @@ using namespace rules;
 
 namespace {
 
-// Prefix `!`, `-`, `+`, `++`, `--` followed by an Expr →
+// Prefix `!`, `-`, `+`, `++`, `--`, `~` followed by an Expr →
 // `UnaryOp(op, Expr)`. The "no Expr to the left" check disambiguates
-// `-` and `+` from their binary counterparts; `!`, `++`, `--` have no
-// binary form so they don't strictly need the check, but we keep it
-// uniform.
+// `-` / `+` from their binary counterparts; the others are
+// uniformly unary.
 //
-// `~` is intentionally NOT here: it shares its token with the
-// destructor-prefix shape (`~ Name ( )` inside a ClassBody) and a
-// separate rule handles that case.
+// `~` is special: it also serves as the destructor prefix (`~Foo()`).
+// To avoid stealing the dtor shape, we refuse the unary form when
+// the immediate followers look like `NameRef ParenGroup` — that's
+// the dtor signature, and the dedicated dtor rules should pick it up.
 class UnaryLogicalSignRule : public Rule {
 public:
     std::string_view name() const override { return "unary-logical-sign"; }
@@ -25,11 +25,20 @@ public:
             && op->punct_id != PunctuatorId::Minus
             && op->punct_id != PunctuatorId::Plus
             && op->punct_id != PunctuatorId::PlusPlus
-            && op->punct_id != PunctuatorId::MinusMinus) return {};
+            && op->punct_id != PunctuatorId::MinusMinus
+            && op->punct_id != PunctuatorId::Tilde) return {};
         if (!operand || !is_expr_kind(operand->kind)) return {};
         if (i > 0) {
             const Node* left = peek(p, i - 1);
             if (left && is_expr_kind(left->kind)) return {};
+        }
+        // Dtor-shape guard for `~`: when followed by `NameRef
+        // ParenGroup`, defer to dtor-decl / dtor-def. The unary
+        // interpretation needs the operand to NOT be the first
+        // child of a call shape.
+        if (op->punct_id == PunctuatorId::Tilde) {
+            const Node* third = peek(p, i + 2);
+            if (third && third->kind == NodeKind::ParenGroup) return {};
         }
         auto rep = fresh(NodeKind::UnaryOp, *op, *operand);
         rep->punct_id = op->punct_id;

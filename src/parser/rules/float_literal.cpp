@@ -13,6 +13,9 @@ public:
         if (!c || c->kind != NodeKind::TokenFloatLit) return {};
         auto rep = fresh(NodeKind::FloatLit, *c, *c);
         rep->float_value = c->float_value;
+        rep->keyword_id = c->keyword_id;
+        rep->type_modifiers = c->type_modifiers;
+        rep->ud_suffix = c->ud_suffix;
         return {1, std::move(rep)};
     }
 };

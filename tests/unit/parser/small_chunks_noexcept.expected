@@ -1,0 +1,13 @@
+(Root
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef safe_get)
+    (ParamList))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef safe_get_explicit)
+    (ParamList))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef clear)
+    (ParamList)))

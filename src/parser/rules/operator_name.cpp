@@ -82,6 +82,26 @@ public:
             rep->punct_id = PunctuatorId::LeftBracket;
         } else if (is_kw(arg, KeywordId::New) || is_kw(arg, KeywordId::Delete)) {
             rep->keyword_id = arg->keyword_id;
+        } else if (arg->kind == NodeKind::BuiltinType) {
+            // Conversion operator with builtin target: `operator int()`,
+            // `operator unsigned long()`, ...
+            rep->keyword_id = arg->keyword_id;
+            rep->type_modifiers = arg->type_modifiers;
+        } else if (arg->kind == NodeKind::NameRef) {
+            // Conversion operator with a user-defined target type:
+            // `operator MyClass()`. Stash the type's spelling in
+            // `text`; downstream stages compose `operator <text>`.
+            rep->text = arg->text;
+        } else if ((arg->kind == NodeKind::TokenStringLit
+                     || arg->kind == NodeKind::StringLit)
+                    && arg->text.empty()
+                    && !arg->ud_suffix.empty()) {
+            // User-defined literal operator: `operator""_kg(...)`.
+            // The lexer collapses `""_kg` into a single empty-content
+            // StringLit with `ud_suffix = "_kg"`. Mark the
+            // OperatorName by stashing the suffix in `ud_suffix` (so
+            // it's distinguishable from a user-typed conversion).
+            rep->ud_suffix = arg->ud_suffix;
         } else {
             return {};
         }

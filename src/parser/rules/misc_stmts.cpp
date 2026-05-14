@@ -1,0 +1,80 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[goto, NameRef, ;]` → GotoStmt(NameRef).
+class GotoStmtRule : public Rule {
+public:
+    std::string_view name() const override { return "goto-stmt"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::Block) return {};
+        const Node* k = peek(p, i);
+        const Node* label = peek(p, i + 1);
+        const Node* sc = peek(p, i + 2);
+        if (!is_kw(k, KeywordId::Goto)) return {};
+        if (!label || label->kind != NodeKind::NameRef) return {};
+        if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
+        auto rep = fresh(NodeKind::GotoStmt, *k, *sc);
+        rep->children.push_back(std::move(p.children[i + 1]));
+        return {3, std::move(rep)};
+    }
+};
+
+// `[NameRef, :, Stmt]` inside a Block → LabelStmt(NameRef, Stmt).
+// Conservative: refuses when `:` could be a ternary's middle or a
+// class-base spec. Inside a Block neither shape competes — `?:` is
+// folded into a TernaryExpr long before this fires, and base specs
+// don't live in Block.
+class LabelStmtRule : public Rule {
+public:
+    std::string_view name() const override { return "label-stmt"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::Block) return {};
+        const Node* label = peek(p, i);
+        const Node* colon = peek(p, i + 1);
+        const Node* body = peek(p, i + 2);
+        if (!label || label->kind != NodeKind::NameRef) return {};
+        if (!is_punct(colon, PunctuatorId::Colon)) return {};
+        if (!body || !is_stmt_kind(body->kind)) return {};
+        auto rep = fresh(NodeKind::LabelStmt, *label, *body);
+        rep->children.push_back(std::move(p.children[i]));
+        rep->children.push_back(std::move(p.children[i + 2]));
+        return {3, std::move(rep)};
+    }
+};
+
+// `[asm, ParenExpr/ParenGroup{string}, ;]` → AsmStmt(StringLit).
+// Body content is recorded for visibility; we don't interpret it.
+class AsmStmtRule : public Rule {
+public:
+    std::string_view name() const override { return "asm-stmt"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::Block
+            && !is_decl_scope_kind(p.kind)) return {};
+        const Node* k = peek(p, i);
+        const Node* arg = peek(p, i + 1);
+        const Node* sc = peek(p, i + 2);
+        if (!is_kw(k, KeywordId::Asm)) return {};
+        if (!arg) return {};
+        if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
+        auto rep = fresh(NodeKind::AsmStmt, *k, *sc);
+        // Pull out the string content if present; otherwise just
+        // emit an empty AsmStmt.
+        if (arg->kind == NodeKind::ParenExpr && !arg->children.empty()) {
+            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        } else if (arg->kind == NodeKind::ParenGroup
+                    && arg->children.size() == 1) {
+            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        }
+        return {3, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_goto_stmt_rule()  { return std::make_unique<GotoStmtRule>(); }
+RulePtr make_label_stmt_rule() { return std::make_unique<LabelStmtRule>(); }
+RulePtr make_asm_stmt_rule()   { return std::make_unique<AsmStmtRule>(); }

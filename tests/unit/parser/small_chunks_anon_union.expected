@@ -1,0 +1,15 @@
+(Root
+  (ClassDecl struct
+    (NameRef Variant)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef tag))
+      (ClassDecl union
+        (ClassBody union
+          (VarDecl
+            (BuiltinType int)
+            (NameRef as_int))
+          (VarDecl
+            (BuiltinType float)
+            (NameRef as_float)))))))

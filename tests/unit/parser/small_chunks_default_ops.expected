@@ -1,0 +1,39 @@
+(Root
+  (ClassDecl struct
+    (NameRef Eq)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))
+      (FuncDecl const
+        (BuiltinType auto)
+        (OperatorName operator<=>)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Eq))))))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator==)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Eq))))))
+      (CtorDecl
+        (NameRef Eq)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Eq))))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef Eq))
+        (OperatorName operator=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Eq)))))))))

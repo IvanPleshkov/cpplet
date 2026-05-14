@@ -147,7 +147,8 @@ public:
             && dec->kind != NodeKind::CtorDecl
             && dec->kind != NodeKind::CtorDef
             && dec->kind != NodeKind::TypedefDecl
-            && dec->kind != NodeKind::UsingAliasDecl) {
+            && dec->kind != NodeKind::UsingAliasDecl
+            && dec->kind != NodeKind::ConceptDecl) {
             return {};
         }
         auto rep = fresh(NodeKind::TemplateDecl, *pl, *dec);

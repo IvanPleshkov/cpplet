@@ -7,10 +7,13 @@ using namespace rules;
 
 namespace {
 
-// `Type Name [= Expr] [, Type Name [= Expr]]*` inside a ParenGroup →
-// `ParamList` of `ParamDecl`s. Fires only when the ParenGroup's first
-// child is a type-shaped node. The optional `= Expr` is the default
-// argument; semantics handles missing-default-after-defaulted rules.
+// `Type [Name] [= Expr] [, Type [Name] [= Expr]]*` inside a ParenGroup →
+// `ParamList` of `ParamDecl`s. The parameter name is optional —
+// `(const T&)`, `(int, double)` are valid signatures for declarations
+// and member functions whose body doesn't use the params. Fires only
+// when the ParenGroup's first child is a type-shaped node. The optional
+// `= Expr` is the default argument; semantics handles missing-default-
+// after-defaulted rules.
 class ParamListRule : public Rule {
 public:
     std::string_view name() const override { return "param-list"; }
@@ -31,16 +34,27 @@ public:
         if (!is_type_kind(first->kind)) return {};
 
         struct ParamSlot { std::size_t type, name, init; };
-        constexpr std::size_t kNoInit = static_cast<std::size_t>(-1);
+        constexpr std::size_t kNoName = static_cast<std::size_t>(-1);
+        constexpr std::size_t kNoInit = static_cast<std::size_t>(-2);
         std::vector<ParamSlot> slots;
         std::size_t j = 0;
-        while (j + 1 < p.children.size()) {
+        while (j < p.children.size()) {
             const Node* t = peek(p, j);
-            const Node* n = peek(p, j + 1);
             if (!t || !is_type_kind(t->kind)) break;
-            if (!n || n->kind != NodeKind::NameRef) break;
-            ParamSlot slot{j, j + 1, kNoInit};
-            j += 2;
+            ParamSlot slot{j, kNoName, kNoInit};
+            j += 1;
+            // Optional name slot.
+            const Node* maybe_name = peek(p, j);
+            if (maybe_name && maybe_name->kind == NodeKind::NameRef) {
+                slot.name = j;
+                ++j;
+            } else if (t->kind == NodeKind::NameRef) {
+                // Bare NameRef as the "type" with no following name is
+                // indistinguishable from a single-identifier argument
+                // (`f(x)`). Stay out of that interpretation — let the
+                // surrounding context (CallExpr) claim it.
+                break;
+            }
             if (j < p.children.size()
                 && is_punct(peek(p, j), PunctuatorId::Assign)) {
                 const Node* e = peek(p, j + 1);
@@ -54,6 +68,17 @@ public:
             ++j;
         }
         if (slots.empty()) return {};
+        // Disambiguation: `(Type)` with a single unnamed param is
+        // syntactically identical to a C-style cast operand
+        // (`(int) x`) or a parenthesised type-name. To avoid
+        // mis-classifying casts as parameter lists, refuse the
+        // single-unnamed shape — the surrounding func-decl / ctor-
+        // decl / dtor-decl rules synthesise a one-param ParamList
+        // themselves when their context makes the function-head
+        // interpretation unambiguous. Multi-param shapes
+        // (`(int, int)`) and any named param keep the param-list
+        // interpretation.
+        if (slots.size() == 1 && slots[0].name == kNoName) return {};
         // Optional trailing variadic `, ...` — after the last named
         // param's comma, the next sibling is the Ellipsis punct.
         bool variadic = false;
@@ -70,10 +95,15 @@ public:
                           *p.children[consume - 1]);
         for (const ParamSlot& s : slots) {
             const Node& start_n = *p.children[s.type];
-            const Node& end_n = *p.children[s.init == kNoInit ? s.name : s.init];
+            std::size_t end_idx = s.type;
+            if (s.name != kNoName) end_idx = s.name;
+            if (s.init != kNoInit) end_idx = s.init;
+            const Node& end_n = *p.children[end_idx];
             auto pd = fresh(NodeKind::ParamDecl, start_n, end_n);
             pd->children.push_back(std::move(p.children[s.type]));
-            pd->children.push_back(std::move(p.children[s.name]));
+            if (s.name != kNoName) {
+                pd->children.push_back(std::move(p.children[s.name]));
+            }
             if (s.init != kNoInit) {
                 pd->children.push_back(std::move(p.children[s.init]));
             }

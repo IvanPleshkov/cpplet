@@ -1,0 +1,33 @@
+// Binary operators resolved to user-defined free `operator OP(L, R)`.
+// Covers arithmetic, comparison, spaceship, and stream-style chained
+// `<<` where the inner expression's type comes from its picked
+// overload's return type.
+
+class Vec {
+public:
+    int x;
+};
+
+Vec operator+(const Vec& a, const Vec& b);
+bool operator==(const Vec& a, const Vec& b);
+int operator<=>(const Vec& a, const Vec& b);
+
+class Ostream {
+public:
+    int dummy;
+};
+
+Ostream& operator<<(Ostream& os, int x);
+Ostream& operator<<(Ostream& os, const char* s);
+
+int main() {
+    Vec a;
+    Vec b;
+    Vec c = a + b;
+    bool eq = a == b;
+    int cmp = a <=> b;
+
+    Ostream out;
+    out << 5 << " hello" << 42;
+    return 0;
+}

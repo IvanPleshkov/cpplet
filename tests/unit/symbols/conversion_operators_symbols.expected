@@ -1,0 +1,9 @@
+(Scope Global
+  (Decl Type Other
+    (Scope Class))
+  (Decl Type Foo
+    (Scope Class
+      (Decl Function operator int)
+      (Decl Function operator unsigned long long int)
+      (Decl Function operator Other)))
+  (Decl Function operator""_kg))

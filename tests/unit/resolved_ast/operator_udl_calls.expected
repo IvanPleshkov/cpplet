@@ -1,0 +1,30 @@
+(Root
+  (FuncDecl
+    (BuiltinType int)
+    (OperatorName operator""_kg)
+    (ParamList
+      (ParamDecl
+        (BuiltinType unsigned long long int)
+        (NameRef val))))
+  (FuncDecl
+    (BuiltinType double)
+    (OperatorName operator""_kph)
+    (ParamList
+      (ParamDecl
+        (BuiltinType long double)
+        (NameRef val))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef w)
+        (IntegerLit 42 -> operator""_kg@4:1))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef s)
+        (FloatLit 60.5 -> operator""_kph@5:1))
+      (ReturnStmt
+        (NameRef w)))))

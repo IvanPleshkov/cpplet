@@ -1,0 +1,75 @@
+class Vec {
+public:
+    int x;
+};
+
+Vec operator+(const Vec& a, const Vec& b);
+Vec operator-(const Vec& a, const Vec& b);
+Vec operator*(const Vec& a, const Vec& b);
+Vec operator/(const Vec& a, const Vec& b);
+Vec operator%(const Vec& a, const Vec& b);
+
+Vec& operator+=(Vec& a, const Vec& b);
+Vec& operator-=(Vec& a, const Vec& b);
+Vec& operator*=(Vec& a, const Vec& b);
+
+Vec& operator=(Vec& a, const Vec& b);
+
+bool operator<(const Vec& a, const Vec& b);
+bool operator<=(const Vec& a, const Vec& b);
+bool operator!=(const Vec& a, const Vec& b);
+int operator<=>(const Vec& a, const Vec& b);
+
+bool operator&&(const Vec& a, const Vec& b);
+bool operator||(const Vec& a, const Vec& b);
+
+Vec operator&(const Vec& a, const Vec& b);
+Vec operator|(const Vec& a, const Vec& b);
+Vec operator^(const Vec& a, const Vec& b);
+
+Vec& operator++(Vec& a);            // prefix
+Vec  operator++(Vec& a, int d);     // postfix
+Vec& operator--(Vec& a);
+Vec  operator--(Vec& a, int d);
+
+Vec operator-(const Vec& a);
+Vec operator~(const Vec& a);
+bool operator!(const Vec& a);
+
+int main() {
+    Vec a;
+    Vec b;
+    Vec c;
+
+    c = a + b;
+    c = a - b;
+    c = a * b;
+    c = a / b;
+    c = a % b;
+
+    a += b;
+    a -= b;
+    a *= b;
+
+    bool t1 = a < b;
+    bool t2 = a <= b;
+    bool t3 = a != b;
+    int  cm = a <=> b;
+
+    bool l1 = a && b;
+    bool l2 = a || b;
+
+    c = a & b;
+    c = a | b;
+    c = a ^ b;
+
+    ++a;
+    a++;
+    --a;
+    a--;
+
+    c = -a;
+    c = ~a;
+    bool n = !a;
+    return 0;
+}

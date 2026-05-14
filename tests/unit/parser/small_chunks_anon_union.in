@@ -1,0 +1,7 @@
+struct Variant {
+    int tag;
+    union {
+        int as_int;
+        float as_float;
+    };
+};

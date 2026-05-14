@@ -1,0 +1,5 @@
+namespace outer {
+    inline namespace v2 {
+        int api_version;
+    }
+}

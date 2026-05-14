@@ -1,0 +1,33 @@
+(Root
+  (ClassDecl struct
+    (NameRef Point)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))))
+  (VarDecl
+    (MemberPointerType
+      (BuiltinType int)
+      (NameRef Point))
+    (NameRef mp))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef get_via)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (NameRef Point))
+        (NameRef p))
+      (ParamDecl
+        (MemberPointerType
+          (BuiltinType int)
+          (NameRef Point))
+        (NameRef mp)))
+    (Block
+      (ReturnStmt
+        (BinaryOp .*
+          (NameRef p)
+          (NameRef mp))))))

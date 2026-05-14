@@ -1,0 +1,8 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef Trivial)
+      (BoolLit true))))

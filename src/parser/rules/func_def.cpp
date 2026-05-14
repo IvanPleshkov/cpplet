@@ -29,6 +29,15 @@ public:
             is_const = true;
             ++after_pg;
         }
+        // Trailing `noexcept` / `noexcept(expr)`. Absorbed.
+        if (is_kw(peek(p, after_pg), KeywordId::Noexcept)) {
+            ++after_pg;
+            const Node* maybe_paren = peek(p, after_pg);
+            if (maybe_paren && (maybe_paren->kind == NodeKind::ParenGroup
+                                 || maybe_paren->kind == NodeKind::ParenExpr)) {
+                ++after_pg;
+            }
+        }
         // Trailing contextual `override` / `final` (parsed as NameRef).
         while (true) {
             const Node* t2 = peek(p, after_pg);
@@ -60,11 +69,7 @@ public:
             rep->children.push_back(std::move(p.children[i]));
         }
         rep->children.push_back(std::move(p.children[i + 1]));
-        if (pg->children.empty()) {
-            rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
-        } else {
-            rep->children.push_back(std::move(p.children[i + 2]->children[0]));
-        }
+        rep->children.push_back(take_param_list_from(*p.children[i + 2]));
         rep->children.push_back(std::move(p.children[after_pg]));
         return {after_pg + 1 - i, std::move(rep)};
     }

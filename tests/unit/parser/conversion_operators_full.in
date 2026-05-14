@@ -1,0 +1,18 @@
+// All four conversion-operator shapes parse and register in the
+// symbol table:
+//   - simple primitive   `operator int()`
+//   - composite primitive `operator unsigned long long()`
+//   - user-defined type   `operator Other()`
+//   - user-defined literal `operator""_kg`
+class Other {};
+
+class Foo {
+public:
+    operator int() const;
+    operator unsigned long long() const;
+    operator double() const;
+    operator Other() const;
+};
+
+int operator""_kg(unsigned long long val);
+double operator""_kph(long double val);

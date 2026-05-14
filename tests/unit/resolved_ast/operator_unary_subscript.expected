@@ -1,0 +1,64 @@
+(Root
+  (ClassDecl class
+    (NameRef Vec)
+    (ClassBody class
+      (AccessSpec public)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (FuncDecl
+    (NameRef Vec)
+    (OperatorName operator-)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef a))))
+  (FuncDecl
+    (BuiltinType bool)
+    (OperatorName operator!)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef a))))
+  (FuncDecl
+    (BuiltinType int)
+    (OperatorName operator[])
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Vec)))
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef i))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Vec)
+        (NameRef v))
+      (VarDecl
+        (NameRef Vec)
+        (NameRef n)
+        (UnaryOp - -> operator-@9:1
+          (NameRef v)))
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef nz)
+        (UnaryOp ! -> operator!@10:1
+          (NameRef v)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef e)
+        (SubscriptExpr -> operator[]@11:1
+          (NameRef v)
+          (IntegerLit 0)))
+      (ReturnStmt
+        (IntegerLit 0)))))

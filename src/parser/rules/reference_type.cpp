@@ -52,6 +52,19 @@ public:
                 return {2, std::move(rep)};
             }
         }
+        // Trailing-`&` reference type as the last child of a ParenGroup
+        // — `(const T&)`, `(int&)` — there's no following slot at all
+        // because `(` / `)` were stripped. This is the unnamed-reference-
+        // parameter shape (common in copy/spaceship signatures).
+        if (!name && p.kind == NodeKind::ParenGroup) {
+            if (i > 0) {
+                const Node* prev = peek(p, i - 1);
+                if (prev && is_expr_kind(prev->kind)) return {};
+            }
+            auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+            rep->children.push_back(std::move(p.children[i]));
+            return {2, std::move(rep)};
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // Same expression-context guard as pointer-type: `NameRef &
         // NameRef ;` after `return` / `case` is bitwise-AND, not a

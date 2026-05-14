@@ -1,0 +1,136 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef deref)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (NameRef T dependent))
+          (NameRef p))
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef n)))
+      (Block
+        (ReturnStmt
+          (UnaryOp *
+            (NameRef p))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType void)
+      (NameRef modify)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (NameRef T dependent))
+          (NameRef r))
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef n)))
+      (Block)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef copy)
+      (ParamList
+        (ParamDecl
+          (QualifiedType const
+            (NameRef T dependent))
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 5))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (UnaryOp &
+          (NameRef x)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (CallExpr -> deref@6:1
+          (NameRef deref -> deref@6:1)
+          (ArgList
+            (NameRef p)
+            (IntegerLit 0))))
+      (ExprStmt
+        (CallExpr -> modify@9:1
+          (NameRef modify -> modify@9:1)
+          (ArgList
+            (NameRef x)
+            (IntegerLit 0))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (CallExpr -> copy@12:1
+          (NameRef copy -> copy@12:1)
+          (ArgList
+            (IntegerLit 5))))
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef a)
+          (NameRef b))))))
+
+== Instance: deref<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef deref<int>)
+  (ParamList
+    (ParamDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef p))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef n)))
+  (Block
+    (ReturnStmt
+      (UnaryOp *
+        (NameRef p)))))
+
+== Instance: modify<int> ==
+(FuncDef
+  (BuiltinType void)
+  (NameRef modify<int>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (BuiltinType int))
+      (NameRef r))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef n)))
+  (Block))
+
+== Instance: copy<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef copy<int>)
+  (ParamList
+    (ParamDecl
+      (QualifiedType const
+        (BuiltinType int))
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+

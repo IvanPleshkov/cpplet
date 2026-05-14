@@ -1,0 +1,16 @@
+(Root
+  (ClassDecl struct
+    (NameRef Pixel)
+    (ClassBody struct
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef red)
+        (IntegerLit 5))
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef green)
+        (IntegerLit 6))
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef blue)
+        (IntegerLit 5)))))

@@ -20,6 +20,18 @@ public:
         if (op->punct_id != PunctuatorId::Dot
             && op->punct_id != PunctuatorId::Arrow) return {};
         if (!member || member->kind != NodeKind::NameRef) return {};
+        // Guard against eating a function-call argument tail.
+        // For chains like `a.foo(5).bar()`, after `(5)` has folded to
+        // a `ParenExpr`, we get `[…, MemberAccess(a, foo), ParenExpr(5),
+        // ., bar, …]`. Without this check, member-access greedily
+        // folds `[ParenExpr, ., bar]` before `func-call` can match
+        // `[MemberAccess, ParenExpr]`. Defer when `obj` is a
+        // `ParenExpr` whose preceding sibling is itself an Expr —
+        // that's the call-arg-tail shape.
+        if (obj->kind == NodeKind::ParenExpr && i > 0) {
+            const Node* prev = peek(p, i - 1);
+            if (prev && is_expr_kind(prev->kind)) return {};
+        }
 
         auto rep = fresh(NodeKind::MemberAccess, *obj, *member);
         rep->punct_id = op->punct_id;

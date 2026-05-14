@@ -1,0 +1,15 @@
+(Root
+  (VarDecl
+    (BuiltinType int)
+    (NameRef aligned_var))
+  (ClassDecl class
+    (NameRef Padded)
+    (ClassBody class
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (VarDecl
+    (BuiltinType int)
+    (NameRef sz)
+    (SizeofType
+      (BuiltinType int))))

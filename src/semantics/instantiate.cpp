@@ -21,9 +21,26 @@ namespace {
 // instance map to the same string.
 void spell(const Node& n, std::string& out) {
     switch (n.kind) {
-        case NodeKind::BuiltinType:
-            out += keyword_spelling(n.keyword_id);
+        case NodeKind::BuiltinType: {
+            const std::uint8_t m = n.type_modifiers;
+            if (m == 0) {
+                out += keyword_spelling(n.keyword_id);
+                return;
+            }
+            bool first = true;
+            auto emit = [&](std::string_view s) {
+                if (!first) out += ' ';
+                out.append(s.data(), s.size());
+                first = false;
+            };
+            if (m & kTypeModUnsigned) emit("unsigned");
+            else if (m & kTypeModSigned) emit("signed");
+            if (m & kTypeModShort) emit("short");
+            if (m & kTypeModLongLong) emit("long long");
+            else if (m & kTypeModLong) emit("long");
+            emit(keyword_spelling(n.keyword_id));
             return;
+        }
         case NodeKind::NameRef:
             out.append(n.text.data(), n.text.size());
             return;

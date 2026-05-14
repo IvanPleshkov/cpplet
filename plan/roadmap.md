@@ -1,0 +1,217 @@
+# cpplet — roadmap (status & TODO)
+
+Living document. Captures what's built, what's outstanding, and a
+rough cost/value ordering. Treat sizes (S/M/L) as "session-scale"
+estimates for the cpplet pace, not days of human-only work.
+
+**Legend**:
+- ✅ implemented per the standard
+- 🟡 partially implemented / simplified (deviation from the standard, but
+  works for common cases)
+- ❌ not implemented
+- ➖ not applicable (e.g. removed from the standard before our target
+  version)
+
+## Current state
+
+~21k lines of C++17. 71 parser rule files. 10 semantic modules.
+370 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
+lines of C++) parses with zero loose tokens. Binary ~545 KB.
+
+### What's done
+
+#### Frontend pipeline
+
+- ✅ Translation phases 1-7 (preprocessor, escape resolution,
+  string concatenation, token lexing). UCN, raw strings, prefixed
+  strings, UD-suffix literals.
+- ✅ Rule-rewriting parser with ambiguity-as-data. Priority-first
+  fixpoint driver. Each grammar construct lives in
+  `src/parser/rules/<name>.cpp` — adding a feature = adding a
+  rule file.
+
+#### Parser coverage
+
+- ✅ Classes, structs (via class), namespaces, enums (scoped /
+  unscoped / anonymous), `final` on class, `override`/`final` on
+  methods, access specifiers.
+- 🟡 Inheritance — single + multi-base supported; virtual bases
+  and access-specified-friend not yet.
+- ✅ Composite types (`unsigned long long int`),
+  pointer/reference types (including multi-level `int**`), array
+  declarators with init lists, `decltype(expr)`, trailing return
+  type `auto f() -> T`.
+- ✅ Type aliases: `typedef`, `using A = T`.
+- ✅ Functions: free, member, ctor/dtor (in-class and out-of-line),
+  pure-virtual `= 0`, default args, variadic `...`, single-param
+  vexing-parse rescue, operator names.
+- ✅ Statements: `if`, `while`, `for` (with empty slots), range-for,
+  `do`, `switch`/`case`/`default`, `break`/`continue`/`return`,
+  blocks.
+- ✅ Expressions: binary ops, unary prefix/postfix, ternary,
+  subscript, member access (`.` and `->`), `sizeof` expr/type,
+  named casts (`static_cast<T>(x)` etc.), parenthesized cast.
+- ✅ Modifiers: `static`, `virtual`, `inline`, `extern`, `explicit`,
+  `friend`, `constexpr`, `consteval`, `constinit`, `mutable`
+  (parsed and recognised; `constexpr`/`consteval` semantics
+  deferred to B6).
+
+#### Templates (slices 1-7 complete)
+
+- ✅ TemplateDecl + TemplateId, parser ambiguity for `<` resolved
+  via `Ambiguous` nodes.
+- ✅ `TemplateParams` scope + dependent-name marking on NameRefs.
+- ✅ `substitute(node, mapping)` — deep-copy with template-param
+  rewriting.
+- ✅ Instantiation work queue with canonical-name caching and
+  depth limit (default 1024).
+- 🟡 SFINAE — only structural shape-failure detection
+  (`int::value`). Type-mismatch SFINAE is approximated through
+  the overload rank ladder; substitution-failure-in-expression
+  not yet.
+- 🟡 Template-argument deduction — compound patterns `T`, `T*`,
+  `T&`, `const T` only. No `T(U)` function-pointer patterns, no
+  reference-collapsing nuances, no non-type-param deduction from
+  calls.
+- ✅ Member templates inside class bodies.
+- ✅ Default template args (`template<T = int>`, `template<int N = 0>`).
+
+#### Operator semantics (full)
+
+- ✅ All binary / unary / postfix punctuator operators, including
+  spaceship `<=>`, compound assignment, prefix vs postfix
+  `++`/`--`.
+- ✅ Member-function calls (`obj.foo()` / `ptr->foo()`) including
+  chained calls (`a.foo().bar().build()`).
+- ✅ Free + member operator resolution, with member preferred.
+- ✅ Conversion operators: simple (`operator int`), composite
+  (`operator unsigned long long`), user-typed (`operator MyClass`).
+- ✅ User-defined literals: declarations (`operator""_kg(...)`) and
+  call sites (`42_kg`).
+- ✅ Implicit user-defined conversion via `operator T()` in overload
+  picking (rank 4).
+- 🟡 Conversion rank ladder — aligned with C++ standard at the
+  major-step level (`exact / cv / promotion ([conv.prom],
+  [conv.fpprom]) / conversion / user-conversion / incompat`).
+  Sub-ranks (preserved-sign rule, function-pointer ranks,
+  reference-binding tie-breaks) not modelled.
+
+#### Semantics
+
+- ✅ Scope tree (Global, Namespace, Function, Block, Class,
+  TemplateParams).
+- ✅ Declaration records (`is_template`, `is_dependent`,
+  `is_specialization` flags), resolved-decl back-pointers on
+  AST nodes, instance registry.
+- ✅ `lookup()`, `mark_dependent_names()`, `resolve_ambiguous()`,
+  `resolve_overloads()`, `instantiate_all()`.
+- ✅ SymbolTable string-pool (`intern()`) for synthesised composite
+  names.
+- 🟡 Two-phase lookup — single-phase with dependent-name retry.
+  Edge cases (POI rules, ADL inside templates) need full
+  two-phase; tracked as M8.
+
+#### CLI & test infrastructure
+
+- ✅ `--dump-pp-tokens`, `--dump-preprocessed-tokens`,
+  `--dump-escape-resolved-tokens`, `--dump-concatenated-tokens`,
+  `--dump-tokens`, `--dump-ast`, `--dump-symbols`,
+  `--dump-resolved-ast`, `--dump-instantiations`,
+  `--dump-instance-symbols`.
+- ✅ `--max-instantiation-depth=N` for tests.
+- ✅ Golden test harness with per-test `.args` files.
+
+## What's left
+
+Sizes: **S** = under one session, **M** = one session, **L** =
+multi-session slice, **XL** = month-scale.
+
+### Big chunks
+
+| | ID | Feature | Size | Why it matters |
+|--|----|---------|------|----------------|
+| ❌ | B1 | **Lambdas** (`[capture](params) -> R { body }`, generic lambdas, init-capture) | L | Required for self-hosting; pervasive in modern C++ and std-lib. Synthesises a closure-type, touches parser / scope-builder / overload / codegen. |
+| ❌ | B2 | **Modules** (C++20: `import`, `export`, module units, header units) | XL | Changes the preprocessor phase model. Heavy infrastructure: module interface units, BMIs (or our equivalent), import graph. |
+| ❌ | B3 | **Coroutines** (`co_await`, `co_yield`, `co_return`) | L | Parser + state-machine lowering. Touches type system (promise types). |
+| ❌ | B4 | **Concepts** (`concept`, `requires` clauses + expressions) | L | Integrates into lookup + overload (constrained candidates). Builds on slice-6 SFINAE machinery. |
+| ❌ | B5 | **Exceptions** (`try`/`catch`/`throw`/`noexcept` spec + operator) | M | Parser straightforward; runtime is its own beast (deferred with codegen). |
+| ❌ | B6 | **Constexpr evaluation** | L | AST-walking interpreter for `int`/`bool`/`char`/`double` constants, control flow, function calls. Unlocks `if constexpr`, `static_assert`, NTTP arithmetic. |
+| ❌ | B7 | **Codegen → WASM** | XL | Nothing today. README's stated goal. The biggest single piece left for any "real compiler" outcome. |
+
+### Mid-size pieces
+
+| | ID | Feature | Size | Notes |
+|--|----|---------|------|-------|
+| ❌ | M1 | **Explicit / partial template specialization** (`template<> struct X<int>`, `template<T> struct X<T*>`) | M | Pattern matching against existing templates. Feature-completes the template subsystem. |
+| ❌ | M2 | **Variadic templates / parameter packs** (`template<typename... Ts>`, `sizeof...(Ts)`, fold expressions) | L | Big surface area: pack expansion in many contexts. Required for `std::tuple`, `std::variant`. |
+| ❌ | M3 | **`if constexpr`** | S (after B6) | One rule + integration with constexpr eval to drop the dead branch. |
+| ❌ | M4 | **Structured bindings** (`auto [a, b] = ...`) | M | Parser + scope (binds members of an aggregate / tuple-like). |
+| 🟡 | M5 | **`auto` deduction** | M | `auto` parses as a type but isn't deduced. Wire `infer_type` to rewrite the var-decl's type slot after resolving its initializer. |
+| ❌ | M6 | **Designated initializers** (`{.x = 1, .y = 2}`) | S-M | Parse + match against struct fields. |
+| ❌ | M7 | **Attributes** (`[[nodiscard]]`, `[[deprecated]]`, `[[maybe_unused]]`, `[[noreturn]]`) | S | Parse generically; each attribute is its own semantic question. |
+| 🟡 | M8 | **Two-phase lookup** (strict standard) | M | Today's lookup is single-phase with dependent-name retry. Edge cases (POI rules, ADL inside templates) need real two-phase. |
+| ❌ | M9 | **Member initializer for non-static fields** (`class C { int x = 5; };`) | S | Currently var-decl-shaped; needs class-body acceptance + ctor synthesis. |
+| ❌ | M10 | **`explicit operator T()`** | S | Blocks the implicit-conversion path in `conversion_rank`. |
+
+### Small chunks (low-hanging fruits)
+
+| | ID | Feature | Size | Notes |
+|--|----|---------|------|-------|
+| ✅ | S1 | `noexcept` specifier + operator | S | Trailing `noexcept[(expr)]` absorbed by func-decl / func-def. |
+| ✅ | S2 | `alignas` / `alignof` | S | `alignas(N)` strips at decl-prefix and inside class heads; `alignof(T)` shares the `sizeof` rule. |
+| ✅ | S3 | `asm` block | S | `asm("string");` → AsmStmt. |
+| ❌ | S4 | Function-try-block | S | Depends on B5. |
+| ✅ | S5 | `goto` / labels | S | GotoStmt + LabelStmt rules. |
+| ✅ | S6 | `using enum` (C++20) | S | Unified UsingDirective covers `using X;`, `using namespace X;`, `using enum X;`. |
+| ✅ | S7 | Inline namespaces | S | `inline namespace X { … }` recorded on NamespaceDecl via `keyword_id`. |
+| ✅ | S8 | Anonymous unions / structs | S | ClassDecl with no name child; members injected into enclosing scope. |
+| ✅ | S9 | Bit-fields (`int x : 4`) | S | New BitFieldDecl node + dedicated rule. |
+| ✅ | S10 | Pointer-to-member type (`int Class::*`) | M | New MemberPointerType node + rule, runs before pointer-type. |
+| ✅ | S11 | `obj->*pm` / `obj.*pm` | S | Added to `op_precedence` so binary-op picks them up. |
+| 🟡 | S12 | Three-way comparison synthesis (default `operator<=>`) | S | Parses `= default` / `= delete` on every decl form; semantic derivation of `<`, `<=`, etc. deferred. |
+| ✅ | S13 | Friend class declarations | S | Forward-decl ClassDecl now legal; `friend class X;` flows through decl-modifier. |
+| 🟡 | S14 | `concept` declarations (subset of B4) | S | Parses the declaration and `requires(...) { ... }` as opaque RequiresExpr; lookup / constraint evaluation deferred to B4. |
+| ❌ | S15 | Reflection / `__builtin_*` family (C++26 territory) | M+ | Per-builtin; only as needed. |
+
+## Strategic targets
+
+| Target | Critical features | Cost band |
+|--------|-------------------|-----------|
+| **Self-hosting cpplet** — parse + compile its own source | B1 (lambdas) + std-lib parse-cleanliness + minimal codegen (B7 trimmed) | 3-6 months |
+| **C++23 parse-only completeness** — accept any valid C++23, ignore semantics for unimplemented bits | B2, B3, B4, B5 + M-series | 2-3 months |
+| **Academic compiler** — useful for research / experimentation | All of the above + B6 + diagnostics quality | 6-12 months |
+| **Production-quality** | + ABI, perf, real std-lib implementation, linker integration | years |
+
+## Suggested order of attack
+
+Each step opens the next; cross-cutting prerequisites in
+parentheses.
+
+1. **B1 lambdas** — unlocks self-hosting + std-lib parsing.
+2. **B6 constexpr evaluation** — opens M3, makes `static_assert`
+   real.
+3. **M5 `auto` deduction** + **M9 member initializers** — closes
+   common ergonomic gaps.
+4. **B5 exceptions** (parsing only) — std-lib stops choking on
+   `throw`.
+5. **M1 specialization** — feature-completes templates.
+6. **B7 codegen MVP** — first end-to-end demo (constexpr ints →
+   WASM).
+7. **B4 concepts** (builds on slice-6 SFINAE).
+8. **M2 variadic templates / packs** — needed for `std::tuple` etc.
+9. **B3 coroutines** — niche but cheap once codegen exists.
+10. **B2 modules** — the heaviest infrastructure piece; do it when
+    everything else justifies the integration cost.
+
+## Notes on cost realism
+
+cpplet's pace is fast because **architecture × LLM assistance** is
+multiplicative. A piece marked "L" here is 1-2 weeks of human-only
+work for an experienced compiler engineer; in our setup, each is
+typically 2-4 hours of focused session time.
+
+The "S/M/L/XL" sizes assume the same multiplier. Codegen (B7) and
+modules (B2) are the only XL items — they're XL not because the
+work is intrinsically that much larger, but because each touches
+infrastructure (object emission, link model, BMIs) we haven't yet
+built. The rule-rewriting parser will not save us there.

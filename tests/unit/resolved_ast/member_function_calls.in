@@ -1,0 +1,36 @@
+// Member-function call resolution:
+//   - `.` dispatch using receiver's class scope
+//   - `->` dispatch with pointer dereferencing
+//   - arity-based overload picking among class methods
+//   - chained `a.foo().bar()` via CallExpr return-type inference
+
+class Counter {
+public:
+    int value;
+    int get() const;
+    void inc();
+    int add(int delta);
+    int add(int a, int b);
+};
+
+class Builder {
+public:
+    Builder& with_x(int x);
+    Builder& with_y(int y);
+    int build();
+};
+
+int main() {
+    Counter c;
+    int v = c.get();          // 0-arg get
+    c.inc();                   // 0-arg inc
+    int x = c.add(5);          // 1-arg add overload
+    int y = c.add(2, 3);       // 2-arg add overload
+
+    Counter* p = &c;
+    int v2 = p->get();         // arrow-call
+
+    Builder b;
+    int r = b.with_x(5).with_y(10).build();   // 3-deep chain
+    return v + x + y + v2 + r;
+}

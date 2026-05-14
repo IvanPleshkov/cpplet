@@ -1,0 +1,17 @@
+(Root
+  (EnumDecl class
+    (NameRef Color)
+    (Enumerator
+      (NameRef Red))
+    (Enumerator
+      (NameRef Green))
+    (Enumerator
+      (NameRef Blue)))
+  (UsingDirective
+    (QualifiedName
+      (NameRef Color)
+      (NameRef Red)))
+  (UsingDirective enum
+    (NameRef Color))
+  (UsingDirective namespace
+    (NameRef std)))

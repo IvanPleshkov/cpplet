@@ -1,0 +1,94 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `[OperatorName(<type>), ParenGroup-empty, [const]?, ;]` inside a
+// ClassBody → conversion-operator declaration. Synthesises the
+// implicit return type from the OperatorName's keyword_id +
+// type_modifiers and emits a standard `FuncDecl` so the
+// scope-builder / overload pass treat it uniformly.
+//
+// Only fires when the OperatorName names a BuiltinType keyword
+// (Int / Bool / Char / Float / Double / Void / Auto). Conversion to
+// user-typed targets (e.g. `operator MyClass()`) requires a NameRef
+// argument and is out of scope here; the existing operator-name
+// rule already accepts only TokenPunct / ParenGroup-empty /
+// BracketGroup-empty / new / delete / BuiltinType, so a user-typed
+// target wouldn't fold into OperatorName in the first place.
+class ConversionOpDeclRule : public Rule {
+public:
+    std::string_view name() const override { return "conversion-op-decl"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::ClassBody
+            && !is_decl_scope_kind(p.kind)) return {};
+        if (!at_member_decl_start(p, i)) return {};
+        const Node* op = peek(p, i);
+        const Node* pg = peek(p, i + 1);
+        if (!op || op->kind != NodeKind::OperatorName) return {};
+        // Conversion-operator forms recognised here:
+        //   - builtin target  → keyword_id is a primary type kw
+        //   - user-typed target → text is the type's name
+        const bool builtin_form =
+            op->keyword_id != KeywordId::Invalid
+            && op->keyword_id != KeywordId::New
+            && op->keyword_id != KeywordId::Delete
+            && op->punct_id == PunctuatorId::Invalid;
+        const bool user_form =
+            !op->text.empty()
+            && op->punct_id == PunctuatorId::Invalid
+            && op->keyword_id == KeywordId::Invalid;
+        if (!builtin_form && !user_form) return {};
+        if (!is_func_param_paren(pg)) return {};
+
+        std::size_t after_pg = i + 2;
+        bool is_const = false;
+        if (is_kw(peek(p, after_pg), KeywordId::Const)) {
+            is_const = true;
+            ++after_pg;
+        }
+        // Trailing override/final (rare on conversion ops but accept).
+        while (true) {
+            const Node* t2 = peek(p, after_pg);
+            if (t2 && t2->kind == NodeKind::NameRef
+                && (t2->text == "override" || t2->text == "final")) {
+                ++after_pg;
+                continue;
+            }
+            break;
+        }
+        const Node* term = peek(p, after_pg);
+        if (!is_punct(term, PunctuatorId::Semicolon)) return {};
+
+        // Synthesise the implicit return-type: a `BuiltinType` for
+        // builtin targets, or a `NameRef` for user-typed targets.
+        NodePtr ret;
+        if (builtin_form) {
+            ret = fresh(NodeKind::BuiltinType, *op, *op);
+            ret->keyword_id = op->keyword_id;
+            ret->type_modifiers = op->type_modifiers;
+        } else {
+            ret = fresh(NodeKind::NameRef, *op, *op);
+            ret->text = op->text;
+        }
+
+        auto rep = fresh(NodeKind::FuncDecl, *op, *term);
+        if (is_const) rep->keyword_id = KeywordId::Const;
+        rep->children.push_back(std::move(ret));
+        rep->children.push_back(std::move(p.children[i]));
+        if (pg->children.empty()) {
+            rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
+        } else {
+            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        }
+        return {after_pg + 1 - i, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_conversion_op_decl_rule() {
+    return std::make_unique<ConversionOpDeclRule>();
+}

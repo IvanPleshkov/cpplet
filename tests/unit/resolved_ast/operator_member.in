@@ -1,0 +1,18 @@
+class Vec {
+public:
+    int x;
+    Vec operator+(const Vec& other) const;
+    Vec operator-() const;
+    int operator[](int i) const;
+    bool operator==(const Vec& other) const;
+};
+
+int main() {
+    Vec a;
+    Vec b;
+    Vec c = a + b;       // member operator+
+    Vec n = -a;          // member unary operator-
+    int e = a[0];        // member operator[]
+    bool eq = a == b;    // member operator==
+    return 0;
+}

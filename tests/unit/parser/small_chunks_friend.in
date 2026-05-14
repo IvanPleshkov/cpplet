@@ -1,0 +1,6 @@
+class Helper;
+class Owner {
+    int data;
+    friend class Helper;
+    friend int peek(Owner&);
+};
