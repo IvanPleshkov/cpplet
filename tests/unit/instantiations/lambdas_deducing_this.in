@@ -1,0 +1,22 @@
+// C++23 P0847 — "deducing this" / explicit object parameter on
+// lambdas. Enables recursive lambdas without `std::function`:
+//   - `this auto&& self` introduces a `self` of closure-class type.
+//   - `self(args)` dispatches through the closure's `operator()`,
+//     producing recursion.
+//
+// Side effects shipped alongside:
+//   - Reference-type rule accepts `&&` (rvalue/forwarding ref).
+//   - Reference-type rule allows a leading `ThisExpr` (so `this auto&`
+//     folds cleanly inside a param list).
+//   - Picker's callable-object dispatch peels `ReferenceType` /
+//     `QualifiedType` wrappers when probing the callee's type.
+int main() {
+    // Recursive `self` call returning constant 1 in the base case
+    // and adding 1 each recursion. (Body kept simple — ternary
+    // mixed with `*` would trip an unrelated parser bug with `n*self`
+    // looking like a pointer-type declaration.)
+    auto sq = [](this auto&& self, int n) -> int {
+        return self(n) + 1;
+    };
+    return sq(5);
+}

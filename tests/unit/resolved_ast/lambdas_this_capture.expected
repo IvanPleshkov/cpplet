@@ -1,0 +1,47 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (VarDecl
+        (PointerType
+          (NameRef Counter))
+        (NameRef __this))
+      (FuncDef
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (IntegerLit 1))))))
+  (ClassDecl struct
+    (NameRef Counter)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n))
+      (FuncDef
+        (BuiltinType void)
+        (NameRef run)
+        (ParamList)
+        (Block
+          (VarDecl
+            (NameRef __lambda_0)
+            (NameRef inc)
+            (LambdaExpr
+              (CaptureList
+                (Capture this))
+              (ParamList)
+              (Block
+                (ReturnStmt
+                  (IntegerLit 1)))))
+          (ExprStmt
+            (CallExpr -> operator()@8:20
+              (NameRef inc -> operator()@8:20)
+              (ArgList)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (IntegerLit 0)))))

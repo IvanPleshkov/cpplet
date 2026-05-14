@@ -1,0 +1,12 @@
+// `[this]` capture inside a class member function: the closure
+// class synthesises a `__this` field of pointer-to-enclosing-class
+// type. The bind-capture-types pass walks up the lambda's enclosing
+// scope chain to the nearest Class scope to resolve the type.
+struct Counter {
+    int n;
+    void run() {
+        auto inc = [this]() { return 1; };
+        inc();
+    }
+};
+int main() { return 0; }

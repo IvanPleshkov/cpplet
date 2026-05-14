@@ -29,10 +29,78 @@ public:
             const Node* before = peek(p, i - 1);
             if (before && is_expr_kind(before->kind)) return {};
         }
-        const Node* pg = peek(p, i + 1);
+        // C++20 explicit template-parameter list on a lambda:
+        //   `[…] <typename T, …> (params) { body }`.
+        // Walk forward to a matching `>`, parse the enclosed entries
+        // into a `TemplateParamList`. Only the common shapes are
+        // recognised — `typename T`, `class T`, `typename T = default`
+        // — enough for the constraint-same-type idiom; advanced forms
+        // (variadic, non-type, NTTP-auto) fall through to the
+        // abbreviated-templates path via plain `auto` params.
+        std::size_t after_tparams = i + 1;
+        NodePtr explicit_tparams;
+        if (is_punct(peek(p, i + 1), PunctuatorId::Less)) {
+            std::size_t j = i + 2;
+            int depth = 1;
+            while (j < p.children.size()) {
+                const Node* x = peek(p, j);
+                if (is_punct(x, PunctuatorId::Less)) ++depth;
+                else if (is_punct(x, PunctuatorId::Greater)) {
+                    if (--depth == 0) break;
+                }
+                ++j;
+            }
+            if (j >= p.children.size() || depth != 0) return {};
+            const std::size_t gt_idx = j;
+            auto tpl = fresh(NodeKind::TemplateParamList,
+                              *peek(p, i + 1), *peek(p, gt_idx));
+            std::size_t k = i + 2;
+            bool expect_param = (k < gt_idx);
+            while (k < gt_idx) {
+                const Node* x = peek(p, k);
+                if (is_punct(x, PunctuatorId::Comma)) {
+                    if (expect_param) return {};
+                    expect_param = true;
+                    ++k;
+                    continue;
+                }
+                if (!expect_param) return {};
+                // `typename T` / `class T` [`= default-type`].
+                if (x && x->kind == NodeKind::TokenKw
+                    && (x->keyword_id == KeywordId::Typename
+                         || x->keyword_id == KeywordId::Class)) {
+                    const Node* name = peek(p, k + 1);
+                    if (!name || name->kind != NodeKind::NameRef) return {};
+                    auto tp = fresh(NodeKind::TemplateTypeParam, *x, *name);
+                    tp->keyword_id = x->keyword_id;
+                    tp->children.push_back(deep_copy(*name));
+                    std::size_t consume = 2;
+                    if (k + consume < gt_idx
+                        && is_punct(peek(p, k + consume),
+                                     PunctuatorId::Assign)) {
+                        const Node* def = peek(p, k + consume + 1);
+                        if (!def || !is_type_kind(def->kind)) return {};
+                        tp->children.push_back(deep_copy(*def));
+                        consume += 2;
+                    }
+                    tpl->children.push_back(std::move(tp));
+                    k += consume;
+                    expect_param = false;
+                    continue;
+                }
+                return {};
+            }
+            if (expect_param && tpl->children.empty()) {
+                // Empty `<>` — nonsensical for a lambda, defer.
+                return {};
+            }
+            explicit_tparams = std::move(tpl);
+            after_tparams = gt_idx + 1;
+        }
+        const Node* pg = peek(p, after_tparams);
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
 
-        std::size_t body_idx = i + 2;
+        std::size_t body_idx = after_tparams + 1;
         bool is_static = false;
         // Optional `mutable` / `static` / `constexpr` / `consteval`
         // specifiers between the param list and the (optional)
@@ -129,7 +197,12 @@ public:
                               by_ref ? *bg_children[k - 1] : *x,
                               *x);
             cap->is_pack = by_ref;
-            if (is_kw(x, KeywordId::This)) {
+            if (is_kw(x, KeywordId::This)
+                || x->kind == NodeKind::ThisExpr) {
+                // The leaf `this-expr` rule may already have folded
+                // the `this` keyword into a `ThisExpr` before lambda-
+                // expr fires. Accept either form for the `[this]`
+                // capture.
                 cap->keyword_id = KeywordId::This;
                 ++k;
             } else if (x->kind == NodeKind::NameRef) {
@@ -187,7 +260,7 @@ public:
 
         // Build ParamList from the inner ParenGroup. Empty params
         // (`[]() {}`) is legal — produce an empty ParamList.
-        NodePtr param_list = take_param_list_from(*p.children[i + 1]);
+        NodePtr param_list = take_param_list_from(*p.children[after_tparams]);
 
         auto rep = fresh(NodeKind::LambdaExpr, *bg, *body);
         // Record `static` (C++23 P1169) on the LambdaExpr so
@@ -195,6 +268,12 @@ public:
         // static call operator.
         if (is_static) rep->keyword_id = KeywordId::Static;
         rep->children.push_back(std::move(capture_list));
+        // Explicit template-param list (C++20) sits between the
+        // CaptureList and the ParamList when present. `lower_lambdas`
+        // uses it to wrap the synth `operator()` in a `TemplateDecl`.
+        if (explicit_tparams) {
+            rep->children.push_back(std::move(explicit_tparams));
+        }
         rep->children.push_back(std::move(param_list));
         if (ret_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[ret_idx]));

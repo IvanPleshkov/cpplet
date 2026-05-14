@@ -74,15 +74,15 @@
               (BinaryOp +
                 (NameRef v)
                 (NameRef x))))))
-      (BuiltinType auto)
-      (NameRef f)
-      (TokenPunct =)
-      (BracketGroup
-        (ThisExpr))
-      (ParenGroup)
-      (Block
-        (ReturnStmt
-          (IntegerLit 1)))
-      (TokenPunct ;)
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef f)
+        (LambdaExpr
+          (CaptureList
+            (Capture this))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 1)))))
       (ReturnStmt
         (IntegerLit 0)))))

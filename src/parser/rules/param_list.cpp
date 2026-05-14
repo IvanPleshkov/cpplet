@@ -33,11 +33,15 @@ public:
         }
         // Accept a leading `[[ … ]]` AttributeList — the param-loop
         // below also handles per-param attributes, but this check
-        // gates the initial bail-out shape detection.
+        // gates the initial bail-out shape detection. Also accept
+        // `ThisExpr` (C++23 P0847 explicit object parameter — the
+        // leaf `this-expr` rule folded the leading `this` keyword
+        // before this rule runs).
         if (first->kind != NodeKind::AttributeList
+            && first->kind != NodeKind::ThisExpr
             && !is_type_kind(first->kind)) return {};
 
-        struct ParamSlot { std::size_t type, name, init; bool is_pack; };
+        struct ParamSlot { std::size_t type, name, init; bool is_pack; bool is_this; };
         constexpr std::size_t kNoName = static_cast<std::size_t>(-1);
         constexpr std::size_t kNoInit = static_cast<std::size_t>(-2);
         std::vector<ParamSlot> slots;
@@ -51,9 +55,24 @@ public:
                    && peek(p, j)->kind == NodeKind::AttributeList) {
                 ++j;
             }
+            // C++23 P0847 explicit object parameter: `this Type Name`
+            // is only valid as the FIRST parameter. The leaf `this-
+            // expr` rule already folded the `this` keyword into a
+            // `ThisExpr` by the time param-list runs, so we match
+            // against that shape. The ParamDecl gets `keyword_id =
+            // This` so `lower_lambdas` (for lambda explicit-object-
+            // params) can lower it into a `self` local of closure-
+            // class type.
+            bool is_this = false;
+            if (slots.empty()
+                && peek(p, j)
+                && peek(p, j)->kind == NodeKind::ThisExpr) {
+                is_this = true;
+                ++j;
+            }
             const Node* t = peek(p, j);
             if (!t || !is_type_kind(t->kind)) break;
-            ParamSlot slot{j, kNoName, kNoInit, false};
+            ParamSlot slot{j, kNoName, kNoInit, false, is_this};
             j += 1;
             // `Concept auto Name` (abbreviated function template) —
             // detect when the type slot is a bare NameRef followed by
@@ -143,6 +162,7 @@ public:
             const Node& end_n = *p.children[end_idx];
             auto pd = fresh(NodeKind::ParamDecl, start_n, end_n);
             pd->is_pack = s.is_pack;
+            if (s.is_this) pd->keyword_id = KeywordId::This;
             pd->children.push_back(std::move(p.children[s.type]));
             if (s.name != kNoName) {
                 pd->children.push_back(std::move(p.children[s.name]));

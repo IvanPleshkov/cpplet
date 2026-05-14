@@ -1,0 +1,66 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam typename
+            (NameRef T dependent)))
+        (FuncDef
+          (NameRef T dependent)
+          (OperatorName operator())
+          (ParamList
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef a))
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef b)))
+          (Block
+            (ReturnStmt
+              (NameRef a)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef __lambda_0)
+        (NameRef same)
+        (LambdaExpr
+          (CaptureList)
+          (TemplateParamList
+            (TemplateTypeParam typename
+              (NameRef T)))
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef a))
+            (ParamDecl
+              (NameRef T)
+              (NameRef b)))
+          (Block
+            (ReturnStmt
+              (NameRef a)))))
+      (ReturnStmt
+        (CallExpr -> operator()<int>@9:17
+          (NameRef same -> operator()<int>@9:17)
+          (ArgList
+            (IntegerLit 1)
+            (IntegerLit 2)))))))
+
+== Instance: operator()<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef operator()<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef a))
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef b)))
+  (Block
+    (ReturnStmt
+      (NameRef a))))
+

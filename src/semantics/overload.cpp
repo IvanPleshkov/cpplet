@@ -890,6 +890,16 @@ void resolve_callee(SymbolTable& st,
                      && !d->ast_node->children.empty()) {
                 t = d->ast_node->children[0].get();
             }
+            if (!t) continue;
+            // Peel a single `ReferenceType` / `QualifiedType` wrapper —
+            // an `auto&& self` of closure-class type carries the
+            // class NameRef inside a ReferenceType; the call-through
+            // semantics are identical.
+            while (t && (t->kind == NodeKind::ReferenceType
+                          || t->kind == NodeKind::QualifiedType)
+                   && !t->children.empty()) {
+                t = t->children[0].get();
+            }
             if (!t || t->kind != NodeKind::NameRef) continue;
             LookupRequest tr;
             tr.path = {t->text};

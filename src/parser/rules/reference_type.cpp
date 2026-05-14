@@ -18,7 +18,13 @@ public:
         const Node* amp = peek(p, i + 1);
         const Node* name = peek(p, i + 2);
         if (!t || !is_type_kind(t->kind)) return {};
-        if (!is_punct(amp, PunctuatorId::Amp)) return {};
+        // `&` (lvalue ref) and `&&` (rvalue ref / forwarding ref) both
+        // produce a ReferenceType for our purposes. The latter is one
+        // `LogicalAnd` token lexed from a `&&` digraph; reference
+        // semantics distinguish lvalue/rvalue but cpplet's parse-only
+        // model doesn't.
+        if (!is_punct(amp, PunctuatorId::Amp)
+            && !is_punct(amp, PunctuatorId::LogicalAnd)) return {};
         // `Vec& operator=` — accept OperatorName in the name slot
         // before falling through to the regular NameRef matching.
         if (name && name->kind == NodeKind::OperatorName) {
@@ -45,7 +51,11 @@ public:
             if (ok) {
                 if (i > 0) {
                     const Node* prev = peek(p, i - 1);
-                    if (prev && is_expr_kind(prev->kind)) return {};
+                    // ThisExpr appears just left of a reference type
+                    // when the source has an explicit object parameter
+                    // `this auto& self` — let the reference fold.
+                    if (prev && is_expr_kind(prev->kind)
+                        && prev->kind != NodeKind::ThisExpr) return {};
                 }
                 auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
                 rep->children.push_back(std::move(p.children[i]));
@@ -133,7 +143,10 @@ public:
         if (i > 0) {
             const Node* prev = peek(p, i - 1);
             if (prev) {
-                if (is_expr_kind(prev->kind)) return {};
+                // ThisExpr-as-prev means we're inside the explicit
+                // object parameter shape `(this T& self)` — allow.
+                if (is_expr_kind(prev->kind)
+                    && prev->kind != NodeKind::ThisExpr) return {};
                 if (prev->kind == NodeKind::TokenPunct
                     && op_precedence(prev->punct_id) > 0) return {};
                 // Mirror pointer-type: defer when an unfolded qualified-

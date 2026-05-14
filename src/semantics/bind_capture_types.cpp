@@ -82,14 +82,12 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     if (classbody.kind != NodeKind::ClassBody) return;
 
     // Iterate capture / field pairs in registration order. We laid
-    // them out parallel in `lower_lambdas` (one field per non-this
-    // capture, preserving order), so the i-th field in the ClassBody
-    // matches the i-th non-`this` capture.
+    // them out parallel in `lower_lambdas` (one field per capture
+    // entry, including `this`-capture), so the i-th VarDecl field
+    // in the ClassBody matches the i-th capture.
     std::size_t field_idx = 0;
     for (const auto& cap_ptr : caps.children) {
         const Node& cap = *cap_ptr;
-        if (cap.keyword_id == KeywordId::This) continue;
-        if (cap.children.empty()) continue;
         // Find the next VarDecl-shaped field; skip past any non-
         // VarDecl children (the operator() FuncDef sits at the end).
         while (field_idx < classbody.children.size()
@@ -99,6 +97,32 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (field_idx >= classbody.children.size()) break;
         Node& field = *classbody.children[field_idx];
         ++field_idx;
+        // `[this]` capture: resolve the `__this` field's type to a
+        // pointer to the closest enclosing Class scope (when one
+        // exists). Synthesises `EnclosingClass* __this;`.
+        if (cap.keyword_id == KeywordId::This) {
+            const Scope* cls = enclosing;
+            while (cls && cls->kind != ScopeKind::Class) cls = cls->parent;
+            if (!cls || !cls->ast_node) continue;
+            const Node& cls_ast = *cls->ast_node;
+            if (cls_ast.kind != NodeKind::ClassDecl
+                || cls_ast.children.empty()) continue;
+            const Node& cls_name = *cls_ast.children[0];
+            if (cls_name.kind != NodeKind::NameRef) continue;
+            auto name = std::make_unique<Node>();
+            name->kind = NodeKind::NameRef;
+            name->text = cls_name.text;
+            name->start_loc = field.start_loc;
+            name->end_loc = field.end_loc;
+            auto ptr = std::make_unique<Node>();
+            ptr->kind = NodeKind::PointerType;
+            ptr->start_loc = field.start_loc;
+            ptr->end_loc = field.end_loc;
+            ptr->children.push_back(std::move(name));
+            field.children[0] = std::move(ptr);
+            continue;
+        }
+        if (cap.children.empty()) continue;
         // Init-captures keep their initializer — let M5 resolve auto.
         if (cap.children.size() >= 2) continue;
         // Plain capture: look up the captured name in the enclosing

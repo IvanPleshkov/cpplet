@@ -36,32 +36,36 @@ NodePtr make_auto_type(const Node& src) {
     return n;
 }
 
-// Take the LambdaExpr's children apart:
-//   children[0] = CaptureList (we ignore for Tier 2 — captures
-//                  promoted to members is a future tier).
-//   children[1] = ParamList.
-//   children[2] = optional explicit return type (Type-kind node).
-//   children.back() = body (Block or TryStmt).
-//
-// `ret_type_idx` is set to SIZE_MAX when the lambda had no explicit
-// return type — we synthesise `auto` so M5's resolve_auto picks up
-// the body's return.
+// Take the LambdaExpr's children apart. After all parser additions
+// the layout is:
+//   children[0]            = CaptureList
+//   [optional] tparam slot = TemplateParamList (C++20 `[]<typename T>`)
+//   next                   = ParamList
+//   [optional]             = explicit return type (Type-kind node)
+//   children.back()        = body (Block or TryStmt)
 struct LambdaParts {
     Node* param_list = nullptr;
     Node* body = nullptr;
     Node* explicit_ret = nullptr;
+    Node* tparams = nullptr;
 };
 
 LambdaParts inspect_lambda(Node& le) {
     LambdaParts out;
     if (le.children.size() < 3) return out;
-    out.param_list = le.children[1].get();
-    // Body is always the last child. Anything between the ParamList
-    // and the body (at index 2 if children.size() >= 4) is the
-    // explicit return type.
+    std::size_t idx = 1;
+    if (le.children[idx]->kind == NodeKind::TemplateParamList) {
+        out.tparams = le.children[idx].get();
+        ++idx;
+    }
+    if (idx >= le.children.size()) return out;
+    out.param_list = le.children[idx].get();
+    ++idx;
     out.body = le.children.back().get();
-    if (le.children.size() >= 4) {
-        out.explicit_ret = le.children[2].get();
+    // Anything between the ParamList and the body is the explicit
+    // return type (Type-shape node).
+    if (idx + 1 < le.children.size()) {
+        out.explicit_ret = le.children[idx].get();
     }
     return out;
 }
@@ -77,7 +81,32 @@ LambdaParts inspect_lambda(Node& le) {
 //   by-ref init `[&v = ex]`  → (ReferenceType(auto), v, ex)
 //   `[this]`                 → skipped (this-capture lives implicitly)
 NodePtr build_capture_field(const Node& cap, std::string_view /*class_name*/) {
-    if (cap.keyword_id == KeywordId::This) return nullptr;
+    // `[this]` capture: synth a placeholder member named `__this`
+    // with `auto` type. The bind-capture-types pass resolves it to
+    // a pointer to the enclosing class. Body references to `this`
+    // are NOT rewritten — the rewrite would require redirecting
+    // every `this`-expr inside the lambda's body to `this->__this`,
+    // which we defer (parse-only model). The synth member is
+    // useful for AST fidelity / future expansion.
+    if (cap.keyword_id == KeywordId::This) {
+        auto type_node = std::make_unique<Node>();
+        type_node->kind = NodeKind::BuiltinType;
+        type_node->keyword_id = KeywordId::Auto;
+        type_node->start_loc = cap.start_loc;
+        type_node->end_loc = cap.end_loc;
+        auto name = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->text = "__this";
+        name->start_loc = cap.start_loc;
+        name->end_loc = cap.end_loc;
+        auto vd = std::make_unique<Node>();
+        vd->kind = NodeKind::VarDecl;
+        vd->start_loc = cap.start_loc;
+        vd->end_loc = cap.end_loc;
+        vd->children.push_back(std::move(type_node));
+        vd->children.push_back(std::move(name));
+        return vd;
+    }
     if (cap.children.empty()) return nullptr;
     const Node& name_n = *cap.children[0];
     if (name_n.kind != NodeKind::NameRef) return nullptr;
@@ -117,10 +146,68 @@ NodePtr build_capture_field(const Node& cap, std::string_view /*class_name*/) {
     return vd;
 }
 
+// Replace the `auto` anchor inside `type` (a wrapper chain ending in
+// BuiltinType auto) with a deep copy of a NameRef of `class_name`,
+// preserving the surrounding `ReferenceType` / `QualifiedType`
+// layers. Used to lower an explicit-object-parameter's deduced type
+// (`this auto&& self` → `closure_class&& self`).
+bool splice_closure_into_auto(Node& type, std::string_view class_name,
+                                const Node& src) {
+    if (type.kind == NodeKind::BuiltinType
+        && type.keyword_id == KeywordId::Auto) {
+        return false;   // caller handles bare-auto replacement
+    }
+    if (type.kind == NodeKind::ReferenceType
+        || type.kind == NodeKind::QualifiedType) {
+        if (type.children.empty()) return false;
+        if (type.children[0]->kind == NodeKind::BuiltinType
+            && type.children[0]->keyword_id == KeywordId::Auto) {
+            type.children[0] = make_name_ref(class_name, src);
+            return true;
+        }
+        return splice_closure_into_auto(*type.children[0], class_name, src);
+    }
+    return false;
+}
+
 NodePtr build_closure_class(Node& le, std::string_view class_name,
                               SymbolTable& st) {
     LambdaParts parts = inspect_lambda(le);
     if (!parts.param_list || !parts.body) return nullptr;
+
+    // C++23 P0847 deducing-this on a lambda: the first param may be
+    // an explicit object parameter (`this auto&& self`). Strip it
+    // from the synth `operator()`'s ParamList — the lambda call
+    // dispatch never passes an explicit arg for it — and prepend a
+    // synth `self` VarDecl to the body so references like `self(…)`
+    // inside the lambda resolve to a closure-class instance and
+    // can recurse through the callable-object path. The `auto`
+    // anchor in the declared type is replaced with the closure
+    // class so `self` has a concrete type from the start.
+    NodePtr cloned_params = deep_copy(*parts.param_list);
+    NodePtr self_decl;
+    if (cloned_params->kind == NodeKind::ParamList
+        && !cloned_params->children.empty()
+        && cloned_params->children.front()->kind == NodeKind::ParamDecl
+        && cloned_params->children.front()->keyword_id == KeywordId::This) {
+        NodePtr this_pd = std::move(cloned_params->children.front());
+        cloned_params->children.erase(cloned_params->children.begin());
+        if (this_pd->children.size() >= 2) {
+            // Build a VarDecl: (type-with-closure-class, name [, init]).
+            // The type slot's `auto` anchor is replaced; a non-auto
+            // declared type (`this Foo& self`) stays as written.
+            Node& type_slot = *this_pd->children[0];
+            if (type_slot.kind == NodeKind::BuiltinType
+                && type_slot.keyword_id == KeywordId::Auto) {
+                this_pd->children[0] = make_name_ref(class_name, le);
+            } else {
+                splice_closure_into_auto(type_slot, class_name, le);
+            }
+            this_pd->kind = NodeKind::VarDecl;
+            this_pd->keyword_id = KeywordId::Invalid;
+            self_decl = std::move(this_pd);
+        }
+    }
 
     // operator() FuncDef: (return-type, OperatorName, ParamList, Body).
     auto fd = std::make_unique<Node>();
@@ -133,8 +220,15 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
         fd->children.push_back(make_auto_type(le));
     }
     fd->children.push_back(make_operator_call_name(le));
-    fd->children.push_back(deep_copy(*parts.param_list));
-    fd->children.push_back(deep_copy(*parts.body));
+    fd->children.push_back(std::move(cloned_params));
+    NodePtr op_body = deep_copy(*parts.body);
+    if (self_decl && op_body->kind == NodeKind::Block) {
+        // Inject `self` at the head of the body block so it lives in
+        // the body's scope and is visible to every statement.
+        op_body->children.insert(op_body->children.begin(),
+                                  std::move(self_decl));
+    }
+    fd->children.push_back(std::move(op_body));
 
     // ClassBody — capture fields first so the body's lookup of a
     // captured name finds the member before the param-list (params
@@ -152,9 +246,24 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
             }
         }
     }
-    // C++23 `static` call operator (P1169): wrap the FuncDef in a
-    // DeclModifierList carrying the `static` keyword so scope-builder
-    // registers `operator()` as a static member function.
+    // C++20 explicit template-parameter list on a lambda
+    // (`[]<typename T>(…){}`) — wrap the synth `operator()` in a
+    // TemplateDecl so the existing template machinery handles
+    // deduction at the call site. The original LambdaExpr's
+    // TemplateParamList is deep-copied so the AST stays consistent.
+    NodePtr op_node = std::move(fd);
+    if (parts.tparams) {
+        auto td = std::make_unique<Node>();
+        td->kind = NodeKind::TemplateDecl;
+        td->start_loc = le.start_loc;
+        td->end_loc = le.end_loc;
+        td->children.push_back(deep_copy(*parts.tparams));
+        td->children.push_back(std::move(op_node));
+        op_node = std::move(td);
+    }
+    // C++23 `static` call operator (P1169): wrap (the possibly-
+    // template-wrapped) operator() in a DeclModifierList carrying
+    // `static` so scope-builder registers it as a static member.
     if (le.keyword_id == KeywordId::Static) {
         auto mod_list = std::make_unique<Node>();
         mod_list->kind = NodeKind::DeclModifierList;
@@ -166,10 +275,10 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
         kw->start_loc = le.start_loc;
         kw->end_loc = le.end_loc;
         mod_list->children.push_back(std::move(kw));
-        mod_list->children.push_back(std::move(fd));
+        mod_list->children.push_back(std::move(op_node));
         body->children.push_back(std::move(mod_list));
     } else {
-        body->children.push_back(std::move(fd));
+        body->children.push_back(std::move(op_node));
     }
 
     // ClassDecl with synthesised name.

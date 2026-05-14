@@ -1,0 +1,11 @@
+// C++20 — explicit template parameters on a lambda. The pattern is
+// useful for constraining multiple params to the same deduced type
+// (`(T a, T b)` requires identical types, unlike `(auto a, auto b)`
+// which deduces each independently). The lower-lambdas pass wraps
+// the synth `operator()` in a `TemplateDecl` carrying the explicit
+// params, and the picker's callable-object dispatch instantiates it
+// on demand at the call site.
+int main() {
+    auto same = []<typename T>(T a, T b) { return a; };
+    return same(1, 2);
+}
