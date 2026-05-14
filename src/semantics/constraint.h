@@ -40,3 +40,25 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st,
                                       const Scope* scope);
+
+// Pragmatic subsumption tie-break (Tier 5, plan option 2). Returns
+// true when candidate A is *strictly more constrained* than B —
+// i.e. A's atomic conjuncts (collected by walking through top-level
+// `&&` operators) form a strict superset of B's, with both sides
+// substituted against their own deduced mappings before comparison.
+//
+// A null `constraint_a` represents an unconstrained candidate (empty
+// atomic-set), so the rule "constrained beats unconstrained" falls
+// out automatically. Equally-constrained or incomparable atom sets
+// return false from both directions; the picker treats that as
+// ambiguous and leaves the overload set unresolved.
+//
+// The check is intentionally structural — atoms are compared as AST
+// subtrees post-substitution, not normalised to CNF/DNF. Strict
+// standard subsumption (option 1) is deferred.
+bool is_more_constrained(const Node* constraint_a,
+                          const SubstitutionMap& mapping_a,
+                          const SubstitutionPackMap& packs_a,
+                          const Node* constraint_b,
+                          const SubstitutionMap& mapping_b,
+                          const SubstitutionPackMap& packs_b);

@@ -1,0 +1,81 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef A)
+      (BoolLit true)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef B)
+      (BoolLit true)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef A)
+        (TemplateArgList
+          (NameRef T dependent))))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (RequiresClause
+      (BinaryOp &&
+        (TemplateId
+          (NameRef A)
+          (TemplateArgList
+            (NameRef T dependent)))
+        (TemplateId
+          (NameRef B)
+          (TemplateArgList
+            (NameRef T dependent)))))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr -> g<int>@5:45
+          (NameRef g -> g<int>@5:45)
+          (ArgList
+            (IntegerLit 7)))))))
+
+== Instance: g<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef g<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+

@@ -6,6 +6,98 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
+
+namespace {
+
+// Structural equality on AST subtrees. Compares the kind plus all
+// payload fields that matter for atomic constraints (text for
+// NameRefs, keyword / punct identifiers, integer values), then
+// recurses on children. Source-location and `is_dependent` flags
+// are ignored — two atoms that differ only by where they were
+// written or whether the original carried `T` vs `int` (after
+// substitution) compare equal.
+bool nodes_equivalent(const Node& a, const Node& b) {
+    if (a.kind != b.kind) return false;
+    if (a.text != b.text) return false;
+    if (a.keyword_id != b.keyword_id) return false;
+    if (a.punct_id != b.punct_id) return false;
+    if (a.int_value != b.int_value) return false;
+    if (a.children.size() != b.children.size()) return false;
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        if (!nodes_equivalent(*a.children[i], *b.children[i])) return false;
+    }
+    return true;
+}
+
+// Collect a constraint expression's top-level conjuncts. Walks
+// through `BinaryOp(&&)` and `ParenExpr` wrappers — every other
+// shape is treated as an atomic constraint and pushed verbatim.
+// Tier 5 doesn't normalise further (no De Morgan flattening of
+// `||` / `!`, no concept-id inlining).
+void collect_conjuncts(const Node& expr, std::vector<const Node*>& out) {
+    if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1) {
+        collect_conjuncts(*expr.children[0], out);
+        return;
+    }
+    if (expr.kind == NodeKind::BinaryOp
+        && expr.punct_id == PunctuatorId::LogicalAnd
+        && expr.children.size() == 2) {
+        collect_conjuncts(*expr.children[0], out);
+        collect_conjuncts(*expr.children[1], out);
+        return;
+    }
+    out.push_back(&expr);
+}
+
+// Substitute every collected conjunct against the candidate's
+// mapping and return the materialised list. Substitution failures
+// drop the offending atom — its absence makes the candidate look
+// *less* constrained, which is the conservative direction for a
+// subsumption test.
+std::vector<NodePtr> materialise_conjuncts(const Node* constraint,
+                                             const SubstitutionMap& mapping,
+                                             const SubstitutionPackMap& packs) {
+    std::vector<NodePtr> out;
+    if (!constraint) return out;
+    std::vector<const Node*> raw;
+    collect_conjuncts(*constraint, raw);
+    out.reserve(raw.size());
+    for (const Node* atom : raw) {
+        SubstitutionResult sub = substitute(*atom, mapping, packs);
+        if (!sub.ok || !sub.tree) continue;
+        out.push_back(std::move(sub.tree));
+    }
+    return out;
+}
+
+// `A's atomics ⊇ B's atomics`: every B-atom must equal some A-atom.
+bool atom_set_superset(const std::vector<NodePtr>& a,
+                        const std::vector<NodePtr>& b) {
+    for (const NodePtr& bn : b) {
+        bool found = false;
+        for (const NodePtr& an : a) {
+            if (nodes_equivalent(*an, *bn)) { found = true; break; }
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool is_more_constrained(const Node* constraint_a,
+                          const SubstitutionMap& mapping_a,
+                          const SubstitutionPackMap& packs_a,
+                          const Node* constraint_b,
+                          const SubstitutionMap& mapping_b,
+                          const SubstitutionPackMap& packs_b) {
+    auto a_atoms = materialise_conjuncts(constraint_a, mapping_a, packs_a);
+    auto b_atoms = materialise_conjuncts(constraint_b, mapping_b, packs_b);
+    const bool a_covers_b = atom_set_superset(a_atoms, b_atoms);
+    const bool b_covers_a = atom_set_superset(b_atoms, a_atoms);
+    return a_covers_b && !b_covers_a;
+}
 
 namespace {
 

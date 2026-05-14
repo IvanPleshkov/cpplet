@@ -776,6 +776,34 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             if (winner != SIZE_MAX) {
                 return make_template(survivors[winner]);
             }
+            // Tier 5 — constraint-based tie-break. Patterns are
+            // equally specialised; consult constraints. A candidate
+            // wins if its atomic-conjunct set is a strict superset of
+            // every other candidate's. "Constrained beats
+            // unconstrained" falls out for free because the latter's
+            // atom set is empty.
+            std::size_t cwinner = SIZE_MAX;
+            for (std::size_t a : templates) {
+                bool dominates_all_others = true;
+                for (std::size_t b : templates) {
+                    if (a == b) continue;
+                    if (!is_more_constrained(
+                            survivors[a].decl->constraint_expr,
+                            survivors[a].mapping, survivors[a].pack_mapping,
+                            survivors[b].decl->constraint_expr,
+                            survivors[b].mapping, survivors[b].pack_mapping)) {
+                        dominates_all_others = false;
+                        break;
+                    }
+                }
+                if (dominates_all_others) {
+                    if (cwinner != SIZE_MAX) return none;
+                    cwinner = a;
+                }
+            }
+            if (cwinner != SIZE_MAX) {
+                return make_template(survivors[cwinner]);
+            }
         }
     }
     return none;

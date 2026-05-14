@@ -1,0 +1,9 @@
+template<typename T> concept A = true;
+template<typename T> concept B = true;
+
+template<typename T> requires A<T>          T g(T x) { return x; }
+template<typename T> requires A<T> && B<T>  T g(T x) { return x; }
+
+int main() {
+    return g(7);   // {A,B} is a strict superset of {A} → second wins
+}
