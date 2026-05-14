@@ -7,6 +7,7 @@
 #include "preprocessor/preprocessor.h"
 #include "semantics/abbreviated_templates.h"
 #include "semantics/instantiate.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/resolver.h"
@@ -546,6 +547,7 @@ int Compiler::dump_symbols() {
 
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
+    lower_lambdas(st, *root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     st.dump(std::cout);
@@ -577,6 +579,7 @@ int Compiler::dump_resolved_ast() {
 
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
+    lower_lambdas(st, *root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
@@ -587,6 +590,7 @@ int Compiler::dump_resolved_ast() {
     // because dump-resolved-ast historically left explicit
     // TemplateIds raw. Tests that need full instantiation use
     // --dump-instantiations.
+    resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
     print_ast(*root, std::cout);
@@ -618,6 +622,7 @@ int Compiler::dump_instantiations() {
 
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
+    lower_lambdas(st, *root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
@@ -625,6 +630,7 @@ int Compiler::dump_instantiations() {
 
     InstanceRegistry registry;
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
 
@@ -660,6 +666,7 @@ int Compiler::dump_instance_symbols() {
 
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
+    lower_lambdas(st, *root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
@@ -667,6 +674,7 @@ int Compiler::dump_instance_symbols() {
 
     InstanceRegistry registry;
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
 

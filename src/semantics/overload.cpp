@@ -872,6 +872,43 @@ void resolve_callee(SymbolTable& st,
     LookupResult res = lookup(st, req);
     auto functions = filter_functions(res);
 
+    // Callable-object dispatch: if the unqualified callee is a
+    // Variable whose type is a class with `operator()` in its scope,
+    // re-target the call through that operator. Closes the loop on
+    // lambdas — `auto f = lambda; f(args)` resolves to the closure
+    // class's call operator. Falls back silently when the variable's
+    // type isn't a known class type.
+    if (functions.empty() && path.size() == 1) {
+        for (const Declaration* d : res.candidates) {
+            if (d->kind != DeclKind::Variable) continue;
+            const Node* t = nullptr;
+            if (d->synthesized_type) t = d->synthesized_type.get();
+            else if (d->ast_node
+                     && (d->ast_node->kind == NodeKind::VarDecl
+                          || d->ast_node->kind == NodeKind::ParamDecl
+                          || d->ast_node->kind == NodeKind::FieldDecl)
+                     && !d->ast_node->children.empty()) {
+                t = d->ast_node->children[0].get();
+            }
+            if (!t || t->kind != NodeKind::NameRef) continue;
+            LookupRequest tr;
+            tr.path = {t->text};
+            tr.from_scope = scope;
+            tr.kind = LookupKind::Ordinary;
+            LookupResult tres = lookup(st, tr);
+            if (tres.candidates.size() != 1) continue;
+            const Declaration* cls = tres.candidates.front();
+            if (cls->kind != DeclKind::Type || !cls->introduced_scope) continue;
+            const auto* hit = cls->introduced_scope->find_direct(
+                std::string_view("operator()"));
+            if (!hit) continue;
+            for (Declaration* op : *hit) {
+                if (op->kind == DeclKind::Function) functions.push_back(op);
+            }
+            if (!functions.empty()) break;
+        }
+    }
+
     // Collect args once — both ADL and the picker need them.
     std::vector<const Node*> args_v;
     if (args.kind == NodeKind::ArgList) {

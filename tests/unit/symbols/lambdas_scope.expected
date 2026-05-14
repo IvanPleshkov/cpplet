@@ -10,4 +10,11 @@
           (Decl Variable b)
           (Decl Variable x)
           (Scope Block
+            (Decl Variable local))))))
+  (Decl Type __lambda_0
+    (Scope Class
+      (Decl Function operator()
+        (Scope Function
+          (Decl Variable x)
+          (Scope Block
             (Decl Variable local)))))))

@@ -1,0 +1,41 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (FuncDef
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x)))
+        (Block
+          (ReturnStmt
+            (BinaryOp +
+              (NameRef x)
+              (IntegerLit 1)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef __lambda_0)
+        (NameRef f)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef x)
+                (IntegerLit 1))))))
+      (ReturnStmt
+        (CallExpr -> operator()@8:14
+          (NameRef f -> operator()@8:14)
+          (ArgList
+            (IntegerLit 5)))))))
+

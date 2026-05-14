@@ -83,6 +83,21 @@ NodePtr infer_type(const Node& expr,
             // so the caller's `owned_storage` retains lifetime.
             return deep_copy(expr);
         }
+        case NodeKind::LambdaExpr: {
+            // The lower-lambdas pass stashed the synth'd closure
+            // class name on `expr.text`. Return it as a NameRef so
+            // the lambda's value-type is the closure class — that
+            // gives `auto f = lambda;` its proper type and lets the
+            // picker dispatch `f(args)` through the class's
+            // `operator()`.
+            if (expr.text.empty()) return nullptr;
+            auto nr = std::make_unique<Node>();
+            nr->kind = NodeKind::NameRef;
+            nr->text = expr.text;
+            nr->start_loc = expr.start_loc;
+            nr->end_loc = expr.end_loc;
+            return nr;
+        }
         case NodeKind::NameRef: {
             if (const Declaration* d = lookup_name_decl(expr, st, scope)) {
                 if (const Node* t = type_slot_of(*d)) return deep_copy(*t);
