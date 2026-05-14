@@ -21,10 +21,19 @@ public:
         const Node* k = peek(p, i);
         Node* pg_node = nullptr;
         if (i + 1 < p.children.size()) pg_node = p.children[i + 1].get();
-        const Node* body = peek(p, i + 2);
         if (!is_kw(k, KeywordId::For)) return {};
         if (!pg_node || pg_node->kind != NodeKind::ParenGroup) return {};
+
+        // Optional `[[likely]]` / `[[unlikely]]` attribute between the
+        // header and the body. Absorbed silently.
+        std::size_t body_idx = i + 2;
+        while (peek(p, body_idx)
+               && peek(p, body_idx)->kind == NodeKind::AttributeList) {
+            ++body_idx;
+        }
+        const Node* body = peek(p, body_idx);
         if (!body || !is_stmt_kind(body->kind)) return {};
+        const std::size_t consume = body_idx + 1 - i;
 
         auto& hc = pg_node->children;
         // Range-based for: `[Type, NameRef, :, Expr]` inside the header.
@@ -37,8 +46,8 @@ public:
             rep->children.push_back(std::move(hc[0]));
             rep->children.push_back(std::move(hc[1]));
             rep->children.push_back(std::move(hc[3]));
-            rep->children.push_back(std::move(p.children[i + 2]));
-            return {3, std::move(rep)};
+            rep->children.push_back(std::move(p.children[body_idx]));
+            return {consume, std::move(rep)};
         }
         // Walk the header, consuming up to two separators. Each child
         // is either a bare `;` (empty slot) or a fully-formed
@@ -84,8 +93,8 @@ public:
         } else {
             rep->children.push_back(std::move(hc[iter_idx]));
         }
-        rep->children.push_back(std::move(p.children[i + 2]));
-        return {3, std::move(rep)};
+        rep->children.push_back(std::move(p.children[body_idx]));
+        return {consume, std::move(rep)};
     }
 };
 

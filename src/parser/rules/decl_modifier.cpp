@@ -45,18 +45,26 @@ bool is_decl_kind(NodeKind k) {
 // wrapping the decl with the modifier. Re-applies on the resulting node
 // so chained modifiers (`static inline …`) stack inside one list.
 //
-// Special form: `[explicit, (expr), Decl]` — C++20 conditional
-// explicit. The parenthesised expression is absorbed as an extra
-// child immediately after the `explicit` token; scope-builder reads
-// it when computing `Declaration::is_explicit`.
+// Special forms:
+//   `[explicit, (expr), Decl]` — C++20 conditional explicit. The
+//      parenthesised expression is absorbed as an extra child
+//      immediately after the `explicit` token; scope-builder reads
+//      it when computing `Declaration::is_explicit`.
+//   `[AttributeList, Decl]`    — C++11 `[[…]]` attributes. The
+//      AttributeList becomes a child of the DeclModifierList,
+//      decorating the inner declaration. Semantics (per-attribute
+//      effects) is intentionally not interpreted today.
 class DeclModifierRule : public Rule {
 public:
     std::string_view name() const override { return "decl-modifier"; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* m = peek(p, i);
-        if (!m || m->kind != NodeKind::TokenKw) return {};
-        if (!is_decl_modifier_kw(m->keyword_id)) return {};
+        if (!m) return {};
+        const bool m_is_attr = (m->kind == NodeKind::AttributeList);
+        const bool m_is_kw = (m->kind == NodeKind::TokenKw
+                               && is_decl_modifier_kw(m->keyword_id));
+        if (!m_is_attr && !m_is_kw) return {};
 
         // Detect `explicit ( expr )` conditional-explicit form. The
         // parenthesised expression sits immediately after the keyword
@@ -64,7 +72,7 @@ public:
         // Expr) or as ParenGroup (still raw).
         bool has_explicit_arg = false;
         std::size_t cur = i + 1;
-        if (m->keyword_id == KeywordId::Explicit) {
+        if (m_is_kw && m->keyword_id == KeywordId::Explicit) {
             const Node* maybe_arg = peek(p, cur);
             if (maybe_arg
                 && (maybe_arg->kind == NodeKind::ParenExpr

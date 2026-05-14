@@ -24,6 +24,13 @@ public:
 
         std::size_t name_idx = SIZE_MAX;
         std::size_t body_idx = i + 1;
+        // Optional `[[ … ]]` attribute between the class-key and the
+        // class name (`class [[deprecated]] Foo { … };`). Skip past
+        // it; the attribute is discarded for parse-only support.
+        while (peek(p, body_idx)
+               && peek(p, body_idx)->kind == NodeKind::AttributeList) {
+            ++body_idx;
+        }
         const Node* maybe_name = peek(p, body_idx);
         // The name slot is a plain NameRef for ordinary classes /
         // forward decls / anonymous unions; a TemplateId when this is

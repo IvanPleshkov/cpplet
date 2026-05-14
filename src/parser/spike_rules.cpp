@@ -38,6 +38,11 @@ std::vector<RulePtr> spike_rules() {
 
     rules.push_back(make_paren_group_rule());
     rules.push_back(make_bracket_group_rule());
+    // `attribute-list` folds `[[ … ]]` (nested BracketGroup with a
+    // single BG child) into a single AttributeList decoration node.
+    // Runs right after bracket-group so subsequent rules see
+    // attributes as one node rather than raw nested brackets.
+    rules.push_back(make_attribute_list_rule());
     rules.push_back(make_block_rule());
     // `init-list` re-classifies an expression-position `{ … }` Block
     // as an InitList; must run after `block` (which forms the Block)

@@ -76,7 +76,11 @@ public:
                 // `alignas(N)` between `class` and the class name —
                 // skip the paren and the keyword.
                 || x->kind == NodeKind::ParenGroup
-                || x->kind == NodeKind::ParenExpr) {
+                || x->kind == NodeKind::ParenExpr
+                // `class [[deprecated]] Foo { … }` — attribute
+                // between class-key and name is transparent for
+                // class-head classification.
+                || x->kind == NodeKind::AttributeList) {
                 continue;
             }
             // `struct Box<int> { … }` — when block fires before

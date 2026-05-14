@@ -31,7 +31,11 @@ public:
                                             *first, *first));
             return {1, std::move(list)};
         }
-        if (!is_type_kind(first->kind)) return {};
+        // Accept a leading `[[ … ]]` AttributeList — the param-loop
+        // below also handles per-param attributes, but this check
+        // gates the initial bail-out shape detection.
+        if (first->kind != NodeKind::AttributeList
+            && !is_type_kind(first->kind)) return {};
 
         struct ParamSlot { std::size_t type, name, init; bool is_pack; };
         constexpr std::size_t kNoName = static_cast<std::size_t>(-1);
@@ -39,6 +43,14 @@ public:
         std::vector<ParamSlot> slots;
         std::size_t j = 0;
         while (j < p.children.size()) {
+            // Skip leading `[[ … ]]` attributes for this param —
+            // `void f([[maybe_unused]] int x)`. The attribute is
+            // discarded for now (parse-only support).
+            while (j < p.children.size()
+                   && peek(p, j)
+                   && peek(p, j)->kind == NodeKind::AttributeList) {
+                ++j;
+            }
             const Node* t = peek(p, j);
             if (!t || !is_type_kind(t->kind)) break;
             ParamSlot slot{j, kNoName, kNoInit, false};

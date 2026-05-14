@@ -1,0 +1,94 @@
+(Root
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef params)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef y))))
+  (ClassDecl class
+    (NameRef Marker)
+    (ClassBody class))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef branch)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (IfStmt
+        (BinaryOp >
+          (NameRef x)
+          (IntegerLit 0))
+        (Block
+          (ReturnStmt
+            (IntegerLit 1)))
+        (Block
+          (ReturnStmt
+            (IntegerLit 0))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef loops)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef n)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef s)
+        (IntegerLit 0))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)
+          (IntegerLit 0))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef i)
+            (NameRef n)))
+        (UnaryOp ++
+          (NameRef i))
+        (Block
+          (ExprStmt
+            (BinaryOp +=
+              (NameRef s)
+              (NameRef i)))))
+      (WhileStmt
+        (BinaryOp <
+          (NameRef s)
+          (IntegerLit 100))
+        (Block
+          (ExprStmt
+            (UnaryOp ++
+              (NameRef s)))))
+      (DoStmt
+        (Block
+          (ExprStmt
+            (UnaryOp --
+              (NameRef s))))
+        (BinaryOp >
+          (NameRef s)
+          (IntegerLit 50)))
+      (SwitchStmt
+        (NameRef s)
+        (Block
+          (CaseLabel
+            (IntegerLit 1))
+          (ExprStmt
+            (UnaryOp ++
+              (NameRef s)))
+          (ExprStmt
+            (AttributeList
+              (NameRef fallthrough)))
+          (CaseLabel
+            (IntegerLit 2))
+          (BreakStmt)
+          (DefaultLabel)
+          (BreakStmt)))
+      (ReturnStmt
+        (NameRef s)))))

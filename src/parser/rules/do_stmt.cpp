@@ -12,11 +12,19 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* body = peek(p, i + 1);
-        const Node* wk = peek(p, i + 2);
-        const Node* cond = peek(p, i + 3);
-        const Node* s = peek(p, i + 4);
         if (!is_kw(k, KeywordId::Do)) return {};
+
+        // Optional `[[likely]]` / `[[unlikely]]` attribute between
+        // `do` and the body. Absorbed silently.
+        std::size_t body_idx = i + 1;
+        while (peek(p, body_idx)
+               && peek(p, body_idx)->kind == NodeKind::AttributeList) {
+            ++body_idx;
+        }
+        const Node* body = peek(p, body_idx);
+        const Node* wk = peek(p, body_idx + 1);
+        const Node* cond = peek(p, body_idx + 2);
+        const Node* s = peek(p, body_idx + 3);
         if (!body || !is_stmt_kind(body->kind)) return {};
         if (!is_kw(wk, KeywordId::While)) return {};
         if (!cond || cond->kind != NodeKind::ParenExpr) return {};
@@ -24,9 +32,9 @@ public:
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::DoStmt, *k, *s);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        rep->children.push_back(std::move(p.children[i + 3]->children[0]));
-        return {5, std::move(rep)};
+        rep->children.push_back(std::move(p.children[body_idx]));
+        rep->children.push_back(std::move(p.children[body_idx + 2]->children[0]));
+        return {body_idx + 4 - i, std::move(rep)};
     }
 };
 

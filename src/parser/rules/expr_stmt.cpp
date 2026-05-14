@@ -6,7 +6,10 @@ using namespace rules;
 namespace {
 
 // `Expr ;` inside a Block → ExprStmt. Catches statement-form
-// expressions like `f();` and `x = 1;`.
+// expressions like `f();` and `x = 1;`. Also accepts a leading
+// `[[ … ]]` attribute as a stand-alone statement
+// (`[[fallthrough]];`) — wrapped uniformly as ExprStmt(AttributeList)
+// since we don't model attribute semantics today.
 class ExprStmtRule : public Rule {
 public:
     std::string_view name() const override { return "expr-stmt"; }
@@ -17,7 +20,9 @@ public:
         if (p.kind != NodeKind::Block && p.kind != NodeKind::ParenGroup) return {};
         const Node* e = peek(p, i);
         const Node* s = peek(p, i + 1);
-        if (!e || !is_expr_kind(e->kind)) return {};
+        if (!e) return {};
+        if (!is_expr_kind(e->kind)
+            && e->kind != NodeKind::AttributeList) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
         auto rep = fresh(NodeKind::ExprStmt, *e, *s);
         rep->children.push_back(std::move(p.children[i]));

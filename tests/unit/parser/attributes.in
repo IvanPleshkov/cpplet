@@ -1,0 +1,5 @@
+[[nodiscard]] int f();
+[[deprecated]] class Old {};
+[[deprecated("use bar")]] void g();
+[[maybe_unused]] static int counter = 0;
+[[nodiscard]] [[deprecated]] int chained();

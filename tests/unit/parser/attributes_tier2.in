@@ -1,0 +1,31 @@
+void params([[maybe_unused]] int x, [[maybe_unused]] int y);
+class [[deprecated]] Marker {};
+int branch(int x) {
+    if (x > 0) [[likely]] {
+        return 1;
+    } else [[unlikely]] {
+        return 0;
+    }
+}
+int loops(int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) [[likely]] {
+        s += i;
+    }
+    while (s < 100) [[likely]] {
+        ++s;
+    }
+    do [[unlikely]] {
+        --s;
+    } while (s > 50);
+    switch (s) [[likely]] {
+        case 1:
+            ++s;
+            [[fallthrough]];
+        case 2:
+            break;
+        default:
+            break;
+    }
+    return s;
+}

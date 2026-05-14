@@ -1,0 +1,41 @@
+(Root
+  (DeclModifierList
+    (AttributeList
+      (NameRef nodiscard))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList)))
+  (DeclModifierList
+    (AttributeList
+      (NameRef deprecated))
+    (ClassDecl class
+      (NameRef Old)
+      (ClassBody class)))
+  (DeclModifierList
+    (AttributeList
+      (CallExpr
+        (NameRef deprecated)
+        (ArgList
+          (StringLit "use bar"))))
+    (FuncDecl
+      (BuiltinType void)
+      (NameRef g)
+      (ParamList)))
+  (DeclModifierList
+    (AttributeList
+      (NameRef maybe_unused))
+    (TokenKw static)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef counter)
+      (IntegerLit 0)))
+  (DeclModifierList
+    (AttributeList
+      (NameRef nodiscard))
+    (AttributeList
+      (NameRef deprecated))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef chained)
+      (ParamList))))
