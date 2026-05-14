@@ -73,7 +73,8 @@ inline bool is_type_kind(NodeKind k) {
         || k == NodeKind::ArrayType
         || k == NodeKind::QualifiedType
         || k == NodeKind::TemplateId
-        || k == NodeKind::DecltypeExpr;
+        || k == NodeKind::DecltypeExpr
+        || k == NodeKind::ConstrainedAutoType;
 }
 
 // Where ordinary top-level-shaped declarations may appear: at file

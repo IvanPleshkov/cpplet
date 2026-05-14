@@ -55,6 +55,29 @@ public:
             if (!t || !is_type_kind(t->kind)) break;
             ParamSlot slot{j, kNoName, kNoInit, false};
             j += 1;
+            // `Concept auto Name` (abbreviated function template) —
+            // detect when the type slot is a bare NameRef followed by
+            // `BuiltinType auto`. Synthesise a `ConstrainedAutoType`
+            // in-place so the rest of the loop sees a normal
+            // `Type Name` shape and the abbreviated-templates pass
+            // can recognise the constrained form.
+            if (t->kind == NodeKind::NameRef
+                && j < p.children.size()
+                && peek(p, j)->kind == NodeKind::BuiltinType
+                && peek(p, j)->keyword_id == KeywordId::Auto) {
+                auto synth = fresh(NodeKind::ConstrainedAutoType,
+                                    *t, *peek(p, j));
+                synth->children.push_back(std::move(p.children[slot.type]));
+                // We won't actually consume the BuiltinType auto child
+                // — record the slot.type position pointing at the
+                // synthesised wrapper. The auto sibling at `j` is
+                // discarded; we mutate p.children[slot.type] to hold
+                // the synthesised wrapper.
+                p.children[slot.type] = std::move(synth);
+                // Erase the now-orphan `auto` token at index j so the
+                // loop's subsequent indexing stays correct.
+                p.children.erase(p.children.begin() + j);
+            }
             // Optional `...` between the type and the name — function
             // parameter pack (`Args... args` / `T... ts`).
             if (j < p.children.size()

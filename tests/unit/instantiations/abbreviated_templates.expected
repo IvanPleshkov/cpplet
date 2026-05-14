@@ -1,0 +1,144 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef Yes)
+      (BoolLit true)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef No)
+      (BoolLit false)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef __auto_0 dependent)))
+    (FuncDef
+      (BuiltinType void)
+      (NameRef plain)
+      (ParamList
+        (ParamDecl
+          (NameRef __auto_0 dependent)
+          (NameRef x)))
+      (Block)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef __auto_1 dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef Yes)
+        (TemplateArgList
+          (NameRef __auto_1 dependent))))
+    (FuncDef
+      (BuiltinType void)
+      (NameRef only_yes)
+      (ParamList
+        (ParamDecl
+          (NameRef __auto_1 dependent)
+          (NameRef x)))
+      (Block)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef __auto_2 dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef No)
+        (TemplateArgList
+          (NameRef __auto_2 dependent))))
+    (FuncDef
+      (BuiltinType void)
+      (NameRef only_no)
+      (ParamList
+        (ParamDecl
+          (NameRef __auto_2 dependent)
+          (NameRef x)))
+      (Block)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent))
+      (TemplateTypeParam typename
+        (NameRef __auto_3 dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef mixed)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef first))
+        (ParamDecl
+          (NameRef __auto_3 dependent)
+          (NameRef second)))
+      (Block
+        (ReturnStmt
+          (NameRef first)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ExprStmt
+        (CallExpr -> plain@5:1
+          (NameRef plain -> plain@5:1)
+          (ArgList
+            (IntegerLit 42))))
+      (ExprStmt
+        (CallExpr -> only_yes<int>@10:1
+          (NameRef only_yes -> only_yes<int>@10:1)
+          (ArgList
+            (IntegerLit 7))))
+      (ExprStmt
+        (CallExpr
+          (NameRef only_no)
+          (ArgList
+            (IntegerLit 7))))
+      (ExprStmt
+        (CallExpr -> mixed@16:22
+          (NameRef mixed -> mixed@16:22)
+          (ArgList
+            (IntegerLit 1)
+            (FloatLit 2))))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: plain<int> ==
+(FuncDef
+  (BuiltinType void)
+  (NameRef plain<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (Block))
+
+== Instance: only_yes<int> ==
+(FuncDef
+  (BuiltinType void)
+  (NameRef only_yes<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (Block))
+
+== Instance: mixed<int, double> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef mixed<int, double>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef first))
+    (ParamDecl
+      (BuiltinType double)
+      (NameRef second)))
+  (Block
+    (ReturnStmt
+      (NameRef first))))
+

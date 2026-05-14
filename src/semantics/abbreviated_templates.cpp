@@ -1,0 +1,252 @@
+#include "semantics/abbreviated_templates.h"
+
+#include "parser/ast.h"
+#include "semantics/symbol_table.h"
+
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+bool is_auto_builtin(const Node& n) {
+    return n.kind == NodeKind::BuiltinType
+        && n.keyword_id == KeywordId::Auto;
+}
+
+bool is_constrained_auto(const Node& n) {
+    return n.kind == NodeKind::ConstrainedAutoType;
+}
+
+bool is_auto_param_type(const Node& n) {
+    return is_auto_builtin(n) || is_constrained_auto(n);
+}
+
+// Per-TU pool of synth names. Strings are interned in the
+// SymbolTable so the returned `string_view`s stay valid for the
+// SymbolTable's lifetime (well past the AST walk).
+struct SynthNamePool {
+    SymbolTable& st;
+    int next = 0;
+    std::string_view alloc() {
+        std::string raw = "__auto_" + std::to_string(next++);
+        return st.intern(raw);
+    }
+};
+
+NodePtr make_name_ref(std::string_view text, const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::NameRef;
+    n->text = text;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    n->is_dependent = true;
+    return n;
+}
+
+NodePtr make_type_param(std::string_view text, const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::TemplateTypeParam;
+    n->keyword_id = KeywordId::Typename;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    auto name = std::make_unique<Node>();
+    name->kind = NodeKind::NameRef;
+    name->text = text;
+    name->start_loc = src.start_loc;
+    name->end_loc = src.end_loc;
+    n->children.push_back(std::move(name));
+    return n;
+}
+
+// Build a `Concept<NameRef synth_name>` TemplateId atom for a
+// `Concept auto` parameter.
+NodePtr make_concept_atom(std::string_view concept_name,
+                            std::string_view synth_name,
+                            const Node& src) {
+    auto cname = std::make_unique<Node>();
+    cname->kind = NodeKind::NameRef;
+    cname->text = concept_name;
+    cname->start_loc = src.start_loc;
+    cname->end_loc = src.end_loc;
+
+    auto arg = make_name_ref(synth_name, src);
+
+    auto args = std::make_unique<Node>();
+    args->kind = NodeKind::TemplateArgList;
+    args->start_loc = src.start_loc;
+    args->end_loc = src.end_loc;
+    args->children.push_back(std::move(arg));
+
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->start_loc = src.start_loc;
+    tid->end_loc = src.end_loc;
+    tid->children.push_back(std::move(cname));
+    tid->children.push_back(std::move(args));
+    return tid;
+}
+
+NodePtr make_logical_and(NodePtr lhs, NodePtr rhs) {
+    auto out = std::make_unique<Node>();
+    out->kind = NodeKind::BinaryOp;
+    out->punct_id = PunctuatorId::LogicalAnd;
+    out->start_loc = lhs->start_loc;
+    out->end_loc = rhs->end_loc;
+    out->children.push_back(std::move(lhs));
+    out->children.push_back(std::move(rhs));
+    return out;
+}
+
+NodePtr make_requires_clause(NodePtr expr) {
+    auto out = std::make_unique<Node>();
+    out->kind = NodeKind::RequiresClause;
+    out->start_loc = expr->start_loc;
+    out->end_loc = expr->end_loc;
+    out->children.push_back(std::move(expr));
+    return out;
+}
+
+NodePtr make_template_param_list(std::vector<NodePtr> params,
+                                  const Node& src) {
+    auto out = std::make_unique<Node>();
+    out->kind = NodeKind::TemplateParamList;
+    out->start_loc = src.start_loc;
+    out->end_loc = src.end_loc;
+    for (auto& p : params) out->children.push_back(std::move(p));
+    return out;
+}
+
+// In-place rewrite of one FuncDef / FuncDecl with auto params.
+// Returns the synth'd TemplateParamList entries + any new constraint
+// atoms. Mutates `fn` so each `auto` param-type becomes a
+// `NameRef(__auto_N)`.
+struct AbbrevHarvest {
+    std::vector<NodePtr> new_type_params;
+    NodePtr extra_constraint;   // BinaryOp `&&`-conjunction of all
+                                //   `Concept<__auto_N>` atoms, or null
+                                //   when no constrained-auto params.
+};
+
+AbbrevHarvest harvest_auto_params(Node& fn, SynthNamePool& pool) {
+    AbbrevHarvest out;
+    if (fn.children.size() < 3) return out;
+    Node& param_list = *fn.children[2];
+    if (param_list.kind != NodeKind::ParamList) return out;
+    for (auto& pd_ptr : param_list.children) {
+        Node& pd = *pd_ptr;
+        if (pd.kind != NodeKind::ParamDecl) continue;
+        if (pd.children.empty()) continue;
+        Node& type_slot = *pd.children[0];
+        if (!is_auto_param_type(type_slot)) continue;
+
+        std::string_view synth = pool.alloc();
+        if (is_constrained_auto(type_slot)) {
+            if (type_slot.children.empty()) continue;
+            const std::string_view concept_name = type_slot.children[0]->text;
+            NodePtr atom = make_concept_atom(concept_name, synth, type_slot);
+            if (out.extra_constraint) {
+                out.extra_constraint = make_logical_and(
+                    std::move(out.extra_constraint), std::move(atom));
+            } else {
+                out.extra_constraint = std::move(atom);
+            }
+        }
+        out.new_type_params.push_back(make_type_param(synth, type_slot));
+        pd.children[0] = make_name_ref(synth, type_slot);
+    }
+    return out;
+}
+
+// Wrap `fn_owner` (which currently holds a FuncDef / FuncDecl) in a
+// fresh TemplateDecl. After this call, `fn_owner` owns the new
+// TemplateDecl and the original FuncDef sits as its wrapped child.
+NodePtr wrap_in_template_decl(NodePtr fn,
+                                std::vector<NodePtr> type_params,
+                                NodePtr requires_clause) {
+    auto pl = make_template_param_list(std::move(type_params), *fn);
+    auto td = std::make_unique<Node>();
+    td->kind = NodeKind::TemplateDecl;
+    td->start_loc = pl->start_loc;
+    td->end_loc = fn->end_loc;
+    td->children.push_back(std::move(pl));
+    if (requires_clause) {
+        td->children.push_back(std::move(requires_clause));
+    }
+    td->children.push_back(std::move(fn));
+    return td;
+}
+
+// Extend an existing TemplateDecl's TemplateParamList with the
+// synth'd type params and conjoin the synth'd constraint into its
+// RequiresClause.
+void extend_template_decl(Node& td,
+                            std::vector<NodePtr> type_params,
+                            NodePtr extra_constraint) {
+    if (td.children.empty()) return;
+    Node& pl = *td.children[0];
+    if (pl.kind != NodeKind::TemplateParamList) return;
+    for (auto& tp : type_params) pl.children.push_back(std::move(tp));
+    if (!extra_constraint) return;
+    // Locate existing RequiresClause (children[1] when present)
+    // and AND-conjoin; otherwise insert a fresh RequiresClause.
+    if (td.children.size() >= 3
+        && td.children[1]->kind == NodeKind::RequiresClause) {
+        Node& rc = *td.children[1];
+        if (!rc.children.empty()) {
+            rc.children[0] = make_logical_and(std::move(rc.children[0]),
+                                                std::move(extra_constraint));
+        } else {
+            rc.children.push_back(std::move(extra_constraint));
+        }
+    } else {
+        auto rc = make_requires_clause(std::move(extra_constraint));
+        td.children.insert(td.children.begin() + 1, std::move(rc));
+    }
+}
+
+// Walk the parent node, mutating its children in place. For each
+// FuncDef / FuncDecl with auto params, wrap it; for each
+// TemplateDecl with an auto-param wrapped decl, extend it. Recurses
+// into every child so nested namespaces / class bodies / blocks are
+// handled.
+void walk(Node& parent, SynthNamePool& pool) {
+    for (std::size_t i = 0; i < parent.children.size(); ++i) {
+        Node& child = *parent.children[i];
+        if (child.kind == NodeKind::FuncDef
+            || child.kind == NodeKind::FuncDecl) {
+            AbbrevHarvest h = harvest_auto_params(child, pool);
+            if (!h.new_type_params.empty()) {
+                NodePtr requires_clause = h.extra_constraint
+                    ? make_requires_clause(std::move(h.extra_constraint))
+                    : nullptr;
+                parent.children[i] = wrap_in_template_decl(
+                    std::move(parent.children[i]),
+                    std::move(h.new_type_params),
+                    std::move(requires_clause));
+            }
+        } else if (child.kind == NodeKind::TemplateDecl
+                    && child.children.size() >= 2) {
+            // The wrapped decl is the last child (handles optional
+            // RequiresClause in the middle).
+            Node& wrapped = *child.children.back();
+            if (wrapped.kind == NodeKind::FuncDef
+                || wrapped.kind == NodeKind::FuncDecl) {
+                AbbrevHarvest h = harvest_auto_params(wrapped, pool);
+                if (!h.new_type_params.empty()) {
+                    extend_template_decl(child,
+                                          std::move(h.new_type_params),
+                                          std::move(h.extra_constraint));
+                }
+            }
+        }
+        walk(*parent.children[i], pool);
+    }
+}
+
+}  // namespace
+
+void abbreviate_function_templates(SymbolTable& st, Node& root) {
+    SynthNamePool pool{st};
+    walk(root, pool);
+}

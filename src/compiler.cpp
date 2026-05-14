@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "parser/parser.h"
 #include "preprocessor/preprocessor.h"
+#include "semantics/abbreviated_templates.h"
 #include "semantics/instantiate.h"
 #include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
@@ -545,6 +546,7 @@ int Compiler::dump_symbols() {
 
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
+    abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);
@@ -575,6 +577,7 @@ int Compiler::dump_resolved_ast() {
 
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
+    abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
@@ -615,6 +618,7 @@ int Compiler::dump_instantiations() {
 
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
+    abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
@@ -656,6 +660,7 @@ int Compiler::dump_instance_symbols() {
 
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
+    abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);

@@ -1,0 +1,24 @@
+template<typename T> concept Yes = true;
+template<typename T> concept No  = false;
+
+// Plain `auto` in param position → synthesised template parameter.
+void plain(auto x) { }
+
+// `Concept auto` → synth template-param + implicit concept atom on
+// the candidate's constraint. Calls with satisfying args succeed,
+// failing ones are filtered.
+void only_yes(Yes auto x) { }
+void only_no(No  auto x) { }
+
+// Mixed: explicit template parameter + abbreviated auto param. The
+// abbreviation pass appends the synth param to the existing
+// TemplateParamList rather than introducing a separate wrapper.
+template<typename T> T mixed(T first, auto second) { return first; }
+
+int main() {
+    plain(42);
+    only_yes(7);     // OK — Yes<int> true.
+    only_no(7);      // filtered — No<int> false.
+    mixed(1, 2.0);   // T=int, __auto=double.
+    return 0;
+}

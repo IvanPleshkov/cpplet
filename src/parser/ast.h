@@ -93,6 +93,12 @@ enum class NodeKind {
     DecltypeExpr,  // `decltype ( Expr )` — Type-shape node, single Expr child.
     SubscriptExpr, // <Expr> `[` <Expr> `]`; two children (callee, index)
     CallExpr,      // <Expr> ArgList
+    ConstrainedAutoType,  // `Concept auto` — an `auto`-typed placeholder
+                   // constrained by a concept name. Children = (NameRef
+                   // concept-name). Acts as `is_type_kind` true in
+                   // param-position; the abbreviated-template pass
+                   // lowers it into a synth'd template parameter and
+                   // a `Concept<__auto_N>` constraint atom.
     LambdaExpr,    // `[captures](params) [-> R] { body }`. Children:
                    //   CaptureList, ParamList, optional return-type Type slot,
                    //   then the body Block (or function-try-block).
