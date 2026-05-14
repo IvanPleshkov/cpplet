@@ -1,0 +1,10 @@
+(Scope Global
+  (Decl Concept Trivial template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)))
+  (Decl Function identity template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)
+      (Scope Function
+        (Decl Variable x)
+        (Scope Block)))))

@@ -119,7 +119,20 @@ public:
             }
         }
 
-        if (!has_unambig_type && !multiple_args && !unambig_trailing) {
+        // Leading-context hint: `requires <NameRef>` introduces a
+        // concept-id constraint — the `<` cannot be a comparison
+        // because the result needs to be a Boolean constraint. This
+        // claim fires *before* binary-op (which is later in the
+        // pipeline) so concept-id forms inside a trailing requires-
+        // clause survive intact.
+        bool unambig_leading = false;
+        if (i > 0) {
+            const Node* before = peek(p, i - 1);
+            if (is_kw(before, KeywordId::Requires)) unambig_leading = true;
+        }
+
+        if (!has_unambig_type && !multiple_args
+            && !unambig_trailing && !unambig_leading) {
             return {};
         }
 

@@ -279,7 +279,9 @@ bool deduce_template_args(const Node& template_decl,
     if (template_decl.kind != NodeKind::TemplateDecl) return false;
     if (template_decl.children.size() < 2) return false;
     const Node& params = *template_decl.children[0];
-    const Node& wrapped = *template_decl.children[1];
+    const Node* wrapped_p = template_wrapped_decl(template_decl);
+    if (!wrapped_p) return false;
+    const Node& wrapped = *wrapped_p;
     if (params.kind != NodeKind::TemplateParamList) return false;
     if (wrapped.kind != NodeKind::FuncDef
         && wrapped.kind != NodeKind::FuncDecl) {
@@ -425,7 +427,9 @@ bool extract_function_template_shape(
     if (template_decl.kind != NodeKind::TemplateDecl) return false;
     if (template_decl.children.size() < 2) return false;
     const Node& params = *template_decl.children[0];
-    const Node& wrapped = *template_decl.children[1];
+    const Node* wrapped_p = template_wrapped_decl(template_decl);
+    if (!wrapped_p) return false;
+    const Node& wrapped = *wrapped_p;
     if (params.kind != NodeKind::TemplateParamList) return false;
     if (wrapped.kind != NodeKind::FuncDef
         && wrapped.kind != NodeKind::FuncDecl) return false;

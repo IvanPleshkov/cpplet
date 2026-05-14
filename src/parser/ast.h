@@ -141,6 +141,9 @@ enum class NodeKind {
                    // Sits inside (or beneath) a TemplateDecl in C++20.
     RequiresExpr,  // `requires (params) { reqs }`. Stored as an opaque Expr-shape.
                    // Children: optional ParenGroup-derived ParamList, then a Block-derived body.
+    RequiresClause, // `requires <constraint-Expr>` — trailing clause on a
+                   // template head or function declarator. Single Expr child.
+                   // Carries C++20 concept constraints into the AST.
     TryStmt,       // `try { body } catch-clause+`. Children = (body-Block, CatchClause+).
                    // Also appears in function-try-block form as the body of a FuncDef.
     CatchClause,   // `catch (T [name]) { body }` or `catch (...) { body }`.
@@ -240,3 +243,10 @@ std::string_view node_kind_name(NodeKind kind);
 // `print_ast`. Unknown values map to `<kw>` / `<punct>`.
 std::string_view keyword_spelling(KeywordId id);
 std::string_view punct_spelling(PunctuatorId id);
+
+// Return the wrapped declaration of a `TemplateDecl`. Skips the
+// optional `RequiresClause` sitting between the TemplateParamList and
+// the wrapped decl (C++20 trailing template-level requires-clause).
+// Returns null when the input is malformed (fewer than 2 children).
+// Callers must check kind: `n.kind == NodeKind::TemplateDecl`.
+const Node* template_wrapped_decl(const Node& template_decl);

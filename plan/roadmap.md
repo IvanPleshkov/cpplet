@@ -154,7 +154,8 @@ multi-session slice, **XL** = month-scale.
 | ❌ | B1 | **Lambdas** (`[capture](params) -> R { body }`, generic lambdas, init-capture) | L | Required for self-hosting; pervasive in modern C++ and std-lib. Synthesises a closure-type, touches parser / scope-builder / overload / codegen. |
 | ❌ | B2 | **Modules** (C++20: `import`, `export`, module units, header units) | XL | Changes the preprocessor phase model. Heavy infrastructure: module interface units, BMIs (or our equivalent), import graph. |
 | ❌ | B3 | **Coroutines** (`co_await`, `co_yield`, `co_return`) | L | Parser + state-machine lowering. Touches type system (promise types). |
-| ❌ | B4 | **Concepts** (`concept`, `requires` clauses + expressions) | L | Integrates into lookup + overload (constrained candidates). Builds on slice-6 SFINAE machinery. |
+| ❌ | B4 | **Concepts** (`concept`, `requires` clauses + expressions) | L | Language mechanism only. Five tiers from scope-binding + remaining parse shapes (trailing `requires`-clause, type-constrained param) through constraint evaluation, simple/compound/type/nested requirements, to subsumption tie-break in the picker. Builds on slice-6 SFINAE machinery (`SubstitutionResult.ok`) and M1 partial-ordering. Tested with synthetic concepts only — std `<concepts>` lives under B4.5. Detailed plan in [`concepts.md`](concepts.md). |
+| ❌ | B4.5 | **Standard concept library** (`<concepts>`, `<type_traits>`) | L | The std layer on top of B4. Skeleton headers exist ([`std/concepts`](../std/concepts), [`std/type_traits`](../std/type_traits)) but both segfault on parse today. Needs: ~25 type-trait intrinsics from [`std/INTRINSICS.md`](../std/INTRINSICS.md) (`__is_integral`, `__is_base_of`, `__is_constructible`, `__is_convertible_to`, …), each as a NodeKind + builtin evaluator; `declval<T>()` special-case (unevaluated `T&&`); parse-cleanliness across the full type_traits header (member-pointer partial specs, cv-propagation, `T C::*`, variadic `is_constructible<T, Args...>`, `T[N]` array specs). No new evaluator engine — B4's machinery handles it once the type-traits substrate parses. |
 | 🟡 | B5 | **Exceptions** (`try`/`catch`/`throw`/`noexcept` spec + operator) | M | Parse + scope-bind landed (`try`/`catch (T [name]) / catch (...)`, `throw expr` / `throw;` rethrow, function-try-block on free functions AND on ctors with mem-init-list; catch param registered in handler scope). Type matching (derived-to-base, cv rules) deferred with runtime. `noexcept(expr)` operator deferred with B6 constexpr. |
 | ❌ | B6 | **Constexpr evaluation** | L | AST-walking interpreter for `int`/`bool`/`char`/`double` constants, control flow, function calls. Unlocks `if constexpr`, `static_assert`, NTTP arithmetic. |
 | ❌ | B7 | **Codegen → WASM** | XL | Nothing today. README's stated goal. The biggest single piece left for any "real compiler" outcome. |
@@ -200,7 +201,7 @@ multi-session slice, **XL** = month-scale.
 | Target | Critical features | Cost band |
 |--------|-------------------|-----------|
 | **Self-hosting cpplet** — parse + compile its own source | B1 (lambdas) + std-lib parse-cleanliness + minimal codegen (B7 trimmed) | 3-6 months |
-| **C++23 parse-only completeness** — accept any valid C++23, ignore semantics for unimplemented bits | B2, B3, B4, B5 + M-series | 2-3 months |
+| **C++23 parse-only completeness** — accept any valid C++23, ignore semantics for unimplemented bits | B2, B3, B4, B4.5, B5 + M-series | 2-3 months |
 | **Academic compiler** — useful for research / experimentation | All of the above + B6 + diagnostics quality | 6-12 months |
 | **Production-quality** | + ABI, perf, real std-lib implementation, linker integration | years |
 
@@ -219,10 +220,14 @@ parentheses.
 5. **M1 specialization** — feature-completes templates.
 6. **B7 codegen MVP** — first end-to-end demo (constexpr ints →
    WASM).
-7. **B4 concepts** (builds on slice-6 SFINAE).
-8. **M2 variadic templates / packs** — needed for `std::tuple` etc.
-9. **B3 coroutines** — niche but cheap once codegen exists.
-10. **B2 modules** — the heaviest infrastructure piece; do it when
+7. **B4 concepts** (builds on slice-6 SFINAE) — language mechanism
+   only, with synthetic test concepts.
+8. **B4.5 standard concept library** — type-trait intrinsics +
+   `declval` + parse-cleanliness of `<type_traits>` so `<concepts>`
+   finally works end-to-end against the real std layer.
+9. **M2 variadic templates / packs** — needed for `std::tuple` etc.
+10. **B3 coroutines** — niche but cheap once codegen exists.
+11. **B2 modules** — the heaviest infrastructure piece; do it when
     everything else justifies the integration cost.
 
 ## Notes on cost realism

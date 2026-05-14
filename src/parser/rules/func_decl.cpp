@@ -81,6 +81,19 @@ public:
                 after_pg += 2;
             }
         }
+        // C++20 trailing `requires <Expr>` clause — only meaningful
+        // when this FuncDecl ultimately sits inside a TemplateDecl,
+        // but the parser accepts it positionally and the wrapping
+        // template-decl + scope-builder enforce semantic validity.
+        std::size_t req_kw_idx = SIZE_MAX;
+        std::size_t req_expr_idx = SIZE_MAX;
+        if (is_kw(peek(p, after_pg), KeywordId::Requires)) {
+            const Node* e = peek(p, after_pg + 1);
+            if (!e || !is_expr_kind(e->kind)) return {};
+            req_kw_idx = after_pg;
+            req_expr_idx = after_pg + 1;
+            after_pg += 2;
+        }
         const Node* term = peek(p, after_pg);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
@@ -93,6 +106,13 @@ public:
         }
         rep->children.push_back(std::move(p.children[i + 1]));
         rep->children.push_back(take_param_list_from(*p.children[i + 2]));
+        if (req_expr_idx != SIZE_MAX) {
+            const Node& kw_n = *peek(p, req_kw_idx);
+            const Node& expr_n = *peek(p, req_expr_idx);
+            auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
+            rc->children.push_back(std::move(p.children[req_expr_idx]));
+            rep->children.push_back(std::move(rc));
+        }
         return {after_pg + 1 - i, std::move(rep)};
     }
 };

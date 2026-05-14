@@ -119,7 +119,12 @@ std::string_view template_name_of(const Node& template_id) {
 void collect_templates(const Node& n,
                         std::unordered_map<std::string_view, const Node*>& out) {
     if (n.kind == NodeKind::TemplateDecl && n.children.size() >= 2) {
-        const Node& wrapped = *n.children[1];
+        const Node* wrapped_p = template_wrapped_decl(n);
+        if (!wrapped_p) {
+            for (const auto& c : n.children) collect_templates(*c, out);
+            return;
+        }
+        const Node& wrapped = *wrapped_p;
         std::string_view nm;
         if (wrapped.kind == NodeKind::FuncDef
             || wrapped.kind == NodeKind::FuncDecl) {
@@ -251,7 +256,9 @@ void scan_for_requests(const Node& n,
 NodePtr synth_template_id(const Node& template_decl,
                            const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping = {}) {
-    const Node& wrapped = *template_decl.children[1];
+    const Node* wrapped_p = template_wrapped_decl(template_decl);
+    if (!wrapped_p) return nullptr;
+    const Node& wrapped = *wrapped_p;
     const Node* tmpl_name_node = nullptr;
     if (wrapped.kind == NodeKind::FuncDef
         || wrapped.kind == NodeKind::FuncDecl) {
@@ -377,7 +384,8 @@ Instance* materialize_one(const Node& template_decl,
     // For a partial spec, the returned spec_mapping holds bindings
     // for the spec's own template parameters (e.g. `T → int` when
     // a `template<T> struct Box<T*>` matched `Box<int*>`).
-    const Node* body_source = template_decl.children[1].get();
+    const Node* body_source = template_wrapped_decl(template_decl);
+    if (!body_source) return nullptr;
     SubstitutionMap effective_mapping = mapping;
     SubstitutionPackMap effective_pack_mapping = pack_mapping;
     SpecMatch spec_match;

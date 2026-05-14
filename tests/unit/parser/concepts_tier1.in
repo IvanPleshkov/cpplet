@@ -1,0 +1,13 @@
+template<typename T> concept Trivial = true;
+
+template<typename T> concept Sized = (sizeof(T) > 0);
+
+template<typename T> requires Trivial<T> T identity(T x) { return x; }
+
+template<typename T> T twice(T x) requires Trivial<T> { return x; }
+
+template<typename T> requires Trivial<T> T fwd(T x) requires Sized<T>;
+
+template<typename T> requires Trivial<T> struct Wrap {
+    T value;
+};

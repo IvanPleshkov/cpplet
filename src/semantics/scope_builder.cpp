@@ -429,6 +429,39 @@ void register_structured_binding(SymbolTable& st, const Node& sbd,
 // general visitor for the wrapped declaration.
 void visit(SymbolTable& st, const Node& node, Scope* current);
 
+// `concept Name = <constraint-Expr> ;` → register a Declaration of
+// DeclKind::Concept under `Name` in `current`. The constraint
+// expression itself is left as a borrowed pointer for the picker's
+// future constraint evaluator. C++20 requires concepts be templated
+// (wrapped by a TemplateDecl); this function handles only the inner
+// shape — the wrapping template-params scope is built by
+// register_template_decl.
+void register_concept_decl(SymbolTable& st, const Node& cd, Scope* parent) {
+    if (cd.children.size() < 2) return;
+    const Node& name_n = *cd.children[0];
+    if (name_n.kind != NodeKind::NameRef) return;
+    const std::string_view nm = name_n.text;
+    if (nm.empty()) return;
+    Declaration* d = st.make_declaration(nm, DeclKind::Concept,
+                                          parent, &cd);
+    d->location = cd.start_loc;
+    d->constraint_expr = cd.children[1].get();
+}
+
+// Pull the trailing `RequiresClause` child off a FuncDecl / FuncDef
+// if the source had a trailing requires-clause on the declarator.
+// Returns the Expr inside the clause, or null. Borrowed pointer into
+// the AST.
+const Node* trailing_requires_of(const Node& wrapped) {
+    if (wrapped.kind != NodeKind::FuncDecl
+        && wrapped.kind != NodeKind::FuncDef) return nullptr;
+    if (wrapped.children.empty()) return nullptr;
+    const Node& last = *wrapped.children.back();
+    if (last.kind != NodeKind::RequiresClause) return nullptr;
+    if (last.children.empty()) return nullptr;
+    return last.children[0].get();
+}
+
 // Helper: pull the (NameRef, TemplateArgList) pair out of a wrapped
 // decl whose name slot is a TemplateId. Returns true on the spec
 // shape; the out-params point into the source AST.
@@ -537,7 +570,22 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         }
     }
 
-    const Node& wrapped = *td.children[1];
+    // Locate the wrapped declaration and any template-level
+    // `requires` clause. TemplateDecl children are:
+    //   [TemplateParamList, RequiresClause?, wrapped-decl]
+    // The middle child is present only when the source had a
+    // `template<...> requires <Expr>` head.
+    std::size_t wrapped_idx = 1;
+    const Node* template_constraint = nullptr;
+    if (td.children.size() >= 3
+        && td.children[1]->kind == NodeKind::RequiresClause) {
+        if (!td.children[1]->children.empty()) {
+            template_constraint = td.children[1]->children[0].get();
+        }
+        wrapped_idx = 2;
+    }
+    if (td.children.size() <= wrapped_idx) return;
+    const Node& wrapped = *td.children[wrapped_idx];
 
     // Detect explicit specialisation: wrapped decl's name slot is a
     // TemplateId. Side-register against the primary template rather
@@ -632,6 +680,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         case NodeKind::FuncDecl:
             if (wrapped.children.size() >= 2) nm = name_of(*wrapped.children[1], st);
             break;
+        case NodeKind::ConceptDecl:
+            if (!wrapped.children.empty()) nm = name_of(*wrapped.children[0], st);
+            break;
         default:
             break;
     }
@@ -642,6 +693,19 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     d->is_template = true;
     d->template_decl_node = &td;
     st.bind_template_decl(&td, d);
+
+    // Wire the constraint expression. Sources of constraints:
+    //   1. Template-level: `template<...> requires <Expr> Decl`
+    //   2. Trailing on declarator: `<Decl> requires <Expr>`
+    //   3. Both — C++20 conjoins via `&&`; for Tier 1 the
+    //      evaluator is a stub so we record whichever is present,
+    //      preferring the template-level. Tier 2 will synthesise
+    //      the conjunction when both apply.
+    if (template_constraint) {
+        d->constraint_expr = template_constraint;
+    } else if (const Node* tr = trailing_requires_of(wrapped)) {
+        d->constraint_expr = tr;
+    }
     if (d->introduced_scope) {
         Scope* inner = d->introduced_scope;
         if (inner->parent && inner->parent != tparam_scope) {
@@ -708,6 +772,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             return;
         case NodeKind::TemplateDecl:
             register_template_decl(st, node, current);
+            return;
+        case NodeKind::ConceptDecl:
+            register_concept_decl(st, node, current);
             return;
         case NodeKind::DeclModifierList: {
             // Modifier-prefixed declaration: dispatch to the wrapped

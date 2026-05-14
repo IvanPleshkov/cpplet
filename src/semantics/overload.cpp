@@ -489,8 +489,9 @@ int rank_template_candidate(const Declaration& cand,
     if (!cand.template_decl_node) return kRankIncompat;
     const Node& template_decl = *cand.template_decl_node;
     if (template_decl.kind != NodeKind::TemplateDecl) return kRankIncompat;
-    if (template_decl.children.size() < 2) return kRankIncompat;
-    const Node& wrapped = *template_decl.children[1];
+    const Node* wrapped_p = template_wrapped_decl(template_decl);
+    if (!wrapped_p) return kRankIncompat;
+    const Node& wrapped = *wrapped_p;
     if (wrapped.kind != NodeKind::FuncDef
         && wrapped.kind != NodeKind::FuncDecl) return kRankIncompat;
     if (wrapped.children.size() < 3) return kRankIncompat;

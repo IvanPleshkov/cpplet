@@ -89,6 +89,15 @@ struct Declaration {
     // set, `type_slot_of` returns it in preference to the ast_node
     // path. The Declaration owns this storage.
     std::unique_ptr<Node> synthesized_type;
+
+    // C++20 concepts: the constraint expression attached to a
+    // templated declaration. Source-side this is the contents of a
+    // trailing `requires …` clause, either after the
+    // TemplateParamList or after the function declarator (the two
+    // are conjoined when both are present). Null for unconstrained
+    // declarations. Borrowed pointer into the AST owned by the
+    // wrapping TemplateDecl / FuncDecl / FuncDef.
+    const Node* constraint_expr = nullptr;
 };
 
 const char* decl_kind_name(DeclKind kind);

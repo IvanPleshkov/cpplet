@@ -152,8 +152,12 @@ public:
     }
 };
 
-// `[TemplateParamList, decl]` → TemplateDecl(params, decl). Runs at
-// the top-level declaration cluster after the inner decl has formed.
+// `[TemplateParamList, [requires, Expr]?, decl]` → TemplateDecl. Runs
+// at the top-level declaration cluster after the inner decl has
+// formed. The optional `requires <Expr>` clause folds into a
+// RequiresClause node and sits between the params and the decl, so
+// TemplateDecl carries either (TemplateParamList, decl) or
+// (TemplateParamList, RequiresClause, decl).
 class TemplateDeclRule : public Rule {
 public:
     std::string_view name() const override { return "template-decl"; }
@@ -163,8 +167,24 @@ public:
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::ClassBody) return {};
         const Node* pl = peek(p, i);
-        const Node* dec = peek(p, i + 1);
         if (!pl || pl->kind != NodeKind::TemplateParamList) return {};
+
+        // Optional trailing `requires <Expr>` clause between the
+        // TemplateParamList and the wrapped decl. The Expr has
+        // already folded by the time the late-cluster template-decl
+        // rule fires.
+        std::size_t dec_idx = i + 1;
+        std::size_t req_kw_idx = SIZE_MAX;
+        std::size_t req_expr_idx = SIZE_MAX;
+        if (is_kw(peek(p, dec_idx), KeywordId::Requires)) {
+            const Node* e = peek(p, dec_idx + 1);
+            if (!e || !is_expr_kind(e->kind)) return {};
+            req_kw_idx = dec_idx;
+            req_expr_idx = dec_idx + 1;
+            dec_idx += 2;
+        }
+
+        const Node* dec = peek(p, dec_idx);
         if (!dec) return {};
         if (dec->kind != NodeKind::ClassDecl
             && dec->kind != NodeKind::FuncDecl
@@ -178,8 +198,15 @@ public:
         }
         auto rep = fresh(NodeKind::TemplateDecl, *pl, *dec);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {2, std::move(rep)};
+        if (req_expr_idx != SIZE_MAX) {
+            const Node& kw_n = *peek(p, req_kw_idx);
+            const Node& expr_n = *peek(p, req_expr_idx);
+            auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
+            rc->children.push_back(std::move(p.children[req_expr_idx]));
+            rep->children.push_back(std::move(rc));
+        }
+        rep->children.push_back(std::move(p.children[dec_idx]));
+        return {dec_idx + 1 - i, std::move(rep)};
     }
 };
 

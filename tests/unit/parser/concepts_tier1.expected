@@ -1,0 +1,93 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef Trivial)
+      (BoolLit true)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef Sized)
+      (ParenExpr
+        (BinaryOp >
+          (SizeofExpr
+            (NameRef T))
+          (IntegerLit 0)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (RequiresClause
+      (TemplateId
+        (NameRef Trivial)
+        (TemplateArgList
+          (NameRef T))))
+    (FuncDef
+      (NameRef T)
+      (NameRef identity)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (NameRef T)
+      (NameRef twice)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))
+      (RequiresClause
+        (TemplateId
+          (NameRef Trivial)
+          (TemplateArgList
+            (NameRef T))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (RequiresClause
+      (TemplateId
+        (NameRef Trivial)
+        (TemplateArgList
+          (NameRef T))))
+    (FuncDecl
+      (NameRef T)
+      (NameRef fwd)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (RequiresClause
+        (TemplateId
+          (NameRef Sized)
+          (TemplateArgList
+            (NameRef T))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (RequiresClause
+      (TemplateId
+        (NameRef Trivial)
+        (TemplateArgList
+          (NameRef T))))
+    (ClassDecl struct
+      (NameRef Wrap)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef value))))))

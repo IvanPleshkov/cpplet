@@ -99,6 +99,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::UsingDirective: return "UsingDirective";
         case NodeKind::ConceptDecl:    return "ConceptDecl";
         case NodeKind::RequiresExpr:   return "RequiresExpr";
+        case NodeKind::RequiresClause: return "RequiresClause";
         case NodeKind::TryStmt:        return "TryStmt";
         case NodeKind::CatchClause:    return "CatchClause";
         case NodeKind::ThrowExpr:      return "ThrowExpr";
@@ -519,4 +520,15 @@ void dump(const Node& n, std::ostream& out, int indent) {
 void print_ast(const Node& node, std::ostream& out) {
     dump(node, out, 0);
     out << '\n';
+}
+
+const Node* template_wrapped_decl(const Node& template_decl) {
+    if (template_decl.children.size() < 2) return nullptr;
+    std::size_t idx = 1;
+    if (template_decl.children.size() >= 3
+        && template_decl.children[1]->kind == NodeKind::RequiresClause) {
+        idx = 2;
+    }
+    if (idx >= template_decl.children.size()) return nullptr;
+    return template_decl.children[idx].get();
 }

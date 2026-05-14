@@ -61,6 +61,19 @@ public:
                 after_pg += 2;
             }
         }
+        // C++20 trailing `requires <Expr>` clause sits between the
+        // declarator and the body. Absorbed positionally; the
+        // wrapping TemplateDecl + scope-builder enforce semantic
+        // validity (only meaningful for templated functions).
+        std::size_t req_kw_idx = SIZE_MAX;
+        std::size_t req_expr_idx = SIZE_MAX;
+        if (is_kw(peek(p, after_pg), KeywordId::Requires)) {
+            const Node* e = peek(p, after_pg + 1);
+            if (!e || !is_expr_kind(e->kind)) return {};
+            req_kw_idx = after_pg;
+            req_expr_idx = after_pg + 1;
+            after_pg += 2;
+        }
         const Node* b = peek(p, after_pg);
         // Body is normally a Block, but a function-try-block puts a
         // `try { … } catch (…) { … }` directly in the body slot.
@@ -76,6 +89,13 @@ public:
         rep->children.push_back(std::move(p.children[i + 1]));
         rep->children.push_back(take_param_list_from(*p.children[i + 2]));
         rep->children.push_back(std::move(p.children[after_pg]));
+        if (req_expr_idx != SIZE_MAX) {
+            const Node& kw_n = *peek(p, req_kw_idx);
+            const Node& expr_n = *peek(p, req_expr_idx);
+            auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
+            rc->children.push_back(std::move(p.children[req_expr_idx]));
+            rep->children.push_back(std::move(rc));
+        }
         return {after_pg + 1 - i, std::move(rep)};
     }
 };

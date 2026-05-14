@@ -1,0 +1,3 @@
+template<typename T> concept Trivial = true;
+
+template<typename T> requires Trivial<T> T identity(T x) { return x; }
