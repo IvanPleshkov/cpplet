@@ -66,6 +66,57 @@ LambdaParts inspect_lambda(Node& le) {
     return out;
 }
 
+// Build a closure-class capture field for one Capture node.
+// Layout matches a VarDecl: (Type, Name [, Init]).
+//
+//   plain `[x]`              → (auto, x)                 — type filled
+//                                                          post-build_scopes
+//   by-ref `[&x]`            → (ReferenceType(auto), x)  — type filled
+//                                                          post-build_scopes
+//   init `[v = expr]`        → (auto, v, expr)           — M5 resolves auto
+//   by-ref init `[&v = ex]`  → (ReferenceType(auto), v, ex)
+//   `[this]`                 → skipped (this-capture lives implicitly)
+NodePtr build_capture_field(const Node& cap, std::string_view /*class_name*/) {
+    if (cap.keyword_id == KeywordId::This) return nullptr;
+    if (cap.children.empty()) return nullptr;
+    const Node& name_n = *cap.children[0];
+    if (name_n.kind != NodeKind::NameRef) return nullptr;
+
+    auto type_node = std::make_unique<Node>();
+    type_node->kind = NodeKind::BuiltinType;
+    type_node->keyword_id = KeywordId::Auto;
+    type_node->start_loc = cap.start_loc;
+    type_node->end_loc = cap.end_loc;
+
+    NodePtr type_slot;
+    if (cap.is_pack) {
+        // by-ref capture — wrap the auto in a ReferenceType so the
+        // post-resolution pass can splice the inferred outer-type
+        // inside while keeping the surrounding `&`.
+        auto rt = std::make_unique<Node>();
+        rt->kind = NodeKind::ReferenceType;
+        rt->start_loc = cap.start_loc;
+        rt->end_loc = cap.end_loc;
+        rt->children.push_back(std::move(type_node));
+        type_slot = std::move(rt);
+    } else {
+        type_slot = std::move(type_node);
+    }
+
+    auto vd = std::make_unique<Node>();
+    vd->kind = NodeKind::VarDecl;
+    vd->start_loc = cap.start_loc;
+    vd->end_loc = cap.end_loc;
+    vd->children.push_back(std::move(type_slot));
+    vd->children.push_back(deep_copy(name_n));
+    if (cap.children.size() >= 2) {
+        // init-capture — copy the init expression. M5 will resolve
+        // the auto from this initialiser.
+        vd->children.push_back(deep_copy(*cap.children[1]));
+    }
+    return vd;
+}
+
 NodePtr build_closure_class(Node& le, std::string_view class_name,
                               SymbolTable& st) {
     LambdaParts parts = inspect_lambda(le);
@@ -85,13 +136,41 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     fd->children.push_back(deep_copy(*parts.param_list));
     fd->children.push_back(deep_copy(*parts.body));
 
-    // ClassBody holding the operator().
+    // ClassBody — capture fields first so the body's lookup of a
+    // captured name finds the member before the param-list (params
+    // shadow captures, matching the standard).
     auto body = std::make_unique<Node>();
     body->kind = NodeKind::ClassBody;
     body->keyword_id = KeywordId::Struct;
     body->start_loc = le.start_loc;
     body->end_loc = le.end_loc;
-    body->children.push_back(std::move(fd));
+    if (!le.children.empty()
+        && le.children[0]->kind == NodeKind::CaptureList) {
+        for (const auto& cap_ptr : le.children[0]->children) {
+            if (NodePtr field = build_capture_field(*cap_ptr, class_name)) {
+                body->children.push_back(std::move(field));
+            }
+        }
+    }
+    // C++23 `static` call operator (P1169): wrap the FuncDef in a
+    // DeclModifierList carrying the `static` keyword so scope-builder
+    // registers `operator()` as a static member function.
+    if (le.keyword_id == KeywordId::Static) {
+        auto mod_list = std::make_unique<Node>();
+        mod_list->kind = NodeKind::DeclModifierList;
+        mod_list->start_loc = le.start_loc;
+        mod_list->end_loc = le.end_loc;
+        auto kw = std::make_unique<Node>();
+        kw->kind = NodeKind::TokenKw;
+        kw->keyword_id = KeywordId::Static;
+        kw->start_loc = le.start_loc;
+        kw->end_loc = le.end_loc;
+        mod_list->children.push_back(std::move(kw));
+        mod_list->children.push_back(std::move(fd));
+        body->children.push_back(std::move(mod_list));
+    } else {
+        body->children.push_back(std::move(fd));
+    }
 
     // ClassDecl with synthesised name.
     auto cd = std::make_unique<Node>();

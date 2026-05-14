@@ -17,4 +17,6 @@
         (Scope Function
           (Decl Variable x)
           (Scope Block
-            (Decl Variable local)))))))
+            (Decl Variable local))))
+      (Decl Variable a)
+      (Decl Variable b))))

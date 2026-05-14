@@ -33,10 +33,42 @@ public:
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
 
         std::size_t body_idx = i + 2;
-        // Optional `mutable` specifier — absorbed and discarded.
-        if (is_kw(peek(p, body_idx), KeywordId::Mutable)) {
+        bool is_static = false;
+        // Optional `mutable` / `static` / `constexpr` / `consteval`
+        // specifiers between the param list and the (optional)
+        // trailing return type. `static` is C++23 (P1169); it
+        // promotes `operator()` to a static call operator and the
+        // standard disallows captures alongside it, but we don't
+        // enforce that. Other specifiers are absorbed for parse-only
+        // semantics. Order is fluid; iterate.
+        auto eat_specifier = [&]() -> bool {
+            const Node* spec = peek(p, body_idx);
+            if (is_kw(spec, KeywordId::Mutable)
+                || is_kw(spec, KeywordId::Constexpr)
+                || is_kw(spec, KeywordId::Consteval)) {
+                ++body_idx;
+                return true;
+            }
+            if (is_kw(spec, KeywordId::Static)) {
+                is_static = true;
+                ++body_idx;
+                return true;
+            }
+            return false;
+        };
+        while (eat_specifier()) {}
+        // Optional `noexcept` / `noexcept(expr)` — same role on a
+        // lambda as on a regular function. Absorbed.
+        if (is_kw(peek(p, body_idx), KeywordId::Noexcept)) {
             ++body_idx;
+            const Node* maybe_paren = peek(p, body_idx);
+            if (maybe_paren && (maybe_paren->kind == NodeKind::ParenGroup
+                                 || maybe_paren->kind == NodeKind::ParenExpr)) {
+                ++body_idx;
+            }
         }
+        // Specifiers may follow `noexcept` too (some orderings exist).
+        while (eat_specifier()) {}
         // Optional trailing return type `-> Type`.
         std::size_t ret_idx = SIZE_MAX;
         if (is_punct(peek(p, body_idx), PunctuatorId::Arrow)) {
@@ -120,6 +152,32 @@ public:
                 cap->children.push_back(deep_copy(*x->children[0]));
                 cap->children.push_back(deep_copy(*x->children[1]));
                 ++k;
+            } else if (x->kind == NodeKind::BinaryOp
+                       && x->punct_id == PunctuatorId::Assign
+                       && x->children.size() == 2
+                       && x->children[0]->kind == NodeKind::UnaryOp
+                       && x->children[0]->punct_id == PunctuatorId::Amp
+                       && x->children[0]->children.size() == 1
+                       && x->children[0]->children[0]->kind == NodeKind::NameRef) {
+                // By-ref init-capture `&a = expr`. Parser folds the
+                // `&` into a UnaryOp before lambda-expr fires; we
+                // unfold both layers to mark this capture as by-ref
+                // and record its name + init.
+                cap->is_pack = true;   // by-ref marker
+                cap->children.push_back(
+                    deep_copy(*x->children[0]->children[0]));
+                cap->children.push_back(deep_copy(*x->children[1]));
+                ++k;
+            } else if (x->kind == NodeKind::UnaryOp
+                       && x->punct_id == PunctuatorId::Amp
+                       && x->children.size() == 1
+                       && x->children[0]->kind == NodeKind::NameRef) {
+                // Bare by-ref capture `&a` (no init). Parser folds
+                // `&a` into a unary-and expression before lambda-expr
+                // sees the shape — unwrap and mark by-ref.
+                cap->is_pack = true;
+                cap->children.push_back(deep_copy(*x->children[0]));
+                ++k;
             } else {
                 return {};
             }
@@ -132,6 +190,10 @@ public:
         NodePtr param_list = take_param_list_from(*p.children[i + 1]);
 
         auto rep = fresh(NodeKind::LambdaExpr, *bg, *body);
+        // Record `static` (C++23 P1169) on the LambdaExpr so
+        // `lower_lambdas` knows to mark the synth `operator()` as a
+        // static call operator.
+        if (is_static) rep->keyword_id = KeywordId::Static;
         rep->children.push_back(std::move(capture_list));
         rep->children.push_back(std::move(param_list));
         if (ret_idx != SIZE_MAX) {

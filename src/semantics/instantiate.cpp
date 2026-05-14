@@ -253,8 +253,48 @@ void scan_for_requests(const Node& n,
 // deep-copies of the deduced types; the template name is taken from
 // the wrapped declaration's NameRef (start_loc inherited so the
 // canonical-spelling helper's source-location heuristic stays sane).
+// Pretty-print an OperatorName as `operator+`, `operator()` etc.
+// Mirrors the table in scope_builder.cpp; kept local so the
+// canonical-name builder doesn't pull in scope_builder.
+std::string spell_operator_name(const Node& op) {
+    if (op.keyword_id == KeywordId::New) return "operator new";
+    if (op.keyword_id == KeywordId::Delete) return "operator delete";
+    std::string out = "operator";
+    switch (op.punct_id) {
+        case PunctuatorId::LeftParen:   return out + "()";
+        case PunctuatorId::LeftBracket: return out + "[]";
+        case PunctuatorId::Plus:        return out + "+";
+        case PunctuatorId::Minus:       return out + "-";
+        case PunctuatorId::Star:        return out + "*";
+        case PunctuatorId::Slash:       return out + "/";
+        case PunctuatorId::Percent:     return out + "%";
+        case PunctuatorId::Amp:         return out + "&";
+        case PunctuatorId::Pipe:        return out + "|";
+        case PunctuatorId::Caret:       return out + "^";
+        case PunctuatorId::Tilde:       return out + "~";
+        case PunctuatorId::LogicalNot:  return out + "!";
+        case PunctuatorId::Assign:      return out + "=";
+        case PunctuatorId::Less:        return out + "<";
+        case PunctuatorId::Greater:     return out + ">";
+        case PunctuatorId::Equal:       return out + "==";
+        case PunctuatorId::NotEqual:    return out + "!=";
+        case PunctuatorId::LessEqual:   return out + "<=";
+        case PunctuatorId::GreaterEqual:return out + ">=";
+        case PunctuatorId::LogicalAnd:  return out + "&&";
+        case PunctuatorId::LogicalOr:   return out + "||";
+        case PunctuatorId::LeftShift:   return out + "<<";
+        case PunctuatorId::RightShift:  return out + ">>";
+        case PunctuatorId::Arrow:       return out + "->";
+        case PunctuatorId::PlusPlus:    return out + "++";
+        case PunctuatorId::MinusMinus:  return out + "--";
+        case PunctuatorId::Comma:       return out + ",";
+        default: return out;
+    }
+}
+
 NodePtr synth_template_id(const Node& template_decl,
                            const SubstitutionMap& mapping,
+                           SymbolTable& st,
                            const SubstitutionPackMap& pack_mapping = {}) {
     const Node* wrapped_p = template_wrapped_decl(template_decl);
     if (!wrapped_p) return nullptr;
@@ -262,9 +302,12 @@ NodePtr synth_template_id(const Node& template_decl,
     const Node* tmpl_name_node = nullptr;
     if (wrapped.kind == NodeKind::FuncDef
         || wrapped.kind == NodeKind::FuncDecl) {
-        if (wrapped.children.size() >= 2
-            && wrapped.children[1]->kind == NodeKind::NameRef) {
-            tmpl_name_node = wrapped.children[1].get();
+        if (wrapped.children.size() >= 2) {
+            const Node& name_slot = *wrapped.children[1];
+            if (name_slot.kind == NodeKind::NameRef
+                || name_slot.kind == NodeKind::OperatorName) {
+                tmpl_name_node = &name_slot;
+            }
         }
     } else if (wrapped.kind == NodeKind::ClassDecl) {
         if (!wrapped.children.empty()
@@ -281,7 +324,14 @@ NodePtr synth_template_id(const Node& template_decl,
 
     auto head = std::make_unique<Node>();
     head->kind = NodeKind::NameRef;
-    head->text = tmpl_name_node->text;
+    if (tmpl_name_node->kind == NodeKind::OperatorName) {
+        // OperatorName has no text — synthesise the canonical
+        // `operator<…>` spelling so the instance's canonical name
+        // (and the instance dump) is readable.
+        head->text = st.intern(spell_operator_name(*tmpl_name_node));
+    } else {
+        head->text = tmpl_name_node->text;
+    }
     head->start_loc = tmpl_name_node->start_loc;
     head->end_loc = tmpl_name_node->end_loc;
     tid->children.push_back(std::move(head));
@@ -365,7 +415,7 @@ Instance* materialize_one(const Node& template_decl,
     // Compute canonical name via a synthesised TemplateId mirror of
     // the mapping so naming is stable regardless of whether the
     // request came from an explicit `f<T>` or implicit deduction.
-    NodePtr synth = synth_template_id(template_decl, mapping, pack_mapping);
+    NodePtr synth = synth_template_id(template_decl, mapping, st, pack_mapping);
     if (!synth) return nullptr;
     std::string canonical;
     spell(*synth, canonical);
@@ -536,9 +586,12 @@ Instance* materialize_one(const Node& template_decl,
         Node& slot = *inst->tree->children[idx];
         if (slot.kind == NodeKind::NameRef) {
             slot.text = std::string_view(inst->name);
-        } else if (slot.kind == NodeKind::TemplateId) {
-            // Replace the TemplateId with a fresh NameRef carrying
-            // the canonical name.
+        } else if (slot.kind == NodeKind::TemplateId
+                    || slot.kind == NodeKind::OperatorName) {
+            // Replace the original name (TemplateId for class
+            // partial-spec heads, OperatorName for generic-lambda
+            // `operator()`) with a fresh NameRef carrying the
+            // canonical instance name.
             auto fresh_name = std::make_unique<Node>();
             fresh_name->kind = NodeKind::NameRef;
             fresh_name->text = std::string_view(inst->name);

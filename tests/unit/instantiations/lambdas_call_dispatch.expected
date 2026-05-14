@@ -14,6 +14,25 @@
             (BinaryOp +
               (NameRef x)
               (IntegerLit 1)))))))
+  (ClassDecl struct
+    (NameRef __lambda_1)
+    (ClassBody struct
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam typename
+            (NameRef __auto_0 dependent)))
+        (FuncDef
+          (BuiltinType auto)
+          (OperatorName operator())
+          (ParamList
+            (ParamDecl
+              (NameRef __auto_0 dependent)
+              (NameRef y)))
+          (Block
+            (ReturnStmt
+              (BinaryOp *
+                (NameRef y)
+                (IntegerLit 2))))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -33,9 +52,50 @@
               (BinaryOp +
                 (NameRef x)
                 (IntegerLit 1))))))
-      (ReturnStmt
-        (CallExpr -> operator()@8:14
-          (NameRef f -> operator()@8:14)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (CallExpr -> operator()@4:14
+          (NameRef f -> operator()@4:14)
           (ArgList
-            (IntegerLit 5)))))))
+            (IntegerLit 5))))
+      (VarDecl
+        (NameRef __lambda_1)
+        (NameRef g)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (BuiltinType auto)
+              (NameRef y)))
+          (Block
+            (ReturnStmt
+              (BinaryOp *
+                (NameRef y)
+                (IntegerLit 2))))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (CallExpr -> operator()<int>@11:14
+          (NameRef g -> operator()<int>@11:14)
+          (ArgList
+            (IntegerLit 3))))
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef a)
+          (NameRef b))))))
+
+== Instance: operator()<int> ==
+(FuncDef
+  (BuiltinType auto)
+  (NameRef operator()<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef y)))
+  (Block
+    (ReturnStmt
+      (BinaryOp *
+        (NameRef y)
+        (IntegerLit 2)))))
 

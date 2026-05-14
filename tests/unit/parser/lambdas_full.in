@@ -1,0 +1,24 @@
+int x = 0;
+
+int main() {
+    int a = 1;
+    int b = 2;
+
+    // All capture shapes:
+    auto by_value      = [a, b]() { return a + b; };
+    auto by_ref        = [&a, &b]() { return a * b; };
+    auto init_cap      = [v = a + 10]() { return v; };
+    auto by_ref_init   = [&r = x]() { return r; };
+    auto mixed         = [a, &b]() { return a + b; };
+    auto default_val   = [=]() { return a + b; };
+    auto default_ref   = [&]() { return a + b; };
+
+    // Specifier combos:
+    auto with_mutable  = [a]() mutable { return a; };
+    auto with_noexcept = [a]() noexcept { return a; };
+    auto with_constexpr= [a]() constexpr { return a; };
+    auto with_explicit = []() -> int { return 0; };
+    auto generic       = [](auto y) { return y; };
+
+    return 0;
+}

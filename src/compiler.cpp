@@ -6,6 +6,7 @@
 #include "parser/parser.h"
 #include "preprocessor/preprocessor.h"
 #include "semantics/abbreviated_templates.h"
+#include "semantics/bind_capture_types.h"
 #include "semantics/instantiate.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
@@ -550,6 +551,7 @@ int Compiler::dump_symbols() {
     lower_lambdas(st, *root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
+    bind_capture_types(st, *root);
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -582,6 +584,7 @@ int Compiler::dump_resolved_ast() {
     lower_lambdas(st, *root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
+    bind_capture_types(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
     InstanceRegistry registry;
@@ -625,6 +628,7 @@ int Compiler::dump_instantiations() {
     lower_lambdas(st, *root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
+    bind_capture_types(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
 
@@ -669,6 +673,7 @@ int Compiler::dump_instance_symbols() {
     lower_lambdas(st, *root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
+    bind_capture_types(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
 

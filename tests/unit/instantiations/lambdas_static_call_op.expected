@@ -1,0 +1,80 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (FuncDef
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (IntegerLit 1))))))
+  (ClassDecl struct
+    (NameRef __lambda_1)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDef
+          (BuiltinType int)
+          (OperatorName operator())
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 2)))))))
+  (ClassDecl struct
+    (NameRef __lambda_2)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDef
+          (BuiltinType int)
+          (OperatorName operator())
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 3)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef __lambda_0)
+        (NameRef plain)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 1)))))
+      (VarDecl
+        (NameRef __lambda_1)
+        (NameRef stat)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 2)))))
+      (VarDecl
+        (NameRef __lambda_2)
+        (NameRef mixed)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 3)))))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (CallExpr -> operator()@5:19
+              (NameRef plain -> operator()@5:19)
+              (ArgList))
+            (CallExpr -> operator()@6:19
+              (NameRef stat -> operator()@6:19)
+              (ArgList)))
+          (CallExpr -> operator()@7:19
+            (NameRef mixed -> operator()@7:19)
+            (ArgList)))))))
+

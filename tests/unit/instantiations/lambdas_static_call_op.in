@@ -1,0 +1,9 @@
+// C++23 P1169 — `static operator()` on lambdas. The synth closure
+// class gets a static call operator (wrapped in `DeclModifierList(static)`);
+// the call dispatch path is identical to non-static.
+int main() {
+    auto plain  = []()  { return 1; };
+    auto stat   = []() static { return 2; };
+    auto mixed  = []() static mutable { return 3; };
+    return plain() + stat() + mixed();
+}

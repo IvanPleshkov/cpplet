@@ -509,7 +509,10 @@ void dump(const Node& n, std::ostream& out, int indent) {
     // Slice-2 dependent-name marker — rendered after the kind-specific
     // payload (e.g. `(NameRef T dependent)`).
     if (n.is_dependent) out << " dependent";
-    if (n.is_pack) out << " pack";
+    // `is_pack` on Capture nodes is repurposed as a by-ref marker
+    // (rendered above as " &"); don't print the generic " pack" chip
+    // for that case to avoid the duplicate "& pack" suffix.
+    if (n.is_pack && n.kind != NodeKind::Capture) out << " pack";
     // Slice-5 overload-resolution marker — `-> name@line:col` chip on
     // callee NameRefs / QualifiedNames that the overload pass tied
     // to a specific Declaration. The `@line:col` disambiguates when

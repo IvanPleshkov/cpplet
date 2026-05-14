@@ -1,0 +1,168 @@
+(Root
+  (VarDecl
+    (BuiltinType int)
+    (NameRef x)
+    (IntegerLit 0))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 1))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (IntegerLit 2))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef by_value)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef a))
+            (Capture
+              (NameRef b)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef by_ref)
+        (LambdaExpr
+          (CaptureList
+            (Capture &
+              (NameRef a))
+            (Capture &
+              (NameRef b)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp *
+                (NameRef a)
+                (NameRef b))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef init_cap)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef v)
+              (BinaryOp +
+                (NameRef a)
+                (IntegerLit 10))))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef v)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef by_ref_init)
+        (LambdaExpr
+          (CaptureList
+            (Capture &
+              (NameRef r)
+              (NameRef x)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef r)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef mixed)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef a))
+            (Capture &
+              (NameRef b)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef default_val)
+        (LambdaExpr
+          (CaptureList =)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef default_ref)
+        (LambdaExpr
+          (CaptureList &)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef with_mutable)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef a)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef a)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef with_noexcept)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef a)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef a)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef with_constexpr)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef a)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef a)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef with_explicit)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList)
+          (BuiltinType int)
+          (Block
+            (ReturnStmt
+              (IntegerLit 0)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef generic)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (BuiltinType auto)
+              (NameRef y)))
+          (Block
+            (ReturnStmt
+              (NameRef y)))))
+      (ReturnStmt
+        (IntegerLit 0)))))
