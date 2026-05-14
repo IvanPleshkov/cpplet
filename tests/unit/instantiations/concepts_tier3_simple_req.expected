@@ -1,0 +1,76 @@
+(Root
+  (ClassDecl struct
+    (NameRef WithInner)
+    (ClassBody struct
+      (ClassDecl struct
+        (NameRef value_type)
+        (ClassBody struct))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef HasInner)
+      (RequiresExpr
+        (Block
+          (TokenKw typename)
+          (ExprStmt
+            (QualifiedName
+              (NameRef T dependent)
+              (NameRef value_type)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef HasInner)
+        (TemplateArgList
+          (NameRef T dependent))))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef pick)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef WithInner)
+        (NameRef w))
+      (VarDecl
+        (NameRef WithInner)
+        (NameRef a)
+        (CallExpr -> pick<WithInner>@7:43
+          (NameRef pick -> pick<WithInner>@7:43)
+          (ArgList
+            (NameRef w))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (CallExpr
+          (NameRef pick)
+          (ArgList
+            (IntegerLit 7))))
+      (ReturnStmt
+        (NameRef b)))))
+
+== Instance: pick<WithInner> ==
+(FuncDef
+  (NameRef WithInner)
+  (NameRef pick<WithInner>)
+  (ParamList
+    (ParamDecl
+      (NameRef WithInner)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+

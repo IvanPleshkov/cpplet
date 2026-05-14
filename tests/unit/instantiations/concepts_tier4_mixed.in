@@ -1,0 +1,23 @@
+struct Box { struct value_type {}; };
+
+template<typename T> concept Yes = true;
+
+// Mixed requires-body: simple + type + nested + compound. All four
+// shapes must evaluate cleanly side-by-side for the constraint to
+// pass. For T = Box: simple `T x;` substitutes ok, type req
+// `typename T::value_type;` resolves to Box::value_type (Type-
+// shaped), nested `requires Yes<T>;` evaluates to true, compound
+// `{ x } -> Yes;` substitutes the expression cleanly.
+template<typename T> concept Everything = requires(T x) {
+    x;
+    typename T::value_type;
+    requires Yes<T>;
+    { x } -> Yes;
+};
+
+template<typename T> requires Everything<T> T pass(T x) { return x; }
+
+int main() {
+    Box b;
+    return pass(b), 0;
+}

@@ -1,0 +1,93 @@
+(Root
+  (ClassDecl struct
+    (NameRef Box)
+    (ClassBody struct
+      (ClassDecl struct
+        (NameRef value_type)
+        (ClassBody struct))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef Yes)
+      (BoolLit true)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef Everything)
+      (RequiresExpr
+        (ParenGroup
+          (ParamList
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef x))))
+        (Block
+          (ExprStmt
+            (NameRef x))
+          (TokenKw typename)
+          (ExprStmt
+            (QualifiedName
+              (NameRef T dependent)
+              (NameRef value_type)))
+          (TokenKw requires)
+          (ExprStmt
+            (TemplateId
+              (NameRef Yes)
+              (TemplateArgList
+                (NameRef T dependent))))
+          (Block
+            (NameRef x))
+          (TokenPunct ->)
+          (ExprStmt
+            (NameRef Yes))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef Everything)
+        (TemplateArgList
+          (NameRef T dependent))))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef pass)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Box)
+        (NameRef b))
+      (TokenKw return)
+      (CallExpr -> pass<Box>@18:45
+        (NameRef pass -> pass<Box>@18:45)
+        (ArgList
+          (NameRef b)))
+      (TokenPunct ,)
+      (ExprStmt
+        (IntegerLit 0)))))
+
+== Instance: pass<Box> ==
+(FuncDef
+  (NameRef Box)
+  (NameRef pass<Box>)
+  (ParamList
+    (ParamDecl
+      (NameRef Box)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+

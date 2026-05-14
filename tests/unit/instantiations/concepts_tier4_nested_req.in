@@ -1,0 +1,16 @@
+template<typename T> concept Yes = true;
+template<typename T> concept No  = false;
+
+// Nested requirement: `requires <bool-expr>;` inside a requires-body
+// recurses through the constraint evaluator on the inner expression.
+template<typename T> concept OkBox  = requires { requires Yes<T>; };
+template<typename T> concept BadBox = requires { requires No<T>; };
+
+template<typename T> requires OkBox<T>  T good(T x) { return x; }
+template<typename T> requires BadBox<T> T bad(T x)  { return x; }
+
+int main() {
+    int a = good(1);   // OkBox<int>: requires Yes<int> = true
+    int b = bad(1);    // BadBox<int>: requires No<int> = false → filtered
+    return a + b;
+}

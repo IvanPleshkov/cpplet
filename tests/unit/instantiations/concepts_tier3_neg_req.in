@@ -1,0 +1,12 @@
+template<typename T> concept HasInner = requires {
+    typename T::value_type;
+};
+
+// `!HasInner<int>` should evaluate to true since int has no
+// ::value_type. The per-atom evaluator must isolate the requires-
+// expr failure so the surrounding negation flips it cleanly.
+template<typename T> requires (!HasInner<T>) T plain(T x) { return x; }
+
+int main() {
+    return plain(42);
+}

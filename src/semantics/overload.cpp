@@ -512,16 +512,17 @@ int rank_template_candidate(const Declaration& cand,
     }
 
     // C++20 concepts: if the candidate has a constraint expression,
-    // substitute the deduced mapping into it and evaluate. Failed
-    // constraints (or substitution failures inside the constraint)
-    // SFINAE the candidate out of the overload set.
+    // evaluate it against the deduced mapping. The evaluator
+    // substitutes per-atom, so a failing sub-expression inside a
+    // disjunction or negation doesn't kill the whole constraint
+    // unnecessarily. SFINAE-style: unsatisfied → drop the candidate
+    // (kRankIncompat), no hard error.
     if (cand.constraint_expr) {
-        SubstitutionResult csub = substitute(*cand.constraint_expr,
-                                              out_mapping, out_pack_mapping);
-        if (!csub.ok || !csub.tree) return kRankIncompat;
-        ConstraintResult cr = evaluate_constraint(*csub.tree, st, scope);
+        ConstraintResult cr = evaluate_constraint(*cand.constraint_expr,
+                                                    out_mapping,
+                                                    out_pack_mapping,
+                                                    st, scope);
         if (!cr.satisfied) return kRankIncompat;
-        out_storage.push_back(std::move(csub.tree));
     }
 
     std::vector<const Node*> param_decls;

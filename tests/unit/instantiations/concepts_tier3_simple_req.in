@@ -1,0 +1,14 @@
+struct WithInner { struct value_type {}; };
+
+template<typename T> concept HasInner = requires {
+    typename T::value_type;
+};
+
+template<typename T> requires HasInner<T> T pick(T x) { return x; }
+
+int main() {
+    WithInner w;
+    WithInner a = pick(w);   // OK: WithInner has ::value_type
+    int b = pick(7);          // filtered: int::value_type ill-formed
+    return b;
+}

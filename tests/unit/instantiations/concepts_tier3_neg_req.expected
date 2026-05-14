@@ -1,0 +1,58 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef HasInner)
+      (RequiresExpr
+        (Block
+          (TokenKw typename)
+          (ExprStmt
+            (QualifiedName
+              (NameRef T dependent)
+              (NameRef value_type)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (RequiresClause
+      (ParenExpr
+        (UnaryOp !
+          (TemplateId
+            (NameRef HasInner)
+            (TemplateArgList
+              (NameRef T dependent))))))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef plain)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr -> plain<int>@8:46
+          (NameRef plain -> plain<int>@8:46)
+          (ArgList
+            (IntegerLit 42)))))))
+
+== Instance: plain<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef plain<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (NameRef x))))
+

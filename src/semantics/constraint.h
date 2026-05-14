@@ -1,5 +1,7 @@
 #pragma once
 
+#include "semantics/substitute.h"
+
 struct Node;
 class SymbolTable;
 struct Scope;
@@ -13,20 +15,28 @@ struct ConstraintResult {
     const Node* failed_at = nullptr;
 };
 
-// Evaluate a constraint expression that has already been substituted
-// against the candidate's template-argument mapping. The picker calls
-// this after deduction and substitution: the input tree should
-// reference concrete types / values, not template parameters.
+// Evaluate a constraint expression against a candidate's template-
+// argument mapping. The walker substitutes lazily — atoms that
+// matter (concept-ids, requires-body simple requirements) get
+// substituted in isolation, so a single failing sub-expression
+// inside a logical disjunction doesn't take down the whole
+// constraint.
 //
-// Tier 2 recognises the atomic shapes: boolean literals, logical
-// `&&` / `||` / `!`, and concept-ids (TemplateId of a NameRef that
-// resolves to a `DeclKind::Concept` declaration in `scope`). Other
-// shapes — requires-expressions, type-constraint expressions involving
-// `sizeof`, etc. — default to `satisfied = true` with a TODO marker,
-// to be filled in by Tier 3+.
+// Tier 2 atoms: boolean literals, logical `&&` / `||` / `!`, and
+// concept-ids (TemplateId whose name resolves to a `DeclKind::Concept`
+// declaration in `scope`). Tier 3 adds `RequiresExpr`-body simple
+// requirements: each `expr;` in the body is checked by substituting
+// `expr` and piggy-backing on `SubstitutionResult.ok` (slice-6
+// SFINAE substrate). Type requirements (`typename T::name;`) share
+// the same path because the parser produces them as
+// `ExprStmt(QualifiedName)` siblings of the `typename` keyword.
 //
-// Substitution failure inside a nested concept-id body is treated as
-// `satisfied = false` (SFINAE-style), not a hard error.
+// Shapes not yet recognised (compound `{ expr } -> Concept;` and
+// nested `requires bool-expr;` requirements, sizeof comparisons,
+// arbitrary type traits) default to `satisfied = true` with a TODO
+// marker, to be filled in by Tier 4+.
 ConstraintResult evaluate_constraint(const Node& expr,
+                                      const SubstitutionMap& mapping,
+                                      const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st,
                                       const Scope* scope);
