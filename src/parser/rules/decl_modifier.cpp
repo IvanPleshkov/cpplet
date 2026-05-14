@@ -44,15 +44,37 @@ bool is_decl_kind(NodeKind k) {
 // `[Modifier-kw, Decl]` at file/namespace/class scope → DeclModifierList
 // wrapping the decl with the modifier. Re-applies on the resulting node
 // so chained modifiers (`static inline …`) stack inside one list.
+//
+// Special form: `[explicit, (expr), Decl]` — C++20 conditional
+// explicit. The parenthesised expression is absorbed as an extra
+// child immediately after the `explicit` token; scope-builder reads
+// it when computing `Declaration::is_explicit`.
 class DeclModifierRule : public Rule {
 public:
     std::string_view name() const override { return "decl-modifier"; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* m = peek(p, i);
-        const Node* d = peek(p, i + 1);
         if (!m || m->kind != NodeKind::TokenKw) return {};
         if (!is_decl_modifier_kw(m->keyword_id)) return {};
+
+        // Detect `explicit ( expr )` conditional-explicit form. The
+        // parenthesised expression sits immediately after the keyword
+        // — either as ParenExpr (after paren-expr lifted the single
+        // Expr) or as ParenGroup (still raw).
+        bool has_explicit_arg = false;
+        std::size_t cur = i + 1;
+        if (m->keyword_id == KeywordId::Explicit) {
+            const Node* maybe_arg = peek(p, cur);
+            if (maybe_arg
+                && (maybe_arg->kind == NodeKind::ParenExpr
+                     || maybe_arg->kind == NodeKind::ParenGroup)) {
+                has_explicit_arg = true;
+                ++cur;
+            }
+        }
+
+        const Node* d = peek(p, cur);
         if (!d || !is_decl_kind(d->kind)) return {};
 
         // If the existing decl is already a modifier list, prepend onto
@@ -60,16 +82,22 @@ public:
         if (d->kind == NodeKind::DeclModifierList) {
             auto rep = fresh(NodeKind::DeclModifierList, *m, *d);
             rep->children.push_back(std::move(p.children[i]));
-            for (auto& c : p.children[i + 1]->children) {
+            if (has_explicit_arg) {
+                rep->children.push_back(std::move(p.children[i + 1]));
+            }
+            for (auto& c : p.children[cur]->children) {
                 rep->children.push_back(std::move(c));
             }
-            return {2, std::move(rep)};
+            return {cur + 1 - i, std::move(rep)};
         }
 
         auto rep = fresh(NodeKind::DeclModifierList, *m, *d);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {2, std::move(rep)};
+        if (has_explicit_arg) {
+            rep->children.push_back(std::move(p.children[i + 1]));
+        }
+        rep->children.push_back(std::move(p.children[cur]));
+        return {cur + 1 - i, std::move(rep)};
     }
 };
 

@@ -1,0 +1,19 @@
+class ExplicitTrue {
+public:
+    explicit(true) operator int() const;
+};
+
+class ExplicitFalse {
+public:
+    explicit(false) operator int() const;
+};
+
+int eat_int(int x);
+
+int main() {
+    ExplicitTrue t;
+    ExplicitFalse f;
+    int r1 = eat_int(t);
+    int r2 = eat_int(f);
+    return r1 + r2;
+}

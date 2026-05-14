@@ -15,7 +15,7 @@ estimates for the cpplet pace, not days of human-only work.
 ## Current state
 
 ~21k lines of C++17. 76 parser rule files. 12 semantic modules.
-401 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
+402 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
 lines of C++) parses with zero loose tokens. Binary ~545 KB.
 
 ### What's done
@@ -172,7 +172,8 @@ multi-session slice, **XL** = month-scale.
 | ❌ | M7 | **Attributes** (`[[nodiscard]]`, `[[deprecated]]`, `[[maybe_unused]]`, `[[noreturn]]`) | S | Parse generically; each attribute is its own semantic question. |
 | 🟡 | M8 | **Two-phase lookup** (strict standard) | M | ADL done for free functions and operators. What remains: phase-1 pre-resolution of non-dependent names at template definition time, post-substitute re-lookup of QualifiedNames through template params (e.g. `T::value_type`), associated classes for hidden-friend ADL, base-class propagation, template-type-arg propagation. |
 | 🟡 | M9 | **Member initializer for non-static fields** (`class C { int x = 5; };`) | S | Parsing complete. Equals-init (`int x = 5;`) was already shaping into VarDecl inside ClassBody. Brace-init (`int z{42};`, `int z{};`) added via extending `init-list` to fire inside ClassBody / Block when prev = NameRef, prev-2 = Type, and var-decl now accepts `Type Name InitList ;`. Works at function-local scope too (`int x{5};` in main). **Deferred:** ctor synthesis that wires default initializers into the implicit constructor — runtime/codegen concern, no semantic blocker today since we don't synthesize ctors. |
-| ✅ | M10 | **`explicit operator T()`** | S | `Declaration::is_explicit` flag set by scope-builder when a DeclModifierList wraps a conversion operator with the `explicit` keyword. `user_defined_conversion` filters explicit-flagged declarations out of the implicit-conversion path, so `eat_int(foo)` no longer silently invokes `explicit operator int()`. Explicit-cast contexts (`static_cast<T>(obj)`) don't go through that rank and are unaffected. |
+| ✅ | M10 | **`explicit operator T()`** | S | `Declaration::is_explicit` flag set by scope-builder when a DeclModifierList wraps a conversion operator with the `explicit` keyword. `user_defined_conversion` filters explicit-flagged declarations out of the implicit-conversion path, so `eat_int(foo)` no longer silently invokes `explicit operator int()`. Explicit-cast contexts (`static_cast<T>(obj)`) don't go through that rank and are unaffected. Also handles C++20 conditional `explicit(condition)` — `decl-modifier` rule absorbs the parenthesised expression; when it's a literal `true`/`false` it gates `is_explicit` accordingly. Non-literal conditions conservatively map to "explicit" (full evaluation needs B6 constexpr). |
+| ❌ | M10.5 | **`explicit` on single-arg constructors** + ctor-based implicit conversion | M | Implicit conversion via single-arg ctors (`Wrapper(int)` letting `void f(Wrapper)` accept an `int`) isn't modelled today — `user_defined_conversion` only finds `operator T()` overloads. Adding it requires: scan class-scope ctors, match single non-default param against the source type, account for `is_explicit` (already on the flag side from M10). Tests with `explicit Wrapper(int)` blocking `f(5)` while non-explicit allowing it. |
 
 ### Small chunks (low-hanging fruits)
 

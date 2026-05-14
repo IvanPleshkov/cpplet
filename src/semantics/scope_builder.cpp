@@ -712,20 +712,49 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
         case NodeKind::DeclModifierList: {
             // Modifier-prefixed declaration: dispatch to the wrapped
             // decl. The modifier keywords themselves don't introduce
-            // scopes or declarations — but some modifiers (`explicit`)
-            // attach as flags on the inner Declaration.
+            // scopes or declarations — but some modifiers (`explicit`,
+            // including the C++20 `explicit(condition)` form) attach
+            // as flags on the inner Declaration.
             if (node.children.empty()) return;
             bool has_explicit = false;
-            for (const auto& c : node.children) {
-                if (c->kind == NodeKind::TokenKw
-                    && c->keyword_id == KeywordId::Explicit) {
+            bool explicit_disabled = false;  // explicit(false) — non-explicit
+            for (std::size_t k = 0; k + 1 < node.children.size(); ++k) {
+                const Node& c = *node.children[k];
+                if (c.kind == NodeKind::TokenKw
+                    && c.keyword_id == KeywordId::Explicit) {
                     has_explicit = true;
+                    // Look one ahead for the optional condition arg
+                    // (`explicit(true)` / `explicit(false)`). The
+                    // parser wraps it as ParenExpr or single-child
+                    // ParenGroup.
+                    if (k + 2 < node.children.size()) {
+                        const Node* arg = node.children[k + 1].get();
+                        const Node* inner_expr = nullptr;
+                        if (arg->kind == NodeKind::ParenExpr
+                            && !arg->children.empty()) {
+                            inner_expr = arg->children[0].get();
+                        } else if (arg->kind == NodeKind::ParenGroup
+                                    && arg->children.size() == 1) {
+                            inner_expr = arg->children[0].get();
+                        }
+                        if (inner_expr && inner_expr->kind == NodeKind::BoolLit) {
+                            // `explicit(false)` → non-explicit;
+                            // `explicit(true)` keeps default-explicit.
+                            if (inner_expr->keyword_id == KeywordId::False) {
+                                explicit_disabled = true;
+                            }
+                        }
+                        // Non-literal expressions need constexpr eval
+                        // (B6); we conservatively treat them as
+                        // `explicit(true)` since the user wrote the
+                        // keyword.
+                    }
                     break;
                 }
             }
             const Node& inner = *node.children.back();
             visit(st, inner, current);
-            if (has_explicit) {
+            if (has_explicit && !explicit_disabled) {
                 // Find the Declaration the inner visit registered by
                 // its ast_node back-pointer. We walk the scope's
                 // by_name buckets — small constant-time vs scope
