@@ -1,0 +1,50 @@
+(Root
+  (ClassDecl struct
+    (NameRef Point)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef z))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Point)
+        (NameRef a)
+        (InitList
+          (DesignatedInit
+            (NameRef x)
+            (IntegerLit 1))
+          (DesignatedInit
+            (NameRef y)
+            (IntegerLit 2))
+          (DesignatedInit
+            (NameRef z)
+            (IntegerLit 3))))
+      (VarDecl
+        (NameRef Point)
+        (NameRef b)
+        (InitList
+          (DesignatedInit
+            (NameRef x)
+            (IntegerLit 10))
+          (DesignatedInit
+            (NameRef z)
+            (IntegerLit 30))))
+      (VarDecl
+        (NameRef Point)
+        (NameRef c)
+        (InitList
+          (DesignatedInit
+            (NameRef x)
+            (IntegerLit 1))))
+      (ReturnStmt
+        (IntegerLit 0)))))

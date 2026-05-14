@@ -14,8 +14,8 @@ estimates for the cpplet pace, not days of human-only work.
 
 ## Current state
 
-~21k lines of C++17. 75 parser rule files. 12 semantic modules.
-399 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
+~21k lines of C++17. 76 parser rule files. 12 semantic modules.
+400 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
 lines of C++) parses with zero loose tokens. Binary ~545 KB.
 
 ### What's done
@@ -168,7 +168,7 @@ multi-session slice, **XL** = month-scale.
 | ❌ | M3 | **`if constexpr`** | S (after B6) | One rule + integration with constexpr eval to drop the dead branch. |
 | 🟡 | M4 | **Structured bindings** (`auto [a, b] = ...`) | M | Parser + scope binding for the two common cases plus ref/const variants. Parser: `[const]? auto [&|&&]? [name1, name2, ...] = init ;`. All four variant prefixes (`auto`, `auto&`, `auto&&`, `const auto`, `const auto&`) accepted; the rule synthesises QualifiedType / ReferenceType wrappers in the Type slot for AST fidelity. New `StructuredBindingDecl` NodeKind. Scope-builder dispatches to `register_structured_binding`: infers init's type, then for arrays sets each binding's type to the element type, for class-aggregates walks the source ClassDecl's fields in declaration order (VarDecl / BitFieldDecl / FieldDecl). `Declaration::synthesized_type` owns the per-binding type slot so `type_slot_of` returns the right thing for downstream `infer_type` lookups. Bit-field members work as binding sources (each gets its underlying integral type). **Deferred:** tuple-like sources via `std::tuple_size` / `get<I>` (needs stdlib); reference-binding semantics aren't tracked (binding by-ref vs by-value behaves identically in our type-inference path). |
 | 🟡 | M5 | **`auto` deduction** | M | `auto` parses as a type but isn't deduced. Wire `infer_type` to rewrite the var-decl's type slot after resolving its initializer. |
-| ❌ | M6 | **Designated initializers** (`{.x = 1, .y = 2}`) | S-M | Parse + match against struct fields. |
+| 🟡 | M6 | **Designated initializers** (`{.x = 1, .y = 2}`) | S-M | Parser shipped. New `DesignatedInit` NodeKind (children: NameRef field, Expr init). New `designated-init` rule recognises `[Dot, NameRef, =, Expr]` inside Block / InitList contexts; runs before `binary-op` so the `=` between field and value isn't claimed as BinaryOp(=). `is_expr_kind(DesignatedInit) = true` so init-list folds them as valid elements. Bonus fix: `init-list` rule used to partially-move-then-bail on validation failure, leaving null children behind — now validates first, moves second. **Deferred:** semantic match against struct fields (verify each .name resolves to a member, check order matches declaration order). |
 | ❌ | M7 | **Attributes** (`[[nodiscard]]`, `[[deprecated]]`, `[[maybe_unused]]`, `[[noreturn]]`) | S | Parse generically; each attribute is its own semantic question. |
 | 🟡 | M8 | **Two-phase lookup** (strict standard) | M | ADL done for free functions and operators. What remains: phase-1 pre-resolution of non-dependent names at template definition time, post-substitute re-lookup of QualifiedNames through template params (e.g. `T::value_type`), associated classes for hidden-friend ADL, base-class propagation, template-type-arg propagation. |
 | 🟡 | M9 | **Member initializer for non-static fields** (`class C { int x = 5; };`) | S | Parsing complete. Equals-init (`int x = 5;`) was already shaping into VarDecl inside ClassBody. Brace-init (`int z{42};`, `int z{};`) added via extending `init-list` to fire inside ClassBody / Block when prev = NameRef, prev-2 = Type, and var-decl now accepts `Type Name InitList ;`. Works at function-local scope too (`int x{5};` in main). **Deferred:** ctor synthesis that wires default initializers into the implicit constructor — runtime/codegen concern, no semantic blocker today since we don't synthesize ctors. |

@@ -54,15 +54,17 @@ public:
         }
         if (!ok) return {};
 
+        // First pass: validate every child is either a comma or an
+        // Expr-shaped node. We do this before moving anything so a
+        // failed match leaves the original Block intact (otherwise
+        // partially-moved children leave dangling nulls).
+        for (const auto& c : p.children[i]->children) {
+            if (is_punct(c.get(), PunctuatorId::Comma)) continue;
+            if (!is_expr_kind(c->kind)) return {};
+        }
         auto rep = fresh(NodeKind::InitList, *b, *b);
-        // Pull out comma-separated Expr children from the Block.
         for (auto& c : p.children[i]->children) {
             if (is_punct(c.get(), PunctuatorId::Comma)) continue;
-            if (!is_expr_kind(c->kind)) {
-                // Unexpected non-expression element — abort to leave
-                // the Block intact for later rules.
-                return {};
-            }
             rep->children.push_back(std::move(c));
         }
         return {1, std::move(rep)};

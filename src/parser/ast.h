@@ -55,6 +55,8 @@ enum class NodeKind {
     ReferenceType, // `T &` — single child is the referenced Type
     ArrayType,     // `T[N]` — children = (elem-Type, [size-Expr]?). Size is omitted for incomplete arrays.
     InitList,      // `{e1, e2, …}` brace-enclosed initialiser list.
+    DesignatedInit, // `.name = expr` inside an InitList (C++20).
+                    // Children = (NameRef field, Expr init).
     QualifiedType, // qualifier-wrapped Type. keyword_id holds the qualifier (Const, …).
     ParenExpr,     // `( Expr )` — single Expr child; an Expr in its own right
     CastExpr,      // `( Type ) Expr` — children = (Type, Expr)

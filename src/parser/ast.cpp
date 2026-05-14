@@ -88,6 +88,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::OutOfLineDtorDef: return "OutOfLineDtorDef";
         case NodeKind::ArrayType:    return "ArrayType";
         case NodeKind::InitList:     return "InitList";
+        case NodeKind::DesignatedInit: return "DesignatedInit";
         case NodeKind::EmptyStmt:    return "EmptyStmt";
         case NodeKind::RangeForStmt: return "RangeForStmt";
         case NodeKind::NamespaceDecl: return "NamespaceDecl";

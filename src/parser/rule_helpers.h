@@ -38,6 +38,7 @@ inline bool is_expr_kind(NodeKind k) {
         case NodeKind::ThisExpr:
         case NodeKind::TemplateId:
         case NodeKind::InitList:
+        case NodeKind::DesignatedInit:
         case NodeKind::RequiresExpr:
         case NodeKind::ThrowExpr:
         // PackExpansion in an arg / template-arg position is Expr-

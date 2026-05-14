@@ -43,6 +43,11 @@ std::vector<RulePtr> spike_rules() {
     // as an InitList; must run after `block` (which forms the Block)
     // but before var-decl / return-stmt try to absorb it as an Expr.
     rules.push_back(make_init_list_rule());
+    // `designated-init` recognises `.name = expr` entries inside a
+    // not-yet-classified Block (or an InitList). MUST run before
+    // `binary-op` so the `=` between field-name and value isn't
+    // folded into a BinaryOp.
+    rules.push_back(make_designated_init_rule());
 
     rules.push_back(make_qualified_type_const_rule());
     // `member-pointer-type` MUST precede `pointer-type`: it absorbs
