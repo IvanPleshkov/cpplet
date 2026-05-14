@@ -4,4 +4,4 @@
   (TokenPunct ()
   (BuiltinType int)
   (NameRef y)
-  (Block))
+  (InitList))

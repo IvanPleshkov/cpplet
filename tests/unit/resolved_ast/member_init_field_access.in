@@ -1,0 +1,13 @@
+struct Point {
+    int x = 5;
+    int y{10};
+};
+
+int eat_int(int);
+
+int main() {
+    Point p;
+    eat_int(p.x);
+    eat_int(p.y);
+    return 0;
+}

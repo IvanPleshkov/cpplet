@@ -15,7 +15,7 @@ estimates for the cpplet pace, not days of human-only work.
 ## Current state
 
 ~21k lines of C++17. 75 parser rule files. 12 semantic modules.
-397 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
+399 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
 lines of C++) parses with zero loose tokens. Binary ~545 KB.
 
 ### What's done
@@ -171,7 +171,7 @@ multi-session slice, **XL** = month-scale.
 | ❌ | M6 | **Designated initializers** (`{.x = 1, .y = 2}`) | S-M | Parse + match against struct fields. |
 | ❌ | M7 | **Attributes** (`[[nodiscard]]`, `[[deprecated]]`, `[[maybe_unused]]`, `[[noreturn]]`) | S | Parse generically; each attribute is its own semantic question. |
 | 🟡 | M8 | **Two-phase lookup** (strict standard) | M | ADL done for free functions and operators. What remains: phase-1 pre-resolution of non-dependent names at template definition time, post-substitute re-lookup of QualifiedNames through template params (e.g. `T::value_type`), associated classes for hidden-friend ADL, base-class propagation, template-type-arg propagation. |
-| ❌ | M9 | **Member initializer for non-static fields** (`class C { int x = 5; };`) | S | Currently var-decl-shaped; needs class-body acceptance + ctor synthesis. |
+| 🟡 | M9 | **Member initializer for non-static fields** (`class C { int x = 5; };`) | S | Parsing complete. Equals-init (`int x = 5;`) was already shaping into VarDecl inside ClassBody. Brace-init (`int z{42};`, `int z{};`) added via extending `init-list` to fire inside ClassBody / Block when prev = NameRef, prev-2 = Type, and var-decl now accepts `Type Name InitList ;`. Works at function-local scope too (`int x{5};` in main). **Deferred:** ctor synthesis that wires default initializers into the implicit constructor — runtime/codegen concern, no semantic blocker today since we don't synthesize ctors. |
 | ❌ | M10 | **`explicit operator T()`** | S | Blocks the implicit-conversion path in `conversion_rank`. |
 
 ### Small chunks (low-hanging fruits)

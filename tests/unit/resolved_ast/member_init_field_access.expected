@@ -1,0 +1,43 @@
+(Root
+  (ClassDecl struct
+    (NameRef Point)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 5))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (InitList
+          (IntegerLit 10)))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef eat_int)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Point)
+        (NameRef p))
+      (ExprStmt
+        (CallExpr -> eat_int@6:1
+          (NameRef eat_int -> eat_int@6:1)
+          (ArgList
+            (MemberAccess .
+              (NameRef p)
+              (NameRef x)))))
+      (ExprStmt
+        (CallExpr -> eat_int@6:1
+          (NameRef eat_int -> eat_int@6:1)
+          (ArgList
+            (MemberAccess .
+              (NameRef p)
+              (NameRef y)))))
+      (ReturnStmt
+        (IntegerLit 0)))))

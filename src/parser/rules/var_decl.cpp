@@ -41,6 +41,19 @@ public:
             rep->children.push_back(std::move(p.children[i + 3]));
             return {5, std::move(rep)};
         }
+        // Brace-init form: `Type Name {…} ;`. The brace block has
+        // been re-classified to InitList by the init-list rule once
+        // the var-decl shape was detectable. The whole InitList
+        // becomes the var's init expression.
+        if (third->kind == NodeKind::InitList) {
+            const Node* s = peek(p, i + 3);
+            if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+            auto rep = fresh(NodeKind::VarDecl, *t, *s);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[i + 1]));
+            rep->children.push_back(std::move(p.children[i + 2]));
+            return {4, std::move(rep)};
+        }
         return {};
     }
 };

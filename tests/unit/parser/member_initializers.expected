@@ -1,0 +1,47 @@
+(Root
+  (ClassDecl class
+    (NameRef C)
+    (ClassBody class
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 5))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef b)
+        (FloatLit 3.14))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (InitList
+          (IntegerLit 42)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef d)
+        (InitList))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef e))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (InitList
+          (IntegerLit 5)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (IntegerLit 10))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef z)
+        (InitList
+          (BinaryOp +
+            (NameRef x)
+            (NameRef y))))
+      (ReturnStmt
+        (NameRef z)))))
