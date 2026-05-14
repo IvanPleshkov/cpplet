@@ -43,6 +43,7 @@ RulePtr make_unary_prefix_rule();
 RulePtr make_unary_logical_sign_rule();
 RulePtr make_postfix_inc_dec_rule();
 RulePtr make_subscript_expr_rule();
+RulePtr make_lambda_expr_rule();
 RulePtr make_sizeof_rule();
 RulePtr make_decltype_expr_rule();
 RulePtr make_ternary_expr_rule();

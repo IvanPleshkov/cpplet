@@ -1,0 +1,9 @@
+int main() {
+    auto a = [](int x) { return x + 1; };
+    auto b = [=](int y) { return y * 2; };
+    auto c = [&](int z) { return z; };
+    auto d = [](int x) -> int { return x; };
+    auto e = [v = 5](int x) { return v + x; };
+    auto f = [this]() { return 1; };
+    return 0;
+}

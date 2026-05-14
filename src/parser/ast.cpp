@@ -54,6 +54,9 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::DecltypeExpr: return "DecltypeExpr";
         case NodeKind::SubscriptExpr: return "SubscriptExpr";
         case NodeKind::CallExpr:     return "CallExpr";
+        case NodeKind::LambdaExpr:   return "LambdaExpr";
+        case NodeKind::CaptureList:  return "CaptureList";
+        case NodeKind::Capture:      return "Capture";
         case NodeKind::IfStmt:       return "IfStmt";
         case NodeKind::WhileStmt:    return "WhileStmt";
         case NodeKind::ForStmt:      return "ForStmt";
@@ -392,6 +395,19 @@ void dump(const Node& n, std::ostream& out, int indent) {
             if (n.keyword_id != KeywordId::Invalid) {
                 out << ' ' << keyword_spelling(n.keyword_id);
             }
+            break;
+        case NodeKind::CaptureList:
+            // Default-capture mode for `[=]` / `[&]`. Shown as a
+            // single-character chip so the dump distinguishes the
+            // three forms — none / by-value-default / by-ref-default.
+            if (n.punct_id == PunctuatorId::Assign) out << " =";
+            else if (n.punct_id == PunctuatorId::Amp) out << " &";
+            break;
+        case NodeKind::Capture:
+            // `&` chip for by-ref captures; `this` chip for the
+            // this-capture form (no inner NameRef).
+            if (n.keyword_id == KeywordId::This) out << " this";
+            else if (n.is_pack) out << " &";
             break;
         case NodeKind::EnumDecl:
             // `enum class` shows up as `EnumDecl class`; unscoped stays bare.

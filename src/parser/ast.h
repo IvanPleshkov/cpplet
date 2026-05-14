@@ -93,6 +93,18 @@ enum class NodeKind {
     DecltypeExpr,  // `decltype ( Expr )` — Type-shape node, single Expr child.
     SubscriptExpr, // <Expr> `[` <Expr> `]`; two children (callee, index)
     CallExpr,      // <Expr> ArgList
+    LambdaExpr,    // `[captures](params) [-> R] { body }`. Children:
+                   //   CaptureList, ParamList, optional return-type Type slot,
+                   //   then the body Block (or function-try-block).
+    CaptureList,   // children = Capture entries (may be empty). The
+                   //   list-level keyword_id holds the default capture
+                   //   mode: KeywordId::Invalid (no default), `=` →
+                   //   Assign-marker, `&` → Amp-marker (encoded via
+                   //   punct_id) for `[=]` / `[&]` defaults.
+    Capture,      // children = NameRef [, init-expr]. `is_pack` reused
+                   //   to mark by-reference captures (`[&a]`). `this`-
+                   //   capture is recorded with keyword_id=This and
+                   //   no NameRef child.
     IfStmt,        // if (cond) then-stmt [else-stmt]
     WhileStmt,     // while (cond) body-stmt
     ForStmt,       // for (init; cond; iter) body — 4 children

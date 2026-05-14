@@ -1,0 +1,13 @@
+(Scope Global
+  (Decl Variable outer)
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable a)
+        (Decl Variable f)
+        (Scope Function
+          (Decl Variable a)
+          (Decl Variable b)
+          (Decl Variable x)
+          (Scope Block
+            (Decl Variable local)))))))

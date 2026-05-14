@@ -1,0 +1,149 @@
+#include "parser/ast.h"
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+#include <vector>
+
+using namespace rules;
+
+namespace {
+
+// `[captures] (params) [-> R] body` → LambdaExpr. Captures live in
+// a `BracketGroup`; params in a `ParenGroup`; body is a Block (or a
+// function-try-block via TryStmt, mirroring FuncDef). The trailing
+// return type is optional.
+//
+// The rule fires anywhere a BracketGroup has not been claimed as a
+// subscript — subscript-expr requires a leading operand, so an
+// orphan BracketGroup followed by ParenGroup + Block is a lambda by
+// the time we get here.
+class LambdaExprRule : public Rule {
+public:
+    std::string_view name() const override { return "lambda-expr"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* bg = peek(p, i);
+        if (!bg || bg->kind != NodeKind::BracketGroup) return {};
+        // Lambda introducer can't follow an Expr — that would be a
+        // subscript, already absorbed by subscript-expr.
+        if (i > 0) {
+            const Node* before = peek(p, i - 1);
+            if (before && is_expr_kind(before->kind)) return {};
+        }
+        const Node* pg = peek(p, i + 1);
+        if (!pg || pg->kind != NodeKind::ParenGroup) return {};
+
+        std::size_t body_idx = i + 2;
+        // Optional `mutable` specifier — absorbed and discarded.
+        if (is_kw(peek(p, body_idx), KeywordId::Mutable)) {
+            ++body_idx;
+        }
+        // Optional trailing return type `-> Type`.
+        std::size_t ret_idx = SIZE_MAX;
+        if (is_punct(peek(p, body_idx), PunctuatorId::Arrow)) {
+            const Node* rt = peek(p, body_idx + 1);
+            if (!rt || !is_type_kind(rt->kind)) return {};
+            ret_idx = body_idx + 1;
+            body_idx += 2;
+        }
+        const Node* body = peek(p, body_idx);
+        if (!body
+            || (body->kind != NodeKind::Block
+                && body->kind != NodeKind::TryStmt)) return {};
+
+        // Parse the BracketGroup as a capture-list.
+        //
+        // Entries:
+        //   - `=`             → default by-value capture (only as sole entry).
+        //   - `&`             → default by-ref capture (only as sole entry).
+        //   - `this`          → this-capture (Capture with keyword_id=This).
+        //   - `Name`          → by-value capture.
+        //   - `&` `Name`      → by-ref capture (Capture::is_pack=true marker).
+        //   - `Name` `=` Expr → init-capture by-value.
+        //   - `&` Name `=` Expr → init-capture by-ref.
+        // Multiple entries are comma-separated.
+        auto capture_list = fresh(NodeKind::CaptureList, *bg, *bg);
+        const auto& bg_children = bg->children;
+        std::size_t k = 0;
+        // Detect `[=]` / `[&]` defaults: single sole entry of that punct.
+        if (bg_children.size() == 1) {
+            const Node& only = *bg_children[0];
+            if (is_punct(&only, PunctuatorId::Assign)) {
+                capture_list->punct_id = PunctuatorId::Assign;
+                k = 1;
+            } else if (is_punct(&only, PunctuatorId::Amp)) {
+                capture_list->punct_id = PunctuatorId::Amp;
+                k = 1;
+            }
+        }
+        bool expect_entry = (k < bg_children.size());
+        while (k < bg_children.size()) {
+            const Node* x = bg_children[k].get();
+            if (is_punct(x, PunctuatorId::Comma)) {
+                if (expect_entry) return {};
+                expect_entry = true;
+                ++k;
+                continue;
+            }
+            if (!expect_entry) return {};
+
+            bool by_ref = false;
+            if (is_punct(x, PunctuatorId::Amp)) {
+                by_ref = true;
+                ++k;
+                if (k >= bg_children.size()) return {};
+                x = bg_children[k].get();
+            }
+            auto cap = fresh(NodeKind::Capture,
+                              by_ref ? *bg_children[k - 1] : *x,
+                              *x);
+            cap->is_pack = by_ref;
+            if (is_kw(x, KeywordId::This)) {
+                cap->keyword_id = KeywordId::This;
+                ++k;
+            } else if (x->kind == NodeKind::NameRef) {
+                cap->children.push_back(deep_copy(*x));
+                ++k;
+                if (k < bg_children.size()
+                    && is_punct(bg_children[k].get(), PunctuatorId::Assign)) {
+                    const Node* init = (k + 1 < bg_children.size())
+                        ? bg_children[k + 1].get() : nullptr;
+                    if (!init || !is_expr_kind(init->kind)) return {};
+                    cap->children.push_back(deep_copy(*init));
+                    k += 2;
+                }
+            } else if (x->kind == NodeKind::BinaryOp
+                       && x->punct_id == PunctuatorId::Assign
+                       && x->children.size() == 2
+                       && x->children[0]->kind == NodeKind::NameRef) {
+                // Init-capture `a = expr` parsed by binary-op rule
+                // before lambda-expr fires. Unpack it into name + init.
+                cap->children.push_back(deep_copy(*x->children[0]));
+                cap->children.push_back(deep_copy(*x->children[1]));
+                ++k;
+            } else {
+                return {};
+            }
+            capture_list->children.push_back(std::move(cap));
+            expect_entry = false;
+        }
+
+        // Build ParamList from the inner ParenGroup. Empty params
+        // (`[]() {}`) is legal — produce an empty ParamList.
+        NodePtr param_list = take_param_list_from(*p.children[i + 1]);
+
+        auto rep = fresh(NodeKind::LambdaExpr, *bg, *body);
+        rep->children.push_back(std::move(capture_list));
+        rep->children.push_back(std::move(param_list));
+        if (ret_idx != SIZE_MAX) {
+            rep->children.push_back(std::move(p.children[ret_idx]));
+        }
+        rep->children.push_back(std::move(p.children[body_idx]));
+        return {body_idx + 1 - i, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_lambda_expr_rule() {
+    return std::make_unique<LambdaExprRule>();
+}

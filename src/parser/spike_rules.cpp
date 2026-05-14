@@ -112,6 +112,12 @@ std::vector<RulePtr> spike_rules() {
     // func-call would greedily eat `f(x)` and member-access could no
     // longer match `[SubscriptExpr, ., NameRef]`.
     rules.push_back(make_subscript_expr_rule());
+    // `lambda-expr` fires after subscript-expr (so `arr[i]` keeps its
+    // subscript interpretation) and before `func-call` / binary-op so
+    // a lambda expression is a complete Expr by the time those rules
+    // see it. Captures live in the leading BracketGroup; params in
+    // the following ParenGroup; body is the trailing Block.
+    rules.push_back(make_lambda_expr_rule());
 
     rules.push_back(make_param_list_rule());
     rules.push_back(make_arg_list_rule());

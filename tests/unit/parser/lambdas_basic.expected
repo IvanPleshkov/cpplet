@@ -1,0 +1,88 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef a)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef x)
+                (IntegerLit 1))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef b)
+        (LambdaExpr
+          (CaptureList =)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef y)))
+          (Block
+            (ReturnStmt
+              (BinaryOp *
+                (NameRef y)
+                (IntegerLit 2))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef c)
+        (LambdaExpr
+          (CaptureList &)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef z)))
+          (Block
+            (ReturnStmt
+              (NameRef z)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef d)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (BuiltinType int)
+          (Block
+            (ReturnStmt
+              (NameRef x)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef e)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef v)
+              (IntegerLit 5)))
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef v)
+                (NameRef x))))))
+      (BuiltinType auto)
+      (NameRef f)
+      (TokenPunct =)
+      (BracketGroup
+        (ThisExpr))
+      (ParenGroup)
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))
+      (TokenPunct ;)
+      (ReturnStmt
+        (IntegerLit 0)))))

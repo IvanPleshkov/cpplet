@@ -1,0 +1,9 @@
+int outer = 7;
+int main() {
+    int a = 10;
+    auto f = [a, b = outer](int x) {
+        int local = a + b + x;
+        return local;
+    };
+    return 0;
+}

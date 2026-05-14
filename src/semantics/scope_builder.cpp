@@ -302,6 +302,71 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     }
 }
 
+// LambdaExpr children = (CaptureList, ParamList, [ReturnType], Body).
+// Tier 1 of B1: open a function-like inner scope and register the
+// lambda's params + named captures there, then walk the body. We
+// don't yet synthesise a closure-type class with `operator()` — that
+// (and the call-via-operator-() dispatch) is Tier 2. For now the
+// lambda body's free name references fall through the scope chain
+// to the enclosing scope, which is close-enough for parse-and-bind
+// fidelity.
+//
+// Init-capture init expressions live syntactically inside the
+// brackets but semantically in the enclosing scope (they're
+// evaluated at lambda-construction time). Walk them with `parent`,
+// not the inner scope.
+void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
+    if (le.children.size() < 3) return;
+    const Node& captures = *le.children[0];
+    const Node& params = *le.children[1];
+
+    Scope* inner = st.make_scope(ScopeKind::Function, parent, &le);
+    st.bind_node_scope(&le, inner);
+
+    // Captures — name binds in the inner scope; the init expression
+    // (when present) is evaluated in `parent`.
+    if (captures.kind == NodeKind::CaptureList) {
+        for (const auto& cap_ptr : captures.children) {
+            const Node& cap = *cap_ptr;
+            if (cap.children.empty()) continue;
+            if (cap.children[0]->kind != NodeKind::NameRef) continue;
+            const std::string_view cn = cap.children[0]->text;
+            if (cn.empty()) continue;
+            Declaration* d = st.make_declaration(cn, DeclKind::Variable,
+                                                  inner, &cap);
+            d->location = cap.start_loc;
+            if (cap.children.size() >= 2) {
+                // Walk the init expression in the enclosing scope.
+                visit(st, *cap.children[1], parent);
+            }
+        }
+    }
+
+    // Params live in the inner scope, mirroring register_func_def.
+    if (params.kind == NodeKind::ParamList) {
+        for (const auto& pd : params.children) {
+            if (pd->kind != NodeKind::ParamDecl) continue;
+            if (pd->children.size() < 2) continue;
+            const std::string_view pn = name_of(*pd->children[1], st);
+            if (pn.empty()) continue;
+            Declaration* p = st.make_declaration(pn, DeclKind::Variable,
+                                                  inner, pd.get());
+            p->location = pd->start_loc;
+        }
+    }
+
+    // Body — Block (or TryStmt for the function-try-block variant)
+    // is the last child after the optional return-type slot.
+    const Node& body = *le.children.back();
+    if (body.kind == NodeKind::Block) {
+        Scope* block_scope = st.make_scope(ScopeKind::Block, inner, &body);
+        st.bind_node_scope(&body, block_scope);
+        visit_children(st, body, block_scope);
+    } else {
+        visit(st, body, inner);
+    }
+}
+
 // VarDecl children = (Type, Name) or (Type, Name, Init).
 void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent) {
     if (vd.children.size() < 2) return;
@@ -311,6 +376,12 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent) {
     Declaration* decl = st.make_declaration(nm, DeclKind::Variable,
                                             parent, &vd);
     decl->location = vd.start_loc;
+    // The initializer may carry scope-introducing forms (LambdaExpr,
+    // future generic lambdas, …). Walk it so those get their own
+    // scope binding.
+    if (vd.children.size() >= 3) {
+        visit(st, *vd.children[2], parent);
+    }
 }
 
 // Find the Nth field-like data member in a class's ClassBody, in
@@ -889,6 +960,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             return;
         case NodeKind::ConceptDecl:
             register_concept_decl(st, node, current);
+            return;
+        case NodeKind::LambdaExpr:
+            register_lambda_expr(st, node, current);
             return;
         case NodeKind::DeclModifierList: {
             // Modifier-prefixed declaration: dispatch to the wrapped
