@@ -21,12 +21,11 @@
         (NameRef pp)
         (UnaryOp &
           (NameRef p)))
-      (BuiltinType int)
-      (TokenPunct *)
-      (QualifiedType const
-        (NameRef cp))
-      (TokenPunct =)
-      (ExprStmt
+      (VarDecl
+        (QualifiedType const
+          (PointerType
+            (BuiltinType int)))
+        (NameRef cp)
         (UnaryOp &
           (NameRef x)))
       (VarDecl
@@ -36,13 +35,12 @@
         (NameRef pci)
         (UnaryOp &
           (NameRef x)))
-      (QualifiedType const
-        (BuiltinType int))
-      (TokenPunct *)
-      (QualifiedType const
-        (NameRef cpci))
-      (TokenPunct =)
-      (ExprStmt
+      (VarDecl
+        (QualifiedType const
+          (PointerType
+            (QualifiedType const
+              (BuiltinType int))))
+        (NameRef cpci)
         (UnaryOp &
           (NameRef x)))
       (VarDecl

@@ -1,0 +1,72 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef a)
+        (IntegerLit 42))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef b)
+        (IntegerLit 42))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef c)
+        (IntegerLit 42))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef d)
+        (IntegerLit 42))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef e)
+        (IntegerLit 26))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef f)
+        (IntegerLit 10))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef g)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef h)
+        (IntegerLit 511))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef i)
+        (IntegerLit 1000000))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef j)
+        (FloatLit 3.14))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef k)
+        (FloatLit 3.14))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef l)
+        (FloatLit 3.14))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef m)
+        (FloatLit 1e+10))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef n)
+        (FloatLit 0.0015))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef o)
+        (FloatLit 12))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef p)
+        (IntegerLit 0))
+      (ReturnStmt
+        (IntegerLit 0)))))

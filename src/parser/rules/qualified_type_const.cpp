@@ -5,21 +5,48 @@ using namespace rules;
 
 namespace {
 
-// `[Keyword(const), Type]` → `QualifiedType(const, T)`. Prefix-const
-// only; suffix `T const` is deferred. Fires above pointer-type /
-// reference-type so they see the wrapped type as a Type.
+// Two forms:
+//   `[Keyword(const), Type]` → `QualifiedType(const, T)` (prefix form).
+//   `[PointerType T, Keyword(const)]` → `QualifiedType(const, T*)`
+//      (suffix `T* const` — a const pointer to non-const T).
+// Prefix-const fires above pointer-type / reference-type so they see
+// the wrapped type as a Type. Suffix-const fires after pointer-type
+// has folded `T*`, attaching the trailing `const` to the pointer.
 class QualifiedTypeConstRule : public Rule {
 public:
     std::string_view name() const override { return "qualified-type-const"; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        const Node* k = peek(p, i);
-        const Node* t = peek(p, i + 1);
-        if (!is_kw(k, KeywordId::Const)) return {};
-        if (!t || !is_type_kind(t->kind)) return {};
-        auto rep = fresh(NodeKind::QualifiedType, *k, *t);
-        rep->keyword_id = KeywordId::Const;
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {2, std::move(rep)};
+        const Node* a = peek(p, i);
+        const Node* b = peek(p, i + 1);
+        if (!a || !b) return {};
+        // Prefix `const T`.
+        if (is_kw(a, KeywordId::Const) && is_type_kind(b->kind)) {
+            // Guard against `T * const Name` shape: when prev sibling
+            // is a bare `*` punctuator, the `const` is trailing
+            // pointer-qualifier (handled by pointer-type), not a
+            // prefix qualifier of the following NameRef-as-Type.
+            if (i > 0 && is_punct(peek(p, i - 1), PunctuatorId::Star)) {
+                return {};
+            }
+            auto rep = fresh(NodeKind::QualifiedType, *a, *b);
+            rep->keyword_id = KeywordId::Const;
+            rep->children.push_back(std::move(p.children[i + 1]));
+            return {2, std::move(rep)};
+        }
+        // Suffix `T* const` — only meaningful when the leading type is
+        // a `PointerType` (or `MemberPointerType`). Allowing it on
+        // arbitrary types would conflict with `T const` (suffix-const
+        // on a class type), which we keep deferred for now to avoid
+        // ambiguity with the prefix path.
+        if (is_kw(b, KeywordId::Const)
+            && (a->kind == NodeKind::PointerType
+                 || a->kind == NodeKind::MemberPointerType)) {
+            auto rep = fresh(NodeKind::QualifiedType, *a, *b);
+            rep->keyword_id = KeywordId::Const;
+            rep->children.push_back(std::move(p.children[i]));
+            return {2, std::move(rep)};
+        }
+        return {};
     }
 };
 

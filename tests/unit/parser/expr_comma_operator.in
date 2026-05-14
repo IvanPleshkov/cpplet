@@ -1,0 +1,9 @@
+int g() {
+    int x;
+    x = (1, 2, 3);
+    int y = (x + 1, x * 2);
+    return (y, x);
+}
+void use_call() {
+    int z = g();
+}

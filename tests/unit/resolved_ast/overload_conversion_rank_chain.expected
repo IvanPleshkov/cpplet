@@ -1,0 +1,90 @@
+(Root
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType char))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType double))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType long int))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef test)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType char)
+        (NameRef c)
+        (CharLit 'a'))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef i)
+        (IntegerLit 1))
+      (VarDecl
+        (BuiltinType short int)
+        (NameRef s)
+        (IntegerLit 1))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef d)
+        (FloatLit 0))
+      (VarDecl
+        (BuiltinType long int)
+        (NameRef l)
+        (IntegerLit 0))
+      (ExprStmt
+        (CallExpr -> f@4:1
+          (NameRef f -> f@4:1)
+          (ArgList
+            (NameRef c))))
+      (ExprStmt
+        (CallExpr -> f@5:1
+          (NameRef f -> f@5:1)
+          (ArgList
+            (NameRef i))))
+      (ExprStmt
+        (CallExpr -> f@5:1
+          (NameRef f -> f@5:1)
+          (ArgList
+            (NameRef s))))
+      (ExprStmt
+        (CallExpr -> f@6:1
+          (NameRef f -> f@6:1)
+          (ArgList
+            (NameRef d))))
+      (ExprStmt
+        (CallExpr -> f@7:1
+          (NameRef f -> f@7:1)
+          (ArgList
+            (NameRef l))))
+      (ExprStmt
+        (CallExpr -> f@5:1
+          (NameRef f -> f@5:1)
+          (ArgList
+            (IntegerLit 1))))
+      (ExprStmt
+        (CallExpr -> f@6:1
+          (NameRef f -> f@6:1)
+          (ArgList
+            (FloatLit 1))))
+      (ExprStmt
+        (CallExpr -> f@4:1
+          (NameRef f -> f@4:1)
+          (ArgList
+            (CharLit 'a')))))))

@@ -1,0 +1,15 @@
+// String-literal prefixes, raw strings, concatenation.
+int main() {
+    auto a = "plain";
+    auto b = u8"utf-8";
+    auto c = u"utf-16";
+    auto d = U"utf-32";
+    auto e = L"wide";
+    auto f = "concat" "enated";          // adjacent-string concatenation
+    auto g = R"(raw with "quotes")";     // raw string
+    auto h = R"delim(custom )delim";
+    auto i = "tab\there";
+    auto j = "esc\xFF\n";
+    auto k = "uniÉ";
+    return 0;
+}

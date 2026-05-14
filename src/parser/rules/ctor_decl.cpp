@@ -19,7 +19,19 @@ public:
         const Node* n = peek(p, i);
         const Node* pg = peek(p, i + 1);
         if (!n || n->kind != NodeKind::NameRef) return {};
-        if (!is_func_param_paren(pg)) return {};
+        // Most-vexing-parse rescue for `ClassName(Type);` — paren-expr
+        // has lifted the single Type-or-NameRef operand into a
+        // ParenExpr. Inside a ctor head that's unambiguously a single
+        // unnamed param. is_func_param_paren only knows about
+        // ParenGroup, so accept ParenExpr(Type) here too.
+        bool from_paren_expr = false;
+        if (pg && pg->kind == NodeKind::ParenExpr
+            && pg->children.size() == 1
+            && is_type_kind(pg->children[0]->kind)) {
+            from_paren_expr = true;
+        } else if (!is_func_param_paren(pg)) {
+            return {};
+        }
 
         // Optional `= default` / `= delete` between `)` and `;` for
         // defaulted / deleted constructors.
@@ -36,7 +48,20 @@ public:
 
         auto rep = fresh(NodeKind::CtorDecl, *n, *term);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(take_param_list_from(*p.children[i + 1]));
+        if (from_paren_expr) {
+            // Synthesise a single-unnamed-ParamDecl from the lifted
+            // Type child.
+            auto& pe = *p.children[i + 1];
+            auto pl = fresh(NodeKind::ParamList, pe, pe);
+            auto pd = fresh(NodeKind::ParamDecl,
+                              *pe.children[0], *pe.children[0]);
+            pd->children.push_back(std::move(pe.children[0]));
+            pl->children.push_back(std::move(pd));
+            rep->children.push_back(std::move(pl));
+        } else {
+            rep->children.push_back(
+                take_param_list_from(*p.children[i + 1]));
+        }
         return {after_pg + 1 - i, std::move(rep)};
     }
 };

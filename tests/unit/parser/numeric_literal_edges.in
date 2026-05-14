@@ -1,0 +1,21 @@
+// Numeric-literal corners: bases, suffixes, digit separators,
+// floating-point hex, C++23 size_t literal.
+int main() {
+    auto a = 42;
+    auto b = 42u;
+    auto c = 42ull;
+    auto d = 42L;
+    auto e = 0x1Au;
+    auto f = 0b1010;
+    auto g = 0o17;          // octal (C++26 / non-standard alt syntax — unlikely supported)
+    auto h = 0777;          // octal classic
+    auto i = 1'000'000;     // digit separators
+    auto j = 3.14f;
+    auto k = 3.14;
+    auto l = 3.14L;
+    auto m = 1e10;
+    auto n = 1.5e-3f;
+    auto o = 0x1.8p3;       // floating hex (C++17)
+    auto p = 0zu;           // C++23 size_t literal
+    return 0;
+}

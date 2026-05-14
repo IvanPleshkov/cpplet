@@ -13,12 +13,11 @@
         (NameRef s1)
         (SizeofType
           (BuiltinType int)))
-      (BuiltinType auto)
-      (NameRef s2)
-      (TokenPunct =)
-      (TokenKw sizeof)
-      (ExprStmt
-        (NameRef x))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef s2)
+        (SizeofExpr
+          (NameRef x)))
       (VarDecl
         (BuiltinType auto)
         (NameRef s3)
@@ -37,12 +36,10 @@
         (NameRef a1)
         (SizeofType
           (BuiltinType int)))
-      (BuiltinType bool)
-      (NameRef n1)
-      (TokenPunct =)
-      (TokenKw noexcept)
-      (ExprStmt
-        (ParenExpr
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef n1)
+        (NoexceptExpr
           (NameRef x)))
       (ReturnStmt
         (IntegerLit 0)))))

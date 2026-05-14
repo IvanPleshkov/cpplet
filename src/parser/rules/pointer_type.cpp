@@ -88,6 +88,18 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {2, std::move(rep)};
         }
+        // `T* const Name` — trailing `const` on the pointer itself.
+        // Fold `[Type, *, const]` into `QualifiedType(const,
+        // PointerType(T))`, leaving the trailing Name + initializer
+        // for var-decl to claim on the next pass.
+        if (is_kw(name, KeywordId::Const)) {
+            auto ptr = fresh(NodeKind::PointerType, *t, *star);
+            ptr->children.push_back(std::move(p.children[i]));
+            auto qt = fresh(NodeKind::QualifiedType, *t, *name);
+            qt->keyword_id = KeywordId::Const;
+            qt->children.push_back(std::move(ptr));
+            return {3, std::move(qt)};
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // NameRef-as-Type inside a function-body Block after a
         // keyword that always opens an expression context (`return`,
@@ -128,6 +140,11 @@ public:
             // declarator. Pointer-type folds the return type so the
             // later func-decl / func-def rule sees `[PointerType,
             // Name, ParenGroup, …]`.
+            right_ok = true;
+        } else if (term && term->kind == NodeKind::BracketGroup) {
+            // `int* aop[N];` — array of pointers. Fold pointer-type
+            // first so the trailing brackets pair with the resulting
+            // PointerType element via array-type next pass.
             right_ok = true;
         } else if (!term && p.kind == NodeKind::ParenGroup) {
             // Inside a ParenGroup with no following terminator we

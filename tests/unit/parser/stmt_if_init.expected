@@ -8,8 +8,7 @@
     (NameRef main)
     (ParamList)
     (Block
-      (TokenKw if)
-      (ParenGroup
+      (IfStmt
         (VarDecl
           (BuiltinType int)
           (NameRef x)
@@ -18,13 +17,12 @@
             (ArgList)))
         (BinaryOp >
           (NameRef x)
-          (IntegerLit 0)))
-      (Block
-        (ReturnStmt
-          (NameRef x)))
+          (IntegerLit 0))
+        (Block
+          (ReturnStmt
+            (NameRef x))))
       (TokenKw else)
-      (TokenKw if)
-      (ParenGroup
+      (IfStmt
         (VarDecl
           (BuiltinType int)
           (NameRef y)
@@ -35,26 +33,25 @@
             (IntegerLit 2)))
         (BinaryOp <
           (NameRef y)
-          (IntegerLit 100)))
-      (Block
-        (ReturnStmt
-          (NameRef y)))
-      (TokenKw switch)
-      (ParenGroup
+          (IntegerLit 100))
+        (Block
+          (ReturnStmt
+            (NameRef y))))
+      (SwitchStmt
         (VarDecl
           (BuiltinType int)
           (NameRef s)
           (CallExpr
             (NameRef get)
             (ArgList)))
-        (NameRef s))
-      (Block
-        (CaseLabel
-          (IntegerLit 0))
-        (ReturnStmt
-          (IntegerLit 0))
-        (DefaultLabel)
-        (ReturnStmt
-          (IntegerLit 1)))
+        (NameRef s)
+        (Block
+          (CaseLabel
+            (IntegerLit 0))
+          (ReturnStmt
+            (IntegerLit 0))
+          (DefaultLabel)
+          (ReturnStmt
+            (IntegerLit 1))))
       (ReturnStmt
         (IntegerLit 0)))))

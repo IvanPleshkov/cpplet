@@ -1,0 +1,22 @@
+// Parser-only: `co_await`, `co_yield`, `co_return`. cpplet's
+// roadmap places real coroutines (state-machine lowering, promise
+// types) under B3 — for now the keywords should at least parse so
+// std-lib coroutine code doesn't choke.
+struct Awaitable;
+struct Task {};
+
+Task simple_yield() {
+    co_yield 1;
+    co_yield 1 + 2;
+    co_return;
+}
+
+Task simple_await() {
+    Awaitable* a = nullptr;
+    co_await *a;
+    co_return;
+}
+
+Task simple_return() {
+    co_return 42;
+}

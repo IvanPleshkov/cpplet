@@ -1,0 +1,59 @@
+(Root
+  (ClassDecl struct
+    (NameRef A)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef m)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))))
+  (ClassDecl struct
+    (NameRef Outer)
+    (ClassBody struct
+      (ClassDecl struct
+        (NameRef Inner)
+        (ClassBody struct
+          (FuncDecl
+            (BuiltinType int)
+            (NameRef n)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (VarDecl
+        (MemberPointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))))
+          (NameRef A))
+        (NameRef pm)
+        (UnaryOp &
+          (QualifiedName
+            (NameRef A)
+            (NameRef m))))
+      (VarDecl
+        (MemberPointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))))
+          (QualifiedName
+            (NameRef Outer)
+            (NameRef Inner)))
+        (NameRef pm2)
+        (UnaryOp &
+          (QualifiedName
+            (NameRef Outer)
+            (NameRef Inner)
+            (NameRef n)))))))

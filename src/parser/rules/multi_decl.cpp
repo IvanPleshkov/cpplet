@@ -1,0 +1,98 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `Type Name1 [= Init1] , Name2 [= Init2] , ... ;` — multi-declarator
+// declaration. We split off the LEADING `Type Name [= Init]` into a
+// VarDecl and re-emit `Type, Name2, ...` for the next iteration to
+// pick up (either by this rule again, or by ordinary var-decl when
+// only one declarator remains).
+//
+// Limitation: only fires when the base Type is a "simple" type
+// (BuiltinType, NameRef, QualifiedName, TemplateId, QualifiedType,
+// DecltypeExpr, FunctionType). Compound declarators with mixed
+// pointer/reference modifiers per declarator (`int *p, q`) are not
+// handled — the standard's per-declarator modifier semantics would
+// require deferring pointer-type folding, which is out of scope here.
+class MultiDeclRule : public Rule {
+public:
+    std::string_view name() const override { return "multi-decl"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (!is_decl_scope_kind(p.kind)
+            && p.kind != NodeKind::ClassBody
+            && p.kind != NodeKind::Block) return {};
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        // Restrict to simple base types.
+        switch (t->kind) {
+            case NodeKind::BuiltinType:
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
+            case NodeKind::TemplateId:
+            case NodeKind::QualifiedType:
+            case NodeKind::DecltypeExpr:
+                break;
+            default:
+                return {};
+        }
+        const Node* name = peek(p, i + 1);
+        if (!name || name->kind != NodeKind::NameRef) return {};
+
+        // Locate the comma that ends the first declarator. Two shapes:
+        //   `Type Name , …`
+        //   `Type Name = Init , …`
+        //   `Type Name { … } , …`  (InitList)
+        std::size_t comma_idx;
+        std::size_t init_idx = SIZE_MAX;
+        const Node* third = peek(p, i + 2);
+        if (!third) return {};
+        if (is_punct(third, PunctuatorId::Comma)) {
+            comma_idx = i + 2;
+        } else if (is_punct(third, PunctuatorId::Assign)) {
+            const Node* e = peek(p, i + 3);
+            if (!e || !is_expr_kind(e->kind)) return {};
+            const Node* c = peek(p, i + 4);
+            if (!is_punct(c, PunctuatorId::Comma)) return {};
+            init_idx = i + 3;
+            comma_idx = i + 4;
+        } else if (third->kind == NodeKind::InitList) {
+            const Node* c = peek(p, i + 3);
+            if (!is_punct(c, PunctuatorId::Comma)) return {};
+            init_idx = i + 2;
+            comma_idx = i + 3;
+        } else {
+            return {};
+        }
+
+        // Confirm the wider shape is a multi-declarator by requiring a
+        // NameRef immediately after the comma. Without this, a stray
+        // `,` (e.g. a comma expression in init position) could trip
+        // the rule.
+        const Node* next_name = peek(p, comma_idx + 1);
+        if (!next_name || next_name->kind != NodeKind::NameRef) return {};
+
+        // Build VarDecl for the first declarator.
+        auto vd = fresh(NodeKind::VarDecl, *t, *peek(p, comma_idx));
+        vd->children.push_back(std::move(p.children[i]));
+        vd->children.push_back(std::move(p.children[i + 1]));
+        if (init_idx != SIZE_MAX) {
+            vd->children.push_back(std::move(p.children[init_idx]));
+        }
+        // Clone the base type for the remaining declarators.
+        const Node& src_type = *vd->children[0];
+        NodePtr cloned = deep_copy(src_type);
+
+        RuleResult r;
+        r.consumed = comma_idx + 1 - i;
+        r.replacement = std::move(vd);
+        r.trailing = std::move(cloned);
+        return r;
+    }
+};
+
+}  // namespace
+
+RulePtr make_multi_decl_rule() { return std::make_unique<MultiDeclRule>(); }

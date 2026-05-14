@@ -114,6 +114,176 @@ public:
     }
 };
 
+// `Type (Class::*Name)(Params) [= Init] ;` → VarDecl of
+// MemberPointerType(FunctionType(R, Params), Class). The inner
+// `(Class::*Name)` stays as a 4-child ParenGroup — paren-expr can't
+// lift it (multiple non-Expr children) and member-pointer-type can't
+// fire across the ParenGroup boundary. We snipe the whole shape here.
+class MemberFuncPointerDeclRule : public Rule {
+public:
+    std::string_view name() const override { return "member-func-pointer-decl"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (!is_decl_scope_kind(p.kind)
+            && p.kind != NodeKind::ClassBody
+            && p.kind != NodeKind::Block) return {};
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const Node* declarator = peek(p, i + 1);
+        if (!declarator || declarator->kind != NodeKind::ParenGroup) return {};
+        // Two shapes for `(Class::*Name)`:
+        //   raw 4-child:  [Class, ::, *, NameRef]
+        //   post-unary:   [Class, ::, UnaryOp(*, NameRef)]  — unary-prefix
+        //                 fired on `* NameRef` inside the paren-group.
+        const Node* cls = nullptr;
+        const Node* sep = nullptr;
+        const Node* name_n = nullptr;
+        bool unary_form = false;
+        if (declarator->children.size() == 4) {
+            cls = declarator->children[0].get();
+            sep = declarator->children[1].get();
+            const Node* star = declarator->children[2].get();
+            name_n = declarator->children[3].get();
+            if (!is_punct(star, PunctuatorId::Star)) return {};
+        } else if (declarator->children.size() == 3) {
+            cls = declarator->children[0].get();
+            sep = declarator->children[1].get();
+            const Node* uo = declarator->children[2].get();
+            if (!uo || uo->kind != NodeKind::UnaryOp
+                || uo->punct_id != PunctuatorId::Star
+                || uo->children.size() != 1) return {};
+            name_n = uo->children[0].get();
+            unary_form = true;
+        } else {
+            return {};
+        }
+        if (!cls || !is_type_kind(cls->kind)) return {};
+        if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
+        if (!name_n || name_n->kind != NodeKind::NameRef) return {};
+        const Node* params_pg = peek(p, i + 2);
+        if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
+
+        std::size_t k = i + 3;
+        std::size_t init_idx = SIZE_MAX;
+        if (is_punct(peek(p, k), PunctuatorId::Assign)) {
+            const Node* init = peek(p, k + 1);
+            if (!init || !is_expr_kind(init->kind)) return {};
+            init_idx = k + 1;
+            k += 2;
+        }
+        if (!is_punct(peek(p, k), PunctuatorId::Semicolon)) return {};
+
+        auto fn_type = build_function_type(std::move(p.children[i]),
+                                             *p.children[i + 2]);
+        auto mpt = std::make_unique<Node>();
+        mpt->kind = NodeKind::MemberPointerType;
+        mpt->start_loc = fn_type->start_loc;
+        mpt->end_loc = fn_type->end_loc;
+        mpt->children.push_back(std::move(fn_type));
+        mpt->children.push_back(std::move(p.children[i + 1]->children[0]));
+
+        auto vd = fresh(NodeKind::VarDecl, *mpt, *peek(p, k));
+        vd->children.push_back(std::move(mpt));
+        NodePtr name_owned;
+        if (unary_form) {
+            // [Class, ::, UnaryOp(*, NameRef)] — name is buried inside.
+            name_owned = std::move(
+                p.children[i + 1]->children[2]->children[0]);
+        } else {
+            // [Class, ::, *, NameRef]
+            name_owned = std::move(p.children[i + 1]->children[3]);
+        }
+        vd->children.push_back(std::move(name_owned));
+        if (init_idx != SIZE_MAX) {
+            vd->children.push_back(std::move(p.children[init_idx]));
+        }
+        return {k + 1 - i, std::move(vd)};
+    }
+};
+
+// `Type (*Name)[N1][N2]... [= Init];` → pointer-to-array.
+// `Type (&Name)[N1][N2]... [= Init];` → reference-to-array.
+// The inner `(*name)` / `(&name)` has already become
+// `ParenExpr(UnaryOp(*/&, NameRef))` by the time we see it.
+class ArrayPointerDeclRule : public Rule {
+public:
+    std::string_view name() const override { return "array-pointer-decl"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (!is_decl_scope_kind(p.kind)
+            && p.kind != NodeKind::ClassBody
+            && p.kind != NodeKind::Block) return {};
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const Node* declarator = peek(p, i + 1);
+        if (!declarator || declarator->kind != NodeKind::ParenExpr
+            || declarator->children.size() != 1) return {};
+        const Node& inner = *declarator->children[0];
+        if (inner.kind != NodeKind::UnaryOp
+            || (inner.punct_id != PunctuatorId::Star
+                 && inner.punct_id != PunctuatorId::Amp)
+            || inner.children.size() != 1) return {};
+        if (inner.children[0]->kind != NodeKind::NameRef) return {};
+        const Node* first_bg = peek(p, i + 2);
+        if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};
+
+        // Collect consecutive BracketGroup children.
+        std::size_t end = i + 2;
+        while (end < p.children.size()
+               && p.children[end]->kind == NodeKind::BracketGroup) {
+            ++end;
+        }
+        // Validate dimensions: empty (incomplete) or single-Expr.
+        for (std::size_t kk = i + 2; kk < end; ++kk) {
+            const Node& bg = *p.children[kk];
+            if (bg.children.empty()) continue;
+            if (bg.children.size() == 1
+                && is_expr_kind(bg.children[0]->kind)) continue;
+            return {};
+        }
+
+        std::size_t k = end;
+        std::size_t init_idx = SIZE_MAX;
+        if (is_punct(peek(p, k), PunctuatorId::Assign)) {
+            const Node* init = peek(p, k + 1);
+            if (!init || !is_expr_kind(init->kind)) return {};
+            init_idx = k + 1;
+            k += 2;
+        }
+        if (!is_punct(peek(p, k), PunctuatorId::Semicolon)) return {};
+
+        // Build ArrayType chain from inside out around the element type.
+        NodePtr elem = std::move(p.children[i]);
+        std::size_t kk = end;
+        while (kk > i + 2) {
+            --kk;
+            auto& bg = *p.children[kk];
+            auto wrap = fresh(NodeKind::ArrayType, *elem, bg);
+            wrap->children.push_back(std::move(elem));
+            if (!bg.children.empty()) {
+                wrap->children.push_back(std::move(bg.children[0]));
+            }
+            elem = std::move(wrap);
+        }
+        // Wrap in PointerType or ReferenceType per inner op.
+        auto wrap = std::make_unique<Node>();
+        wrap->kind = (inner.punct_id == PunctuatorId::Star)
+            ? NodeKind::PointerType : NodeKind::ReferenceType;
+        wrap->start_loc = elem->start_loc;
+        wrap->end_loc = elem->end_loc;
+        wrap->children.push_back(std::move(elem));
+
+        auto vd = fresh(NodeKind::VarDecl, *wrap, *peek(p, k));
+        vd->children.push_back(std::move(wrap));
+        // Extract Name from ParenExpr(UnaryOp(_, NameRef)).
+        auto name_owned = std::move(
+            p.children[i + 1]->children[0]->children[0]);
+        vd->children.push_back(std::move(name_owned));
+        if (init_idx != SIZE_MAX) {
+            vd->children.push_back(std::move(p.children[init_idx]));
+        }
+        return {k + 1 - i, std::move(vd)};
+    }
+};
+
 }  // namespace
 
 RulePtr make_func_pointer_decl_rule() {
@@ -121,4 +291,10 @@ RulePtr make_func_pointer_decl_rule() {
 }
 RulePtr make_func_pointer_type_rule() {
     return std::make_unique<FuncPointerTypeRule>();
+}
+RulePtr make_member_func_pointer_decl_rule() {
+    return std::make_unique<MemberFuncPointerDeclRule>();
+}
+RulePtr make_array_pointer_decl_rule() {
+    return std::make_unique<ArrayPointerDeclRule>();
 }

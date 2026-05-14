@@ -1,0 +1,24 @@
+// Qualified name lookup through nested namespaces and class scopes.
+namespace A {
+    namespace B {
+        int x;
+        int f() { return x; }
+    }
+    int y = B::x;
+}
+
+struct C {
+    int n;
+    static int s;
+    static int get() { return s; }
+};
+int C::s = 0;
+
+int use() {
+    int r1 = A::B::x;
+    int r2 = A::B::f();
+    int r3 = C::s;
+    int r4 = C::get();
+    int r5 = A::y;
+    return r1 + r2 + r3 + r4 + r5;
+}

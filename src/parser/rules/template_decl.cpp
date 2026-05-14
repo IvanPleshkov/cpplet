@@ -70,6 +70,8 @@ public:
             // typename T / class T [= default-type]
             // Variadic form: `typename... T` / `class... T` — sets
             // `is_pack` on the resulting TemplateTypeParam.
+            // Anonymous form: bare `typename` / `class` (no name) is
+            // legal and gets a TemplateTypeParam with no NameRef child.
             if (x && x->kind == NodeKind::TokenKw
                 && (x->keyword_id == KeywordId::Typename
                     || x->keyword_id == KeywordId::Class)) {
@@ -82,16 +84,65 @@ public:
                     ++kw_offset;
                 }
                 const Node* name = peek(p, k + kw_offset);
-                if (!name || name->kind != NodeKind::NameRef) return {};
-                auto tp = fresh(NodeKind::TemplateTypeParam, *x, *name);
+                auto tp = fresh(NodeKind::TemplateTypeParam, *x,
+                                  name ? *name : *x);
                 tp->keyword_id = x->keyword_id;
                 tp->is_pack = is_pack;
-                tp->children.push_back(std::move(p.children[k + kw_offset]));
-                std::size_t consume = kw_offset + 1;
+                std::size_t consume = kw_offset;
+                if (name && name->kind == NodeKind::NameRef) {
+                    tp->children.push_back(std::move(p.children[k + kw_offset]));
+                    consume += 1;
+                }
                 if (k + consume < gt_idx
                     && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                     const Node* def = peek(p, k + consume + 1);
                     if (!def || !is_type_kind(def->kind)) return {};
+                    tp->children.push_back(std::move(p.children[k + consume + 1]));
+                    consume += 2;
+                }
+                param_list->children.push_back(std::move(tp));
+                k += consume;
+                expect_param = false;
+                continue;
+            }
+
+            // Template-template parameter: `template <inner> class Name`
+            // (or `typename Name`). The inner `template <inner>` has
+            // already folded into a TemplateParamList (high-priority
+            // template-param-list applied first, anywhere in the tree).
+            // Children = (inner TemplateParamList, NameRef [, default]).
+            if (x && x->kind == NodeKind::TemplateParamList) {
+                std::size_t off = 1;
+                bool is_pack = false;
+                if (k + off < gt_idx
+                    && is_punct(peek(p, k + off), PunctuatorId::Ellipsis)) {
+                    is_pack = true;
+                    ++off;
+                }
+                const Node* kw_cls = peek(p, k + off);
+                if (!is_kw(kw_cls, KeywordId::Class)
+                    && !is_kw(kw_cls, KeywordId::Typename)) return {};
+                ++off;
+                // Optional name (anonymous template-template param allowed).
+                const Node* name = peek(p, k + off);
+                auto tp = fresh(NodeKind::TemplateTemplateParam, *x,
+                                  name ? *name : *kw_cls);
+                tp->keyword_id = kw_cls->keyword_id;
+                tp->is_pack = is_pack;
+                tp->children.push_back(std::move(p.children[k]));
+                std::size_t consume = off;
+                if (name && name->kind == NodeKind::NameRef) {
+                    tp->children.push_back(std::move(p.children[k + off]));
+                    consume += 1;
+                }
+                if (k + consume < gt_idx
+                    && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
+                    const Node* def = peek(p, k + consume + 1);
+                    if (!def) return {};
+                    // Default is a template-name (NameRef) or TemplateId.
+                    if (def->kind != NodeKind::NameRef
+                        && def->kind != NodeKind::QualifiedName
+                        && def->kind != NodeKind::TemplateId) return {};
                     tp->children.push_back(std::move(p.children[k + consume + 1]));
                     consume += 2;
                 }

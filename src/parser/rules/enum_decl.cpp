@@ -31,6 +31,27 @@ public:
             name_idx = cur;
             ++cur;
         }
+        // Optional `: UnderlyingType` (C++11). Recognises the most
+        // common builtin shapes; the underlying-type slot is
+        // recorded so dumps and downstream code can see it.
+        std::size_t under_idx = SIZE_MAX;
+        if (is_punct(peek(p, cur), PunctuatorId::Colon)) {
+            const Node* under = peek(p, cur + 1);
+            if (!under || !is_type_kind(under->kind)) return {};
+            under_idx = cur + 1;
+            cur += 2;
+        }
+        // Forward-declaration form: no body, just `;`.
+        if (is_punct(peek(p, cur), PunctuatorId::Semicolon)) {
+            if (name_idx == SIZE_MAX) return {};  // forward needs a name
+            auto rep = fresh(NodeKind::EnumDecl, *k, *peek(p, cur));
+            if (scoped) rep->keyword_id = KeywordId::Class;
+            rep->children.push_back(std::move(p.children[name_idx]));
+            if (under_idx != SIZE_MAX) {
+                rep->children.push_back(std::move(p.children[under_idx]));
+            }
+            return {cur + 1 - i, std::move(rep)};
+        }
         const Node* body = peek(p, cur);
         if (!body || body->kind != NodeKind::Block) return {};
         const Node* term = peek(p, cur + 1);
@@ -40,6 +61,9 @@ public:
         if (scoped) rep->keyword_id = KeywordId::Class;
         if (name_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[name_idx]));
+        }
+        if (under_idx != SIZE_MAX) {
+            rep->children.push_back(std::move(p.children[under_idx]));
         }
 
         // Parse enumerators from the body's children.

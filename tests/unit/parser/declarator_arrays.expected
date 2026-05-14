@@ -24,29 +24,25 @@
           (IntegerLit 1)
           (IntegerLit 2)
           (IntegerLit 3)))
-      (BuiltinType int)
-      (ExprStmt
-        (UnaryOp *
-          (SubscriptExpr
-            (NameRef pa)
-            (IntegerLit 5))))
-      (BuiltinType int)
-      (ParenExpr
-        (UnaryOp &
-          (NameRef ra)))
-      (BracketGroup
-        (IntegerLit 10))
-      (TokenPunct =)
-      (ExprStmt
+      (VarDecl
+        (ArrayType
+          (PointerType
+            (BuiltinType int))
+          (IntegerLit 5))
+        (NameRef pa))
+      (VarDecl
+        (ReferenceType
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 10)))
+        (NameRef ra)
         (NameRef a))
-      (BuiltinType int)
-      (ParenExpr
-        (UnaryOp *
-          (NameRef pa10)))
-      (BracketGroup
-        (IntegerLit 10))
-      (TokenPunct =)
-      (ExprStmt
+      (VarDecl
+        (PointerType
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 10)))
+        (NameRef pa10)
         (UnaryOp &
           (NameRef a)))
       (ReturnStmt

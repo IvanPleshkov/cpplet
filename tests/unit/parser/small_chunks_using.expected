@@ -11,7 +11,8 @@
     (QualifiedName
       (NameRef Color)
       (NameRef Red)))
-  (UsingDirective enum
+  (TokenKw using)
+  (EnumDecl
     (NameRef Color))
   (UsingDirective namespace
     (NameRef std)))

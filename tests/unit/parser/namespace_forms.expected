@@ -51,23 +51,17 @@
     (VarDecl
       (BuiltinType int)
       (NameRef hidden)))
-  (TokenKw namespace)
-  (BinaryOp =
-    (NameRef mylib)
+  (UsingDirective namespace
     (QualifiedName
       (NameRef ns)
       (NameRef a)
       (NameRef b)))
-  (TokenPunct ;)
   (NamespaceDecl
     (NameRef user)
     (NamespaceBody
-      (TokenKw using)
-      (TokenKw namespace)
-      (ExprStmt
+      (UsingDirective namespace
         (NameRef outer))
-      (TokenKw using)
-      (ExprStmt
+      (UsingDirective
         (QualifiedName
           (NameRef outer)
           (NameRef a))))))

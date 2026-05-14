@@ -41,6 +41,13 @@ inline bool is_expr_kind(NodeKind k) {
         case NodeKind::DesignatedInit:
         case NodeKind::RequiresExpr:
         case NodeKind::LambdaExpr:
+        case NodeKind::NoexceptExpr:
+        case NodeKind::TypeidExpr:
+        case NodeKind::CoAwaitExpr:
+        case NodeKind::CoYieldExpr:
+        case NodeKind::NewExpr:
+        case NodeKind::DeleteExpr:
+        case NodeKind::CommaExpr:
         case NodeKind::ThrowExpr:
         // PackExpansion in an arg / template-arg position is Expr-
         // shaped; downstream rules (arg-list, template-id, etc.)
@@ -114,6 +121,7 @@ inline bool is_sequence_kind(NodeKind k) {
 inline bool is_stmt_kind(NodeKind k) {
     switch (k) {
         case NodeKind::ReturnStmt:
+        case NodeKind::CoReturnStmt:
         case NodeKind::ExprStmt:
         case NodeKind::VarDecl:
         case NodeKind::IfStmt:

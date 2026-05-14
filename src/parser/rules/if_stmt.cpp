@@ -15,8 +15,28 @@ public:
         const Node* k = peek(p, i);
         const Node* cond = peek(p, i + 1);
         if (!is_kw(k, KeywordId::If)) return {};
-        if (!cond || cond->kind != NodeKind::ParenExpr) return {};
-        if (cond->children.size() != 1) return {};
+        if (!cond) return {};
+
+        // C++17 init-statement form: `if (init-stmt; cond) …`. After
+        // the inner `;` triggers var-decl / expr-stmt on the
+        // init-stmt and binary-op folds the condition, the ParenGroup
+        // holds exactly [init-stmt, cond-expr]. Same shape for switch.
+        const Node* init_stmt = nullptr;
+        const Node* cond_expr = nullptr;
+        if (cond->kind == NodeKind::ParenExpr
+            && cond->children.size() == 1) {
+            cond_expr = cond->children[0].get();
+        } else if (cond->kind == NodeKind::ParenGroup
+                    && cond->children.size() == 2
+                    && is_stmt_kind(cond->children[0]->kind)
+                    && is_expr_kind(cond->children[1]->kind)) {
+            init_stmt = cond->children[0].get();
+            cond_expr = cond->children[1].get();
+        } else {
+            return {};
+        }
+        (void)init_stmt;
+        (void)cond_expr;
 
         // Optional `[[likely]]` / `[[unlikely]]` attribute between
         // the condition and the then-branch (C++20). Absorbed
@@ -48,7 +68,15 @@ public:
         const std::size_t end_idx = (else_idx == SIZE_MAX)
             ? then_idx : else_idx;
         auto rep = fresh(NodeKind::IfStmt, *k, *peek(p, end_idx));
-        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        // ParenExpr → single child = cond_expr at index 0.
+        // ParenGroup init form → child 0 = init-stmt, child 1 = cond.
+        const bool has_init = (cond->kind == NodeKind::ParenGroup);
+        if (has_init) {
+            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+            rep->children.push_back(std::move(p.children[i + 1]->children[1]));
+        } else {
+            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        }
         rep->children.push_back(std::move(p.children[then_idx]));
         if (else_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[else_idx]));

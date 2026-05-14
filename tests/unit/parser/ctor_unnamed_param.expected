@@ -1,0 +1,15 @@
+(Root
+  (ClassDecl struct
+    (NameRef Bar)
+    (ClassBody struct
+      (CtorDecl
+        (NameRef Bar)
+        (ParamList))))
+  (ClassDecl struct
+    (NameRef Foo)
+    (ClassBody struct
+      (CtorDecl
+        (NameRef Foo)
+        (ParamList
+          (ParamDecl
+            (NameRef Bar)))))))

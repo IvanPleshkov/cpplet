@@ -18,19 +18,18 @@
     (NameRef main)
     (ParamList)
     (Block
-      (BuiltinType int)
-      (BinaryOp =
+      (VarDecl
+        (BuiltinType int)
         (NameRef a)
         (IntegerLit 1))
-      (TokenPunct ,)
-      (BinaryOp =
+      (VarDecl
+        (BuiltinType int)
         (NameRef b)
         (IntegerLit 2))
-      (TokenPunct ,)
-      (ExprStmt
-        (BinaryOp =
-          (NameRef c)
-          (IntegerLit 3)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (IntegerLit 3))
       (VarDecl
         (BuiltinType auto)
         (NameRef r1)

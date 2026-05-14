@@ -1,0 +1,42 @@
+(Root
+  (ClassDecl struct
+    (NameRef Awaitable))
+  (ClassDecl struct
+    (NameRef Task)
+    (ClassBody struct))
+  (FuncDef
+    (NameRef Task)
+    (NameRef simple_yield)
+    (ParamList)
+    (Block
+      (ExprStmt
+        (CoYieldExpr
+          (IntegerLit 1)))
+      (ExprStmt
+        (CoYieldExpr
+          (BinaryOp +
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (CoReturnStmt)))
+  (FuncDef
+    (NameRef Task)
+    (NameRef simple_await)
+    (ParamList)
+    (Block
+      (VarDecl
+        (PointerType
+          (NameRef Awaitable))
+        (NameRef a)
+        (NullPtrLit))
+      (ExprStmt
+        (CoAwaitExpr
+          (UnaryOp *
+            (NameRef a))))
+      (CoReturnStmt)))
+  (FuncDef
+    (NameRef Task)
+    (NameRef simple_return)
+    (ParamList)
+    (Block
+      (CoReturnStmt
+        (IntegerLit 42)))))

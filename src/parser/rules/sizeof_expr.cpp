@@ -61,6 +61,16 @@ public:
                 return {2, std::move(rep)};
             }
         }
+        // `sizeof <unary-operand>` without parens — `sizeof x`,
+        // `sizeof *p`, etc. Only allowed for `sizeof`, not `alignof`
+        // per the standard. Accept any is_expr_kind operand.
+        if (k->keyword_id == KeywordId::Sizeof
+            && is_expr_kind(wrap->kind)) {
+            auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
+            rep->keyword_id = k->keyword_id;
+            rep->children.push_back(std::move(p.children[i + 1]));
+            return {2, std::move(rep)};
+        }
         return {};
     }
 };

@@ -1,0 +1,101 @@
+(Root
+  (NamespaceDecl
+    (NameRef A)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef B)
+        (NamespaceBody
+          (VarDecl
+            (BuiltinType int)
+            (NameRef x))
+          (FuncDef
+            (BuiltinType int)
+            (NameRef f)
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (NameRef x))))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (QualifiedName
+          (NameRef B)
+          (NameRef x)))))
+  (ClassDecl struct
+    (NameRef C)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n))
+      (DeclModifierList
+        (TokenKw static)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef s)))
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDef
+          (BuiltinType int)
+          (NameRef get)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef s)))))))
+  (BuiltinType int)
+  (BinaryOp =
+    (QualifiedName
+      (NameRef C)
+      (NameRef s))
+    (IntegerLit 0))
+  (TokenPunct ;)
+  (FuncDef
+    (BuiltinType int)
+    (NameRef use)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r1)
+        (QualifiedName
+          (NameRef A)
+          (NameRef B)
+          (NameRef x)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r2)
+        (CallExpr -> f@5:9
+          (QualifiedName -> f@5:9
+            (NameRef A)
+            (NameRef B)
+            (NameRef f))
+          (ArgList)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r3)
+        (QualifiedName
+          (NameRef C)
+          (NameRef s)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r4)
+        (CallExpr -> get@13:12
+          (QualifiedName -> get@13:12
+            (NameRef C)
+            (NameRef get))
+          (ArgList)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r5)
+        (QualifiedName
+          (NameRef A)
+          (NameRef y)))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (BinaryOp +
+              (BinaryOp +
+                (NameRef r1)
+                (NameRef r2))
+              (NameRef r3))
+            (NameRef r4))
+          (NameRef r5))))))

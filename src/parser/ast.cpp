@@ -55,6 +55,11 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::SubscriptExpr: return "SubscriptExpr";
         case NodeKind::CallExpr:     return "CallExpr";
         case NodeKind::FunctionType: return "FunctionType";
+        case NodeKind::CoAwaitExpr:  return "CoAwaitExpr";
+        case NodeKind::CoYieldExpr:  return "CoYieldExpr";
+        case NodeKind::CoReturnStmt: return "CoReturnStmt";
+        case NodeKind::NoexceptExpr: return "NoexceptExpr";
+        case NodeKind::TypeidExpr:   return "TypeidExpr";
         case NodeKind::ConstrainedAutoType: return "ConstrainedAutoType";
         case NodeKind::LambdaExpr:   return "LambdaExpr";
         case NodeKind::CaptureList:  return "CaptureList";
@@ -114,6 +119,10 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::TemplateParamList: return "TemplateParamList";
         case NodeKind::TemplateTypeParam: return "TemplateTypeParam";
         case NodeKind::TemplateNonTypeParam: return "TemplateNonTypeParam";
+        case NodeKind::TemplateTemplateParam: return "TemplateTemplateParam";
+        case NodeKind::NewExpr:     return "NewExpr";
+        case NodeKind::DeleteExpr:  return "DeleteExpr";
+        case NodeKind::CommaExpr:   return "CommaExpr";
         case NodeKind::TemplateId:   return "TemplateId";
         case NodeKind::TemplateArgList: return "TemplateArgList";
         case NodeKind::NamedCast:    return "NamedCast";

@@ -93,6 +93,16 @@ enum class NodeKind {
     DecltypeExpr,  // `decltype ( Expr )` — Type-shape node, single Expr child.
     SubscriptExpr, // <Expr> `[` <Expr> `]`; two children (callee, index)
     CallExpr,      // <Expr> ArgList
+    CoAwaitExpr,   // `co_await expr` operator (C++20). Children = (Expr).
+    CoYieldExpr,   // `co_yield expr` (C++20). Children = (Expr).
+    CoReturnStmt,  // `co_return [expr];` (C++20). Children = (Expr?) — like ReturnStmt.
+    NoexceptExpr,  // `noexcept(expr)` operator — evaluates to a
+                   // compile-time bool. Children = (Expr).
+    TypeidExpr,    // `typeid(Type)` / `typeid(expr)`
+    NewExpr,       // `new Type [(args)] [{init}]` / `new Type[N]`. Children = (Type-or-ArrayType, [ArgList|InitList]).
+    DeleteExpr,    // `delete expr` / `delete[] expr`. `is_pack` repurposed as array-form marker. Children = (Expr).
+    CommaExpr,     // `a, b, c` — comma operator, left-to-right sequenced expressions. Children = (Expr, Expr, …).. Children =
+                   //   (Type-or-Expr).
     FunctionType,  // Function type used inside a pointer-to-function:
                    // `(ReturnType, ParamList)`. Always wrapped by a
                    // `PointerType`/`ReferenceType` — bare function types
@@ -181,6 +191,7 @@ enum class NodeKind {
     TemplateParamList,    // comma-separated TemplateTypeParam / TemplateNonTypeParam.
     TemplateTypeParam,    // `typename T` / `class T` [`= default-type`]. keyword_id records typename vs class.
     TemplateNonTypeParam, // `Type Name` [`= default-expr`]. Children = (Type, NameRef [, default-Expr]).
+    TemplateTemplateParam,// `template <inner-params> class Name` [`= default`]. Children = (TemplateParamList, NameRef [, default]).
     TemplateId,           // `Name <args>`. Children = (NameRef|QualifiedName, TemplateArgList).
     TemplateArgList,      // comma-separated template-args; each arg is a Type, Expr, or TemplateId.
     NamedCast,            // `static_cast<T>(e)` family. keyword_id selects which. Children = (Type, Expr).

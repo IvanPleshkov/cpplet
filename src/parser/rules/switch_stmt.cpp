@@ -16,8 +16,17 @@ public:
         const Node* k = peek(p, i);
         const Node* cond = peek(p, i + 1);
         if (!is_kw(k, KeywordId::Switch)) return {};
-        if (!cond || cond->kind != NodeKind::ParenExpr) return {};
-        if (cond->children.size() != 1) return {};
+        if (!cond) return {};
+
+        // C++17 init-statement: `switch (init-stmt; cond) { … }`.
+        // Mirrors the if-stmt branch.
+        const bool init_form = (cond->kind == NodeKind::ParenGroup
+            && cond->children.size() == 2
+            && is_stmt_kind(cond->children[0]->kind)
+            && is_expr_kind(cond->children[1]->kind));
+        const bool plain_form = (cond->kind == NodeKind::ParenExpr
+            && cond->children.size() == 1);
+        if (!init_form && !plain_form) return {};
 
         // Optional `[[…]]` attribute between the condition and the
         // body (C++20 attributed-statement). Absorbed silently.
@@ -30,7 +39,12 @@ public:
         if (!body || body->kind != NodeKind::Block) return {};
 
         auto rep = fresh(NodeKind::SwitchStmt, *k, *body);
-        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        if (init_form) {
+            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+            rep->children.push_back(std::move(p.children[i + 1]->children[1]));
+        } else {
+            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        }
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};
     }

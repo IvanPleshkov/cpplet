@@ -1,0 +1,22 @@
+(Root
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (IntegerLit 5))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c))
+      (PointerType
+        (BuiltinType int))
+      (NameRef p)
+      (TokenPunct ,)
+      (ExprStmt
+        (NameRef q)))))

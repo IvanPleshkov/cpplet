@@ -1,0 +1,30 @@
+(Root
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 10))
+        (NameRef arr))
+      (VarDecl
+        (PointerType
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 10)))
+        (NameRef p))
+      (VarDecl
+        (ReferenceType
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 10)))
+        (NameRef r)
+        (NameRef arr))
+      (VarDecl
+        (ArrayType
+          (PointerType
+            (BuiltinType int))
+          (IntegerLit 5))
+        (NameRef aop)))))

@@ -13,10 +13,11 @@
         (ParamList
           (ParamDecl
             (BuiltinType int))))
-      (NameRef Foo)
-      (ParenExpr
-        (NameRef Bar))
-      (TokenPunct ;)))
+      (CtorDecl
+        (NameRef Foo)
+        (ParamList
+          (ParamDecl
+            (NameRef Bar))))))
   (FuncDef
     (BuiltinType void)
     (NameRef test)

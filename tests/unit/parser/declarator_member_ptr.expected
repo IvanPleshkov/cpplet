@@ -25,16 +25,15 @@
           (QualifiedName
             (NameRef Foo)
             (NameRef x))))
-      (BuiltinType void)
-      (ParenGroup
-        (NameRef Foo)
-        (TokenPunct ::)
-        (UnaryOp *
-          (NameRef meth_ptr)))
-      (ParenGroup
-        (BuiltinType int))
-      (TokenPunct =)
-      (ExprStmt
+      (VarDecl
+        (MemberPointerType
+          (FunctionType
+            (BuiltinType void)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))))
+          (NameRef Foo))
+        (NameRef meth_ptr)
         (UnaryOp &
           (QualifiedName
             (NameRef Foo)

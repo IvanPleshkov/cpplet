@@ -1,0 +1,4 @@
+void f() {
+    int a, b = 5, c;
+    int *p, q;
+}

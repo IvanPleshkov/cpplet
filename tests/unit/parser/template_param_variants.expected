@@ -35,35 +35,27 @@
     (ClassDecl struct
       (NameRef D)
       (ClassBody struct)))
-  (TokenKw template)
-  (TokenPunct <)
-  (TokenKw template)
-  (TokenPunct <)
-  (TokenKw typename)
-  (TokenPunct >)
-  (TokenKw class)
-  (NameRef C)
-  (TokenPunct >)
-  (ClassDecl struct
-    (NameRef E)
-    (ClassBody struct))
-  (TokenKw template)
-  (TokenPunct <)
-  (TokenKw template)
-  (TokenPunct <)
-  (TokenKw typename)
-  (TokenPunct ,)
-  (TokenKw typename)
-  (TokenPunct >)
-  (TokenKw class)
-  (NameRef C)
-  (TokenPunct ,)
-  (TokenKw typename)
-  (NameRef T)
-  (TokenPunct >)
-  (ClassDecl struct
-    (NameRef F)
-    (ClassBody struct))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTemplateParam
+        (TemplateParamList
+          (TemplateTypeParam typename))
+        (NameRef C)))
+    (ClassDecl struct
+      (NameRef E)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTemplateParam
+        (TemplateParamList
+          (TemplateTypeParam typename)
+          (TemplateTypeParam typename))
+        (NameRef C))
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef F)
+      (ClassBody struct)))
   (TemplateDecl
     (TemplateParamList
       (TemplateNonTypeParam

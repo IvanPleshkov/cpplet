@@ -1,0 +1,10 @@
+template <template <typename> class C>
+struct Holder {
+    C<int> value;
+};
+
+template <typename T> struct Wrap {};
+
+void f() {
+    Holder<Wrap> h;
+}

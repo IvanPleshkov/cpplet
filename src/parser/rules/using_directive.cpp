@@ -33,6 +33,20 @@ public:
             ++cur;
         }
         const Node* name = peek(p, cur);
+        // Inside a Block, expr-stmt may have already absorbed the
+        // trailing `Name;` into an `ExprStmt(NameRef)` before this
+        // rule fires — handle that form by reaching through the
+        // ExprStmt wrapper. The ExprStmt subsumes the `;` so we
+        // consume one fewer child.
+        if (name && name->kind == NodeKind::ExprStmt
+            && name->children.size() == 1
+            && (name->children[0]->kind == NodeKind::NameRef
+                 || name->children[0]->kind == NodeKind::QualifiedName)) {
+            auto rep = fresh(NodeKind::UsingDirective, *k, *name);
+            rep->keyword_id = kind;
+            rep->children.push_back(std::move(p.children[cur]->children[0]));
+            return {cur + 1 - i, std::move(rep)};
+        }
         if (!name || (name->kind != NodeKind::NameRef
                        && name->kind != NodeKind::QualifiedName)) return {};
         const Node* term = peek(p, cur + 1);

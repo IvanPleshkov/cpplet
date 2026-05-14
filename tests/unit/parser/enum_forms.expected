@@ -28,32 +28,22 @@
       (NameRef Clubs))
     (Enumerator
       (NameRef Spades)))
-  (TokenKw enum)
-  (TokenKw class)
-  (NameRef Cmd)
-  (TokenPunct :)
-  (BuiltinType int)
-  (Block
-    (BinaryOp =
+  (EnumDecl class
+    (NameRef Cmd)
+    (BuiltinType int)
+    (Enumerator
       (NameRef Stop)
       (IntegerLit 0))
-    (TokenPunct ,)
-    (BinaryOp =
+    (Enumerator
       (NameRef Go)
       (IntegerLit 1)))
-  (TokenPunct ;)
-  (TokenKw enum)
-  (NameRef Direction)
-  (TokenPunct ;)
-  (TokenKw enum)
-  (ClassDecl class
+  (EnumDecl
+    (NameRef Direction))
+  (EnumDecl class
     (NameRef Mode))
-  (TokenKw enum)
-  (TokenKw class)
-  (NameRef Level)
-  (TokenPunct :)
-  (BuiltinType long int)
-  (TokenPunct ;)
+  (EnumDecl class
+    (NameRef Level)
+    (BuiltinType long int))
   (EnumDecl class
     (NameRef Tag)
     (Enumerator
@@ -65,9 +55,7 @@
     (NameRef use)
     (ParamList)
     (Block
-      (TokenKw using)
-      (TokenKw enum)
-      (ExprStmt
+      (UsingDirective enum
         (NameRef Suit))
       (VarDecl
         (BuiltinType auto)

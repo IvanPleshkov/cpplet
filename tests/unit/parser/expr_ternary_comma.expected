@@ -4,19 +4,18 @@
     (NameRef main)
     (ParamList)
     (Block
-      (BuiltinType int)
-      (BinaryOp =
+      (VarDecl
+        (BuiltinType int)
         (NameRef a)
         (IntegerLit 1))
-      (TokenPunct ,)
-      (BinaryOp =
+      (VarDecl
+        (BuiltinType int)
         (NameRef b)
         (IntegerLit 2))
-      (TokenPunct ,)
-      (ExprStmt
-        (BinaryOp =
-          (NameRef c)
-          (IntegerLit 3)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (IntegerLit 3))
       (BuiltinType int)
       (ExprStmt
         (TernaryExpr
@@ -57,29 +56,27 @@
               (IntegerLit 1))
             (NameRef c)
             (IntegerLit 0))))
-      (BuiltinType int)
-      (NameRef r4)
-      (TokenPunct =)
-      (ParenGroup
-        (ArgList
-          (NameRef a)
-          (NameRef b)
-          (NameRef c)))
-      (TokenPunct ;)
-      (BuiltinType int)
-      (BinaryOp =
-        (NameRef r5)
-        (NameRef a))
-      (TokenPunct ?)
-      (NameRef b)
-      (TokenPunct :)
-      (ParenGroup
-        (ArgList
-          (NameRef c)
-          (BinaryOp +
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r4)
+        (ParenExpr
+          (CommaExpr
             (NameRef a)
-            (NameRef b))))
-      (TokenPunct ;)
+            (NameRef b)
+            (NameRef c))))
+      (BuiltinType int)
+      (ExprStmt
+        (TernaryExpr
+          (BinaryOp =
+            (NameRef r5)
+            (NameRef a))
+          (NameRef b)
+          (ParenExpr
+            (CommaExpr
+              (NameRef c)
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
       (ReturnStmt
         (BinaryOp +
           (BinaryOp +

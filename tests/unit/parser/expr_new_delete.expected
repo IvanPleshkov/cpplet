@@ -1,92 +1,48 @@
 (Root
   (ClassDecl struct
-    (NameRef Foo)
+    (NameRef T)
     (ClassBody struct
       (VarDecl
         (BuiltinType int)
-        (NameRef x))
-      (CtorDecl
-        (NameRef Foo)
-        (ParamList
-          (ParamDecl
-            (BuiltinType int))))))
+        (NameRef x))))
   (FuncDef
-    (BuiltinType int)
-    (NameRef main)
+    (BuiltinType void)
+    (NameRef f)
     (ParamList)
     (Block
-      (PointerType
-        (BuiltinType int))
-      (NameRef p)
-      (TokenPunct =)
-      (TokenKw new)
-      (BuiltinType int)
-      (TokenPunct ;)
-      (PointerType
-        (BuiltinType int))
-      (NameRef q)
-      (TokenPunct =)
-      (TokenKw new)
-      (BuiltinType int)
-      (ExprStmt
-        (ParenExpr
-          (IntegerLit 42)))
-      (PointerType
-        (BuiltinType int))
-      (NameRef a)
-      (TokenPunct =)
-      (TokenKw new)
-      (BuiltinType int)
-      (BracketGroup
-        (IntegerLit 10))
-      (TokenPunct ;)
-      (PointerType
-        (BuiltinType int))
-      (NameRef a2)
-      (TokenPunct =)
-      (TokenKw new)
-      (BuiltinType int)
-      (BracketGroup
-        (IntegerLit 10))
-      (Block
-        (IntegerLit 1)
-        (TokenPunct ,)
-        (IntegerLit 2)
-        (TokenPunct ,)
-        (IntegerLit 3))
-      (TokenPunct ;)
-      (PointerType
-        (NameRef Foo))
-      (NameRef f)
-      (TokenPunct =)
-      (TokenKw new)
-      (ExprStmt
-        (CallExpr
-          (NameRef Foo)
-          (ArgList
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (NewExpr
+          (BuiltinType int)))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef q)
+        (NewExpr
+          (BuiltinType int)
+          (ParenExpr
+            (IntegerLit 5))))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef arr)
+        (NewExpr
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 10))))
+      (VarDecl
+        (PointerType
+          (NameRef T))
+        (NameRef t)
+        (NewExpr
+          (NameRef T)
+          (Block
             (IntegerLit 1))))
-      (PointerType
-        (NameRef Foo))
-      (NameRef fa)
-      (TokenPunct =)
-      (TokenKw new)
       (ExprStmt
-        (SubscriptExpr
-          (NameRef Foo)
-          (IntegerLit 3)))
-      (TokenKw delete)
+        (DeleteExpr
+          (NameRef p)))
       (ExprStmt
-        (NameRef p))
-      (TokenKw delete)
-      (BracketGroup)
-      (ExprStmt
-        (NameRef a))
-      (TokenKw delete)
-      (ExprStmt
-        (NameRef f))
-      (TokenKw delete)
-      (BracketGroup)
-      (ExprStmt
-        (NameRef fa))
-      (ReturnStmt
-        (IntegerLit 0)))))
+        (DeleteExpr pack
+          (NameRef arr))))))

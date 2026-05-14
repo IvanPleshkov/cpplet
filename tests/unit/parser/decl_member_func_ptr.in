@@ -1,0 +1,6 @@
+struct A { int v; int m(int); };
+struct Outer { struct Inner { int n(int); }; };
+void f() {
+    int (A::*pm)(int) = &A::m;
+    int (Outer::Inner::*pm2)(int) = &Outer::Inner::n;
+}

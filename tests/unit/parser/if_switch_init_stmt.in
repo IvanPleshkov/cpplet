@@ -1,0 +1,9 @@
+int g() { return 7; }
+void f() {
+    if (int x = g(); x > 0) { x = 1; }
+    if (int y = g(); y > 0) { y = 2; } else { y = 3; }
+    switch (int z = g(); z) {
+        case 1: break;
+        default: break;
+    }
+}

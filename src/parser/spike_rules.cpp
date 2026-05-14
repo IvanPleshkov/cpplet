@@ -138,13 +138,30 @@ std::vector<RulePtr> spike_rules() {
     // doesn't block, and `-1` is folded into `UnaryOp(-, 1)` before
     // func-call ever sees `[sz, ParenGroup{}]`.
     rules.push_back(make_func_call_rule());
+    // `comma-expr` reclassifies any `ParenGroup{ArgList}` that
+    // `func-call` did not consume into a `CommaExpr`. Priority-first
+    // ordering guarantees func-call has had its turn everywhere
+    // before this rule fires.
+    rules.push_back(make_comma_expr_rule());
     rules.push_back(make_unary_prefix_rule());
     rules.push_back(make_unary_logical_sign_rule());
     rules.push_back(make_postfix_inc_dec_rule());
+    // `co_await <unary-operand>` — unary-precedence operator. Sits with
+    // the unary cluster so `co_await x + 1` parses as `(co_await x) + 1`
+    // per the standard.
+    rules.push_back(make_co_await_rule());
+    // `new Type[…]` / `delete expr` — both at unary precedence. Run
+    // alongside the unary cluster.
+    rules.push_back(make_new_expr_rule());
+    rules.push_back(make_delete_expr_rule());
     // `sizeof` consumes the keyword + a paren wrapper; runs after
     // paren-expr so the inner has already been lifted when it's an
     // expression.
     rules.push_back(make_sizeof_rule());
+    // `noexcept(expr)` / `typeid(expr-or-Type)` follow the same
+    // keyword-+-paren-wrapper shape; cluster them with sizeof.
+    rules.push_back(make_noexcept_expr_rule());
+    rules.push_back(make_typeid_expr_rule());
     // `requires (params) { reqs }` — opaque Expr. Sits with `sizeof`
     // because it shares the "keyword + paren-shape (+ block)"
     // family. Must run before binary-op so the `requires` keyword
@@ -166,6 +183,18 @@ std::vector<RulePtr> spike_rules() {
     // `(*p)` / `(*)` chunks as expression shapes.
     rules.push_back(make_func_pointer_decl_rule());
     rules.push_back(make_func_pointer_type_rule());
+    // `Type (Class::*Name)(Params) [= Init];` — member function pointer.
+    // Sits in the same family; runs after func-pointer-decl so the
+    // shapes don't collide.
+    rules.push_back(make_member_func_pointer_decl_rule());
+    // `Type (*Name)[N] [= Init];` and `Type (&Name)[N] [= Init];` —
+    // pointer/reference to array. Same `(...)[...]` declarator family.
+    rules.push_back(make_array_pointer_decl_rule());
+    // `multi-decl` splits `T a, b = 1, c;` into successive VarDecls by
+    // peeling the leading declarator each pass. Runs BEFORE var-decl so
+    // var-decl sees the residue (just a `T x [= init] ;` shape) after
+    // each split.
+    rules.push_back(make_multi_decl_rule());
     rules.push_back(make_var_decl_rule());
     // `structured-binding-decl` recognises `auto [a, b, …] = init ;`.
     // Must run after `var-decl` won't trip on `auto = init ;` shapes
@@ -185,8 +214,15 @@ std::vector<RulePtr> spike_rules() {
     // Runs after binary-op / ternary so its operand has already folded;
     // before expr-stmt so the trailing `;` can wrap a ThrowExpr.
     rules.push_back(make_throw_expr_rule());
+    // `co_yield <assignment-expression>` — loose precedence per
+    // standard. Must run AFTER binary-op / ternary so `co_yield a + b`
+    // parses as `co_yield (a + b)`, not `(co_yield a) + b`.
+    rules.push_back(make_co_yield_rule());
 
     rules.push_back(make_return_stmt_rule());
+    // `co_return [expr];` parallels return-stmt — same Block-context
+    // shape with optional trailing Expr.
+    rules.push_back(make_co_return_rule());
     rules.push_back(make_if_stmt_rule());
     rules.push_back(make_while_stmt_rule());
     rules.push_back(make_for_stmt_rule());

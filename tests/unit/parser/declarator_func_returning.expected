@@ -15,14 +15,13 @@
         (BuiltinType int)))
     (NameRef cref)
     (ParamList))
-  (BuiltinType int)
-  (TokenPunct *)
-  (TokenKw const)
-  (UnaryOp *
-    (CallExpr
-      (NameRef cptr_ptr)
-      (ArgList)))
-  (TokenPunct ;)
+  (FuncDecl
+    (PointerType
+      (QualifiedType const
+        (PointerType
+          (BuiltinType int))))
+    (NameRef cptr_ptr)
+    (ParamList))
   (FuncDef
     (BuiltinType int)
     (NameRef main)

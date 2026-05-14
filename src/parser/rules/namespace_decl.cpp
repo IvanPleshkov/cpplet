@@ -30,8 +30,43 @@ public:
         const Node* b = peek(p, cur + 2);
         if (!is_kw(k, KeywordId::Namespace)) return {};
         if (!nm) return {};
+        // Namespace alias `namespace name = path ;`. Detected BEFORE
+        // the strict NameRef/QualifiedName check on `nm` because
+        // binary-op typically folds `name = path` into a
+        // `BinaryOp(=)` before namespace-decl fires. Reuses
+        // `UsingDirective` with `keyword_id = Namespace` and the
+        // alias name carried on `text`.
+        if (nm->kind == NodeKind::BinaryOp
+            && nm->punct_id == PunctuatorId::Assign
+            && nm->children.size() == 2
+            && nm->children[0]->kind == NodeKind::NameRef
+            && (nm->children[1]->kind == NodeKind::NameRef
+                 || nm->children[1]->kind == NodeKind::QualifiedName)) {
+            const Node* term = peek(p, cur + 2);
+            if (!is_punct(term, PunctuatorId::Semicolon)) return {};
+            auto rep = fresh(NodeKind::UsingDirective, *k, *term);
+            rep->keyword_id = KeywordId::Namespace;
+            rep->text = nm->children[0]->text;
+            rep->children.push_back(std::move(p.children[cur + 1]->children[1]));
+            return {cur + 3 - i, std::move(rep)};
+        }
         if (nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName) return {};
+        // Raw `[NameRef, =, target, ;]` (when binary-op hasn't fired).
+        if (b && is_punct(b, PunctuatorId::Assign)
+            && nm->kind == NodeKind::NameRef) {
+            const Node* target = peek(p, cur + 3);
+            if (!target
+                || (target->kind != NodeKind::NameRef
+                     && target->kind != NodeKind::QualifiedName)) return {};
+            const Node* term = peek(p, cur + 4);
+            if (!is_punct(term, PunctuatorId::Semicolon)) return {};
+            auto rep = fresh(NodeKind::UsingDirective, *k, *term);
+            rep->keyword_id = KeywordId::Namespace;
+            rep->text = nm->text;
+            rep->children.push_back(std::move(p.children[cur + 3]));
+            return {cur + 5 - i, std::move(rep)};
+        }
         if (!b || b->kind != NodeKind::Block) return {};
 
         // Move the Block's children into a fresh NamespaceBody — the

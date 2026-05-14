@@ -1,0 +1,23 @@
+// Overload-resolution preference chain: exact match > promotion >
+// conversion > user-defined conversion. Picker must pick the
+// best-ranked candidate when several apply.
+int f(char);     // [1] exact for char
+int f(int);      // [2] exact for int
+int f(double);   // [3] exact for double
+int f(long);     // [4] exact for long
+
+void test() {
+    char c = 'a';
+    int i = 1;
+    short s = 1;
+    double d = 0.0;
+    long l = 0L;
+    f(c);    // [1] exact char
+    f(i);    // [2] exact int
+    f(s);    // promote short → int → [2]
+    f(d);    // [3] exact double
+    f(l);    // [4] exact long
+    f(1);    // [2] integer literal → int
+    f(1.0);  // [3] floating literal → double
+    f('a');  // [1] char literal → char (or promote to int?)
+}

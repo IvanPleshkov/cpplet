@@ -1,0 +1,6 @@
+void f() {
+    int arr[10];
+    int (*p)[10];
+    int (&r)[10] = arr;
+    int* aop[5];
+}
