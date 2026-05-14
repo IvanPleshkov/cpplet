@@ -259,3 +259,48 @@ nothing), you need sections 1–7 (`__is_*`, `__has_*`,
 `_Float*`, `__bf16`).
 
 For **runtime support** you additionally need section 9.
+
+---
+
+## 12. C++26 additions (active under `-DCPPLET26`)
+
+Define `CPPLET26` before including any std header to enable C++26 surface.
+This unlocks new headers (`<debugging>`, `<hazard_pointer>`, `<rcu>`,
+`<inplace_vector>`, `<linalg>`, `<simd>`, `<text_encoding>`) and additional
+declarations gated by `#ifdef CPPLET26` inside existing headers.
+
+### Additional intrinsics
+
+| Intrinsic | Used in | Semantics |
+|-----------|---------|-----------|
+| `__is_virtual_base_of(B, D)` | `is_virtual_base_of` | C++26 P2985: `B` is a virtual base of `D` |
+| `__is_trivially_relocatable(T)` | `is_trivially_relocatable` | C++26 P2786: type is trivially relocatable |
+| `__is_replaceable(T)` | `is_replaceable` | C++26 P2786 |
+
+`is_within_lifetime` is `consteval` and requires compiler-magic support
+(P2641): no specific spelling is fixed yet by ISO — your compiler should
+treat `std::is_within_lifetime` as a built-in.
+
+### Language features
+
+- **Reflection (P2996)**: language-level. Needs `^^` operator and the
+  whole reflection facility. Not used by the headers currently.
+- **Pack indexing (P2662)**: `pack...[I]`.
+- **Variadic friends (P2893)**: `friend Ts...;`.
+- **Deleted with reason (P2573)**: `= delete("text")`.
+- **Structured binding pack (P1061)**: `auto [...xs] = ...`.
+- **Trivial relocation (P2786)**: `trivially_relocatable_if_eligible` /
+  `replaceable_if_eligible` keywords.
+
+### Runtime requirements
+
+- `<debugging>`: `breakpoint`/`is_debugger_present` need OS/debugger
+  detection (ptrace on linux, `IsDebuggerPresent` on Windows, kinfo on
+  macOS). For WASM stub: noop / return false.
+- `<hazard_pointer>` / `<rcu>`: lock-free retire lists + thread-local
+  hazard slot registry. Need atomic CAS already covered by section 9.
+- `<simd>`: per-target intrinsics (`__builtin_*_v*` or
+  `__attribute__((vector_size(N)))`). For scalar fallback ABI no extras.
+- `<linalg>`: pure software BLAS in terms of `<cmath>`. No new
+  intrinsics needed if using the scalar reference implementation.
+- `std::execution` senders/receivers: pure library, no intrinsics.

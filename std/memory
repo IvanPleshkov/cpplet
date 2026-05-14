@@ -563,4 +563,102 @@ auto out_ptr(Smart& s, Args&&... args) { throw 0; }
 template<class Pointer = void, class Smart, class... Args>
 auto inout_ptr(Smart& s, Args&&... args) { throw 0; }
 
+#ifdef CPPLET26
+// https://en.cppreference.com/w/cpp/memory/indirect
+template<class T, class Allocator = allocator<T>>
+class indirect {
+    T* p_ = nullptr;
+    [[no_unique_address]] Allocator alloc_;
+public:
+    using value_type = T;
+    using allocator_type = Allocator;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+
+    constexpr indirect() { throw 0; }
+    constexpr explicit indirect(allocator_arg_t, const Allocator&) { throw 0; }
+    constexpr indirect(const indirect&) { throw 0; }
+    constexpr indirect(indirect&&) noexcept { throw 0; }
+    constexpr indirect(allocator_arg_t, const Allocator&, const indirect&) { throw 0; }
+    constexpr indirect(allocator_arg_t, const Allocator&, indirect&&) noexcept { throw 0; }
+    template<class U = T> constexpr explicit indirect(U&&) { throw 0; }
+    template<class... Us> constexpr explicit indirect(in_place_t, Us&&...) { throw 0; }
+    template<class I, class... Us> constexpr explicit indirect(in_place_t, initializer_list<I>, Us&&...) { throw 0; }
+    template<class U = T> constexpr indirect(allocator_arg_t, const Allocator&, U&&) { throw 0; }
+    template<class... Us> constexpr indirect(allocator_arg_t, const Allocator&, in_place_t, Us&&...) { throw 0; }
+    constexpr ~indirect() { throw 0; }
+
+    constexpr indirect& operator=(const indirect&) { throw 0; }
+    constexpr indirect& operator=(indirect&&) noexcept { throw 0; }
+    template<class U = T> constexpr indirect& operator=(U&&) { throw 0; }
+
+    constexpr const T& operator*() const & noexcept { throw 0; }
+    constexpr T& operator*() & noexcept { throw 0; }
+    constexpr T&& operator*() && noexcept { throw 0; }
+    constexpr const T&& operator*() const && noexcept { throw 0; }
+    constexpr const_pointer operator->() const noexcept { throw 0; }
+    constexpr pointer operator->() noexcept { throw 0; }
+
+    constexpr bool valueless_after_move() const noexcept { throw 0; }
+    constexpr allocator_type get_allocator() const noexcept { return alloc_; }
+    constexpr void swap(indirect&) noexcept { throw 0; }
+    friend constexpr void swap(indirect& a, indirect& b) noexcept { a.swap(b); }
+
+    friend constexpr bool operator==(const indirect&, const indirect&) { throw 0; }
+    template<class U> friend constexpr bool operator==(const indirect&, const U&) { throw 0; }
+    friend constexpr auto operator<=>(const indirect&, const indirect&) { throw 0; }
+    template<class U> friend constexpr auto operator<=>(const indirect&, const U&) { throw 0; }
+};
+
+template<class T> indirect(T) -> indirect<T>;
+template<class Allocator, class T> indirect(allocator_arg_t, Allocator, T) -> indirect<T, Allocator>;
+
+template<class T, class Alloc>
+struct uses_allocator<indirect<T, Alloc>, Alloc> : true_type {};
+
+template<class T, class Alloc>
+struct hash<indirect<T, Alloc>> { size_t operator()(const indirect<T, Alloc>&) const { throw 0; } };
+
+// https://en.cppreference.com/w/cpp/memory/polymorphic
+template<class T, class Allocator = allocator<T>>
+class polymorphic {
+    T* p_ = nullptr;
+    [[no_unique_address]] Allocator alloc_;
+public:
+    using value_type = T;
+    using allocator_type = Allocator;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+
+    constexpr polymorphic() { throw 0; }
+    constexpr explicit polymorphic(allocator_arg_t, const Allocator&) { throw 0; }
+    constexpr polymorphic(const polymorphic&) { throw 0; }
+    constexpr polymorphic(polymorphic&&) noexcept { throw 0; }
+    constexpr polymorphic(allocator_arg_t, const Allocator&, const polymorphic&) { throw 0; }
+    constexpr polymorphic(allocator_arg_t, const Allocator&, polymorphic&&) noexcept { throw 0; }
+    template<class U> constexpr explicit polymorphic(U&&) { throw 0; }
+    template<class U, class... Us> constexpr explicit polymorphic(in_place_type_t<U>, Us&&...) { throw 0; }
+    template<class U, class I, class... Us> constexpr explicit polymorphic(in_place_type_t<U>, initializer_list<I>, Us&&...) { throw 0; }
+    template<class U> constexpr polymorphic(allocator_arg_t, const Allocator&, U&&) { throw 0; }
+    template<class U, class... Us> constexpr polymorphic(allocator_arg_t, const Allocator&, in_place_type_t<U>, Us&&...) { throw 0; }
+    constexpr ~polymorphic() { throw 0; }
+
+    constexpr polymorphic& operator=(const polymorphic&) { throw 0; }
+    constexpr polymorphic& operator=(polymorphic&&) noexcept { throw 0; }
+
+    constexpr const T& operator*() const noexcept { throw 0; }
+    constexpr T& operator*() noexcept { throw 0; }
+    constexpr const_pointer operator->() const noexcept { throw 0; }
+    constexpr pointer operator->() noexcept { throw 0; }
+
+    constexpr bool valueless_after_move() const noexcept { throw 0; }
+    constexpr allocator_type get_allocator() const noexcept { return alloc_; }
+    constexpr void swap(polymorphic&) noexcept { throw 0; }
+    friend constexpr void swap(polymorphic& a, polymorphic& b) noexcept { a.swap(b); }
+};
+
+template<class T, class Alloc>
+struct uses_allocator<polymorphic<T, Alloc>, Alloc> : true_type {};
+#endif
+
 }  // namespace std

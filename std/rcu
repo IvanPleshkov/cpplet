@@ -1,0 +1,50 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/rcu
+
+#ifdef CPPLET26
+
+#include "memory"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/thread/rcu_obj_base
+template<class T, class D = default_delete<T>>
+class rcu_obj_base {
+protected:
+    rcu_obj_base() = default;
+    rcu_obj_base(const rcu_obj_base&) = default;
+    rcu_obj_base(rcu_obj_base&&) = default;
+    rcu_obj_base& operator=(const rcu_obj_base&) = default;
+    rcu_obj_base& operator=(rcu_obj_base&&) = default;
+    ~rcu_obj_base() = default;
+public:
+    // https://en.cppreference.com/w/cpp/thread/rcu_obj_base/retire
+    void retire(D d = D()) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/rcu_domain
+class rcu_domain {
+public:
+    rcu_domain(const rcu_domain&) = delete;
+    rcu_domain& operator=(const rcu_domain&) = delete;
+    void lock() noexcept { throw 0; }
+    void unlock() noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/rcu_default_domain
+rcu_domain& rcu_default_domain() noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/thread/rcu_synchronize
+void rcu_synchronize(rcu_domain& dom = rcu_default_domain()) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/thread/rcu_barrier
+void rcu_barrier(rcu_domain& dom = rcu_default_domain()) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/thread/rcu_retire
+template<class T, class D = default_delete<T>>
+void rcu_retire(T* p, D d = D(), rcu_domain& dom = rcu_default_domain()) { throw 0; }
+
+}  // namespace std
+
+#endif  // CPPLET26

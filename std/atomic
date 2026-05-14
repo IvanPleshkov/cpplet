@@ -80,6 +80,13 @@ struct atomic {
     T fetch_or(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
     T fetch_xor(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
     T fetch_xor(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+#ifdef CPPLET26
+    // https://en.cppreference.com/w/cpp/atomic/atomic/fetch_max (P0493)
+    T fetch_max(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    T fetch_max(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+    T fetch_min(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    T fetch_min(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+#endif
 
     void wait(T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     void wait(T, memory_order = memory_order_seq_cst) const volatile noexcept { throw 0; }
@@ -399,6 +406,12 @@ template<class T> T atomic_fetch_sub(atomic<T>* obj, T arg) noexcept { return ob
 template<class T> T atomic_fetch_and(atomic<T>* obj, T arg) noexcept { return obj->fetch_and(arg); }
 template<class T> T atomic_fetch_or(atomic<T>* obj, T arg) noexcept { return obj->fetch_or(arg); }
 template<class T> T atomic_fetch_xor(atomic<T>* obj, T arg) noexcept { return obj->fetch_xor(arg); }
+#ifdef CPPLET26
+template<class T> T atomic_fetch_max(atomic<T>* obj, T arg) noexcept { return obj->fetch_max(arg); }
+template<class T> T atomic_fetch_min(atomic<T>* obj, T arg) noexcept { return obj->fetch_min(arg); }
+template<class T> T atomic_fetch_max_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_max(arg, o); }
+template<class T> T atomic_fetch_min_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_min(arg, o); }
+#endif
 
 bool atomic_flag_test(const atomic_flag* obj) noexcept;
 bool atomic_flag_test_and_set(atomic_flag* obj) noexcept;

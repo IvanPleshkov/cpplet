@@ -67,9 +67,6 @@ template<class InputIt, class ForwardIt, class BinaryPred> constexpr InputIt fin
 // https://en.cppreference.com/w/cpp/algorithm/adjacent_find
 template<class ForwardIt> constexpr ForwardIt adjacent_find(ForwardIt, ForwardIt) { throw 0; }
 template<class ForwardIt, class BinaryPredicate> constexpr ForwardIt adjacent_find(ForwardIt, ForwardIt, BinaryPredicate) { throw 0; }
-// https://en.cppreference.com/w/cpp/algorithm/adjacent_find
-template<class ForwardIt> constexpr ForwardIt adjacent_find(ForwardIt, ForwardIt) { throw 0; }
-template<class ForwardIt, class BinaryPred> constexpr ForwardIt adjacent_find(ForwardIt, ForwardIt, BinaryPred) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/count
 template<class InputIt, class T> constexpr typename iterator_traits<InputIt>::difference_type count(InputIt, InputIt, const T&) { throw 0; }
 template<class InputIt, class UnaryPredicate> constexpr typename iterator_traits<InputIt>::difference_type count_if(InputIt, InputIt, UnaryPredicate) { throw 0; }

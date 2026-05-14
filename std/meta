@@ -1,0 +1,186 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/meta
+// C++26 reflection (P2996)
+
+#ifdef CPPLET26
+
+#include "cstddef"
+#include "string_view"
+#include "vector"
+#include "ranges"
+#include "span"
+#include "optional"
+#include "type_traits"
+
+namespace std::meta {
+
+// https://en.cppreference.com/w/cpp/meta/info
+// The reflection "info" type. Opaque; produced by the ^^ operator on declarations/types/expressions.
+using info = decltype(^^::);
+
+// https://en.cppreference.com/w/cpp/meta/reflect_invoke
+consteval info reflect_invoke(info target, span<const info> args) { throw 0; }
+consteval info reflect_invoke(info target, span<const info> tmpl_args, span<const info> args) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/reflect_value
+template<class T> consteval info reflect_value(const T&) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/reflect_object
+template<class T> consteval info reflect_object(T&) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/reflect_function
+template<class F> consteval info reflect_function(F&) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/extract
+template<class T> consteval T extract(info r) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/name_of
+consteval string_view name_of(info r) { throw 0; }
+consteval string_view qualified_name_of(info r) { throw 0; }
+consteval string_view display_name_of(info r) { throw 0; }
+consteval u8string_view u8name_of(info r) { throw 0; }
+consteval u8string_view u8qualified_name_of(info r) { throw 0; }
+consteval u8string_view u8display_name_of(info r) { throw 0; }
+consteval bool has_identifier(info r) { throw 0; }
+consteval string_view identifier_of(info r) { throw 0; }
+consteval u8string_view u8identifier_of(info r) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/parent_of
+consteval info parent_of(info r) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/type_of
+consteval info type_of(info r) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/object_of
+consteval info object_of(info r) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/value_of
+consteval info value_of(info r) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/template_of
+consteval info template_of(info r) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/template_arguments_of
+consteval vector<info> template_arguments_of(info r) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/members_of
+consteval vector<info> members_of(info r) { throw 0; }
+consteval vector<info> bases_of(info r) { throw 0; }
+consteval vector<info> static_data_members_of(info r) { throw 0; }
+consteval vector<info> nonstatic_data_members_of(info r) { throw 0; }
+consteval vector<info> subobjects_of(info r) { throw 0; }
+consteval vector<info> enumerators_of(info r) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/substitute
+consteval info substitute(info templ, span<const info> args) { throw 0; }
+
+// Predicates
+consteval bool is_public(info r) { throw 0; }
+consteval bool is_protected(info r) { throw 0; }
+consteval bool is_private(info r) { throw 0; }
+consteval bool is_accessible(info r) { throw 0; }
+consteval bool is_virtual(info r) { throw 0; }
+consteval bool is_pure_virtual(info r) { throw 0; }
+consteval bool is_override(info r) { throw 0; }
+consteval bool is_deleted(info r) { throw 0; }
+consteval bool is_defaulted(info r) { throw 0; }
+consteval bool is_explicit(info r) { throw 0; }
+consteval bool is_noexcept(info r) { throw 0; }
+consteval bool is_bit_field(info r) { throw 0; }
+consteval bool is_enumerator(info r) { throw 0; }
+consteval bool is_const(info r) { throw 0; }
+consteval bool is_volatile(info r) { throw 0; }
+consteval bool is_mutable_member(info r) { throw 0; }
+consteval bool is_lvalue_reference_qualified(info r) { throw 0; }
+consteval bool is_rvalue_reference_qualified(info r) { throw 0; }
+consteval bool has_static_storage_duration(info r) { throw 0; }
+consteval bool has_thread_local_storage_duration(info r) { throw 0; }
+consteval bool has_automatic_storage_duration(info r) { throw 0; }
+consteval bool has_internal_linkage(info r) { throw 0; }
+consteval bool has_module_linkage(info r) { throw 0; }
+consteval bool has_external_linkage(info r) { throw 0; }
+consteval bool has_linkage(info r) { throw 0; }
+
+consteval bool is_class_member(info r) { throw 0; }
+consteval bool is_namespace_member(info r) { throw 0; }
+consteval bool is_nonstatic_data_member(info r) { throw 0; }
+consteval bool is_static_member(info r) { throw 0; }
+consteval bool is_base(info r) { throw 0; }
+consteval bool is_data_member_spec(info r) { throw 0; }
+consteval bool is_namespace(info r) { throw 0; }
+consteval bool is_function(info r) { throw 0; }
+consteval bool is_variable(info r) { throw 0; }
+consteval bool is_type(info r) { throw 0; }
+consteval bool is_alias(info r) { throw 0; }
+consteval bool is_complete_type(info r) { throw 0; }
+consteval bool is_enumerable_type(info r) { throw 0; }
+consteval bool is_template(info r) { throw 0; }
+consteval bool is_function_template(info r) { throw 0; }
+consteval bool is_variable_template(info r) { throw 0; }
+consteval bool is_class_template(info r) { throw 0; }
+consteval bool is_alias_template(info r) { throw 0; }
+consteval bool is_conversion_function_template(info r) { throw 0; }
+consteval bool is_operator_function_template(info r) { throw 0; }
+consteval bool is_literal_operator_template(info r) { throw 0; }
+consteval bool is_constructor_template(info r) { throw 0; }
+consteval bool is_concept(info r) { throw 0; }
+consteval bool is_structured_binding(info r) { throw 0; }
+consteval bool is_value(info r) { throw 0; }
+consteval bool is_object(info r) { throw 0; }
+
+consteval bool is_constructor(info r) { throw 0; }
+consteval bool is_destructor(info r) { throw 0; }
+consteval bool is_special_member_function(info r) { throw 0; }
+consteval bool is_user_provided(info r) { throw 0; }
+consteval bool is_user_declared(info r) { throw 0; }
+
+consteval bool is_inline(info r) { throw 0; }
+consteval bool is_constexpr(info r) { throw 0; }
+consteval bool is_consteval(info r) { throw 0; }
+consteval bool is_constinit(info r) { throw 0; }
+consteval bool is_template_specialization(info r) { throw 0; }
+consteval bool is_partial_specialization(info r) { throw 0; }
+consteval bool has_default_argument(info r) { throw 0; }
+consteval bool is_lvalue(info r) { throw 0; }
+consteval bool is_xvalue(info r) { throw 0; }
+consteval bool is_prvalue(info r) { throw 0; }
+consteval info dealias(info r) { throw 0; }
+consteval info return_type_of(info r) { throw 0; }
+consteval vector<info> parameters_of(info r) { throw 0; }
+consteval vector<info> template_parameters_of(info r) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/reflect_constant_array
+consteval info reflect_constant_array(span<const info>) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/reflect_constant_string
+consteval info reflect_constant_string(string_view) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/annotations_of
+consteval vector<info> annotations_of(info r) { throw 0; }
+consteval vector<info> annotations_of(info r, info type) { throw 0; }
+template<class T> consteval optional<T> annotation_of_type(info r) { throw 0; }
+// https://en.cppreference.com/w/cpp/meta/attributes_of
+consteval vector<info> attributes_of(info r) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/data_member_spec
+struct data_member_options {
+    optional<string_view> name;
+    optional<int> alignment;
+    optional<int> bit_width;
+    bool no_unique_address = false;
+};
+
+consteval info data_member_spec(info type, data_member_options options = {}) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/define_aggregate
+consteval info define_aggregate(info type_class, span<const info> members) { throw 0; }
+
+// https://en.cppreference.com/w/cpp/meta/access_context
+class access_context {
+    info ctx_;
+public:
+    consteval info scope() const noexcept { return ctx_; }
+    consteval info designating_class() const noexcept { throw 0; }
+    static consteval access_context current() noexcept { throw 0; }
+    static consteval access_context unprivileged() noexcept { throw 0; }
+    static consteval access_context unchecked() noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/meta/operators
+consteval bool operator==(info a, info b) { throw 0; }
+
+}  // namespace std::meta
+
+#endif  // CPPLET26

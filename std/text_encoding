@@ -1,0 +1,80 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/text_encoding
+
+#ifdef CPPLET26
+
+#include "cstdint"
+#include "string_view"
+#include "compare"
+#include "iterator"
+#include "cstddef"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/text/text_encoding
+class text_encoding {
+public:
+    // https://en.cppreference.com/w/cpp/text/text_encoding/id
+    enum class id : int_least32_t {
+        other       = 1,
+        unknown     = 2,
+        ASCII       = 3,
+        UCS2        = 1000,
+        UCS4        = 1001,
+        UTF8        = 106,
+        UTF16BE     = 1013,
+        UTF16LE     = 1014,
+        UTF32BE     = 1018,
+        UTF32LE     = 1019,
+        ISOLatin1   = 4,
+        Windows1252 = 2252
+    };
+
+    static constexpr size_t max_name_length = 63;
+
+    constexpr text_encoding() noexcept = default;
+    constexpr explicit text_encoding(string_view name) { throw 0; }
+    constexpr text_encoding(id i) noexcept { throw 0; }
+
+    // https://en.cppreference.com/w/cpp/text/text_encoding/aliases_view
+    class aliases_view {
+        const text_encoding* enc_;
+    public:
+        constexpr aliases_view() noexcept = default;
+        constexpr aliases_view(const text_encoding& e) noexcept : enc_(&e) {}
+        class iterator {
+        public:
+            using iterator_category = bidirectional_iterator_tag;
+            using value_type = const char*;
+            using difference_type = ptrdiff_t;
+            using pointer = const char**;
+            using reference = const char*;
+            constexpr iterator() noexcept = default;
+            constexpr const char* operator*() const noexcept { throw 0; }
+            constexpr iterator& operator++() noexcept { throw 0; }
+            constexpr iterator operator++(int) noexcept { throw 0; }
+            constexpr iterator& operator--() noexcept { throw 0; }
+            constexpr iterator operator--(int) noexcept { throw 0; }
+            friend constexpr bool operator==(const iterator&, const iterator&) noexcept = default;
+        };
+        constexpr iterator begin() const noexcept { throw 0; }
+        constexpr iterator end() const noexcept { throw 0; }
+        constexpr bool empty() const noexcept { throw 0; }
+        constexpr size_t size() const noexcept { throw 0; }
+    };
+
+    constexpr id mib() const noexcept { throw 0; }
+    constexpr const char* name() const noexcept { throw 0; }
+    constexpr aliases_view aliases() const noexcept { throw 0; }
+    static consteval text_encoding literal() noexcept { throw 0; }
+    static text_encoding environment() { throw 0; }
+    template<id ID> static bool environment_is() { throw 0; }
+
+    friend constexpr bool operator==(const text_encoding& a, const text_encoding& b) noexcept { throw 0; }
+    friend constexpr bool operator==(const text_encoding& a, id b) noexcept { throw 0; }
+};
+
+}  // namespace std
+
+#endif  // CPPLET26

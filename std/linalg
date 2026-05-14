@@ -1,0 +1,146 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/linalg
+
+#ifdef CPPLET26
+
+#include "mdspan"
+#include "complex"
+#include "type_traits"
+
+namespace std::linalg {
+
+// Tag types for storage triangle
+// https://en.cppreference.com/w/cpp/numeric/linalg/upper_triangle_t
+struct upper_triangle_t {};
+inline constexpr upper_triangle_t upper_triangle{};
+struct lower_triangle_t {};
+inline constexpr lower_triangle_t lower_triangle{};
+
+// Diagonal storage
+struct implicit_unit_diagonal_t {};
+inline constexpr implicit_unit_diagonal_t implicit_unit_diagonal{};
+struct explicit_diagonal_t {};
+inline constexpr explicit_diagonal_t explicit_diagonal{};
+
+// Order
+struct column_major_t {};
+inline constexpr column_major_t column_major{};
+struct row_major_t {};
+inline constexpr row_major_t row_major{};
+
+// Layouts
+struct layout_blas_packed {
+    template<class Extents> class mapping {};
+};
+
+// Accessors
+template<class Accessor> class scaled_accessor { public: using element_type = typename Accessor::element_type; };
+template<class Accessor> class conjugated_accessor { public: using element_type = typename Accessor::element_type; };
+
+// Functions: scale
+template<class T, class InOutMdspan> void scale(T alpha, InOutMdspan inout) { throw 0; }
+template<class ExPo, class T, class InOutMdspan> void scale(ExPo&&, T alpha, InOutMdspan inout) { throw 0; }
+
+// Functions: copy
+template<class InMdspan, class OutMdspan> void copy(InMdspan x, OutMdspan y) { throw 0; }
+template<class ExPo, class InMdspan, class OutMdspan> void copy(ExPo&&, InMdspan x, OutMdspan y) { throw 0; }
+
+// Functions: add
+template<class InMdspan1, class InMdspan2, class OutMdspan> void add(InMdspan1 x, InMdspan2 y, OutMdspan z) { throw 0; }
+template<class ExPo, class InMdspan1, class InMdspan2, class OutMdspan> void add(ExPo&&, InMdspan1 x, InMdspan2 y, OutMdspan z) { throw 0; }
+
+// Functions: dot, dotc
+template<class InVec1, class InVec2, class Scalar> Scalar dot(InVec1 x, InVec2 y, Scalar init) { throw 0; }
+template<class InVec1, class InVec2> auto dot(InVec1 x, InVec2 y) { throw 0; }
+template<class InVec1, class InVec2, class Scalar> Scalar dotc(InVec1 x, InVec2 y, Scalar init) { throw 0; }
+template<class InVec1, class InVec2> auto dotc(InVec1 x, InVec2 y) { throw 0; }
+template<class ExPo, class InVec1, class InVec2, class Scalar> Scalar dot(ExPo&&, InVec1, InVec2, Scalar) { throw 0; }
+template<class ExPo, class InVec1, class InVec2, class Scalar> Scalar dotc(ExPo&&, InVec1, InVec2, Scalar) { throw 0; }
+
+// Functions: vector_sum_of_squares
+template<class InVec, class Scalar>
+auto vector_sum_of_squares(InVec, Scalar /* scaled_sum_of_squares_result<Scalar> */) { throw 0; }
+
+// Functions: vector_two_norm, vector_abs_sum, vector_idx_abs_max
+template<class InVec, class Scalar> Scalar vector_two_norm(InVec, Scalar) { throw 0; }
+template<class InVec> auto vector_two_norm(InVec) { throw 0; }
+template<class InVec, class Scalar> Scalar vector_abs_sum(InVec, Scalar) { throw 0; }
+template<class InVec> auto vector_abs_sum(InVec) { throw 0; }
+template<class InVec> auto vector_idx_abs_max(InVec) { throw 0; }
+
+// Functions: matrix_frob_norm, matrix_one_norm, matrix_inf_norm
+template<class InMat, class Scalar> Scalar matrix_frob_norm(InMat, Scalar) { throw 0; }
+template<class InMat> auto matrix_frob_norm(InMat) { throw 0; }
+template<class InMat, class Scalar> Scalar matrix_one_norm(InMat, Scalar) { throw 0; }
+template<class InMat> auto matrix_one_norm(InMat) { throw 0; }
+template<class InMat, class Scalar> Scalar matrix_inf_norm(InMat, Scalar) { throw 0; }
+template<class InMat> auto matrix_inf_norm(InMat) { throw 0; }
+
+// Functions: matrix_vector_product
+template<class InMat, class InVec, class OutVec> void matrix_vector_product(InMat A, InVec x, OutVec y) { throw 0; }
+template<class InMat, class InVec1, class InVec2, class OutVec> void matrix_vector_product(InMat A, InVec1 x, InVec2 y, OutVec z) { throw 0; }
+template<class ExPo, class InMat, class InVec, class OutVec> void matrix_vector_product(ExPo&&, InMat, InVec, OutVec) { throw 0; }
+
+// Functions: symmetric_matrix_vector_product, hermitian_matrix_vector_product
+template<class InMat, class Triangle, class InVec, class OutVec> void symmetric_matrix_vector_product(InMat, Triangle, InVec, OutVec) { throw 0; }
+template<class InMat, class Triangle, class InVec, class OutVec> void hermitian_matrix_vector_product(InMat, Triangle, InVec, OutVec) { throw 0; }
+
+// Functions: triangular_matrix_vector_product, triangular_matrix_vector_solve
+template<class InMat, class Triangle, class DiagonalStorage, class InVec, class OutVec>
+void triangular_matrix_vector_product(InMat, Triangle, DiagonalStorage, InVec, OutVec) { throw 0; }
+template<class InMat, class Triangle, class DiagonalStorage, class InOutVec>
+void triangular_matrix_vector_solve(InMat, Triangle, DiagonalStorage, InOutVec) { throw 0; }
+
+// Functions: matrix_rank_1_update, matrix_rank_1_update_c
+template<class InVec1, class InVec2, class InOutMat> void matrix_rank_1_update(InVec1, InVec2, InOutMat) { throw 0; }
+template<class InVec1, class InVec2, class InOutMat> void matrix_rank_1_update_c(InVec1, InVec2, InOutMat) { throw 0; }
+
+// Functions: matrix_product
+template<class InMat1, class InMat2, class OutMat> void matrix_product(InMat1 A, InMat2 B, OutMat C) { throw 0; }
+template<class InMat1, class InMat2, class InMat3, class OutMat> void matrix_product(InMat1 A, InMat2 B, InMat3 E, OutMat C) { throw 0; }
+
+// Functions: symmetric_matrix_product, hermitian_matrix_product
+template<class InMat1, class Triangle, class InMat2, class OutMat> void symmetric_matrix_product(InMat1, Triangle, InMat2, OutMat) { throw 0; }
+template<class InMat1, class Triangle, class InMat2, class OutMat> void hermitian_matrix_product(InMat1, Triangle, InMat2, OutMat) { throw 0; }
+
+// Functions: triangular_matrix_product, triangular_matrix_matrix_solve
+template<class InMat1, class Triangle, class DiagonalStorage, class InMat2, class OutMat>
+void triangular_matrix_product(InMat1, Triangle, DiagonalStorage, InMat2, OutMat) { throw 0; }
+template<class InMat1, class Triangle, class DiagonalStorage, class InOutMat>
+void triangular_matrix_matrix_left_solve(InMat1, Triangle, DiagonalStorage, InOutMat) { throw 0; }
+template<class InMat1, class Triangle, class DiagonalStorage, class InOutMat>
+void triangular_matrix_matrix_right_solve(InMat1, Triangle, DiagonalStorage, InOutMat) { throw 0; }
+
+// Functions: rank_1_update of symmetric/hermitian matrix
+template<class InVec, class InOutMat, class Triangle> void symmetric_matrix_rank_1_update(InVec, InOutMat, Triangle) { throw 0; }
+template<class Scalar, class InVec, class InOutMat, class Triangle> void symmetric_matrix_rank_1_update(Scalar, InVec, InOutMat, Triangle) { throw 0; }
+template<class InVec, class InOutMat, class Triangle> void hermitian_matrix_rank_1_update(InVec, InOutMat, Triangle) { throw 0; }
+template<class Scalar, class InVec, class InOutMat, class Triangle> void hermitian_matrix_rank_1_update(Scalar, InVec, InOutMat, Triangle) { throw 0; }
+
+// rank-k and rank-2k updates
+template<class Scalar, class InMat, class InOutMat, class Triangle> void symmetric_matrix_rank_k_update(Scalar, InMat, InOutMat, Triangle) { throw 0; }
+template<class InMat, class InOutMat, class Triangle> void symmetric_matrix_rank_k_update(InMat, InOutMat, Triangle) { throw 0; }
+template<class Scalar, class InMat, class InOutMat, class Triangle> void hermitian_matrix_rank_k_update(Scalar, InMat, InOutMat, Triangle) { throw 0; }
+template<class InMat, class InOutMat, class Triangle> void hermitian_matrix_rank_k_update(InMat, InOutMat, Triangle) { throw 0; }
+template<class InMat1, class InMat2, class InOutMat, class Triangle> void symmetric_matrix_rank_2k_update(InMat1, InMat2, InOutMat, Triangle) { throw 0; }
+template<class InMat1, class InMat2, class InOutMat, class Triangle> void hermitian_matrix_rank_2k_update(InMat1, InMat2, InOutMat, Triangle) { throw 0; }
+
+// adapters
+template<class T, class Mdspan> auto scaled(T alpha, Mdspan m) { throw 0; }
+template<class Mdspan> auto conjugated(Mdspan m) { throw 0; }
+template<class Mdspan> auto transposed(Mdspan m) { throw 0; }
+template<class Mdspan> auto conjugate_transposed(Mdspan m) { throw 0; }
+
+template<class Scalar>
+struct scaled_sum_of_squares_result {
+    Scalar scaling_factor;
+    Scalar scaled_sum_of_squares;
+};
+
+template<class T> struct is_complex : false_type {};
+template<class T> constexpr bool is_complex_v = is_complex<T>::value;
+
+}  // namespace std::linalg
+
+#endif  // CPPLET26

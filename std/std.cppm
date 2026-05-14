@@ -118,6 +118,17 @@ module;
 #include "vector"
 #include "version"
 
+#ifdef CPPLET26
+#include "debugging"
+#include "hazard_pointer"
+#include "inplace_vector"
+#include "linalg"
+#include "meta"
+#include "rcu"
+#include "simd"
+#include "text_encoding"
+#endif
+
 // https://en.cppreference.com/w/cpp/standard_library/module/std
 export module std;
 
@@ -771,3 +782,214 @@ export namespace std::literals {
         using std::literals::complex_literals::operator""il;
     }
 }
+
+#ifdef CPPLET26
+export namespace std {
+    // <debugging>
+    using std::breakpoint;
+    using std::breakpoint_if_debugging;
+    using std::is_debugger_present;
+    // <hazard_pointer>
+    using std::hazard_pointer;
+    using std::hazard_pointer_obj_base;
+    using std::hazard_pointer_domain;
+    using std::hazard_pointer_default_domain;
+    using std::hazard_pointer_clean_up;
+    using std::make_hazard_pointer;
+    // <rcu>
+    using std::rcu_obj_base;
+    using std::rcu_domain;
+    using std::rcu_default_domain;
+    using std::rcu_synchronize;
+    using std::rcu_barrier;
+    using std::rcu_retire;
+    // <inplace_vector>
+    using std::inplace_vector;
+    // <text_encoding>
+    using std::text_encoding;
+    // <string> P3094
+    using std::basic_fixed_string;
+    using std::fixed_string; using std::u8fixed_string; using std::u16fixed_string; using std::u32fixed_string; using std::wfixed_string;
+    // <random> P1932
+    using std::philox_engine;
+    using std::philox4x32;
+    using std::philox4x64;
+    // <mdspan> padded layouts
+    using std::layout_left_padded;
+    using std::layout_right_padded;
+    // <type_traits>
+    using std::is_within_lifetime;
+    using std::is_virtual_base_of;
+    using std::is_virtual_base_of_v;
+    using std::reference_constructs_from_temporary;
+    using std::reference_constructs_from_temporary_v;
+    using std::reference_converts_from_temporary;
+    using std::reference_converts_from_temporary_v;
+    using std::is_trivially_relocatable;
+    using std::is_trivially_relocatable_v;
+    using std::is_replaceable;
+    using std::is_replaceable_v;
+    // <numeric>
+    using std::add_sat;
+    using std::sub_sat;
+    using std::mul_sat;
+    using std::div_sat;
+    using std::saturate_cast;
+    // <functional>
+    using std::function_ref;
+    using std::copyable_function;
+    using std::nontype;
+    using std::nontype_t;
+    // <memory>
+    using std::indirect;
+    using std::polymorphic;
+    // <format>
+    using std::runtime_format;
+    using std::runtime_format_string;
+    using std::wruntime_format_string;
+}
+
+export namespace std::ranges {
+    using std::ranges::concat_view;
+    using std::ranges::cache_latest_view;
+    using std::ranges::to_input_view;
+    using std::ranges::generate_random;
+}
+export namespace std::views {
+    using std::views::concat;
+    using std::views::cache_latest;
+    using std::views::to_input;
+}
+export namespace std::execution {
+    using std::execution::forwarding_query; using std::execution::forwarding_query_t;
+    using std::execution::get_allocator; using std::execution::get_allocator_t;
+    using std::execution::get_stop_token; using std::execution::get_stop_token_t;
+    using std::execution::get_env; using std::execution::get_env_t;
+    using std::execution::empty_env;
+    using std::execution::completion_signatures;
+    using std::execution::get_completion_signatures; using std::execution::get_completion_signatures_t;
+    using std::execution::set_value; using std::execution::set_value_t;
+    using std::execution::set_error; using std::execution::set_error_t;
+    using std::execution::set_stopped; using std::execution::set_stopped_t;
+    using std::execution::connect; using std::execution::connect_t;
+    using std::execution::start; using std::execution::start_t;
+    using std::execution::schedule; using std::execution::schedule_t;
+    using std::execution::get_scheduler; using std::execution::get_scheduler_t;
+    using std::execution::get_delegation_scheduler;
+    using std::execution::get_domain;
+    using std::execution::scheduler;
+    using std::execution::receiver;
+    using std::execution::receiver_of;
+    using std::execution::sender;
+    using std::execution::sender_in;
+    using std::execution::sender_to;
+    using std::execution::operation_state;
+    using std::execution::just;
+    using std::execution::just_error;
+    using std::execution::just_stopped;
+    using std::execution::then;
+    using std::execution::upon_error;
+    using std::execution::upon_stopped;
+    using std::execution::let_value;
+    using std::execution::let_error;
+    using std::execution::let_stopped;
+    using std::execution::bulk;
+    using std::execution::split;
+    using std::execution::when_all;
+    using std::execution::when_all_with_variant;
+    using std::execution::into_variant;
+    using std::execution::stopped_as_optional;
+    using std::execution::stopped_as_error;
+    using std::execution::on;
+    using std::execution::continues_on;
+    using std::execution::schedule_from;
+    using std::execution::starts_on;
+    using std::execution::read_env;
+    using std::execution::sync_wait;
+    using std::execution::sync_wait_with_variant;
+    using std::execution::run_loop;
+    using std::execution::inline_scheduler;
+    using std::execution::sender_adaptor_closure;
+    using std::execution::execute; using std::execution::execute_t;
+    using std::execution::system_context;
+    using std::execution::system_scheduler;
+    using std::execution::counting_scope;
+    using std::execution::simple_counting_scope;
+    using std::execution::write_env; using std::execution::write_env_t;
+    using std::execution::unstoppable; using std::execution::unstoppable_t;
+}
+
+export namespace std::meta {
+    using std::meta::info;
+    using std::meta::reflect_invoke;
+    using std::meta::reflect_value;
+    using std::meta::reflect_object;
+    using std::meta::reflect_function;
+    using std::meta::extract;
+    using std::meta::name_of;
+    using std::meta::qualified_name_of;
+    using std::meta::display_name_of;
+    using std::meta::u8name_of;
+    using std::meta::has_identifier;
+    using std::meta::identifier_of;
+    using std::meta::parent_of;
+    using std::meta::type_of;
+    using std::meta::object_of;
+    using std::meta::value_of;
+    using std::meta::template_of;
+    using std::meta::template_arguments_of;
+    using std::meta::members_of;
+    using std::meta::bases_of;
+    using std::meta::static_data_members_of;
+    using std::meta::nonstatic_data_members_of;
+    using std::meta::subobjects_of;
+    using std::meta::enumerators_of;
+    using std::meta::substitute;
+    using std::meta::data_member_options;
+    using std::meta::data_member_spec;
+    using std::meta::define_aggregate;
+    using std::meta::access_context;
+    using std::meta::is_inline;
+    using std::meta::is_constexpr;
+    using std::meta::is_consteval;
+    using std::meta::is_constinit;
+    using std::meta::is_template_specialization;
+    using std::meta::is_partial_specialization;
+    using std::meta::has_default_argument;
+    using std::meta::is_lvalue;
+    using std::meta::is_xvalue;
+    using std::meta::is_prvalue;
+    using std::meta::dealias;
+    using std::meta::return_type_of;
+    using std::meta::parameters_of;
+    using std::meta::template_parameters_of;
+    using std::meta::reflect_constant_array;
+    using std::meta::reflect_constant_string;
+    using std::meta::annotations_of;
+    using std::meta::annotation_of_type;
+    using std::meta::attributes_of;
+}
+
+export namespace std::linalg {
+    using std::linalg::upper_triangle; using std::linalg::lower_triangle;
+    using std::linalg::implicit_unit_diagonal; using std::linalg::explicit_diagonal;
+    using std::linalg::column_major; using std::linalg::row_major;
+    using std::linalg::scale; using std::linalg::copy; using std::linalg::add;
+    using std::linalg::dot; using std::linalg::dotc;
+    using std::linalg::vector_two_norm; using std::linalg::vector_abs_sum;
+    using std::linalg::matrix_frob_norm; using std::linalg::matrix_one_norm; using std::linalg::matrix_inf_norm;
+    using std::linalg::matrix_vector_product; using std::linalg::matrix_product;
+    using std::linalg::scaled; using std::linalg::conjugated; using std::linalg::transposed; using std::linalg::conjugate_transposed;
+}
+
+// <simd>
+export namespace std {
+    using std::basic_simd;
+    using std::basic_simd_mask;
+    using std::simd;
+    using std::simd_mask;
+    using std::element_aligned;
+    using std::vector_aligned;
+    using std::overaligned;
+}
+#endif

@@ -64,6 +64,11 @@ public:
     // https://en.cppreference.com/w/cpp/utility/bitset/operator_at
     constexpr bool operator[](size_t pos) const { throw 0; }
     constexpr reference operator[](size_t pos) { throw 0; }
+#ifdef CPPLET26
+    // https://en.cppreference.com/w/cpp/utility/bitset/test (at, C++26 P2697)
+    constexpr bool at(size_t pos) const { throw 0; }
+    constexpr reference at(size_t pos) { throw 0; }
+#endif
 
     // https://en.cppreference.com/w/cpp/utility/bitset/to_ulong
     constexpr unsigned long to_ulong() const { throw 0; }

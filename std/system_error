@@ -208,4 +208,17 @@ template<class T> struct hash;
 template<> struct hash<error_code> { size_t operator()(const error_code& ec) const noexcept { throw 0; } };
 template<> struct hash<error_condition> { size_t operator()(const error_condition& ec) const noexcept { throw 0; } };
 
+#ifdef CPPLET26
+// https://en.cppreference.com/w/cpp/error/error_code/formatter (P3395)
+template<class T, class CharT> struct formatter;
+template<class CharT> struct formatter<error_code, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const error_code&, FormatContext&) const { throw 0; }
+};
+template<class CharT> struct formatter<error_condition, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(const error_condition&, FormatContext&) const { throw 0; }
+};
+#endif
+
 }  // namespace std

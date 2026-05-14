@@ -11,6 +11,7 @@
 #include "algorithm"
 #include "type_traits"
 #include "memory_resource"
+#include "ranges"
 
 namespace std {
 
@@ -226,7 +227,7 @@ struct formatter<vector<T, Allocator>, CharT> {
 };
 
 // https://en.cppreference.com/w/cpp/ranges/from_range
-struct from_range_t { explicit from_range_t() = default; };
-inline constexpr from_range_t from_range{};
+using ranges::from_range_t;
+using ranges::from_range;
 
 }  // namespace std

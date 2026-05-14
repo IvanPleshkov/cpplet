@@ -1,0 +1,18 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/debugging
+
+#ifdef CPPLET26
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/utility/breakpoint
+void breakpoint() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/breakpoint_if_debugging
+void breakpoint_if_debugging() noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/utility/is_debugger_present
+bool is_debugger_present() noexcept { throw 0; }
+
+}  // namespace std
+
+#endif  // CPPLET26

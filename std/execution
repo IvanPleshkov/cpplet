@@ -31,3 +31,263 @@ template<> struct is_execution_policy<execution::unsequenced_policy> : true_type
 template<class T> inline constexpr bool is_execution_policy_v = is_execution_policy<T>::value;
 
 }  // namespace std
+
+#ifdef CPPLET26
+namespace std::execution {
+
+// https://en.cppreference.com/w/cpp/execution (Senders/Receivers, P2300)
+
+// https://en.cppreference.com/w/cpp/execution/forwarding_query
+struct forwarding_query_t {
+    template<class Q> constexpr bool operator()(Q) const noexcept { throw 0; }
+};
+inline constexpr forwarding_query_t forwarding_query{};
+
+// https://en.cppreference.com/w/cpp/execution/get_allocator
+struct get_allocator_t {
+    template<class R> constexpr auto operator()(R&&) const noexcept { throw 0; }
+};
+inline constexpr get_allocator_t get_allocator{};
+
+// https://en.cppreference.com/w/cpp/execution/get_stop_token
+struct get_stop_token_t {
+    template<class R> constexpr auto operator()(R&&) const noexcept { throw 0; }
+};
+inline constexpr get_stop_token_t get_stop_token{};
+
+// https://en.cppreference.com/w/cpp/execution/get_env
+struct get_env_t {
+    template<class O> constexpr auto operator()(const O&) const noexcept { throw 0; }
+};
+inline constexpr get_env_t get_env{};
+
+// https://en.cppreference.com/w/cpp/execution/empty_env
+struct empty_env {};
+
+// https://en.cppreference.com/w/cpp/execution/completion_signatures
+template<class... Sigs> struct completion_signatures {};
+
+// https://en.cppreference.com/w/cpp/execution/get_completion_signatures
+struct get_completion_signatures_t {
+    template<class S, class E> constexpr auto operator()(S&&, E&&) const noexcept { throw 0; }
+};
+inline constexpr get_completion_signatures_t get_completion_signatures{};
+
+// https://en.cppreference.com/w/cpp/execution/set_value
+struct set_value_t {
+    template<class R, class... Vs> void operator()(R&&, Vs&&...) const noexcept { throw 0; }
+};
+inline constexpr set_value_t set_value{};
+
+// https://en.cppreference.com/w/cpp/execution/set_error
+struct set_error_t {
+    template<class R, class E> void operator()(R&&, E&&) const noexcept { throw 0; }
+};
+inline constexpr set_error_t set_error{};
+
+// https://en.cppreference.com/w/cpp/execution/set_stopped
+struct set_stopped_t {
+    template<class R> void operator()(R&&) const noexcept { throw 0; }
+};
+inline constexpr set_stopped_t set_stopped{};
+
+// https://en.cppreference.com/w/cpp/execution/connect
+struct connect_t {
+    template<class S, class R> auto operator()(S&&, R&&) const { throw 0; }
+};
+inline constexpr connect_t connect{};
+
+// https://en.cppreference.com/w/cpp/execution/start
+struct start_t {
+    template<class O> void operator()(O&) const noexcept { throw 0; }
+};
+inline constexpr start_t start{};
+
+// https://en.cppreference.com/w/cpp/execution/schedule
+struct schedule_t {
+    template<class Sch> auto operator()(Sch&&) const { throw 0; }
+};
+inline constexpr schedule_t schedule{};
+
+// https://en.cppreference.com/w/cpp/execution/get_scheduler
+struct get_scheduler_t {
+    template<class R> auto operator()(R&&) const noexcept { throw 0; }
+};
+inline constexpr get_scheduler_t get_scheduler{};
+inline constexpr struct get_delegation_scheduler_t {} get_delegation_scheduler{};
+
+// https://en.cppreference.com/w/cpp/execution/get_domain
+inline constexpr struct get_domain_t {} get_domain{};
+
+// concepts
+template<class T> concept scheduler = requires { typename T::scheduler_concept; };
+template<class T> concept receiver = requires { typename T::receiver_concept; };
+template<class R, class C> concept receiver_of = receiver<R>;
+template<class T> concept sender = requires { typename T::sender_concept; };
+template<class S, class E> concept sender_in = sender<S>;
+template<class S, class R> concept sender_to = sender<S> && receiver<R>;
+template<class O> concept operation_state = requires(O& o) { start(o); };
+
+// sender adaptors
+struct just_t { template<class... Vs> auto operator()(Vs&&...) const { throw 0; } };
+inline constexpr just_t just{};
+struct just_error_t { template<class E> auto operator()(E&&) const { throw 0; } };
+inline constexpr just_error_t just_error{};
+struct just_stopped_t { auto operator()() const { throw 0; } };
+inline constexpr just_stopped_t just_stopped{};
+
+struct then_t { template<class S, class F> auto operator()(S&&, F&&) const { throw 0; } };
+inline constexpr then_t then{};
+struct upon_error_t { template<class S, class F> auto operator()(S&&, F&&) const { throw 0; } };
+inline constexpr upon_error_t upon_error{};
+struct upon_stopped_t { template<class S, class F> auto operator()(S&&, F&&) const { throw 0; } };
+inline constexpr upon_stopped_t upon_stopped{};
+
+struct let_value_t { template<class S, class F> auto operator()(S&&, F&&) const { throw 0; } };
+inline constexpr let_value_t let_value{};
+struct let_error_t { template<class S, class F> auto operator()(S&&, F&&) const { throw 0; } };
+inline constexpr let_error_t let_error{};
+struct let_stopped_t { template<class S, class F> auto operator()(S&&, F&&) const { throw 0; } };
+inline constexpr let_stopped_t let_stopped{};
+
+struct bulk_t { template<class S, class Sh, class F> auto operator()(S&&, Sh, F&&) const { throw 0; } };
+inline constexpr bulk_t bulk{};
+
+struct split_t { template<class S> auto operator()(S&&) const { throw 0; } };
+inline constexpr split_t split{};
+
+struct when_all_t { template<class... Ss> auto operator()(Ss&&...) const { throw 0; } };
+inline constexpr when_all_t when_all{};
+struct when_all_with_variant_t { template<class... Ss> auto operator()(Ss&&...) const { throw 0; } };
+inline constexpr when_all_with_variant_t when_all_with_variant{};
+
+struct into_variant_t { template<class S> auto operator()(S&&) const { throw 0; } };
+inline constexpr into_variant_t into_variant{};
+
+struct stopped_as_optional_t { template<class S> auto operator()(S&&) const { throw 0; } };
+inline constexpr stopped_as_optional_t stopped_as_optional{};
+struct stopped_as_error_t { template<class S, class E> auto operator()(S&&, E&&) const { throw 0; } };
+inline constexpr stopped_as_error_t stopped_as_error{};
+
+struct on_t { template<class Sch, class S> auto operator()(Sch&&, S&&) const { throw 0; } };
+inline constexpr on_t on{};
+struct continues_on_t { template<class S, class Sch> auto operator()(S&&, Sch&&) const { throw 0; } };
+inline constexpr continues_on_t continues_on{};
+struct schedule_from_t { template<class Sch, class S> auto operator()(Sch&&, S&&) const { throw 0; } };
+inline constexpr schedule_from_t schedule_from{};
+struct starts_on_t { template<class Sch, class S> auto operator()(Sch&&, S&&) const { throw 0; } };
+inline constexpr starts_on_t starts_on{};
+
+struct read_env_t { template<class Q> auto operator()(Q) const { throw 0; } };
+inline constexpr read_env_t read_env{};
+
+// https://en.cppreference.com/w/cpp/execution/sync_wait
+struct sync_wait_t { template<class S> auto operator()(S&&) const { throw 0; } };
+inline constexpr sync_wait_t sync_wait{};
+struct sync_wait_with_variant_t { template<class S> auto operator()(S&&) const { throw 0; } };
+inline constexpr sync_wait_with_variant_t sync_wait_with_variant{};
+
+// run_loop
+class run_loop {
+public:
+    run_loop() = default;
+    run_loop(const run_loop&) = delete;
+    run_loop& operator=(const run_loop&) = delete;
+    ~run_loop() = default;
+    void run() { throw 0; }
+    void finish() { throw 0; }
+    auto get_scheduler() { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/execution/system_context (P2079)
+class system_scheduler {
+public:
+    using scheduler_concept = void;
+    auto schedule() noexcept { throw 0; }
+    friend bool operator==(const system_scheduler&, const system_scheduler&) noexcept { return true; }
+};
+
+class system_context {
+public:
+    system_context() = default;
+    system_context(const system_context&) = delete;
+    system_context(system_context&&) = delete;
+    system_context& operator=(const system_context&) = delete;
+    system_context& operator=(system_context&&) = delete;
+    ~system_context() { throw 0; }
+    system_scheduler get_scheduler() noexcept { throw 0; }
+    size_t max_concurrency() const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/execution/counting_scope (P3149)
+class counting_scope {
+public:
+    class token;
+    counting_scope() = default;
+    counting_scope(const counting_scope&) = delete;
+    counting_scope& operator=(const counting_scope&) = delete;
+    ~counting_scope() { throw 0; }
+    token get_token() noexcept { throw 0; }
+    auto join() noexcept { throw 0; }
+    void request_stop() noexcept { throw 0; }
+    /* stop_source */ int get_stop_source() noexcept { throw 0; }
+    /* stop_token */ int get_stop_token() const noexcept { throw 0; }
+};
+
+class counting_scope::token {
+    counting_scope* scope_ = nullptr;
+public:
+    constexpr token() noexcept = default;
+    template<class Sender> auto try_associate(Sender&& s) const noexcept { throw 0; }
+    template<class Sender> auto wrap(Sender&& s) const noexcept { throw 0; }
+};
+
+class simple_counting_scope {
+public:
+    class token;
+    simple_counting_scope() = default;
+    simple_counting_scope(const simple_counting_scope&) = delete;
+    simple_counting_scope& operator=(const simple_counting_scope&) = delete;
+    ~simple_counting_scope() { throw 0; }
+    token get_token() noexcept { throw 0; }
+    auto join() noexcept { throw 0; }
+    void close() noexcept { throw 0; }
+};
+
+class simple_counting_scope::token {
+    simple_counting_scope* scope_ = nullptr;
+public:
+    constexpr token() noexcept = default;
+    template<class Sender> auto try_associate(Sender&& s) const noexcept { throw 0; }
+    template<class Sender> auto wrap(Sender&& s) const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/execution/write_env
+struct write_env_t { template<class S, class E> auto operator()(S&&, E&&) const { throw 0; } };
+inline constexpr write_env_t write_env{};
+
+// https://en.cppreference.com/w/cpp/execution/unstoppable
+struct unstoppable_t { template<class S> auto operator()(S&&) const { throw 0; } };
+inline constexpr unstoppable_t unstoppable{};
+
+// inline_scheduler
+struct inline_scheduler {
+    using scheduler_concept = void;
+    auto schedule() noexcept { throw 0; }
+    friend bool operator==(const inline_scheduler&, const inline_scheduler&) noexcept { return true; }
+};
+
+// https://en.cppreference.com/w/cpp/execution/sender_adaptor_closure
+template<class D> struct sender_adaptor_closure {};
+
+// https://en.cppreference.com/w/cpp/execution/execute
+struct execute_t { template<class Sch, class F> void operator()(Sch&&, F&&) const { throw 0; } };
+inline constexpr execute_t execute{};
+
+}  // namespace std::execution
+
+namespace std::this_thread {
+// https://en.cppreference.com/w/cpp/execution/sync_wait
+template<class S> auto sync_wait(S&& s) { throw 0; }
+}
+#endif

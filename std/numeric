@@ -78,4 +78,17 @@ namespace ranges {
 inline constexpr auto iota = [](auto&&...) { throw 0; };
 }
 
+#ifdef CPPLET26
+// https://en.cppreference.com/w/cpp/numeric/add_sat
+template<class T> constexpr T add_sat(T x, T y) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/sub_sat
+template<class T> constexpr T sub_sat(T x, T y) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/mul_sat
+template<class T> constexpr T mul_sat(T x, T y) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/div_sat
+template<class T> constexpr T div_sat(T x, T y) noexcept { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/saturate_cast
+template<class R, class T> constexpr R saturate_cast(T x) noexcept { throw 0; }
+#endif
+
 }  // namespace std

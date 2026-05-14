@@ -766,4 +766,35 @@ concept uniform_random_bit_generator =
         { G::max() } -> same_as<typename G::result_type>;
     };
 
+#ifdef CPPLET26
+// https://en.cppreference.com/w/cpp/numeric/random/philox_engine (P1932)
+template<class UIntType, size_t w, size_t n, size_t r, UIntType... consts>
+class philox_engine {
+public:
+    using result_type = UIntType;
+    static constexpr size_t word_size = w;
+    static constexpr size_t word_count = n;
+    static constexpr size_t round_count = r;
+    static constexpr result_type min() noexcept { return 0; }
+    static constexpr result_type max() noexcept { throw 0; }
+    static constexpr result_type default_seed = 20111115u;
+
+    philox_engine() : philox_engine(default_seed) {}
+    explicit philox_engine(result_type) { throw 0; }
+    template<class Sseq> explicit philox_engine(Sseq&) { throw 0; }
+    void seed(result_type = default_seed) { throw 0; }
+    template<class Sseq> void seed(Sseq&) { throw 0; }
+    template<class It> void set_counter(It, It) { throw 0; }
+    result_type operator()() { throw 0; }
+    void discard(unsigned long long) { throw 0; }
+    friend bool operator==(const philox_engine&, const philox_engine&) = default;
+};
+
+// https://en.cppreference.com/w/cpp/numeric/random/philox_engine
+using philox4x32 = philox_engine<uint_fast32_t, 32, 4, 10,
+    0xCD9E8D57, 0x9E3779B9, 0xD2511F53, 0xBB67AE85>;
+using philox4x64 = philox_engine<uint_fast64_t, 64, 4, 10,
+    0xCA5A826395121157, 0x9E3779B97F4A7C15, 0xD2E7470EE14C6C93, 0xBB67AE8584CAA73B>;
+#endif
+
 }  // namespace std

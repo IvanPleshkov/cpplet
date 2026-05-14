@@ -297,4 +297,54 @@ template<class R, class F, class... Args> struct is_invocable_r;
 template<class F, class... Args> struct is_nothrow_invocable;
 template<class R, class F, class... Args> struct is_nothrow_invocable_r;
 
+#ifdef CPPLET26
+// https://en.cppreference.com/w/cpp/utility/functional/function_ref
+template<class Signature> class function_ref;
+template<class R, class... Args>
+class function_ref<R(Args...)> {
+    void* obj_ = nullptr;
+    R (*func_)(void*, Args...) = nullptr;
+public:
+    template<class F> function_ref(F&&) noexcept { throw 0; }
+    template<class F> function_ref(/* nontype_t<F> */ int) noexcept { throw 0; }
+    template<class F, class U> function_ref(/* nontype_t<F> */ int, U&&) noexcept { throw 0; }
+    function_ref(const function_ref&) noexcept = default;
+    function_ref& operator=(const function_ref&) noexcept = default;
+    template<class T> function_ref& operator=(T) = delete;
+    R operator()(Args... args) const { throw 0; }
+};
+template<class R, class... Args> class function_ref<R(Args...) noexcept> {
+public:
+    template<class F> function_ref(F&&) noexcept { throw 0; }
+    R operator()(Args... args) const noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/functional/copyable_function
+template<class Signature> class copyable_function;
+template<class R, class... Args>
+class copyable_function<R(Args...)> {
+public:
+    using result_type = R;
+    copyable_function() noexcept = default;
+    copyable_function(nullptr_t) noexcept {}
+    copyable_function(const copyable_function&) { throw 0; }
+    copyable_function(copyable_function&&) noexcept { throw 0; }
+    template<class F> copyable_function(F&&) { throw 0; }
+    template<class T, class... CArgs> explicit copyable_function(in_place_type_t<T>, CArgs&&...) { throw 0; }
+    copyable_function& operator=(const copyable_function&) { throw 0; }
+    copyable_function& operator=(copyable_function&&) noexcept { throw 0; }
+    copyable_function& operator=(nullptr_t) noexcept { throw 0; }
+    template<class F> copyable_function& operator=(F&&) { throw 0; }
+    ~copyable_function() { throw 0; }
+    void swap(copyable_function&) noexcept { throw 0; }
+    explicit operator bool() const noexcept { throw 0; }
+    R operator()(Args... args) { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/utility/functional/nontype
+template<auto V>
+struct nontype_t { explicit nontype_t() = default; };
+template<auto V> inline constexpr nontype_t<V> nontype{};
+#endif
+
 }  // namespace std

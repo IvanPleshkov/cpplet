@@ -1,0 +1,67 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/hazard_pointer
+
+#ifdef CPPLET26
+
+#include "atomic"
+#include "memory"
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/thread/hazard_pointer_domain
+class hazard_pointer_domain {
+public:
+    hazard_pointer_domain() = default;
+    hazard_pointer_domain(const hazard_pointer_domain&) = delete;
+    hazard_pointer_domain& operator=(const hazard_pointer_domain&) = delete;
+    ~hazard_pointer_domain() = default;
+};
+
+// https://en.cppreference.com/w/cpp/thread/hazard_pointer_default_domain
+hazard_pointer_domain& hazard_pointer_default_domain() noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/thread/hazard_pointer_clean_up
+void hazard_pointer_clean_up(hazard_pointer_domain& = hazard_pointer_default_domain()) noexcept { throw 0; }
+
+// https://en.cppreference.com/w/cpp/thread/hazard_pointer_obj_base
+template<class T, class D = default_delete<T>>
+class hazard_pointer_obj_base {
+protected:
+    hazard_pointer_obj_base() = default;
+    hazard_pointer_obj_base(const hazard_pointer_obj_base&) = default;
+    hazard_pointer_obj_base(hazard_pointer_obj_base&&) = default;
+    hazard_pointer_obj_base& operator=(const hazard_pointer_obj_base&) = default;
+    hazard_pointer_obj_base& operator=(hazard_pointer_obj_base&&) = default;
+    ~hazard_pointer_obj_base() = default;
+public:
+    // https://en.cppreference.com/w/cpp/thread/hazard_pointer_obj_base/retire
+    void retire(D d = D()) noexcept { throw 0; }
+    void retire(hazard_pointer_domain& domain, D d = D()) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/hazard_pointer
+class hazard_pointer {
+public:
+    hazard_pointer() noexcept = default;
+    hazard_pointer(hazard_pointer&&) noexcept { throw 0; }
+    hazard_pointer& operator=(hazard_pointer&&) noexcept { throw 0; }
+    ~hazard_pointer() { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { throw 0; }
+    template<class T> T* protect(const atomic<T*>& src) noexcept { throw 0; }
+    template<class T> bool try_protect(T*& ptr, const atomic<T*>& src) noexcept { throw 0; }
+    template<class T> void reset_protection(const T* ptr) noexcept { throw 0; }
+    void reset_protection(nullptr_t = nullptr) noexcept { throw 0; }
+    void swap(hazard_pointer&) noexcept { throw 0; }
+};
+
+// https://en.cppreference.com/w/cpp/thread/hazard_pointer/swap2
+void swap(hazard_pointer& a, hazard_pointer& b) noexcept { a.swap(b); }
+
+// https://en.cppreference.com/w/cpp/thread/make_hazard_pointer
+hazard_pointer make_hazard_pointer() { throw 0; }
+hazard_pointer make_hazard_pointer(hazard_pointer_domain&) { throw 0; }
+
+}  // namespace std
+
+#endif  // CPPLET26

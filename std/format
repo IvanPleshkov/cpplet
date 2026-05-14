@@ -274,4 +274,24 @@ size_t formatted_size(const locale& loc, format_string<Args...> fmt, Args&&... a
 template<class... Args>
 size_t formatted_size(const locale& loc, wformat_string<Args...> fmt, Args&&... args) { throw 0; }
 
+#ifdef CPPLET26
+// https://en.cppreference.com/w/cpp/utility/format/runtime_format
+struct runtime_format_string {
+    string_view str;
+};
+inline runtime_format_string runtime_format(string_view fmt) noexcept { return {fmt}; }
+struct wruntime_format_string {
+    wstring_view str;
+};
+inline wruntime_format_string runtime_format(wstring_view fmt) noexcept { return {fmt}; }
+
+// https://en.cppreference.com/w/cpp/utility/format/formatter (enum default formatter, P3070)
+template<class E, class CharT>
+    requires is_enum_v<E>
+struct formatter<E, CharT> {
+    template<class ParseContext> constexpr auto parse(ParseContext&) { throw 0; }
+    template<class FormatContext> auto format(E, FormatContext&) const { throw 0; }
+};
+#endif
+
 }  // namespace std

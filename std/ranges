@@ -1868,6 +1868,10 @@ struct dangling {
 template<class R> using borrowed_iterator_t = conditional_t<borrowed_range<R>, iterator_t<R>, dangling>;
 template<class R> using borrowed_subrange_t = conditional_t<borrowed_range<R>, subrange<iterator_t<R>>, dangling>;
 
+// https://en.cppreference.com/w/cpp/ranges/from_range
+struct from_range_t { explicit from_range_t() = default; };
+inline constexpr from_range_t from_range{};
+
 // https://en.cppreference.com/w/cpp/ranges/elements_of
 template<class R, class Allocator = allocator<byte>>
 struct elements_of {
@@ -1876,6 +1880,61 @@ struct elements_of {
 };
 template<class R, class Allocator = allocator<byte>>
 elements_of(R&&, Allocator = Allocator()) -> elements_of<R&&, Allocator>;
+
+#ifdef CPPLET26
+// https://en.cppreference.com/w/cpp/ranges/concat_view
+template<input_range... Views>
+    requires (view<Views> && ...)
+class concat_view : public view_interface<concat_view<Views...>> {
+public:
+    constexpr concat_view() = default;
+    constexpr explicit concat_view(Views...) { throw 0; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+template<class... R> concat_view(R&&...) -> concat_view<R...>;
+
+// https://en.cppreference.com/w/cpp/ranges/cache_latest_view
+template<input_range V>
+    requires view<V>
+class cache_latest_view : public view_interface<cache_latest_view<V>> {
+public:
+    constexpr cache_latest_view() requires default_initializable<V> = default;
+    constexpr explicit cache_latest_view(V) { throw 0; }
+    constexpr V base() const& { throw 0; }
+    constexpr V base() && { throw 0; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+template<class R> cache_latest_view(R&&) -> cache_latest_view<R>;
+
+// https://en.cppreference.com/w/cpp/ranges/to_input_view
+template<input_range V>
+    requires view<V>
+class to_input_view : public view_interface<to_input_view<V>> {
+public:
+    constexpr to_input_view() requires default_initializable<V> = default;
+    constexpr explicit to_input_view(V) { throw 0; }
+    constexpr V base() const& { throw 0; }
+    constexpr V base() && { throw 0; }
+    constexpr auto begin() { throw 0; }
+    constexpr auto end() { throw 0; }
+    constexpr auto size() { throw 0; }
+};
+template<class R> to_input_view(R&&) -> to_input_view<R>;
+
+namespace views {
+inline constexpr auto concat = [](auto&&... rs) { throw 0; };
+inline constexpr auto cache_latest = [](auto&& r) { throw 0; };
+inline constexpr auto to_input = [](auto&& r) { throw 0; };
+}
+
+// https://en.cppreference.com/w/cpp/algorithm/ranges/contains_subrange (C++23 - actually present; C++26 ranges::generate_random)
+struct __generate_random_fn { template<class... A> auto operator()(A&&...) const { throw 0; } };
+inline constexpr __generate_random_fn generate_random{};
+#endif
 
 }  // namespace std::ranges
 
