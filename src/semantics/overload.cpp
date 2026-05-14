@@ -791,7 +791,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                             survivors[a].decl->constraint_expr,
                             survivors[a].mapping, survivors[a].pack_mapping,
                             survivors[b].decl->constraint_expr,
-                            survivors[b].mapping, survivors[b].pack_mapping)) {
+                            survivors[b].mapping, survivors[b].pack_mapping,
+                            st, scope)) {
                         dominates_all_others = false;
                         break;
                     }

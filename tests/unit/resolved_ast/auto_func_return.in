@@ -1,0 +1,9 @@
+auto twice(int x) { return x * 2; }
+auto pi() { return 3.14; }
+auto first(int a, int b) { return a; }
+auto chain() { return twice(2); }
+
+int main() {
+    auto y = chain();
+    return y;
+}

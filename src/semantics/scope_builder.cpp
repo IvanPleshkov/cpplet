@@ -462,6 +462,66 @@ const Node* trailing_requires_of(const Node& wrapped) {
     return last.children[0].get();
 }
 
+// Walk the scope chain looking for a name that resolves to a
+// `DeclKind::Concept` declaration. Used by the type-constrained-
+// template-parameter desugaring during template-decl registration.
+const Declaration* find_concept_in_scope(std::string_view nm,
+                                          const Scope* from) {
+    for (const Scope* s = from; s; s = s->parent) {
+        const auto* hit = s->find_direct(nm);
+        if (!hit) continue;
+        for (const Declaration* d : *hit) {
+            if (d->kind == DeclKind::Concept) return d;
+        }
+    }
+    return nullptr;
+}
+
+// Synthesise a `Concept<ParamName>` TemplateId node. Locations are
+// inherited from the source TemplateNonTypeParam so any diagnostics
+// point at the right span.
+NodePtr synth_concept_id(std::string_view concept_name,
+                          std::string_view param_name,
+                          const Node& src) {
+    auto cname = std::make_unique<Node>();
+    cname->kind = NodeKind::NameRef;
+    cname->text = concept_name;
+    cname->start_loc = src.start_loc;
+    cname->end_loc = src.end_loc;
+
+    auto pname = std::make_unique<Node>();
+    pname->kind = NodeKind::NameRef;
+    pname->text = param_name;
+    pname->start_loc = src.start_loc;
+    pname->end_loc = src.end_loc;
+    pname->is_dependent = true;
+
+    auto args = std::make_unique<Node>();
+    args->kind = NodeKind::TemplateArgList;
+    args->start_loc = src.start_loc;
+    args->end_loc = src.end_loc;
+    args->children.push_back(std::move(pname));
+
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->start_loc = src.start_loc;
+    tid->end_loc = src.end_loc;
+    tid->children.push_back(std::move(cname));
+    tid->children.push_back(std::move(args));
+    return tid;
+}
+
+NodePtr synth_logical_and(NodePtr lhs, NodePtr rhs) {
+    auto out = std::make_unique<Node>();
+    out->kind = NodeKind::BinaryOp;
+    out->punct_id = PunctuatorId::LogicalAnd;
+    out->start_loc = lhs->start_loc;
+    out->end_loc = rhs->end_loc;
+    out->children.push_back(std::move(lhs));
+    out->children.push_back(std::move(rhs));
+    return out;
+}
+
 // Helper: pull the (NameRef, TemplateArgList) pair out of a wrapped
 // decl whose name slot is a TemplateId. Returns true on the spec
 // shape; the out-params point into the source AST.
@@ -550,6 +610,39 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     // 1. TemplateParams scope, child of `parent`, holding the params.
     Scope* tparam_scope = st.make_scope(ScopeKind::TemplateParams, parent, &td);
     st.bind_node_scope(&td, tparam_scope);
+
+    // Reclassify type-constrained params before walking. The parser
+    // can't disambiguate `template<C T>` (type-constrained: C is a
+    // concept) from `template<MyAlias N>` (non-type with type-alias),
+    // so it defaults to `TemplateNonTypeParam(NameRef C, NameRef T)`.
+    // Now that we have lookup, we can decide: if the first NameRef
+    // resolves to a `DeclKind::Concept` in the enclosing scope, the
+    // shape is a type-constrained type parameter. Mutate the AST
+    // node in place to a `TemplateTypeParam` with just the name —
+    // the constraint contribution lives in `synth_atoms` and is
+    // folded into `synthesized_constraint` further down.
+    std::vector<NodePtr> synth_atoms;
+    Node& params_mut = const_cast<Node&>(*td.children[0]);
+    if (params_mut.kind == NodeKind::TemplateParamList) {
+        for (auto& p : params_mut.children) {
+            if (p->kind != NodeKind::TemplateNonTypeParam) continue;
+            if (p->children.size() < 2) continue;
+            const Node& ty = *p->children[0];
+            const Node& nm_n = *p->children[1];
+            if (ty.kind != NodeKind::NameRef
+                || nm_n.kind != NodeKind::NameRef) continue;
+            if (!find_concept_in_scope(ty.text, parent)) continue;
+            // Stash the synthesised `C<T>` atom *before* mutating —
+            // we need both NameRefs intact for the atom synthesiser.
+            synth_atoms.push_back(synth_concept_id(ty.text, nm_n.text, *p));
+            // Reshape into TemplateTypeParam(NameRef name).
+            p->kind = NodeKind::TemplateTypeParam;
+            p->keyword_id = KeywordId::Typename;
+            auto name_owned = std::move(p->children[1]);
+            p->children.clear();
+            p->children.push_back(std::move(name_owned));
+        }
+    }
 
     const Node& params = *td.children[0];
     if (params.kind == NodeKind::TemplateParamList) {
@@ -697,14 +790,35 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     // Wire the constraint expression. Sources of constraints:
     //   1. Template-level: `template<...> requires <Expr> Decl`
     //   2. Trailing on declarator: `<Decl> requires <Expr>`
-    //   3. Both — C++20 conjoins via `&&`; for Tier 1 the
-    //      evaluator is a stub so we record whichever is present,
-    //      preferring the template-level. Tier 2 will synthesise
-    //      the conjunction when both apply.
-    if (template_constraint) {
-        d->constraint_expr = template_constraint;
-    } else if (const Node* tr = trailing_requires_of(wrapped)) {
-        d->constraint_expr = tr;
+    //   3. Type-constrained param: `template<C T>` synthesises a
+    //      `C<T>` atomic constraint per such param.
+    // When multiple sources are present they are conjoined via `&&`.
+    // The synthesised conjunction is owned by `d->synthesized_constraint`;
+    // `d->constraint_expr` points into the AST (either the user-
+    // written subtree, or `synthesized_constraint` when this function
+    // built one).
+    const Node* user_constraint = template_constraint
+        ? template_constraint
+        : trailing_requires_of(wrapped);
+
+    // The reclassification pass above collected one synthesised
+    // `C<T>` atom per type-constrained param. Conjoin them (and
+    // the user-written constraint, if any) into a single
+    // `synthesized_constraint` tree, then repoint `constraint_expr`.
+    if (!synth_atoms.empty()) {
+        NodePtr combined = std::move(synth_atoms.front());
+        for (std::size_t k = 1; k < synth_atoms.size(); ++k) {
+            combined = synth_logical_and(std::move(combined),
+                                          std::move(synth_atoms[k]));
+        }
+        if (user_constraint) {
+            combined = synth_logical_and(std::move(combined),
+                                          deep_copy(*user_constraint));
+        }
+        d->synthesized_constraint = std::move(combined);
+        d->constraint_expr = d->synthesized_constraint.get();
+    } else if (user_constraint) {
+        d->constraint_expr = user_constraint;
     }
     if (d->introduced_scope) {
         Scope* inner = d->introduced_scope;

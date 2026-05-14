@@ -1,0 +1,16 @@
+int twice(int x) { return x * 2; }
+double pi() { return 3.14; }
+
+int main() {
+    auto a = 42;             // → int (IntegerLit)
+    auto b = 3.14;           // → double (FloatLit)
+    auto c = 'x';            // → char (CharLit)
+    auto d = true;           // → bool (BoolLit)
+    auto e = "hi";           // → const char*
+    auto f = twice(5);       // → int (resolved CallExpr return)
+    auto g = pi();           // → double
+    auto h = a + 1;          // → int (BinaryOp on builtins)
+    auto i = a * 2.0;        // → double (int * double → double)
+    auto j = -a;             // → int (UnaryOp on int)
+    return f;
+}

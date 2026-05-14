@@ -1,0 +1,56 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef twice)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (BinaryOp *
+          (NameRef x)
+          (IntegerLit 2)))))
+  (FuncDef
+    (BuiltinType double)
+    (NameRef pi)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (FloatLit 3.14))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef first)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (NameRef a))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef chain)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr -> twice@1:1
+          (NameRef twice -> twice@1:1)
+          (ArgList
+            (IntegerLit 2))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (CallExpr -> chain@4:1
+          (NameRef chain -> chain@4:1)
+          (ArgList)))
+      (ReturnStmt
+        (NameRef y)))))

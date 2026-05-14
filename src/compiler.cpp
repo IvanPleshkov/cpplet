@@ -7,6 +7,7 @@
 #include "preprocessor/preprocessor.h"
 #include "semantics/instantiate.h"
 #include "semantics/overload.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/resolver.h"
 #include "semantics/scope_builder.h"
 #include "semantics/substitute.h"
@@ -584,6 +585,7 @@ int Compiler::dump_resolved_ast() {
     // TemplateIds raw. Tests that need full instantiation use
     // --dump-instantiations.
     resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
     print_ast(*root, std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -620,6 +622,7 @@ int Compiler::dump_instantiations() {
     InstanceRegistry registry;
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
 
     print_ast(*root, std::cout);
     std::cout << '\n';
@@ -660,6 +663,7 @@ int Compiler::dump_instance_symbols() {
     InstanceRegistry registry;
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
 
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);

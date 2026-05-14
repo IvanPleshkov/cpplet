@@ -41,24 +41,29 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       SymbolTable& st,
                                       const Scope* scope);
 
-// Pragmatic subsumption tie-break (Tier 5, plan option 2). Returns
-// true when candidate A is *strictly more constrained* than B —
-// i.e. A's atomic conjuncts (collected by walking through top-level
-// `&&` operators) form a strict superset of B's, with both sides
-// substituted against their own deduced mappings before comparison.
+// Standard-conformant subsumption tie-break. Returns true when
+// candidate A is *strictly more constrained* than B per the
+// [temp.constr.order] rules: A subsumes B but B does not subsume A,
+// where "P subsumes Q" iff for every disjunctive clause P_i in
+// `P_DNF` and every conjunctive clause Q_j in `Q_CNF` there exists
+// an atomic constraint that is present in both.
 //
-// A null `constraint_a` represents an unconstrained candidate (empty
-// atomic-set), so the rule "constrained beats unconstrained" falls
-// out automatically. Equally-constrained or incomparable atom sets
-// return false from both directions; the picker treats that as
-// ambiguous and leaves the overload set unresolved.
+// Normalization expands top-level `&&` / `||` and inlines concept-ids
+// (substitute args through the outer mapping, recurse on the
+// concept's body). Everything else — including `!E`, requires-
+// expressions, comparison ops — is treated as an atomic constraint
+// and compared structurally after substitution.
 //
-// The check is intentionally structural — atoms are compared as AST
-// subtrees post-substitution, not normalised to CNF/DNF. Strict
-// standard subsumption (option 1) is deferred.
+// A null `constraint_*` represents an unconstrained candidate
+// (trivially true); the standard rule then gives "constrained beats
+// unconstrained" for free.
+//
+// `st` and `scope` are needed to look up concept-ids during expansion.
 bool is_more_constrained(const Node* constraint_a,
                           const SubstitutionMap& mapping_a,
                           const SubstitutionPackMap& packs_a,
                           const Node* constraint_b,
                           const SubstitutionMap& mapping_b,
-                          const SubstitutionPackMap& packs_b);
+                          const SubstitutionPackMap& packs_b,
+                          SymbolTable& st,
+                          const Scope* scope);

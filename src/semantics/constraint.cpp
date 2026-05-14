@@ -30,76 +30,17 @@ bool nodes_equivalent(const Node& a, const Node& b) {
     return true;
 }
 
-// Collect a constraint expression's top-level conjuncts. Walks
-// through `BinaryOp(&&)` and `ParenExpr` wrappers — every other
-// shape is treated as an atomic constraint and pushed verbatim.
-// Tier 5 doesn't normalise further (no De Morgan flattening of
-// `||` / `!`, no concept-id inlining).
-void collect_conjuncts(const Node& expr, std::vector<const Node*>& out) {
-    if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1) {
-        collect_conjuncts(*expr.children[0], out);
-        return;
-    }
-    if (expr.kind == NodeKind::BinaryOp
-        && expr.punct_id == PunctuatorId::LogicalAnd
-        && expr.children.size() == 2) {
-        collect_conjuncts(*expr.children[0], out);
-        collect_conjuncts(*expr.children[1], out);
-        return;
-    }
-    out.push_back(&expr);
-}
+// Normal-form representation. For DNF, the outer vector is a
+// disjunction and each inner Clause is a conjunction of atoms. For
+// CNF the roles flip: outer = conjunction, inner = disjunction. Both
+// share the same in-memory shape; only the interpretation differs at
+// the subsumes() call site.
+using Clause = std::vector<NodePtr>;
+struct NormalForm {
+    std::vector<Clause> clauses;
+};
 
-// Substitute every collected conjunct against the candidate's
-// mapping and return the materialised list. Substitution failures
-// drop the offending atom — its absence makes the candidate look
-// *less* constrained, which is the conservative direction for a
-// subsumption test.
-std::vector<NodePtr> materialise_conjuncts(const Node* constraint,
-                                             const SubstitutionMap& mapping,
-                                             const SubstitutionPackMap& packs) {
-    std::vector<NodePtr> out;
-    if (!constraint) return out;
-    std::vector<const Node*> raw;
-    collect_conjuncts(*constraint, raw);
-    out.reserve(raw.size());
-    for (const Node* atom : raw) {
-        SubstitutionResult sub = substitute(*atom, mapping, packs);
-        if (!sub.ok || !sub.tree) continue;
-        out.push_back(std::move(sub.tree));
-    }
-    return out;
-}
-
-// `A's atomics ⊇ B's atomics`: every B-atom must equal some A-atom.
-bool atom_set_superset(const std::vector<NodePtr>& a,
-                        const std::vector<NodePtr>& b) {
-    for (const NodePtr& bn : b) {
-        bool found = false;
-        for (const NodePtr& an : a) {
-            if (nodes_equivalent(*an, *bn)) { found = true; break; }
-        }
-        if (!found) return false;
-    }
-    return true;
-}
-
-}  // namespace
-
-bool is_more_constrained(const Node* constraint_a,
-                          const SubstitutionMap& mapping_a,
-                          const SubstitutionPackMap& packs_a,
-                          const Node* constraint_b,
-                          const SubstitutionMap& mapping_b,
-                          const SubstitutionPackMap& packs_b) {
-    auto a_atoms = materialise_conjuncts(constraint_a, mapping_a, packs_a);
-    auto b_atoms = materialise_conjuncts(constraint_b, mapping_b, packs_b);
-    const bool a_covers_b = atom_set_superset(a_atoms, b_atoms);
-    const bool b_covers_a = atom_set_superset(b_atoms, a_atoms);
-    return a_covers_b && !b_covers_a;
-}
-
-namespace {
+constexpr int kSubsumptionDepthLimit = 16;
 
 const Declaration* lookup_concept(const Node& name, const Scope* scope) {
     if (name.kind != NodeKind::NameRef) return nullptr;
@@ -114,24 +55,23 @@ const Declaration* lookup_concept(const Node& name, const Scope* scope) {
     return nullptr;
 }
 
-// Substitute the concept-id's argument list against the *outer*
-// mapping (so a `Yes<T>` inside another constrained context picks up
-// the candidate's deduced T), then build a fresh inner mapping from
-// the concept's own template parameter names to the substituted args.
-// Returns true on success; `inner_mapping_out` is empty on failure.
-bool build_inner_mapping(const Declaration& concept_d,
-                          const Node& args,
-                          const SubstitutionMap& outer_mapping,
-                          const SubstitutionPackMap& outer_packs,
-                          std::vector<NodePtr>& storage,
-                          SubstitutionMap& inner_mapping_out) {
+// Substitute each entry of `args` against the outer mapping and
+// build a fresh inner mapping keyed by the concept's parameter
+// names. The owned, substituted arg trees are appended to `storage`
+// so the inner mapping's borrowed pointers stay valid for the
+// caller's lifetime.
+bool build_concept_arg_mapping(const Declaration& concept_d,
+                                 const Node& args,
+                                 const SubstitutionMap& outer_mapping,
+                                 const SubstitutionPackMap& outer_packs,
+                                 std::vector<NodePtr>& storage,
+                                 SubstitutionMap& inner_out) {
     if (args.kind != NodeKind::TemplateArgList) return false;
     if (!concept_d.template_decl_node) return false;
     const Node& td = *concept_d.template_decl_node;
     if (td.children.empty()) return false;
     const Node& params = *td.children[0];
     if (params.kind != NodeKind::TemplateParamList) return false;
-
     const std::size_t n = std::min(params.children.size(),
                                     args.children.size());
     for (std::size_t i = 0; i < n; ++i) {
@@ -149,11 +89,160 @@ bool build_inner_mapping(const Declaration& concept_d,
         SubstitutionResult sub = substitute(*args.children[i],
                                               outer_mapping, outer_packs);
         if (!sub.ok || !sub.tree) return false;
-        inner_mapping_out[pn] = sub.tree.get();
+        inner_out[pn] = sub.tree.get();
         storage.push_back(std::move(sub.tree));
     }
     return true;
 }
+
+enum class NF { DNF, CNF };
+
+NormalForm normalize(const Node& expr,
+                      const SubstitutionMap& mapping,
+                      const SubstitutionPackMap& packs,
+                      SymbolTable& st, const Scope* scope,
+                      NF mode, int depth);
+
+// `lhs op rhs` where `op` follows DNF/CNF distribution depending on
+// whether op-kind matches the surrounding mode. For DNF: `||`
+// concatenates clause lists, `&&` distributes (Cartesian product of
+// conjunctive clauses). For CNF the roles swap.
+NormalForm combine(NormalForm lhs, NormalForm rhs, bool distribute) {
+    if (!distribute) {
+        // Concatenate.
+        for (Clause& c : rhs.clauses) lhs.clauses.push_back(std::move(c));
+        return lhs;
+    }
+    // Distribute: produce one merged clause for each (l, r) pair.
+    NormalForm out;
+    for (const Clause& cl : lhs.clauses) {
+        for (const Clause& cr : rhs.clauses) {
+            Clause merged;
+            merged.reserve(cl.size() + cr.size());
+            for (const NodePtr& a : cl) merged.push_back(deep_copy(*a));
+            for (const NodePtr& a : cr) merged.push_back(deep_copy(*a));
+            out.clauses.push_back(std::move(merged));
+        }
+    }
+    return out;
+}
+
+NormalForm atomic_form(NodePtr atom) {
+    NormalForm out;
+    Clause c;
+    c.push_back(std::move(atom));
+    out.clauses.push_back(std::move(c));
+    return out;
+}
+
+NormalForm normalize(const Node& expr,
+                      const SubstitutionMap& mapping,
+                      const SubstitutionPackMap& packs,
+                      SymbolTable& st, const Scope* scope,
+                      NF mode, int depth) {
+    if (depth > kSubsumptionDepthLimit) {
+        // Give up — treat as opaque atom to avoid runaway expansion
+        // on pathological / recursive concept references.
+        SubstitutionResult sub = substitute(expr, mapping, packs);
+        NodePtr atom = (sub.ok && sub.tree) ? std::move(sub.tree)
+                                              : deep_copy(expr);
+        return atomic_form(std::move(atom));
+    }
+    if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1) {
+        return normalize(*expr.children[0], mapping, packs, st, scope,
+                          mode, depth);
+    }
+    if (expr.kind == NodeKind::BinaryOp && expr.children.size() == 2
+        && (expr.punct_id == PunctuatorId::LogicalAnd
+             || expr.punct_id == PunctuatorId::LogicalOr)) {
+        NormalForm l = normalize(*expr.children[0], mapping, packs,
+                                   st, scope, mode, depth + 1);
+        NormalForm r = normalize(*expr.children[1], mapping, packs,
+                                   st, scope, mode, depth + 1);
+        const bool is_and = (expr.punct_id == PunctuatorId::LogicalAnd);
+        // In DNF, `&&` distributes and `||` concatenates.
+        // In CNF the roles swap.
+        const bool distribute = (mode == NF::DNF) ? is_and : !is_and;
+        return combine(std::move(l), std::move(r), distribute);
+    }
+    // Concept-ids are atoms for subsumption purposes. The standard
+    // says to inline the concept's body and compare modulo each
+    // atomic constraint's parameter mapping — but that mapping-
+    // tagged identity is heavy machinery for marginal benefit. We
+    // treat `C<args>` as an opaque atom keyed by (C, args), which
+    // gives correct subsumption for the common cases (mixed concepts,
+    // strict supersets, distinct concepts) and only deviates when
+    // someone aliases one concept as another's body. Tier 5.5
+    // standard-conformant inlining is parked for if/when a real
+    // std-lib header forces our hand.
+    // Atomic: substitute (or copy verbatim on failure) and emit a
+    // singleton clause.
+    SubstitutionResult sub = substitute(expr, mapping, packs);
+    NodePtr atom = (sub.ok && sub.tree) ? std::move(sub.tree)
+                                          : deep_copy(expr);
+    return atomic_form(std::move(atom));
+}
+
+// Returns true when every clause of `q` shares at least one atom
+// with every clause of `p`. Used twice: once with (p_DNF, q_CNF) to
+// check "p subsumes q", once swapped for the reverse direction.
+bool p_subsumes_q(const NormalForm& p_dnf, const NormalForm& q_cnf) {
+    for (const Clause& pi : p_dnf.clauses) {
+        for (const Clause& qj : q_cnf.clauses) {
+            bool shared = false;
+            for (const NodePtr& pa : pi) {
+                for (const NodePtr& qa : qj) {
+                    if (nodes_equivalent(*pa, *qa)) { shared = true; break; }
+                }
+                if (shared) break;
+            }
+            if (!shared) return false;
+        }
+    }
+    return true;
+}
+
+// Trivially-true constraint: DNF = {{}} (single empty conjunct),
+// CNF = {} (no disjunctive clauses). Reusable helpers so the null-
+// constraint case in `is_more_constrained` is symmetric.
+NormalForm true_dnf() {
+    NormalForm out;
+    out.clauses.push_back(Clause{});
+    return out;
+}
+NormalForm true_cnf() {
+    return NormalForm{};
+}
+
+}  // namespace
+
+
+bool is_more_constrained(const Node* constraint_a,
+                          const SubstitutionMap& mapping_a,
+                          const SubstitutionPackMap& packs_a,
+                          const Node* constraint_b,
+                          const SubstitutionMap& mapping_b,
+                          const SubstitutionPackMap& packs_b,
+                          SymbolTable& st,
+                          const Scope* scope) {
+    NormalForm a_dnf = constraint_a
+        ? normalize(*constraint_a, mapping_a, packs_a, st, scope, NF::DNF, 0)
+        : true_dnf();
+    NormalForm a_cnf = constraint_a
+        ? normalize(*constraint_a, mapping_a, packs_a, st, scope, NF::CNF, 0)
+        : true_cnf();
+    NormalForm b_dnf = constraint_b
+        ? normalize(*constraint_b, mapping_b, packs_b, st, scope, NF::DNF, 0)
+        : true_dnf();
+    NormalForm b_cnf = constraint_b
+        ? normalize(*constraint_b, mapping_b, packs_b, st, scope, NF::CNF, 0)
+        : true_cnf();
+    const bool a_subsumes_b = p_subsumes_q(a_dnf, b_cnf);
+    const bool b_subsumes_a = p_subsumes_q(b_dnf, a_cnf);
+    return a_subsumes_b && !b_subsumes_a;
+}
+
+namespace {
 
 ConstraintResult eval_concept_id(const Node& tid,
                                    const SubstitutionMap& mapping,
@@ -165,8 +254,8 @@ ConstraintResult eval_concept_id(const Node& tid,
 
     SubstitutionMap inner_mapping;
     std::vector<NodePtr> storage;   // keeps substituted args alive
-    if (!build_inner_mapping(*cd, *tid.children[1], mapping, pack_mapping,
-                              storage, inner_mapping)) {
+    if (!build_concept_arg_mapping(*cd, *tid.children[1], mapping, pack_mapping,
+                                     storage, inner_mapping)) {
         return {false, &tid};
     }
     return evaluate_constraint(*cd->constraint_expr, inner_mapping, {},

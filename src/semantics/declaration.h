@@ -95,9 +95,20 @@ struct Declaration {
     // trailing `requires …` clause, either after the
     // TemplateParamList or after the function declarator (the two
     // are conjoined when both are present). Null for unconstrained
-    // declarations. Borrowed pointer into the AST owned by the
-    // wrapping TemplateDecl / FuncDecl / FuncDef.
+    // declarations. Borrowed pointer — usually into the AST owned by
+    // the wrapping TemplateDecl / FuncDecl / FuncDef, but may also
+    // point into `synthesized_constraint` when scope-binding inferred
+    // an implicit constraint (e.g. type-constrained param
+    // `template<Integral T>`).
     const Node* constraint_expr = nullptr;
+
+    // Scope-builder-synthesised constraint subtree, owned by the
+    // Declaration. Used when an implicit constraint must be conjoined
+    // with the user-written one — type-constrained template
+    // parameters synthesise `C<T>` per param and `&&` them with any
+    // existing trailing `requires` clause. `constraint_expr` points
+    // into here when set.
+    std::unique_ptr<Node> synthesized_constraint;
 };
 
 const char* decl_kind_name(DeclKind kind);

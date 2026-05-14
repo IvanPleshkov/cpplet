@@ -1,0 +1,16 @@
+template<typename T> concept Yes = true;
+template<typename T> concept No  = false;
+
+// `template<C T>` is a type-constrained template parameter. The
+// scope-builder reclassifies it to TemplateTypeParam and synthesises
+// an implicit `C<T>` atomic constraint conjoined into the candidate's
+// constraint_expr. Behaviour is identical to writing the requires-
+// clause explicitly.
+template<Yes T> T good(T x) { return x; }
+template<No  T> T bad(T x)  { return x; }
+
+int main() {
+    int a = good(1);
+    int b = bad(1);
+    return a + b;
+}

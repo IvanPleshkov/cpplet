@@ -1,0 +1,14 @@
+template<typename T> concept A = true;
+template<typename T> concept B = true;
+
+// `A<T>` is strictly more constrained than `A<T> || B<T>` because
+// `A<T> ⇒ A<T> || B<T>` but not the reverse. Strict CNF/DNF
+// subsumption picks the bare `A<T>` overload; the pragmatic atom-
+// superset check (Tier 5 pre-refinement) treated `A<T> || B<T>` as
+// a single opaque atom and left the call ambiguous.
+template<typename T> requires A<T> || B<T> T f(T x) { return x; }
+template<typename T> requires A<T>         T f(T x) { return x; }
+
+int main() {
+    return f(7);
+}

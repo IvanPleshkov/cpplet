@@ -266,6 +266,27 @@ constraints.
 
 ## What we deliberately defer
 
+- **Compound requirement's result-type-satisfies-Concept check**
+  (`{ expr } -> Concept;`): the well-formedness half of the
+  expression is checked via slice-6 SFINAE today, but verifying that
+  the expression's result type satisfies the trailing concept needs
+  `infer_type` operating against a synthesised scope where the
+  requires-expr's parameters are bound to substituted types.
+  **Blocked by B6** (constexpr / type-inference infrastructure).
+- **Abbreviated function templates** (`void f(Concept auto x)` /
+  plain `void f(auto x)`): parser accepts bare `auto` today; the
+  `Concept auto` shape isn't recognised yet, and neither form is
+  desugared into a synthesised template (so the picker can't match
+  the function as a template candidate). **Blocked by M5** —
+  parameter-position `auto` deduction is shared infrastructure;
+  abbreviated templates fold in once that lands.
+- **Strict standard subsumption with concept-id mapping-tagged
+  identity** (the "Tier 5.5" extension). Tier 5 ships CNF/DNF
+  normalisation over top-level `&&` / `||`, treating each concept-id
+  as an opaque atom keyed by `(name, args)`. The standard rule
+  additionally inlines concept bodies and identifies atoms by their
+  parameter mapping — heavy machinery for marginal benefit until a
+  real std-lib header forces our hand.
 - **Concept refinement / requires-clause on partial specialisations**
   beyond what falls out for free. M1's specialisation machinery
   doesn't need constraints to work today; adding them is a fold-in

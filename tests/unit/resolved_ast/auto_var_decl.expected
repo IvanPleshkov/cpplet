@@ -1,0 +1,79 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef twice)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (BinaryOp *
+          (NameRef x)
+          (IntegerLit 2)))))
+  (FuncDef
+    (BuiltinType double)
+    (NameRef pi)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (FloatLit 3.14))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 42))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef b)
+        (FloatLit 3.14))
+      (VarDecl
+        (BuiltinType char)
+        (NameRef c)
+        (CharLit 'x'))
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef d)
+        (BoolLit true))
+      (VarDecl
+        (PointerType
+          (QualifiedType const
+            (BuiltinType char)))
+        (NameRef e)
+        (StringLit "hi"))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef f)
+        (CallExpr -> twice@1:1
+          (NameRef twice -> twice@1:1)
+          (ArgList
+            (IntegerLit 5))))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef g)
+        (CallExpr -> pi@2:1
+          (NameRef pi -> pi@2:1)
+          (ArgList)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef h)
+        (BinaryOp +
+          (NameRef a)
+          (IntegerLit 1)))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef i)
+        (BinaryOp *
+          (NameRef a)
+          (FloatLit 2)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef j)
+        (UnaryOp -
+          (NameRef a)))
+      (ReturnStmt
+        (NameRef f)))))

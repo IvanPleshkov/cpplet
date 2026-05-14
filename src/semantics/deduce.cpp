@@ -116,14 +116,59 @@ NodePtr infer_type(const Node& expr,
             // this expression, use the picked function's declared
             // return type as the expression's value type. Enables
             // chained operator resolution (`a << b << c`).
-            if (!expr.resolved_decl || !expr.resolved_decl->ast_node) {
+            if (expr.resolved_decl && expr.resolved_decl->ast_node) {
+                const Node& fn = *expr.resolved_decl->ast_node;
+                if ((fn.kind == NodeKind::FuncDef
+                     || fn.kind == NodeKind::FuncDecl)
+                    && !fn.children.empty()) {
+                    return deep_copy(*fn.children[0]);
+                }
+            }
+            // No resolved overload — fall back to built-in arithmetic
+            // for BinaryOp / UnaryOp on builtin arithmetic operands.
+            // Covers `x * 2`, `-y`, `a + b` etc. when no operator
+            // overload is in play. M5-narrow heuristic: if operand
+            // types are arithmetic, the result is the "wider" of them
+            // (`double` > `float` > integer). Not a full C++
+            // promotion ladder, but enough for `auto` deduction on
+            // the common shapes.
+            auto is_arith = [](const Node& t) {
+                if (t.kind != NodeKind::BuiltinType) return false;
+                switch (t.keyword_id) {
+                    case KeywordId::Int:
+                    case KeywordId::Char:
+                    case KeywordId::Short:
+                    case KeywordId::Long:
+                    case KeywordId::Bool:
+                    case KeywordId::Float:
+                    case KeywordId::Double:
+                        return true;
+                    default:
+                        return false;
+                }
+            };
+            auto is_fp = [](const Node& t) {
+                return t.kind == NodeKind::BuiltinType
+                    && (t.keyword_id == KeywordId::Float
+                         || t.keyword_id == KeywordId::Double);
+            };
+            if (expr.kind == NodeKind::UnaryOp
+                && expr.children.size() == 1) {
+                NodePtr o = infer_type(*expr.children[0], st, scope);
+                if (o && is_arith(*o)) return o;
                 return nullptr;
             }
-            const Node& fn = *expr.resolved_decl->ast_node;
-            if (fn.kind != NodeKind::FuncDef
-                && fn.kind != NodeKind::FuncDecl) return nullptr;
-            if (fn.children.empty()) return nullptr;
-            return deep_copy(*fn.children[0]);  // return-type slot
+            if (expr.kind == NodeKind::BinaryOp
+                && expr.children.size() == 2) {
+                NodePtr l = infer_type(*expr.children[0], st, scope);
+                NodePtr r = infer_type(*expr.children[1], st, scope);
+                if (!l || !r) return nullptr;
+                if (!is_arith(*l) || !is_arith(*r)) return nullptr;
+                if (is_fp(*l)) return l;
+                if (is_fp(*r)) return r;
+                return l;
+            }
+            return nullptr;
         }
         case NodeKind::ParenExpr:
             if (!expr.children.empty()) {

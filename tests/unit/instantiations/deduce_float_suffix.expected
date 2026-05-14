@@ -19,21 +19,21 @@
     (ParamList)
     (Block
       (VarDecl
-        (BuiltinType auto)
+        (BuiltinType double)
         (NameRef a)
         (CallExpr -> identity@8:1
           (NameRef identity -> identity@8:1)
           (ArgList
             (FloatLit 3.14))))
       (VarDecl
-        (BuiltinType auto)
+        (BuiltinType float)
         (NameRef b)
         (CallExpr -> identity@8:1
           (NameRef identity -> identity@8:1)
           (ArgList
             (FloatLit 3.14))))
       (VarDecl
-        (BuiltinType auto)
+        (BuiltinType long double)
         (NameRef c)
         (CallExpr -> identity@8:1
           (NameRef identity -> identity@8:1)
