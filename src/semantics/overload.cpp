@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/adl.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
@@ -508,6 +509,19 @@ int rank_template_candidate(const Declaration& cand,
     if (!deduce_template_args(template_decl, synth_args, st, scope,
                                out_mapping, out_pack_mapping, out_storage)) {
         return kRankIncompat;
+    }
+
+    // C++20 concepts: if the candidate has a constraint expression,
+    // substitute the deduced mapping into it and evaluate. Failed
+    // constraints (or substitution failures inside the constraint)
+    // SFINAE the candidate out of the overload set.
+    if (cand.constraint_expr) {
+        SubstitutionResult csub = substitute(*cand.constraint_expr,
+                                              out_mapping, out_pack_mapping);
+        if (!csub.ok || !csub.tree) return kRankIncompat;
+        ConstraintResult cr = evaluate_constraint(*csub.tree, st, scope);
+        if (!cr.satisfied) return kRankIncompat;
+        out_storage.push_back(std::move(csub.tree));
     }
 
     std::vector<const Node*> param_decls;

@@ -111,6 +111,14 @@ public:
                     case PunctuatorId::RightParen:
                     case PunctuatorId::Star:
                     case PunctuatorId::Amp:
+                    // Logical conjunction / disjunction between
+                    // concept-ids in a constraint expression
+                    // (`P<T> && Q<T>`). A comparison-chain
+                    // interpretation requires the `>` to be a
+                    // greater-than, but `T > &&` is not a valid Expr,
+                    // so the template-id reading is unambiguous.
+                    case PunctuatorId::LogicalAnd:
+                    case PunctuatorId::LogicalOr:
                         unambig_trailing = true;
                         break;
                     default:
@@ -129,6 +137,12 @@ public:
         if (i > 0) {
             const Node* before = peek(p, i - 1);
             if (is_kw(before, KeywordId::Requires)) unambig_leading = true;
+            // `!P<T>` — boolean negation cannot apply to a
+            // comparison-chain `P < T > foo` either, so the
+            // template-id reading is unambiguous.
+            if (is_punct(before, PunctuatorId::LogicalNot)) {
+                unambig_leading = true;
+            }
         }
 
         if (!has_unambig_type && !multiple_args

@@ -1,0 +1,16 @@
+template<typename T> concept Yes = true;
+template<typename T> concept No  = false;
+template<typename T> concept Both   = Yes<T> && No<T>;
+template<typename T> concept Either = Yes<T> || No<T>;
+template<typename T> concept NotNo  = !No<T>;
+
+template<typename T> requires Both<T>   T fa(T x) { return x; }
+template<typename T> requires Either<T> T fb(T x) { return x; }
+template<typename T> requires NotNo<T>  T fc(T x) { return x; }
+
+int main() {
+    int a = fa(1);   // filtered: Yes && No = false
+    int b = fb(1);   // OK: Yes || No = true
+    int c = fc(1);   // OK: !No = true
+    return a + b + c;
+}

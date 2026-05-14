@@ -1,0 +1,9 @@
+template<typename T> concept Yes = true;
+template<typename T> concept No  = false;
+
+template<typename T> requires No<T>  T f(T x) { return x; }
+template<typename T> requires Yes<T> T f(T x) { return x; }
+
+int main() {
+    return f(7);   // No<int> filters the first overload; Yes<int> wins.
+}
