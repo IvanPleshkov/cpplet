@@ -49,47 +49,85 @@ public:
             rep->children.push_back(std::move(p.children[body_idx]));
             return {consume, std::move(rep)};
         }
-        // Walk the header, consuming up to two separators. Each child
-        // is either a bare `;` (empty slot) or a fully-formed
-        // VarDecl/ExprStmt (populated slot whose trailing `;` was
-        // already consumed by that rule). The iter slot (third) is a
-        // bare Expr, or missing entirely.
-        std::size_t idx = 0;
-        std::size_t slot_indices[2] = {SIZE_MAX, SIZE_MAX};
-        for (int slot = 0; slot < 2; ++slot) {
-            if (idx >= hc.size()) return {};
-            Node* c = hc[idx].get();
+        // Walk the header RIGHT-TO-LEFT so multi-declarator init forms
+        // (`for (int i = 0, j = 0; cond; iter)`) work: after multi-decl
+        // / var-decl swallow the slot separators, the header is just a
+        // flat list of N init declarations, the cond, and the iter,
+        // with no `;` left to identify slot boundaries from the left.
+        //
+        //   iter:  a trailing bare Expr (NOT a VarDecl/ExprStmt).
+        //   cond:  the last VarDecl/ExprStmt OR a bare `;` for empty.
+        //   init:  everything left of cond — bare `;` (empty) or 1+
+        //          VarDecls/ExprStmts (multi-declarator form).
+        std::size_t end = hc.size();
+        std::size_t iter_idx = SIZE_MAX;
+        if (end > 0) {
+            Node* last = hc[end - 1].get();
+            if (last
+                && last->kind != NodeKind::VarDecl
+                && last->kind != NodeKind::ExprStmt
+                && is_expr_kind(last->kind)) {
+                iter_idx = end - 1;
+                --end;
+            }
+        }
+        std::size_t cond_idx = SIZE_MAX;
+        bool cond_empty = false;
+        if (end == 0) return {};
+        {
+            Node* c = hc[end - 1].get();
             if (is_punct(c, PunctuatorId::Semicolon)) {
-                // empty slot
-                ++idx;
+                cond_empty = true;
+                --end;
             } else if (c->kind == NodeKind::VarDecl
-                       || c->kind == NodeKind::ExprStmt) {
-                slot_indices[slot] = idx;
-                ++idx;
+                        || c->kind == NodeKind::ExprStmt) {
+                cond_idx = end - 1;
+                --end;
             } else {
                 return {};
             }
         }
-        std::size_t iter_idx = SIZE_MAX;
-        if (idx == hc.size()) {
-            // empty iter
-        } else if (idx == hc.size() - 1 && is_expr_kind(hc[idx]->kind)) {
-            iter_idx = idx;
-            ++idx;
+        // Remaining hc[0..end) is the init slot. Either bare `;`
+        // (empty) or one-or-more VarDecls/ExprStmts.
+        bool init_empty = false;
+        if (end == 0) return {};
+        if (end == 1 && is_punct(hc[0].get(), PunctuatorId::Semicolon)) {
+            init_empty = true;
         } else {
-            return {};
+            for (std::size_t kk = 0; kk < end; ++kk) {
+                Node* c = hc[kk].get();
+                if (c->kind != NodeKind::VarDecl
+                    && c->kind != NodeKind::ExprStmt) return {};
+            }
         }
 
-        auto take_or_empty = [&](std::size_t which) -> NodePtr {
-            if (which == SIZE_MAX) return fresh(NodeKind::EmptyStmt, *pg_node, *pg_node);
-            return std::move(hc[which]);
-        };
-
         auto rep = fresh(NodeKind::ForStmt, *k, *body);
-        rep->children.push_back(take_or_empty(slot_indices[0]));
-        rep->children.push_back(take_or_empty(slot_indices[1]));
+        // init
+        if (init_empty) {
+            rep->children.push_back(
+                fresh(NodeKind::EmptyStmt, *pg_node, *pg_node));
+        } else if (end == 1) {
+            rep->children.push_back(std::move(hc[0]));
+        } else {
+            // Multi-declarator init — wrap the N init decls in a Block
+            // so ForStmt's children layout stays at 4.
+            auto wrap = fresh(NodeKind::Block, *hc[0], *hc[end - 1]);
+            for (std::size_t kk = 0; kk < end; ++kk) {
+                wrap->children.push_back(std::move(hc[kk]));
+            }
+            rep->children.push_back(std::move(wrap));
+        }
+        // cond
+        if (cond_empty) {
+            rep->children.push_back(
+                fresh(NodeKind::EmptyStmt, *pg_node, *pg_node));
+        } else {
+            rep->children.push_back(std::move(hc[cond_idx]));
+        }
+        // iter
         if (iter_idx == SIZE_MAX) {
-            rep->children.push_back(fresh(NodeKind::EmptyStmt, *pg_node, *pg_node));
+            rep->children.push_back(
+                fresh(NodeKind::EmptyStmt, *pg_node, *pg_node));
         } else {
             rep->children.push_back(std::move(hc[iter_idx]));
         }

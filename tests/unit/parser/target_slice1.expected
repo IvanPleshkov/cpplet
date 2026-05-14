@@ -62,23 +62,23 @@
           (TemplateArgList
             (BuiltinType int)))
         (NameRef v))
-      (TemplateId
-        (NameRef Box)
-        (TemplateArgList
-          (BuiltinType int)))
-      (NameRef b)
-      (ExprStmt
+      (VarDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef b)
         (ParenExpr
           (IntegerLit 7)))
-      (TemplateId
-        (NameRef Box)
-        (TemplateArgList
-          (TemplateId
-            (NameRef Box)
-            (TemplateArgList
-              (BuiltinType int)))))
-      (NameRef bb)
-      (ExprStmt
+      (VarDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (TemplateId
+              (NameRef Box)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (NameRef bb)
         (ParenExpr
           (NameRef b)))
       (VarDecl

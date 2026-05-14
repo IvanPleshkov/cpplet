@@ -10,18 +10,16 @@
         (BuiltinType unsigned int)
         (NameRef b)
         (IntegerLit 3))
-      (BuiltinType unsigned int)
-      (TokenPunct :)
-      (IntegerLit 0)
-      (TokenPunct ;)
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (IntegerLit 0))
       (BitFieldDecl
         (BuiltinType unsigned int)
         (NameRef c)
         (IntegerLit 4))
-      (BuiltinType unsigned int)
-      (TokenPunct :)
-      (IntegerLit 28)
-      (TokenPunct ;)
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (IntegerLit 28))
       (BitFieldDecl
         (BuiltinType int)
         (NameRef signed_bit)

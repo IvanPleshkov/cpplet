@@ -55,15 +55,14 @@
         (Block))
       (TokenKw for)
       (ParenGroup
-        (BuiltinType int)
-        (BinaryOp =
+        (VarDecl
+          (BuiltinType int)
           (NameRef a)
           (IntegerLit 0))
-        (TokenPunct ,)
-        (ExprStmt
-          (BinaryOp =
-            (NameRef b)
-            (IntegerLit 10)))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef b)
+          (IntegerLit 10))
         (ExprStmt
           (BinaryOp <
             (NameRef a)

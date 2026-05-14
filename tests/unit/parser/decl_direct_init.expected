@@ -1,0 +1,24 @@
+(Root
+  (ClassDecl struct
+    (NameRef Boxed)
+    (ClassBody struct
+      (CtorDecl
+        (NameRef Boxed)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Boxed)
+        (NameRef q1)
+        (ParenExpr
+          (IntegerLit 7)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef e1)
+        (ParenExpr
+          (IntegerLit 5))))))

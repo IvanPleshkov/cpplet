@@ -1,0 +1,18 @@
+(Root
+  (ClassDecl struct
+    (NameRef B)
+    (ClassBody struct
+      (BitFieldDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 3))
+      (BitFieldDecl
+        (BuiltinType int)
+        (IntegerLit 4))
+      (BitFieldDecl
+        (BuiltinType int)
+        (IntegerLit 0))
+      (BitFieldDecl
+        (BuiltinType int)
+        (NameRef b)
+        (IntegerLit 5)))))

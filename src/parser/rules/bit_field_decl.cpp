@@ -17,11 +17,27 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody) return {};
         const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+
+        // Unnamed bit-field: `Type : Width ;` (padding bits, or the
+        // `:0` zero-width alignment marker). No NameRef between Type
+        // and the `:`.
+        if (is_punct(peek(p, i + 1), PunctuatorId::Colon)) {
+            const Node* w = peek(p, i + 2);
+            const Node* s = peek(p, i + 3);
+            if (!w || !is_expr_kind(w->kind)) return {};
+            if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+            auto rep = fresh(NodeKind::BitFieldDecl, *t, *s);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[i + 2]));
+            return {4, std::move(rep)};
+        }
+
+        // Named bit-field: `Type Name : Width ;`.
         const Node* n = peek(p, i + 1);
         const Node* c = peek(p, i + 2);
         const Node* w = peek(p, i + 3);
         const Node* s = peek(p, i + 4);
-        if (!t || !is_type_kind(t->kind)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(c, PunctuatorId::Colon)) return {};
         if (!w || !is_expr_kind(w->kind)) return {};

@@ -23,9 +23,9 @@
     (NameRef test)
     (ParamList)
     (Block
-      (NameRef Foo)
-      (NameRef a)
-      (ExprStmt
+      (VarDecl
+        (NameRef Foo)
+        (NameRef a)
         (ParenExpr
           (CallExpr
             (NameRef Bar)

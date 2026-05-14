@@ -1,0 +1,5 @@
+struct Boxed { Boxed(int); };
+void f() {
+    Boxed q1(7);
+    int e1(5);
+}

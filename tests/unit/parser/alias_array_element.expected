@@ -1,0 +1,20 @@
+(Root
+  (FuncDecl
+    (PointerType
+      (QualifiedType const
+        (PointerType
+          (BuiltinType int))))
+    (NameRef f)
+    (ParamList))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)))
+    (UsingAliasDecl
+      (NameRef Arr)
+      (ArrayType
+        (NameRef T)
+        (NameRef N)))))

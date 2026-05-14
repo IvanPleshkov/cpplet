@@ -1,0 +1,6 @@
+struct B {
+    int a : 3;
+    int   : 4;
+    int   : 0;
+    int b : 5;
+};

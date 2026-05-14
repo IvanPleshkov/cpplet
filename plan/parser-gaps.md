@@ -40,7 +40,7 @@ The numbering matches the test file (under `tests/unit/parser/`).
 
 | Status | Case | Notes |
 |--------|------|-------|
-| 🟡 | Most vexing parse `Foo a(Bar());` | ctor-decl rescue for `ClassName(Type);` shape now folds inside ClassBody; file-scope `Foo a(Bar());` still ambiguous |
+| ✅ | Most vexing parse `Foo a(Bar());` | direct-init branch in var-decl + ctor-decl ParenExpr-Type rescue collapse both ClassBody and file-scope forms |
 | 🟡 | Function-style cast `int(x)` | works as expression cast; the `int(c) = 7` declaration form (paren around name) — broken |
 | ✅ | `(T) x` C-style cast | cast-builtin + cast-unary-ambig handle this |
 | 🟡 | `f<T>(x)` template-id with explicit args | works with hints; bare `a < b > c` falls back to comparison chain |
@@ -54,7 +54,7 @@ The numbering matches the test file (under `tests/unit/parser/`).
 | ✅ | C++17 `switch (init; cond)` | switch-stmt mirrors the if-stmt init-statement form |
 | ✅ | `if/else if` chains | basic else-branch absorbed |
 | ✅ | `for (init; cond; iter)`, range-for | classic shapes work |
-| 🟡 | `for (int a = 0, b = 10; …; …)` multi-declarator init | multi-declarator now folds at file/block scope; for-init paren-context still raw |
+| ✅ | `for (int a = 0, b = 10; …; …)` multi-declarator init | multi-decl extended to ParenGroup; for-stmt walks header right-to-left so multi-init wraps into a Block slot |
 | ✅ | `try / catch / catch(...)` with multiple handlers | works including catch-all |
 | ❌ | Function-try-block with handlers | works on free functions and ctors (B5 done); not retested here |
 
@@ -69,7 +69,7 @@ The numbering matches the test file (under `tests/unit/parser/`).
 | ✅ | `default` / `delete` on special members | absorbed |
 | ✅ | `explicit` / `explicit(true)` ctor | works (M10/M10.5) |
 | ✅ | Friend class declaration | covered (S13) |
-| 🟡 | Bit-fields with named width | named widths parse; unnamed `:0` and `:N` zero-width-or-padding don't fold into BitFieldDecl |
+| ✅ | Bit-fields with named width and unnamed (`:N`, `:0`) | bit-field-decl handles both named and unnamed forms (`Type Name : W ;` and `Type : W ;`) |
 | 🟡 | Anonymous union as member | top-level ClassDecl + nested anon ClassDecl parse, but the anon-class's members aren't promoted into the enclosing scope (per-standard) |
 | ✅ | Mem-init-list ctor with delegation | covered (B5 / S-class) |
 
@@ -122,7 +122,7 @@ The numbering matches the test file (under `tests/unit/parser/`).
 | ✅ | `using A = Type;` C++11 alias | UsingAliasDecl |
 | ✅ | `using FP = int(*)(int);` | fn-pointer alias |
 | ✅ | `template<…> using Name = …;` | template alias |
-| 🟡 | `template<T, int N> using Arr = T[N];` | partial — array-element alias may not fold |
+| ✅ | `template<T, int N> using Arr = T[N];` | binary-op defers to using-alias when preceded by `using`; using-alias unwraps a stray SubscriptExpr into ArrayType |
 
 ## I. Namespaces ([namespace_forms.in](../tests/unit/parser/namespace_forms.in))
 
@@ -143,7 +143,7 @@ The numbering matches the test file (under `tests/unit/parser/`).
 |--------|-------|-------|
 | ✅ | Default-init `int a;` | VarDecl |
 | ✅ | Direct-init `int b(5);` | works for builtin types |
-| 🟡 | Direct-init with user class `Boxed q1(7);` | parses but the init slot may show as MemInitList rather than CallExpr |
+| ✅ | Direct-init with user class `Boxed q1(7);` | var-decl recognises `Type Name (Expr) ;` (ParenExpr-tail) as direct-init |
 | ✅ | Copy-init `int c = 5;` | works |
 | ✅ | Copy-list-init `Point p2 = {1, 2};` | InitList |
 | ✅ | Direct-list-init `Point p3{1, 2};` | InitList |
@@ -203,11 +203,11 @@ Roughly by frequency-in-real-code × ease-of-fix:
 9. ✅ **Template-template parameters** — std code uses these (allocators, etc.).
 10. 🟡 **`alignof`, `typeid`** — typeid done as a dedicated NodeKind; alignof still folds via the sizeof rule (semantic distinction deferred).
 11. ✅ **Comma operator** — `comma-expr` rule converts surviving `ParenGroup{ArgList}` to `ParenExpr(CommaExpr)` once `func-call` has had its turn (priority + parent-level positioning avoid depth-first interference).
-12. 🟡 **Most-vexing-parse function declaration** — ctor-head form (`ClassName(Type);`) handled; file-scope `Foo a(Bar());` still ambiguous.
+12. ✅ **Most-vexing-parse function declaration** — both ClassBody ctor-head form (`ClassName(Type);`) and file-scope direct-init form (`Foo a(Bar());`) fold.
 13. ✅ **Namespace-alias declaration** `namespace mylib = …;`.
 14. ✅ **`enum struct`** synonym for `enum class`.
 15. ✅ **`using enum`** (C++20).
 16. ✅ **C++23 `0zu` / `0z` integer-literal suffix** — already in token-lexer; now test-covered.
 17. ✅ **Coroutine keywords** `co_await` / `co_yield` / `co_return` — parse-only rules so std headers don't break. Full state-machine lowering remains the bigger B3 piece.
 
-Status as of the most recent wave: 16 of 17 priority gaps closed end-to-end; only the file-scope half of #12 (most-vexing-parse `Foo a(Bar());`) remains. Suite at 471/471 PASS.
+Status: all 17 priority gaps closed end-to-end. Remaining 🟡-tails: alignof semantic split (folds via sizeof-rule with `keyword_id = Alignof`), `int *p, q;` mixed-modifier multi-decl (structural — pointer-type folds eagerly), anonymous union promotion (semantic), `int(c) = 7` declaration-form function-style cast (niche). Suite at 475/475 PASS.

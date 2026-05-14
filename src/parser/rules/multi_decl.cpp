@@ -23,7 +23,8 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::ClassBody
-            && p.kind != NodeKind::Block) return {};
+            && p.kind != NodeKind::Block
+            && p.kind != NodeKind::ParenGroup) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
         // Restrict to simple base types.

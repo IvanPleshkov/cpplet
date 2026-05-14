@@ -20,6 +20,15 @@ public:
         const int my_prec = op_precedence(o->punct_id);
         if (my_prec == 0) return {};
         if (!r || !is_expr_kind(r->kind)) return {};
+        // `using Name = …` — defer to using-alias so RHS isn't
+        // captured as a binary `=` chain when the RHS is an Expr-
+        // kind that's actually a type-alias target (e.g.
+        // SubscriptExpr from `T[N]`).
+        if (o->punct_id == PunctuatorId::Assign
+            && i >= 1
+            && is_kw(peek(p, i - 1), KeywordId::Using)) {
+            return {};
+        }
 
         const Node* next = peek(p, i + 3);
         if (next && next->kind == NodeKind::TokenPunct

@@ -1,0 +1,3 @@
+int* const* f();
+template <typename T, int N>
+using Arr = T[N];

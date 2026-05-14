@@ -53,19 +53,18 @@
       (NameRef Vec)
       (PointerType
         (NameRef T))))
-  (TemplateParamList
-    (TemplateTypeParam typename
-      (NameRef T))
-    (TemplateNonTypeParam
-      (BuiltinType int)
-      (NameRef N)))
-  (TokenKw using)
-  (BinaryOp =
-    (NameRef Arr)
-    (SubscriptExpr
-      (NameRef T)
-      (NameRef N)))
-  (TokenPunct ;)
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)))
+    (UsingAliasDecl
+      (NameRef Arr)
+      (ArrayType
+        (NameRef T)
+        (NameRef N))))
   (ClassDecl struct
     (NameRef Foo)
     (ClassBody struct

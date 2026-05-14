@@ -39,14 +39,14 @@
       (VarDecl
         (NameRef Point)
         (NameRef p1))
-      (BuiltinType int)
-      (NameRef b)
-      (ExprStmt
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
         (ParenExpr
           (IntegerLit 5)))
-      (NameRef Boxed)
-      (NameRef q1)
-      (ExprStmt
+      (VarDecl
+        (NameRef Boxed)
+        (NameRef q1)
         (ParenExpr
           (IntegerLit 7)))
       (VarDecl

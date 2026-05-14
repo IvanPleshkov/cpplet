@@ -22,12 +22,32 @@ public:
         if (!is_kw(k, KeywordId::Using)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
-        if (!t || !is_type_kind(t->kind)) return {};
+        if (!t) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+
+        NodePtr type_owned;
+        if (is_type_kind(t->kind)) {
+            type_owned = std::move(p.children[i + 3]);
+        } else if (t->kind == NodeKind::SubscriptExpr
+                    && t->children.size() == 2
+                    && is_type_kind(t->children[0]->kind)
+                    && is_expr_kind(t->children[1]->kind)) {
+            // `using Arr = T[N];` — subscript-expr greedily folded
+            // `T[N]` into a SubscriptExpr because subscript-expr
+            // sees a NameRef left-of-brackets and we can't blanket-
+            // defer (NameRef can be either). Rebuild as ArrayType
+            // when we're sure we're in a type-alias slot.
+            auto arr = fresh(NodeKind::ArrayType, *t, *t);
+            arr->children.push_back(std::move(p.children[i + 3]->children[0]));
+            arr->children.push_back(std::move(p.children[i + 3]->children[1]));
+            type_owned = std::move(arr);
+        } else {
+            return {};
+        }
 
         auto rep = fresh(NodeKind::UsingAliasDecl, *k, *s);
         rep->children.push_back(std::move(p.children[i + 1]));
-        rep->children.push_back(std::move(p.children[i + 3]));
+        rep->children.push_back(std::move(type_owned));
         return {5, std::move(rep)};
     }
 };
