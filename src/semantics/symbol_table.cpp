@@ -54,6 +54,46 @@ Scope* SymbolTable::scope_for(const Node* ast_node) const {
     return it == node_to_scope_.end() ? nullptr : it->second;
 }
 
+Declaration* SymbolTable::make_specialization(std::string_view name,
+                                                DeclKind kind,
+                                                Scope* owning_scope,
+                                                const Node* ast_node,
+                                                Declaration* primary) {
+    auto d = std::make_unique<Declaration>();
+    d->name = name;
+    d->kind = kind;
+    d->owning_scope = owning_scope;
+    d->ast_node = ast_node;
+    d->is_specialization = true;
+    d->specialization_of = primary;
+    if (owning_scope) d->module = owning_scope->module;
+    Declaration* raw = d.get();
+    decls_.push_back(std::move(d));
+    if (primary) {
+        specializations_[primary].push_back(raw);
+    }
+    return raw;
+}
+
+const std::vector<Declaration*>& SymbolTable::specializations_of(
+    const Declaration* primary) const {
+    static const std::vector<Declaration*> empty;
+    auto it = specializations_.find(primary);
+    if (it == specializations_.end()) return empty;
+    return it->second;
+}
+
+void SymbolTable::bind_template_decl(const Node* template_decl_ast,
+                                      Declaration* primary) {
+    template_ast_to_primary_[template_decl_ast] = primary;
+}
+
+Declaration* SymbolTable::primary_for_template_decl(
+    const Node* template_decl_ast) const {
+    auto it = template_ast_to_primary_.find(template_decl_ast);
+    return it == template_ast_to_primary_.end() ? nullptr : it->second;
+}
+
 std::string_view SymbolTable::intern(std::string_view s) {
     if (auto it = interned_set_.find(s); it != interned_set_.end()) {
         return *it;

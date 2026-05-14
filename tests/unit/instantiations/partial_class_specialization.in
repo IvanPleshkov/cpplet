@@ -1,0 +1,17 @@
+template<typename T>
+struct Box {
+    T value;
+};
+
+template<typename T>
+struct Box<T*> {
+    T* value;
+    int is_pointer;
+};
+
+int main() {
+    Box<int> a;
+    Box<int*> b;
+    Box<float*> c;
+    return 0;
+}

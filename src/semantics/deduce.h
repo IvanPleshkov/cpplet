@@ -3,6 +3,7 @@
 #include "semantics/substitute.h"
 
 #include <memory>
+#include <unordered_set>
 #include <vector>
 
 class SymbolTable;
@@ -55,3 +56,35 @@ bool deduce_template_args(const Node& template_decl,
 // Used by the overload picker as a tie-break among template
 // candidates that all rank equally after deduction-and-synth-rank.
 bool is_more_specialized(const Node& a, const Node& b);
+
+// Class-template partial-ordering ([temp.class.order]). Same
+// algorithm as the function-template version but compares
+// specialisation arg-patterns rather than function param-types.
+//
+// `a_args` / `b_args` are the spec's specialization_args
+// (TemplateArgList nodes); `a_type_params` / `b_type_params` are the
+// names declared by the corresponding spec's own
+// TemplateParamList. Returns true iff `a` is strictly more
+// specialised than `b`.
+bool patterns_more_specialized(
+    const std::vector<const Node*>& a_args,
+    const std::unordered_set<std::string_view>& a_type_params,
+    const std::vector<const Node*>& b_args,
+    const std::unordered_set<std::string_view>& b_type_params);
+
+// Pure pattern-deduction helper. Walks `pattern` against `arg`,
+// binding any NameRef whose text is in `type_param_names` into
+// `out_mapping`. Returns true on successful match. Used by the
+// specialisation matcher and by the function-template overload
+// picker.
+//
+// On success the new bindings in `out_mapping` reference subtrees
+// owned by `owned_storage` (deep-copies of the matching arg
+// fragments). Caller must keep `owned_storage` alive for as long as
+// the mapping is in use.
+bool deduce_pattern_public(
+    const Node& pattern,
+    const Node& arg,
+    const std::unordered_set<std::string_view>& type_param_names,
+    SubstitutionMap& out_mapping,
+    std::vector<NodePtr>& owned_storage);

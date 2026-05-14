@@ -46,6 +46,32 @@ public:
     // user-defined literal operators, future mangled-name aliases.
     std::string_view intern(std::string_view s);
 
+    // Make a Declaration for a template specialisation. Like
+    // `make_declaration` but does NOT add the Decl to the owning
+    // scope's name map — specialisations are looked up only through
+    // their primary template's spec-list, never through ordinary
+    // name lookup. The Decl is owned here.
+    Declaration* make_specialization(std::string_view name,
+                                      DeclKind kind,
+                                      Scope* owning_scope,
+                                      const Node* ast_node,
+                                      Declaration* primary);
+
+    // Specialisations registered against a primary template. Empty
+    // vector if none. Callers walking this list typically need to
+    // match each spec's `specialization_args` against a requested
+    // template-arg list.
+    const std::vector<Declaration*>& specializations_of(
+        const Declaration* primary) const;
+
+    // Bind / look up the primary template Declaration that owns a
+    // given TemplateDecl AST node. Used by the instantiator to
+    // locate the primary Declaration when given only the AST (e.g.
+    // when a TemplateId reference is being materialised).
+    void bind_template_decl(const Node* template_decl_ast,
+                            Declaration* primary);
+    Declaration* primary_for_template_decl(const Node* template_decl_ast) const;
+
     // Pretty-print the scope tree as an indented S-expression — used by
     // `--dump-symbols` golden tests.
     void dump(std::ostream& out) const;
@@ -60,4 +86,13 @@ private:
     // grows. The set keys reference the same storage.
     std::vector<std::unique_ptr<std::string>> interned_storage_;
     std::unordered_set<std::string_view> interned_set_;
+    // Specialisations are kept in a side table so name lookup never
+    // surfaces them — only paths going through the primary template
+    // (which IS in the scope by_name map) reach them.
+    std::unordered_map<const Declaration*, std::vector<Declaration*>>
+        specializations_;
+    // Reverse map: TemplateDecl AST node → primary Declaration.
+    // Populated by `register_template_decl`. Used by the instantiator
+    // to recover the primary Declaration from an AST pointer.
+    std::unordered_map<const Node*, Declaration*> template_ast_to_primary_;
 };

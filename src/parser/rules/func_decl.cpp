@@ -20,9 +20,12 @@ public:
         const Node* n = peek(p, i + 1);
         const Node* pg = peek(p, i + 2);
         if (!t || !is_type_kind(t->kind)) return {};
+        // The name slot also accepts a TemplateId for explicit
+        // function-template specialisation declarations.
         if (!n || (n->kind != NodeKind::NameRef
                    && n->kind != NodeKind::QualifiedName
-                   && n->kind != NodeKind::OperatorName)) return {};
+                   && n->kind != NodeKind::OperatorName
+                   && n->kind != NodeKind::TemplateId)) return {};
         if (!is_func_param_paren(pg)) return {};
 
         std::size_t after_pg = i + 3;

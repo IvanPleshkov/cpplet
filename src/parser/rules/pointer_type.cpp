@@ -33,9 +33,14 @@ public:
             if (i > 0) {
                 const Node* prev = peek(p, i - 1);
                 if (prev) {
+                    // Only reject Expr-to-the-left: `a * * b` is
+                    // ambiguous-with-expression. Don't apply the
+                    // op-precedence guard from the named branch —
+                    // the next-slot star already pins us in
+                    // declarator territory and we MUST be able to
+                    // fire inside template-arg `<T**>` brackets where
+                    // the immediate left is `<` (op_precedence > 0).
                     if (is_expr_kind(prev->kind)) return {};
-                    if (prev->kind == NodeKind::TokenPunct
-                        && op_precedence(prev->punct_id) > 0) return {};
                 }
             }
             auto rep = fresh(NodeKind::PointerType, *t, *star);

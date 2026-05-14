@@ -1,0 +1,23 @@
+template<typename T>
+struct A {
+    int kind;
+};
+
+template<typename T>
+struct A<T*> {
+    int kind;
+    int single_ptr;
+};
+
+template<typename T>
+struct A<T**> {
+    int kind;
+    int double_ptr;
+};
+
+int main() {
+    A<int> a1;
+    A<int*> a2;
+    A<int**> a3;
+    return 0;
+}

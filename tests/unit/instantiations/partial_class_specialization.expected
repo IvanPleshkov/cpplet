@@ -1,0 +1,89 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef value)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef Box)
+        (TemplateArgList
+          (PointerType
+            (NameRef T dependent))))
+      (ClassBody struct
+        (VarDecl
+          (PointerType
+            (NameRef T dependent))
+          (NameRef value))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef is_pointer)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef a))
+      (VarDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (PointerType
+              (BuiltinType int))))
+        (NameRef b))
+      (VarDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (PointerType
+              (BuiltinType float))))
+        (NameRef c))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: Box<int> ==
+(ClassDecl struct
+  (NameRef Box<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef value))))
+
+== Instance: Box<int*> ==
+(ClassDecl struct
+  (NameRef Box<int*>)
+  (ClassBody struct
+    (VarDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef value))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef is_pointer))))
+
+== Instance: Box<float*> ==
+(ClassDecl struct
+  (NameRef Box<float*>)
+  (ClassBody struct
+    (VarDecl
+      (PointerType
+        (BuiltinType float))
+      (NameRef value))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef is_pointer))))
+

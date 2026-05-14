@@ -1,0 +1,64 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef value)))))
+  (TemplateDecl
+    (TemplateParamList)
+    (ClassDecl struct
+      (TemplateId
+        (NameRef Box)
+        (TemplateArgList
+          (BuiltinType int)))
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef value))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef extra)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef b))
+      (VarDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (BuiltinType float)))
+        (NameRef f))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: Box<int> ==
+(ClassDecl struct
+  (NameRef Box<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef value))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef extra))))
+
+== Instance: Box<float> ==
+(ClassDecl struct
+  (NameRef Box<float>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType float)
+      (NameRef value))))
+

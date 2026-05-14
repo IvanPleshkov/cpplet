@@ -6,6 +6,7 @@
 #include "semantics/resolver.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
+#include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
@@ -306,8 +307,30 @@ Instance* materialize_one(const Node& template_decl,
         return existing;
     }
 
+    // Specialisation lookup: if the primary template has an explicit
+    // or partial specialisation matching this mapping, materialise
+    // from the spec's body instead of the primary's. The canonical
+    // name (`f<int>`, `Box<int*>`) stays the same — only the body
+    // (and the substitution map applied to it) changes.
+    //
+    // For an explicit spec, the returned spec_mapping is empty —
+    // substitute deep-copies the spec body verbatim.
+    // For a partial spec, the returned spec_mapping holds bindings
+    // for the spec's own template parameters (e.g. `T → int` when
+    // a `template<T> struct Box<T*>` matched `Box<int*>`).
+    const Node* body_source = template_decl.children[1].get();
+    SubstitutionMap effective_mapping = mapping;
+    SpecMatch spec_match;
+    if (Declaration* primary =
+            st.primary_for_template_decl(&template_decl)) {
+        spec_match = select_specialization(st, *primary, mapping);
+        if (spec_match.spec) {
+            body_source = spec_match.spec->ast_node;
+            effective_mapping = std::move(spec_match.spec_mapping);
+        }
+    }
     SubstitutionResult sub_result =
-        substitute(*template_decl.children[1], mapping);
+        substitute(*body_source, effective_mapping);
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth);
@@ -329,27 +352,35 @@ Instance* materialize_one(const Node& template_decl,
     // land in the same namespace; deferred.
     Scope* outer = &st.root();
 
-    // Rename the wrapped declaration's NameRef to the canonical
-    // mangled name BEFORE handing it to the scope builder. The
-    // visitor will then register the Declaration under the right
-    // (mangled) name and create the Function / Class scope as a
-    // child of `outer`. The `text` view points into the Instance's
-    // owned `name` string, so the lifetime is tied to the registry.
-    Node* name_node = nullptr;
+    // Rewrite the wrapped declaration's name slot to a plain NameRef
+    // carrying the canonical mangled name. This serves two purposes:
+    //   - The scope builder registers the Declaration under the
+    //     right (mangled) name.
+    //   - For specs whose source body had a TemplateId name slot
+    //     (`f<int>` / `Box<int>`), collapsing it to a NameRef stops
+    //     `scan_for_requests` from treating the instance's own head
+    //     as a re-instantiation request and recursing forever.
+    auto rewrite_name = [&](std::size_t idx) {
+        if (inst->tree->children.size() <= idx) return;
+        Node& slot = *inst->tree->children[idx];
+        if (slot.kind == NodeKind::NameRef) {
+            slot.text = std::string_view(inst->name);
+        } else if (slot.kind == NodeKind::TemplateId) {
+            // Replace the TemplateId with a fresh NameRef carrying
+            // the canonical name.
+            auto fresh_name = std::make_unique<Node>();
+            fresh_name->kind = NodeKind::NameRef;
+            fresh_name->text = std::string_view(inst->name);
+            fresh_name->start_loc = slot.start_loc;
+            fresh_name->end_loc = slot.end_loc;
+            inst->tree->children[idx] = std::move(fresh_name);
+        }
+    };
     const NodeKind wk = inst->tree->kind;
     if (wk == NodeKind::FuncDef || wk == NodeKind::FuncDecl) {
-        if (inst->tree->children.size() >= 2
-            && inst->tree->children[1]->kind == NodeKind::NameRef) {
-            name_node = inst->tree->children[1].get();
-        }
+        rewrite_name(1);
     } else if (wk == NodeKind::ClassDecl) {
-        if (!inst->tree->children.empty()
-            && inst->tree->children[0]->kind == NodeKind::NameRef) {
-            name_node = inst->tree->children[0].get();
-        }
-    }
-    if (name_node) {
-        name_node->text = std::string_view(inst->name);
+        rewrite_name(0);
     }
 
     register_declaration(st, *inst->tree, outer);

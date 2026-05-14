@@ -14,8 +14,8 @@ estimates for the cpplet pace, not days of human-only work.
 
 ## Current state
 
-~21k lines of C++17. 72 parser rule files. 11 semantic modules.
-381 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
+~21k lines of C++17. 72 parser rule files. 12 semantic modules.
+385 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
 lines of C++) parses with zero loose tokens. Binary ~545 KB.
 
 ### What's done
@@ -163,7 +163,7 @@ multi-session slice, **XL** = month-scale.
 
 | | ID | Feature | Size | Notes |
 |--|----|---------|------|-------|
-| 🟡 | M1 | **Explicit / partial template specialization** (`template<> struct X<int>`, `template<T> struct X<T*>`) | M | Phase 1 done — function-template partial ordering ([temp.func.order]) integrated as the tie-break in pick_best. Algorithm in `is_more_specialized` (deduce.cpp); reuses `deduce_pattern`. `scan_calls_for_deduction` removed (C3 picker handles implicit deduction with proper overload visibility). Phase 2 (class explicit specialization) and Phase 3 (class partial specialization) pending. |
+| ✅ | M1 | **Explicit / partial template specialization** (`template<> struct X<int>`, `template<T> struct X<T*>`) | M | Done across three phases. **Phase 1:** function-template partial ordering tie-break in pick_best (`is_more_specialized`, deduce.cpp). **Phase 2:** explicit specialisation for both class (`template<> struct Box<int>`) and function (`template<> int f<int>(int)`) templates. SymbolTable side-table `specializations_of()` keyed by primary Declaration. **Phase 3:** class partial specialisation (`template<T> struct Box<T*>`). `select_specialization` now uses `deduce_pattern` for partials and returns a `SpecMatch` with the deduced mapping. Most-specialised tie-break across competing partial specs via `patterns_more_specialized`. `materialize_one` applies the spec's own mapping to the spec body. Deferred: member specialisation, function-spec attachment when primary has multiple overloaded templates with same arity. |
 | ❌ | M2 | **Variadic templates / parameter packs** (`template<typename... Ts>`, `sizeof...(Ts)`, fold expressions) | L | Big surface area: pack expansion in many contexts. Required for `std::tuple`, `std::variant`. |
 | ❌ | M3 | **`if constexpr`** | S (after B6) | One rule + integration with constexpr eval to drop the dead branch. |
 | ❌ | M4 | **Structured bindings** (`auto [a, b] = ...`) | M | Parser + scope (binds members of an aggregate / tuple-like). |

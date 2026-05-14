@@ -25,7 +25,12 @@ public:
         std::size_t name_idx = SIZE_MAX;
         std::size_t body_idx = i + 1;
         const Node* maybe_name = peek(p, body_idx);
-        if (maybe_name && maybe_name->kind == NodeKind::NameRef) {
+        // The name slot is a plain NameRef for ordinary classes /
+        // forward decls / anonymous unions; a TemplateId when this is
+        // an explicit (or, later, partial) specialization head
+        // (`struct Box<int> { … };`).
+        if (maybe_name && (maybe_name->kind == NodeKind::NameRef
+                            || maybe_name->kind == NodeKind::TemplateId)) {
             name_idx = body_idx;
             ++body_idx;
         }

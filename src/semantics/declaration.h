@@ -61,6 +61,19 @@ struct Declaration {
     // run argument deduction without re-traversing the AST. Null
     // for non-templates and for instantiated specializations.
     const Node* template_decl_node = nullptr;
+
+    // For user-written specialisations (explicit `template<> struct
+    // Box<int>` / `template<> int f<int>(...)` — or later, partial
+    // class specs): back-pointer to the primary template's
+    // Declaration. Null for primary templates and for auto-generated
+    // instantiation specializations (those use `is_specialization`
+    // without `specialization_of`).
+    Declaration* specialization_of = nullptr;
+    // The TemplateArgList of the specialisation's head (the `<int>`
+    // in `Box<int>` / `f<int>`). Used by `select_specialization` to
+    // match against requested template arguments. Null for primary
+    // templates.
+    const Node* specialization_args = nullptr;
 };
 
 const char* decl_kind_name(DeclKind kind);

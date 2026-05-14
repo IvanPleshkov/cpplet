@@ -65,6 +65,10 @@ public:
             }
             if (x->kind == NodeKind::NameRef
                 || x->kind == NodeKind::QualifiedName
+                // `struct Box<int> { … }` — class spec head carries a
+                // TemplateId as the class name; treat it as transparent
+                // for the class-body classification.
+                || x->kind == NodeKind::TemplateId
                 || x->kind == NodeKind::BaseSpec
                 || x->kind == NodeKind::BaseSpecList
                 || is_punct(x, PunctuatorId::Colon)
@@ -74,6 +78,28 @@ public:
                 || x->kind == NodeKind::ParenGroup
                 || x->kind == NodeKind::ParenExpr) {
                 continue;
+            }
+            // `struct Box<int> { … }` — when block fires before
+            // template-id has formed, the raw `<args>` sits between
+            // the class name and the brace. Recognise the closing
+            // `>` and skip back over a matched `<…>` span so the
+            // outer scan can keep walking toward the `struct`
+            // keyword. Inner content (BuiltinType, NameRef, etc.)
+            // is treated as opaque template-arg material.
+            if (is_punct(x, PunctuatorId::Greater)) {
+                int depth = 1;
+                std::size_t back = scan;
+                while (back > 0 && depth > 0) {
+                    --back;
+                    const Node* y = peek(p, back);
+                    if (is_punct(y, PunctuatorId::Greater)) ++depth;
+                    else if (is_punct(y, PunctuatorId::Less)) --depth;
+                }
+                if (depth == 0) {
+                    // Position the outer scan past the matched `<`.
+                    scan = back;
+                    continue;
+                }
             }
             break;
         }

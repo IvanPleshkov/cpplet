@@ -408,3 +408,24 @@ bool is_more_specialized(const Node& a, const Node& b) {
     const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp);
     return b_absorbs_a && !a_absorbs_b;
 }
+
+bool patterns_more_specialized(
+    const std::vector<const Node*>& a_args,
+    const std::unordered_set<std::string_view>& a_type_params,
+    const std::vector<const Node*>& b_args,
+    const std::unordered_set<std::string_view>& b_type_params) {
+    if (a_args.size() != b_args.size()) return false;
+    const bool b_absorbs_a = patterns_match(a_args, b_args, b_type_params);
+    const bool a_absorbs_b = patterns_match(b_args, a_args, a_type_params);
+    return b_absorbs_a && !a_absorbs_b;
+}
+
+bool deduce_pattern_public(
+    const Node& pattern,
+    const Node& arg,
+    const std::unordered_set<std::string_view>& type_param_names,
+    SubstitutionMap& out_mapping,
+    std::vector<NodePtr>& owned_storage) {
+    return deduce_pattern(pattern, arg, type_param_names,
+                           out_mapping, owned_storage);
+}

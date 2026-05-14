@@ -1,0 +1,14 @@
+template<typename T> struct Box {
+    T value;
+};
+
+template<> struct Box<int> {
+    int value;
+    int extra;
+};
+
+int main() {
+    Box<int> b;
+    Box<float> f;
+    return 0;
+}

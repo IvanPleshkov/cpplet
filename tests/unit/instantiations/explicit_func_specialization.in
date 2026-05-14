@@ -1,0 +1,6 @@
+template<typename T> int f(T x) { return 1; }
+template<> int f<int>(int x) { return 99; }
+
+int main() {
+    return f(5);
+}

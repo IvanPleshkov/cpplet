@@ -314,12 +314,88 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent) {
 // general visitor for the wrapped declaration.
 void visit(SymbolTable& st, const Node& node, Scope* current);
 
+// Helper: pull the (NameRef, TemplateArgList) pair out of a wrapped
+// decl whose name slot is a TemplateId. Returns true on the spec
+// shape; the out-params point into the source AST.
+bool wrapped_template_id_head(const Node& wrapped,
+                               const Node*& out_name,
+                               const Node*& out_args) {
+    const Node* head = nullptr;
+    if (wrapped.kind == NodeKind::ClassDecl) {
+        if (!wrapped.children.empty()) head = wrapped.children[0].get();
+    } else if (wrapped.kind == NodeKind::FuncDef
+                || wrapped.kind == NodeKind::FuncDecl) {
+        if (wrapped.children.size() >= 2) head = wrapped.children[1].get();
+    }
+    if (!head || head->kind != NodeKind::TemplateId) return false;
+    if (head->children.size() < 2) return false;
+    if (head->children[0]->kind != NodeKind::NameRef) return false;
+    out_name = head->children[0].get();
+    out_args = head->children[1].get();
+    return true;
+}
+
+// Register the wrapped decl of a specialisation. Skips the
+// scope-by-name registration that `register_func_def` /
+// `register_struct_decl` would normally do (specialisations are
+// reached only via their primary's spec list), but does build the
+// inner Function / Class scope and walks the body so members /
+// params land in the correct sub-scope.
+void register_specialization_body(SymbolTable& st, const Node& wrapped,
+                                   Declaration* spec, Scope* parent) {
+    if (wrapped.kind == NodeKind::FuncDef
+        || wrapped.kind == NodeKind::FuncDecl) {
+        Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &wrapped);
+        spec->introduced_scope = func_scope;
+        st.bind_node_scope(&wrapped, func_scope);
+        // Params.
+        if (wrapped.children.size() >= 3
+            && wrapped.children[2]->kind == NodeKind::ParamList) {
+            for (const auto& pd : wrapped.children[2]->children) {
+                if (pd->kind != NodeKind::ParamDecl) continue;
+                if (pd->children.size() < 2) continue;
+                const std::string_view pn = name_of(*pd->children[1], st);
+                if (pn.empty()) continue;
+                Declaration* p = st.make_declaration(pn, DeclKind::Variable,
+                                                     func_scope, pd.get());
+                p->location = pd->start_loc;
+            }
+        }
+        // Body block.
+        if (wrapped.kind == NodeKind::FuncDef
+            && wrapped.children.size() >= 4
+            && wrapped.children[3]->kind == NodeKind::Block) {
+            const Node& body = *wrapped.children[3];
+            Scope* block_scope = st.make_scope(ScopeKind::Block, func_scope, &body);
+            st.bind_node_scope(&body, block_scope);
+            visit_children(st, body, block_scope);
+        }
+    } else if (wrapped.kind == NodeKind::ClassDecl) {
+        Scope* class_scope = st.make_scope(ScopeKind::Class, parent, &wrapped);
+        spec->introduced_scope = class_scope;
+        st.bind_node_scope(&wrapped, class_scope);
+        for (const auto& c : wrapped.children) {
+            if (c->kind == NodeKind::ClassBody) {
+                visit_children(st, *c, class_scope);
+                break;
+            }
+        }
+    }
+}
+
 // TemplateDecl wraps a ClassDecl / FuncDef / FuncDecl. Build a
 // TemplateParams scope between `parent` and the wrapped decl's
 // introduced scope so lookups for `T` inside the body resolve to
 // the template parameter declaration. The wrapped Declaration itself
 // is still registered in `parent` (callers look it up by its plain
 // name, not through the TemplateParams scope).
+//
+// Specialisation shape: when the wrapped decl's name slot is a
+// TemplateId (e.g. `Box<int>` / `f<int>`), this is an explicit
+// specialisation. We side-register it through
+// `SymbolTable::make_specialization` against the primary template's
+// Declaration, so ordinary name lookup never sees the spec — only
+// the primary, with specs reached through the side table.
 void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     if (td.children.size() < 2) return;
 
@@ -346,9 +422,77 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         }
     }
 
+    const Node& wrapped = *td.children[1];
+
+    // Detect explicit specialisation: wrapped decl's name slot is a
+    // TemplateId. Side-register against the primary template rather
+    // than the normal scope by-name registration.
+    {
+        const Node* spec_name = nullptr;
+        const Node* spec_args = nullptr;
+        if (wrapped_template_id_head(wrapped, spec_name, spec_args)) {
+            // Locate the primary by the spec's bare name. For a
+            // function template with multiple primary overloads, this
+            // picks the first one whose template-param count matches
+            // the spec's arg count — a pragmatic placeholder until
+            // proper signature-based disambiguation lands.
+            const std::string_view nm = spec_name->text;
+            Declaration* primary = nullptr;
+            if (const auto* hit = parent->find_direct(nm)) {
+                const std::size_t spec_arg_count =
+                    spec_args ? spec_args->children.size() : 0;
+                for (Declaration* cand : *hit) {
+                    if (!cand->is_template) continue;
+                    if (!cand->template_decl_node) continue;
+                    const Node& cand_td = *cand->template_decl_node;
+                    if (cand_td.children.empty()) continue;
+                    const Node& cand_params = *cand_td.children[0];
+                    if (cand_params.kind != NodeKind::TemplateParamList) continue;
+                    if (cand_params.children.size() != spec_arg_count) continue;
+                    primary = cand;
+                    break;
+                }
+            }
+            DeclKind dk = DeclKind::Variable;
+            if (wrapped.kind == NodeKind::FuncDef
+                || wrapped.kind == NodeKind::FuncDecl) dk = DeclKind::Function;
+            else if (wrapped.kind == NodeKind::ClassDecl) dk = DeclKind::Type;
+
+            Declaration* spec = st.make_specialization(nm, dk, parent,
+                                                       &wrapped, primary);
+            spec->location = wrapped.start_loc;
+            spec->specialization_args = spec_args;
+            // Specs (both explicit and partial) record the wrapping
+            // TemplateDecl so the matcher can read the spec's own
+            // template parameter list. For explicit specs this list
+            // is empty; for partial specs it carries the deducible
+            // names (e.g. `T` in `template<T> struct Box<T*>`).
+            spec->template_decl_node = &td;
+            register_specialization_body(st, wrapped, spec, parent);
+
+            // Splice the TemplateParams scope between parent and the
+            // spec's introduced scope (so any `T` references inside
+            // resolve through the spec's own params — relevant once
+            // partial specs land).
+            if (spec->introduced_scope) {
+                Scope* inner = spec->introduced_scope;
+                if (inner->parent && inner->parent != tparam_scope) {
+                    auto& sib = inner->parent->children;
+                    sib.erase(std::remove(sib.begin(), sib.end(), inner),
+                              sib.end());
+                    inner->parent = tparam_scope;
+                    tparam_scope->children.push_back(inner);
+                }
+                spec->introduced_scope = tparam_scope;
+            } else {
+                spec->introduced_scope = tparam_scope;
+            }
+            return;
+        }
+    }
+
     // 2. Visit the wrapped declaration with `parent` so the inner
     //    declaration name lives in the outer scope.
-    const Node& wrapped = *td.children[1];
     visit(st, wrapped, parent);
 
     // 3. Find the inner Declaration and splice the TemplateParams
@@ -371,6 +515,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     Declaration* d = hit->back();
     d->is_template = true;
     d->template_decl_node = &td;
+    st.bind_template_decl(&td, d);
     if (d->introduced_scope) {
         Scope* inner = d->introduced_scope;
         if (inner->parent && inner->parent != tparam_scope) {

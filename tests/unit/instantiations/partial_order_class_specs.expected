@@ -1,0 +1,105 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef A)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef kind)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef A)
+        (TemplateArgList
+          (PointerType
+            (NameRef T dependent))))
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef kind))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef single_ptr)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef A)
+        (TemplateArgList
+          (PointerType
+            (PointerType
+              (NameRef T dependent)))))
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef kind))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef double_ptr)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef A)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef a1))
+      (VarDecl
+        (TemplateId
+          (NameRef A)
+          (TemplateArgList
+            (PointerType
+              (BuiltinType int))))
+        (NameRef a2))
+      (VarDecl
+        (TemplateId
+          (NameRef A)
+          (TemplateArgList
+            (PointerType
+              (PointerType
+                (BuiltinType int)))))
+        (NameRef a3))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: A<int> ==
+(ClassDecl struct
+  (NameRef A<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef kind))))
+
+== Instance: A<int*> ==
+(ClassDecl struct
+  (NameRef A<int*>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef kind))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef single_ptr))))
+
+== Instance: A<int**> ==
+(ClassDecl struct
+  (NameRef A<int**>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef kind))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef double_ptr))))
+

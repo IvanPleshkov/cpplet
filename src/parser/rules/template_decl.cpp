@@ -49,10 +49,14 @@ public:
         if (j >= p.children.size() || depth != 0) return {};
         const std::size_t gt_idx = j;
 
-        // Walk param region, build TemplateParamList.
+        // Walk param region, build TemplateParamList. Empty
+        // `template <>` is legal — used as the head of an explicit
+        // specialization (`template<> struct Box<int> { … };`); in
+        // that case the loop body never runs and we return an empty
+        // TemplateParamList.
         auto param_list = fresh(NodeKind::TemplateParamList, *tkw, *peek(p, gt_idx));
         std::size_t k = i + 2;
-        bool expect_param = true;
+        bool expect_param = (k < gt_idx);   // false when params are empty
         while (k < gt_idx) {
             const Node* x = peek(p, k);
             if (is_punct(x, PunctuatorId::Comma)) {
