@@ -1,0 +1,15 @@
+struct Pair {
+    int first;
+    double second;
+};
+
+int eat_int(int);
+double eat_double(double);
+
+int main() {
+    Pair p;
+    auto [a, b] = p;
+    eat_int(a);
+    eat_double(b);
+    return 0;
+}

@@ -1,0 +1,17 @@
+struct Flags {
+    unsigned int kind : 4;
+    unsigned int level : 4;
+    int padding;
+};
+
+int eat_uint(unsigned int);
+int eat_int(int);
+
+int main() {
+    Flags f;
+    auto [k, l, p] = f;
+    eat_uint(k);
+    eat_uint(l);
+    eat_int(p);
+    return 0;
+}

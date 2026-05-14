@@ -71,6 +71,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::VarDecl:      return "VarDecl";
         case NodeKind::FieldDecl:    return "FieldDecl";
         case NodeKind::BitFieldDecl: return "BitFieldDecl";
+        case NodeKind::StructuredBindingDecl: return "StructuredBindingDecl";
         case NodeKind::ClassDecl:    return "ClassDecl";
         case NodeKind::AccessSpec:   return "AccessSpec";
         case NodeKind::BaseSpec:     return "BaseSpec";

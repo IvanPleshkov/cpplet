@@ -1,0 +1,10 @@
+int eat_int(int);
+
+int main() {
+    int arr[3];
+    auto [x, y, z] = arr;
+    eat_int(x);
+    eat_int(y);
+    eat_int(z);
+    return 0;
+}

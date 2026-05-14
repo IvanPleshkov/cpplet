@@ -42,6 +42,9 @@ const Declaration* lookup_name_decl(const Node& name_ref,
 //   FieldDecl(Type, Name) — not yet a distinct kind, falls into VarDecl
 // The type slot is children[0] of the decl's ast_node.
 const Node* type_slot_of(const Declaration& d) {
+    // Synthesised type takes precedence — used by structured-binding
+    // names that don't have a VarDecl-shaped ast_node.
+    if (d.synthesized_type) return d.synthesized_type.get();
     if (!d.ast_node) return nullptr;
     const Node& n = *d.ast_node;
     if (n.kind == NodeKind::VarDecl

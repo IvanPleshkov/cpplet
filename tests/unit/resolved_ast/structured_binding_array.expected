@@ -1,0 +1,43 @@
+(Root
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef eat_int)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 3))
+        (NameRef arr))
+      (StructuredBindingDecl
+        (BuiltinType auto)
+        (BracketGroup
+          (NameRef x)
+          (TokenPunct ,)
+          (NameRef y)
+          (TokenPunct ,)
+          (NameRef z))
+        (NameRef arr))
+      (ExprStmt
+        (CallExpr -> eat_int@1:1
+          (NameRef eat_int -> eat_int@1:1)
+          (ArgList
+            (NameRef x))))
+      (ExprStmt
+        (CallExpr -> eat_int@1:1
+          (NameRef eat_int -> eat_int@1:1)
+          (ArgList
+            (NameRef y))))
+      (ExprStmt
+        (CallExpr -> eat_int@1:1
+          (NameRef eat_int -> eat_int@1:1)
+          (ArgList
+            (NameRef z))))
+      (ReturnStmt
+        (IntegerLit 0)))))

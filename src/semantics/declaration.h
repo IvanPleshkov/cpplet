@@ -1,8 +1,10 @@
 #pragma once
 
 #include "lexer/source_location.h"
+#include "parser/ast.h"
 #include "semantics/module_id.h"
 
+#include <memory>
 #include <string_view>
 
 struct Node;
@@ -74,6 +76,13 @@ struct Declaration {
     // match against requested template arguments. Null for primary
     // templates.
     const Node* specialization_args = nullptr;
+
+    // For declarations whose type doesn't sit on `ast_node`'s
+    // children[0] (structured-binding names, future deduced-auto
+    // bindings, etc.), this owns a synthesised Type subtree. When
+    // set, `type_slot_of` returns it in preference to the ast_node
+    // path. The Declaration owns this storage.
+    std::unique_ptr<Node> synthesized_type;
 };
 
 const char* decl_kind_name(DeclKind kind);

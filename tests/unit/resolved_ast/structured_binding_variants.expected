@@ -1,0 +1,105 @@
+(Root
+  (ClassDecl struct
+    (NameRef Pair)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef first))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef second))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef eat_int)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int))))
+  (FuncDecl
+    (BuiltinType double)
+    (NameRef eat_double)
+    (ParamList
+      (ParamDecl
+        (BuiltinType double))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Pair)
+        (NameRef p))
+      (StructuredBindingDecl
+        (ReferenceType
+          (BuiltinType auto))
+        (BracketGroup
+          (NameRef a1)
+          (TokenPunct ,)
+          (NameRef b1))
+        (NameRef p))
+      (StructuredBindingDecl
+        (ReferenceType
+          (BuiltinType auto))
+        (BracketGroup
+          (NameRef a2)
+          (TokenPunct ,)
+          (NameRef b2))
+        (NameRef p))
+      (StructuredBindingDecl
+        (QualifiedType const
+          (BuiltinType auto))
+        (BracketGroup
+          (NameRef a3)
+          (TokenPunct ,)
+          (NameRef b3))
+        (NameRef p))
+      (StructuredBindingDecl
+        (ReferenceType
+          (QualifiedType const
+            (BuiltinType auto)))
+        (BracketGroup
+          (NameRef a4)
+          (TokenPunct ,)
+          (NameRef b4))
+        (NameRef p))
+      (ExprStmt
+        (CallExpr -> eat_int@6:1
+          (NameRef eat_int -> eat_int@6:1)
+          (ArgList
+            (NameRef a1))))
+      (ExprStmt
+        (CallExpr -> eat_double@7:1
+          (NameRef eat_double -> eat_double@7:1)
+          (ArgList
+            (NameRef b1))))
+      (ExprStmt
+        (CallExpr -> eat_int@6:1
+          (NameRef eat_int -> eat_int@6:1)
+          (ArgList
+            (NameRef a2))))
+      (ExprStmt
+        (CallExpr -> eat_double@7:1
+          (NameRef eat_double -> eat_double@7:1)
+          (ArgList
+            (NameRef b2))))
+      (ExprStmt
+        (CallExpr -> eat_int@6:1
+          (NameRef eat_int -> eat_int@6:1)
+          (ArgList
+            (NameRef a3))))
+      (ExprStmt
+        (CallExpr -> eat_double@7:1
+          (NameRef eat_double -> eat_double@7:1)
+          (ArgList
+            (NameRef b3))))
+      (ExprStmt
+        (CallExpr -> eat_int@6:1
+          (NameRef eat_int -> eat_int@6:1)
+          (ArgList
+            (NameRef a4))))
+      (ExprStmt
+        (CallExpr -> eat_double@7:1
+          (NameRef eat_double -> eat_double@7:1)
+          (ArgList
+            (NameRef b4))))
+      (ReturnStmt
+        (IntegerLit 0)))))

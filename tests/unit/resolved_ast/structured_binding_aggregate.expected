@@ -1,0 +1,49 @@
+(Root
+  (ClassDecl struct
+    (NameRef Pair)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef first))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef second))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef eat_int)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int))))
+  (FuncDecl
+    (BuiltinType double)
+    (NameRef eat_double)
+    (ParamList
+      (ParamDecl
+        (BuiltinType double))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Pair)
+        (NameRef p))
+      (StructuredBindingDecl
+        (BuiltinType auto)
+        (BracketGroup
+          (NameRef a)
+          (TokenPunct ,)
+          (NameRef b))
+        (NameRef p))
+      (ExprStmt
+        (CallExpr -> eat_int@6:1
+          (NameRef eat_int -> eat_int@6:1)
+          (ArgList
+            (NameRef a))))
+      (ExprStmt
+        (CallExpr -> eat_double@7:1
+          (NameRef eat_double -> eat_double@7:1)
+          (ArgList
+            (NameRef b))))
+      (ReturnStmt
+        (IntegerLit 0)))))

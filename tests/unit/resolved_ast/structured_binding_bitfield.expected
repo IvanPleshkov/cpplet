@@ -1,0 +1,61 @@
+(Root
+  (ClassDecl struct
+    (NameRef Flags)
+    (ClassBody struct
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef kind)
+        (IntegerLit 4))
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef level)
+        (IntegerLit 4))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef padding))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef eat_uint)
+    (ParamList
+      (ParamDecl
+        (BuiltinType unsigned int))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef eat_int)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Flags)
+        (NameRef f))
+      (StructuredBindingDecl
+        (BuiltinType auto)
+        (BracketGroup
+          (NameRef k)
+          (TokenPunct ,)
+          (NameRef l)
+          (TokenPunct ,)
+          (NameRef p))
+        (NameRef f))
+      (ExprStmt
+        (CallExpr -> eat_uint@7:1
+          (NameRef eat_uint -> eat_uint@7:1)
+          (ArgList
+            (NameRef k))))
+      (ExprStmt
+        (CallExpr -> eat_uint@7:1
+          (NameRef eat_uint -> eat_uint@7:1)
+          (ArgList
+            (NameRef l))))
+      (ExprStmt
+        (CallExpr -> eat_int@8:1
+          (NameRef eat_int -> eat_int@8:1)
+          (ArgList
+            (NameRef p))))
+      (ReturnStmt
+        (IntegerLit 0)))))

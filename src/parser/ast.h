@@ -105,6 +105,8 @@ enum class NodeKind {
     FieldDecl,     // type + name inside a ClassBody
     BitFieldDecl,  // `Type Name : Width ;` inside a ClassBody.
                    // Children = (Type, NameRef, WidthExpr).
+    StructuredBindingDecl, // `auto [a, b, c] = init ;` (C++17).
+                   // Children = (Type, BracketGroup(NameRefs), Init).
     ClassDecl,     // `(class|struct) <NameRef> [BaseSpec] ClassBody ;`. keyword_id records class vs struct.
     AccessSpec,    // `public:` / `private:` / `protected:` inside ClassBody. keyword_id is the access keyword.
     BaseSpec,      // `: [access] Name` after a class head. keyword_id holds the access (Invalid = unspecified).

@@ -145,6 +145,12 @@ std::vector<RulePtr> spike_rules() {
     // var-decl, which also competes with binary-op for the `=`.
     rules.push_back(make_concept_decl_rule());
     rules.push_back(make_var_decl_rule());
+    // `structured-binding-decl` recognises `auto [a, b, …] = init ;`.
+    // Must run after `var-decl` won't trip on `auto = init ;` shapes
+    // (it won't — auto + bracket-group doesn't satisfy var-decl's
+    // `Type Name` requirement), and before generic expression rules
+    // consume the BracketGroup.
+    rules.push_back(make_structured_binding_decl_rule());
     // `bit-field-decl` sits next to var-decl. It only fires in ClassBody
     // and on the `Type Name : WidthExpr ;` shape, so it does not compete
     // with var-decl's `Type Name ;` / `Type Name = Expr ;` heads.

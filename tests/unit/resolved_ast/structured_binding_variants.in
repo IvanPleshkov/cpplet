@@ -1,0 +1,24 @@
+struct Pair {
+    int first;
+    double second;
+};
+
+int eat_int(int);
+double eat_double(double);
+
+int main() {
+    Pair p;
+    auto& [a1, b1] = p;
+    auto&& [a2, b2] = p;
+    const auto [a3, b3] = p;
+    const auto& [a4, b4] = p;
+    eat_int(a1);
+    eat_double(b1);
+    eat_int(a2);
+    eat_double(b2);
+    eat_int(a3);
+    eat_double(b3);
+    eat_int(a4);
+    eat_double(b4);
+    return 0;
+}

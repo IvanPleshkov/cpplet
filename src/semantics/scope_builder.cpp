@@ -1,6 +1,9 @@
 #include "semantics/scope_builder.h"
 
 #include "parser/ast.h"
+#include "semantics/deduce.h"
+#include "semantics/lookup.h"
+#include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
 #include <algorithm>
@@ -308,6 +311,118 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent) {
     Declaration* decl = st.make_declaration(nm, DeclKind::Variable,
                                             parent, &vd);
     decl->location = vd.start_loc;
+}
+
+// Find the Nth field-like data member in a class's ClassBody, in
+// declaration order. Returns nullptr if the source type isn't a
+// class we can introspect or the index is out of range. Fields here
+// are VarDecl / BitFieldDecl / FieldDecl nodes — methods,
+// nested-class declarations, AccessSpecs, etc. are skipped.
+const Node* aggregate_field_type_at(const Declaration& class_decl,
+                                     std::size_t index) {
+    if (!class_decl.ast_node) return nullptr;
+    const Node& cd = *class_decl.ast_node;
+    if (cd.kind != NodeKind::ClassDecl) return nullptr;
+    const Node* body = nullptr;
+    for (const auto& c : cd.children) {
+        if (c->kind == NodeKind::ClassBody) { body = c.get(); break; }
+    }
+    if (!body) return nullptr;
+    std::size_t cur = 0;
+    for (const auto& c : body->children) {
+        if (c->kind != NodeKind::VarDecl
+            && c->kind != NodeKind::BitFieldDecl
+            && c->kind != NodeKind::FieldDecl) continue;
+        if (c->children.empty()) continue;
+        if (cur == index) return c->children[0].get();
+        ++cur;
+    }
+    return nullptr;
+}
+
+// Register names introduced by a `StructuredBindingDecl` against the
+// current scope. Children layout: (Type, BracketGroup(NameRefs), Init).
+// Each name binds to either:
+//   - an element of an array source (T[N]) — type becomes T,
+//   - a public data member of an aggregate class — type becomes the
+//     i-th field's declared type.
+// Other source shapes (tuple-like via std::tuple_size, etc.) are
+// out of MVP scope; we leave the names typeless in those cases.
+void register_structured_binding(SymbolTable& st, const Node& sbd,
+                                  Scope* parent) {
+    if (sbd.children.size() < 3) return;
+    const Node& bracket = *sbd.children[1];
+    const Node& init = *sbd.children[2];
+    if (bracket.kind != NodeKind::BracketGroup) return;
+
+    // Collect binding name nodes (NameRef children, comma-separated).
+    std::vector<const Node*> names;
+    for (const auto& c : bracket.children) {
+        if (c->kind == NodeKind::NameRef) names.push_back(c.get());
+    }
+    if (names.empty()) return;
+
+    // Resolve source type via the initializer.
+    NodePtr source_type = infer_type(init, st, parent);
+
+    // Decide how to assign types to each binding position.
+    enum class Mode { Unknown, Array, Aggregate };
+    Mode mode = Mode::Unknown;
+    const Node* array_elem_type = nullptr;     // when Mode::Array
+    const Declaration* class_decl = nullptr;   // when Mode::Aggregate
+
+    if (source_type) {
+        if (source_type->kind == NodeKind::ArrayType
+            && !source_type->children.empty()) {
+            array_elem_type = source_type->children[0].get();
+            mode = Mode::Array;
+        } else if (source_type->kind == NodeKind::NameRef
+                   || source_type->kind == NodeKind::QualifiedName) {
+            // Look up the class declaration so we can introspect its
+            // members.
+            std::vector<std::string_view> path;
+            if (source_type->kind == NodeKind::NameRef) {
+                path = {source_type->text};
+            } else {
+                for (const auto& c : source_type->children) {
+                    if (c->kind != NodeKind::NameRef) { path.clear(); break; }
+                    path.push_back(c->text);
+                }
+            }
+            if (!path.empty()) {
+                LookupRequest req;
+                req.path = std::move(path);
+                req.from_scope = parent;
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                if (res.found_any() && !res.is_ambiguous) {
+                    for (const Declaration* d : res.candidates) {
+                        if (d->kind == DeclKind::Type) {
+                            class_decl = d;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (class_decl) mode = Mode::Aggregate;
+        }
+    }
+
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const std::string_view nm = name_of(*names[i], st);
+        if (nm.empty()) continue;
+        Declaration* d = st.make_declaration(nm, DeclKind::Variable,
+                                              parent, &sbd);
+        d->location = names[i]->start_loc;
+        // Compute per-position type.
+        const Node* per_type = nullptr;
+        if (mode == Mode::Array) {
+            per_type = array_elem_type;
+        } else if (mode == Mode::Aggregate) {
+            per_type = aggregate_field_type_at(*class_decl, i);
+        }
+        if (per_type) d->synthesized_type = deep_copy(*per_type);
+    }
 }
 
 // Forward decl so register_template_decl can dispatch back into the
@@ -665,6 +780,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // BitFieldDecl has the same (Type, Name, …) head and shares
             // semantics with field/var registration here.
             register_var_decl(st, node, current);
+            return;
+        case NodeKind::StructuredBindingDecl:
+            register_structured_binding(st, node, current);
             return;
         case NodeKind::Block: {
             // A free-standing block inside another block (e.g., compound
