@@ -1,0 +1,17 @@
+(Root
+  (StaticAssertDecl
+    (BinaryOp ==
+      (SizeofType
+        (BuiltinType int))
+      (IntegerLit 4)))
+  (StaticAssertDecl
+    (BinaryOp ==
+      (SizeofType
+        (BuiltinType int))
+      (IntegerLit 4))
+    (StringLit "must be 4 bytes"))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (StaticAssertDecl
+        (BoolLit true)))))

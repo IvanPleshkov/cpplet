@@ -3,12 +3,10 @@
     (BuiltinType int)
     (NameRef safe_get)
     (ParamList))
-  (BuiltinType int)
-  (NameRef safe_get_explicit)
-  (ParenGroup)
-  (NoexceptExpr
-    (BoolLit true))
-  (TokenPunct ;)
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef safe_get_explicit)
+    (ParamList))
   (FuncDecl
     (BuiltinType void)
     (NameRef clear)

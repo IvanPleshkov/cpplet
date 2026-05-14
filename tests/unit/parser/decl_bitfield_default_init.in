@@ -1,0 +1,4 @@
+struct S {
+    int x : 4 = 7;
+    int y : 8;
+};

@@ -101,7 +101,8 @@ enum class NodeKind {
     TypeidExpr,    // `typeid(Type)` / `typeid(expr)`
     NewExpr,       // `new Type [(args)] [{init}]` / `new Type[N]`. Children = (Type-or-ArrayType, [ArgList|InitList]).
     DeleteExpr,    // `delete expr` / `delete[] expr`. `is_pack` repurposed as array-form marker. Children = (Expr).
-    CommaExpr,     // `a, b, c` — comma operator, left-to-right sequenced expressions. Children = (Expr, Expr, …).. Children =
+    CommaExpr,     // `a, b, c` — comma operator, left-to-right sequenced expressions. Children = (Expr, Expr, …).
+    StaticAssertDecl, // `static_assert(cond[, msg]);` — children = (Expr cond [, StringLit msg]).. Children =
                    //   (Type-or-Expr).
     FunctionType,  // Function type used inside a pointer-to-function:
                    // `(ReturnType, ParamList)`. Always wrapped by a

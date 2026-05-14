@@ -123,6 +123,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::NewExpr:     return "NewExpr";
         case NodeKind::DeleteExpr:  return "DeleteExpr";
         case NodeKind::CommaExpr:   return "CommaExpr";
+        case NodeKind::StaticAssertDecl: return "StaticAssertDecl";
         case NodeKind::TemplateId:   return "TemplateId";
         case NodeKind::TemplateArgList: return "TemplateArgList";
         case NodeKind::NamedCast:    return "NamedCast";

@@ -1,0 +1,41 @@
+(Root
+  (NamespaceDecl
+    (NameRef std)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (NameRef function)
+          (ClassBody struct)))
+      (ClassDecl struct
+        (NameRef string_view)
+        (ClassBody struct))))
+  (ClassDecl struct
+    (NameRef C)
+    (ClassBody struct
+      (VarDecl
+        (TemplateId
+          (QualifiedName
+            (NameRef std)
+            (NameRef function))
+          (TemplateArgList
+            (FunctionType
+              (BuiltinType bool)
+              (ParamList
+                (ParamDecl
+                  (QualifiedName
+                    (NameRef std)
+                    (NameRef string_view)))))))
+        (NameRef is_macro))
+      (VarDecl
+        (TemplateId
+          (QualifiedName
+            (NameRef std)
+            (NameRef function))
+          (TemplateArgList
+            (FunctionType
+              (BuiltinType void)
+              (ParamList))))
+        (NameRef on_done)))))

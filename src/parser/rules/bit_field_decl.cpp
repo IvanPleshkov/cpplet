@@ -33,15 +33,35 @@ public:
             return {4, std::move(rep)};
         }
 
-        // Named bit-field: `Type Name : Width ;`.
+        // Named bit-field: `Type Name : Width ;`. Also handles the
+        // C++20 default-init form `Type Name : Width = Init ;`, where
+        // binary-op typically folds `Width = Init` into a BinaryOp(=)
+        // before this rule sees it.
         const Node* n = peek(p, i + 1);
         const Node* c = peek(p, i + 2);
         const Node* w = peek(p, i + 3);
         const Node* s = peek(p, i + 4);
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(c, PunctuatorId::Colon)) return {};
-        if (!w || !is_expr_kind(w->kind)) return {};
+        if (!w) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+
+        // Default-init form: `w` is a BinaryOp(=, Width, Init).
+        if (w->kind == NodeKind::BinaryOp
+            && w->punct_id == PunctuatorId::Assign
+            && w->children.size() == 2
+            && is_expr_kind(w->children[0]->kind)
+            && is_expr_kind(w->children[1]->kind)) {
+            auto rep = fresh(NodeKind::BitFieldDecl, *t, *s);
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[i + 1]));
+            // Width is BinaryOp's left operand; Init is the right.
+            auto& bin = *p.children[i + 3];
+            rep->children.push_back(std::move(bin.children[0]));
+            rep->children.push_back(std::move(bin.children[1]));
+            return {5, std::move(rep)};
+        }
+        if (!is_expr_kind(w->kind)) return {};
 
         auto rep = fresh(NodeKind::BitFieldDecl, *t, *s);
         rep->children.push_back(std::move(p.children[i]));

@@ -284,6 +284,55 @@ public:
     }
 };
 
+// Naked function type `R ( params )` used as a template argument —
+// `std::function<R(args)>`, `std::is_invocable<R(args)>`, etc. Fires
+// only when the trailing context is a `>` / `>>` / `,` punctuator,
+// pinning the slot as part of a template-arg-list (`< ... >`); that
+// disambiguates from a function declaration `R name(args);` (where a
+// NameRef name would sit between Type and the params).
+class FuncTypeInTemplateArgRule : public Rule {
+public:
+    std::string_view name() const override { return "func-type-template-arg"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* t = peek(p, i);
+        const Node* pg = peek(p, i + 1);
+        const Node* term = peek(p, i + 2);
+        if (!t || !is_type_kind(t->kind)) return {};
+        if (!pg) return {};
+        if (!is_punct(term, PunctuatorId::Greater)
+            && !is_punct(term, PunctuatorId::RightShift)
+            && !is_punct(term, PunctuatorId::Comma)) return {};
+
+        if (pg->kind == NodeKind::ParenGroup) {
+            if (!is_func_param_paren(pg)) return {};
+            auto fn_type = build_function_type(std::move(p.children[i]),
+                                                 *p.children[i + 1]);
+            return {2, std::move(fn_type)};
+        }
+        // Single-arg case: `(SingleType)` got lifted by paren-expr to
+        // `ParenExpr(NameRef/QualifiedName/…)`. If the wrapped operand
+        // is type-shaped, treat it as one unnamed ParamDecl.
+        if (pg->kind == NodeKind::ParenExpr
+            && pg->children.size() == 1
+            && is_type_kind(pg->children[0]->kind)) {
+            // Build ParamList around the lifted Type.
+            auto pl = fresh(NodeKind::ParamList, *pg, *pg);
+            auto pd = fresh(NodeKind::ParamDecl,
+                              *pg->children[0], *pg->children[0]);
+            pd->children.push_back(std::move(p.children[i + 1]->children[0]));
+            pl->children.push_back(std::move(pd));
+            auto fnt = std::make_unique<Node>();
+            fnt->kind = NodeKind::FunctionType;
+            fnt->start_loc = t->start_loc;
+            fnt->end_loc = pg->end_loc;
+            fnt->children.push_back(std::move(p.children[i]));
+            fnt->children.push_back(std::move(pl));
+            return {2, std::move(fnt)};
+        }
+        return {};
+    }
+};
+
 }  // namespace
 
 RulePtr make_func_pointer_decl_rule() {
@@ -297,4 +346,7 @@ RulePtr make_member_func_pointer_decl_rule() {
 }
 RulePtr make_array_pointer_decl_rule() {
     return std::make_unique<ArrayPointerDeclRule>();
+}
+RulePtr make_func_type_template_arg_rule() {
+    return std::make_unique<FuncTypeInTemplateArgRule>();
 }

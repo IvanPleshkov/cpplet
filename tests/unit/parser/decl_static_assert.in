@@ -1,0 +1,3 @@
+static_assert(sizeof(int) == 4);
+static_assert(sizeof(int) == 4, "must be 4 bytes");
+struct S { static_assert(true); };

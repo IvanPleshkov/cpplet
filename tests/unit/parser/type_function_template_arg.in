@@ -1,0 +1,5 @@
+namespace std { template<class T> struct function {}; struct string_view {}; }
+struct C {
+    std::function<bool(std::string_view)> is_macro;
+    std::function<void()> on_done;
+};

@@ -190,6 +190,9 @@ std::vector<RulePtr> spike_rules() {
     // `Type (*Name)[N] [= Init];` and `Type (&Name)[N] [= Init];` —
     // pointer/reference to array. Same `(...)[...]` declarator family.
     rules.push_back(make_array_pointer_decl_rule());
+    // `R(args)` as a template argument — `std::function<R(args)>`.
+    // Must fire BEFORE template-id-typed validates args.
+    rules.push_back(make_func_type_template_arg_rule());
     // `multi-decl` splits `T a, b = 1, c;` into successive VarDecls by
     // peeling the leading declarator each pass. Runs BEFORE var-decl so
     // var-decl sees the residue (just a `T x [= init] ;` shape) after
@@ -287,6 +290,8 @@ std::vector<RulePtr> spike_rules() {
     // using-alias so the alias path takes precedence when `=` is
     // present.
     rules.push_back(make_using_directive_rule());
+    // `static_assert(cond[, msg]);` — top-level decl.
+    rules.push_back(make_static_assert_decl_rule());
     // `template-decl` wraps an already-formed ClassDecl / FuncDecl /
     // FuncDef. Sits next to the other top-level declaration rules so
     // the inner decl has been classified by the time we see it.

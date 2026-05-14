@@ -36,6 +36,8 @@ public:
         }
         // Trailing `noexcept` / `noexcept(expr)` specifier — absorbed
         // and discarded; semantics doesn't track exception specs yet.
+        // The operator form may have already folded into a NoexceptExpr
+        // node; accept either shape.
         if (is_kw(peek(p, after_pg), KeywordId::Noexcept)) {
             ++after_pg;
             const Node* maybe_paren = peek(p, after_pg);
@@ -43,6 +45,9 @@ public:
                                  || maybe_paren->kind == NodeKind::ParenExpr)) {
                 ++after_pg;
             }
+        } else if (peek(p, after_pg)
+                    && peek(p, after_pg)->kind == NodeKind::NoexceptExpr) {
+            ++after_pg;
         }
         // Trailing contextual `override` / `final` (the lexer tokenises
         // them as identifiers, so they arrive as NameRefs). Absorbed and

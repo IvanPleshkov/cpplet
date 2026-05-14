@@ -1,0 +1,13 @@
+(Root
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (BitFieldDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 4)
+        (IntegerLit 7))
+      (BitFieldDecl
+        (BuiltinType int)
+        (NameRef y)
+        (IntegerLit 8)))))
