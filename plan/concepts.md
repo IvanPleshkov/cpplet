@@ -289,7 +289,7 @@ State today:
 - [std/concepts](../std/concepts) (171 lines) and
   [std/type_traits](../std/type_traits) (554 lines) are skeleton
   headers with the right signatures and dependency graph.
-- [std/INTRINSICS.md](../std/INTRINSICS.md) catalogues ~25
+- [plan/intrinsics.md](intrinsics.md) catalogues ~25
   type-trait intrinsics (`__is_integral`, `__is_base_of`,
   `__is_constructible`, `__is_convertible_to`, …) plus `declval`,
   `__builtin_addressof`, `va_*` family.
@@ -299,7 +299,7 @@ State today:
 What B4.5 needs to deliver — none of it is in this plan:
 - A type-trait intrinsic mechanism (NodeKind + builtin evaluator
   that consults the type of its argument). Each of the ~25
-  intrinsics from INTRINSICS.md gets a small dedicated handler.
+  intrinsics from `intrinsics.md` gets a small dedicated handler.
 - A `declval<T>()` special-case (returns `T&&` as an unevaluated
   value-category-bearing expression — required for compound
   requirements like `requires { static_cast<To>(declval<From>()); }`).
