@@ -1,0 +1,14 @@
+// `<` after a name is ambiguous: template-id `f<T>(x)` vs. comparison
+// chain `f<T>x`. cpplet resolves via two cooperating rules — template-
+// id-typed fires when at least one type-hint is present, template-id-
+// ambig produces an Ambiguous when both readings stay viable.
+template<typename T> T pick(T x) { return x; }
+
+int main() {
+    int a = 1, b = 2, c = 3;
+    auto r1 = a < b;                // comparison
+    auto r2 = pick<int>(5);          // template-id (explicit args)
+    auto r3 = (a < b) > c;           // chained comparison via parens
+    auto r4 = a < b > c;             // ambiguous; standard says comparison
+    return 0;
+}

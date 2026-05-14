@@ -1,0 +1,11 @@
+struct Base {
+    virtual void f();
+    virtual int g() = 0;       // pure virtual
+    virtual ~Base() = default;
+};
+struct Derived : Base {
+    void f() override;
+    int g() override final;    // override + final
+    Derived() = default;
+    Derived(int) = delete;
+};

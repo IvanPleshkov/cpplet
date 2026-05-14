@@ -1,0 +1,15 @@
+struct Bad {};
+struct Worse : Bad {};
+
+int main() {
+    try {
+        throw Worse{};
+    } catch (const Bad& b) {
+        return 1;
+    } catch (int e) {
+        return e;
+    } catch (...) {
+        return 99;
+    }
+    return 0;
+}

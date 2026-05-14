@@ -1,0 +1,71 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 0))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (UnaryOp &
+          (NameRef x)))
+      (VarDecl
+        (PointerType
+          (PointerType
+            (BuiltinType int)))
+        (NameRef pp)
+        (UnaryOp &
+          (NameRef p)))
+      (BuiltinType int)
+      (TokenPunct *)
+      (QualifiedType const
+        (NameRef cp))
+      (TokenPunct =)
+      (ExprStmt
+        (UnaryOp &
+          (NameRef x)))
+      (VarDecl
+        (PointerType
+          (QualifiedType const
+            (BuiltinType int)))
+        (NameRef pci)
+        (UnaryOp &
+          (NameRef x)))
+      (QualifiedType const
+        (BuiltinType int))
+      (TokenPunct *)
+      (QualifiedType const
+        (NameRef cpci))
+      (TokenPunct =)
+      (ExprStmt
+        (UnaryOp &
+          (NameRef x)))
+      (VarDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef r)
+        (NameRef x))
+      (VarDecl
+        (ReferenceType
+          (QualifiedType const
+            (BuiltinType int)))
+        (NameRef cr)
+        (NameRef x))
+      (VarDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef rr)
+        (IntegerLit 0))
+      (BuiltinType int)
+      (TokenKw <kw>)
+      (ExprStmt
+        (BinaryOp =
+          (NameRef vx)
+          (IntegerLit 0)))
+      (ReturnStmt
+        (IntegerLit 0)))))

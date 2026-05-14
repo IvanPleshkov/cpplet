@@ -1,0 +1,21 @@
+struct Foo {
+    int x;
+    int y;
+    // Ctor with mem-init.
+    Foo(int a, int b) : x(a), y(b) {}
+    // Delegating ctor.
+    Foo() : Foo(0, 0) {}
+    // Defaulted special.
+    Foo(const Foo&) = default;
+    Foo(Foo&&) noexcept = default;
+    // Deleted.
+    Foo& operator=(const Foo&) = delete;
+    // Explicit conversion.
+    explicit Foo(double d);
+    // Conditional explicit (C++20).
+    explicit(true) Foo(float);
+    // Static factory.
+    static Foo make();
+    // Friend declaration.
+    friend struct Bar;
+};

@@ -1,0 +1,10 @@
+// Template parameter shapes: type params with defaults, non-type
+// params, variadic, template-template params, requires-clause.
+template<typename T = int> struct A { };
+template<class T, int N = 4> struct B { };
+template<typename... Ts> struct C { };
+template<typename T, typename U = T> struct D { };
+template<template<typename> class C> struct E { };           // template-template param
+template<template<typename, typename> class C, typename T> struct F { };
+template<auto N> struct G { };                                // C++17 auto NTTP
+template<typename T> requires (sizeof(T) > 0) struct H { };  // requires-clause

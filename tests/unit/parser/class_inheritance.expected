@@ -1,0 +1,55 @@
+(Root
+  (ClassDecl struct
+    (NameRef Base)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b))))
+  (ClassDecl struct
+    (NameRef Mid)
+    (BaseSpec public
+      (NameRef Base))
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef m))))
+  (TokenKw struct)
+  (NameRef VB)
+  (TokenPunct :)
+  (TokenKw virtual)
+  (TokenKw public)
+  (NameRef Base)
+  (Block)
+  (TokenPunct ;)
+  (TokenKw struct)
+  (NameRef VB2)
+  (TokenPunct :)
+  (TokenKw virtual)
+  (TokenKw public)
+  (NameRef Base)
+  (Block)
+  (TokenPunct ;)
+  (ClassDecl struct
+    (NameRef Diamond)
+    (BaseSpecList
+      (BaseSpec public
+        (NameRef VB))
+      (BaseSpec public
+        (NameRef VB2)))
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef extra))))
+  (ClassDecl class
+    (NameRef Hidden)
+    (BaseSpecList
+      (BaseSpec private
+        (NameRef Base))
+      (BaseSpec protected
+        (NameRef Mid)))
+    (ClassBody class))
+  (ClassDecl struct
+    (NameRef Sealed)
+    (BaseSpec public
+      (NameRef Mid))
+    (ClassBody struct)))

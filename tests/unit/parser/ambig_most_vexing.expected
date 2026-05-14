@@ -1,0 +1,44 @@
+(Root
+  (ClassDecl struct
+    (NameRef Bar)
+    (ClassBody struct
+      (CtorDecl
+        (NameRef Bar)
+        (ParamList))))
+  (ClassDecl struct
+    (NameRef Foo)
+    (ClassBody struct
+      (CtorDecl
+        (NameRef Foo)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (NameRef Foo)
+      (ParenExpr
+        (NameRef Bar))
+      (TokenPunct ;)))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef test)
+    (ParamList)
+    (Block
+      (NameRef Foo)
+      (NameRef a)
+      (ExprStmt
+        (ParenExpr
+          (CallExpr
+            (NameRef Bar)
+            (ArgList))))
+      (VarDecl
+        (NameRef Foo)
+        (NameRef b)
+        (InitList
+          (CallExpr
+            (NameRef Bar)
+            (ArgList))))
+      (VarDecl
+        (NameRef Foo)
+        (NameRef c)
+        (CallExpr
+          (NameRef Bar)
+          (ArgList))))))

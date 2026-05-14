@@ -1,0 +1,53 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 10))
+        (NameRef a))
+      (VarDecl
+        (ArrayType
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 4))
+          (IntegerLit 3))
+        (NameRef b))
+      (VarDecl
+        (ArrayType
+          (BuiltinType int))
+        (NameRef c)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)
+          (IntegerLit 3)))
+      (BuiltinType int)
+      (ExprStmt
+        (UnaryOp *
+          (SubscriptExpr
+            (NameRef pa)
+            (IntegerLit 5))))
+      (BuiltinType int)
+      (ParenExpr
+        (UnaryOp &
+          (NameRef ra)))
+      (BracketGroup
+        (IntegerLit 10))
+      (TokenPunct =)
+      (ExprStmt
+        (NameRef a))
+      (BuiltinType int)
+      (ParenExpr
+        (UnaryOp *
+          (NameRef pa10)))
+      (BracketGroup
+        (IntegerLit 10))
+      (TokenPunct =)
+      (ExprStmt
+        (UnaryOp &
+          (NameRef a)))
+      (ReturnStmt
+        (IntegerLit 0)))))

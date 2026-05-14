@@ -1,0 +1,7 @@
+int& ref_to_int();      // function returning reference
+int* ptr_to_int();      // function returning pointer
+const int& cref();      // function returning const-reference
+int* const* cptr_ptr(); // function returning pointer to const pointer
+int main() {
+    return 0;
+}

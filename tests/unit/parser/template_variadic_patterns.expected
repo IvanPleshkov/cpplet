@@ -1,0 +1,81 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts)))
+    (ClassDecl struct
+      (NameRef Tuple)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateTypeParam typename pack
+        (NameRef Rest)))
+    (ClassDecl struct
+      (NameRef Cons)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef count)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Ts)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (SizeofPack
+            (NameRef args))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts)))
+    (FuncDef
+      (BuiltinType auto)
+      (NameRef sum)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Ts)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts)))
+    (FuncDef
+      (BuiltinType auto)
+      (NameRef and_all)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Ts)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts)))
+    (FuncDef
+      (BuiltinType auto)
+      (NameRef with_init)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Ts)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (IntegerLit 0)
+              (NameRef args))))))))

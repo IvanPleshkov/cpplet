@@ -1,0 +1,87 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)
+        (BuiltinType int)))
+    (ClassDecl struct
+      (NameRef A)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)
+        (IntegerLit 4)))
+    (ClassDecl struct
+      (NameRef B)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Ts)))
+    (ClassDecl struct
+      (NameRef C)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateTypeParam typename
+        (NameRef U)
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef D)
+      (ClassBody struct)))
+  (TokenKw template)
+  (TokenPunct <)
+  (TokenKw template)
+  (TokenPunct <)
+  (TokenKw typename)
+  (TokenPunct >)
+  (TokenKw class)
+  (NameRef C)
+  (TokenPunct >)
+  (ClassDecl struct
+    (NameRef E)
+    (ClassBody struct))
+  (TokenKw template)
+  (TokenPunct <)
+  (TokenKw template)
+  (TokenPunct <)
+  (TokenKw typename)
+  (TokenPunct ,)
+  (TokenKw typename)
+  (TokenPunct >)
+  (TokenKw class)
+  (NameRef C)
+  (TokenPunct ,)
+  (TokenKw typename)
+  (NameRef T)
+  (TokenPunct >)
+  (ClassDecl struct
+    (NameRef F)
+    (ClassBody struct))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType auto)
+        (NameRef N)))
+    (ClassDecl struct
+      (NameRef G)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (RequiresClause
+      (ParenExpr
+        (BinaryOp >
+          (SizeofExpr
+            (NameRef T))
+          (IntegerLit 0))))
+    (ClassDecl struct
+      (NameRef H)
+      (ClassBody struct))))

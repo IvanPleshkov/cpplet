@@ -1,0 +1,67 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef twice)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (BinaryOp *
+          (NameRef x)
+          (IntegerLit 2)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef p))
+      (VarDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef q)
+        (NameRef twice))
+      (VarDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef r)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef x)
+                (IntegerLit 1))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef s)
+        (NamedCast static_cast
+          (PointerType
+            (FunctionType
+              (BuiltinType int)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int)))))
+          (NameRef twice)))
+      (ReturnStmt
+        (IntegerLit 0)))))

@@ -29,6 +29,16 @@ public:
             const Node* before = peek(p, i - 1);
             if (before && is_expr_kind(before->kind)) return {};
         }
+        // C++23 P2173 attributes between the introducer and the rest
+        // of the lambda apply to the synth `operator()`. Same for
+        // attributes after the param list / specifiers. We absorb and
+        // discard them — semantics doesn't act on per-operator
+        // attributes for our parse-only model.
+        std::size_t after_intro = i + 1;
+        while (peek(p, after_intro)
+               && peek(p, after_intro)->kind == NodeKind::AttributeList) {
+            ++after_intro;
+        }
         // C++20 explicit template-parameter list on a lambda:
         //   `[…] <typename T, …> (params) { body }`.
         // Walk forward to a matching `>`, parse the enclosed entries
@@ -37,10 +47,10 @@ public:
         // — enough for the constraint-same-type idiom; advanced forms
         // (variadic, non-type, NTTP-auto) fall through to the
         // abbreviated-templates path via plain `auto` params.
-        std::size_t after_tparams = i + 1;
+        std::size_t after_tparams = after_intro;
         NodePtr explicit_tparams;
-        if (is_punct(peek(p, i + 1), PunctuatorId::Less)) {
-            std::size_t j = i + 2;
+        if (is_punct(peek(p, after_intro), PunctuatorId::Less)) {
+            std::size_t j = after_intro + 1;
             int depth = 1;
             while (j < p.children.size()) {
                 const Node* x = peek(p, j);
@@ -53,8 +63,8 @@ public:
             if (j >= p.children.size() || depth != 0) return {};
             const std::size_t gt_idx = j;
             auto tpl = fresh(NodeKind::TemplateParamList,
-                              *peek(p, i + 1), *peek(p, gt_idx));
-            std::size_t k = i + 2;
+                              *peek(p, after_intro), *peek(p, gt_idx));
+            std::size_t k = after_intro + 1;
             bool expect_param = (k < gt_idx);
             while (k < gt_idx) {
                 const Node* x = peek(p, k);
@@ -119,6 +129,12 @@ public:
             }
             if (is_kw(spec, KeywordId::Static)) {
                 is_static = true;
+                ++body_idx;
+                return true;
+            }
+            // C++23 P2173 — attributes after the param list apply to
+            // operator(). Absorbed silently.
+            if (spec && spec->kind == NodeKind::AttributeList) {
                 ++body_idx;
                 return true;
             }

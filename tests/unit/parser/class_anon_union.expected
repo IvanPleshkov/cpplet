@@ -1,0 +1,34 @@
+(Root
+  (ClassDecl struct
+    (NameRef Variant)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef tag))
+      (ClassDecl union
+        (ClassBody union
+          (VarDecl
+            (BuiltinType int)
+            (NameRef i))
+          (VarDecl
+            (BuiltinType double)
+            (NameRef d))
+          (VarDecl
+            (PointerType
+              (QualifiedType const
+                (BuiltinType char)))
+            (NameRef s))))))
+  (ClassDecl struct
+    (NameRef Mixed)
+    (ClassBody struct
+      (ClassDecl struct
+        (ClassBody struct
+          (VarDecl
+            (BuiltinType int)
+            (NameRef x))
+          (VarDecl
+            (BuiltinType int)
+            (NameRef y))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef z)))))

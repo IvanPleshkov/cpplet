@@ -1,0 +1,10 @@
+struct Foo {
+    int x;
+    void method(int);
+};
+
+int main() {
+    int Foo::*data_ptr = &Foo::x;        // pointer to data member
+    void (Foo::*meth_ptr)(int) = &Foo::method;  // pointer to member function
+    return 0;
+}

@@ -1,0 +1,12 @@
+// Single, multiple, and virtual inheritance with access specifiers.
+struct Base { int b; };
+struct Mid : public Base { int m; };
+struct VB : virtual public Base { };
+struct VB2 : virtual public Base { };
+struct Diamond : public VB, public VB2 {
+    int extra;
+};
+// Private + protected inheritance.
+class Hidden : private Base, protected Mid { };
+// final.
+struct Sealed final : public Mid { };

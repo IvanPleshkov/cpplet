@@ -1,0 +1,18 @@
+// Function-pointer types as variable declarators, init slots,
+// trailing-return shapes, and inside casts. The synth `FunctionType`
+// NodeKind wraps `(ReturnType, ParamList)`; a `PointerType` wraps
+// the FunctionType to give the canonical pointer-to-function shape.
+int twice(int x) { return x * 2; }
+
+int main() {
+    // Named declarator, no init.
+    int (*p)(int);
+    // Named declarator, with init.
+    int (*q)(int) = twice;
+    // Lambda → fn-pointer init. Implicit conversion is parse-invisible
+    // for cpplet (the declared type sticks; no type-check enforced).
+    int (*r)(int) = [](int x) { return x + 1; };
+    // Unnamed fn-pointer type inside a static_cast.
+    auto s = static_cast<int(*)(int)>(twice);
+    return 0;
+}

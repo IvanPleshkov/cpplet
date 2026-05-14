@@ -1,0 +1,10 @@
+int main() {
+    int x = 5;
+    auto s1 = sizeof(int);          // sizeof(Type)
+    auto s2 = sizeof x;             // sizeof expression (no parens)
+    auto s3 = sizeof(x);            // sizeof expression (with parens)
+    auto s4 = sizeof(int*);         // sizeof of compound type
+    auto a1 = alignof(int);         // alignof(Type)
+    bool n1 = noexcept(x);          // noexcept-expression
+    return 0;
+}

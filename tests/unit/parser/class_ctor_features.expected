@@ -1,0 +1,90 @@
+(Root
+  (ClassDecl struct
+    (NameRef Foo)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))
+      (CtorDef
+        (NameRef Foo)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef a))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef b)))
+        (MemInitList
+          (MemInit
+            (NameRef x)
+            (ArgList
+              (NameRef a)))
+          (MemInit
+            (NameRef y)
+            (ArgList
+              (NameRef b))))
+        (Block))
+      (CtorDef
+        (NameRef Foo)
+        (ParamList)
+        (MemInitList
+          (MemInit
+            (NameRef Foo)
+            (ArgList
+              (IntegerLit 0)
+              (IntegerLit 0))))
+        (Block))
+      (CtorDecl
+        (NameRef Foo)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Foo))))))
+      (NameRef Foo)
+      (ParenGroup
+        (ReferenceType
+          (NameRef Foo)))
+      (TokenKw noexcept)
+      (TokenPunct =)
+      (TokenKw default)
+      (TokenPunct ;)
+      (FuncDecl
+        (ReferenceType
+          (NameRef Foo))
+        (OperatorName operator=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Foo))))))
+      (DeclModifierList
+        (TokenKw explicit)
+        (CtorDecl
+          (NameRef Foo)
+          (ParamList
+            (ParamDecl
+              (BuiltinType double)
+              (NameRef d)))))
+      (DeclModifierList
+        (TokenKw explicit)
+        (ParenExpr
+          (BoolLit true))
+        (CtorDecl
+          (NameRef Foo)
+          (ParamList
+            (ParamDecl
+              (BuiltinType float)))))
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDecl
+          (NameRef Foo)
+          (NameRef make)
+          (ParamList)))
+      (DeclModifierList
+        (TokenKw friend)
+        (ClassDecl struct
+          (NameRef Bar))))))

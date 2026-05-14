@@ -1,0 +1,15 @@
+struct Foo { int x; Foo(int); };
+
+int main() {
+    int* p = new int;
+    int* q = new int(42);
+    int* a = new int[10];
+    int* a2 = new int[10]{1, 2, 3};
+    Foo* f = new Foo(1);
+    Foo* fa = new Foo[3];
+    delete p;
+    delete[] a;
+    delete f;
+    delete[] fa;
+    return 0;
+}

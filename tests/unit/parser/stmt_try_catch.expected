@@ -1,0 +1,42 @@
+(Root
+  (ClassDecl struct
+    (NameRef Bad)
+    (ClassBody struct))
+  (ClassDecl struct
+    (NameRef Worse)
+    (BaseSpec
+      (NameRef Bad))
+    (ClassBody struct))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (TryStmt
+        (Block
+          (ThrowExpr
+            (NameRef Worse))
+          (Block)
+          (TokenPunct ;))
+        (CatchClause
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Bad)))
+            (NameRef b))
+          (Block
+            (ReturnStmt
+              (IntegerLit 1))))
+        (CatchClause
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef e))
+          (Block
+            (ReturnStmt
+              (NameRef e))))
+        (CatchClause ...
+          (Block
+            (ReturnStmt
+              (IntegerLit 99)))))
+      (ReturnStmt
+        (IntegerLit 0)))))

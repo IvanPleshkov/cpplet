@@ -1,0 +1,13 @@
+// Classic "most vexing parse": `Foo a(Bar());` could be either a
+// variable named `a` initialized with a temporary `Bar()`, or a
+// function declaration `a` returning Foo and taking a function-
+// pointer-of-no-args-returning-Bar parameter. C++ standard mandates
+// the function-declaration interpretation.
+struct Bar { Bar(); };
+struct Foo { Foo(int); Foo(Bar); };
+
+void test() {
+    Foo a(Bar());   // function decl per standard
+    Foo b{Bar()};   // unambiguously brace-init → object
+    Foo c = Bar();  // unambiguously copy-init → object
+}

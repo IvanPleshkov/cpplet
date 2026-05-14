@@ -1,0 +1,9 @@
+int main() {
+    int a = 1, b = 2, c = 3;
+    int r1 = a > 0 ? b : c;
+    int r2 = a > 0 ? a > b ? a : b : c;       // nested ternary
+    int r3 = a > 0 ? b : a > 1 ? c : 0;       // nested in else
+    int r4 = (a, b, c);                         // comma operator
+    int r5 = a ? b : (c, a + b);                // comma in else
+    return r1 + r2 + r3 + r4 + r5;
+}

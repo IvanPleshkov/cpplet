@@ -1,0 +1,75 @@
+(Root
+  (EnumDecl
+    (NameRef Color)
+    (Enumerator
+      (NameRef Red))
+    (Enumerator
+      (NameRef Green))
+    (Enumerator
+      (NameRef Blue)))
+  (EnumDecl
+    (NameRef Light)
+    (Enumerator
+      (NameRef Off)
+      (IntegerLit 0))
+    (Enumerator
+      (NameRef On)
+      (IntegerLit 1))
+    (Enumerator
+      (NameRef Dim)
+      (IntegerLit 2)))
+  (EnumDecl class
+    (NameRef Suit)
+    (Enumerator
+      (NameRef Hearts))
+    (Enumerator
+      (NameRef Diamonds))
+    (Enumerator
+      (NameRef Clubs))
+    (Enumerator
+      (NameRef Spades)))
+  (TokenKw enum)
+  (TokenKw class)
+  (NameRef Cmd)
+  (TokenPunct :)
+  (BuiltinType int)
+  (Block
+    (BinaryOp =
+      (NameRef Stop)
+      (IntegerLit 0))
+    (TokenPunct ,)
+    (BinaryOp =
+      (NameRef Go)
+      (IntegerLit 1)))
+  (TokenPunct ;)
+  (TokenKw enum)
+  (NameRef Direction)
+  (TokenPunct ;)
+  (TokenKw enum)
+  (ClassDecl class
+    (NameRef Mode))
+  (TokenKw enum)
+  (TokenKw class)
+  (NameRef Level)
+  (TokenPunct :)
+  (BuiltinType long int)
+  (TokenPunct ;)
+  (EnumDecl class
+    (NameRef Tag)
+    (Enumerator
+      (NameRef A))
+    (Enumerator
+      (NameRef B)))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef use)
+    (ParamList)
+    (Block
+      (TokenKw using)
+      (TokenKw enum)
+      (ExprStmt
+        (NameRef Suit))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef c)
+        (NameRef Hearts)))))

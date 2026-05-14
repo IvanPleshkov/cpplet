@@ -1,0 +1,123 @@
+(Root
+  (ClassDecl struct
+    (NameRef Point)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))))
+  (ClassDecl struct
+    (NameRef Boxed)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))
+      (DeclModifierList
+        (TokenKw explicit)
+        (CtorDef
+          (NameRef Boxed)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (MemInitList
+            (MemInit
+              (NameRef v)
+              (ArgList
+                (NameRef x))))
+          (Block)))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef demo)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a))
+      (VarDecl
+        (NameRef Point)
+        (NameRef p1))
+      (BuiltinType int)
+      (NameRef b)
+      (ExprStmt
+        (ParenExpr
+          (IntegerLit 5)))
+      (NameRef Boxed)
+      (NameRef q1)
+      (ExprStmt
+        (ParenExpr
+          (IntegerLit 7)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (IntegerLit 5))
+      (VarDecl
+        (NameRef Point)
+        (NameRef p2)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)))
+      (VarDecl
+        (NameRef Boxed)
+        (NameRef q2)
+        (CallExpr
+          (NameRef Boxed)
+          (ArgList
+            (IntegerLit 7))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef d)
+        (InitList
+          (IntegerLit 5)))
+      (VarDecl
+        (NameRef Point)
+        (NameRef p3)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)))
+      (VarDecl
+        (NameRef Boxed)
+        (NameRef q3)
+        (InitList
+          (IntegerLit 7)))
+      (BuiltinType int)
+      (NameRef arr)
+      (BracketGroup
+        (IntegerLit 3))
+      (Block
+        (IntegerLit 1)
+        (TokenPunct ,)
+        (IntegerLit 2)
+        (TokenPunct ,)
+        (IntegerLit 3))
+      (TokenPunct ;)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef e)
+        (InitList))
+      (VarDecl
+        (NameRef Point)
+        (NameRef p4)
+        (InitList))
+      (VarDecl
+        (NameRef Point)
+        (NameRef p5)
+        (InitList
+          (DesignatedInit
+            (NameRef x)
+            (IntegerLit 1))
+          (DesignatedInit
+            (NameRef y)
+            (IntegerLit 2))))
+      (VarDecl
+        (NameRef Point)
+        (NameRef p6)
+        (InitList
+          (DesignatedInit
+            (NameRef x)
+            (IntegerLit 1))
+          (DesignatedInit
+            (NameRef y)
+            (IntegerLit 2)))))))

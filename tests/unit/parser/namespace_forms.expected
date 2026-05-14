@@ -1,0 +1,73 @@
+(Root
+  (NamespaceDecl
+    (NameRef outer)
+    (NamespaceBody
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a))))
+  (NamespaceDecl
+    (NameRef lvl1)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef lvl2)
+        (NamespaceBody
+          (NamespaceDecl
+            (NameRef lvl3)
+            (NamespaceBody
+              (VarDecl
+                (BuiltinType int)
+                (NameRef x))))))))
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef a)
+        (NamespaceBody
+          (NamespaceDecl
+            (NameRef b)
+            (NamespaceBody
+              (VarDecl
+                (BuiltinType int)
+                (NameRef y))))))))
+  (TokenKw namespace)
+  (QualifiedName
+    (NameRef ns)
+    (NameRef a))
+  (TokenPunct ::)
+  (TokenKw inline)
+  (NameRef v1)
+  (Block
+    (VarDecl
+      (BuiltinType int)
+      (NameRef z)))
+  (NamespaceDecl inline
+    (NameRef v2)
+    (NamespaceBody
+      (VarDecl
+        (BuiltinType int)
+        (NameRef w))))
+  (TokenKw namespace)
+  (Block
+    (VarDecl
+      (BuiltinType int)
+      (NameRef hidden)))
+  (TokenKw namespace)
+  (BinaryOp =
+    (NameRef mylib)
+    (QualifiedName
+      (NameRef ns)
+      (NameRef a)
+      (NameRef b)))
+  (TokenPunct ;)
+  (NamespaceDecl
+    (NameRef user)
+    (NamespaceBody
+      (TokenKw using)
+      (TokenKw namespace)
+      (ExprStmt
+        (NameRef outer))
+      (TokenKw using)
+      (ExprStmt
+        (QualifiedName
+          (NameRef outer)
+          (NameRef a))))))

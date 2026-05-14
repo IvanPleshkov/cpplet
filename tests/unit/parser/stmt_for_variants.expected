@@ -1,0 +1,97 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ForStmt
+        (EmptyStmt)
+        (EmptyStmt)
+        (EmptyStmt)
+        (Block
+          (BreakStmt)))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)
+          (IntegerLit 0))
+        (EmptyStmt)
+        (EmptyStmt)
+        (Block
+          (BreakStmt)))
+      (ForStmt
+        (EmptyStmt)
+        (ExprStmt
+          (BoolLit true))
+        (EmptyStmt)
+        (Block
+          (BreakStmt)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef j)
+        (IntegerLit 0))
+      (ForStmt
+        (EmptyStmt)
+        (EmptyStmt)
+        (UnaryOp ++
+          (NameRef j))
+        (Block
+          (IfStmt
+            (BinaryOp >
+              (NameRef j)
+              (IntegerLit 3))
+            (BreakStmt))))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef k)
+          (IntegerLit 0))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef k)
+            (IntegerLit 10)))
+        (UnaryOp ++
+          (NameRef k))
+        (Block))
+      (TokenKw for)
+      (ParenGroup
+        (BuiltinType int)
+        (BinaryOp =
+          (NameRef a)
+          (IntegerLit 0))
+        (TokenPunct ,)
+        (ExprStmt
+          (BinaryOp =
+            (NameRef b)
+            (IntegerLit 10)))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef a)
+            (NameRef b)))
+        (UnaryOp ++
+          (NameRef a))
+        (TokenPunct ,)
+        (UnaryOp --
+          (NameRef b)))
+      (Block)
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 3))
+        (NameRef arr)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)
+          (IntegerLit 3)))
+      (RangeForStmt
+        (BuiltinType int)
+        (NameRef v)
+        (NameRef arr)
+        (Block))
+      (RangeForStmt
+        (BuiltinType auto)
+        (NameRef x)
+        (NameRef arr)
+        (Block))
+      (ReturnStmt
+        (IntegerLit 0)))))

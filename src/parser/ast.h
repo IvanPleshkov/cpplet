@@ -93,6 +93,10 @@ enum class NodeKind {
     DecltypeExpr,  // `decltype ( Expr )` — Type-shape node, single Expr child.
     SubscriptExpr, // <Expr> `[` <Expr> `]`; two children (callee, index)
     CallExpr,      // <Expr> ArgList
+    FunctionType,  // Function type used inside a pointer-to-function:
+                   // `(ReturnType, ParamList)`. Always wrapped by a
+                   // `PointerType`/`ReferenceType` — bare function types
+                   // never appear as variable type slots in C++.
     ConstrainedAutoType,  // `Concept auto` — an `auto`-typed placeholder
                    // constrained by a concept name. Children = (NameRef
                    // concept-name). Acts as `is_type_kind` true in

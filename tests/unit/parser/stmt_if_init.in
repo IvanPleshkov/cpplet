@@ -1,0 +1,16 @@
+// C++17 if-init and switch-init: a declaration may precede the
+// condition. C++20 also extends to range-based for.
+int get();
+
+int main() {
+    if (int x = get(); x > 0) {
+        return x;
+    } else if (int y = get() * 2; y < 100) {
+        return y;
+    }
+    switch (int s = get(); s) {
+        case 0: return 0;
+        default: return 1;
+    }
+    return 0;
+}

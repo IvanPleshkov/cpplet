@@ -1,0 +1,290 @@
+(Root
+  (ClassDecl struct
+    (NameRef V)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator-)
+        (ParamList))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator+)
+        (ParamList))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator~)
+        (ParamList))
+      (FuncDecl
+        (ReferenceType
+          (NameRef V))
+        (OperatorName operator++)
+        (ParamList))
+      (FuncDecl
+        (NameRef V)
+        (OperatorName operator++)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef V))
+        (OperatorName operator--)
+        (ParamList))
+      (FuncDecl
+        (NameRef V)
+        (OperatorName operator--)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator!)
+        (ParamList))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator+)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V)))
+            (NameRef other))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator-)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V)))
+            (NameRef other))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator*)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V)))
+            (NameRef other))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator/)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V)))
+            (NameRef other))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator%)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V)))
+            (NameRef other))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator&)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator|)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator^)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator<<)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (FuncDecl const
+        (NameRef V)
+        (OperatorName operator>>)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator==)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator!=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator<)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator>)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator<=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator>=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl const
+        (BuiltinType auto)
+        (OperatorName operator<=>)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef V))
+        (OperatorName operator=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef V))
+        (OperatorName operator+=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef V))
+        (OperatorName operator-=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef V))
+        (OperatorName operator*=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef V))
+        (OperatorName operator|=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef V))))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef V))
+        (OperatorName operator<<=)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (FuncDecl
+        (BuiltinType int)
+        (OperatorName operator[])
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (FuncDecl
+        (NameRef V)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))
+          (ParamDecl
+            (BuiltinType int))))
+      (FuncDecl
+        (PointerType
+          (NameRef V))
+        (OperatorName operator->)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator int)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator bool)
+        (ParamList))
+      (DeclModifierList
+        (TokenKw explicit)
+        (FuncDecl const
+          (BuiltinType double)
+          (OperatorName operator double)
+          (ParamList)))
+      (FuncDecl
+        (PointerType
+          (BuiltinType void))
+        (OperatorName operator new)
+        (ParamList
+          (ParamDecl
+            (BuiltinType unsigned long int))))
+      (BuiltinType void)
+      (OperatorName operator delete)
+      (ParenGroup
+        (BuiltinType void)
+        (TokenPunct *))
+      (TokenPunct ;)))
+  (NameRef V)
+  (TokenKw operator)
+  (StringLit "")
+  (NameRef _v)
+  (ParenGroup
+    (ParamList
+      (ParamDecl
+        (BuiltinType unsigned long long int)
+        (NameRef n))))
+  (TokenPunct ;))

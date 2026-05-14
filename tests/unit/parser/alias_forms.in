@@ -1,0 +1,21 @@
+// Legacy typedef forms.
+typedef int Integer;
+typedef int* IntPtr;
+typedef int Array[10];                // typedef of array
+typedef int (*FuncPtr)(int);          // typedef of fn-ptr
+typedef struct { int x; } Anon;       // anonymous-struct typedef
+
+// C++11 using-alias.
+using UInt = unsigned int;
+using StrCmp = int (*)(const char*, const char*);  // alias to fn-ptr type
+using ConstRef = const int&;
+
+// Template using-alias (C++11).
+template<typename T> using Vec = T*;          // simplified for parse-only
+template<typename T, int N> using Arr = T[N]; // alias to array — likely broken
+
+// Alias inside a class.
+struct Foo {
+    using value_type = int;
+    using size_type = unsigned;
+};

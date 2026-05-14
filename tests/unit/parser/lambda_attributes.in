@@ -1,0 +1,9 @@
+// C++23 P2173 — attributes apply to the lambda's `operator()`.
+// Two recognised positions: between `[]` and `()` and after the
+// param list / specifiers.
+int main() {
+    auto a = [][[nodiscard]](int x) { return x + 1; };
+    auto b = [](int x) [[nodiscard]] { return x + 2; };
+    auto c = [][[nodiscard]](int x) [[deprecated]] { return x; };
+    return 0;
+}

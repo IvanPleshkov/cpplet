@@ -1,0 +1,26 @@
+// Plain namespace.
+namespace outer { int a; }
+
+// Nested namespaces, legacy form.
+namespace lvl1 { namespace lvl2 { namespace lvl3 { int x; } } }
+
+// C++17 nested namespace definition.
+namespace ns::a::b { int y; }
+
+// C++20 nested-inline forms.
+namespace ns::a::inline v1 { int z; }
+
+// Inline namespace.
+inline namespace v2 { int w; }
+
+// Anonymous namespace.
+namespace { int hidden; }
+
+// Namespace alias.
+namespace mylib = ns::a::b;
+
+// using-directive.
+namespace user {
+    using namespace outer;
+    using outer::a;        // using-declaration
+}

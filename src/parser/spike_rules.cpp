@@ -160,6 +160,12 @@ std::vector<RulePtr> spike_rules() {
     // the concept rule can match. Lives in the same priority band as
     // var-decl, which also competes with binary-op for the `=`.
     rules.push_back(make_concept_decl_rule());
+    // Function-pointer declarators (`Type (*p)(Params);`) and unnamed
+    // function-pointer types (`Type (*)(Params)`) — fold before
+    // var-decl / cast-builtin / paren-expr would otherwise grab the
+    // `(*p)` / `(*)` chunks as expression shapes.
+    rules.push_back(make_func_pointer_decl_rule());
+    rules.push_back(make_func_pointer_type_rule());
     rules.push_back(make_var_decl_rule());
     // `structured-binding-decl` recognises `auto [a, b, …] = init ;`.
     // Must run after `var-decl` won't trip on `auto = init ;` shapes

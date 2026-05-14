@@ -1,0 +1,43 @@
+(Root
+  (ClassDecl struct
+    (NameRef Base)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw virtual)
+        (FuncDecl
+          (BuiltinType void)
+          (NameRef f)
+          (ParamList)))
+      (DeclModifierList
+        (TokenKw virtual)
+        (FuncDecl
+          (BuiltinType int)
+          (NameRef g)
+          (ParamList)))
+      (DeclModifierList
+        (TokenKw virtual)
+        (DtorDecl
+          (NameRef Base)))))
+  (ClassDecl struct
+    (NameRef Derived)
+    (BaseSpec
+      (NameRef Base))
+    (ClassBody struct
+      (FuncDecl
+        (BuiltinType void)
+        (NameRef f)
+        (ParamList))
+      (BuiltinType int)
+      (NameRef g)
+      (ParenGroup)
+      (VarDecl
+        (NameRef override)
+        (NameRef final))
+      (CtorDecl
+        (NameRef Derived)
+        (ParamList))
+      (CtorDecl
+        (NameRef Derived)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))))

@@ -1,0 +1,34 @@
+// All the major C++ initialization forms.
+struct Point { int x; int y; };
+struct Boxed { int v; explicit Boxed(int x) : v(x) {} };
+
+void demo() {
+    // Default-init (no init expression).
+    int a;
+    Point p1;
+
+    // Direct-init via parens.
+    int b(5);
+    Boxed q1(7);
+
+    // Copy-init via `=`.
+    int c = 5;
+    Point p2 = {1, 2};            // copy-list-init
+    Boxed q2 = Boxed(7);          // copy-init via explicit ctor
+
+    // Direct-list-init (braces).
+    int d{5};
+    Point p3{1, 2};               // aggregate-init via braces
+    Boxed q3{7};                  // direct-list-init
+    int arr[3]{1, 2, 3};
+
+    // Value-init.
+    int e{};
+    Point p4{};
+
+    // Designated initializers (C++20).
+    Point p5 = {.x = 1, .y = 2};
+    Point p6{.x = 1, .y = 2};
+
+    // Class member init in class body — covered elsewhere; assume parses.
+}

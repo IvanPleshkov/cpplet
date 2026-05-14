@@ -1,0 +1,48 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 5))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef s1)
+        (SizeofType
+          (BuiltinType int)))
+      (BuiltinType auto)
+      (NameRef s2)
+      (TokenPunct =)
+      (TokenKw sizeof)
+      (ExprStmt
+        (NameRef x))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef s3)
+        (SizeofExpr
+          (NameRef x)))
+      (BuiltinType auto)
+      (NameRef s4)
+      (TokenPunct =)
+      (TokenKw sizeof)
+      (ParenGroup
+        (BuiltinType int)
+        (TokenPunct *))
+      (TokenPunct ;)
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef a1)
+        (SizeofType
+          (BuiltinType int)))
+      (BuiltinType bool)
+      (NameRef n1)
+      (TokenPunct =)
+      (TokenKw noexcept)
+      (ExprStmt
+        (ParenExpr
+          (NameRef x)))
+      (ReturnStmt
+        (IntegerLit 0)))))

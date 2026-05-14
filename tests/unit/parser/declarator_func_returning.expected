@@ -1,0 +1,32 @@
+(Root
+  (FuncDecl
+    (ReferenceType
+      (BuiltinType int))
+    (NameRef ref_to_int)
+    (ParamList))
+  (FuncDecl
+    (PointerType
+      (BuiltinType int))
+    (NameRef ptr_to_int)
+    (ParamList))
+  (FuncDecl
+    (ReferenceType
+      (QualifiedType const
+        (BuiltinType int)))
+    (NameRef cref)
+    (ParamList))
+  (BuiltinType int)
+  (TokenPunct *)
+  (TokenKw const)
+  (UnaryOp *
+    (CallExpr
+      (NameRef cptr_ptr)
+      (ArgList)))
+  (TokenPunct ;)
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (IntegerLit 0)))))

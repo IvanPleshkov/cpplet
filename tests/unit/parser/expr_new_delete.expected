@@ -1,0 +1,92 @@
+(Root
+  (ClassDecl struct
+    (NameRef Foo)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (CtorDecl
+        (NameRef Foo)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (PointerType
+        (BuiltinType int))
+      (NameRef p)
+      (TokenPunct =)
+      (TokenKw new)
+      (BuiltinType int)
+      (TokenPunct ;)
+      (PointerType
+        (BuiltinType int))
+      (NameRef q)
+      (TokenPunct =)
+      (TokenKw new)
+      (BuiltinType int)
+      (ExprStmt
+        (ParenExpr
+          (IntegerLit 42)))
+      (PointerType
+        (BuiltinType int))
+      (NameRef a)
+      (TokenPunct =)
+      (TokenKw new)
+      (BuiltinType int)
+      (BracketGroup
+        (IntegerLit 10))
+      (TokenPunct ;)
+      (PointerType
+        (BuiltinType int))
+      (NameRef a2)
+      (TokenPunct =)
+      (TokenKw new)
+      (BuiltinType int)
+      (BracketGroup
+        (IntegerLit 10))
+      (Block
+        (IntegerLit 1)
+        (TokenPunct ,)
+        (IntegerLit 2)
+        (TokenPunct ,)
+        (IntegerLit 3))
+      (TokenPunct ;)
+      (PointerType
+        (NameRef Foo))
+      (NameRef f)
+      (TokenPunct =)
+      (TokenKw new)
+      (ExprStmt
+        (CallExpr
+          (NameRef Foo)
+          (ArgList
+            (IntegerLit 1))))
+      (PointerType
+        (NameRef Foo))
+      (NameRef fa)
+      (TokenPunct =)
+      (TokenKw new)
+      (ExprStmt
+        (SubscriptExpr
+          (NameRef Foo)
+          (IntegerLit 3)))
+      (TokenKw delete)
+      (ExprStmt
+        (NameRef p))
+      (TokenKw delete)
+      (BracketGroup)
+      (ExprStmt
+        (NameRef a))
+      (TokenKw delete)
+      (ExprStmt
+        (NameRef f))
+      (TokenKw delete)
+      (BracketGroup)
+      (ExprStmt
+        (NameRef fa))
+      (ReturnStmt
+        (IntegerLit 0)))))

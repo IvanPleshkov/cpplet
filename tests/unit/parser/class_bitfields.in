@@ -1,0 +1,8 @@
+struct Flags {
+    unsigned a : 1;
+    unsigned b : 3;
+    unsigned : 0;        // zero-width: alignment break
+    unsigned c : 4;
+    unsigned : 28;       // unnamed padding
+    int signed_bit : 5;
+};

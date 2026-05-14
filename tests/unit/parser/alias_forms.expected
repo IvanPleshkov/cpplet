@@ -1,0 +1,77 @@
+(Root
+  (TypedefDecl
+    (BuiltinType int)
+    (NameRef Integer))
+  (TypedefDecl
+    (PointerType
+      (BuiltinType int))
+    (NameRef IntPtr))
+  (TypedefDecl
+    (ArrayType
+      (BuiltinType int)
+      (IntegerLit 10))
+    (NameRef Array))
+  (TypedefDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef FuncPtr))
+  (TokenKw typedef)
+  (TokenKw struct)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (NameRef Anon)
+  (TokenPunct ;)
+  (UsingAliasDecl
+    (NameRef UInt)
+    (BuiltinType unsigned int))
+  (UsingAliasDecl
+    (NameRef StrCmp)
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (QualifiedType const
+                (BuiltinType char))))))))
+  (UsingAliasDecl
+    (NameRef ConstRef)
+    (ReferenceType
+      (QualifiedType const
+        (BuiltinType int))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (UsingAliasDecl
+      (NameRef Vec)
+      (PointerType
+        (NameRef T))))
+  (TemplateParamList
+    (TemplateTypeParam typename
+      (NameRef T))
+    (TemplateNonTypeParam
+      (BuiltinType int)
+      (NameRef N)))
+  (TokenKw using)
+  (BinaryOp =
+    (NameRef Arr)
+    (SubscriptExpr
+      (NameRef T)
+      (NameRef N)))
+  (TokenPunct ;)
+  (ClassDecl struct
+    (NameRef Foo)
+    (ClassBody struct
+      (UsingAliasDecl
+        (NameRef value_type)
+        (BuiltinType int))
+      (UsingAliasDecl
+        (NameRef size_type)
+        (BuiltinType unsigned int)))))

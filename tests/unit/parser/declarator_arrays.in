@@ -1,0 +1,9 @@
+int main() {
+    int a[10];
+    int b[3][4];
+    int c[] = {1, 2, 3};
+    int* pa[5];           // array of pointers
+    int (&ra)[10] = a;    // reference to array
+    int (*pa10)[10] = &a; // pointer to array
+    return 0;
+}

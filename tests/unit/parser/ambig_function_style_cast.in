@@ -1,0 +1,12 @@
+// Function-style cast at expression position vs. declaration shape.
+//   `T(x)` — function-style cast (when T is a type).
+//   `int(x);` at statement-init is ambiguous: declaration of x or
+//   discarded function-style cast? Standard prefers declaration.
+int main() {
+    int a = 5;
+    int b = int(a);   // function-style cast: copies a as int → b = 5.
+    int(c) = 7;       // declaration of c: c = 7 (parentheses around name).
+    int d{5};         // brace-init.
+    (void)a;          // void-cast: drops a.
+    return 0;
+}

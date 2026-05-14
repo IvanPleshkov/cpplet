@@ -54,6 +54,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::DecltypeExpr: return "DecltypeExpr";
         case NodeKind::SubscriptExpr: return "SubscriptExpr";
         case NodeKind::CallExpr:     return "CallExpr";
+        case NodeKind::FunctionType: return "FunctionType";
         case NodeKind::ConstrainedAutoType: return "ConstrainedAutoType";
         case NodeKind::LambdaExpr:   return "LambdaExpr";
         case NodeKind::CaptureList:  return "CaptureList";

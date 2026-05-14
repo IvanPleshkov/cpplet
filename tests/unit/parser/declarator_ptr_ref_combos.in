@@ -1,0 +1,13 @@
+int main() {
+    int x = 0;
+    int* p = &x;
+    int** pp = &p;
+    int* const cp = &x;
+    const int* pci = &x;
+    const int* const cpci = &x;
+    int& r = x;
+    const int& cr = x;
+    int&& rr = 0;
+    int volatile vx = 0;
+    return 0;
+}

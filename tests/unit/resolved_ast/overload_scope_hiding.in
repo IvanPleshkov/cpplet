@@ -1,0 +1,15 @@
+// Scope hiding and overload resolution: an inner declaration hides
+// outer overloads even if they'd be a better match. Picker must
+// respect scope rules.
+int f(int);
+
+namespace N {
+    int f(double);         // not visible at file scope
+    int call() {
+        return f(1);       // resolves to N::f(double) — only N::f visible here.
+    }
+}
+
+int outer_call() {
+    return f(1);           // resolves to ::f(int) at file scope.
+}

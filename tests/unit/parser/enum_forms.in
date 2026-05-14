@@ -1,0 +1,21 @@
+// Unscoped enum.
+enum Color { Red, Green, Blue };
+enum Light { Off = 0, On = 1, Dim = 2 };
+
+// Scoped enum class.
+enum class Suit { Hearts, Diamonds, Clubs, Spades };
+enum class Cmd : int { Stop = 0, Go = 1 };
+
+// Opaque enum forward declarations.
+enum Direction;                  // unscoped opaque (requires underlying type, ill-formed; cpplet may still accept)
+enum class Mode;                 // scoped opaque (legal — implicit int underlying)
+enum class Level : long;         // scoped opaque with explicit underlying
+
+// `enum struct` is allowed as a synonym for `enum class`.
+enum struct Tag { A, B };
+
+// `using enum` (C++20) to bring all enumerators into scope.
+void use() {
+    using enum Suit;             // C++20 enum using-declaration
+    auto c = Hearts;
+}

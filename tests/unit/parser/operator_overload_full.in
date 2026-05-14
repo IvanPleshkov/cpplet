@@ -1,0 +1,61 @@
+// Comprehensive operator-overload signatures.
+struct V {
+    int v;
+    // Unary.
+    V operator-() const;
+    V operator+() const;
+    V operator~() const;
+    V& operator++();       // prefix
+    V operator++(int);     // postfix
+    V& operator--();
+    V operator--(int);
+    bool operator!() const;
+
+    // Binary arithmetic.
+    V operator+(const V& other) const;
+    V operator-(const V& other) const;
+    V operator*(const V& other) const;
+    V operator/(const V& other) const;
+    V operator%(const V& other) const;
+
+    // Bitwise.
+    V operator&(const V&) const;
+    V operator|(const V&) const;
+    V operator^(const V&) const;
+    V operator<<(int) const;
+    V operator>>(int) const;
+
+    // Comparison.
+    bool operator==(const V&) const;
+    bool operator!=(const V&) const;
+    bool operator<(const V&) const;
+    bool operator>(const V&) const;
+    bool operator<=(const V&) const;
+    bool operator>=(const V&) const;
+    auto operator<=>(const V&) const;        // spaceship (C++20)
+
+    // Assignment / compound.
+    V& operator=(const V&);
+    V& operator+=(const V&);
+    V& operator-=(const V&);
+    V& operator*=(const V&);
+    V& operator|=(const V&);
+    V& operator<<=(int);
+
+    // Subscript / call / member-access.
+    int operator[](int);
+    V operator()(int, int);
+    V* operator->();
+
+    // Conversion operators.
+    operator int() const;
+    operator bool() const;
+    explicit operator double() const;
+
+    // new / delete.
+    void* operator new(unsigned long);
+    void operator delete(void*);
+
+    // User-defined literal (free function form).
+};
+V operator"" _v(unsigned long long n);

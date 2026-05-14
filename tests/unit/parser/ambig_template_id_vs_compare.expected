@@ -1,0 +1,69 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (NameRef T)
+      (NameRef pick)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (BuiltinType int)
+      (BinaryOp =
+        (NameRef a)
+        (IntegerLit 1))
+      (TokenPunct ,)
+      (BinaryOp =
+        (NameRef b)
+        (IntegerLit 2))
+      (TokenPunct ,)
+      (ExprStmt
+        (BinaryOp =
+          (NameRef c)
+          (IntegerLit 3)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r1)
+        (BinaryOp <
+          (NameRef a)
+          (NameRef b)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r2)
+        (CallExpr
+          (TemplateId
+            (NameRef pick)
+            (TemplateArgList
+              (BuiltinType int)))
+          (ArgList
+            (IntegerLit 5))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r3)
+        (BinaryOp >
+          (ParenExpr
+            (BinaryOp <
+              (NameRef a)
+              (NameRef b)))
+          (NameRef c)))
+      (BuiltinType auto)
+      (NameRef r4)
+      (TokenPunct =)
+      (VarDecl
+        (TemplateId
+          (NameRef a)
+          (TemplateArgList
+            (NameRef b)))
+        (NameRef c))
+      (ReturnStmt
+        (IntegerLit 0)))))

@@ -1,0 +1,18 @@
+// Variadic template patterns.
+template<typename... Ts>
+struct Tuple { };
+
+template<typename T, typename... Rest>
+struct Cons { };
+
+template<typename... Ts>
+int count(Ts... args) { return sizeof...(args); }
+
+template<typename... Ts>
+auto sum(Ts... args) { return (args + ...); }      // fold expression
+
+template<typename... Ts>
+auto and_all(Ts... args) { return (... && args); } // left fold
+
+template<typename... Ts>
+auto with_init(Ts... args) { return (0 + ... + args); } // binary fold

@@ -1,0 +1,17 @@
+// Anonymous union as a class member.
+struct Variant {
+    int tag;
+    union {
+        int i;
+        double d;
+        const char* s;
+    };
+};
+// Anonymous struct (non-standard but commonly accepted).
+struct Mixed {
+    struct {
+        int x;
+        int y;
+    };
+    int z;
+};
