@@ -1,0 +1,13 @@
+// Pre/post inc & dec take an lvalue operand (no LValueToRValue wrap).
+// Unary `-`, `!`, `~` need rvalues (wrap inserted).
+
+bool not_pred(bool x) { return !x; }
+
+int main() {
+    int x = 5;
+    int y = ++x;
+    int z = x++;
+    int neg = -x;
+    bool b = !true;
+    return neg;
+}

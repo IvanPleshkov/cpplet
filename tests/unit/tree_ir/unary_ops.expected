@@ -1,0 +1,38 @@
+(Module
+  (Function not_pred
+    (Returns (Bool))
+    (Param x (Bool))
+    (Body
+      (Block
+        (Return
+          (UnaryOp LogicalNot
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local x (Int 32 signed))
+    (Local y (Int 32 signed))
+    (Local z (Int 32 signed))
+    (Local neg (Int 32 signed))
+    (Local b (Bool))
+    (Body
+      (Block
+        (VarDecl x
+          (IntConst 5))
+        (VarDecl y
+          (UnaryOp PreInc
+            (VarRef x)))
+        (VarDecl z
+          (UnaryOp PostInc
+            (VarRef x)))
+        (VarDecl neg
+          (UnaryOp Neg
+            (LValueToRValue
+              (VarRef x))))
+        (VarDecl b
+          (UnaryOp LogicalNot
+            (BoolConst false)))
+        (Return
+          (LValueToRValue
+            (VarRef neg))))))
+  (Entry main))

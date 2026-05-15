@@ -86,20 +86,37 @@ Unit-test parity on nested types.
   runs the full semantic prelude, lowers, dumps.
 - Test harness: `tests/unit/tree_ir/` directory registered in
   [run-unit.sh](../tests/run-unit.sh).
-- First golden: `empty_module.in` → `(Module)`.
-- 507/507 tests pass.
+- First golden under `tests/unit/tree_ir/`.
 
 ### Phase 3 — Minimal lowering
-❌ not started
+✅ done
 
-Walk resolved AST, emit `ir::Module`. Initial coverage:
-- Free functions, `int` / `bool` params, return
-- Arithmetic, comparisons, logical
-- `if` / `while` / `for`
-- Local variables
-- Direct function calls
+[src/ir/lower.cpp](../src/ir/lower.cpp) — `Lowerer` class. Two-phase
+walk: collect free functions (Root + NamespaceBody + NamespaceDecl
+descent), then lower each FuncDef body. Coverage shipped:
 
-Anything else → `Placeholder`.
+- Free functions with int / bool / char / float / double / void
+  scalar params + return.
+- Local variables (`VarDecl` → fresh `ir::Variable` in `fn->locals`
+  + `IrKind::VarDecl` node with init child).
+- Name lookups via SymbolTable's `scope_for` thread-through; var
+  references resolve to `IrKind::VarRef`.
+- Arithmetic / comparison / logical / bitwise binary ops.
+- Unary `-`, `!`, `~`, `&`, `*`, prefix / postfix `++` / `--`
+  (lvalue preservation for inc / dec / addr-of).
+- Assignment (`=`) as its own `IrKind::Assign` (not a BinaryOp).
+- `if` / `while` / `for` with cond-stmt unwrapping for `for`.
+- `return` (with or without operand), `ExprStmt`, `ParenExpr` peel.
+- Direct function calls via NameRef callee whose `resolved_decl`
+  (set by overload resolution) points to a Function we collected.
+- `LValueToRValue` insertion at every rvalue-context use of an
+  lvalue node (VarRef / GlobalRef / FieldAccess / Deref).
+
+Everything else (classes, member access, references in compound
+init, templates, strings) → `Placeholder` with reason + source loc.
+
+Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
+`control_flow`, `unary_ops`, `placeholder_for_classes`. 511/511.
 
 ### Phase 4 — TreeInterpBackend
 ❌ not started

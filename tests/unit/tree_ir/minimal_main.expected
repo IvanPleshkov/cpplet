@@ -1,0 +1,8 @@
+(Module
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Entry main))

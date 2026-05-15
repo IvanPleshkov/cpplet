@@ -1,0 +1,25 @@
+(Module
+  (Function sum_xy
+    (Returns (Int 32 signed))
+    (Param x (Int 32 signed))
+    (Param y (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (VarRef x))
+            (LValueToRValue
+              (VarRef y)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local p ?)
+    (Body
+      (Block
+        (VarDecl p
+          (Placeholder "unsupported expression kind" @10:15))
+        (Return
+          (Call sum_xy
+            (Placeholder "unsupported expression kind" @11:19)
+            (Placeholder "unsupported expression kind" @11:24))))))
+  (Entry main))

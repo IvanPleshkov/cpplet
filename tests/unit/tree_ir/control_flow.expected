@@ -1,0 +1,63 @@
+(Module
+  (Function main
+    (Returns (Int 32 signed))
+    (Local x (Int 32 signed))
+    (Local i (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl x
+          (IntConst 0))
+        (If
+          (BinaryOp Lt
+            (LValueToRValue
+              (VarRef x))
+            (IntConst 10))
+          (Block
+            (ExprStmt
+              (Assign
+                (VarRef x)
+                (IntConst 1))))
+          (Block
+            (ExprStmt
+              (Assign
+                (VarRef x)
+                (IntConst 2)))))
+        (While
+          (BinaryOp Lt
+            (LValueToRValue
+              (VarRef x))
+            (IntConst 100))
+          (Block
+            (ExprStmt
+              (Assign
+                (VarRef x)
+                (BinaryOp Add
+                  (LValueToRValue
+                    (VarRef x))
+                  (IntConst 1))))))
+        (For
+          (VarDecl i
+            (IntConst 0))
+          (BinaryOp Lt
+            (LValueToRValue
+              (VarRef i))
+            (IntConst 5))
+          (Assign
+            (VarRef i)
+            (BinaryOp Add
+              (LValueToRValue
+                (VarRef i))
+              (IntConst 1)))
+          (Block
+            (ExprStmt
+              (Assign
+                (VarRef x)
+                (BinaryOp Add
+                  (LValueToRValue
+                    (VarRef x))
+                  (LValueToRValue
+                    (VarRef i)))))))
+        (Return
+          (LValueToRValue
+            (VarRef x))))))
+  (Entry main))

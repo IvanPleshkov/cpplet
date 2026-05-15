@@ -1,0 +1,12 @@
+// Phase 3 doesn't yet lower classes / fields / methods. Make sure
+// such a source produces a Module with Placeholders (not a crash),
+// so the incremental rollout works as designed.
+
+struct Point { int x; int y; };
+
+int sum_xy(int x, int y) { return x + y; }
+
+int main() {
+    Point p = {1, 2};   // construct: placeholder
+    return sum_xy(p.x, p.y);   // member access: placeholder
+}

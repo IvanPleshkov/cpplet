@@ -1,0 +1,26 @@
+(Module
+  (Function add
+    (Returns (Int 32 signed))
+    (Param a (Int 32 signed))
+    (Param b (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (VarRef a))
+            (LValueToRValue
+              (VarRef b)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local r (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl r
+          (Call add
+            (IntConst 1)
+            (IntConst 2)))
+        (Return
+          (LValueToRValue
+            (VarRef r))))))
+  (Entry main))

@@ -1,5 +1,0 @@
-// Phase 2 sanity: anything fed through --dump-tree-ir before Phase 3
-// lands produces an empty Module. The CLI plumbing and the printer
-// are exercised end-to-end on real input.
-
-int main() { return 0; }
