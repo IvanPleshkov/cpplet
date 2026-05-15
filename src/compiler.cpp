@@ -18,12 +18,13 @@
 #include "semantics/symbol_table.h"
 #include "semantics/validate_designated_inits.h"
 
+#include "backends/tree_interp/tree_interp.h"
 #include "ir/dump.h"
 #include "ir/ir.h"
 #include "ir/lower.h"
 
-
 #include <cstdio>
+#include <exception>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -746,4 +747,72 @@ int Compiler::dump_tree_ir() {
 
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
+}
+
+int Compiler::execute() {
+    auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    Preprocessor preprocessor(file_system_,
+                              diagnostics_,
+                              std::move(source_file->path),
+                              std::move(source_file->contents));
+    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
+
+    LiteralEscapeResolver resolver(diagnostics_, input_path_);
+    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
+
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
+    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
+
+    TokenLexer token_lexer(diagnostics_, input_path_);
+    const std::vector<Token> tokens = token_lexer.run(concatenated);
+
+    NodePtr root = parse_tokens_spike(tokens);
+    SymbolTable st;
+    lower_lambdas(st, *root);
+    derive_comparison_ops(*root);
+    abbreviate_function_templates(st, *root);
+    build_scopes(st, *root);
+    bind_capture_types(st, *root);
+    validate_designated_inits(st, diagnostics_, *root);
+    resolve_ambiguous(st, *root);
+    mark_dependent_names(st, *root);
+
+    InstanceRegistry registry;
+    instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    resolve_auto_types(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
+
+    auto module = ir::lower_to_ir(*root, st, registry);
+    if (!module->entry) {
+        std::fprintf(stderr, "cpplet: no main() entry point to execute\n");
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
+
+    ir::TreeInterpBackend backend;
+    backend.compile_module(*module);
+    try {
+        ir::Value result = backend.evaluate(*module->entry, {});
+        // For now we only meaningfully execute programs that return
+        // int — that's all Phase 4 lowering supports for entry-style
+        // mains. Print the value and use it as the process exit code.
+        if (auto* i = std::get_if<std::int64_t>(&result.payload)) {
+            std::cout << *i << '\n';
+            diagnostics_.emit_to(std::cerr);
+            // Process exit codes are 0-255 by convention; clamp.
+            return static_cast<int>(*i) & 0xff;
+        }
+        diagnostics_.emit_to(std::cerr);
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "cpplet: %s\n", e.what());
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
 }

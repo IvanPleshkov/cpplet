@@ -1,0 +1,15 @@
+// Short-circuit `&&` / `||`. If the second operand were evaluated
+// we'd divide by zero; correct short-circuit semantics dodge it.
+
+int divisor() { return 0; }
+
+int main() {
+    int a = 5;
+    if (a == 0 && (10 / divisor()) > 0) {
+        return 1;
+    }
+    if (a > 0 || (10 / divisor()) > 0) {
+        return 7;
+    }
+    return 99;
+}

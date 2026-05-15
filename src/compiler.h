@@ -65,6 +65,13 @@ public:
     // constexpr / codegen work.
     int dump_tree_ir();
 
+    // Phase 4: run the program through TreeInterpBackend. Requires a
+    // `main` entry point. Prints the int return value of `main` to
+    // stdout and uses it as the process exit code. Errors during
+    // evaluation (placeholder hit, uninitialised read, …) print to
+    // stderr and exit 1.
+    int execute();
+
     // Override the default instantiation depth limit (1024). Used by
     // the CLI flag `--max-instantiation-depth=N`; mostly for tests
     // that need a small, predictable cutoff.

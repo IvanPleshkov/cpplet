@@ -119,10 +119,27 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
 `control_flow`, `unary_ops`, `placeholder_for_classes`. 511/511.
 
 ### Phase 4 — TreeInterpBackend
-❌ not started
+✅ done
 
-Implement `Backend::evaluate` over the Phase-3 subset. CLI flag
-`--execute` runs `main` via TreeInterp end-to-end.
+- [src/backends/tree_interp/tree_interp.h](../src/backends/tree_interp/tree_interp.h),
+  [tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp).
+- Internal `Interpreter` class: per-call `Frame` with
+  `Variable* → Value` env, `FlowStatus` enum (Normal / Returned)
+  threaded through statement results — no exceptions for control
+  flow (clean reasoning).
+- Coverage matches Phase-3 lowering: scalar consts, var ref +
+  lvalue-to-rvalue read, assign, arithmetic / comparison / logical
+  / bitwise binary ops with short-circuit `&&` / `||`, unary neg /
+  not / bit-not / pre+post inc/dec, direct calls (recursion works),
+  if / while / for / return / VarDecl. Placeholder reach throws
+  `tree-interp: placeholder hit: …` with source location.
+- `--execute` CLI: runs full semantic prelude, lowers, creates
+  backend, evaluates `main`, prints int result to stdout and uses
+  it as process exit code (clamped to 8 bits).
+- Tests: `tests/unit/tree_interp/` — `return_42`, `fibonacci`,
+  `for_loop_sum`, `while_inc`, `short_circuit`. 516/516 (release
+  + debug-with-asserts).
+- **First milestone**: cpplet now runs C++ programs end-to-end.
 
 ### Phase 5+ — Incremental coverage
 ❌ not started

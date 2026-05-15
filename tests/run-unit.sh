@@ -44,6 +44,7 @@ run_cpplet_for() {
         instantiations)              "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-instantiations "${input}" 2>&1 ;;
         instance_symbols)            "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-instance-symbols "${input}" 2>&1 ;;
         tree_ir)                     "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-tree-ir "${input}" 2>&1 ;;
+        tree_interp)                 "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --execute "${input}" 2>&1 ;;
         *)                           echo "unknown test kind: ${kind}" >&2; return 2 ;;
     esac
 }
