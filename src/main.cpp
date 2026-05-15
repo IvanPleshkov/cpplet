@@ -22,6 +22,7 @@ int main(int argc, char** argv) {
     bool dump_resolved_ast = false;
     bool dump_instantiations = false;
     bool dump_instance_symbols = false;
+    bool dump_tree_ir = false;
     int max_instantiation_depth = 1024;
     std::vector<std::filesystem::path> include_paths;
 
@@ -53,6 +54,8 @@ int main(int argc, char** argv) {
             dump_instantiations = true;
         } else if (arg == "--dump-instance-symbols") {
             dump_instance_symbols = true;
+        } else if (arg == "--dump-tree-ir") {
+            dump_tree_ir = true;
         } else if (arg.size() > 26
                     && arg.substr(0, 26) == "--max-instantiation-depth=") {
             // argv strings are null-terminated, so we can read from
@@ -91,5 +94,6 @@ int main(int argc, char** argv) {
     if (dump_resolved_ast) return compiler.dump_resolved_ast();
     if (dump_instantiations) return compiler.dump_instantiations();
     if (dump_instance_symbols) return compiler.dump_instance_symbols();
+    if (dump_tree_ir) return compiler.dump_tree_ir();
     return compiler.run();
 }

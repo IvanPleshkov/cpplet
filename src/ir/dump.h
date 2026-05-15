@@ -1,0 +1,36 @@
+#pragma once
+
+#include <iosfwd>
+
+namespace ir {
+
+struct Module;
+struct Type;
+struct IrNode;
+struct Function;
+struct Class;
+struct GlobalVar;
+
+// Print a Tree IR Module as an indented S-expression, matching the
+// style of parser/ast.cpp's `print_ast`. Used by `--dump-tree-ir`
+// and by golden tests. Output ends with a trailing newline.
+//
+// Format conventions:
+//   - Every node opens with `(KindName ...)`. Children indent by 2.
+//   - Types print as `(Int 32 signed)`, `(Pointer (Int 32 signed))`,
+//     `(Struct ClassName)`, etc.
+//   - Expression nodes don't carry their type by default — keeps
+//     dumps compact. Add a flag later if needed.
+//   - Function / Variable / Field names print bare; pointer
+//     references (VarRef, Call callee, FieldAccess class) resolve
+//     to the referent's name.
+void dump_module(std::ostream& out, const Module& m);
+
+// Lower-level helpers — exposed for unit-tests and ad-hoc debugging.
+void dump_type(std::ostream& out, const Type& t);
+void dump_node(std::ostream& out, const IrNode& n, int indent);
+void dump_function(std::ostream& out, const Function& f, int indent);
+void dump_class(std::ostream& out, const Class& c, int indent);
+void dump_global(std::ostream& out, const GlobalVar& g, int indent);
+
+}  // namespace ir

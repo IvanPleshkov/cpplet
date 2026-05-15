@@ -1,0 +1,381 @@
+#include "ir/dump.h"
+
+#include "ir/ir.h"
+
+#include <ostream>
+
+namespace ir {
+
+namespace {
+
+void indent_to(std::ostream& out, int indent) {
+    for (int i = 0; i < indent; ++i) out.put(' ');
+}
+
+const char* bin_op_name(BinOp op) {
+    switch (op) {
+        case BinOp::Add:        return "Add";
+        case BinOp::Sub:        return "Sub";
+        case BinOp::Mul:        return "Mul";
+        case BinOp::Div:        return "Div";
+        case BinOp::Mod:        return "Mod";
+        case BinOp::Lt:         return "Lt";
+        case BinOp::Le:         return "Le";
+        case BinOp::Gt:         return "Gt";
+        case BinOp::Ge:         return "Ge";
+        case BinOp::Eq:         return "Eq";
+        case BinOp::Ne:         return "Ne";
+        case BinOp::LogicalAnd: return "LogicalAnd";
+        case BinOp::LogicalOr:  return "LogicalOr";
+        case BinOp::BitAnd:     return "BitAnd";
+        case BinOp::BitOr:      return "BitOr";
+        case BinOp::BitXor:     return "BitXor";
+        case BinOp::BitShl:     return "BitShl";
+        case BinOp::BitShr:     return "BitShr";
+    }
+    return "?";
+}
+
+const char* un_op_name(UnOp op) {
+    switch (op) {
+        case UnOp::Neg:        return "Neg";
+        case UnOp::BitNot:     return "BitNot";
+        case UnOp::LogicalNot: return "LogicalNot";
+        case UnOp::AddrOf:     return "AddrOf";
+        case UnOp::Deref:      return "Deref";
+        case UnOp::PreInc:     return "PreInc";
+        case UnOp::PreDec:     return "PreDec";
+        case UnOp::PostInc:    return "PostInc";
+        case UnOp::PostDec:    return "PostDec";
+    }
+    return "?";
+}
+
+const char* ir_kind_name(IrKind k) {
+    switch (k) {
+        case IrKind::IntConst:       return "IntConst";
+        case IrKind::FloatConst:     return "FloatConst";
+        case IrKind::BoolConst:      return "BoolConst";
+        case IrKind::VarRef:         return "VarRef";
+        case IrKind::GlobalRef:      return "GlobalRef";
+        case IrKind::FieldAccess:    return "FieldAccess";
+        case IrKind::Call:           return "Call";
+        case IrKind::Construct:      return "Construct";
+        case IrKind::Convert:        return "Convert";
+        case IrKind::LValueToRValue: return "LValueToRValue";
+        case IrKind::BinaryOp:       return "BinaryOp";
+        case IrKind::UnaryOp:        return "UnaryOp";
+        case IrKind::Assign:         return "Assign";
+        case IrKind::Block:          return "Block";
+        case IrKind::If:             return "If";
+        case IrKind::While:          return "While";
+        case IrKind::For:            return "For";
+        case IrKind::Return:         return "Return";
+        case IrKind::ExprStmt:       return "ExprStmt";
+        case IrKind::VarDecl:        return "VarDecl";
+        case IrKind::Placeholder:    return "Placeholder";
+    }
+    return "?";
+}
+
+}  // namespace
+
+void dump_type(std::ostream& out, const Type& t) {
+    switch (t.kind) {
+        case TypeKind::Void:
+            out << "(Void)";
+            return;
+        case TypeKind::Bool:
+            out << "(Bool)";
+            return;
+        case TypeKind::Int:
+            out << "(Int " << static_cast<int>(t.int_.bits)
+                << (t.int_.sgn ? " signed)" : " unsigned)");
+            return;
+        case TypeKind::Float:
+            out << "(Float " << static_cast<int>(t.float_.bits) << ')';
+            return;
+        case TypeKind::Pointer:
+            out << "(Pointer ";
+            if (t.pointee) dump_type(out, *t.pointee);
+            else           out << "?";
+            out << ')';
+            return;
+        case TypeKind::Reference:
+            out << "(Reference ";
+            if (t.pointee) dump_type(out, *t.pointee);
+            else           out << "?";
+            out << ')';
+            return;
+        case TypeKind::Array:
+            out << "(Array ";
+            if (t.array.elem) dump_type(out, *t.array.elem);
+            else              out << "?";
+            out << ' ' << t.array.size << ')';
+            return;
+        case TypeKind::Struct:
+            out << "(Struct ";
+            if (t.class_def) out << t.class_def->name;
+            else             out << "?";
+            out << ')';
+            return;
+        case TypeKind::Function:
+            out << "(Function ";
+            if (t.return_type) dump_type(out, *t.return_type);
+            else               out << "?";
+            for (TypePtr p : t.param_types) {
+                out << ' ';
+                if (p) dump_type(out, *p);
+                else   out << "?";
+            }
+            out << ')';
+            return;
+    }
+    out << "(?)";
+}
+
+void dump_node(std::ostream& out, const IrNode& n, int indent) {
+    indent_to(out, indent);
+    out << '(' << ir_kind_name(n.kind);
+
+    // Per-kind inline payload (single-line additions before children).
+    switch (n.kind) {
+        case IrKind::IntConst:
+            out << ' ' << n.int_value;
+            break;
+        case IrKind::FloatConst:
+            out << ' ' << n.float_value;
+            break;
+        case IrKind::BoolConst:
+            out << ' ' << (n.bool_value ? "true" : "false");
+            break;
+        case IrKind::VarRef:
+            if (n.var_ref) out << ' ' << n.var_ref->name;
+            else           out << " ?";
+            break;
+        case IrKind::GlobalRef:
+            if (n.global_ref) out << ' ' << n.global_ref->name;
+            else              out << " ?";
+            break;
+        case IrKind::FieldAccess:
+            // Render as `FieldAccess ClassName.fieldName`. Falls back
+            // to bare index if either side is missing.
+            out << ' ';
+            if (n.class_ref) {
+                out << n.class_ref->name;
+                if (n.field_index < n.class_ref->fields.size()) {
+                    out << '.' << n.class_ref->fields[n.field_index].name;
+                } else {
+                    out << ".#" << n.field_index;
+                }
+            } else {
+                out << '#' << n.field_index;
+            }
+            break;
+        case IrKind::Call:
+            if (n.callee) out << ' ' << n.callee->name;
+            else          out << " ?";
+            break;
+        case IrKind::Construct:
+            if (n.class_ref) out << ' ' << n.class_ref->name;
+            else             out << " ?";
+            break;
+        case IrKind::BinaryOp:
+            out << ' ' << bin_op_name(n.bin_op);
+            break;
+        case IrKind::UnaryOp:
+            out << ' ' << un_op_name(n.un_op);
+            break;
+        case IrKind::VarDecl:
+            if (n.var_ref) out << ' ' << n.var_ref->name;
+            else           out << " ?";
+            break;
+        case IrKind::Placeholder:
+            // Reason quoted to survive whitespace; AST back-pointer's
+            // source location appears as `@line:col`.
+            out << " \"" << n.placeholder_reason << '"';
+            if (n.ast_back) {
+                out << " @" << n.start_loc.line << ':' << n.start_loc.column;
+            }
+            break;
+        default:
+            break;
+    }
+
+    if (n.children.empty()) {
+        out << ')';
+        return;
+    }
+    out << '\n';
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        if (n.children[i]) {
+            dump_node(out, *n.children[i], indent + 2);
+        } else {
+            indent_to(out, indent + 2);
+            out << "(null)";
+        }
+        if (i + 1 < n.children.size()) out << '\n';
+    }
+    out << ')';
+}
+
+namespace {
+
+void dump_variable(std::ostream& out, const Variable& v, int indent,
+                    const char* leading_kind) {
+    indent_to(out, indent);
+    out << '(' << leading_kind << ' ' << v.name << ' ';
+    if (v.type) dump_type(out, *v.type);
+    else        out << "?";
+    out << ')';
+}
+
+void dump_field(std::ostream& out, const Field& f, int indent) {
+    indent_to(out, indent);
+    out << "(Field " << f.name << ' ';
+    if (f.type) dump_type(out, *f.type);
+    else        out << "?";
+    out << ')';
+}
+
+}  // namespace
+
+void dump_class(std::ostream& out, const Class& c, int indent) {
+    indent_to(out, indent);
+    out << "(Class " << c.name;
+    const bool has_body = !c.fields.empty() || !c.methods.empty();
+    if (!has_body) {
+        out << ')';
+        return;
+    }
+    out << '\n';
+    bool first = true;
+    for (const Field& f : c.fields) {
+        if (!first) out << '\n';
+        first = false;
+        dump_field(out, f, indent + 2);
+    }
+    // Methods: print just the names — full bodies live under
+    // Module::functions and are dumped there.
+    if (!c.methods.empty()) {
+        if (!first) out << '\n';
+        first = false;
+        indent_to(out, indent + 2);
+        out << "(Methods";
+        for (const Function* m : c.methods) {
+            if (m) out << ' ' << m->name;
+        }
+        out << ')';
+    }
+    out << ')';
+}
+
+void dump_function(std::ostream& out, const Function& f, int indent) {
+    indent_to(out, indent);
+    out << "(Function ";
+    // Print as `Class::method` when this is a method.
+    if (f.owning_class) {
+        out << f.owning_class->name << "::";
+    }
+    out << f.name;
+    if (f.is_constexpr) out << " constexpr";
+    if (f.is_inline)    out << " inline";
+
+    // Single-line body if there's nothing past the signature
+    // (declaration-only entries with no params).
+    const bool has_body_section =
+        f.return_type
+        || !f.params.empty()
+        || !f.locals.empty()
+        || f.body;
+    if (!has_body_section) {
+        out << ')';
+        return;
+    }
+
+    out << '\n';
+    bool first = true;
+
+    if (f.return_type) {
+        if (!first) out << '\n';
+        first = false;
+        indent_to(out, indent + 2);
+        out << "(Returns ";
+        dump_type(out, *f.return_type);
+        out << ')';
+    }
+    for (const auto& p : f.params) {
+        if (!p) continue;
+        if (!first) out << '\n';
+        first = false;
+        dump_variable(out, *p, indent + 2, "Param");
+    }
+    for (const auto& l : f.locals) {
+        if (!l) continue;
+        if (!first) out << '\n';
+        first = false;
+        dump_variable(out, *l, indent + 2, "Local");
+    }
+    if (f.body) {
+        if (!first) out << '\n';
+        first = false;
+        indent_to(out, indent + 2);
+        out << "(Body\n";
+        dump_node(out, *f.body, indent + 4);
+        out << ')';
+    }
+    out << ')';
+}
+
+void dump_global(std::ostream& out, const GlobalVar& g, int indent) {
+    indent_to(out, indent);
+    out << "(GlobalVar " << g.name << ' ';
+    if (g.type) dump_type(out, *g.type);
+    else        out << "?";
+    if (g.init) {
+        out << '\n';
+        dump_node(out, *g.init, indent + 2);
+    }
+    out << ')';
+}
+
+void dump_module(std::ostream& out, const Module& m) {
+    out << "(Module";
+    const bool empty = m.classes.empty()
+                       && m.functions.empty()
+                       && m.globals.empty()
+                       && !m.entry;
+    if (empty) {
+        out << ")\n";
+        return;
+    }
+    out << '\n';
+    bool first = true;
+
+    for (const auto& c : m.classes) {
+        if (!c) continue;
+        if (!first) out << '\n';
+        first = false;
+        dump_class(out, *c, 2);
+    }
+    for (const auto& f : m.functions) {
+        if (!f) continue;
+        if (!first) out << '\n';
+        first = false;
+        dump_function(out, *f, 2);
+    }
+    for (const auto& g : m.globals) {
+        if (!g) continue;
+        if (!first) out << '\n';
+        first = false;
+        dump_global(out, *g, 2);
+    }
+    if (m.entry) {
+        if (!first) out << '\n';
+        first = false;
+        out << "  (Entry " << m.entry->name << ')';
+    }
+    out << ")\n";
+}
+
+}  // namespace ir

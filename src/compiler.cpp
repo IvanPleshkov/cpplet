@@ -18,6 +18,10 @@
 #include "semantics/symbol_table.h"
 #include "semantics/validate_designated_inits.h"
 
+#include "ir/dump.h"
+#include "ir/ir.h"
+#include "ir/lower.h"
+
 
 #include <cstdio>
 #include <iostream>
@@ -694,6 +698,52 @@ int Compiler::dump_instance_symbols() {
     resolve_auto_types(st, *root);
 
     st.dump(std::cout);
+    diagnostics_.emit_to(std::cerr);
+    return diagnostics_.has_errors() ? 1 : 0;
+}
+
+int Compiler::dump_tree_ir() {
+    auto source_file = file_system_.read(input_path_);
+    if (!source_file) {
+        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        return 1;
+    }
+
+    Preprocessor preprocessor(file_system_,
+                              diagnostics_,
+                              std::move(source_file->path),
+                              std::move(source_file->contents));
+    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
+
+    LiteralEscapeResolver resolver(diagnostics_, input_path_);
+    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
+
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
+    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
+
+    TokenLexer token_lexer(diagnostics_, input_path_);
+    const std::vector<Token> tokens = token_lexer.run(concatenated);
+
+    NodePtr root = parse_tokens_spike(tokens);
+    SymbolTable st;
+    lower_lambdas(st, *root);
+    derive_comparison_ops(*root);
+    abbreviate_function_templates(st, *root);
+    build_scopes(st, *root);
+    bind_capture_types(st, *root);
+    validate_designated_inits(st, diagnostics_, *root);
+    resolve_ambiguous(st, *root);
+    mark_dependent_names(st, *root);
+
+    InstanceRegistry registry;
+    instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    resolve_auto_types(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
+
+    auto module = ir::lower_to_ir(*root, st, registry);
+    ir::dump_module(std::cout, *module);
+
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
 }

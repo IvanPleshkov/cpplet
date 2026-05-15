@@ -58,6 +58,13 @@ public:
     // their fresh sub-scopes land in the symbol table correctly.
     int dump_instance_symbols();
 
+    // Tree-IR dump. Runs the full semantic prelude, then lowers the
+    // resolved AST into an `ir::Module` and prints it as an indented
+    // S-expression. Phase 2 stubs the lowering — empty modules until
+    // Phase 3 lands. Drives debugging for all subsequent IR /
+    // constexpr / codegen work.
+    int dump_tree_ir();
+
     // Override the default instantiation depth limit (1024). Used by
     // the CLI flag `--max-instantiation-depth=N`; mostly for tests
     // that need a small, predictable cutoff.

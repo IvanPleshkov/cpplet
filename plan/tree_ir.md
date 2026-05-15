@@ -71,10 +71,23 @@ Canonicalisation for all kinds. Pointer-equality post interning.
 Unit-test parity on nested types.
 
 ### Phase 2 — Dump printer
-❌ not started
+✅ done
 
-`dump_module(out, Module)` → s-expression text. CLI flag
-`--dump-tree-ir`. Golden tests.
+- [src/ir/dump.h](../src/ir/dump.h), [dump.cpp](../src/ir/dump.cpp)
+  — `dump_module` + helpers (`dump_type`, `dump_node`,
+  `dump_function`, `dump_class`, `dump_global`). Style matches
+  parser/ast.cpp's `print_ast` (parens-wrapped, 2-space indent,
+  closing paren on last child's line).
+- [src/ir/lower.h](../src/ir/lower.h),
+  [lower.cpp](../src/ir/lower.cpp) — stub returning empty Module
+  so the dump pipeline is exercisable end-to-end. Phase 3 fills it
+  in.
+- CLI: `--dump-tree-ir` flag, [Compiler::dump_tree_ir](../src/compiler.cpp)
+  runs the full semantic prelude, lowers, dumps.
+- Test harness: `tests/unit/tree_ir/` directory registered in
+  [run-unit.sh](../tests/run-unit.sh).
+- First golden: `empty_module.in` → `(Module)`.
+- 507/507 tests pass.
 
 ### Phase 3 — Minimal lowering
 ❌ not started
