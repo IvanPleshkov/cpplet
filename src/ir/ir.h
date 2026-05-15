@@ -230,10 +230,24 @@ struct Field {
 
 struct Class {
     std::string_view name;
+    // Flattened fields in C++ layout order: each direct base's
+    // flattened fields (in BaseSpec declaration order) come first,
+    // then this class's own fields. Diamond inheritance (two paths to
+    // the same ancestor) deliberately produces two copies — matches
+    // C++ non-virtual-inheritance semantics.
     std::vector<Field> fields;
-    // Non-owning back-pointers into Module::functions. A method is
-    // just a Function whose first parameter is the implicit `this`.
+    // Parallel to `fields`. For each entry, the Class* whose own
+    // member list contributed it. Used to (a) detect diamond
+    // ambiguity at member-access lookup time, (b) annotate dumps.
+    std::vector<Class*> field_origin;
+    // Non-owning back-pointers into Module::functions. Includes
+    // inherited methods (each appears once per inheritance path).
+    // A method is just a Function whose first parameter is `this`.
     std::vector<Function*> methods;
+    // Direct base classes, in BaseSpec declaration order. Resolved
+    // during class-collection phase; null entries indicate an
+    // unresolvable base (forward-decl, dependent type, …).
+    std::vector<Class*> bases;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
 };

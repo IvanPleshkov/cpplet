@@ -1,0 +1,16 @@
+// Multiple inheritance: C inherits fields from both A and B and adds
+// a method that uses both via unqualified names.
+
+struct A { int a; };
+struct B { int b; };
+
+struct C : A, B {
+    int sum() const { return a + b; }
+};
+
+int main() {
+    C c;
+    c.a = 10;
+    c.b = 32;
+    return c.sum();
+}

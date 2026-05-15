@@ -141,18 +141,56 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   + debug-with-asserts).
 - **First milestone**: cpplet now runs C++ programs end-to-end.
 
-### Phase 5+ — Incremental coverage
+### Phase 5 — Classes + non-virtual inheritance (single, multi, diamond)
+✅ done
+
+- [src/ir/ir.h](../src/ir/ir.h): `Class` carries flattened `fields`
+  in C++ layout order (bases-first / own-last), parallel
+  `field_origin` for diamond detection, `methods` (own + inherited),
+  `bases` (direct).
+- [src/ir/lower.cpp](../src/ir/lower.cpp): four-sweep pipeline —
+  collect_classes → resolve_bases → flatten_fields →
+  collect_functions (methods get synth `this` param of
+  `Pointer(Struct(C))`) → flatten_methods → lower_bodies. NameRef
+  inside a method body that resolves to a class member (own or
+  inherited, including diamond search) desugars into
+  `FieldAccess(Deref(VarRef(this)), idx)`.
+- MemberAccess `obj.field` → `FieldAccess(obj, idx)` preserving
+  lvalue chain. Member call `obj.method(args)` →
+  `Call(method, AddrOf(obj), args…)`.
+- Diamond detection: counting flat-list indices works without a
+  separate path-tracking structure — linear inheritance produces
+  one slot; diamond produces two slots with the same name →
+  diagnostic + Placeholder.
+- Method shadowing: own method always wins (per standard).
+- [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp):
+  Place-based lvalue model (`Value*` into env or into a struct
+  ValueList). `default_value` recurses into struct payload. New
+  ops: `FieldAccess` (lvalue + rvalue), `AddrOf` (Place → pointer
+  Value), `Deref` (both lvalue + rvalue paths).
+- Tests under `tests/unit/tree_interp/`: `class_basic`,
+  `single_inheritance`, `multiple_inheritance`, `method_shadowing`,
+  `diamond_ambiguous`. 521/521 (release + debug-with-asserts).
+
+### Phase 5d — Virtual methods (vtable dispatch)
 ❌ not started
 
-Each item adds: lowering rule + backend support + tests.
-- Classes, methods, member-call dispatch
-- References, pointers
+Adds a vtable pointer to struct values, virtual-method override
+tracking, dynamic dispatch in `Call`. Separate big chunk because
+the infrastructure changes Module / Class / Value shape.
+
+### Phase 5e — Virtual inheritance
+❌ deferred — rare in real code; revisit if a std-lib header forces it.
+
+### Phase 5+ — Other incremental coverage
+❌ not started
+
+- References, pointer arithmetic
 - Strings (needs storage model)
 - Templates — already concrete after instantiate; lower each instance
 - Heap (`new` / `delete`) — adds `Alloc` IR node + heap pool
 - RAII / destructors at scope exit
 - Exceptions (`try` / `catch` / `throw`)
-- Virtual dispatch (vtable)
 - Coroutines (way later)
 
 ### Phase N — Constexpr hooks

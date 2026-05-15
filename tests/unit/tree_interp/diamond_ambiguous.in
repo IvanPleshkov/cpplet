@@ -1,0 +1,14 @@
+// Non-virtual diamond inheritance: D has TWO physical copies of A
+// (one through B, one through C). Accessing `x` is ambiguous per
+// the C++ spec — cpplet emits a diagnostic at lowering time.
+
+struct A { int x; };
+struct B : A { int b; };
+struct C : A { int c; };
+struct D : B, C { };
+
+int main() {
+    D d;
+    d.x = 7;
+    return 0;
+}

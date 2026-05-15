@@ -742,7 +742,7 @@ int Compiler::dump_tree_ir() {
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
 
-    auto module = ir::lower_to_ir(*root, st, registry);
+    auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
     ir::dump_module(std::cout, *module);
 
     diagnostics_.emit_to(std::cerr);
@@ -788,7 +788,7 @@ int Compiler::execute() {
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
 
-    auto module = ir::lower_to_ir(*root, st, registry);
+    auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
     if (!module->entry) {
         std::fprintf(stderr, "cpplet: no main() entry point to execute\n");
         diagnostics_.emit_to(std::cerr);

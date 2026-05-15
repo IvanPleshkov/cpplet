@@ -11,26 +11,15 @@ namespace ir {
 
 namespace {
 
-// Per-call environment. Locals + parameters are keyed by their
-// `ir::Variable*`; for Phase 4 this is a flat per-call map (no
-// nested block scopes — IR keeps all of a function's locals in
-// `Function::locals`).
+// Per-call environment. Local + parameter storage cells, keyed by
+// their ir::Variable*. Each cell is a Value owned by the frame.
 struct Frame {
     std::unordered_map<const Variable*, Value> env;
 };
 
-enum class FlowStatus {
-    Normal,    // statement completed; keep going
-    Returned,  // a `return` fired; unwind to the call boundary
-};
+enum class FlowStatus { Normal, Returned };
+struct FlowResult { FlowStatus status = FlowStatus::Normal; Value value; };
 
-struct FlowResult {
-    FlowStatus status = FlowStatus::Normal;
-    Value      value;   // valid only when status == Returned
-};
-
-// Coerce any numeric / bool Value into a C++ bool. Used by if /
-// while / for cond checks and by short-circuit logical ops.
 bool to_bool(const Value& v) {
     if (auto* b = std::get_if<bool>(&v.payload))         return *b;
     if (auto* i = std::get_if<std::int64_t>(&v.payload)) return *i != 0;
@@ -45,19 +34,33 @@ std::int64_t to_int(const Value& v) {
     return 0;
 }
 
-// Builds a Value of the requested type filled with the canonical
-// zero for that type (0 / false / 0.0 / empty). Used when a VarDecl
-// has no initializer and when a non-void function falls off the end.
+// Recursively build the canonical "zero" Value for a type. Structs
+// recurse into their flattened field list so default-constructing
+// `Foo p;` materialises a ValueList of the right shape with
+// zero-initialised cells.
 Value default_value(TypePtr t) {
     Value v;
     v.type = t;
     if (!t) return v;
     switch (t->kind) {
-        case TypeKind::Int:   v.payload = std::int64_t{0}; break;
-        case TypeKind::Bool:  v.payload = false; break;
-        case TypeKind::Float: v.payload = 0.0; break;
+        case TypeKind::Int:       v.payload = std::int64_t{0}; break;
+        case TypeKind::Bool:      v.payload = false; break;
+        case TypeKind::Float:     v.payload = 0.0; break;
+        case TypeKind::Pointer:
+        case TypeKind::Reference: v.payload = static_cast<Value*>(nullptr); break;
+        case TypeKind::Struct: {
+            ValueList fields;
+            if (t->class_def) {
+                fields.reserve(t->class_def->fields.size());
+                for (const auto& f : t->class_def->fields) {
+                    fields.push_back(default_value(f.type));
+                }
+            }
+            v.payload = std::move(fields);
+            break;
+        }
         case TypeKind::Void:
-        default:              break;   // monostate
+        default:                  break;
     }
     return v;
 }
@@ -74,9 +77,18 @@ private:
 
     Frame& cur() { return frames_.back(); }
 
-    Value          rvalue(const IrNode& n);
-    const Variable* lvalue(const IrNode& n);
-    FlowResult     run_stmt(const IrNode& n);
+    // Place — a stable pointer to a Value storage cell. Returned by
+    // `place_of` for any C++ lvalue: VarRef into env, FieldAccess into
+    // a struct's flat ValueList, Deref through a stored pointer. Used
+    // by Assign / inc-dec / AddrOf / FieldAccess base / method-call
+    // receiver. Stable as long as no env entry is rehashed-out
+    // (unordered_map is pointer-stable per [container.requirements])
+    // and no ValueList is resized (structs are built at full size).
+    struct Place { Value* slot = nullptr; };
+
+    Place      place_of(const IrNode& n);
+    Value      rvalue(const IrNode& n);
+    FlowResult run_stmt(const IrNode& n);
 
     Value eval_bin_op(BinOp op, const IrNode& n);
     Value eval_unary_op(const IrNode& n);
@@ -95,13 +107,9 @@ void Interpreter::fail(const IrNode& n, const std::string& msg) {
 Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
     if (!fn.body) {
         throw std::runtime_error("tree-interp: function '"
-                                 + std::string(fn.name)
-                                 + "' has no body");
+                                 + std::string(fn.name) + "' has no body");
     }
     Frame frame;
-    // Bind parameters. Missing args fall back to default values —
-    // happens when an entry like `main(int argc, char**)` is called
-    // with no argv plumbing yet.
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         const Variable* v = fn.params[i].get();
         Value val = (i < args.size()) ? args[i] : default_value(v->type);
@@ -111,17 +119,44 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
     FlowResult r = run_stmt(*fn.body);
     frames_.pop_back();
     if (r.status == FlowStatus::Returned) return r.value;
-    // Fell off end without returning: default-init the return slot.
     return default_value(fn.return_type);
 }
 
-const Variable* Interpreter::lvalue(const IrNode& n) {
+Interpreter::Place Interpreter::place_of(const IrNode& n) {
     switch (n.kind) {
-        case IrKind::VarRef:
+        case IrKind::VarRef: {
             if (!n.var_ref) fail(n, "VarRef with null var_ref");
-            return n.var_ref;
+            auto& env = cur().env;
+            auto it = env.find(n.var_ref);
+            if (it == env.end()) {
+                fail(n, "access to uninitialised variable '"
+                          + std::string(n.var_ref->name) + "'");
+            }
+            return Place{&it->second};
+        }
+        case IrKind::FieldAccess: {
+            if (n.children.empty()) fail(n, "FieldAccess missing object");
+            Place parent = place_of(*n.children[0]);
+            if (!parent.slot) fail(n, "FieldAccess on null place");
+            auto* fields = std::get_if<ValueList>(&parent.slot->payload);
+            if (!fields) fail(n, "FieldAccess parent is not a struct value");
+            if (n.field_index >= fields->size()) {
+                fail(n, "FieldAccess index out of range");
+            }
+            return Place{&(*fields)[n.field_index]};
+        }
+        case IrKind::UnaryOp:
+            if (n.un_op == UnOp::Deref) {
+                if (n.children.empty()) fail(n, "Deref missing operand");
+                Value ptr = rvalue(*n.children[0]);
+                auto* target = std::get_if<Value*>(&ptr.payload);
+                if (!target || !*target) fail(n, "null pointer deref");
+                return Place{*target};
+            }
+            fail(n, "unary op not lvalue");
         case IrKind::Placeholder:
-            fail(n, std::string("placeholder hit: ") + std::string(n.placeholder_reason));
+            fail(n, std::string("placeholder hit in lvalue: ")
+                      + std::string(n.placeholder_reason));
         default:
             fail(n, "expression is not an lvalue in this evaluator");
     }
@@ -138,23 +173,19 @@ Value Interpreter::rvalue(const IrNode& n) {
         case IrKind::FloatConst: {
             Value v; v.type = n.type; v.payload = n.float_value; return v;
         }
-        case IrKind::VarRef: {
-            const Variable* var = lvalue(n);
-            auto it = cur().env.find(var);
-            if (it == cur().env.end()) {
-                fail(n, "read from uninitialised variable '"
-                          + std::string(var->name) + "'");
-            }
-            return it->second;
-        }
+        case IrKind::VarRef:
+        case IrKind::FieldAccess:
+            // Bare lvalue used in rvalue position (rare — usually
+            // LValueToRValue wraps these). Same effect: read the cell.
+            return *place_of(n).slot;
         case IrKind::LValueToRValue:
             if (n.children.empty()) fail(n, "LValueToRValue with no child");
-            return rvalue(*n.children[0]);
+            return *place_of(*n.children[0]).slot;
         case IrKind::Assign: {
-            if (n.children.size() < 2) fail(n, "Assign with missing children");
-            const Variable* dest = lvalue(*n.children[0]);
+            if (n.children.size() < 2) fail(n, "Assign missing children");
+            Place dest = place_of(*n.children[0]);
             Value v = rvalue(*n.children[1]);
-            cur().env[dest] = v;
+            *dest.slot = v;
             return v;
         }
         case IrKind::BinaryOp:
@@ -164,7 +195,8 @@ Value Interpreter::rvalue(const IrNode& n) {
         case IrKind::Call:
             return eval_call(n);
         case IrKind::Placeholder:
-            fail(n, std::string("placeholder hit: ") + std::string(n.placeholder_reason));
+            fail(n, std::string("placeholder hit: ")
+                      + std::string(n.placeholder_reason));
         default:
             fail(n, "unsupported expression kind in evaluator");
     }
@@ -172,7 +204,6 @@ Value Interpreter::rvalue(const IrNode& n) {
 
 Value Interpreter::eval_bin_op(BinOp op, const IrNode& n) {
     if (n.children.size() < 2) fail(n, "binary-op missing operand");
-    // Short-circuit logicals: don't evaluate rhs unless needed.
     if (op == BinOp::LogicalAnd) {
         Value lhs = rvalue(*n.children[0]);
         Value out; out.type = n.type;
@@ -187,7 +218,6 @@ Value Interpreter::eval_bin_op(BinOp op, const IrNode& n) {
         out.payload = to_bool(rvalue(*n.children[1]));
         return out;
     }
-
     Value l = rvalue(*n.children[0]);
     Value r = rvalue(*n.children[1]);
     Value out; out.type = n.type;
@@ -240,29 +270,28 @@ Value Interpreter::eval_unary_op(const IrNode& n) {
         case UnOp::PreDec:
         case UnOp::PostInc:
         case UnOp::PostDec: {
-            const Variable* var = lvalue(*n.children[0]);
-            auto it = cur().env.find(var);
-            if (it == cur().env.end()) {
-                fail(n, "inc/dec on uninitialised variable '"
-                          + std::string(var->name) + "'");
-            }
-            std::int64_t prev = to_int(it->second);
+            Place p = place_of(*n.children[0]);
+            std::int64_t prev = to_int(*p.slot);
             const std::int64_t delta =
                 (n.un_op == UnOp::PreInc || n.un_op == UnOp::PostInc) ? 1 : -1;
-            Value updated; updated.type = it->second.type;
+            Value updated; updated.type = p.slot->type;
             updated.payload = prev + delta;
-            it->second = updated;
-            // Pre forms return the new value; post forms return the
-            // pre-update snapshot.
+            *p.slot = updated;
             const bool is_pre = (n.un_op == UnOp::PreInc
                                   || n.un_op == UnOp::PreDec);
             Value out; out.type = n.type;
             out.payload = is_pre ? (prev + delta) : prev;
             return out;
         }
-        case UnOp::AddrOf:
-        case UnOp::Deref:
-            fail(n, "pointer ops not yet supported by tree-interp");
+        case UnOp::AddrOf: {
+            Place p = place_of(*n.children[0]);
+            Value v; v.type = n.type; v.payload = p.slot; return v;
+        }
+        case UnOp::Deref: {
+            // Rvalue read through the pointer. Lvalue route goes
+            // through place_of directly.
+            return *place_of(n).slot;
+        }
     }
     fail(n, "unhandled unary op");
 }
@@ -324,14 +353,12 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
         }
         case IrKind::For: {
             if (n.children.size() < 4) fail(n, "for missing parts");
-            // Init: usually VarDecl or ExprStmt; an empty Block is
-            // the lowering's no-op placeholder.
             FlowResult r = run_stmt(*n.children[0]);
             if (r.status != FlowStatus::Normal) return r;
             while (to_bool(rvalue(*n.children[1]))) {
                 r = run_stmt(*n.children[3]);
                 if (r.status != FlowStatus::Normal) return r;
-                rvalue(*n.children[2]);   // step
+                rvalue(*n.children[2]);
             }
             return {};
         }

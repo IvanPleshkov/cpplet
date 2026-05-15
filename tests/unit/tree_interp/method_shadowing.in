@@ -1,0 +1,16 @@
+// Derived shadows Base::foo(). Per the standard, derived's name
+// hides the base's regardless of signatures, so d.foo() picks the
+// derived version even though base has its own.
+
+struct Base {
+    int foo() const { return 1; }
+};
+
+struct Derived : Base {
+    int foo() const { return 99; }
+};
+
+int main() {
+    Derived d;
+    return d.foo();
+}

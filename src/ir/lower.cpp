@@ -1,5 +1,6 @@
 #include "ir/lower.h"
 
+#include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
@@ -7,24 +8,28 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
-// Phase 3 — minimal lowering. Covers:
-//   - Free functions at root or namespace scope
-//   - Built-in scalar types: int / bool / char / float / double / void
-//   - Local variables; references via fresh lookup
-//   - Arithmetic / comparison / logical / bitwise binary ops
-//   - Unary -, !, ~, prefix/postfix ++/--
-//   - Assignment (=)
-//   - if / else, while, for
-//   - return, expr-statement
-//   - Direct function calls (callee NameRef resolved by overload pass)
+// Lowerer — AST -> Tree IR.
 //
-// Anything outside this surface produces an `IrKind::Placeholder`
-// referring back to the source AST node. Backends fail gracefully
-// when they reach one. This lets us extend coverage incrementally.
+// Phase 3: free functions / scalar types / control flow / direct calls.
+// Phase 5: classes / inheritance (single + multi + diamond, non-virtual) /
+//          methods (implicit `this` synthesised) / field & method
+//          member access / aggregate-init constructors.
+//
+// Layout philosophy: ir::Class::fields is flattened in C++ declaration
+// order (each direct base's flattened fields first, then own).
+// Diamond non-virtual inheritance therefore deliberately produces two
+// physical copies of a shared ancestor — matching the spec for
+// non-`virtual` bases.
+//
+// Anything outside this surface → `IrKind::Placeholder` (carries reason
+// + source loc). Backends fail gracefully when execution reaches one,
+// so lowering can grow coverage feature-by-feature.
 
 namespace ir {
 
@@ -36,11 +41,6 @@ bool is_lvalue_kind(IrKind k) {
         case IrKind::GlobalRef:
         case IrKind::FieldAccess:
             return true;
-        case IrKind::UnaryOp:
-            // Deref is the only lvalue-producing unary; check at the
-            // wrap site rather than here (UnOp not visible without
-            // the IrNode).
-            return false;
         default:
             return false;
     }
@@ -48,16 +48,26 @@ bool is_lvalue_kind(IrKind k) {
 
 class Lowerer {
 public:
-    Lowerer(SymbolTable& st, InstanceRegistry& reg)
-        : st_(st), reg_(reg) {}
+    Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg)
+        : st_(st), diag_(diag), reg_(reg) {}
 
     std::unique_ptr<Module> lower(const Node& root) {
         module_ = std::make_unique<Module>();
-        collect_top_level(root);
+        // Three sweeps over the AST plus a body sweep:
+        //   A1: create empty ir::Class for every ClassDecl
+        //   A2: resolve `bases` (now that every class is known)
+        //   A3: flatten fields & methods (own + inherited)
+        //   B:  collect free functions + methods into Functions
+        //   C:  lower function bodies
+        collect_classes(root);
+        resolve_class_bases();
+        flatten_class_fields(root);
+        collect_functions(root);   // populates each class's own methods
+        flatten_class_methods();   // inherits methods from bases — must
+                                   // run AFTER collect_functions
         lower_bodies();
-        // Identify entry point if `main` is present.
         for (const auto& f : module_->functions) {
-            if (f && f->name == "main") {
+            if (f && f->name == "main" && !f->owning_class) {
                 module_->entry = f.get();
                 break;
             }
@@ -66,46 +76,198 @@ public:
     }
 
 private:
-    // ----- Phase A: collect declarations -----
+    // =========================================================================
+    // Phase A — classes
+    // =========================================================================
 
-    void collect_top_level(const Node& n) {
+    void collect_classes(const Node& n) {
         switch (n.kind) {
             case NodeKind::Root:
             case NodeKind::NamespaceBody:
                 for (const auto& c : n.children) {
-                    if (c) collect_top_level(*c);
+                    if (c) collect_classes(*c);
                 }
                 return;
             case NodeKind::NamespaceDecl:
-                // children: (NameRef, NamespaceBody)
                 if (n.children.size() >= 2 && n.children[1]) {
-                    collect_top_level(*n.children[1]);
+                    collect_classes(*n.children[1]);
                 }
                 return;
+            case NodeKind::ClassDecl: {
+                if (n.children.empty()) return;
+                const Node& name_n = *n.children[0];
+                if (name_n.kind != NodeKind::NameRef) return;
+                auto cls = std::make_unique<Class>();
+                cls->name = name_n.text;
+                cls->start_loc = n.start_loc;
+                cls->ast_back = &n;
+                class_ast_to_ir_[&n] = cls.get();
+                module_->classes.push_back(std::move(cls));
+                return;
+            }
+            default:
+                return;
+        }
+    }
+
+    void resolve_class_bases() {
+        for (const auto& cls : module_->classes) {
+            if (!cls) continue;
+            const Node& cd = *cls->ast_back;
+            for (const auto& child : cd.children) {
+                if (!child) continue;
+                if (child->kind == NodeKind::BaseSpec) {
+                    resolve_one_base(*cls, *child);
+                } else if (child->kind == NodeKind::BaseSpecList) {
+                    for (const auto& bs : child->children) {
+                        if (bs && bs->kind == NodeKind::BaseSpec) {
+                            resolve_one_base(*cls, *bs);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    void resolve_one_base(Class& cls, const Node& base_spec) {
+        if (base_spec.children.empty()) return;
+        const Node& name = *base_spec.children[0];
+        const Declaration* d = resolve_class_decl(name);
+        if (!d || !d->ast_node) {
+            cls.bases.push_back(nullptr);
+            return;
+        }
+        auto it = class_ast_to_ir_.find(d->ast_node);
+        cls.bases.push_back(it != class_ast_to_ir_.end() ? it->second : nullptr);
+    }
+
+    void flatten_class_fields(const Node& /*root*/) {
+        for (const auto& cls : module_->classes) {
+            if (!cls) continue;
+            // First inherited (in base declaration order), then own.
+            for (Class* base : cls->bases) {
+                if (!base) continue;
+                for (std::size_t i = 0; i < base->fields.size(); ++i) {
+                    cls->fields.push_back(base->fields[i]);
+                    cls->field_origin.push_back(base->field_origin[i]);
+                }
+            }
+            const Node* body = find_classbody(*cls->ast_back);
+            if (!body) continue;
+            for (const auto& c : body->children) {
+                if (!c) continue;
+                if (is_data_member_decl(*c)) {
+                    if (c->children.size() < 2) continue;
+                    Field f;
+                    f.name = c->children[1]->text;
+                    f.type = lower_type(*c->children[0]);
+                    f.start_loc = c->start_loc;
+                    cls->fields.push_back(std::move(f));
+                    cls->field_origin.push_back(cls.get());
+                }
+            }
+        }
+    }
+
+    void flatten_class_methods() {
+        // For each class, prepend inherited methods (in base declaration
+        // order). Own methods were already appended by collect_functions
+        // during Phase B — we insert at the front so the order remains
+        // bases-first / own-last, matching the field layout convention.
+        for (const auto& cls : module_->classes) {
+            if (!cls) continue;
+            std::vector<Function*> inherited;
+            for (Class* base : cls->bases) {
+                if (!base) continue;
+                for (Function* m : base->methods) inherited.push_back(m);
+            }
+            if (inherited.empty()) continue;
+            cls->methods.insert(cls->methods.begin(),
+                                inherited.begin(), inherited.end());
+        }
+    }
+
+    static bool is_data_member_decl(const Node& n) {
+        return n.kind == NodeKind::VarDecl
+            || n.kind == NodeKind::FieldDecl
+            || n.kind == NodeKind::BitFieldDecl;
+    }
+
+    static const Node* find_classbody(const Node& cd) {
+        for (const auto& c : cd.children) {
+            if (c && c->kind == NodeKind::ClassBody) return c.get();
+        }
+        return nullptr;
+    }
+
+    // =========================================================================
+    // Phase B — functions
+    // =========================================================================
+
+    void collect_functions(const Node& n) {
+        switch (n.kind) {
+            case NodeKind::Root:
+            case NodeKind::NamespaceBody:
+                for (const auto& c : n.children) {
+                    if (c) collect_functions(*c);
+                }
+                return;
+            case NodeKind::NamespaceDecl:
+                if (n.children.size() >= 2 && n.children[1]) {
+                    collect_functions(*n.children[1]);
+                }
+                return;
+            case NodeKind::ClassDecl: {
+                auto it = class_ast_to_ir_.find(&n);
+                if (it == class_ast_to_ir_.end()) return;
+                Class* cls = it->second;
+                const Node* body = find_classbody(n);
+                if (!body) return;
+                for (const auto& c : body->children) {
+                    if (!c) continue;
+                    if (c->kind == NodeKind::FuncDef
+                        || c->kind == NodeKind::FuncDecl) {
+                        collect_one_function(*c, cls);
+                    }
+                }
+                return;
+            }
             case NodeKind::FuncDef:
             case NodeKind::FuncDecl:
-                collect_function(n);
+                collect_one_function(n, nullptr);
                 return;
             default:
                 return;
         }
     }
 
-    void collect_function(const Node& fn_ast) {
+    void collect_one_function(const Node& fn_ast, Class* owning) {
         if (fn_ast.children.size() < 3) return;
-        const Node& ret_t = *fn_ast.children[0];
         const Node& name_n = *fn_ast.children[1];
-        const Node& params_n = *fn_ast.children[2];
-        if (name_n.kind != NodeKind::NameRef) return;     // operator/qual: defer
+        if (name_n.kind != NodeKind::NameRef) return;   // operators / qual: defer
 
         auto fn = std::make_unique<Function>();
         fn->name = name_n.text;
-        fn->return_type = lower_type(ret_t);
+        fn->return_type = lower_type(*fn_ast.children[0]);
         fn->start_loc = fn_ast.start_loc;
         fn->ast_back = &fn_ast;
+        fn->owning_class = owning;
 
-        // Parameters: each ParamDecl is (Type, NameRef). Store as
-        // ir::Variable so VarRef can point to it. Order matches AST.
+        // Methods get a synthetic `this` first parameter of type
+        // `Pointer(Struct(C))`. The body lowering wires it up so
+        // unqualified field references desugar into FieldAccess on
+        // Deref(VarRef(this)).
+        if (owning) {
+            auto this_var = std::make_unique<Variable>();
+            this_var->name = st_.intern("this");
+            this_var->type = module_->types.pointer_to(
+                module_->types.struct_of(owning));
+            this_var->start_loc = fn_ast.start_loc;
+            this_var->ast_back = &fn_ast;
+            fn->params.push_back(std::move(this_var));
+        }
+
+        const Node& params_n = *fn_ast.children[2];
         if (params_n.kind == NodeKind::ParamList) {
             for (const auto& pd_ptr : params_n.children) {
                 if (!pd_ptr || pd_ptr->kind != NodeKind::ParamDecl) continue;
@@ -116,65 +278,73 @@ private:
                 v->type = lower_type(*pd.children[0]);
                 v->start_loc = pd.start_loc;
                 v->ast_back = &pd;
-                // Map AST → ir for later body lowering.
                 param_decl_map_.emplace(&pd, v.get());
                 fn->params.push_back(std::move(v));
             }
         }
 
-        // Register before lowering body so recursive calls resolve.
-        // Map by Declaration so callees with resolved_decl can find us.
         fn_ast_to_ir_.emplace(&fn_ast, fn.get());
-        // Track for body-lowering pass.
-        pending_bodies_.push_back({fn.get(), &fn_ast});
+        pending_bodies_.push_back({fn.get(), &fn_ast, owning});
+        if (owning) owning->methods.push_back(fn.get());
         module_->functions.push_back(std::move(fn));
     }
 
-    // ----- Phase B: lower bodies -----
+    // =========================================================================
+    // Phase C — bodies
+    // =========================================================================
 
     void lower_bodies() {
         for (const auto& job : pending_bodies_) {
             current_fn_ = job.fn;
-            // Each body lowering starts with a fresh var map seeded by
-            // the function's own params.
+            current_class_ = job.owning;
+            // The first synthetic param is `this` when owning_class is set.
+            this_var_ = (job.owning && !job.fn->params.empty())
+                            ? job.fn->params.front().get()
+                            : nullptr;
             var_map_.clear();
+
             const Node& fn_ast = *job.fn_ast;
-            if (fn_ast.kind != NodeKind::FuncDef) continue; // decl-only
+            if (fn_ast.kind != NodeKind::FuncDef) continue;   // decl-only
             if (fn_ast.children.size() < 4) continue;
-            // Seed var_map for params: look up each ParamDecl's
-            // Declaration so NameRef lookups during body-walking find
-            // the corresponding ir::Variable.
-            const Node& params_n = *fn_ast.children[2];
-            for (const auto& pd_ptr : params_n.children) {
-                if (!pd_ptr || pd_ptr->kind != NodeKind::ParamDecl) continue;
-                if (auto it = param_decl_map_.find(pd_ptr.get());
-                    it != param_decl_map_.end()) {
-                    // Look up the Declaration for this ParamDecl. It
-                    // was registered in the function's scope by
-                    // build_scopes. We pre-cache via owning_scope of
-                    // the variable's name in the function scope.
-                    Scope* fn_scope = st_.scope_for(&fn_ast);
-                    if (!fn_scope) continue;
-                    if (pd_ptr->children.size() < 2) continue;
-                    const auto* decls = fn_scope->find_direct(
-                        pd_ptr->children[1]->text);
-                    if (!decls) continue;
+
+            seed_param_var_map(*job.fn, fn_ast);
+            current_scope_ = st_.scope_for(&fn_ast);
+            job.fn->body = lower_stmt(*fn_ast.children[3]);
+        }
+    }
+
+    void seed_param_var_map(Function& fn, const Node& fn_ast) {
+        const Node& params_n = *fn_ast.children[2];
+        // Skip synth `this` (param 0 for methods).
+        const std::size_t fn_param_offset = (fn.owning_class ? 1 : 0);
+        std::size_t i = 0;
+        for (const auto& pd_ptr : params_n.children) {
+            if (!pd_ptr || pd_ptr->kind != NodeKind::ParamDecl) continue;
+            if (pd_ptr->children.size() < 2) { ++i; continue; }
+            Variable* var = (fn_param_offset + i < fn.params.size())
+                                ? fn.params[fn_param_offset + i].get()
+                                : nullptr;
+            if (!var) { ++i; continue; }
+            Scope* fn_scope = st_.scope_for(&fn_ast);
+            if (fn_scope) {
+                const auto* decls = fn_scope->find_direct(
+                    pd_ptr->children[1]->text);
+                if (decls) {
                     for (Declaration* d : *decls) {
                         if (d->ast_node == pd_ptr.get()) {
-                            var_map_[d] = it->second;
+                            var_map_[d] = var;
                             break;
                         }
                     }
                 }
             }
-            // Body is the Block child (index 3, after Type/Name/ParamList).
-            const Node& body_ast = *fn_ast.children[3];
-            current_scope_ = st_.scope_for(&fn_ast);
-            job.fn->body = lower_stmt(body_ast);
+            ++i;
         }
     }
 
-    // ----- Type lowering -----
+    // =========================================================================
+    // Type lowering
+    // =========================================================================
 
     TypePtr lower_type(const Node& t) {
         auto& a = module_->types;
@@ -197,17 +367,60 @@ private:
                 return t.children.empty()
                     ? nullptr
                     : a.reference_to(lower_type(*t.children[0]));
+            case NodeKind::QualifiedType:
+                // Phase 5: peel qualifiers — we don't model cv on
+                // types at the IR level yet.
+                return t.children.empty()
+                    ? nullptr
+                    : lower_type(*t.children[0]);
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName: {
+                const Declaration* d = resolve_class_decl(t);
+                if (!d || !d->ast_node) return nullptr;
+                auto it = class_ast_to_ir_.find(d->ast_node);
+                if (it == class_ast_to_ir_.end()) return nullptr;
+                return a.struct_of(it->second);
+            }
             default:
                 return nullptr;
         }
     }
 
-    // ----- Statement / expression lowering -----
+    const Declaration* resolve_class_decl(const Node& name) {
+        std::vector<std::string_view> path;
+        if (name.kind == NodeKind::NameRef) {
+            path.push_back(name.text);
+        } else if (name.kind == NodeKind::QualifiedName) {
+            for (const auto& c : name.children) {
+                if (c->kind != NodeKind::NameRef) return nullptr;
+                path.push_back(c->text);
+            }
+        } else {
+            return nullptr;
+        }
+        LookupRequest req;
+        req.path = std::move(path);
+        req.from_scope = current_scope_ ? current_scope_ : &st_.root();
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st_, req);
+        if (!res.found_any() || res.is_ambiguous) return nullptr;
+        for (const Declaration* d : res.candidates) {
+            if (d->kind == DeclKind::Type
+                && d->ast_node
+                && d->ast_node->kind == NodeKind::ClassDecl) {
+                return d;
+            }
+        }
+        return nullptr;
+    }
+
+    // =========================================================================
+    // Statement / expression lowering
+    // =========================================================================
 
     IrNodePtr lower_stmt(const Node& n) {
         Scope* saved = current_scope_;
         if (Scope* s = st_.scope_for(&n)) current_scope_ = s;
-
         IrNodePtr out;
         switch (n.kind) {
             case NodeKind::Block:        out = lower_block(n); break;
@@ -221,7 +434,6 @@ private:
                 out = placeholder(n, "unsupported statement kind");
                 break;
         }
-
         current_scope_ = saved;
         return out;
     }
@@ -235,7 +447,7 @@ private:
     }
 
     IrNodePtr lower_if(const Node& n) {
-        if (n.children.size() < 2) return placeholder(n, "if missing cond/then");
+        if (n.children.size() < 2) return placeholder(n, "if missing parts");
         auto out = make_node(IrKind::If, n);
         out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
         out->children.push_back(lower_stmt(*n.children[1]));
@@ -256,9 +468,7 @@ private:
     IrNodePtr lower_for(const Node& n) {
         if (n.children.size() < 4) return placeholder(n, "for missing parts");
         auto out = make_node(IrKind::For, n);
-        // init can be VarDecl, ExprStmt, or empty
         out->children.push_back(lower_for_init(*n.children[0]));
-        // cond is wrapped in ExprStmt by the parser; unwrap it.
         const Node& cond_ast = *n.children[1];
         const Node* cond_expr = &cond_ast;
         if (cond_ast.kind == NodeKind::ExprStmt && !cond_ast.children.empty()) {
@@ -273,7 +483,6 @@ private:
     IrNodePtr lower_for_init(const Node& n) {
         if (n.kind == NodeKind::VarDecl) return lower_var_decl(n);
         if (n.kind == NodeKind::ExprStmt) return lower_expr_stmt(n);
-        // Empty init slot: just emit a no-op Block.
         return make_node(IrKind::Block, n);
     }
 
@@ -288,19 +497,13 @@ private:
     IrNodePtr lower_expr_stmt(const Node& n) {
         auto out = make_node(IrKind::ExprStmt, n);
         if (!n.children.empty() && n.children[0]) {
-            // The wrapped expression may itself be an lvalue
-            // (`x;`) — but as a statement we don't care about its
-            // value; pass through without rvalue conversion.
             out->children.push_back(lower_expr(*n.children[0]));
         }
         return out;
     }
 
     IrNodePtr lower_var_decl(const Node& n) {
-        // VarDecl shape: (Type, NameRef, init?)
-        if (n.children.size() < 2) {
-            return placeholder(n, "var-decl missing parts");
-        }
+        if (n.children.size() < 2) return placeholder(n, "var-decl missing parts");
         const Node& name_n = *n.children[1];
         if (name_n.kind != NodeKind::NameRef) {
             return placeholder(n, "var-decl name not NameRef");
@@ -313,8 +516,6 @@ private:
         Variable* v_ptr = v.get();
         current_fn_->locals.push_back(std::move(v));
 
-        // Bind to its Declaration so subsequent NameRef lookups find
-        // this Variable.
         if (current_scope_) {
             const auto* decls = current_scope_->find_direct(name_n.text);
             if (decls) {
@@ -364,6 +565,8 @@ private:
                 return lower_unary_op(n);
             case NodeKind::CallExpr:
                 return lower_call_expr(n);
+            case NodeKind::MemberAccess:
+                return lower_member_access(n);
             case NodeKind::ParenExpr:
                 if (!n.children.empty() && n.children[0]) {
                     return lower_expr(*n.children[0]);
@@ -375,44 +578,82 @@ private:
     }
 
     IrNodePtr lower_name_ref(const Node& n) {
-        // Variable / parameter reference. We always re-lookup (the
-        // overload resolver only tags callees with resolved_decl;
-        // value-context NameRefs are untagged).
-        if (current_scope_) {
-            LookupRequest req;
-            req.path = {n.text};
-            req.from_scope = current_scope_;
-            req.kind = LookupKind::Ordinary;
-            LookupResult res = lookup(st_, req);
-            if (res.candidates.size() == 1) {
-                const Declaration* d = res.candidates.front();
-                if (d->kind == DeclKind::Variable) {
-                    auto it = var_map_.find(d);
-                    if (it != var_map_.end()) {
-                        auto out = make_node(IrKind::VarRef, n);
-                        out->var_ref = it->second;
-                        out->type = it->second->type;
-                        return out;
+        if (!current_scope_) return placeholder(n, "no enclosing scope");
+        LookupRequest req;
+        req.path = {n.text};
+        req.from_scope = current_scope_;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st_, req);
+
+        // First-pass: a single ordinary-lookup hit that names a known
+        // local / parameter or own class field.
+        if (res.candidates.size() == 1) {
+            const Declaration* d = res.candidates.front();
+            if (d->kind == DeclKind::Variable) {
+                if (auto it = var_map_.find(d); it != var_map_.end()) {
+                    auto out = make_node(IrKind::VarRef, n);
+                    out->var_ref = it->second;
+                    out->type = it->second->type;
+                    return out;
+                }
+                // Class member found via ordinary lookup (own only).
+                if (current_class_ && this_var_
+                    && d->ast_node
+                    && d->owning_scope
+                    && d->owning_scope->kind == ScopeKind::Class) {
+                    std::size_t idx = 0;
+                    bool ambiguous = false;
+                    if (find_field(current_class_, n.text, idx, ambiguous)) {
+                        return synthesize_this_field_access(n, idx);
                     }
                 }
             }
         }
-        return placeholder(n, "unresolved name");
+
+        // Fallback: ordinary lookup miss inside a method body — the
+        // name may be an INHERITED member that the base-class scope
+        // doesn't surface through find_direct. Walk the enclosing
+        // class's flattened field list with diamond detection.
+        if (current_class_ && this_var_) {
+            std::size_t idx = 0;
+            bool ambiguous = false;
+            if (find_field(current_class_, n.text, idx, ambiguous)) {
+                return synthesize_this_field_access(n, idx);
+            }
+            if (ambiguous) {
+                emit_ambiguous_member(n, *current_class_, n.text);
+                return placeholder(n, "ambiguous inherited field");
+            }
+        }
+        return placeholder(n, "ambiguous or unresolved name");
+    }
+
+    // Build (FieldAccess (Deref (VarRef this)) idx).
+    IrNodePtr synthesize_this_field_access(const Node& src, std::size_t idx) {
+        auto this_ref = make_node(IrKind::VarRef, src);
+        this_ref->var_ref = this_var_;
+        this_ref->type = this_var_->type;
+
+        auto deref = make_node(IrKind::UnaryOp, src);
+        deref->un_op = UnOp::Deref;
+        // Result of Deref is the pointee type — a struct lvalue.
+        deref->type = module_->types.struct_of(current_class_);
+        deref->children.push_back(std::move(this_ref));
+
+        auto fa = make_node(IrKind::FieldAccess, src);
+        fa->class_ref = current_class_;
+        fa->field_index = static_cast<std::uint32_t>(idx);
+        fa->type = current_class_->fields[idx].type;
+        fa->children.push_back(std::move(deref));
+        return fa;
     }
 
     IrNodePtr lower_binary_op(const Node& n) {
-        if (n.children.size() < 2) {
-            return placeholder(n, "binary-op missing operands");
-        }
-        // Assignment is its own IR kind (lvalue target, no BinOp tag).
+        if (n.children.size() < 2) return placeholder(n, "binary-op missing parts");
         if (n.punct_id == PunctuatorId::Assign) {
             auto out = make_node(IrKind::Assign, n);
-            // Left stays as lvalue, right gets lvalue-to-rvalue if
-            // needed.
             out->children.push_back(lower_expr(*n.children[0]));
             out->children.push_back(to_rvalue(lower_expr(*n.children[1])));
-            // Assign expression in C++ yields the left operand's
-            // type (as an lvalue). For now, mirror the lhs type.
             if (out->children[0]) out->type = out->children[0]->type;
             return out;
         }
@@ -424,7 +665,6 @@ private:
         out->bin_op = op;
         out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
         out->children.push_back(to_rvalue(lower_expr(*n.children[1])));
-        // Result type: bool for comparisons / logical, else lhs type.
         switch (op) {
             case BinOp::Lt: case BinOp::Le: case BinOp::Gt: case BinOp::Ge:
             case BinOp::Eq: case BinOp::Ne:
@@ -439,17 +679,13 @@ private:
     }
 
     IrNodePtr lower_unary_op(const Node& n) {
-        if (n.children.empty()) {
-            return placeholder(n, "unary-op missing operand");
-        }
+        if (n.children.empty()) return placeholder(n, "unary-op missing operand");
         UnOp op;
         if (!map_un_op(n.punct_id, n.kind == NodeKind::PostfixUnaryOp, op)) {
             return placeholder(n, "unary-op operator not yet lowered");
         }
         auto out = make_node(IrKind::UnaryOp, n);
         out->un_op = op;
-        // Inc/dec / addr-of expect an lvalue; others get rvalue
-        // conversion.
         const bool needs_lvalue = (op == UnOp::PreInc || op == UnOp::PreDec
                                     || op == UnOp::PostInc || op == UnOp::PostDec
                                     || op == UnOp::AddrOf);
@@ -460,37 +696,238 @@ private:
         return out;
     }
 
-    IrNodePtr lower_call_expr(const Node& n) {
-        if (n.children.size() < 2) {
-            return placeholder(n, "call-expr missing parts");
-        }
-        const Node& callee = *n.children[0];
-        // Phase 3: only direct calls via a NameRef callee whose
-        // overload-resolved Declaration maps to a Function we
-        // collected.
-        Function* target = nullptr;
-        if (callee.kind == NodeKind::NameRef && callee.resolved_decl
-            && callee.resolved_decl->ast_node) {
-            auto it = fn_ast_to_ir_.find(callee.resolved_decl->ast_node);
-            if (it != fn_ast_to_ir_.end()) target = it->second;
-        }
-        if (!target) {
-            return placeholder(n, "call target unresolved");
-        }
-        auto out = make_node(IrKind::Call, n);
-        out->callee = target;
-        out->type = target->return_type;
-        // Walk ArgList.
-        const Node& args = *n.children[1];
-        if (args.kind == NodeKind::ArgList) {
-            for (const auto& a : args.children) {
-                if (a) out->children.push_back(to_rvalue(lower_expr(*a)));
+    // Looks up a field in `cls`'s flattened list.
+    //
+    // The flat field list has one entry per physical subobject's
+    // field, so:
+    //   - A derived class that *shadows* a base field has two indices
+    //     for the same name — one in a base subobject (origin != cls),
+    //     one in cls itself. Own wins; bases shadowed.
+    //   - A diamond non-virtual inheritance gives two indices for the
+    //     same inherited name, both with origin == the shared
+    //     ancestor. Two physical subobjects → access ambiguous.
+    //   - Linear inheritance has exactly one slot per inherited name.
+    //
+    // Strategy: if `cls` itself declares the name, take it. Otherwise
+    // count inherited slots with that name; >1 → ambiguous.
+    bool find_field(Class* cls, std::string_view name,
+                    std::size_t& out_index, bool& out_ambiguous) {
+        out_ambiguous = false;
+        bool found_own = false;
+        std::size_t own_idx = 0;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (cls->field_origin[i] == cls && cls->fields[i].name == name) {
+                if (found_own) { out_ambiguous = true; return false; }
+                own_idx = i;
+                found_own = true;
             }
         }
-        return out;
+        if (found_own) { out_index = own_idx; return true; }
+
+        std::size_t first_idx = 0;
+        std::size_t match_count = 0;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (cls->fields[i].name == name) {
+                if (match_count == 0) first_idx = i;
+                ++match_count;
+            }
+        }
+        if (match_count == 0) return false;
+        if (match_count > 1) { out_ambiguous = true; return false; }
+        out_index = first_idx;
+        return true;
     }
 
-    // ----- Helpers -----
+    // Same shadowing / ambiguity rules but for methods. Two flat
+    // method slots with the same name → ambiguous (covers both the
+    // distinct-definitions case and the diamond case where the SAME
+    // Function* appears twice via two inheritance paths).
+    Function* find_method(Class* cls, std::string_view name,
+                          bool& out_ambiguous) {
+        out_ambiguous = false;
+        Function* own_hit = nullptr;
+        for (Function* m : cls->methods) {
+            if (m->owning_class == cls && m->name == name) {
+                if (own_hit) { out_ambiguous = true; return nullptr; }
+                own_hit = m;
+            }
+        }
+        if (own_hit) return own_hit;
+
+        Function* first_hit = nullptr;
+        std::size_t match_count = 0;
+        for (Function* m : cls->methods) {
+            if (m->name == name) {
+                if (!first_hit) first_hit = m;
+                ++match_count;
+            }
+        }
+        if (!first_hit) return nullptr;
+        if (match_count > 1) { out_ambiguous = true; return nullptr; }
+        return first_hit;
+    }
+
+    Class* class_of(const IrNode& expr) {
+        if (!expr.type) return nullptr;
+        if (expr.type->kind == TypeKind::Struct) return expr.type->class_def;
+        if ((expr.type->kind == TypeKind::Pointer
+              || expr.type->kind == TypeKind::Reference)
+             && expr.type->pointee
+             && expr.type->pointee->kind == TypeKind::Struct) {
+            return expr.type->pointee->class_def;
+        }
+        return nullptr;
+    }
+
+    IrNodePtr lower_member_access(const Node& n) {
+        // MemberAccess shape: punct_id carries `.` or `->`;
+        // children are (object, NameRef field).
+        if (n.children.size() < 2) {
+            return placeholder(n, "member-access missing parts");
+        }
+        const Node& obj_ast = *n.children[0];
+        const Node& field_ast = *n.children[1];
+        if (field_ast.kind != NodeKind::NameRef) {
+            return placeholder(n, "member-access name not NameRef");
+        }
+        IrNodePtr obj_ir = lower_expr(obj_ast);
+        if (!obj_ir) return placeholder(n, "member-access obj didn't lower");
+        // `->` arrow access requires deref first.
+        if (n.punct_id == PunctuatorId::Arrow) {
+            auto deref = make_node(IrKind::UnaryOp, n);
+            deref->un_op = UnOp::Deref;
+            if (obj_ir->type
+                && (obj_ir->type->kind == TypeKind::Pointer
+                     || obj_ir->type->kind == TypeKind::Reference)
+                && obj_ir->type->pointee) {
+                deref->type = obj_ir->type->pointee;
+            }
+            obj_ir = to_rvalue(std::move(obj_ir));
+            deref->children.push_back(std::move(obj_ir));
+            obj_ir = std::move(deref);
+        }
+        Class* cls = class_of(*obj_ir);
+        if (!cls) return placeholder(n, "member-access on non-class type");
+
+        std::size_t idx = 0;
+        bool ambiguous = false;
+        if (find_field(cls, field_ast.text, idx, ambiguous)) {
+            auto fa = make_node(IrKind::FieldAccess, n);
+            fa->class_ref = cls;
+            fa->field_index = static_cast<std::uint32_t>(idx);
+            fa->type = cls->fields[idx].type;
+            fa->children.push_back(std::move(obj_ir));
+            return fa;
+        }
+        if (ambiguous) {
+            emit_ambiguous_member(n, *cls, field_ast.text);
+            return placeholder(n, "ambiguous member access");
+        }
+        // Could be a bare method-reference like `obj.foo` outside a
+        // call. We don't model first-class function references in IR
+        // yet; defer.
+        return placeholder(n, "member is not a data field");
+    }
+
+    void emit_ambiguous_member(const Node& src, const Class& cls,
+                               std::string_view name) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(src.start_loc.line);
+        loc.column = static_cast<std::uint32_t>(src.start_loc.column);
+        diag_.error(loc, "ambiguous member '" + std::string(name)
+                              + "' in '" + std::string(cls.name)
+                              + "' — non-virtual inheritance yields"
+                                " multiple subobjects");
+    }
+
+    IrNodePtr lower_call_expr(const Node& n) {
+        if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
+        const Node& callee = *n.children[0];
+
+        // Free call (or static-resolved member call) via NameRef.
+        if (callee.kind == NodeKind::NameRef) {
+            Function* target = nullptr;
+            if (callee.resolved_decl && callee.resolved_decl->ast_node) {
+                auto it = fn_ast_to_ir_.find(callee.resolved_decl->ast_node);
+                if (it != fn_ast_to_ir_.end()) target = it->second;
+            }
+            if (!target) return placeholder(n, "call target unresolved");
+            auto out = make_node(IrKind::Call, n);
+            out->callee = target;
+            out->type = target->return_type;
+            lower_call_args(n, *out, /*this_arg=*/nullptr);
+            return out;
+        }
+
+        // Member call: callee is MemberAccess; punct_id is `.` or `->`.
+        if (callee.kind == NodeKind::MemberAccess) {
+            if (callee.children.size() < 2) {
+                return placeholder(n, "member-call callee missing parts");
+            }
+            const Node& obj_ast = *callee.children[0];
+            const Node& method_ast = *callee.children[1];
+            if (method_ast.kind != NodeKind::NameRef) {
+                return placeholder(n, "member-call method not NameRef");
+            }
+            IrNodePtr obj_ir = lower_expr(obj_ast);
+            if (!obj_ir) return placeholder(n, "member-call obj didn't lower");
+            if (callee.punct_id == PunctuatorId::Arrow) {
+                auto deref = make_node(IrKind::UnaryOp, callee);
+                deref->un_op = UnOp::Deref;
+                if (obj_ir->type
+                    && (obj_ir->type->kind == TypeKind::Pointer
+                         || obj_ir->type->kind == TypeKind::Reference)
+                    && obj_ir->type->pointee) {
+                    deref->type = obj_ir->type->pointee;
+                }
+                obj_ir = to_rvalue(std::move(obj_ir));
+                deref->children.push_back(std::move(obj_ir));
+                obj_ir = std::move(deref);
+            }
+            Class* cls = class_of(*obj_ir);
+            if (!cls) return placeholder(n, "member-call on non-class type");
+
+            bool ambiguous = false;
+            Function* method = find_method(cls, method_ast.text, ambiguous);
+            if (ambiguous) {
+                emit_ambiguous_member(n, *cls, method_ast.text);
+                return placeholder(n, "ambiguous member call");
+            }
+            if (!method) return placeholder(n, "method not found");
+
+            // Synthesise `this` argument as `AddrOf(obj)`. The object
+            // must be an lvalue for AddrOf to make sense — in idiomatic
+            // C++ `obj.m()` always has an lvalue receiver here.
+            auto addr = make_node(IrKind::UnaryOp, callee);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = module_->types.pointer_to(
+                module_->types.struct_of(cls));
+            addr->children.push_back(std::move(obj_ir));
+
+            auto out = make_node(IrKind::Call, n);
+            out->callee = method;
+            out->type = method->return_type;
+            out->children.push_back(std::move(addr));
+            lower_call_args(n, *out, /*this_arg already added*/ nullptr);
+            return out;
+        }
+
+        return placeholder(n, "call callee shape not yet lowered");
+    }
+
+    void lower_call_args(const Node& call_ast, IrNode& call_out,
+                          IrNodePtr /*this_arg*/) {
+        if (call_ast.children.size() < 2) return;
+        const Node& args = *call_ast.children[1];
+        if (args.kind != NodeKind::ArgList) return;
+        for (const auto& a : args.children) {
+            if (a) call_out.children.push_back(to_rvalue(lower_expr(*a)));
+        }
+    }
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
 
     IrNodePtr make_node(IrKind k, const Node& src) {
         auto n = std::make_unique<IrNode>();
@@ -502,24 +939,21 @@ private:
 
     IrNodePtr placeholder(const Node& src, std::string_view reason) {
         auto n = make_node(IrKind::Placeholder, src);
-        // The reason string lives for the lifetime of the IR — store
-        // in the module's string pool (intern via SymbolTable for now,
-        // keeps lifetime aligned with everything else).
         n->placeholder_reason = st_.intern(std::string(reason));
         return n;
     }
 
     IrNodePtr to_rvalue(IrNodePtr expr) {
         if (!expr) return expr;
-        const bool is_lvalue = is_lvalue_kind(expr->kind)
+        const bool is_lv = is_lvalue_kind(expr->kind)
                               || (expr->kind == IrKind::UnaryOp
                                    && expr->un_op == UnOp::Deref);
-        if (!is_lvalue) return expr;
+        if (!is_lv) return expr;
         auto wrap = std::make_unique<IrNode>();
         wrap->kind = IrKind::LValueToRValue;
         wrap->start_loc = expr->start_loc;
         wrap->ast_back = expr->ast_back;
-        wrap->type = expr->type;     // value type matches lvalue type
+        wrap->type = expr->type;
         wrap->children.push_back(std::move(expr));
         return wrap;
     }
@@ -563,22 +997,30 @@ private:
         }
     }
 
-    // ----- State -----
+    // =========================================================================
+    // State
+    // =========================================================================
 
     SymbolTable& st_;
+    Diagnostics& diag_;
     InstanceRegistry& reg_;
     std::unique_ptr<Module> module_;
+
     Function* current_fn_ = nullptr;
-    Scope* current_scope_ = nullptr;
-    // ParamDecl AST → corresponding ir::Variable. Populated during
-    // collect_function, drained in lower_bodies.
-    std::unordered_map<const Node*, Variable*> param_decl_map_;
-    // Function-decl AST → ir::Function. Used to resolve callees.
-    std::unordered_map<const Node*, Function*> fn_ast_to_ir_;
-    // Per-function: Variable Declaration → ir::Variable. Reset
-    // before each function-body lowering.
+    Class*    current_class_ = nullptr;
+    Variable* this_var_ = nullptr;
+    Scope*    current_scope_ = nullptr;
+
+    std::unordered_map<const Node*, Variable*>  param_decl_map_;
+    std::unordered_map<const Node*, Function*>  fn_ast_to_ir_;
+    std::unordered_map<const Node*, Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;
-    struct BodyJob { Function* fn; const Node* fn_ast; };
+
+    struct BodyJob {
+        Function* fn;
+        const Node* fn_ast;
+        Class* owning;
+    };
     std::vector<BodyJob> pending_bodies_;
 };
 
@@ -586,8 +1028,9 @@ private:
 
 std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      SymbolTable& st,
+                                     Diagnostics& diag,
                                      InstanceRegistry& reg) {
-    Lowerer L(st, reg);
+    Lowerer L(st, diag, reg);
     return L.lower(root);
 }
 
