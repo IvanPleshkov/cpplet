@@ -37,7 +37,7 @@ public:
         if (arg->children.size() < 2) return {};
 
         if (i > 0) {
-            const Node* left = peek_alive_offset(p, i, -1);
+            const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) return {};
         }
 

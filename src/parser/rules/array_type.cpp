@@ -26,8 +26,8 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
-        const Node* nm = peek_alive_offset(p, i, 1);
-        const Node* first_bg = peek_alive_offset(p, i, 2);
+        const Node* nm = peek(p, i, 1);
+        const Node* first_bg = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!nm || nm->kind != NodeKind::NameRef) return {};
         if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};

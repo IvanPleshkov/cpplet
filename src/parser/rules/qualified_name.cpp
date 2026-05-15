@@ -21,8 +21,8 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lhs = peek(p, i);
-        const Node* sep = peek_alive_offset(p, i, 1);
-        const Node* rhs = peek_alive_offset(p, i, 2);
+        const Node* sep = peek(p, i, 1);
+        const Node* rhs = peek(p, i, 2);
         if (!lhs) return {};
         if (lhs->kind != NodeKind::NameRef
             && lhs->kind != NodeKind::QualifiedName) return {};

@@ -20,7 +20,7 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* wrap = peek_alive_offset(p, i, 1);
+        const Node* wrap = peek(p, i, 1);
         if (!k || k->kind != NodeKind::TokenKw) return {};
         if (k->keyword_id != KeywordId::Sizeof
             && k->keyword_id != KeywordId::Alignof) return {};
@@ -32,7 +32,7 @@ public:
         // a still-raw ParenGroup with a single NameRef child.
         if (k->keyword_id == KeywordId::Sizeof
             && is_punct(wrap, PunctuatorId::Ellipsis)) {
-            const Node* wrap2 = peek_alive_offset(p, i, 2);
+            const Node* wrap2 = peek(p, i, 2);
             if (!wrap2) return {};
             const Node* name = nullptr;
             if (wrap2->kind == NodeKind::ParenExpr

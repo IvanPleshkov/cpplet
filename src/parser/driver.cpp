@@ -2,225 +2,689 @@
 
 #include "parser/rule_helpers.h"
 
+#include <cassert>
 #include <cstdio>
 #include <utility>
 
-TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)) {
-    // Pre-compute the max bounded lookforward.
-    for (const auto& r : rules_) {
-        std::size_t f = r->lookforward();
-        if (f != static_cast<std::size_t>(-1) && f > bounded_lookforward_max_) {
-            bounded_lookforward_max_ = f;
+namespace {
+
+// Build `positions_[K]` only when the child list is large enough to
+// amortise the index's per-mutation cost. Below this threshold the
+// linear kind-skip in the inner-while wins on constant factor.
+constexpr std::size_t kPositionsIndexMinChildren = 64;
+
+// Initial reserve for the scratch list of per-rule scan intervals.
+// Typical pass has 1 linear-tail interval plus 0–few dirty windows;
+// 8 covers the median without reallocation.
+constexpr std::size_t kIntervalsScratchReserve = 8;
+
+}  // namespace
+
+// Helper: fill kind_accept / kind_mask / has_kind_narrow for one
+// (rule, offset) by querying the rule's accepts callback for every
+// possible kind. `has_kind_narrow` is true iff the rule excludes at
+// least one kind (i.e. the wholesale mask check is meaningful).
+template <typename Predicate>
+static void fill_kind_filter(PositionDispatch& slot, Predicate accepts) {
+    std::size_t accept_count = 0;
+    for (std::size_t k = 0; k < 128; ++k) {
+        const bool acc = accepts(static_cast<NodeKind>(k));
+        slot.kind_accept[k] = acc ? 1 : 0;
+        if (acc) {
+            ++accept_count;
+            slot.kind_mask[k >= 64 ? 1 : 0] |= (1ULL << (k & 63));
         }
     }
-    // Pre-compute the kind acceptance table. Indexed flat as
-    // `accepts_table_[ri * kind_count_ + (int)kind]`. We pessimistically
-    // size the kind dimension to NodeKind::Ambiguous (the last known
-    // NodeKind value) + 1; if new kinds are added later they'll need
-    // to be < this bound or the table grows.
-    kind_count_ = 128;  // safe upper bound — NodeKind has < 128 values
-    accepts_table_.assign(rules_.size() * kind_count_, 0);
-    rule_mask_.assign(rules_.size() * 2, 0);
-    parent_table_.assign(rules_.size() * kind_count_, 0);
-    second_table_.assign(rules_.size() * kind_count_, 0);
-    has_second_dispatch_.assign(rules_.size(), 0);
-    second_punct_table_.assign(rules_.size() * 128, 0);
-    has_second_punct_dispatch_.assign(rules_.size(), 0);
-    first_punct_table_.assign(rules_.size() * 128, 0);
-    has_first_punct_dispatch_.assign(rules_.size(), 0);
-    first_kw_table_.assign(rules_.size() * 128, 0);
-    has_first_kw_dispatch_.assign(rules_.size(), 0);
-    rule_first_punct_mask_.assign(rules_.size() * 2, 0);
-    rule_first_kw_mask_.assign(rules_.size() * 2, 0);
-    third_table_.assign(rules_.size() * kind_count_, 0);
-    has_third_dispatch_.assign(rules_.size(), 0);
-    rule_third_mask_.assign(rules_.size() * 2, 0);
-    third_required_.assign(rules_.size(), 0);
-    third_punct_table_.assign(rules_.size() * 128, 0);
-    has_third_punct_dispatch_.assign(rules_.size(), 0);
-    rule_second_mask_.assign(rules_.size() * 2, 0);
-    second_required_.assign(rules_.size(), 0);
-    rule_second_punct_mask_.assign(rules_.size() * 2, 0);
-    second_punct_required_.assign(rules_.size(), 0);
+    slot.has_kind_narrow = (accept_count < 128);
+}
+
+// Same shape, but for the punct_id sub-narrow of a TokenPunct slot.
+template <typename Predicate>
+static void fill_punct_filter(PositionDispatch& slot, Predicate accepts) {
+    std::size_t accept_count = 0;
+    for (std::size_t pid = 0; pid < 128; ++pid) {
+        const bool acc = accepts(static_cast<PunctuatorId>(pid));
+        slot.punct_accept[pid] = acc ? 1 : 0;
+        if (acc) {
+            ++accept_count;
+            slot.punct_mask[pid >= 64 ? 1 : 0] |= (1ULL << (pid & 63));
+        }
+    }
+    slot.has_punct_narrow = (accept_count < 128);
+}
+
+TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)) {
+    kind_count_ = 128;  // NodeKind / PunctuatorId / KeywordId all fit in 7 bits.
+    dispatch_.assign(rules_.size(), RuleDispatch{});
     per_rule_apply_calls.assign(rules_.size(), 0);
     per_rule_firings.assign(rules_.size(), 0);
     per_rule_iters.assign(rules_.size(), 0);
+
+    // Populate per-rule dispatch: every kind/punct/kw accept callback
+    // gets materialized into the bitmap + wholesale-mask form the
+    // hot path expects.
     for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
         const Rule& r = *rules_[ri];
-        std::size_t second_accepts = 0;
-        for (std::size_t k = 0; k < kind_count_; ++k) {
-            const NodeKind kind = static_cast<NodeKind>(k);
-            const bool acc = r.accepts_first_kind(kind);
-            accepts_table_[ri * kind_count_ + k] = acc ? 1 : 0;
-            if (acc) {
-                rule_mask_[ri * 2 + (k >= 64 ? 1 : 0)] |= (1ULL << (k & 63));
-            }
-            parent_table_[ri * kind_count_ + k] =
-                r.accepts_parent_kind(kind) ? 1 : 0;
-            const bool sec = r.accepts_second_kind(kind);
-            second_table_[ri * kind_count_ + k] = sec ? 1 : 0;
-            if (sec) {
-                ++second_accepts;
-                rule_second_mask_[ri * 2 + (k >= 64 ? 1 : 0)] |= (1ULL << (k & 63));
-            }
-        }
-        has_second_dispatch_[ri] = (second_accepts < kind_count_) ? 1 : 0;
-        second_required_[ri] = has_second_dispatch_[ri];
-        std::size_t third_accepts = 0;
-        for (std::size_t k = 0; k < kind_count_; ++k) {
-            const NodeKind kind = static_cast<NodeKind>(k);
-            const bool acc = r.accepts_third_kind(kind);
-            third_table_[ri * kind_count_ + k] = acc ? 1 : 0;
-            if (acc) {
-                ++third_accepts;
-                rule_third_mask_[ri * 2 + (k >= 64 ? 1 : 0)] |= (1ULL << (k & 63));
-            }
-        }
-        has_third_dispatch_[ri] = (third_accepts < kind_count_) ? 1 : 0;
-        third_required_[ri] = has_third_dispatch_[ri];
-        std::size_t tpid_accepts = 0;
-        for (std::size_t pid = 0; pid < 128; ++pid) {
-            const bool acc = r.accepts_third_punct_id(static_cast<PunctuatorId>(pid));
-            third_punct_table_[ri * 128 + pid] = acc ? 1 : 0;
-            if (acc) ++tpid_accepts;
-        }
-        has_third_punct_dispatch_[ri] = (tpid_accepts < 128) ? 1 : 0;
-        std::size_t pid_accepts = 0;
-        for (std::size_t pid = 0; pid < 128; ++pid) {
-            const bool acc = r.accepts_second_punct_id(static_cast<PunctuatorId>(pid));
-            second_punct_table_[ri * 128 + pid] = acc ? 1 : 0;
-            if (acc) {
-                ++pid_accepts;
-                rule_second_punct_mask_[ri * 2 + (pid >= 64 ? 1 : 0)] |= (1ULL << (pid & 63));
-            }
-        }
-        has_second_punct_dispatch_[ri] = (pid_accepts < 128) ? 1 : 0;
-        second_punct_required_[ri] = has_second_punct_dispatch_[ri];
-        std::size_t fpid_accepts = 0;
-        for (std::size_t pid = 0; pid < 128; ++pid) {
-            const bool acc = r.accepts_first_punct_id(static_cast<PunctuatorId>(pid));
-            first_punct_table_[ri * 128 + pid] = acc ? 1 : 0;
-            if (acc) {
-                ++fpid_accepts;
-                rule_first_punct_mask_[ri * 2 + (pid >= 64 ? 1 : 0)] |= (1ULL << (pid & 63));
-            }
-        }
-        has_first_punct_dispatch_[ri] = (fpid_accepts < 128) ? 1 : 0;
-        std::size_t fkw_accepts = 0;
+        RuleDispatch& d = dispatch_[ri];
+
+        fill_kind_filter(d.pos[0], [&](NodeKind k) { return r.accepts_first_kind(k); });
+        fill_kind_filter(d.pos[1], [&](NodeKind k) { return r.accepts_second_kind(k); });
+        fill_kind_filter(d.pos[2], [&](NodeKind k) { return r.accepts_third_kind(k); });
+        fill_punct_filter(d.pos[0], [&](PunctuatorId p) { return r.accepts_first_punct_id(p); });
+        fill_punct_filter(d.pos[1], [&](PunctuatorId p) { return r.accepts_second_punct_id(p); });
+        fill_punct_filter(d.pos[2], [&](PunctuatorId p) { return r.accepts_third_punct_id(p); });
+
+        // First-position kw_id narrowing — only meaningful when first
+        // can be TokenKw. The wholesale kw_mask check is correct only
+        // when first_kind is TokenKw exclusively; otherwise it could
+        // wrongly skip a block where the rule fires on a non-TokenKw
+        // first child (e.g. structured-binding-decl on BuiltinType auto).
+        std::size_t kw_accepts = 0;
         for (std::size_t kid = 0; kid < 128; ++kid) {
             const bool acc = r.accepts_first_keyword_id(static_cast<KeywordId>(kid));
-            first_kw_table_[ri * 128 + kid] = acc ? 1 : 0;
+            d.first_kw_accept[kid] = acc ? 1 : 0;
             if (acc) {
-                ++fkw_accepts;
-                rule_first_kw_mask_[ri * 2 + (kid >= 64 ? 1 : 0)] |= (1ULL << (kid & 63));
+                ++kw_accepts;
+                d.first_kw_mask[kid >= 64 ? 1 : 0] |= (1ULL << (kid & 63));
             }
         }
-        has_first_kw_dispatch_[ri] = (fkw_accepts < 128) ? 1 : 0;
+        d.has_first_kw_narrow = (kw_accepts < 128);
+
+        for (std::size_t k = 0; k < kind_count_; ++k) {
+            d.parent_accept[k] = r.accepts_parent_kind(static_cast<NodeKind>(k)) ? 1 : 0;
+        }
+
+        d.lookforward = r.lookforward();
+        d.bounded = (d.lookforward != static_cast<std::size_t>(-1));
     }
-    // Compute min_higher_prio_for_kind_[ri * kind_count + k] =
-    // smallest ri' < ri whose accepts_first_kind(k) is true. If none,
-    // = rules_.size().
+
+    // Per-rule anchor: pick the position offset (0/1/2) with the
+    // narrowest accepted-kind set (1 or 2 kinds). Driver iterates
+    // positions_[anchor_kind] in the inner-while instead of walking
+    // every alive child. anchor_offset == 0xFF means no narrow anchor;
+    // fall back to linear scan.
+    for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
+        RuleDispatch& d = dispatch_[ri];
+        std::size_t best_count = SIZE_MAX;
+        for (std::size_t off = 0; off < 3; ++off) {
+            // Position 0's narrow flag is always considered (default
+            // accept-all = no narrow); for 1/2 only when narrow flag
+            // is set so a default-accept-all doesn't get picked as
+            // the "narrowest" anchor.
+            if (off > 0 && !d.pos[off].has_kind_narrow) continue;
+            std::size_t count = 0;
+            std::uint8_t first = 0xFF, second = 0xFF;
+            for (std::size_t k = 0; k < kind_count_; ++k) {
+                if (d.pos[off].kind_accept[k]) {
+                    if (count == 0) first = static_cast<std::uint8_t>(k);
+                    else if (count == 1) second = static_cast<std::uint8_t>(k);
+                    ++count;
+                }
+            }
+            if (count >= 1 && count <= 2 && count < best_count) {
+                best_count = count;
+                d.anchor_offset = static_cast<std::uint8_t>(off);
+                d.anchor_kind1 = first;
+                d.anchor_kind2 = (count == 2) ? second : 0xFF;
+            }
+        }
+    }
+
+    // min_higher_prio_for_kind_[ri * kind_count + k] = smallest rule
+    // index < ri that accepts kind k at first position. Used for
+    // restart-skipping: a firing whose product kind has no higher-
+    // priority consumer can stay in the current rule.
     min_higher_prio_for_kind_.assign(rules_.size() * kind_count_, rules_.size());
     for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
         for (std::size_t k = 0; k < kind_count_; ++k) {
             std::size_t best = rules_.size();
             for (std::size_t rj = 0; rj < ri; ++rj) {
-                if (accepts_table_[rj * kind_count_ + k]) {
-                    best = rj;
-                    break;
-                }
+                if (dispatch_[rj].pos[0].kind_accept[k]) { best = rj; break; }
             }
             min_higher_prio_for_kind_[ri * kind_count_ + k] = best;
         }
     }
+
     rule_accepts_anywhere_.assign(rules_.size() * kind_count_, 0);
     for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
+        const RuleDispatch& d = dispatch_[ri];
         for (std::size_t k = 0; k < kind_count_; ++k) {
-            const bool any =
-                accepts_table_[ri * kind_count_ + k]
-                || second_table_[ri * kind_count_ + k]
-                || third_table_[ri * kind_count_ + k];
+            const bool any = d.pos[0].kind_accept[k]
+                          || d.pos[1].kind_accept[k]
+                          || d.pos[2].kind_accept[k];
             rule_accepts_anywhere_[ri * kind_count_ + k] = any ? 1 : 0;
         }
-        const std::size_t f = rules_[ri]->lookforward();
-        if (f != static_cast<std::size_t>(-1)) {
-            bounded_rules_.push_back(ri);
-            bounded_rules_lookfwd_.push_back(f);
-        }
     }
-    // Determine per-rule single-first-kind (if narrow). 0xFF means
-    // the rule accepts multiple kinds (or none); the driver falls back
-    // to its linear inner-while scan for those.
-    single_first_kind_.assign(rules_.size(), 0xFF);
-    anchor_offset_.assign(rules_.size(), 0xFF);
-    anchor_kind_.assign(rules_.size(), 0xFF);
-    anchor_kind2_.assign(rules_.size(), 0xFF);
-    for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
-        std::size_t first_count = 0, second_count = 0, third_count = 0;
-        std::uint8_t first_a = 0xFF, first_b = 0xFF;
-        std::uint8_t second_a = 0xFF, second_b = 0xFF;
-        std::uint8_t third_a = 0xFF, third_b = 0xFF;
-        for (std::size_t k = 0; k < kind_count_; ++k) {
-            if (accepts_table_[ri * kind_count_ + k]) {
-                if (first_count == 0) first_a = static_cast<std::uint8_t>(k);
-                else if (first_count == 1) first_b = static_cast<std::uint8_t>(k);
-                ++first_count;
-            }
-            if (has_second_dispatch_[ri]
-                && second_table_[ri * kind_count_ + k]) {
-                if (second_count == 0) second_a = static_cast<std::uint8_t>(k);
-                else if (second_count == 1) second_b = static_cast<std::uint8_t>(k);
-                ++second_count;
-            }
-            if (has_third_dispatch_[ri]
-                && third_table_[ri * kind_count_ + k]) {
-                if (third_count == 0) third_a = static_cast<std::uint8_t>(k);
-                else if (third_count == 1) third_b = static_cast<std::uint8_t>(k);
-                ++third_count;
-            }
-        }
-        if (first_count == 1) single_first_kind_[ri] = first_a;
-        // Pick the most-narrowed offset for positions_-jump iteration.
-        // Up to 2 kinds: driver merges via 2 cursors.
-        std::size_t best_count = SIZE_MAX;
-        std::uint8_t best_off = 0xFF, best_a = 0xFF, best_b = 0xFF;
-        if (first_count >= 1 && first_count <= 2 && first_count < best_count) {
-            best_count = first_count;
-            best_off = 0;
-            best_a = first_a;
-            best_b = (first_count == 2) ? first_b : 0xFF;
-        }
-        if (has_second_dispatch_[ri] && second_count >= 1 && second_count <= 2
-            && second_count < best_count) {
-            best_count = second_count;
-            best_off = 1;
-            best_a = second_a;
-            best_b = (second_count == 2) ? second_b : 0xFF;
-        }
-        if (has_third_dispatch_[ri] && third_count >= 1 && third_count <= 2
-            && third_count < best_count) {
-            best_count = third_count;
-            best_off = 2;
-            best_a = third_a;
-            best_b = (third_count == 2) ? third_b : 0xFF;
-        }
-        anchor_offset_[ri] = best_off;
-        anchor_kind_[ri] = best_a;
-        anchor_kind2_[ri] = best_b;
-    }
-    // Build per-kind list of bounded rules that care about that kind.
+
+    // Per-kind: which bounded rules care about that kind and at what
+    // lookforward window. Used for dirty-window propagation when a
+    // firing produces this kind.
     caring_offsets_.assign(kind_count_ * 2, 0);
     for (std::size_t k = 0; k < kind_count_; ++k) {
         caring_offsets_[k * 2] = caring_pairs_.size();
-        for (std::size_t bi = 0; bi < bounded_rules_.size(); ++bi) {
-            const std::size_t ri = bounded_rules_[bi];
+        for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
+            if (!dispatch_[ri].bounded) continue;
             if (rule_accepts_anywhere_[ri * kind_count_ + k]) {
                 caring_pairs_.push_back(ri);
-                caring_pairs_.push_back(bounded_rules_lookfwd_[bi]);
+                caring_pairs_.push_back(dispatch_[ri].lookforward);
             }
         }
         caring_offsets_[k * 2 + 1] = caring_pairs_.size();
     }
+}
+
+// Per-block scratch passed into scan_rule_in_block by reference.
+// Bundles the block-level state (mutable masks/counters, dirty windows,
+// scan cursors) so the per-rule scan body doesn't need to capture a
+// forest of locals. Defined out-of-line — only driver.cpp constructs
+// one.
+struct TreeRewriter::BlockScanCtx {
+    Node& node;
+    std::vector<std::size_t>& scan_pos;
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>& dirty_windows;
+    std::array<std::uint64_t, 2>& block_punct_mask;
+    std::array<std::uint32_t, 128>& punct_count;
+    std::array<std::uint64_t, 2>& block_kw_mask;
+    std::array<std::uint32_t, 128>& kw_count;
+    std::vector<std::pair<std::size_t, std::size_t>>& intervals_to_scan;
+    bool use_pos_index;
+    std::size_t parent_kind_idx;
+    bool parent_kind_in_range;
+    bool& any_progress;
+    bool& fired_here;
+};
+
+bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
+    const RuleDispatch& d = dispatch_[ri];
+    // Short-circuit on parent-kind: rule never targets this kind of
+    // parent (e.g. arg-list only fires under ParenGroup).
+    if (ctx.parent_kind_in_range && !d.parent_accept[ctx.parent_kind_idx])
+        return false;
+    const RulePtr& r = rules_[ri];
+    // Leaf-conversion rules already ran in Phase 1 at step() entry.
+    if (r->is_leaf_conversion()) return false;
+
+    Node& node = ctx.node;
+    const std::uint64_t bm_lo = node.children.kind_mask_lo();
+    const std::uint64_t bm_hi = node.children.kind_mask_hi();
+
+    // Block-mask short-circuits: skip wholesale if the block can't
+    // possibly contain a candidate slot for this rule.
+    if (((d.pos[0].kind_mask[0] & bm_lo)
+       | (d.pos[0].kind_mask[1] & bm_hi)) == 0)
+        return false;
+    if (d.pos[0].has_punct_narrow
+        && ((d.pos[0].punct_mask[0] & ctx.block_punct_mask[0])
+          | (d.pos[0].punct_mask[1] & ctx.block_punct_mask[1])) == 0)
+        return false;
+    if (d.has_first_kw_narrow
+        && ((d.first_kw_mask[0] & ctx.block_kw_mask[0])
+          | (d.first_kw_mask[1] & ctx.block_kw_mask[1])) == 0)
+        return false;
+    if (d.pos[2].has_kind_narrow
+        && ((d.pos[2].kind_mask[0] & bm_lo)
+          | (d.pos[2].kind_mask[1] & bm_hi)) == 0)
+        return false;
+    if (d.pos[1].has_kind_narrow
+        && ((d.pos[1].kind_mask[0] & bm_lo)
+          | (d.pos[1].kind_mask[1] & bm_hi)) == 0)
+        return false;
+    if (d.pos[1].has_punct_narrow
+        && ((d.pos[1].punct_mask[0] & ctx.block_punct_mask[0])
+          | (d.pos[1].punct_mask[1] & ctx.block_punct_mask[1])) == 0)
+        return false;
+
+    const std::size_t r_lookfwd = d.lookforward;
+    const bool r_bounded = d.bounded;
+
+    // Fast path: nothing to scan for this rule on this pass. Catches
+    // the dominant case where a rule fully scanned in a previous pass
+    // and no firing has marked it dirty since.
+    {
+        const std::size_t N = node.children.size();
+        const std::size_t lin_lo = r_bounded ? ctx.scan_pos[ri] : 0;
+        if (lin_lo >= N && ctx.dirty_windows[ri].empty()) return false;
+    }
+
+    // Build the list of intervals to scan this pass:
+    //   * The linear-scan tail [scan_pos[ri], N), if any.
+    //   * Each dirty window narrowed to its slice BELOW scan_pos[ri]
+    //     (the rest is covered by the linear tail).
+    // Sort + merge so each child position is visited at most once.
+    ctx.intervals_to_scan.clear();
+    {
+        const std::size_t N = node.children.size();
+        const std::size_t lin_lo = r_bounded ? ctx.scan_pos[ri] : 0;
+        if (lin_lo < N) ctx.intervals_to_scan.push_back({lin_lo, N});
+        auto local_windows = std::move(ctx.dirty_windows[ri]);
+        for (const auto& w : local_windows) {
+            std::size_t wlo = w.first;
+            std::size_t whi = std::min(static_cast<std::size_t>(w.second), N);
+            if (wlo >= ctx.scan_pos[ri]) continue;
+            whi = std::min(whi, ctx.scan_pos[ri]);
+            if (wlo < whi) ctx.intervals_to_scan.push_back({wlo, whi});
+        }
+        std::sort(ctx.intervals_to_scan.begin(), ctx.intervals_to_scan.end());
+        std::size_t w_idx = 0;
+        for (std::size_t k = 0; k < ctx.intervals_to_scan.size(); ++k) {
+            if (w_idx > 0
+                && ctx.intervals_to_scan[k].first <= ctx.intervals_to_scan[w_idx - 1].second) {
+                ctx.intervals_to_scan[w_idx - 1].second =
+                    std::max(ctx.intervals_to_scan[w_idx - 1].second,
+                             ctx.intervals_to_scan[k].second);
+            } else {
+                ctx.intervals_to_scan[w_idx++] = ctx.intervals_to_scan[k];
+            }
+        }
+        ctx.intervals_to_scan.resize(w_idx);
+    }
+
+    std::size_t interval_idx = 0;
+    std::size_t i = ctx.intervals_to_scan.empty() ? 0
+        : ctx.intervals_to_scan[0].first;
+    std::size_t scan_end = ctx.intervals_to_scan.empty() ? 0
+        : ctx.intervals_to_scan[0].second;
+    bool need_restart_zero = false;
+
+    const std::uint8_t* accept_row = d.pos[0].kind_accept.data();
+    const std::uint8_t* second_row = d.pos[1].kind_accept.data();
+    const bool has_second = d.pos[1].has_kind_narrow;
+    const std::uint8_t* second_pid_row = d.pos[1].punct_accept.data();
+    const bool has_second_pid = d.pos[1].has_punct_narrow;
+    const std::uint8_t* first_pid_row = d.pos[0].punct_accept.data();
+    const bool has_first_pid = d.pos[0].has_punct_narrow;
+    const std::uint8_t* first_kw_row = d.first_kw_accept.data();
+    const bool has_first_kw = d.has_first_kw_narrow;
+    const std::uint8_t* third_row = d.pos[2].kind_accept.data();
+    const bool has_third = d.pos[2].has_kind_narrow;
+    const std::uint8_t anchor_off = d.anchor_offset;
+    const std::uint8_t anchor_k1 = d.anchor_kind1;
+    const std::uint8_t anchor_k2 = d.anchor_kind2;
+    const bool use_pos_jump = ctx.use_pos_index && anchor_k1 != 0xFF;
+    const std::vector<std::uint32_t>* pos_a = nullptr;
+    const std::vector<std::uint32_t>* pos_b = nullptr;
+    std::size_t cur_a = 0, cur_b = 0;
+    if (use_pos_jump) {
+        pos_a = &node.children.positions_of(anchor_k1);
+        if (anchor_k2 != 0xFF) {
+            pos_b = &node.children.positions_of(anchor_k2);
+        }
+    }
+
+    const std::uint8_t* kinds = node.children.kinds_data();
+
+    // Block-mask incremental maintenance for punct/kw — bm_inc on
+    // insert, bm_dec on consume. The kind_mask is maintained by
+    // ChildList itself, so we don't touch it here.
+    auto bm_inc = [&](const Node& n) {
+        if (n.kind == NodeKind::TokenPunct) {
+            const auto pid = static_cast<std::size_t>(n.punct_id);
+            if (pid < 128 && ++ctx.punct_count[pid] == 1)
+                ctx.block_punct_mask[pid >= 64 ? 1 : 0] |= (1ULL << (pid & 63));
+        }
+        if (n.kind == NodeKind::TokenKw) {
+            const auto kid = static_cast<std::size_t>(n.keyword_id);
+            if (kid < 128 && ++ctx.kw_count[kid] == 1)
+                ctx.block_kw_mask[kid >= 64 ? 1 : 0] |= (1ULL << (kid & 63));
+        }
+    };
+    auto bm_dec = [&](const Node& n) {
+        if (n.kind == NodeKind::TokenPunct) {
+            const auto pid = static_cast<std::size_t>(n.punct_id);
+            if (pid < 128 && ctx.punct_count[pid] > 0 && --ctx.punct_count[pid] == 0)
+                ctx.block_punct_mask[pid >= 64 ? 1 : 0] &= ~(1ULL << (pid & 63));
+        }
+        if (n.kind == NodeKind::TokenKw) {
+            const auto kid = static_cast<std::size_t>(n.keyword_id);
+            if (kid < 128 && ctx.kw_count[kid] > 0 && --ctx.kw_count[kid] == 0)
+                ctx.block_kw_mask[kid >= 64 ? 1 : 0] &= ~(1ULL << (kid & 63));
+        }
+    };
+
+    for (; interval_idx < ctx.intervals_to_scan.size() && !need_restart_zero;
+         ++interval_idx) {
+        i = ctx.intervals_to_scan[interval_idx].first;
+        scan_end = ctx.intervals_to_scan[interval_idx].second;
+        if (use_pos_jump) {
+            const std::uint32_t need0 =
+                static_cast<std::uint32_t>(i + anchor_off);
+            cur_a = static_cast<std::size_t>(
+                std::lower_bound(pos_a->begin(), pos_a->end(), need0)
+                - pos_a->begin());
+            if (pos_b) {
+                cur_b = static_cast<std::size_t>(
+                    std::lower_bound(pos_b->begin(), pos_b->end(), need0)
+                    - pos_b->begin());
+            }
+        }
+        while (i < scan_end) {
+            ++inner_iters;
+            ++per_rule_iters[ri];
+            // Fast-path: jump from one positions_[K] entry to the next
+            // instead of skip-walking every child. With 2-kind anchor,
+            // merge two cursors picking the smaller.
+            if (use_pos_jump) {
+                const std::uint32_t need =
+                    static_cast<std::uint32_t>(i + anchor_off);
+                while (cur_a < pos_a->size()
+                       && (*pos_a)[cur_a] < need) ++cur_a;
+                while (pos_b && cur_b < pos_b->size()
+                       && (*pos_b)[cur_b] < need) ++cur_b;
+                const bool has_a = cur_a < pos_a->size();
+                const bool has_b = pos_b && cur_b < pos_b->size();
+                if (!has_a && !has_b) break;
+                std::size_t anchor_pos;
+                bool from_a;
+                if (has_a && (!has_b || (*pos_a)[cur_a] <= (*pos_b)[cur_b])) {
+                    anchor_pos = (*pos_a)[cur_a];
+                    from_a = true;
+                } else {
+                    anchor_pos = (*pos_b)[cur_b];
+                    from_a = false;
+                }
+                if (anchor_off == 0) {
+                    i = anchor_pos;
+                } else {
+                    // Walk backwards from anchor_pos by anchor_off
+                    // alive slots to find the rule's start position.
+                    std::size_t steps = anchor_off;
+                    std::size_t cur = anchor_pos;
+                    bool ok = true;
+                    while (steps > 0) {
+                        if (cur == 0) { ok = false; break; }
+                        --cur;
+                        if (kinds[cur] < kind_count_) --steps;
+                    }
+                    if (!ok || cur < i) {
+                        if (from_a) ++cur_a; else ++cur_b;
+                        continue;
+                    }
+                    i = cur;
+                }
+            }
+            // Fast-path kind dispatch via shadow `kinds` array.
+            const std::size_t kind_idx = kinds[i];
+            if (kind_idx >= kind_count_) {  // null tombstone
+                ++i;
+                continue;
+            }
+            if (!accept_row[kind_idx]) {
+                ++i;
+                continue;
+            }
+            const Node* ch = node.children[i].get();
+            if (has_first_pid && ch->kind == NodeKind::TokenPunct) {
+                const auto pid = static_cast<std::size_t>(ch->punct_id);
+                if (pid < 128 && !first_pid_row[pid]) {
+                    ++i;
+                    continue;
+                }
+            }
+            if (has_first_kw && ch->kind == NodeKind::TokenKw) {
+                const auto kid = static_cast<std::size_t>(ch->keyword_id);
+                if (kid < 128 && !first_kw_row[kid]) {
+                    ++i;
+                    continue;
+                }
+            }
+            if (has_second) {
+                // Tombstone-aware kind-dispatch: look up the ALIVE 2nd
+                // sibling (skipping tombstones) before checking the
+                // rule's accept set.
+                const std::size_t a1 = rules::index_alive_offset(node, i, 1);
+                if (a1 == static_cast<std::size_t>(-1)) {
+                    ++i;
+                    continue;
+                }
+                const std::size_t k1 = kinds[a1];
+                if (k1 < kind_count_ && !second_row[k1]) {
+                    ++i;
+                    continue;
+                }
+                const Node* ch1 = (k1 < kind_count_) ? node.children[a1].get() : nullptr;
+                if (ch1 && k1 < kind_count_
+                    && has_second_pid
+                    && ch1->kind == NodeKind::TokenPunct) {
+                    const auto pid = static_cast<std::size_t>(ch1->punct_id);
+                    if (pid < 128 && !second_pid_row[pid]) {
+                        ++i;
+                        continue;
+                    }
+                }
+            }
+            if (has_third) {
+                const std::size_t a2 = rules::index_alive_offset(node, i, 2);
+                if (a2 == static_cast<std::size_t>(-1)) {
+                    ++i;
+                    continue;
+                }
+                const std::size_t k2 = kinds[a2];
+                if (k2 < kind_count_ && !third_row[k2]) {
+                    ++i;
+                    continue;
+                }
+                const Node* ch2 = (k2 < kind_count_) ? node.children[a2].get() : nullptr;
+                if (ch2 && k2 < kind_count_
+                    && d.pos[2].has_punct_narrow
+                    && ch2->kind == NodeKind::TokenPunct) {
+                    const auto pid = static_cast<std::size_t>(ch2->punct_id);
+                    if (pid < 128 && !d.pos[2].punct_accept[pid]) {
+                        ++i;
+                        continue;
+                    }
+                }
+            }
+            ++apply_calls;
+            ++per_rule_apply_calls[ri];
+            RuleResult res = r->apply(node, i);
+            if (!res.replacement) {
+                ++i;
+                continue;
+            }
+#ifndef NDEBUG
+            // Narrowing-consistency check: when a rule fires, its own
+            // declared dispatch filters must have accepted the start
+            // position. A drift between `apply()` and the `accepts_*`
+            // overrides is a silent bug otherwise — the wholesale-mask
+            // short-circuit would skip blocks where the rule actually
+            // can match.
+            {
+                const std::size_t kk = kinds[i];
+                assert(kk < kind_count_ && "fire at dead slot");
+                assert(r->accepts_first_kind(static_cast<NodeKind>(kk))
+                       && "fire at position whose first-kind isn't accepted");
+                const Node* fch = node.children[i].get();
+                if (fch && fch->kind == NodeKind::TokenKw) {
+                    assert(r->accepts_first_keyword_id(fch->keyword_id)
+                           && "fire on TokenKw whose kw_id isn't accepted");
+                }
+                if (fch && fch->kind == NodeKind::TokenPunct) {
+                    assert(r->accepts_first_punct_id(fch->punct_id)
+                           && "fire on TokenPunct whose punct_id isn't accepted");
+                }
+                if (ctx.parent_kind_in_range) {
+                    assert(r->accepts_parent_kind(node.kind)
+                           && "fire under parent kind that isn't accepted");
+                }
+            }
+#endif
+            // Decrement punct/kw counts for consumed children
+            // (kind mask is maintained by ChildList itself).
+            for (std::size_t cj = 0; cj < res.consumed; ++cj) {
+                if (node.children[i + cj])
+                    bm_dec(*node.children[i + cj]);
+            }
+            node.children[i] = std::move(res.replacement);
+            node.children.refresh_kind(i);
+            if (res.consumed > 1) {
+                node.children.erase_tomb_range(i + 1, i + res.consumed);
+            }
+            if (res.trailing) {
+                if (res.consumed >= 2 && i + 1 < node.children.size()
+                    && !node.children[i + 1]) {
+                    node.children[i + 1] = std::move(res.trailing);
+                    node.children.refresh_kind(i + 1);
+                } else {
+                    node.children.insert(node.children.begin() + i + 1,
+                                         std::move(res.trailing));
+                }
+            }
+            kinds = node.children.kinds_data();
+            if (node.children[i]) bm_inc(*node.children[i]);
+            if (res.trailing && i + 1 < node.children.size()
+                && node.children[i + 1]) {
+                bm_inc(*node.children[i + 1]);
+            }
+            ++total_applications;
+            ++per_rule_firings[ri];
+            ctx.any_progress = true;
+            ctx.fired_here = true;
+            // Fold the freshly-installed subtree(s) so their inner
+            // structure is folded before any higher-level rule looks
+            // at them. Only needed for "raw container" rules (block /
+            // paren-group / bracket-group) whose product wraps still-
+            // unfolded tokens. For every other rule the replacement's
+            // children were already folded at the parent level before
+            // being moved in.
+            if (r->produces_raw_container()) {
+                if (node.children[i]) step(*node.children[i]);
+                if (res.trailing && i + 1 < node.children.size()
+                    && node.children[i + 1]) {
+                    step(*node.children[i + 1]);
+                }
+            }
+            // Determine the firing's product kinds for propagate +
+            // restart-skip decisions.
+            std::size_t new_kind_idx = kind_count_;
+            std::size_t trail_kind_idx = kind_count_;
+            if (node.children[i]) {
+                new_kind_idx = static_cast<std::size_t>(node.children[i]->kind);
+            }
+            if (res.trailing && i + 1 < node.children.size()
+                && node.children[i + 1]) {
+                trail_kind_idx = static_cast<std::size_t>(node.children[i + 1]->kind);
+            }
+            const std::uint32_t fc = static_cast<std::uint32_t>(res.consumed);
+            // Unified pull-back: every cross-rule propagation goes
+            // through dirty_windows. Linear tail [scan_pos[rj], N) of
+            // each caring rule rj handles whatever sits at or above
+            // scan_pos[rj] naturally; we only need a narrow re-scan
+            // window for [floor, min(scan_pos[rj], i+fc)).
+            //
+            // Rules peek with alive-aware offsets, so a firing at raw
+            // `i` can affect a start position at raw `p` where the
+            // alive distance from `p` to `i` is at most F — the raw
+            // distance may be larger when tombstones sit in between.
+            // walk_back_alive accounts for that.
+            auto propagate = [&](std::size_t kind_idx) {
+                if (kind_idx >= kind_count_) return;
+                const std::size_t start = caring_offsets_[kind_idx * 2];
+                const std::size_t end = caring_offsets_[kind_idx * 2 + 1];
+                for (std::size_t p = start; p < end; p += 2) {
+                    const std::size_t rj = caring_pairs_[p];
+                    if (rj == ri) continue;
+                    const std::size_t f = caring_pairs_[p + 1];
+                    const std::size_t floor = rules::walk_back_alive(node, i, f);
+                    const std::size_t hi = std::min(
+                        static_cast<std::size_t>(ctx.scan_pos[rj]),
+                        static_cast<std::size_t>(i + fc));
+                    if (floor < hi) {
+                        ctx.dirty_windows[rj].push_back({
+                            static_cast<std::uint32_t>(floor),
+                            static_cast<std::uint32_t>(hi)});
+                    }
+                }
+            };
+            propagate(new_kind_idx);
+            if (trail_kind_idx != new_kind_idx) propagate(trail_kind_idx);
+            if (r_bounded) {
+                // If the replacement kind can re-match THIS rule's
+                // first-kind set (i.e. left-associative behaviour —
+                // binary-op chains `a+b+c`, member-access `a.b.c`,
+                // …), keep the cursor near `i` so we can re-fire.
+                // Otherwise the firing is "monotone": advance past it
+                // to avoid re-scanning consumed positions.
+                const bool re_match = (new_kind_idx < kind_count_
+                                       && d.pos[0].kind_accept[new_kind_idx]);
+                // In MINI-SCAN we're processing a dirty window that
+                // sits BELOW scan_pos[ri] — don't yank scan_pos
+                // backward (that would replay the [i+1, N) tail);
+                // push a fresh dirty window instead.
+                if (ctx.scan_pos[ri] > i) {
+                    if (re_match) {
+                        const std::size_t floor =
+                            (i > r_lookfwd) ? i - r_lookfwd : 0;
+                        ctx.dirty_windows[ri].push_back({
+                            static_cast<std::uint32_t>(floor),
+                            static_cast<std::uint32_t>(i + fc)});
+                    }
+                } else {
+                    if (re_match) {
+                        ctx.scan_pos[ri] = (i > r_lookfwd) ? i - r_lookfwd : 0;
+                    } else {
+                        ctx.scan_pos[ri] = i + 1;
+                    }
+                }
+            }
+            // Restart-skipping: if the firing's product kinds can't
+            // match ANY higher-priority rule, stay in this rule and
+            // continue inner-while at the pulled-back position. Saves
+            // the per-firing pass-through of higher-priority rules.
+            std::size_t restart_to = rules_.size();
+            if (node.children[i]) {
+                const auto k = static_cast<std::size_t>(node.children[i]->kind);
+                if (k < kind_count_) {
+                    restart_to = std::min(restart_to,
+                        min_higher_prio_for_kind_[ri * kind_count_ + k]);
+                }
+            }
+            if (res.trailing && i + 1 < node.children.size()
+                && node.children[i + 1]) {
+                const auto k = static_cast<std::size_t>(node.children[i + 1]->kind);
+                if (k < kind_count_) {
+                    restart_to = std::min(restart_to,
+                        min_higher_prio_for_kind_[ri * kind_count_ + k]);
+                }
+            }
+            if (restart_to >= ri) {
+                const std::size_t old_i = i;
+                if (r_bounded) {
+                    i = (i > r_lookfwd) ? i - r_lookfwd : 0;
+                } else {
+                    i = 0;
+                }
+                // When restart-skip rewinds `i` (re-match — `i`
+                // dropped below the firing position), the anchor
+                // cursors are now sitting PAST the rewound target.
+                // Natural advancement only moves them forward, so
+                // we'd skip the re-match candidates. Re-anchor via
+                // binary search ONLY in that case.
+                if (use_pos_jump && i < old_i) {
+                    const std::uint32_t need =
+                        static_cast<std::uint32_t>(i + anchor_off);
+                    cur_a = static_cast<std::size_t>(
+                        std::lower_bound(pos_a->begin(), pos_a->end(), need)
+                        - pos_a->begin());
+                    if (pos_b) {
+                        cur_b = static_cast<std::size_t>(
+                            std::lower_bound(pos_b->begin(), pos_b->end(), need)
+                            - pos_b->begin());
+                    }
+                }
+                continue;
+            }
+            need_restart_zero = true;
+            break;
+        }
+    }
+    if (need_restart_zero) return true;
+    if (r_bounded) {
+        // Scan reached scan_end on every interval without a
+        // restart-zero break — advance the cursor to N so the next
+        // outer pass starts in "dirty-windows only" mode for this rule.
+        ctx.scan_pos[ri] = node.children.size();
+    }
+    return false;
 }
 
 bool TreeRewriter::step(Node& node) {
@@ -234,18 +698,16 @@ bool TreeRewriter::step(Node& node) {
         // Defensive: a buggy rule may have move()'d a child into a
         // staging container, then returned `{}` on a later validation
         // failure — leaving a null unique_ptr in our children list.
-        // Skip it rather than dereferencing null. Tests will catch the
-        // raw-token leakage; we just don't want to crash.
         if (!c) continue;
         if (step(*c)) changed = true;
     }
     // Phase 1: leaf-conversion sweep. For rules tagged
     // `is_leaf_conversion()` (TokenIntLit → IntegerLit, TokenId →
     // NameRef, …), firing at position i only refines `children[i]`
-    // without changing the shape of the surrounding tree — so we
-    // can fire on every match in a single linear pass with no
-    // restarts. This collapses the dominant cost of 100K-entry
-    // initializer lists from O(N²) to O(N).
+    // without changing the shape of the surrounding tree — so we can
+    // fire on every match in a single linear pass with no restarts.
+    // This collapses the dominant cost of 100K-entry initializer lists
+    // from O(N²) to O(N).
     for (const RulePtr& r : rules_) {
         if (!r->is_leaf_conversion()) continue;
         for (std::size_t i = 0; i < node.children.size(); ++i) {
@@ -258,623 +720,67 @@ bool TreeRewriter::step(Node& node) {
             changed = true;
         }
     }
-    // Level-local priority-first fixpoint. The OLD driver did "fire one
-    // rule, return all the way to root, re-walk" — that's O(N²) for N
-    // tokens because each leaf-conversion forces a full tree walk.
-    //
-    // The new contract: within ONE call to step(node), we run a
-    // level-local fixpoint at `node`. Rules iterate priority-first;
-    // when a rule fires we restart the rule scan from the top
-    // (priority-first within this level is preserved). When a rule's
-    // replacement is a fresh compound subtree, we immediately step()
-    // into it so its inner structure is folded BEFORE any other rule
-    // at this level looks at it — without that, e.g. bracket-group
-    // would create an inner BG whose leaves never get folded (no
-    // step() ever called on it because it didn't exist at the time
-    // of the parent's children-descent pass).
-    //
-    // The OUTER fixpoint in run() now only re-runs step(root) when
-    // CROSS-level effects propagate (a rule at this level made
-    // something newly possible up the tree). Most realistic parses
-    // settle in a small constant number of outer passes.
+    // Level-local priority-first fixpoint. Within ONE call to
+    // step(node), rules iterate priority-first; when a rule fires we
+    // restart the rule scan from the top (priority-first within this
+    // level is preserved). The OUTER fixpoint in run() now only
+    // re-runs step(root) when CROSS-level effects propagate.
     bool fired_here = false;
-    // Per-rule scan cursors. For bounded rules, `scan_pos[R]` is the
-    // leftmost position we still need to (re-)check for rule R.
-    // Cursor advances as we scan without firing, and gets pulled
-    // BACK if a firing at position j brings R's input window at
-    // some earlier position p < scan_pos[R] back into play (i.e.,
-    // p + F_R >= j ⇒ p >= j - F_R). For unbounded rules we keep
-    // scan_pos at 0 — they always re-scan everything.
+    // Per-rule scan cursor: forward-only. Pull-back is handled by
+    // dirty_windows entirely.
     std::vector<std::size_t> scan_pos(rules_.size(), 0);
-    // Per-rule dirty-window list. Each entry is a (lo, hi) raw-index
-    // pair; a fresh firing at position p of consume k records
-    // (p - F_R, p + k) for every caring rule R, so R can re-check
-    // ONLY that narrow window next pass instead of [min_pull_back, N).
-    // That's what keeps the per-firing rescan cost at O(F) and breaks
-    // the outer_passes × N quadratic for non-firing rules.
+    // Per-rule narrow re-scan windows pushed by cross-rule propagation
+    // and the rule's own re-match self-update.
     std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>
         dirty_windows(rules_.size());
-
-    // Block-level kind mask. Bit k set iff at least one child has
-    // kind k. Used in the outer for-loop to skip rules whose
-    // accepts_first_kind() set doesn't intersect the block's current
-    // kinds at all. Two uint64_t cover 128 NodeKind values.
-    // Counts are needed so we can clear a bit when the last
-    // occurrence of a kind is consumed.
-    // Block-level kind mask comes straight from the ChildList — it's
+    // Block-level kind_mask comes straight from the ChildList — it's
     // maintained as an invariant on every mutation, so we no longer
-    // need to recompute it per step() call.
-    auto block_mask_lo = [&]() { return node.children.kind_mask_lo(); };
-    auto block_mask_hi = [&]() { return node.children.kind_mask_hi(); };
-    // Punctuator-id and keyword-id masks are computed once at step()
-    // entry. They change rarely enough across a single fixpoint pass
-    // that the cost of incremental maintenance isn't worth it; we
-    // recompute on demand if any firing affects a TokenPunct/TokenKw.
+    // need to recompute it per step() call. Punct/kw masks are kept
+    // here and updated incrementally via bm_inc/bm_dec inside the
+    // per-rule scan.
     std::array<std::uint64_t, 2> block_punct_mask{0, 0};
     std::array<std::uint32_t, 128> punct_count{};
     std::array<std::uint64_t, 2> block_kw_mask{0, 0};
     std::array<std::uint32_t, 128> kw_count{};
-    auto bm_inc = [&](const Node& n) {
-        if (n.kind == NodeKind::TokenPunct) {
-            const auto pid = static_cast<std::size_t>(n.punct_id);
+    for (const auto& c : node.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::TokenPunct) {
+            const auto pid = static_cast<std::size_t>(c->punct_id);
             if (pid < 128 && ++punct_count[pid] == 1)
                 block_punct_mask[pid >= 64 ? 1 : 0] |= (1ULL << (pid & 63));
         }
-        if (n.kind == NodeKind::TokenKw) {
-            const auto kid = static_cast<std::size_t>(n.keyword_id);
+        if (c->kind == NodeKind::TokenKw) {
+            const auto kid = static_cast<std::size_t>(c->keyword_id);
             if (kid < 128 && ++kw_count[kid] == 1)
                 block_kw_mask[kid >= 64 ? 1 : 0] |= (1ULL << (kid & 63));
         }
-    };
-    auto bm_dec = [&](const Node& n) {
-        if (n.kind == NodeKind::TokenPunct) {
-            const auto pid = static_cast<std::size_t>(n.punct_id);
-            if (pid < 128 && punct_count[pid] > 0 && --punct_count[pid] == 0)
-                block_punct_mask[pid >= 64 ? 1 : 0] &= ~(1ULL << (pid & 63));
-        }
-        if (n.kind == NodeKind::TokenKw) {
-            const auto kid = static_cast<std::size_t>(n.keyword_id);
-            if (kid < 128 && kw_count[kid] > 0 && --kw_count[kid] == 0)
-                block_kw_mask[kid >= 64 ? 1 : 0] &= ~(1ULL << (kid & 63));
-        }
-    };
-    for (const auto& c : node.children) {
-        if (c) bm_inc(*c);
     }
-    const std::uint8_t* kinds = node.children.kinds_data();
-    // Build positions_[K] index for this step so narrow-first-kind rules
-    // can jump directly to candidate positions instead of skip-walking
-    // every child. Pays off once the block has > ~64 children; below
-    // that, the linear scan's lower constant factor wins.
-    const bool use_pos_index = node.children.size() > 64;
+    // Build positions_[K] index for this step so narrow-first-kind
+    // rules can jump directly to candidate positions instead of skip-
+    // walking every child. Pays off once the block has > ~64 children.
+    const bool use_pos_index = node.children.size() > kPositionsIndexMinChildren;
     if (use_pos_index) node.children.build_positions_index();
-
-    // Parent-kind dispatch: cache parent's kind index once so the
-    // per-rule check is a single table lookup.
     const auto parent_kind_idx = static_cast<std::size_t>(node.kind);
     const bool parent_kind_in_range = parent_kind_idx < kind_count_;
+    // Hoisted scratch — saves a vector allocation per (outer_pass ×
+    // active_rule).
+    std::vector<std::pair<std::size_t, std::size_t>> intervals_to_scan;
+    intervals_to_scan.reserve(kIntervalsScratchReserve);
 
     bool any_progress = true;
     std::size_t local_passes = 0;
-    // Hoisted scratch buffer for the per-rule scan-interval list — saves
-    // a vector allocation per (outer_pass × active_rule).
-    std::vector<std::pair<std::size_t, std::size_t>> intervals_to_scan;
-    intervals_to_scan.reserve(8);
+    BlockScanCtx ctx{
+        node, scan_pos, dirty_windows,
+        block_punct_mask, punct_count, block_kw_mask, kw_count,
+        intervals_to_scan, use_pos_index, parent_kind_idx, parent_kind_in_range,
+        any_progress, fired_here};
     while (any_progress) {
         any_progress = false;
         ++outer_passes;
         ++local_passes;
         for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
-            // Short-circuit on parent-kind: rule never targets this
-            // kind of parent (e.g. arg-list only fires under ParenGroup).
-            if (parent_kind_in_range
-                && !parent_table_[ri * kind_count_ + parent_kind_idx]) {
-                continue;
-            }
-            const RulePtr& r = rules_[ri];
-            // Leaf-conversion rules already ran in Phase 1 above. Their
-            // contract guarantees no new matches can appear during the
-            // fixpoint (since they only refine same-position tokens that
-            // don't get re-emitted by other rules at this level). Skip.
-            if (r->is_leaf_conversion()) continue;
-            // Short-circuit: rule has no candidates in this block.
-            const std::uint64_t rm0 = rule_mask_[ri * 2 + 0];
-            const std::uint64_t rm1 = rule_mask_[ri * 2 + 1];
-            if (((rm0 & block_mask_lo()) | (rm1 & block_mask_hi())) == 0) {
-                continue;
-            }
-            // If the rule narrows its first-position punctuator set,
-            // the block must contain at least one TokenPunct whose
-            // punct_id is in that set — else the rule cannot fire.
-            if (has_first_punct_dispatch_[ri]) {
-                const std::uint64_t pm0 = rule_first_punct_mask_[ri * 2 + 0];
-                const std::uint64_t pm1 = rule_first_punct_mask_[ri * 2 + 1];
-                if (((pm0 & block_punct_mask[0]) | (pm1 & block_punct_mask[1])) == 0)
-                    continue;
-            }
-            if (has_first_kw_dispatch_[ri]) {
-                const std::uint64_t km0 = rule_first_kw_mask_[ri * 2 + 0];
-                const std::uint64_t km1 = rule_first_kw_mask_[ri * 2 + 1];
-                if (((km0 & block_kw_mask[0]) | (km1 & block_kw_mask[1])) == 0)
-                    continue;
-            }
-            if (third_required_[ri]) {
-                const std::uint64_t tm0 = rule_third_mask_[ri * 2 + 0];
-                const std::uint64_t tm1 = rule_third_mask_[ri * 2 + 1];
-                if (((tm0 & block_mask_lo()) | (tm1 & block_mask_hi())) == 0)
-                    continue;
-            }
-            // Rule narrows the SECOND-position kind: skip if block has
-            // no child of any accepted second-position kind.
-            if (second_required_[ri]) {
-                const std::uint64_t sm0 = rule_second_mask_[ri * 2 + 0];
-                const std::uint64_t sm1 = rule_second_mask_[ri * 2 + 1];
-                if (((sm0 & block_mask_lo()) | (sm1 & block_mask_hi())) == 0)
-                    continue;
-            }
-            // Rule narrows the SECOND-position punctuator id (e.g.
-            // qualified-name on `::`, pack-expansion on `...`): skip
-            // if the block has no TokenPunct with any of those ids.
-            if (second_punct_required_[ri]) {
-                const std::uint64_t spm0 = rule_second_punct_mask_[ri * 2 + 0];
-                const std::uint64_t spm1 = rule_second_punct_mask_[ri * 2 + 1];
-                if (((spm0 & block_punct_mask[0]) | (spm1 & block_punct_mask[1])) == 0)
-                    continue;
-            }
-            const std::size_t r_lookfwd = r->lookforward();
-            const bool r_bounded = (r_lookfwd != static_cast<std::size_t>(-1));
-            // Fast path: nothing to scan for this rule on this pass.
-            // Catches the dominant case where a rule fully scanned in a
-            // previous pass and no firing has marked it dirty since.
-            {
-                const std::size_t N = node.children.size();
-                const std::size_t lin_lo = r_bounded ? scan_pos[ri] : 0;
-                if (lin_lo >= N && dirty_windows[ri].empty()) {
-                    continue;  // skip this rule entirely
-                }
-            }
-            // Build the list of intervals to scan this pass:
-            //   * The linear-scan tail [scan_pos[ri], N), if any.
-            //   * Each dirty window narrowed to its slice BELOW
-            //     scan_pos[ri] (the rest is covered by the linear tail).
-            // Sort + merge so each child position is visited at most once.
-            intervals_to_scan.clear();
-            {
-                const std::size_t N = node.children.size();
-                const std::size_t lin_lo = r_bounded ? scan_pos[ri] : 0;
-                if (lin_lo < N) intervals_to_scan.push_back({lin_lo, N});
-                auto local_windows = std::move(dirty_windows[ri]);
-                for (const auto& w : local_windows) {
-                    std::size_t wlo = w.first;
-                    std::size_t whi = std::min(static_cast<std::size_t>(w.second), N);
-                    if (wlo >= scan_pos[ri]) continue;  // covered by linear tail
-                    whi = std::min(whi, scan_pos[ri]);
-                    if (wlo < whi) intervals_to_scan.push_back({wlo, whi});
-                }
-                std::sort(intervals_to_scan.begin(), intervals_to_scan.end());
-                std::size_t w_idx = 0;
-                for (std::size_t k = 0; k < intervals_to_scan.size(); ++k) {
-                    if (w_idx > 0
-                        && intervals_to_scan[k].first <= intervals_to_scan[w_idx - 1].second) {
-                        intervals_to_scan[w_idx - 1].second =
-                            std::max(intervals_to_scan[w_idx - 1].second,
-                                     intervals_to_scan[k].second);
-                    } else {
-                        intervals_to_scan[w_idx++] = intervals_to_scan[k];
-                    }
-                }
-                intervals_to_scan.resize(w_idx);
-            }
-            std::size_t interval_idx = 0;
-            std::size_t i = intervals_to_scan.empty() ? 0
-                : intervals_to_scan[0].first;
-            std::size_t scan_end = intervals_to_scan.empty() ? 0
-                : intervals_to_scan[0].second;
-            bool fired_in_rule = false;
-            bool need_restart_zero = false;
-            const std::uint8_t* accept_row =
-                accepts_table_.data() + ri * kind_count_;
-            const std::uint8_t* second_row =
-                second_table_.data() + ri * kind_count_;
-            const bool has_second = has_second_dispatch_[ri] != 0;
-            const std::uint8_t* second_pid_row =
-                second_punct_table_.data() + ri * 128;
-            const bool has_second_pid =
-                has_second_punct_dispatch_[ri] != 0;
-            const std::uint8_t* first_pid_row =
-                first_punct_table_.data() + ri * 128;
-            const bool has_first_pid =
-                has_first_punct_dispatch_[ri] != 0;
-            const std::uint8_t* first_kw_row =
-                first_kw_table_.data() + ri * 128;
-            const bool has_first_kw =
-                has_first_kw_dispatch_[ri] != 0;
-            const std::uint8_t* third_row =
-                third_table_.data() + ri * kind_count_;
-            const bool has_third = has_third_dispatch_[ri] != 0;
-            const std::uint8_t anchor_off = anchor_offset_[ri];
-            const std::uint8_t anchor_k1 = anchor_kind_[ri];
-            const std::uint8_t anchor_k2 = anchor_kind2_[ri];
-            const bool use_pos_jump = use_pos_index && anchor_k1 != 0xFF;
-            const std::vector<std::uint32_t>* pos_a = nullptr;
-            const std::vector<std::uint32_t>* pos_b = nullptr;
-            std::size_t cur_a = 0, cur_b = 0;
-            if (use_pos_jump) {
-                pos_a = &node.children.positions_of(anchor_k1);
-                if (anchor_k2 != 0xFF) {
-                    pos_b = &node.children.positions_of(anchor_k2);
-                }
-            }
-            for (; interval_idx < intervals_to_scan.size() && !need_restart_zero;
-                 ++interval_idx) {
-                i = intervals_to_scan[interval_idx].first;
-                scan_end = intervals_to_scan[interval_idx].second;
-                if (use_pos_jump) {
-                    const std::uint32_t need0 =
-                        static_cast<std::uint32_t>(i + anchor_off);
-                    cur_a = static_cast<std::size_t>(
-                        std::lower_bound(pos_a->begin(), pos_a->end(), need0)
-                        - pos_a->begin());
-                    if (pos_b) {
-                        cur_b = static_cast<std::size_t>(
-                            std::lower_bound(pos_b->begin(), pos_b->end(), need0)
-                            - pos_b->begin());
-                    }
-                }
-            while (i < scan_end) {
-                ++inner_iters;
-                ++per_rule_iters[ri];
-                // Fast-path: jump from one positions_[K] entry to the
-                // next instead of skip-walking every child. With 2-kind
-                // anchor, merge two cursors picking the smaller.
-                if (use_pos_jump) {
-                    const std::uint32_t need =
-                        static_cast<std::uint32_t>(i + anchor_off);
-                    while (cur_a < pos_a->size()
-                           && (*pos_a)[cur_a] < need) ++cur_a;
-                    while (pos_b && cur_b < pos_b->size()
-                           && (*pos_b)[cur_b] < need) ++cur_b;
-                    const bool has_a = cur_a < pos_a->size();
-                    const bool has_b = pos_b && cur_b < pos_b->size();
-                    if (!has_a && !has_b) break;
-                    std::size_t anchor_pos;
-                    bool from_a;
-                    if (has_a && (!has_b || (*pos_a)[cur_a] <= (*pos_b)[cur_b])) {
-                        anchor_pos = (*pos_a)[cur_a];
-                        from_a = true;
-                    } else {
-                        anchor_pos = (*pos_b)[cur_b];
-                        from_a = false;
-                    }
-                    if (anchor_off == 0) {
-                        i = anchor_pos;
-                    } else {
-                        // Walk backwards from anchor_pos by anchor_off
-                        // alive slots to find the rule's start position.
-                        std::size_t steps = anchor_off;
-                        std::size_t cur = anchor_pos;
-                        bool ok = true;
-                        while (steps > 0) {
-                            if (cur == 0) { ok = false; break; }
-                            --cur;
-                            if (kinds[cur] < kind_count_) --steps;
-                        }
-                        if (!ok || cur < i) {
-                            if (from_a) ++cur_a; else ++cur_b;
-                            continue;
-                        }
-                        i = cur;
-                    }
-                }
-                // Fast-path kind dispatch via shadow `kinds` array.
-                // Bypasses the unique_ptr dereference (3 cache lines)
-                // when the first-position kind is already rejected.
-                const std::size_t kind_idx = kinds[i];
-                if (kind_idx >= kind_count_) {  // null tombstone
-                    ++i;
-                    continue;
-                }
-                if (!accept_row[kind_idx]) {
-                    ++i;
-                    continue;
-                }
-                const Node* ch = node.children[i].get();
-                {
-                    // First-position punct-id / keyword-id narrowing.
-                    if (has_first_pid && ch->kind == NodeKind::TokenPunct) {
-                        const auto pid =
-                            static_cast<std::size_t>(ch->punct_id);
-                        if (pid < 128 && !first_pid_row[pid]) {
-                            ++i;
-                            continue;
-                        }
-                    }
-                    if (has_first_kw && ch->kind == NodeKind::TokenKw) {
-                        const auto kid =
-                            static_cast<std::size_t>(ch->keyword_id);
-                        if (kid < 128 && !first_kw_row[kid]) {
-                            ++i;
-                            continue;
-                        }
-                    }
-                    if (has_second) {
-                        // Tombstone-aware kind-dispatch: look up the
-                        // ALIVE 2nd sibling (skipping tombstones)
-                        // before checking the rule's accept set.
-                        const std::size_t a1 = rules::index_alive_offset(
-                            node, i, 1);
-                        if (a1 == static_cast<std::size_t>(-1)) {
-                            ++i;
-                            continue;
-                        }
-                        const std::size_t k1 = kinds[a1];
-                        if (k1 < kind_count_ && !second_row[k1]) {
-                            ++i;
-                            continue;
-                        }
-                        const Node* ch1 = (k1 < kind_count_) ? node.children[a1].get() : nullptr;
-                        if (ch1 && k1 < kind_count_) {
-                            // Further narrow: when the 2nd-position
-                            // child is a TokenPunct and the rule has
-                            // a punct-id mask, only allow positions
-                            // whose punct_id is in the mask.
-                            if (has_second_pid
-                                && ch1->kind == NodeKind::TokenPunct) {
-                                const auto pid =
-                                    static_cast<std::size_t>(ch1->punct_id);
-                                if (pid < 128 && !second_pid_row[pid]) {
-                                    ++i;
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                    if (has_third) {
-                        // Tombstone-aware 3rd-position dispatch.
-                        const std::size_t a2 = rules::index_alive_offset(
-                            node, i, 2);
-                        if (a2 == static_cast<std::size_t>(-1)) {
-                            ++i;
-                            continue;
-                        }
-                        const std::size_t k2 = kinds[a2];
-                        if (k2 < kind_count_ && !third_row[k2]) {
-                            ++i;
-                            continue;
-                        }
-                        const Node* ch2 = (k2 < kind_count_) ? node.children[a2].get() : nullptr;
-                        if (ch2 && k2 < kind_count_) {
-                            if (has_third_punct_dispatch_[ri]
-                                && ch2->kind == NodeKind::TokenPunct) {
-                                const auto pid =
-                                    static_cast<std::size_t>(ch2->punct_id);
-                                if (pid < 128
-                                    && !third_punct_table_[ri * 128 + pid]) {
-                                    ++i;
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-                ++apply_calls;
-                ++per_rule_apply_calls[ri];
-                RuleResult res = r->apply(node, i);
-                if (!res.replacement) {
-                    ++i;
-                    continue;
-                }
-                // Decrement punct/kw counts for consumed children
-                // (kind mask is maintained by ChildList itself).
-                for (std::size_t cj = 0; cj < res.consumed; ++cj) {
-                    if (node.children[i + cj])
-                        bm_dec(*node.children[i + cj]);
-                }
-                node.children[i] = std::move(res.replacement);
-                node.children.refresh_kind(i);
-                if (res.consumed > 1) {
-                    node.children.erase_tomb_range(i + 1, i + res.consumed);
-                }
-                if (res.trailing) {
-                    if (res.consumed >= 2 && i + 1 < node.children.size()
-                        && !node.children[i + 1]) {
-                        node.children[i + 1] = std::move(res.trailing);
-                        node.children.refresh_kind(i + 1);
-                    } else {
-                        node.children.insert(node.children.begin() + i + 1,
-                                             std::move(res.trailing));
-                    }
-                }
-                kinds = node.children.kinds_data();
-                if (node.children[i]) bm_inc(*node.children[i]);
-                if (res.trailing && i + 1 < node.children.size()
-                    && node.children[i + 1]) {
-                    bm_inc(*node.children[i + 1]);
-                }
-                ++total_applications;
-                ++per_rule_firings[ri];
-                fired_in_rule = true;
-                any_progress = true;
-                fired_here = true;
-                // Fold the freshly-installed subtree(s) so their
-                // inner structure is folded before any higher-level
-                // rule looks at them on the next scan. Only needed for
-                // "raw container" rules (block / paren-group /
-                // bracket-group) whose product wraps still-unfolded
-                // tokens. For every other rule the replacement's
-                // children were already folded at the parent level
-                // before being moved in, so recursive step() is wasted
-                // work — and that wasted work scales with N because
-                // every firing triggers it.
-                if (r->produces_raw_container()) {
-                    if (node.children[i]) step(*node.children[i]);
-                    if (res.trailing && i + 1 < node.children.size()
-                        && node.children[i + 1]) {
-                        step(*node.children[i + 1]);
-                    }
-                }
-                // Pull every OTHER bounded rule's scan cursor back to
-                // `max(0, i - F_R)` if it's currently past that
-                // point — but only when the new replacement / trailing
-                // kinds can ACTUALLY fit somewhere in that rule's
-                // window. Avoids pointless re-scans for rules whose
-                // kind set has no overlap with the firing's product.
-                std::size_t new_kind_idx = kind_count_;
-                std::size_t trail_kind_idx = kind_count_;
-                if (node.children[i]) {
-                    new_kind_idx = static_cast<std::size_t>(node.children[i]->kind);
-                }
-                if (res.trailing && i + 1 < node.children.size()
-                    && node.children[i + 1]) {
-                    trail_kind_idx = static_cast<std::size_t>(node.children[i + 1]->kind);
-                }
-                // Iterate caring bounded rules for the new kind(s).
-                // If a caring rule's scan_pos is already past the
-                // firing (it scanned this region in a prior pass), we
-                // record a narrow (i-F, i+consumed) dirty-window so it
-                // can re-check ONLY that slice next pass — instead of
-                // pulling scan_pos all the way back to i-F and forcing
-                // an O(N - i + F) rescan. For rules still in their
-                // first scan we keep the conservative pull-back so the
-                // linear scan sees the new kind on the same pass.
-                const std::uint32_t fc = static_cast<std::uint32_t>(res.consumed);
-                // Rules peek with alive-aware offsets, so a firing at
-                // raw `i` can affect a start position at raw `p` where
-                // the alive distance from `p` to `i` is at most F — the
-                // raw distance may be larger when tombstones sit in
-                // between. `i - F` directly misses those alive-reach
-                // cases (e.g. var-decl at a QualifiedName head missing
-                // a binary-op fire 4 alive slots away separated by
-                // tombs from `::` folding).
-                auto alive_walk_back = [&](std::size_t pos,
-                                           std::size_t alive_count) -> std::size_t {
-                    while (alive_count > 0 && pos > 0) {
-                        --pos;
-                        if (kinds[pos] < kind_count_) --alive_count;
-                    }
-                    return pos;
-                };
-                auto propagate = [&](std::size_t kind_idx) {
-                    if (kind_idx >= kind_count_) return;
-                    const std::size_t start = caring_offsets_[kind_idx * 2];
-                    const std::size_t end = caring_offsets_[kind_idx * 2 + 1];
-                    for (std::size_t p = start; p < end; p += 2) {
-                        const std::size_t rj = caring_pairs_[p];
-                        if (rj == ri) continue;
-                        const std::size_t f = caring_pairs_[p + 1];
-                        const std::size_t floor = alive_walk_back(i, f);
-                        if (scan_pos[rj] > i) {
-                            // Already fully scanned past `i` — record
-                            // the narrow window for a targeted re-check.
-                            dirty_windows[rj].push_back({
-                                static_cast<std::uint32_t>(floor),
-                                static_cast<std::uint32_t>(i + fc)});
-                        } else if (floor < scan_pos[rj]) {
-                            // First scan hasn't reached this region yet
-                            // — fall through to the legacy pull-back.
-                            scan_pos[rj] = floor;
-                        }
-                    }
-                };
-                propagate(new_kind_idx);
-                if (trail_kind_idx != new_kind_idx) propagate(trail_kind_idx);
-                if (r_bounded) {
-                    // If the replacement kind can re-match THIS rule's
-                    // first-kind set (i.e. left-associative behaviour
-                    // — binary-op chains `a+b+c`, member-access `a.b.c`,
-                    // …), keep the cursor near `i` so we can re-fire.
-                    // Otherwise the firing is "monotone": advance past
-                    // it to avoid re-scanning consumed positions.
-                    bool re_match = false;
-                    if (new_kind_idx < kind_count_
-                        && accepts_table_[ri * kind_count_ + new_kind_idx]) {
-                        re_match = true;
-                    }
-                    // In MINI-SCAN we're processing a dirty window that
-                    // sits BELOW scan_pos[ri] — the rule already scanned
-                    // past `i` in a prior pass. Don't yank scan_pos
-                    // backward (that would replay the [i+1, N) tail);
-                    // instead push a fresh dirty window so re-matches
-                    // are picked up on the next pass.
-                    if (scan_pos[ri] > i) {
-                        if (re_match) {
-                            const std::size_t floor =
-                                (i > r_lookfwd) ? i - r_lookfwd : 0;
-                            dirty_windows[ri].push_back({
-                                static_cast<std::uint32_t>(floor),
-                                static_cast<std::uint32_t>(i + fc)});
-                        }
-                        // scan_pos[ri] stays where it is.
-                    } else {
-                        if (re_match) {
-                            scan_pos[ri] = (i > r_lookfwd) ? i - r_lookfwd : 0;
-                        } else {
-                            scan_pos[ri] = i + 1;
-                        }
-                    }
-                }
-                // Restart-skipping: if the firing's product kinds
-                // can't match ANY higher-priority rule, stay in this
-                // rule and continue inner-while at the pulled-back
-                // scan_pos. Saves the per-firing pass-through of
-                // higher-priority rules (each of which does a
-                // mask short-circuit but still adds overhead).
-                std::size_t restart_to = rules_.size();
-                if (node.children[i]) {
-                    const auto k = static_cast<std::size_t>(
-                        node.children[i]->kind);
-                    if (k < kind_count_) {
-                        restart_to = std::min(restart_to,
-                            min_higher_prio_for_kind_[ri * kind_count_ + k]);
-                    }
-                }
-                if (res.trailing && i + 1 < node.children.size()
-                    && node.children[i + 1]) {
-                    const auto k = static_cast<std::size_t>(
-                        node.children[i + 1]->kind);
-                    if (k < kind_count_) {
-                        restart_to = std::min(restart_to,
-                            min_higher_prio_for_kind_[ri * kind_count_ + k]);
-                    }
-                }
-                if (restart_to >= ri) {
-                    const std::size_t old_i = i;
-                    if (r_bounded) {
-                        i = (i > r_lookfwd) ? i - r_lookfwd : 0;
-                    } else {
-                        i = 0;
-                    }
-                    fired_in_rule = false;
-                    // When restart-skip rewinds `i` (re-match — `i`
-                    // dropped below the firing position), the anchor
-                    // cursors are now sitting PAST the rewound target.
-                    // Natural advancement only moves them forward, so
-                    // we'd skip the re-match candidates. Re-anchor via
-                    // binary search ONLY in that case.
-                    if (use_pos_jump && i < old_i) {
-                        const std::uint32_t need =
-                            static_cast<std::uint32_t>(i + anchor_off);
-                        cur_a = static_cast<std::size_t>(
-                            std::lower_bound(pos_a->begin(), pos_a->end(), need)
-                            - pos_a->begin());
-                        if (pos_b) {
-                            cur_b = static_cast<std::size_t>(
-                                std::lower_bound(pos_b->begin(), pos_b->end(), need)
-                                - pos_b->begin());
-                        }
-                    }
-                    continue;
-                }
-                need_restart_zero = true;
-                break;
-            }
-            }  // close: for (interval_idx ...)
-            if (need_restart_zero) {
+            if (scan_rule_in_block(ctx, ri)) {
                 ri = static_cast<std::size_t>(-1);  // ++ri → 0
-            } else if (fired_in_rule) {
-                ri = static_cast<std::size_t>(-1);
-            } else if (r_bounded) {
-                scan_pos[ri] = node.children.size();
             }
         }
     }
@@ -905,6 +811,6 @@ void TreeRewriter::run(Node& root) {
         ++pass_count;
         if (!step(root)) return;
     }
-    // We hit the safety cap. The caller should treat this as a defect in
-    // the rule set (oscillation or non-monotone rules).
+    // We hit the safety cap. The caller should treat this as a defect
+    // in the rule set (oscillation or non-monotone rules).
 }

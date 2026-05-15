@@ -14,10 +14,9 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Goto; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* label = peek_alive_offset(p, i, 1);
-        const Node* sc = peek_alive_offset(p, i, 2);
+        const Node* label = peek(p, i, 1);
+        const Node* sc = peek(p, i, 2);
         if (!is_kw(k, KeywordId::Goto)) return {};
         if (!label || label->kind != NodeKind::NameRef) return {};
         if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
@@ -41,10 +40,9 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::Block) return {};
         const Node* label = peek(p, i);
-        const Node* colon = peek_alive_offset(p, i, 1);
-        const Node* body = peek_alive_offset(p, i, 2);
+        const Node* colon = peek(p, i, 1);
+        const Node* body = peek(p, i, 2);
         if (!label || label->kind != NodeKind::NameRef) return {};
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
         if (!body || !is_stmt_kind(body->kind)) return {};
@@ -65,11 +63,9 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Asm; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::Block
-            && !is_decl_scope_kind(p.kind)) return {};
         const Node* k = peek(p, i);
-        const Node* arg = peek_alive_offset(p, i, 1);
-        const Node* sc = peek_alive_offset(p, i, 2);
+        const Node* arg = peek(p, i, 1);
+        const Node* sc = peek(p, i, 2);
         if (!is_kw(k, KeywordId::Asm)) return {};
         if (!arg) return {};
         if (!is_punct(sc, PunctuatorId::Semicolon)) return {};

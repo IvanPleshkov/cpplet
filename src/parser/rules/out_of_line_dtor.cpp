@@ -20,13 +20,12 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
     std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)) return {};
         const Node* q = peek(p, i);
-        const Node* colon = peek_alive_offset(p, i, 1);
-        const Node* tilde = peek_alive_offset(p, i, 2);
-        const Node* n = peek_alive_offset(p, i, 3);
-        const Node* pg = peek_alive_offset(p, i, 4);
-        const Node* b = peek_alive_offset(p, i, 5);
+        const Node* colon = peek(p, i, 1);
+        const Node* tilde = peek(p, i, 2);
+        const Node* n = peek(p, i, 3);
+        const Node* pg = peek(p, i, 4);
+        const Node* b = peek(p, i, 5);
         if (!q || (q->kind != NodeKind::NameRef
                    && q->kind != NodeKind::QualifiedName)) return {};
         if (!is_punct(colon, PunctuatorId::ScopeResolution)) return {};

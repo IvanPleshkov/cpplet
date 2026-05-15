@@ -15,19 +15,26 @@ class BitFieldDeclRule : public Rule {
 public:
     std::string_view name() const override { return "bit-field-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    // Position 1 is either the `:` (unnamed bit-field) or a NameRef
+    // (named bit-field). Both branches require a `:` somewhere in the
+    // window, so the block-level Colon mask check still short-circuits
+    // empty blocks correctly.
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::TokenPunct || k == NodeKind::NameRef;
+    }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Colon; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody; }
     std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ClassBody) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
 
         // Unnamed bit-field: `Type : Width ;` (padding bits, or the
         // `:0` zero-width alignment marker). No NameRef between Type
         // and the `:`.
-        if (is_punct(peek_alive_offset(p, i, 1), PunctuatorId::Colon)) {
-            const Node* w = peek_alive_offset(p, i, 2);
-            const Node* s = peek_alive_offset(p, i, 3);
+        if (is_punct(peek(p, i, 1), PunctuatorId::Colon)) {
+            const Node* w = peek(p, i, 2);
+            const Node* s = peek(p, i, 3);
             if (!w || !is_expr_kind(w->kind)) return {};
             if (!is_punct(s, PunctuatorId::Semicolon)) return {};
             auto rep = fresh(NodeKind::BitFieldDecl, *t, *s);
@@ -40,10 +47,10 @@ public:
         // C++20 default-init form `Type Name : Width = Init ;`, where
         // binary-op typically folds `Width = Init` into a BinaryOp(=)
         // before this rule sees it.
-        const Node* n = peek_alive_offset(p, i, 1);
-        const Node* c = peek_alive_offset(p, i, 2);
-        const Node* w = peek_alive_offset(p, i, 3);
-        const Node* s = peek_alive_offset(p, i, 4);
+        const Node* n = peek(p, i, 1);
+        const Node* c = peek(p, i, 2);
+        const Node* w = peek(p, i, 3);
+        const Node* s = peek(p, i, 4);
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(c, PunctuatorId::Colon)) return {};
         if (!w) return {};

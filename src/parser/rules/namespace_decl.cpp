@@ -20,7 +20,6 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)) return {};
         // Optional `inline` prefix → `inline namespace X { … }`. We
         // record the marker on the outermost NamespaceDecl via
         // `keyword_id = Inline`; semantics treats it as an open

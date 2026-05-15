@@ -17,8 +17,8 @@ public:
     std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* l = peek(p, i);
-        const Node* o = peek_alive_offset(p, i, 1);
-        const Node* r = peek_alive_offset(p, i, 2);
+        const Node* o = peek(p, i, 1);
+        const Node* r = peek(p, i, 2);
         if (!l || !is_expr_kind(l->kind)) return {};
         if (!o || o->kind != NodeKind::TokenPunct) return {};
         const int my_prec = op_precedence(o->punct_id);
@@ -30,11 +30,11 @@ public:
         // SubscriptExpr from `T[N]`).
         if (o->punct_id == PunctuatorId::Assign
             && i >= 1
-            && is_kw(peek_alive_offset(p, i, -1), KeywordId::Using)) {
+            && is_kw(peek(p, i, -1), KeywordId::Using)) {
             return {};
         }
 
-        const Node* next = peek_alive_offset(p, i, 3);
+        const Node* next = peek(p, i, 3);
         if (next && next->kind == NodeKind::TokenPunct
             && op_precedence(next->punct_id) > my_prec) {
             return {};

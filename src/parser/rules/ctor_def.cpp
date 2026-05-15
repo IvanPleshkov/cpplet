@@ -29,11 +29,9 @@ public:
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const bool in_class = (p.kind == NodeKind::ClassBody);
-        const bool out_of_line = is_decl_scope_kind(p.kind);
-        if (!in_class && !out_of_line) return {};
         if (in_class && !at_member_decl_start(p, i)) return {};
         const Node* n = peek(p, i);
-        const Node* pg = peek_alive_offset(p, i, 1);
+        const Node* pg = peek(p, i, 1);
         if (!n) return {};
         if (in_class) {
             if (n->kind != NodeKind::NameRef) return {};

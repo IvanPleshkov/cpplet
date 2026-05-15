@@ -19,7 +19,6 @@ public:
     std::string_view name() const override { return "param-list"; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ParenGroup) return {};
         if (i != 0) return {};
         const Node* first = peek(p, 0);
         if (!first) return {};
@@ -119,7 +118,7 @@ public:
             }
             if (j < p.children.size()
                 && is_punct(peek(p, j), PunctuatorId::Assign)) {
-                const Node* e = peek(p, j + 1);
+                const Node* e = peek(p, j, 1);
                 if (!e || !is_expr_kind(e->kind)) break;
                 slot.init = j + 1;
                 j += 2;

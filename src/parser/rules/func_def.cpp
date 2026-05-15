@@ -16,10 +16,9 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName || k == NodeKind::OperatorName || k == NodeKind::TemplateId; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* t = peek(p, i);
-        const Node* n = peek_alive_offset(p, i, 1);
-        const Node* pg = peek_alive_offset(p, i, 2);
+        const Node* n = peek(p, i, 1);
+        const Node* pg = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         // The name slot also accepts a TemplateId for explicit
         // function-template specialisations (`template<> int f<int>(...)`).
@@ -66,7 +65,7 @@ public:
         }
         std::size_t trailing_ret_idx = SIZE_MAX;
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Arrow)) {
-            const Node* trail = peek_alive_offset(p, after_pg, 1);
+            const Node* trail = peek(p, after_pg, 1);
             if (trail && is_type_kind(trail->kind)) {
                 trailing_ret_idx = index_alive_offset(p, after_pg, 1);
                 after_pg = index_alive_offset(p, after_pg, 2);
@@ -76,7 +75,7 @@ public:
         std::size_t req_kw_idx = SIZE_MAX;
         std::size_t req_expr_idx = SIZE_MAX;
         if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
-            const Node* e = peek_alive_offset(p, after_pg, 1);
+            const Node* e = peek(p, after_pg, 1);
             if (!e || !is_expr_kind(e->kind)) return {};
             req_kw_idx = after_pg;
             req_expr_idx = index_alive_offset(p, after_pg, 1);

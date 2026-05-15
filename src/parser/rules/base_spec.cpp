@@ -30,7 +30,7 @@ public:
         }
         const Node* head_name = peek(p, back);
         if (back == 0) return {};
-        const Node* head_kw = peek(p, back - 1);
+        const Node* head_kw = peek(p, back, -1);
         if (!head_kw || head_kw->kind != NodeKind::TokenKw) return {};
         if (head_kw->keyword_id != KeywordId::Class
             && head_kw->keyword_id != KeywordId::Struct) return {};

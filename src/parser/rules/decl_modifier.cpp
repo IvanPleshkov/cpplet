@@ -63,7 +63,6 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* m = peek(p, i);
         if (!m) return {};
         const bool m_is_attr = (m->kind == NodeKind::AttributeList);

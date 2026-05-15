@@ -16,8 +16,12 @@ public:
     std::string_view name() const override { return "class-decl"; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override {
+        return kid == KeywordId::Class
+            || kid == KeywordId::Struct
+            || kid == KeywordId::Union;
+    }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);
         if (!k || k->kind != NodeKind::TokenKw) return {};
         if (k->keyword_id != KeywordId::Class

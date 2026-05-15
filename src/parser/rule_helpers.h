@@ -200,6 +200,15 @@ inline bool is_primary_type_kw(KeywordId k) {
     }
 }
 
+// Raw-index slot lookup. Returns the child at raw vector index `i`,
+// or nullptr if out-of-bounds OR if the slot is a tombstone (the
+// child was consumed by a prior firing in the current step).
+//
+// Safe ONLY for indices that are guaranteed alive at the call site:
+//   - the start position `i` passed by the driver to apply()
+//   - a raw index just returned by `index_alive_offset`
+// For sibling traversal use the 3-arg `peek(p, base, delta)` form
+// instead — `peek(p, i + 1)` is a tombstone hazard.
 inline const Node* peek(const Node& parent, std::size_t i) {
     return i < parent.children.size() ? parent.children[i].get() : nullptr;
 }
@@ -235,10 +244,11 @@ inline const Node* peek_next_alive(const Node& parent, std::size_t i) {
 // counting only ALIVE positions. Negative delta walks backward in
 // the same fashion. Returns nullptr on out-of-bounds.
 //
-// Used by rules that need to inspect adjacent siblings — `peek(p, i +
-// k)` is unsafe under the driver's tombstone-erase protocol because
-// `i + k` may land on a freshly-nullified slot from a prior firing.
-inline const Node* peek_alive_offset(const Node& parent, std::size_t i, long delta) {
+// This is THE SAFE default for sibling lookup. The 2-arg `peek(p, i)`
+// form is only safe at a raw index already known to be alive (e.g.
+// the start position `i` that the driver passed to apply); for any
+// computed offset use this 3-arg form, NOT `peek(p, i + k)`.
+inline const Node* peek(const Node& parent, std::size_t i, long delta) {
     if (delta == 0) return parent.children[i].get();
     if (delta > 0) {
         std::size_t pos = i;
@@ -262,9 +272,24 @@ inline const Node* peek_alive_offset(const Node& parent, std::size_t i, long del
     }
 }
 
-// Index variant of peek_alive_offset: returns the raw vector index
-// of the alive sibling at offset `delta` from `i`. Returns SIZE_MAX
-// on out-of-bounds.
+// Geometry-only backward walk: from `pos`, step back over `alive_steps`
+// ALIVE siblings (skipping any tombstones in between) and return the
+// resulting raw index. Stops at 0 if `alive_steps` exhausts the front.
+// Doesn't dereference children — useful when the caller only needs the
+// index (e.g. dirty-window floor computation in the driver).
+inline std::size_t walk_back_alive(const Node& parent,
+                                   std::size_t pos,
+                                   std::size_t alive_steps) {
+    while (alive_steps > 0 && pos > 0) {
+        --pos;
+        if (parent.children.kind_at(pos) < 128) --alive_steps;
+    }
+    return pos;
+}
+
+// Index variant of the 3-arg `peek`: returns the raw vector index of
+// the alive sibling at offset `delta` from `i`. Returns SIZE_MAX on
+// out-of-bounds.
 inline std::size_t index_alive_offset(const Node& parent, std::size_t i, long delta) {
     if (delta == 0)
         return parent.children.kind_at(i) < 128 ? i : static_cast<std::size_t>(-1);

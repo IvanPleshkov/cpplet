@@ -16,10 +16,9 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Case; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* e = peek_alive_offset(p, i, 1);
-        const Node* colon = peek_alive_offset(p, i, 2);
+        const Node* e = peek(p, i, 1);
+        const Node* colon = peek(p, i, 2);
         if (!is_kw(k, KeywordId::Case)) return {};
         if (!e || !is_expr_kind(e->kind)) return {};
         if (!is_punct(colon, PunctuatorId::Colon)) return {};

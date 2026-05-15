@@ -26,9 +26,9 @@ public:
     std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
-        const Node* cls = peek_alive_offset(p, i, 1);
-        const Node* sep = peek_alive_offset(p, i, 2);
-        const Node* star = peek_alive_offset(p, i, 3);
+        const Node* cls = peek(p, i, 1);
+        const Node* sep = peek(p, i, 2);
+        const Node* star = peek(p, i, 3);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!cls || (cls->kind != NodeKind::NameRef
                       && cls->kind != NodeKind::QualifiedName)) return {};
@@ -39,7 +39,7 @@ public:
         // member-pointer's own variable name) or a ParenGroup (for
         // the function-pointer-member shape after the inner name has
         // been swallowed elsewhere).
-        const Node* next = peek_alive_offset(p, i, 4);
+        const Node* next = peek(p, i, 4);
         if (!next) return {};
         if (next->kind != NodeKind::NameRef
             && next->kind != NodeKind::ParenGroup) return {};
@@ -47,7 +47,7 @@ public:
         // Left-context guard mirrors pointer-type: refuse when the
         // preceding slot is an Expr (rare and ambiguous).
         if (i > 0) {
-            const Node* prev = peek_alive_offset(p, i, -1);
+            const Node* prev = peek(p, i, -1);
             if (prev && is_expr_kind(prev->kind)) return {};
         }
 

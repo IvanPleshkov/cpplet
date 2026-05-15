@@ -47,23 +47,20 @@ public:
     // ahead of the leading token.
     std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)
-            && p.kind != NodeKind::Block) return {};
-
         // Recognise leading const + auto in any folded / raw form.
         // `cur` is an alive-offset relative to `i` — tombstones between
-        // the relevant siblings are stepped over by peek_alive_offset.
+        // the relevant siblings are stepped over by the 3-arg peek.
         std::size_t cur = 0;
         bool has_const = false;
         const Node* auto_node = nullptr;
 
-        const Node* first = peek_alive_offset(p, i, 0);
+        const Node* first = peek(p, i, 0);
         if (!first) return {};
         if (first->kind == NodeKind::TokenKw
             && first->keyword_id == KeywordId::Const) {
             has_const = true;
             ++cur;
-            const Node* second = peek_alive_offset(p, i, cur);
+            const Node* second = peek(p, i, cur);
             if (!second) return {};
             if (second->kind == NodeKind::BuiltinType
                 && second->keyword_id == KeywordId::Auto) {
@@ -90,24 +87,24 @@ public:
 
         // Optional ref qualifier: `&` (lvalue) or `&&` (rvalue).
         bool has_ref = false;
-        if (is_punct(peek_alive_offset(p, i, cur), PunctuatorId::Amp)
-            || is_punct(peek_alive_offset(p, i, cur), PunctuatorId::LogicalAnd)) {
+        if (is_punct(peek(p, i, cur), PunctuatorId::Amp)
+            || is_punct(peek(p, i, cur), PunctuatorId::LogicalAnd)) {
             has_ref = true;
             ++cur;
         }
 
         const std::size_t bg_idx = index_alive_offset(p, i, cur);
-        const Node* bg = peek_alive_offset(p, i, cur);
+        const Node* bg = peek(p, i, cur);
         if (!bg || bg->kind != NodeKind::BracketGroup) return {};
         ++cur;
-        const Node* eq = peek_alive_offset(p, i, cur);
+        const Node* eq = peek(p, i, cur);
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
         ++cur;
-        const Node* init = peek_alive_offset(p, i, cur);
+        const Node* init = peek(p, i, cur);
         if (!init || !is_expr_kind(init->kind)) return {};
         const std::size_t init_idx = index_alive_offset(p, i, cur);
         ++cur;
-        const Node* semi = peek_alive_offset(p, i, cur);
+        const Node* semi = peek(p, i, cur);
         if (!is_punct(semi, PunctuatorId::Semicolon)) return {};
         const std::size_t end_idx = index_alive_offset(p, i, cur);
 

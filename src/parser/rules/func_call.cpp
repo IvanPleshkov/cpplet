@@ -25,7 +25,7 @@ public:
         // and incorrectly produces a call.
         if (!is_sequence_kind(p.kind)) return {};
         const Node* callee = peek(p, i);
-        const Node* tail = peek_alive_offset(p, i, 1);
+        const Node* tail = peek(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};
         // Look-behind: a type-shaped thing immediately to our left
         // means this isn't a call but a function declarator — defer
@@ -33,18 +33,18 @@ public:
         // user-typed return `MyType f(...)`, pointer return
         // `int* f(...)`, reference `int& f(...)`, qualified
         // `const int* C::method(...)`, etc.
-        if (i > 0 && is_type_kind(peek_alive_offset(p, i, -1)->kind)) return {};
+        if (i > 0 && is_type_kind(peek(p, i, -1)->kind)) return {};
         // A `~` immediately to our left means we're inside a dtor
         // shape (`~Name(...)` in-class, or `Class::~Name(...)` out-
         // of-line). Defer ONLY in contexts where a dtor declaration is
         // valid — ClassBody, decl scope (Root / NamespaceBody) — or
         // when prev-prev is `::` (out-of-line definition). In a Block
         // body, `~Name(...)` is `~(Name(...))` bitwise-not of a call.
-        if (i > 0 && is_punct(peek_alive_offset(p, i, -1), PunctuatorId::Tilde)) {
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Tilde)) {
             const bool dtor_ctx = (p.kind == NodeKind::ClassBody
                 || is_decl_scope_kind(p.kind)
                 || (i >= 2
-                     && is_punct(peek_alive_offset(p, i, -2),
+                     && is_punct(peek(p, i, -2),
                                    PunctuatorId::ScopeResolution)));
             if (dtor_ctx) return {};
         }

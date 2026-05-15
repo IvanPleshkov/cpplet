@@ -14,11 +14,15 @@ public:
     std::string_view name() const override { return "typedef-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Typedef; }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Root
+            || k == NodeKind::NamespaceBody
+            || k == NodeKind::ClassBody;
+    }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);
-        const Node* v = peek_alive_offset(p, i, 1);
+        const Node* v = peek(p, i, 1);
         if (!is_kw(k, KeywordId::Typedef)) return {};
         if (!v || v->kind != NodeKind::VarDecl) return {};
         if (v->children.size() < 2) return {};

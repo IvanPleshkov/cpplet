@@ -14,7 +14,7 @@ public:
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lhs = peek(p, i);
-        const Node* rhs = peek_alive_offset(p, i, 1);
+        const Node* rhs = peek(p, i, 1);
         if (!lhs || lhs->kind != NodeKind::ParenGroup) return {};
         if (lhs->children.size() != 1) return {};
         if (lhs->children[0]->kind != NodeKind::BuiltinType) return {};

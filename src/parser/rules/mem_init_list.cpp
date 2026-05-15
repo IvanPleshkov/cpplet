@@ -21,18 +21,22 @@ public:
     std::string_view name() const override { return "mem-init-list"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Colon; }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::ClassBody
+            || k == NodeKind::Root
+            || k == NodeKind::NamespaceBody;
+    }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ClassBody && !is_decl_scope_kind(p.kind)) return {};
         if (i < 2) return {};
         // Look-back via alive offsets — tombstones from prior firings
         // are skipped transparently.
         int back = 1;
-        const Node* one_back = peek_alive_offset(p, i, -1);
+        const Node* one_back = peek(p, i, -1);
         if (is_kw(one_back, KeywordId::Try)) {
             back = 2;
         }
-        const Node* head_pg = peek_alive_offset(p, i, -back);
-        const Node* head_name = peek_alive_offset(p, i, -(back + 1));
+        const Node* head_pg = peek(p, i, -back);
+        const Node* head_name = peek(p, i, -(back + 1));
         if (!head_name || (head_name->kind != NodeKind::NameRef
                             && head_name->kind != NodeKind::QualifiedName)) return {};
         if (!head_pg || head_pg->kind != NodeKind::ParenGroup) return {};

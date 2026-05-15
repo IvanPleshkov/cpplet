@@ -27,7 +27,7 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* op = peek(p, i);
-        const Node* operand = peek_alive_offset(p, i, 1);
+        const Node* operand = peek(p, i, 1);
         if (!op || op->kind != NodeKind::TokenPunct) return {};
         if (op->punct_id != PunctuatorId::LogicalNot
             && op->punct_id != PunctuatorId::Minus
@@ -37,13 +37,13 @@ public:
             && op->punct_id != PunctuatorId::Tilde) return {};
         if (!operand || !is_expr_kind(operand->kind)) return {};
         if (i > 0) {
-            const Node* left = peek_alive_offset(p, i, -1);
+            const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {
                 // Same `while (cond) ++x;` exception as unary-prefix:
                 // a ParenExpr preceded by `while`/`if`/`switch` is a
                 // control-flow condition, not an Expr operand.
                 if (left->kind == NodeKind::ParenExpr && i >= 2) {
-                    const Node* prev2 = peek_alive_offset(p, i, -2);
+                    const Node* prev2 = peek(p, i, -2);
                     if (is_kw(prev2, KeywordId::While)
                         || is_kw(prev2, KeywordId::If)
                         || is_kw(prev2, KeywordId::Switch)) {
@@ -61,7 +61,7 @@ public:
         // interpretation needs the operand to NOT be the first
         // child of a call shape.
         if (op->punct_id == PunctuatorId::Tilde) {
-            const Node* third = peek_alive_offset(p, i, 2);
+            const Node* third = peek(p, i, 2);
             if (third && third->kind == NodeKind::ParenGroup) return {};
         }
         auto rep = fresh(NodeKind::UnaryOp, *op, *operand);

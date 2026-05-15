@@ -26,10 +26,10 @@ public:
     std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* kw = peek(p, i);
-        const Node* lt = peek_alive_offset(p, i, 1);
-        const Node* type = peek_alive_offset(p, i, 2);
-        const Node* gt = peek_alive_offset(p, i, 3);
-        const Node* arg_wrap = peek_alive_offset(p, i, 4);
+        const Node* lt = peek(p, i, 1);
+        const Node* type = peek(p, i, 2);
+        const Node* gt = peek(p, i, 3);
+        const Node* arg_wrap = peek(p, i, 4);
         if (!kw || kw->kind != NodeKind::TokenKw) return {};
         if (kw->keyword_id != KeywordId::StaticCast
             && kw->keyword_id != KeywordId::DynamicCast

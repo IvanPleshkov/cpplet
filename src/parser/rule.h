@@ -64,14 +64,6 @@ public:
     // fully folded (the children were folded at the parent level
     // before being moved in), so recursive step() is wasted work.
     virtual bool produces_raw_container() const { return false; }
-    // Returns true if this rule's product CANNOT enable a higher-
-    // priority rule at any earlier position. The driver fast-paths
-    // such rules with a linear "batch fire" pass: scan the parent
-    // left-to-right once, firing at every match without restart.
-    // Concretely, the produced node's kind must not appear as an
-    // accepted first-kind of any rule with priority strictly higher
-    // than this one. Default false (conservative).
-    virtual bool is_monotone() const { return false; }
 
     // How far past the pivot this rule peeks during a match attempt.
     // Used by the driver's level-local monotone scan-frontier

@@ -18,7 +18,7 @@ public:
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* arg = peek_alive_offset(p, i, 1);
+        const Node* arg = peek(p, i, 1);
         if (!is_kw(k, KeywordId::Noexcept)) return {};
         if (!arg) return {};
         const Node* inner = nullptr;
@@ -50,7 +50,7 @@ public:
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* arg = peek_alive_offset(p, i, 1);
+        const Node* arg = peek(p, i, 1);
         if (!is_kw(k, KeywordId::Typeid)) return {};
         if (!arg) return {};
         const Node* inner = nullptr;

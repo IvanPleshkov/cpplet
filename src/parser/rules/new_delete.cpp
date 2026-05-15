@@ -22,10 +22,10 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::New)) return {};
-        const Node* ty = peek_alive_offset(p, i, 1);
+        const Node* ty = peek(p, i, 1);
         if (!ty || !is_type_kind(ty->kind)) return {};
 
-        const Node* third = peek_alive_offset(p, i, 2);
+        const Node* third = peek(p, i, 2);
         // `new Type[N]` — array new.
         if (third && third->kind == NodeKind::BracketGroup
             && third->children.size() == 1
@@ -91,13 +91,13 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Delete)) return {};
-        const Node* second = peek_alive_offset(p, i, 1);
+        const Node* second = peek(p, i, 1);
         if (!second) return {};
 
         // `delete[] expr` — second is a BracketGroup with no children.
         if (second->kind == NodeKind::BracketGroup
             && second->children.empty()) {
-            const Node* e = peek_alive_offset(p, i, 2);
+            const Node* e = peek(p, i, 2);
             if (!e || !is_expr_kind(e->kind)) return {};
             auto rep = fresh(NodeKind::DeleteExpr, *k, *e);
             rep->is_pack = true;

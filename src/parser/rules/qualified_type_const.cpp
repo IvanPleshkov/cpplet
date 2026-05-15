@@ -21,7 +21,7 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* a = peek(p, i);
-        const Node* b = peek_alive_offset(p, i, 1);
+        const Node* b = peek(p, i, 1);
         if (!a || !b) return {};
         // Prefix `const T`.
         if (is_kw(a, KeywordId::Const) && is_type_kind(b->kind)) {
@@ -29,7 +29,7 @@ public:
             // is a bare `*` punctuator, the `const` is trailing
             // pointer-qualifier (handled by pointer-type), not a
             // prefix qualifier of the following NameRef-as-Type.
-            if (i > 0 && is_punct(peek_alive_offset(p, i, -1), PunctuatorId::Star)) {
+            if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Star)) {
                 return {};
             }
             // Guard against `const std::vector<T>` ordering issue:
@@ -38,7 +38,7 @@ public:
             // wait for qualified-name to produce a QualifiedName before
             // wrapping it in QualifiedType.
             if (b->kind == NodeKind::NameRef
-                && is_punct(peek_alive_offset(p, i, 2), PunctuatorId::ScopeResolution)) {
+                && is_punct(peek(p, i, 2), PunctuatorId::ScopeResolution)) {
                 return {};
             }
             // Same idea for `const X<T>` and `const N::X<T>`: defer
@@ -46,7 +46,7 @@ public:
             // id-typed can fold the `< args >` into a TemplateId.
             if ((b->kind == NodeKind::NameRef
                   || b->kind == NodeKind::QualifiedName)
-                && is_punct(peek_alive_offset(p, i, 2), PunctuatorId::Less)) {
+                && is_punct(peek(p, i, 2), PunctuatorId::Less)) {
                 return {};
             }
             auto rep = fresh(NodeKind::QualifiedType, *a, *b);

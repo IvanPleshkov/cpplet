@@ -27,10 +27,10 @@ public:
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Less; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* nm = peek(p, i);
-        const Node* lt = peek_alive_offset(p, i, 1);
-        const Node* arg = peek_alive_offset(p, i, 2);
-        const Node* gt = peek_alive_offset(p, i, 3);
-        const Node* tail = peek_alive_offset(p, i, 4);
+        const Node* lt = peek(p, i, 1);
+        const Node* arg = peek(p, i, 2);
+        const Node* gt = peek(p, i, 3);
+        const Node* tail = peek(p, i, 4);
         if (!nm) return {};
         if (nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName) return {};

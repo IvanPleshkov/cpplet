@@ -15,15 +15,14 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Return; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* second = peek_alive_offset(p, i, 1);
+        const Node* second = peek(p, i, 1);
         if (!is_kw(k, KeywordId::Return)) return {};
         if (is_punct(second, PunctuatorId::Semicolon)) {
             auto rep = fresh(NodeKind::ReturnStmt, *k, *second);
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
-        const Node* s = peek_alive_offset(p, i, 2);
+        const Node* s = peek(p, i, 2);
         if (!second || !is_expr_kind(second->kind)) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
         auto rep = fresh(NodeKind::ReturnStmt, *k, *s);

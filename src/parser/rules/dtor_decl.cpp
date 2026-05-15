@@ -18,11 +18,10 @@ public:
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Tilde; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ClassBody) return {};
         if (!at_member_decl_start(p, i)) return {};
         const Node* tilde = peek(p, i);
-        const Node* n = peek_alive_offset(p, i, 1);
-        const Node* pg = peek_alive_offset(p, i, 2);
+        const Node* n = peek(p, i, 1);
+        const Node* pg = peek(p, i, 2);
         if (!is_punct(tilde, PunctuatorId::Tilde)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_func_param_paren(pg)) return {};
@@ -32,7 +31,7 @@ public:
         std::size_t after_pg = index_alive_offset(p, i, 3);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
-            const Node* rhs = peek_alive_offset(p, after_pg, 1);
+            const Node* rhs = peek(p, after_pg, 1);
             if (is_kw(rhs, KeywordId::Default)
                 || is_kw(rhs, KeywordId::Delete)) {
                 after_pg = index_alive_offset(p, after_pg, 2);

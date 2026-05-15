@@ -14,15 +14,18 @@ public:
     std::string_view name() const override { return "static-assert-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::StaticAssert; }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Root
+            || k == NodeKind::NamespaceBody
+            || k == NodeKind::ClassBody
+            || k == NodeKind::Block;
+    }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)
-            && p.kind != NodeKind::ClassBody
-            && p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::StaticAssert)) return {};
-        const Node* arg = peek_alive_offset(p, i, 1);
-        const Node* term = peek_alive_offset(p, i, 2);
+        const Node* arg = peek(p, i, 1);
+        const Node* term = peek(p, i, 2);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
         if (!arg) return {};
 

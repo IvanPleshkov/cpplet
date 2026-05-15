@@ -23,7 +23,6 @@ public:
     std::string_view name() const override { return "fold-expr"; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ParenGroup) return {};
         if (i != 0) return {};
         const auto& kids = p.children;
 

@@ -27,10 +27,6 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody || k == NodeKind::Block || k == NodeKind::ParenGroup; }
     std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)
-            && p.kind != NodeKind::ClassBody
-            && p.kind != NodeKind::Block
-            && p.kind != NodeKind::ParenGroup) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
         // Restrict to simple base types.
@@ -45,7 +41,7 @@ public:
             default:
                 return {};
         }
-        const Node* name = peek_alive_offset(p, i, 1);
+        const Node* name = peek(p, i, 1);
         if (!name || name->kind != NodeKind::NameRef) return {};
 
         // Locate the comma that ends the first declarator. Two shapes:
@@ -56,19 +52,19 @@ public:
         // between the relevant siblings don't confuse the math.
         std::size_t comma_idx;
         std::size_t init_idx = SIZE_MAX;
-        const Node* third = peek_alive_offset(p, i, 2);
+        const Node* third = peek(p, i, 2);
         if (!third) return {};
         if (is_punct(third, PunctuatorId::Comma)) {
             comma_idx = index_alive_offset(p, i, 2);
         } else if (is_punct(third, PunctuatorId::Assign)) {
-            const Node* e = peek_alive_offset(p, i, 3);
+            const Node* e = peek(p, i, 3);
             if (!e || !is_expr_kind(e->kind)) return {};
-            const Node* c = peek_alive_offset(p, i, 4);
+            const Node* c = peek(p, i, 4);
             if (!is_punct(c, PunctuatorId::Comma)) return {};
             init_idx = index_alive_offset(p, i, 3);
             comma_idx = index_alive_offset(p, i, 4);
         } else if (third->kind == NodeKind::InitList) {
-            const Node* c = peek_alive_offset(p, i, 3);
+            const Node* c = peek(p, i, 3);
             if (!is_punct(c, PunctuatorId::Comma)) return {};
             init_idx = index_alive_offset(p, i, 2);
             comma_idx = index_alive_offset(p, i, 3);
@@ -80,7 +76,7 @@ public:
         // NameRef immediately after the comma. Without this, a stray
         // `,` (e.g. a comma expression in init position) could trip
         // the rule.
-        const Node* next_name = peek_alive_offset(p, comma_idx, 1);
+        const Node* next_name = peek(p, comma_idx, 1);
         if (!next_name || next_name->kind != NodeKind::NameRef) return {};
 
         // Build VarDecl for the first declarator.

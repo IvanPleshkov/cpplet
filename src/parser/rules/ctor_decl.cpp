@@ -17,10 +17,9 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody; }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ClassBody) return {};
         if (!at_member_decl_start(p, i)) return {};
         const Node* n = peek(p, i);
-        const Node* pg = peek_alive_offset(p, i, 1);
+        const Node* pg = peek(p, i, 1);
         if (!n || n->kind != NodeKind::NameRef) return {};
         // Most-vexing-parse rescue for `ClassName(Type);` — paren-expr
         // has lifted the single Type-or-NameRef operand into a
@@ -42,7 +41,7 @@ public:
         std::size_t after_pg = index_alive_offset(p, i, 2);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
-            const Node* rhs = peek_alive_offset(p, after_pg, 1);
+            const Node* rhs = peek(p, after_pg, 1);
             if (is_kw(rhs, KeywordId::Default)
                 || is_kw(rhs, KeywordId::Delete)) {
                 after_pg = index_alive_offset(p, after_pg, 2);

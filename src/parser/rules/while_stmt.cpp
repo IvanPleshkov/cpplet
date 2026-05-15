@@ -13,9 +13,8 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::While; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* cond = peek_alive_offset(p, i, 1);
+        const Node* cond = peek(p, i, 1);
         if (!is_kw(k, KeywordId::While)) return {};
         if (!cond || cond->kind != NodeKind::ParenExpr) return {};
         if (cond->children.size() != 1) return {};

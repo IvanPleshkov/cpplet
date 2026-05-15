@@ -20,7 +20,6 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::For; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
         Node* pg_node = nullptr;
         if (i + 1 < p.children.size()) pg_node = p.children[index_alive_offset(p, i, 1)].get();

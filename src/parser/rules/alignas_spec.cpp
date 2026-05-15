@@ -36,6 +36,18 @@ class AlignasSpecRule : public Rule {
 public:
     std::string_view name() const override { return "alignas-spec"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override {
+        // Form 1: leading `class`/`struct` (class-head form).
+        // Form 2: leading `alignas` (prefix decl-specifier form).
+        return kid == KeywordId::Class
+            || kid == KeywordId::Struct
+            || kid == KeywordId::Alignas;
+    }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Root
+            || k == NodeKind::NamespaceBody
+            || k == NodeKind::ClassBody;
+    }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
@@ -44,8 +56,8 @@ public:
         // Class-head form: `[class|struct, alignas, paren]`.
         if (k->keyword_id == KeywordId::Class
             || k->keyword_id == KeywordId::Struct) {
-            const Node* maybe_aln = peek_alive_offset(p, i, 1);
-            const Node* maybe_arg = peek_alive_offset(p, i, 2);
+            const Node* maybe_aln = peek(p, i, 1);
+            const Node* maybe_arg = peek(p, i, 2);
             if (is_kw(maybe_aln, KeywordId::Alignas)
                 && maybe_arg
                 && (maybe_arg->kind == NodeKind::ParenGroup
@@ -57,10 +69,8 @@ public:
 
         // Prefix form: `[alignas, paren, Decl]`.
         if (k->keyword_id != KeywordId::Alignas) return {};
-        if (!is_decl_scope_kind(p.kind)
-            && p.kind != NodeKind::ClassBody) return {};
-        const Node* arg = peek_alive_offset(p, i, 1);
-        const Node* dec = peek_alive_offset(p, i, 2);
+        const Node* arg = peek(p, i, 1);
+        const Node* dec = peek(p, i, 2);
         if (!arg || (arg->kind != NodeKind::ParenGroup
                       && arg->kind != NodeKind::ParenExpr)) return {};
         if (!dec || !is_decl_kind_for_alignas(dec->kind)) return {};

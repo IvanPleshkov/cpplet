@@ -33,7 +33,7 @@ public:
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Less; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* nm = peek(p, i);
-        const Node* lt = peek_alive_offset(p, i, 1);
+        const Node* lt = peek(p, i, 1);
         if (!nm) return {};
         if (nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName) return {};
@@ -107,7 +107,7 @@ public:
         // Look at what follows `>`. NameRef / `::` / declarator-
         // terminators / `*` / `&` mean type position.
         bool unambig_trailing = false;
-        const Node* after = peek(p, gt_idx + 1);
+        const Node* after = peek(p, gt_idx, 1);
         if (after) {
             if (after->kind == NodeKind::NameRef
                 || after->kind == NodeKind::QualifiedName) {
@@ -145,7 +145,7 @@ public:
         // clause survive intact.
         bool unambig_leading = false;
         if (i > 0) {
-            const Node* before = peek_alive_offset(p, i, -1);
+            const Node* before = peek(p, i, -1);
             if (is_kw(before, KeywordId::Requires)) unambig_leading = true;
             // `!P<T>` — boolean negation cannot apply to a
             // comparison-chain `P < T > foo` either, so the
@@ -167,10 +167,10 @@ public:
         // behind by a prior firing (e.g. `int *` → PointerType leaves
         // the `*` slot empty).
         const Node* last_arg_node = peek_prev_alive(p, gt_idx);
-        if (!last_arg_node) last_arg_node = peek_alive_offset(p, i, 2);
+        if (!last_arg_node) last_arg_node = peek(p, i, 2);
         if (!last_arg_node) last_arg_node = nm;
         auto al = fresh(NodeKind::TemplateArgList,
-                        *peek_alive_offset(p, i, 2),
+                        *peek(p, i, 2),
                         *last_arg_node);
         for (std::size_t idx : args) {
             al->children.push_back(std::move(p.children[idx]));

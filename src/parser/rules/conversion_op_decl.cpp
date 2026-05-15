@@ -22,13 +22,16 @@ class ConversionOpDeclRule : public Rule {
 public:
     std::string_view name() const override { return "conversion-op-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::OperatorName; }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::ClassBody
+            || k == NodeKind::Root
+            || k == NodeKind::NamespaceBody;
+    }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ClassBody
-            && !is_decl_scope_kind(p.kind)) return {};
         if (!at_member_decl_start(p, i)) return {};
         const Node* op = peek(p, i);
-        const Node* pg = peek_alive_offset(p, i, 1);
+        const Node* pg = peek(p, i, 1);
         if (!op || op->kind != NodeKind::OperatorName) return {};
         // Conversion-operator forms recognised here:
         //   - builtin target  → keyword_id is a primary type kw

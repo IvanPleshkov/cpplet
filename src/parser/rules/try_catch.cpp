@@ -25,8 +25,8 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Catch; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* pg = peek_alive_offset(p, i, 1);
-        const Node* body = peek_alive_offset(p, i, 2);
+        const Node* pg = peek(p, i, 1);
+        const Node* body = peek(p, i, 2);
         if (!is_kw(k, KeywordId::Catch)) return {};
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
         if (!body || body->kind != NodeKind::Block) return {};
@@ -128,7 +128,7 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Throw)) return {};
-        const Node* next = peek_alive_offset(p, i, 1);
+        const Node* next = peek(p, i, 1);
 
         // Rethrow: nothing or a statement-terminator follows.
         bool rethrow = false;

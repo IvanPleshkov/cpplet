@@ -13,15 +13,17 @@ namespace {
 class ExprStmtRule : public Rule {
 public:
     std::string_view name() const override { return "expr-stmt"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k) || k == NodeKind::AttributeList; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Semicolon; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block || k == NodeKind::ParenGroup; }
     std::size_t lookforward() const override { return 3; }
+    // Fires in a function-body Block (normal statement context) and
+    // inside a ParenGroup (for-loop header's init/cond slots also end
+    // with `;`).
     RuleResult apply(Node& p, std::size_t i) const override {
-        // Fires in a function-body Block (normal statement context)
-        // and inside a ParenGroup (for-loop header's init/cond slots
-        // also end with `;`).
-        if (p.kind != NodeKind::Block && p.kind != NodeKind::ParenGroup) return {};
         const Node* e = peek(p, i);
-        const Node* s = peek_alive_offset(p, i, 1);
+        const Node* s = peek(p, i, 1);
         if (!e) return {};
         if (!is_expr_kind(e->kind)
             && e->kind != NodeKind::AttributeList) return {};

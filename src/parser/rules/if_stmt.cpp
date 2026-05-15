@@ -20,9 +20,8 @@ public:
     // Peek window: `[constexpr]? cond then [else stmt]` — 5 slots.
     std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* cond = peek_alive_offset(p, i, 1);
+        const Node* cond = peek(p, i, 1);
         if (!is_kw(k, KeywordId::If)) return {};
         if (!cond) return {};
         // `if constexpr (cond) …` (C++17) — absorb the `constexpr`
@@ -30,7 +29,7 @@ public:
         // separately at parse time; downstream sees an ordinary IfStmt.
         std::size_t cond_off = 1;
         if (is_kw(cond, KeywordId::Constexpr)) {
-            cond = peek_alive_offset(p, i, 2);
+            cond = peek(p, i, 2);
             if (!cond) return {};
             cond_off = 2;
         }

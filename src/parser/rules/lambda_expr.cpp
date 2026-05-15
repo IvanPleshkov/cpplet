@@ -27,7 +27,7 @@ public:
         // Lambda introducer can't follow an Expr — that would be a
         // subscript, already absorbed by subscript-expr.
         if (i > 0) {
-            const Node* before = peek_alive_offset(p, i, -1);
+            const Node* before = peek(p, i, -1);
             if (before && is_expr_kind(before->kind)) return {};
         }
         // C++23 P2173 attributes between the introducer and the rest

@@ -14,12 +14,11 @@ public:
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Tilde; }
     std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ClassBody) return {};
         if (!at_member_decl_start(p, i)) return {};
         const Node* tilde = peek(p, i);
-        const Node* n = peek_alive_offset(p, i, 1);
-        const Node* pg = peek_alive_offset(p, i, 2);
-        const Node* b = peek_alive_offset(p, i, 3);
+        const Node* n = peek(p, i, 1);
+        const Node* pg = peek(p, i, 2);
+        const Node* b = peek(p, i, 3);
         if (!is_punct(tilde, PunctuatorId::Tilde)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_func_param_paren(pg)) return {};

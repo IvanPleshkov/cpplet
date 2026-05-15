@@ -14,12 +14,18 @@ class AccessSpecRule : public Rule {
 public:
     std::string_view name() const override { return "access-spec"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override {
+        return kid == KeywordId::Public
+            || kid == KeywordId::Private
+            || kid == KeywordId::Protected;
+    }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Colon; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody; }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);
-        const Node* colon = peek_alive_offset(p, i, 1);
+        const Node* colon = peek(p, i, 1);
         if (!k || k->kind != NodeKind::TokenKw) return {};
         if (k->keyword_id != KeywordId::Public
             && k->keyword_id != KeywordId::Private

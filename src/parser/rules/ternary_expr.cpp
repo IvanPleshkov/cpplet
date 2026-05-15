@@ -22,10 +22,10 @@ public:
     std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* cond = peek(p, i);
-        const Node* q = peek_alive_offset(p, i, 1);
-        const Node* then_e = peek_alive_offset(p, i, 2);
-        const Node* colon = peek_alive_offset(p, i, 3);
-        const Node* else_e = peek_alive_offset(p, i, 4);
+        const Node* q = peek(p, i, 1);
+        const Node* then_e = peek(p, i, 2);
+        const Node* colon = peek(p, i, 3);
+        const Node* else_e = peek(p, i, 4);
         if (!cond || !is_expr_kind(cond->kind)) return {};
         if (!is_punct(q, PunctuatorId::Question)) return {};
         if (!then_e || !is_expr_kind(then_e->kind)) return {};
@@ -33,7 +33,7 @@ public:
         if (!else_e || !is_expr_kind(else_e->kind)) return {};
 
         // Right-assoc: defer if another `?` follows the else operand.
-        const Node* next = peek_alive_offset(p, i, 5);
+        const Node* next = peek(p, i, 5);
         if (is_punct(next, PunctuatorId::Question)) return {};
 
         auto rep = fresh(NodeKind::TernaryExpr, *cond, *else_e);

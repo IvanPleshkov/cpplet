@@ -17,8 +17,8 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* obj = peek(p, i);
-        const Node* op = peek_alive_offset(p, i, 1);
-        const Node* member = peek_alive_offset(p, i, 2);
+        const Node* op = peek(p, i, 1);
+        const Node* member = peek(p, i, 2);
         if (!obj || !is_expr_kind(obj->kind)) return {};
         if (!op || op->kind != NodeKind::TokenPunct) return {};
         if (op->punct_id != PunctuatorId::Dot
@@ -33,7 +33,7 @@ public:
         // `ParenExpr` whose preceding sibling is itself an Expr —
         // that's the call-arg-tail shape.
         if (obj->kind == NodeKind::ParenExpr && i > 0) {
-            const Node* prev = peek_alive_offset(p, i, -1);
+            const Node* prev = peek(p, i, -1);
             if (prev && is_expr_kind(prev->kind)) return {};
         }
         // Guard against a chain like `a->b[0]->c.d` collapsing the
@@ -45,7 +45,7 @@ public:
         // NameRef member slot on a later pass; the trailing `.d` then
         // folds on top of the resulting MemberAccess.
         if (obj->kind == NodeKind::NameRef && i > 0) {
-            const Node* prev = peek_alive_offset(p, i, -1);
+            const Node* prev = peek(p, i, -1);
             if (is_punct(prev, PunctuatorId::Arrow)
                 || is_punct(prev, PunctuatorId::Dot)) {
                 return {};

@@ -24,7 +24,7 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Template; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* tkw = peek(p, i);
-        const Node* lt = peek_alive_offset(p, i, 1);
+        const Node* lt = peek(p, i, 1);
         if (!is_kw(tkw, KeywordId::Template)) return {};
         if (!is_punct(lt, PunctuatorId::Less)) return {};
 
@@ -258,11 +258,14 @@ class TemplateDeclRule : public Rule {
 public:
     std::string_view name() const override { return "template-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TemplateParamList; }
+    // Allowed at file/namespace scope (free templates) and inside a
+    // ClassBody (member templates).
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Root
+            || k == NodeKind::NamespaceBody
+            || k == NodeKind::ClassBody;
+    }
     RuleResult apply(Node& p, std::size_t i) const override {
-        // Allowed at file/namespace scope (free templates) and inside
-        // a ClassBody (member templates).
-        if (!is_decl_scope_kind(p.kind)
-            && p.kind != NodeKind::ClassBody) return {};
         const Node* pl = peek(p, i);
         if (!pl || pl->kind != NodeKind::TemplateParamList) return {};
 

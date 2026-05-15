@@ -15,7 +15,6 @@ public:
     std::string_view name() const override { return "arg-list"; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ParenGroup) return {};
         if (i != 0) return {};
         if (p.children.size() < 3) return {};
         const Node* first = peek(p, 0);
@@ -27,7 +26,7 @@ public:
         std::size_t j = 1;
         while (j + 1 < p.children.size()) {
             if (!is_punct(peek(p, j), PunctuatorId::Comma)) break;
-            const Node* e = peek(p, j + 1);
+            const Node* e = peek(p, j, 1);
             if (!e || !is_expr_kind(e->kind)) break;
             expr_at.push_back(j + 1);
             j += 2;

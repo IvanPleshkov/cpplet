@@ -51,12 +51,9 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)
-            && p.kind != NodeKind::ClassBody
-            && p.kind != NodeKind::Block) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* declarator = peek_alive_offset(p, i, 1);
+        const Node* declarator = peek(p, i, 1);
         if (!declarator || declarator->kind != NodeKind::ParenExpr
             || declarator->children.size() != 1) return {};
         const Node& inner = *declarator->children[0];
@@ -65,7 +62,7 @@ public:
             || inner.children.size() != 1) return {};
         const Node& name_n = *inner.children[0];
         if (name_n.kind != NodeKind::NameRef) return {};
-        const Node* params_pg = peek_alive_offset(p, i, 2);
+        const Node* params_pg = peek(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
         // Optional `= Init`. Then `;` (or `,` — multi-declarator decls
@@ -74,7 +71,7 @@ public:
         if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
-            const Node* init = peek_alive_offset(p, k, 1);
+            const Node* init = peek(p, k, 1);
             if (!init || !is_expr_kind(init->kind)) return {};
             init_idx = index_alive_offset(p, k, 1);
             k = index_alive_offset(p, k, 2);
@@ -111,11 +108,11 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* star_pg = peek_alive_offset(p, i, 1);
+        const Node* star_pg = peek(p, i, 1);
         if (!star_pg || star_pg->kind != NodeKind::ParenGroup) return {};
         if (star_pg->children.size() != 1) return {};
         if (!is_punct(star_pg->children[0].get(), PunctuatorId::Star)) return {};
-        const Node* params_pg = peek_alive_offset(p, i, 2);
+        const Node* params_pg = peek(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
         auto fn_type = build_function_type(std::move(p.children[i]),
@@ -138,12 +135,9 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)
-            && p.kind != NodeKind::ClassBody
-            && p.kind != NodeKind::Block) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* declarator = peek_alive_offset(p, i, 1);
+        const Node* declarator = peek(p, i, 1);
         if (!declarator || declarator->kind != NodeKind::ParenGroup) return {};
         // Two shapes for `(Class::*Name)`:
         //   raw 4-child:  [Class, ::, *, NameRef]
@@ -174,14 +168,14 @@ public:
         if (!cls || !is_type_kind(cls->kind)) return {};
         if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
         if (!name_n || name_n->kind != NodeKind::NameRef) return {};
-        const Node* params_pg = peek_alive_offset(p, i, 2);
+        const Node* params_pg = peek(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
         std::size_t k = index_alive_offset(p, i, 3);
         if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
-            const Node* init = peek_alive_offset(p, k, 1);
+            const Node* init = peek(p, k, 1);
             if (!init || !is_expr_kind(init->kind)) return {};
             init_idx = index_alive_offset(p, k, 1);
             k = index_alive_offset(p, k, 2);
@@ -229,12 +223,9 @@ public:
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_decl_scope_kind(p.kind)
-            && p.kind != NodeKind::ClassBody
-            && p.kind != NodeKind::Block) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* declarator = peek_alive_offset(p, i, 1);
+        const Node* declarator = peek(p, i, 1);
         if (!declarator || declarator->kind != NodeKind::ParenExpr
             || declarator->children.size() != 1) return {};
         const Node& inner = *declarator->children[0];
@@ -243,7 +234,7 @@ public:
                  && inner.punct_id != PunctuatorId::Amp)
             || inner.children.size() != 1) return {};
         if (inner.children[0]->kind != NodeKind::NameRef) return {};
-        const Node* first_bg = peek_alive_offset(p, i, 2);
+        const Node* first_bg = peek(p, i, 2);
         if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};
 
         // Collect raw positions of consecutive BracketGroup children
@@ -268,7 +259,7 @@ public:
         if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
-            const Node* init = peek_alive_offset(p, k, 1);
+            const Node* init = peek(p, k, 1);
             if (!init || !is_expr_kind(init->kind)) return {};
             init_idx = index_alive_offset(p, k, 1);
             k = index_alive_offset(p, k, 2);
@@ -322,8 +313,8 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
-        const Node* pg = peek_alive_offset(p, i, 1);
-        const Node* term = peek_alive_offset(p, i, 2);
+        const Node* pg = peek(p, i, 1);
+        const Node* term = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!pg) return {};
         if (!is_punct(term, PunctuatorId::Greater)
