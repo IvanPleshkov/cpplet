@@ -13,7 +13,12 @@ namespace {
 class NamespaceDeclRule : public Rule {
 public:
     std::string_view name() const override { return "namespace-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override {
+        return kid == KeywordId::Namespace || kid == KeywordId::Inline;
+    }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)) return {};
         // Optional `inline` prefix → `inline namespace X { … }`. We

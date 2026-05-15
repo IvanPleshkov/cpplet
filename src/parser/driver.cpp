@@ -286,6 +286,14 @@ bool TreeRewriter::step(Node& node) {
     // p + F_R >= j ⇒ p >= j - F_R). For unbounded rules we keep
     // scan_pos at 0 — they always re-scan everything.
     std::vector<std::size_t> scan_pos(rules_.size(), 0);
+    // Per-rule dirty-window list. Each entry is a (lo, hi) raw-index
+    // pair; a fresh firing at position p of consume k records
+    // (p - F_R, p + k) for every caring rule R, so R can re-check
+    // ONLY that narrow window next pass instead of [min_pull_back, N).
+    // That's what keeps the per-firing rescan cost at O(F) and breaks
+    // the outer_passes × N quadratic for non-firing rules.
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>
+        dirty_windows(rules_.size());
 
     // Block-level kind mask. Bit k set iff at least one child has
     // kind k. Used in the outer for-loop to skip rules whose
@@ -348,6 +356,10 @@ bool TreeRewriter::step(Node& node) {
 
     bool any_progress = true;
     std::size_t local_passes = 0;
+    // Hoisted scratch buffer for the per-rule scan-interval list — saves
+    // a vector allocation per (outer_pass × active_rule).
+    std::vector<std::pair<std::size_t, std::size_t>> intervals_to_scan;
+    intervals_to_scan.reserve(8);
     while (any_progress) {
         any_progress = false;
         ++outer_passes;
@@ -411,9 +423,55 @@ bool TreeRewriter::step(Node& node) {
             }
             const std::size_t r_lookfwd = r->lookforward();
             const bool r_bounded = (r_lookfwd != static_cast<std::size_t>(-1));
-            const std::size_t initial_i = r_bounded ? scan_pos[ri] : 0;
-            std::size_t i = initial_i;
+            // Fast path: nothing to scan for this rule on this pass.
+            // Catches the dominant case where a rule fully scanned in a
+            // previous pass and no firing has marked it dirty since.
+            {
+                const std::size_t N = node.children.size();
+                const std::size_t lin_lo = r_bounded ? scan_pos[ri] : 0;
+                if (lin_lo >= N && dirty_windows[ri].empty()) {
+                    continue;  // skip this rule entirely
+                }
+            }
+            // Build the list of intervals to scan this pass:
+            //   * The linear-scan tail [scan_pos[ri], N), if any.
+            //   * Each dirty window narrowed to its slice BELOW
+            //     scan_pos[ri] (the rest is covered by the linear tail).
+            // Sort + merge so each child position is visited at most once.
+            intervals_to_scan.clear();
+            {
+                const std::size_t N = node.children.size();
+                const std::size_t lin_lo = r_bounded ? scan_pos[ri] : 0;
+                if (lin_lo < N) intervals_to_scan.push_back({lin_lo, N});
+                auto local_windows = std::move(dirty_windows[ri]);
+                for (const auto& w : local_windows) {
+                    std::size_t wlo = w.first;
+                    std::size_t whi = std::min(static_cast<std::size_t>(w.second), N);
+                    if (wlo >= scan_pos[ri]) continue;  // covered by linear tail
+                    whi = std::min(whi, scan_pos[ri]);
+                    if (wlo < whi) intervals_to_scan.push_back({wlo, whi});
+                }
+                std::sort(intervals_to_scan.begin(), intervals_to_scan.end());
+                std::size_t w_idx = 0;
+                for (std::size_t k = 0; k < intervals_to_scan.size(); ++k) {
+                    if (w_idx > 0
+                        && intervals_to_scan[k].first <= intervals_to_scan[w_idx - 1].second) {
+                        intervals_to_scan[w_idx - 1].second =
+                            std::max(intervals_to_scan[w_idx - 1].second,
+                                     intervals_to_scan[k].second);
+                    } else {
+                        intervals_to_scan[w_idx++] = intervals_to_scan[k];
+                    }
+                }
+                intervals_to_scan.resize(w_idx);
+            }
+            std::size_t interval_idx = 0;
+            std::size_t i = intervals_to_scan.empty() ? 0
+                : intervals_to_scan[0].first;
+            std::size_t scan_end = intervals_to_scan.empty() ? 0
+                : intervals_to_scan[0].second;
             bool fired_in_rule = false;
+            bool need_restart_zero = false;
             const std::uint8_t* accept_row =
                 accepts_table_.data() + ri * kind_count_;
             const std::uint8_t* second_row =
@@ -443,19 +501,27 @@ bool TreeRewriter::step(Node& node) {
             std::size_t cur_a = 0, cur_b = 0;
             if (use_pos_jump) {
                 pos_a = &node.children.positions_of(anchor_k1);
-                const std::uint32_t need0 =
-                    static_cast<std::uint32_t>(i + anchor_off);
-                cur_a = static_cast<std::size_t>(
-                    std::lower_bound(pos_a->begin(), pos_a->end(), need0)
-                    - pos_a->begin());
                 if (anchor_k2 != 0xFF) {
                     pos_b = &node.children.positions_of(anchor_k2);
-                    cur_b = static_cast<std::size_t>(
-                        std::lower_bound(pos_b->begin(), pos_b->end(), need0)
-                        - pos_b->begin());
                 }
             }
-            while (i < node.children.size()) {
+            for (; interval_idx < intervals_to_scan.size() && !need_restart_zero;
+                 ++interval_idx) {
+                i = intervals_to_scan[interval_idx].first;
+                scan_end = intervals_to_scan[interval_idx].second;
+                if (use_pos_jump) {
+                    const std::uint32_t need0 =
+                        static_cast<std::uint32_t>(i + anchor_off);
+                    cur_a = static_cast<std::size_t>(
+                        std::lower_bound(pos_a->begin(), pos_a->end(), need0)
+                        - pos_a->begin());
+                    if (pos_b) {
+                        cur_b = static_cast<std::size_t>(
+                            std::lower_bound(pos_b->begin(), pos_b->end(), need0)
+                            - pos_b->begin());
+                    }
+                }
+            while (i < scan_end) {
                 ++inner_iters;
                 ++per_rule_iters[ri];
                 // Fast-path: jump from one positions_[K] entry to the
@@ -632,11 +698,20 @@ bool TreeRewriter::step(Node& node) {
                 fired_here = true;
                 // Fold the freshly-installed subtree(s) so their
                 // inner structure is folded before any higher-level
-                // rule looks at them on the next scan.
-                if (node.children[i]) step(*node.children[i]);
-                if (res.trailing && i + 1 < node.children.size()
-                    && node.children[i + 1]) {
-                    step(*node.children[i + 1]);
+                // rule looks at them on the next scan. Only needed for
+                // "raw container" rules (block / paren-group /
+                // bracket-group) whose product wraps still-unfolded
+                // tokens. For every other rule the replacement's
+                // children were already folded at the parent level
+                // before being moved in, so recursive step() is wasted
+                // work — and that wasted work scales with N because
+                // every firing triggers it.
+                if (r->produces_raw_container()) {
+                    if (node.children[i]) step(*node.children[i]);
+                    if (res.trailing && i + 1 < node.children.size()
+                        && node.children[i + 1]) {
+                        step(*node.children[i + 1]);
+                    }
                 }
                 // Pull every OTHER bounded rule's scan cursor back to
                 // `max(0, i - F_R)` if it's currently past that
@@ -654,31 +729,55 @@ bool TreeRewriter::step(Node& node) {
                     trail_kind_idx = static_cast<std::size_t>(node.children[i + 1]->kind);
                 }
                 // Iterate caring bounded rules for the new kind(s).
-                // Pairs stored as [ri, F]. Kind-specific caring lists
-                // mean we visit only rules that COULD newly match.
-                if (new_kind_idx < kind_count_) {
-                    const std::size_t start = caring_offsets_[new_kind_idx * 2];
-                    const std::size_t end = caring_offsets_[new_kind_idx * 2 + 1];
+                // If a caring rule's scan_pos is already past the
+                // firing (it scanned this region in a prior pass), we
+                // record a narrow (i-F, i+consumed) dirty-window so it
+                // can re-check ONLY that slice next pass — instead of
+                // pulling scan_pos all the way back to i-F and forcing
+                // an O(N - i + F) rescan. For rules still in their
+                // first scan we keep the conservative pull-back so the
+                // linear scan sees the new kind on the same pass.
+                const std::uint32_t fc = static_cast<std::uint32_t>(res.consumed);
+                // Rules peek with alive-aware offsets, so a firing at
+                // raw `i` can affect a start position at raw `p` where
+                // the alive distance from `p` to `i` is at most F — the
+                // raw distance may be larger when tombstones sit in
+                // between. `i - F` directly misses those alive-reach
+                // cases (e.g. var-decl at a QualifiedName head missing
+                // a binary-op fire 4 alive slots away separated by
+                // tombs from `::` folding).
+                auto alive_walk_back = [&](std::size_t pos,
+                                           std::size_t alive_count) -> std::size_t {
+                    while (alive_count > 0 && pos > 0) {
+                        --pos;
+                        if (kinds[pos] < kind_count_) --alive_count;
+                    }
+                    return pos;
+                };
+                auto propagate = [&](std::size_t kind_idx) {
+                    if (kind_idx >= kind_count_) return;
+                    const std::size_t start = caring_offsets_[kind_idx * 2];
+                    const std::size_t end = caring_offsets_[kind_idx * 2 + 1];
                     for (std::size_t p = start; p < end; p += 2) {
                         const std::size_t rj = caring_pairs_[p];
                         if (rj == ri) continue;
                         const std::size_t f = caring_pairs_[p + 1];
-                        const std::size_t floor = (i > f) ? i - f : 0;
-                        if (floor < scan_pos[rj]) scan_pos[rj] = floor;
+                        const std::size_t floor = alive_walk_back(i, f);
+                        if (scan_pos[rj] > i) {
+                            // Already fully scanned past `i` — record
+                            // the narrow window for a targeted re-check.
+                            dirty_windows[rj].push_back({
+                                static_cast<std::uint32_t>(floor),
+                                static_cast<std::uint32_t>(i + fc)});
+                        } else if (floor < scan_pos[rj]) {
+                            // First scan hasn't reached this region yet
+                            // — fall through to the legacy pull-back.
+                            scan_pos[rj] = floor;
+                        }
                     }
-                }
-                if (trail_kind_idx != new_kind_idx
-                    && trail_kind_idx < kind_count_) {
-                    const std::size_t start = caring_offsets_[trail_kind_idx * 2];
-                    const std::size_t end = caring_offsets_[trail_kind_idx * 2 + 1];
-                    for (std::size_t p = start; p < end; p += 2) {
-                        const std::size_t rj = caring_pairs_[p];
-                        if (rj == ri) continue;
-                        const std::size_t f = caring_pairs_[p + 1];
-                        const std::size_t floor = (i > f) ? i - f : 0;
-                        if (floor < scan_pos[rj]) scan_pos[rj] = floor;
-                    }
-                }
+                };
+                propagate(new_kind_idx);
+                if (trail_kind_idx != new_kind_idx) propagate(trail_kind_idx);
                 if (r_bounded) {
                     // If the replacement kind can re-match THIS rule's
                     // first-kind set (i.e. left-associative behaviour
@@ -691,10 +790,27 @@ bool TreeRewriter::step(Node& node) {
                         && accepts_table_[ri * kind_count_ + new_kind_idx]) {
                         re_match = true;
                     }
-                    if (re_match) {
-                        scan_pos[ri] = (i > r_lookfwd) ? i - r_lookfwd : 0;
+                    // In MINI-SCAN we're processing a dirty window that
+                    // sits BELOW scan_pos[ri] — the rule already scanned
+                    // past `i` in a prior pass. Don't yank scan_pos
+                    // backward (that would replay the [i+1, N) tail);
+                    // instead push a fresh dirty window so re-matches
+                    // are picked up on the next pass.
+                    if (scan_pos[ri] > i) {
+                        if (re_match) {
+                            const std::size_t floor =
+                                (i > r_lookfwd) ? i - r_lookfwd : 0;
+                            dirty_windows[ri].push_back({
+                                static_cast<std::uint32_t>(floor),
+                                static_cast<std::uint32_t>(i + fc)});
+                        }
+                        // scan_pos[ri] stays where it is.
                     } else {
-                        scan_pos[ri] = i + 1;
+                        if (re_match) {
+                            scan_pos[ri] = (i > r_lookfwd) ? i - r_lookfwd : 0;
+                        } else {
+                            scan_pos[ri] = i + 1;
+                        }
                     }
                 }
                 // Restart-skipping: if the firing's product kinds
@@ -722,18 +838,41 @@ bool TreeRewriter::step(Node& node) {
                     }
                 }
                 if (restart_to >= ri) {
+                    const std::size_t old_i = i;
                     if (r_bounded) {
                         i = (i > r_lookfwd) ? i - r_lookfwd : 0;
                     } else {
                         i = 0;
                     }
                     fired_in_rule = false;
+                    // When restart-skip rewinds `i` (re-match — `i`
+                    // dropped below the firing position), the anchor
+                    // cursors are now sitting PAST the rewound target.
+                    // Natural advancement only moves them forward, so
+                    // we'd skip the re-match candidates. Re-anchor via
+                    // binary search ONLY in that case.
+                    if (use_pos_jump && i < old_i) {
+                        const std::uint32_t need =
+                            static_cast<std::uint32_t>(i + anchor_off);
+                        cur_a = static_cast<std::size_t>(
+                            std::lower_bound(pos_a->begin(), pos_a->end(), need)
+                            - pos_a->begin());
+                        if (pos_b) {
+                            cur_b = static_cast<std::size_t>(
+                                std::lower_bound(pos_b->begin(), pos_b->end(), need)
+                                - pos_b->begin());
+                        }
+                    }
                     continue;
                 }
+                need_restart_zero = true;
                 break;
             }
-            if (fired_in_rule) {
+            }  // close: for (interval_idx ...)
+            if (need_restart_zero) {
                 ri = static_cast<std::size_t>(-1);  // ++ri → 0
+            } else if (fired_in_rule) {
+                ri = static_cast<std::size_t>(-1);
             } else if (r_bounded) {
                 scan_pos[ri] = node.children.size();
             }

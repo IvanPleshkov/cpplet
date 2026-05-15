@@ -5,6 +5,7 @@ using namespace rules;
 
 namespace {
 
+// Apply one type-keyword to the (primary, modifiers) accumulator.
 // `[const]? auto [&|&&]? [name1, name2, ...] = init ;` — C++17
 // structured binding. Each name in the bracket list becomes a
 // Variable Declaration whose type is computed at scope-build time
@@ -33,12 +34,6 @@ public:
             || k == NodeKind::BuiltinType
             || k == NodeKind::QualifiedType;
     }
-    bool accepts_first_keyword_id(KeywordId k) const override {
-        // Only fires when the leading TokenKw is `const`; BuiltinType
-        // and QualifiedType cases bypass this check (it's only consulted
-        // when ch->kind == TokenKw).
-        return k == KeywordId::Const;
-    }
     bool accepts_second_kind(NodeKind k) const override {
         // After leading `const`: BuiltinType (`auto`).
         // After leading `auto`: TokenPunct (`&`/`&&`) or BracketGroup (`[...]`).
@@ -56,17 +51,19 @@ public:
             && p.kind != NodeKind::Block) return {};
 
         // Recognise leading const + auto in any folded / raw form.
-        std::size_t cur = i;
+        // `cur` is an alive-offset relative to `i` — tombstones between
+        // the relevant siblings are stepped over by peek_alive_offset.
+        std::size_t cur = 0;
         bool has_const = false;
         const Node* auto_node = nullptr;
 
-        const Node* first = peek(p, cur);
+        const Node* first = peek_alive_offset(p, i, 0);
         if (!first) return {};
         if (first->kind == NodeKind::TokenKw
             && first->keyword_id == KeywordId::Const) {
             has_const = true;
             ++cur;
-            const Node* second = peek(p, cur);
+            const Node* second = peek_alive_offset(p, i, cur);
             if (!second) return {};
             if (second->kind == NodeKind::BuiltinType
                 && second->keyword_id == KeywordId::Auto) {
@@ -93,26 +90,26 @@ public:
 
         // Optional ref qualifier: `&` (lvalue) or `&&` (rvalue).
         bool has_ref = false;
-        if (is_punct(peek(p, cur), PunctuatorId::Amp)
-            || is_punct(peek(p, cur), PunctuatorId::LogicalAnd)) {
+        if (is_punct(peek_alive_offset(p, i, cur), PunctuatorId::Amp)
+            || is_punct(peek_alive_offset(p, i, cur), PunctuatorId::LogicalAnd)) {
             has_ref = true;
             ++cur;
         }
 
-        const std::size_t bg_idx = cur;
-        const Node* bg = peek(p, cur);
+        const std::size_t bg_idx = index_alive_offset(p, i, cur);
+        const Node* bg = peek_alive_offset(p, i, cur);
         if (!bg || bg->kind != NodeKind::BracketGroup) return {};
         ++cur;
-        const Node* eq = peek(p, cur);
+        const Node* eq = peek_alive_offset(p, i, cur);
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
         ++cur;
-        const Node* init = peek(p, cur);
+        const Node* init = peek_alive_offset(p, i, cur);
         if (!init || !is_expr_kind(init->kind)) return {};
-        const std::size_t init_idx = cur;
+        const std::size_t init_idx = index_alive_offset(p, i, cur);
         ++cur;
-        const Node* semi = peek(p, cur);
+        const Node* semi = peek_alive_offset(p, i, cur);
         if (!is_punct(semi, PunctuatorId::Semicolon)) return {};
-        const std::size_t end_idx = cur;
+        const std::size_t end_idx = index_alive_offset(p, i, cur);
 
         // Validate bracket-group contents: NameRef, comma, NameRef, ...
         const auto& bg_kids = bg->children;

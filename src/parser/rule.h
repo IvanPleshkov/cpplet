@@ -56,6 +56,14 @@ public:
     //     position `i` does not retroactively enable a higher-prio
     //     rule at any position `p < i`.
     virtual bool is_leaf_conversion() const { return false; }
+    // Returns true if this rule's product is a "raw container" — its
+    // children include unfolded tokens that still need rule firing
+    // (block / paren-group / bracket-group wrap tokens between
+    // delimiters). The driver only recurses into the new subtree for
+    // such rules; for everything else the replacement is already
+    // fully folded (the children were folded at the parent level
+    // before being moved in), so recursive step() is wasted work.
+    virtual bool produces_raw_container() const { return false; }
     // Returns true if this rule's product CANNOT enable a higher-
     // priority rule at any earlier position. The driver fast-paths
     // such rules with a linear "batch fire" pass: scan the parent

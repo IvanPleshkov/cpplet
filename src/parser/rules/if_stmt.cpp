@@ -13,6 +13,12 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::If; }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup
+            || k == NodeKind::TokenKw;  // `if constexpr (...)`
+    }
+    // Peek window: `[constexpr]? cond then [else stmt]` — 5 slots.
+    std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);

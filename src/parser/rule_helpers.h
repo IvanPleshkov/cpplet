@@ -403,7 +403,11 @@ inline NodePtr take_param_list_from(Node& pg_node) {
 // we're mid-dtor shape.
 inline bool at_member_decl_start(const Node& p, std::size_t i) {
     if (i == 0) return true;
-    const Node* prev = peek(p, i - 1);
+    // Walk past tombstones from prior firings (e.g. reference-type
+    // collapses `Type &` into a single slot, leaving a `&` tombstone
+    // right before the function name). Without skipping, the lookup
+    // returns null and the caller wrongly thinks i is at the start.
+    const Node* prev = peek_prev_alive(p, i);
     if (!prev) return true;
     if (is_type_kind(prev->kind)) return false;
     // Modifier keywords (`constexpr Foo() {}`, `explicit Foo()`, etc.)

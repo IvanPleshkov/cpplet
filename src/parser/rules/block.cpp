@@ -16,6 +16,7 @@ public:
     std::string_view name() const override { return "block"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::LeftBrace; }
+    bool produces_raw_container() const override { return true; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lb = peek(p, i);
         if (!is_punct(lb, PunctuatorId::LeftBrace)) return {};
@@ -35,13 +36,30 @@ public:
         // Scan leftward through tokens that can appear in a class head
         // (the name, optional inheritance shape). If we hit a
         // class/struct keyword, this is a ClassBody. Anything outside
-        // the allowed set stops the scan.
+        // the allowed set stops the scan. Tombstone slots from prior
+        // firings are skipped transparently — without that, an
+        // already-folded AttributeList between `struct` and the name
+        // (`struct [[gnu::packed]] Foo { ... }`) would leave tombstones
+        // that hide the class-key from this scan.
+        //
+        // Cap how many alive siblings we walk to avoid an O(N) scan
+        // per `{` firing when there's no class context (typical for a
+        // function-body Block sitting deep in a tree with lots of
+        // tombstones from prior firings). A class head only sits ~5–8
+        // alive tokens before the brace.
         bool is_class_body = false;
         KeywordId class_kw = KeywordId::Invalid;
-        for (std::size_t scan = i; scan > 0;) {
+        std::size_t alive_walked = 0;
+        constexpr std::size_t kMaxAliveLookback = 16;
+        for (std::size_t scan = i; scan > 0 && alive_walked < kMaxAliveLookback;) {
             --scan;
+            // Skip over tombstones (left behind by prior firings that
+            // consumed multiple raw children but reused only the first
+            // slot). They DON'T count against the alive-walked cap.
+            while (scan > 0 && p.children.kind_at(scan) >= 128) --scan;
             const Node* x = peek(p, scan);
             if (!x) break;
+            ++alive_walked;
             if (x->kind == NodeKind::TokenKw) {
                 if (x->keyword_id == KeywordId::Enum) {
                     // `enum class Name { … }` and `enum Name { … }` —

@@ -20,6 +20,12 @@ class CastUnaryAmbigRule : public Rule {
 public:
     std::string_view name() const override { return "cast-unary-ambig"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override {
+        return pid == PunctuatorId::Star || pid == PunctuatorId::Amp;
+    }
+    bool accepts_third_kind(NodeKind k) const override { return is_expr_kind(k); }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lhs = peek(p, i);
         const Node* op = peek_alive_offset(p, i, 1);

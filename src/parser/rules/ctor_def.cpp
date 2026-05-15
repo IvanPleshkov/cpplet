@@ -13,6 +13,19 @@ namespace {
 class CtorDefRule : public Rule {
 public:
     std::string_view name() const override { return "ctor-def"; }
+    bool accepts_first_kind(NodeKind k) const override {
+        // In-class: NameRef (the class's own name).
+        // Out-of-line: QualifiedName (`Foo::Foo`).
+        return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+    }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::ParenGroup;
+    }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::ClassBody
+            || k == NodeKind::Root
+            || k == NodeKind::NamespaceBody;
+    }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const bool in_class = (p.kind == NodeKind::ClassBody);

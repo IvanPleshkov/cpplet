@@ -44,12 +44,16 @@ public:
         // If a `>>` appears at depth 1, we close at the first `>` and
         // leave the second behind via RuleResult::trailing for the
         // outer template-id to consume on the next pass.
+        //
+        // Walk alive-aware: prior firings (e.g. `int *` → PointerType)
+        // leave tombstones in between which raw indexing would treat as
+        // an early end.
         std::size_t j = i + 2;
         int depth = 1;
         bool split_close = false;
         while (j < p.children.size()) {
             const Node* x = peek(p, j);
-            if (!x) break;
+            if (!x) { ++j; continue; }  // skip tombstones from prior firings
             if (is_punct(x, PunctuatorId::Less)) {
                 ++depth;
             } else if (is_punct(x, PunctuatorId::Greater)) {
@@ -74,13 +78,14 @@ public:
         bool expect_arg = true;
         for (std::size_t k = i + 2; k < gt_idx; ++k) {
             const Node* x = peek(p, k);
+            if (!x) continue;  // skip tombstones from prior firings
             if (is_punct(x, PunctuatorId::Comma)) {
                 if (expect_arg) return {};
                 expect_arg = true;
                 continue;
             }
             if (!expect_arg) return {};
-            if (!x || (!is_type_kind(x->kind) && !is_expr_kind(x->kind))) return {};
+            if (!is_type_kind(x->kind) && !is_expr_kind(x->kind)) return {};
             expect_arg = false;
             args.push_back(k);
             if (x->kind == NodeKind::BuiltinType
@@ -157,9 +162,16 @@ public:
 
         auto rep = fresh(NodeKind::TemplateId, *nm, *peek(p, gt_idx));
         rep->children.push_back(std::move(p.children[i]));
+        // Find the last alive arg slot for the source-loc end of the
+        // TemplateArgList. `gt_idx - 1` may land on a tombstone left
+        // behind by a prior firing (e.g. `int *` → PointerType leaves
+        // the `*` slot empty).
+        const Node* last_arg_node = peek_prev_alive(p, gt_idx);
+        if (!last_arg_node) last_arg_node = peek_alive_offset(p, i, 2);
+        if (!last_arg_node) last_arg_node = nm;
         auto al = fresh(NodeKind::TemplateArgList,
                         *peek_alive_offset(p, i, 2),
-                        *peek(p, gt_idx - 1));
+                        *last_arg_node);
         for (std::size_t idx : args) {
             al->children.push_back(std::move(p.children[idx]));
         }

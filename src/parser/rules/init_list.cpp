@@ -37,17 +37,23 @@ public:
                   || p.kind == NodeKind::ArgList);
             // Position 0 inside a Block — nested init-list element of
             // an array-of-aggregate init: `{ {1,2}, {3,4}, … }`. The
-            // outer Block contains only nested Blocks separated by
+            // outer Block contains only nested Blocks (or already-
+            // folded InitLists, if a sibling fired first) separated by
             // commas; recognise that shape and reclassify the first
             // inner Block as an InitList so the outer Block can be
-            // folded by `init-list` on a later pass.
+            // folded by `init-list` on a later pass. Walks alive
+            // children only — tombstones from prior multi-consumer
+            // firings (block, bracket-group, …) are skipped.
             if (!ok && p.kind == NodeKind::Block
                 && p.children.size() >= 2) {
                 bool aggregate_shape = true;
+                std::size_t alive_idx = 0;
                 for (std::size_t k = 0; k < p.children.size(); ++k) {
                     const Node* c = p.children[k].get();
-                    if (k % 2 == 0) {
-                        if (!c || c->kind != NodeKind::Block) {
+                    if (!c) continue;  // skip tombstones
+                    if (alive_idx % 2 == 0) {
+                        if (c->kind != NodeKind::Block
+                            && c->kind != NodeKind::InitList) {
                             aggregate_shape = false;
                             break;
                         }
@@ -57,8 +63,13 @@ public:
                             break;
                         }
                     }
+                    ++alive_idx;
                 }
-                if (aggregate_shape) ok = true;
+                // Require at least one element and end on a non-comma
+                // (alive_idx is odd → last alive was comma → trailing
+                // comma → not a clean aggregate).
+                if (aggregate_shape && alive_idx >= 1
+                    && (alive_idx % 2) == 1) ok = true;
             }
         } else {
             const Node* prev = peek_alive_offset(p, i, -1);
@@ -85,9 +96,12 @@ public:
         // Expr-shaped node. We do this before moving anything so a
         // failed match leaves the original Block intact (otherwise
         // partially-moved children leave dangling nulls).
+        // Raw nested Blocks count as valid aggregate elements — they
+        // get folded to InitList on a later pass.
         for (const auto& c : p.children[i]->children) {
             if (is_punct(c.get(), PunctuatorId::Comma)) continue;
-            if (!is_expr_kind(c->kind)) return {};
+            if (!is_expr_kind(c->kind)
+                && c->kind != NodeKind::Block) return {};
         }
         auto rep = fresh(NodeKind::InitList, *b, *b);
         for (auto& c : p.children[i]->children) {

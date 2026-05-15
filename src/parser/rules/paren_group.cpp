@@ -12,6 +12,7 @@ public:
     std::string_view name() const override { return "paren-group"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::LeftParen; }
+    bool produces_raw_container() const override { return true; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lp = peek(p, i);
         if (!is_punct(lp, PunctuatorId::LeftParen)) return {};

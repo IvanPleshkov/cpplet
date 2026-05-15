@@ -57,6 +57,9 @@ bool is_decl_kind(NodeKind k) {
 class DeclModifierRule : public Rule {
 public:
     std::string_view name() const override { return "decl-modifier"; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::TokenKw || k == NodeKind::AttributeList;
+    }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
