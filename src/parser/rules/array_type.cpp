@@ -1,6 +1,8 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
+#include <vector>
+
 using namespace rules;
 
 namespace {
@@ -24,22 +26,29 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
-        const Node* nm = peek(p, i + 1);
-        const Node* first_bg = peek(p, i + 2);
+        const Node* nm = peek_alive_offset(p, i, 1);
+        const Node* first_bg = peek_alive_offset(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!nm || nm->kind != NodeKind::NameRef) return {};
         if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};
 
-        // Collect consecutive BracketGroup children after the name.
-        std::size_t end = i + 2;
-        while (end < p.children.size()
-               && p.children[end]->kind == NodeKind::BracketGroup) {
-            ++end;
+        // Collect raw positions of consecutive BracketGroup children
+        // after the name. Walk via `index_alive_offset` so we step
+        // OVER tombstones left by prior firings.
+        std::vector<std::size_t> bg_pos;
+        for (int off = 2; ; ++off) {
+            const std::size_t p_at = index_alive_offset(p, i, off);
+            if (p_at == static_cast<std::size_t>(-1)) break;
+            if (p.children[p_at]->kind != NodeKind::BracketGroup) break;
+            bg_pos.push_back(p_at);
         }
-        // `end` now points to the first non-BracketGroup sibling (or
-        // past-end). Validate the terminator.
-        const Node* term = (end < p.children.size())
-                            ? p.children[end].get() : nullptr;
+        if (bg_pos.empty()) return {};
+
+        // Validate the terminator (first alive past the last BG).
+        const std::size_t term_pos =
+            index_alive_offset(p, bg_pos.back(), 1);
+        const Node* term = (term_pos == static_cast<std::size_t>(-1))
+                            ? nullptr : p.children[term_pos].get();
         bool term_ok = false;
         if (term && term->kind == NodeKind::TokenPunct) {
             switch (term->punct_id) {
@@ -58,8 +67,8 @@ public:
 
         // Validate each BracketGroup's contents: empty (incomplete) or
         // a single Expr (size). Anything else is unsupported here.
-        for (std::size_t k = i + 2; k < end; ++k) {
-            const Node& bg = *p.children[k];
+        for (auto pos : bg_pos) {
+            const Node& bg = *p.children[pos];
             if (bg.children.empty()) continue;
             if (bg.children.size() == 1
                 && is_expr_kind(bg.children[0]->kind)) continue;
@@ -69,12 +78,8 @@ public:
         // Build ArrayType chain from the right (innermost dim wrapped
         // first). The element-Type starts as `t` and grows outward.
         NodePtr inner = std::move(p.children[i]);
-        // Walk dimensions right→left so the outermost dim is the last
-        // wrapper applied.
-        std::size_t k = end;
-        while (k > i + 2) {
-            --k;
-            auto& bg = *p.children[k];
+        for (auto it = bg_pos.rbegin(); it != bg_pos.rend(); ++it) {
+            auto& bg = *p.children[*it];
             auto wrap = fresh(NodeKind::ArrayType, *inner, bg);
             wrap->children.push_back(std::move(inner));
             if (!bg.children.empty()) {
@@ -83,10 +88,13 @@ public:
             inner = std::move(wrap);
         }
 
+        // Raw consumed window: from `i` up to and including the last
+        // BracketGroup's slot (NameRef goes back as trailing).
+        const std::size_t consumed = bg_pos.back() + 1 - i;
         RuleResult r;
-        r.consumed = end - i;
+        r.consumed = consumed;
         r.replacement = std::move(inner);
-        r.trailing = std::move(p.children[i + 1]);
+        r.trailing = std::move(p.children[index_alive_offset(p, i, 1)]);
         return r;
     }
 };

@@ -19,8 +19,8 @@ public:
     std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
-        const Node* amp = peek(p, i + 1);
-        const Node* name = peek(p, i + 2);
+        const Node* amp = peek_alive_offset(p, i, 1);
+        const Node* name = peek_alive_offset(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         // `&` (lvalue ref) and `&&` (rvalue ref / forwarding ref) both
         // produce a ReferenceType for our purposes. The latter is one
@@ -34,7 +34,7 @@ public:
         if (name && name->kind == NodeKind::OperatorName) {
             auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
             rep->children.push_back(std::move(p.children[i]));
-            return {2, std::move(rep)};
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         // Name-less reference type: `[Type, &, terminator]` covers
         // `using A = int&;`, template-arg `vector<int&>`, and
@@ -56,7 +56,7 @@ public:
             }
             if (ok) {
                 if (i > 0) {
-                    const Node* prev = peek(p, i - 1);
+                    const Node* prev = peek_alive_offset(p, i, -1);
                     // ThisExpr appears just left of a reference type
                     // when the source has an explicit object parameter
                     // `this auto& self` — let the reference fold.
@@ -65,7 +65,7 @@ public:
                 }
                 auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
                 rep->children.push_back(std::move(p.children[i]));
-                return {2, std::move(rep)};
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
             }
         }
         // Trailing-`&` reference type as the last child of a ParenGroup
@@ -74,19 +74,19 @@ public:
         // parameter shape (common in copy/spaceship signatures).
         if (!name && p.kind == NodeKind::ParenGroup) {
             if (i > 0) {
-                const Node* prev = peek(p, i - 1);
+                const Node* prev = peek_alive_offset(p, i, -1);
                 if (prev && is_expr_kind(prev->kind)) return {};
             }
             auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
             rep->children.push_back(std::move(p.children[i]));
-            return {2, std::move(rep)};
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // Same expression-context guard as pointer-type: `NameRef &
         // NameRef ;` after `return` / `case` is bitwise-AND, not a
         // reference declarator.
         if (t->kind == NodeKind::NameRef && i > 0) {
-            const Node* prev = peek(p, i - 1);
+            const Node* prev = peek_alive_offset(p, i, -1);
             if (prev && prev->kind == NodeKind::TokenKw
                 && (prev->keyword_id == KeywordId::Return
                     || prev->keyword_id == KeywordId::Case)) {
@@ -94,7 +94,7 @@ public:
             }
         }
 
-        const Node* term = peek(p, i + 3);
+        const Node* term = peek_alive_offset(p, i, 3);
         bool right_ok = false;
         if (term && term->kind == NodeKind::TokenPunct) {
             switch (term->punct_id) {
@@ -127,7 +127,7 @@ public:
             // are legitimate references.
             if (t->kind != NodeKind::NameRef) {
                 right_ok = true;
-            } else if (i > 0 && is_punct(peek(p, i - 1), PunctuatorId::Comma)) {
+            } else if (i > 0 && is_punct(peek_alive_offset(p, i, -1), PunctuatorId::Comma)) {
                 // After a comma we're definitely in a fresh param slot —
                 // `, IntArray & out)` is unambiguous.
                 right_ok = true;
@@ -147,7 +147,7 @@ public:
         if (!right_ok) return {};
 
         if (i > 0) {
-            const Node* prev = peek(p, i - 1);
+            const Node* prev = peek_alive_offset(p, i, -1);
             if (prev) {
                 // ThisExpr-as-prev means we're inside the explicit
                 // object parameter shape `(this T& self)` — allow.
@@ -163,7 +163,7 @@ public:
 
         auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
         rep->children.push_back(std::move(p.children[i]));
-        return {2, std::move(rep)};
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

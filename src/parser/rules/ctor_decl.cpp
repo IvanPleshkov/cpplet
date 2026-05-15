@@ -20,7 +20,7 @@ public:
         if (p.kind != NodeKind::ClassBody) return {};
         if (!at_member_decl_start(p, i)) return {};
         const Node* n = peek(p, i);
-        const Node* pg = peek(p, i + 1);
+        const Node* pg = peek_alive_offset(p, i, 1);
         if (!n || n->kind != NodeKind::NameRef) return {};
         // Most-vexing-parse rescue for `ClassName(Type);` — paren-expr
         // has lifted the single Type-or-NameRef operand into a
@@ -37,16 +37,19 @@ public:
         }
 
         // Optional `= default` / `= delete` between `)` and `;` for
-        // defaulted / deleted constructors.
-        std::size_t after_pg = i + 2;
-        if (is_punct(peek(p, after_pg), PunctuatorId::Assign)) {
-            const Node* rhs = peek(p, after_pg + 1);
+        // defaulted / deleted constructors. Walk via index_alive_offset
+        // so we step over tombstones from prior firings.
+        std::size_t after_pg = index_alive_offset(p, i, 2);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
+        if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
+            const Node* rhs = peek_alive_offset(p, after_pg, 1);
             if (is_kw(rhs, KeywordId::Default)
                 || is_kw(rhs, KeywordId::Delete)) {
-                after_pg += 2;
+                after_pg = index_alive_offset(p, after_pg, 2);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
             }
         }
-        const Node* term = peek(p, after_pg);
+        const Node* term = p.children[after_pg].get();
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::CtorDecl, *n, *term);
@@ -54,7 +57,7 @@ public:
         if (from_paren_expr) {
             // Synthesise a single-unnamed-ParamDecl from the lifted
             // Type child.
-            auto& pe = *p.children[i + 1];
+            auto& pe = *p.children[index_alive_offset(p, i, 1)];
             auto pl = fresh(NodeKind::ParamList, pe, pe);
             auto pd = fresh(NodeKind::ParamDecl,
                               *pe.children[0], *pe.children[0]);
@@ -63,7 +66,7 @@ public:
             rep->children.push_back(std::move(pl));
         } else {
             rep->children.push_back(
-                take_param_list_from(*p.children[i + 1]));
+                take_param_list_from(*p.children[index_alive_offset(p, i, 1)]));
         }
         return {after_pg + 1 - i, std::move(rep)};
     }

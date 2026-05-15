@@ -20,8 +20,8 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* t = peek(p, i);
-        const Node* n = peek(p, i + 1);
-        const Node* pg = peek(p, i + 2);
+        const Node* n = peek_alive_offset(p, i, 1);
+        const Node* pg = peek_alive_offset(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         // The name slot also accepts a TemplateId for explicit
         // function-template specialisation declarations.
@@ -31,78 +31,75 @@ public:
                    && n->kind != NodeKind::TemplateId)) return {};
         if (!is_func_param_paren(pg)) return {};
 
-        std::size_t after_pg = i + 3;
+        // Cursor walks alive children only (tombstone-safe). All
+        // raw-index arithmetic that used to be `after_pg + N` now goes
+        // through index_alive_offset / peek_alive_offset.
+        auto advance = [&](std::size_t cur) -> std::size_t {
+            return index_alive_offset(p, cur, 1);
+        };
+        std::size_t after_pg = index_alive_offset(p, i, 3);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
         bool is_const = false;
-        if (is_kw(peek(p, after_pg), KeywordId::Const)) {
+        if (is_kw(p.children[after_pg].get(), KeywordId::Const)) {
             is_const = true;
-            ++after_pg;
+            after_pg = advance(after_pg);
+            if (after_pg == static_cast<std::size_t>(-1)) return {};
         }
-        // Trailing `noexcept` / `noexcept(expr)` specifier — absorbed
-        // and discarded; semantics doesn't track exception specs yet.
-        // The operator form may have already folded into a NoexceptExpr
-        // node; accept either shape.
-        if (is_kw(peek(p, after_pg), KeywordId::Noexcept)) {
-            ++after_pg;
-            const Node* maybe_paren = peek(p, after_pg);
+        if (is_kw(p.children[after_pg].get(), KeywordId::Noexcept)) {
+            after_pg = advance(after_pg);
+            if (after_pg == static_cast<std::size_t>(-1)) return {};
+            const Node* maybe_paren = p.children[after_pg].get();
             if (maybe_paren && (maybe_paren->kind == NodeKind::ParenGroup
                                  || maybe_paren->kind == NodeKind::ParenExpr)) {
-                ++after_pg;
+                after_pg = advance(after_pg);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
             }
-        } else if (peek(p, after_pg)
-                    && peek(p, after_pg)->kind == NodeKind::NoexceptExpr) {
-            ++after_pg;
+        } else if (p.children[after_pg]
+                    && p.children[after_pg]->kind == NodeKind::NoexceptExpr) {
+            after_pg = advance(after_pg);
+            if (after_pg == static_cast<std::size_t>(-1)) return {};
         }
-        // Trailing contextual `override` / `final` (the lexer tokenises
-        // them as identifiers, so they arrive as NameRefs). Absorbed and
-        // discarded; semantics doesn't yet care about them.
         while (true) {
-            const Node* t2 = peek(p, after_pg);
+            const Node* t2 = p.children[after_pg].get();
             if (t2 && t2->kind == NodeKind::NameRef
                 && (t2->text == "override" || t2->text == "final")) {
-                ++after_pg;
+                after_pg = advance(after_pg);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
                 continue;
             }
             break;
         }
-        // Trailing return type: `-> Type` replaces the declared
-        // return-type slot.
         std::size_t trailing_ret_idx = SIZE_MAX;
-        if (is_punct(peek(p, after_pg), PunctuatorId::Arrow)) {
-            const Node* trail = peek(p, after_pg + 1);
+        if (is_punct(p.children[after_pg].get(), PunctuatorId::Arrow)) {
+            const Node* trail = peek_alive_offset(p, after_pg, 1);
             if (trail && is_type_kind(trail->kind)) {
-                trailing_ret_idx = after_pg + 1;
-                after_pg += 2;
+                trailing_ret_idx = index_alive_offset(p, after_pg, 1);
+                after_pg = index_alive_offset(p, after_pg, 2);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
             }
         }
-        // Pure-virtual marker `= 0` between `)` and `;`, or the
-        // defaulted / deleted member-function specifiers
-        // `= default` / `= delete` (C++11+, used in spaceship,
-        // copy ops, etc.). Absorbed and discarded; semantics
-        // doesn't track defaulted-vs-user-provided yet.
-        if (is_punct(peek(p, after_pg), PunctuatorId::Assign)) {
-            const Node* rhs = peek(p, after_pg + 1);
-            if (rhs && rhs->kind == NodeKind::IntegerLit
-                && rhs->int_value == 0) {
-                after_pg += 2;
+        if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
+            const Node* rhs = peek_alive_offset(p, after_pg, 1);
+            if (rhs && rhs->kind == NodeKind::IntegerLit && rhs->int_value == 0) {
+                after_pg = index_alive_offset(p, after_pg, 2);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
             } else if (is_kw(rhs, KeywordId::Default)
                        || is_kw(rhs, KeywordId::Delete)) {
-                after_pg += 2;
+                after_pg = index_alive_offset(p, after_pg, 2);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
             }
         }
-        // C++20 trailing `requires <Expr>` clause — only meaningful
-        // when this FuncDecl ultimately sits inside a TemplateDecl,
-        // but the parser accepts it positionally and the wrapping
-        // template-decl + scope-builder enforce semantic validity.
         std::size_t req_kw_idx = SIZE_MAX;
         std::size_t req_expr_idx = SIZE_MAX;
-        if (is_kw(peek(p, after_pg), KeywordId::Requires)) {
-            const Node* e = peek(p, after_pg + 1);
+        if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
+            const Node* e = peek_alive_offset(p, after_pg, 1);
             if (!e || !is_expr_kind(e->kind)) return {};
             req_kw_idx = after_pg;
-            req_expr_idx = after_pg + 1;
-            after_pg += 2;
+            req_expr_idx = index_alive_offset(p, after_pg, 1);
+            after_pg = index_alive_offset(p, after_pg, 2);
+            if (after_pg == static_cast<std::size_t>(-1)) return {};
         }
-        const Node* term = peek(p, after_pg);
+        const Node* term = p.children[after_pg].get();
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::FuncDecl, *t, *term);
@@ -112,8 +109,8 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[i]));
         }
-        rep->children.push_back(std::move(p.children[i + 1]));
-        rep->children.push_back(take_param_list_from(*p.children[i + 2]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        rep->children.push_back(take_param_list_from(*p.children[index_alive_offset(p, i, 2)]));
         if (req_expr_idx != SIZE_MAX) {
             const Node& kw_n = *peek(p, req_kw_idx);
             const Node& expr_n = *peek(p, req_expr_idx);

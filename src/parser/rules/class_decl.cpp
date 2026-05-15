@@ -25,32 +25,26 @@ public:
             && k->keyword_id != KeywordId::Union) return {};
 
         std::size_t name_idx = SIZE_MAX;
-        std::size_t body_idx = i + 1;
+        std::size_t body_idx = index_alive_offset(p, i, 1);
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
         // Optional `[[ … ]]` attribute between the class-key and the
         // class name (`class [[deprecated]] Foo { … };`). Skip past
         // it; the attribute is discarded for parse-only support.
-        while (peek(p, body_idx)
-               && peek(p, body_idx)->kind == NodeKind::AttributeList) {
-            ++body_idx;
+        while (body_idx != static_cast<std::size_t>(-1)
+               && p.children[body_idx]->kind == NodeKind::AttributeList) {
+            body_idx = index_alive_offset(p, body_idx, 1);
         }
-        const Node* maybe_name = peek(p, body_idx);
-        // The name slot is a plain NameRef for ordinary classes /
-        // forward decls / anonymous unions; a TemplateId when this is
-        // an explicit (or, later, partial) specialization head
-        // (`struct Box<int> { … };`).
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
+        const Node* maybe_name = p.children[body_idx].get();
         if (maybe_name && (maybe_name->kind == NodeKind::NameRef
                             || maybe_name->kind == NodeKind::TemplateId)) {
             name_idx = body_idx;
-            ++body_idx;
+            body_idx = index_alive_offset(p, body_idx, 1);
+            if (body_idx == static_cast<std::size_t>(-1)) return {};
         }
 
-        // Forward declaration: `class Foo ;` / `struct Foo ;` /
-        // `union Foo ;`. No body, no base list. Produces a body-less
-        // ClassDecl with just the name child. Friend-class shapes
-        // (`friend class Foo ;`) work by having decl-modifier wrap
-        // this body-less ClassDecl with the `friend` specifier.
         if (name_idx != SIZE_MAX) {
-            const Node* maybe_semi = peek(p, body_idx);
+            const Node* maybe_semi = p.children[body_idx].get();
             if (is_punct(maybe_semi, PunctuatorId::Semicolon)) {
                 auto rep = fresh(NodeKind::ClassDecl, *k, *maybe_semi);
                 rep->keyword_id = k->keyword_id;
@@ -59,25 +53,26 @@ public:
             }
         }
 
-        // Optional contextual `final` after the class name
-        // (`class Foo final : Base { … };`). Absorbed silently.
-        // Only meaningful when there is a name.
         if (name_idx != SIZE_MAX) {
-            const Node* maybe_final = peek(p, body_idx);
+            const Node* maybe_final = p.children[body_idx].get();
             if (maybe_final && maybe_final->kind == NodeKind::NameRef
                 && maybe_final->text == "final") {
-                ++body_idx;
+                body_idx = index_alive_offset(p, body_idx, 1);
+                if (body_idx == static_cast<std::size_t>(-1)) return {};
             }
         }
         std::size_t base_idx = SIZE_MAX;
-        const Node* maybe_base = peek(p, body_idx);
+        const Node* maybe_base = p.children[body_idx].get();
         if (maybe_base && (maybe_base->kind == NodeKind::BaseSpec
                             || maybe_base->kind == NodeKind::BaseSpecList)) {
             base_idx = body_idx;
-            ++body_idx;
+            body_idx = index_alive_offset(p, body_idx, 1);
+            if (body_idx == static_cast<std::size_t>(-1)) return {};
         }
-        const Node* b = peek(p, body_idx);
-        const Node* s = peek(p, body_idx + 1);
+        const Node* b = p.children[body_idx].get();
+        const std::size_t s_idx = index_alive_offset(p, body_idx, 1);
+        const Node* s = (s_idx == static_cast<std::size_t>(-1))
+                          ? nullptr : p.children[s_idx].get();
         if (!b || b->kind != NodeKind::ClassBody) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
@@ -90,7 +85,7 @@ public:
             rep->children.push_back(std::move(p.children[base_idx]));
         }
         rep->children.push_back(std::move(p.children[body_idx]));   // ClassBody
-        return {body_idx + 2 - i, std::move(rep)};
+        return {s_idx + 1 - i, std::move(rep)};
     }
 };
 

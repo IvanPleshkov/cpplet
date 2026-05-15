@@ -6,6 +6,12 @@
 #include <ostream>
 #include <variant>
 
+std::uint8_t ChildList::kind_byte(const Node* n) {
+    if (!n) return 0xFF;
+    const auto k = static_cast<std::size_t>(n->kind);
+    return k < 128 ? static_cast<std::uint8_t>(k) : 0xFF;
+}
+
 std::string_view node_kind_name(NodeKind kind) {
     switch (kind) {
         case NodeKind::TokenKw:        return "TokenKw";

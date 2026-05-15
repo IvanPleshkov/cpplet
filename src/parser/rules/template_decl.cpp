@@ -24,7 +24,7 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Template; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* tkw = peek(p, i);
-        const Node* lt = peek(p, i + 1);
+        const Node* lt = peek_alive_offset(p, i, 1);
         if (!is_kw(tkw, KeywordId::Template)) return {};
         if (!is_punct(lt, PunctuatorId::Less)) return {};
 

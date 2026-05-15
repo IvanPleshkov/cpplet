@@ -25,8 +25,8 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Catch; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* pg = peek(p, i + 1);
-        const Node* body = peek(p, i + 2);
+        const Node* pg = peek_alive_offset(p, i, 1);
+        const Node* body = peek_alive_offset(p, i, 2);
         if (!is_kw(k, KeywordId::Catch)) return {};
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
         if (!body || body->kind != NodeKind::Block) return {};
@@ -55,7 +55,7 @@ public:
         if (catch_all) {
             rep->punct_id = PunctuatorId::Ellipsis;
         } else {
-            auto pl = take_param_list_from(*p.children[i + 1]);
+            auto pl = take_param_list_from(*p.children[index_alive_offset(p, i, 1)]);
             // The handler always has exactly one param (or zero — degenerate
             // empty catch). Lift the single ParamDecl out of the ParamList
             // so CatchClause children are uniformly (ParamDecl?, Block).
@@ -63,8 +63,8 @@ public:
                 rep->children.push_back(std::move(pl->children.front()));
             }
         }
-        rep->children.push_back(std::move(p.children[i + 2]));
-        return {3, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };
 
@@ -128,7 +128,7 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Throw)) return {};
-        const Node* next = peek(p, i + 1);
+        const Node* next = peek_alive_offset(p, i, 1);
 
         // Rethrow: nothing or a statement-terminator follows.
         bool rethrow = false;
@@ -153,8 +153,8 @@ public:
         // With-operand: expect an Expr in the slot after `throw`.
         if (!is_expr_kind(next->kind)) return {};
         auto rep = fresh(NodeKind::ThrowExpr, *k, *next);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {2, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

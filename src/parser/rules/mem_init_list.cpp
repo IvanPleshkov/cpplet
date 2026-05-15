@@ -24,16 +24,15 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody && !is_decl_scope_kind(p.kind)) return {};
         if (i < 2) return {};
-        // The look-back skips an optional `try` keyword for function-
-        // try-block ctors (`Foo() try : x_(v) { } catch …`). The
-        // `try` itself stays in place — try-stmt later absorbs the
-        // resulting MemInitList as the first child of the TryStmt.
-        std::size_t back = 1;
-        if (is_kw(peek(p, i - back), KeywordId::Try) && i >= 3) {
-            ++back;
+        // Look-back via alive offsets — tombstones from prior firings
+        // are skipped transparently.
+        int back = 1;
+        const Node* one_back = peek_alive_offset(p, i, -1);
+        if (is_kw(one_back, KeywordId::Try)) {
+            back = 2;
         }
-        const Node* head_name = peek(p, i - back - 1);
-        const Node* head_pg   = peek(p, i - back);
+        const Node* head_pg = peek_alive_offset(p, i, -back);
+        const Node* head_name = peek_alive_offset(p, i, -(back + 1));
         if (!head_name || (head_name->kind != NodeKind::NameRef
                             && head_name->kind != NodeKind::QualifiedName)) return {};
         if (!head_pg || head_pg->kind != NodeKind::ParenGroup) return {};
@@ -43,26 +42,23 @@ public:
 
         struct InitSlot { std::size_t name, args; };
         std::vector<InitSlot> slots;
-        std::size_t j = i + 1;
-        // The args' wrapper can be either a `ParenGroup` (empty parens,
-        // or multi-arg parens still holding an ArgList) or a
-        // `ParenExpr` — `paren-expr` eagerly lifts a single-Expr
-        // ParenGroup to ParenExpr, so by the time we run on `name(x)`
-        // the args are typically a ParenExpr.
+        std::size_t j = index_alive_offset(p, i, 1);
         auto is_args_wrapper = [](const Node* n) {
             return n && (n->kind == NodeKind::ParenGroup
                          || n->kind == NodeKind::ParenExpr);
         };
-        while (j + 1 < p.children.size()) {
-            const Node* name = peek(p, j);
-            const Node* args = peek(p, j + 1);
+        while (j != static_cast<std::size_t>(-1)) {
+            const Node* name = p.children[j].get();
+            const std::size_t args_idx = index_alive_offset(p, j, 1);
+            if (args_idx == static_cast<std::size_t>(-1)) break;
+            const Node* args = p.children[args_idx].get();
             if (!name || name->kind != NodeKind::NameRef) break;
             if (!is_args_wrapper(args)) break;
-            slots.push_back({j, j + 1});
-            j += 2;
-            if (j >= p.children.size()) break;
-            if (!is_punct(peek(p, j), PunctuatorId::Comma)) break;
-            ++j;
+            slots.push_back({j, args_idx});
+            j = index_alive_offset(p, args_idx, 1);
+            if (j == static_cast<std::size_t>(-1)) break;
+            if (!is_punct(p.children[j].get(), PunctuatorId::Comma)) break;
+            j = index_alive_offset(p, j, 1);
         }
         if (slots.empty()) return {};
 
@@ -81,7 +77,12 @@ public:
             return {};
         }
 
-        auto rep = fresh(NodeKind::MemInitList, *colon, *p.children[j - 1]);
+        // `j` is the cursor past the last consumed slot. If we exited
+        // via "no comma", j is the raw position of that non-comma (or
+        // SIZE_MAX). Compute the raw `last` consumed position from
+        // the slots themselves.
+        const std::size_t last_consumed = slots.back().args;
+        auto rep = fresh(NodeKind::MemInitList, *colon, *p.children[last_consumed]);
         for (const InitSlot& s : slots) {
             auto mi = fresh(NodeKind::MemInit,
                             *p.children[s.name], *p.children[s.args]);
@@ -102,7 +103,7 @@ public:
             mi->children.push_back(std::move(args_list));
             rep->children.push_back(std::move(mi));
         }
-        return {j - i, std::move(rep)};
+        return {last_consumed + 1 - i, std::move(rep)};
     }
 };
 

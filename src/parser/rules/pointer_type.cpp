@@ -25,8 +25,8 @@ public:
     std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
-        const Node* star = peek(p, i + 1);
-        const Node* name = peek(p, i + 2);
+        const Node* star = peek_alive_offset(p, i, 1);
+        const Node* name = peek_alive_offset(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!is_punct(star, PunctuatorId::Star)) return {};
         // Multi-star: `[Type, *, *, ...]` — fold `[Type, *]` into a
@@ -35,7 +35,7 @@ public:
         // apply.
         if (is_punct(name, PunctuatorId::Star)) {
             if (i > 0) {
-                const Node* prev = peek(p, i - 1);
+                const Node* prev = peek_alive_offset(p, i, -1);
                 if (prev) {
                     // Only reject Expr-to-the-left: `a * * b` is
                     // ambiguous-with-expression. Don't apply the
@@ -49,7 +49,7 @@ public:
             }
             auto rep = fresh(NodeKind::PointerType, *t, *star);
             rep->children.push_back(std::move(p.children[i]));
-            return {2, std::move(rep)};
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         // Name-less pointer type: `[Type, *, terminator]` where the
         // slot following `*` is a punctuator that can't be a name
@@ -82,19 +82,19 @@ public:
                 // refuse if the immediately preceding sibling is an
                 // Expr (rare and ambiguous shapes).
                 if (i > 0) {
-                    const Node* prev = peek(p, i - 1);
+                    const Node* prev = peek_alive_offset(p, i, -1);
                     if (prev && is_expr_kind(prev->kind)) return {};
                 }
                 auto rep = fresh(NodeKind::PointerType, *t, *star);
                 rep->children.push_back(std::move(p.children[i]));
-                return {2, std::move(rep)};
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
             }
         }
         if (name && name->kind == NodeKind::OperatorName) {
             // `Vec* operator+` — accept OperatorName in the name slot.
             auto rep = fresh(NodeKind::PointerType, *t, *star);
             rep->children.push_back(std::move(p.children[i]));
-            return {2, std::move(rep)};
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         // `T* const Name` — trailing `const` on the pointer itself.
         // Fold `[Type, *, const]` into `QualifiedType(const,
@@ -106,7 +106,7 @@ public:
             auto qt = fresh(NodeKind::QualifiedType, *t, *name);
             qt->keyword_id = KeywordId::Const;
             qt->children.push_back(std::move(ptr));
-            return {3, std::move(qt)};
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(qt)};
         }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // NameRef-as-Type inside a function-body Block after a
@@ -116,7 +116,7 @@ public:
         // bias toward expression in these unambiguously-expression
         // positions.
         if (t->kind == NodeKind::NameRef && i > 0) {
-            const Node* prev = peek(p, i - 1);
+            const Node* prev = peek_alive_offset(p, i, -1);
             if (prev && prev->kind == NodeKind::TokenKw
                 && (prev->keyword_id == KeywordId::Return
                     || prev->keyword_id == KeywordId::Case)) {
@@ -124,7 +124,7 @@ public:
             }
         }
 
-        const Node* term = peek(p, i + 3);
+        const Node* term = peek_alive_offset(p, i, 3);
         bool right_ok = false;
         if (term && term->kind == NodeKind::TokenPunct) {
             switch (term->punct_id) {
@@ -170,7 +170,7 @@ public:
             // `IntArray* p` are legitimate.
             if (t->kind != NodeKind::NameRef) {
                 right_ok = true;
-            } else if (i > 0 && is_punct(peek(p, i - 1), PunctuatorId::Comma)) {
+            } else if (i > 0 && is_punct(peek_alive_offset(p, i, -1), PunctuatorId::Comma)) {
                 // After a comma the slot is unambiguously a fresh param.
                 right_ok = true;
             } else if (i == 0) {
@@ -188,7 +188,7 @@ public:
         if (!right_ok) return {};
 
         if (i > 0) {
-            const Node* prev = peek(p, i - 1);
+            const Node* prev = peek_alive_offset(p, i, -1);
             if (prev) {
                 if (is_expr_kind(prev->kind)) return {};
                 if (prev->kind == NodeKind::TokenPunct
@@ -203,7 +203,7 @@ public:
 
         auto rep = fresh(NodeKind::PointerType, *t, *star);
         rep->children.push_back(std::move(p.children[i]));
-        return {2, std::move(rep)};
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

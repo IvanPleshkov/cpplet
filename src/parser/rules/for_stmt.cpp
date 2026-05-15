@@ -23,18 +23,20 @@ public:
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
         Node* pg_node = nullptr;
-        if (i + 1 < p.children.size()) pg_node = p.children[i + 1].get();
+        if (i + 1 < p.children.size()) pg_node = p.children[index_alive_offset(p, i, 1)].get();
         if (!is_kw(k, KeywordId::For)) return {};
         if (!pg_node || pg_node->kind != NodeKind::ParenGroup) return {};
 
         // Optional `[[likely]]` / `[[unlikely]]` attribute between the
-        // header and the body. Absorbed silently.
-        std::size_t body_idx = i + 2;
-        while (peek(p, body_idx)
-               && peek(p, body_idx)->kind == NodeKind::AttributeList) {
-            ++body_idx;
+        // header and the body. Absorbed silently. Advance via
+        // index_alive_offset to step over tombstones.
+        std::size_t body_idx = index_alive_offset(p, i, 2);
+        while (body_idx != static_cast<std::size_t>(-1)
+               && p.children[body_idx]->kind == NodeKind::AttributeList) {
+            body_idx = index_alive_offset(p, body_idx, 1);
         }
-        const Node* body = peek(p, body_idx);
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
+        const Node* body = p.children[body_idx].get();
         if (!body || !is_stmt_kind(body->kind)) return {};
         const std::size_t consume = body_idx + 1 - i;
 

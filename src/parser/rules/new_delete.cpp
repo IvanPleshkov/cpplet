@@ -22,36 +22,36 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::New)) return {};
-        const Node* ty = peek(p, i + 1);
+        const Node* ty = peek_alive_offset(p, i, 1);
         if (!ty || !is_type_kind(ty->kind)) return {};
 
-        const Node* third = peek(p, i + 2);
+        const Node* third = peek_alive_offset(p, i, 2);
         // `new Type[N]` — array new.
         if (third && third->kind == NodeKind::BracketGroup
             && third->children.size() == 1
             && is_expr_kind(third->children[0]->kind)) {
             auto arr = fresh(NodeKind::ArrayType, *ty, *third);
-            arr->children.push_back(std::move(p.children[i + 1]));
-            arr->children.push_back(std::move(p.children[i + 2]->children[0]));
+            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]->children[0]));
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
             rep->children.push_back(std::move(arr));
-            return {3, std::move(rep)};
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         // `new Type(args)` — direct-init via call form.
         if (third && third->kind == NodeKind::ParenExpr) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[i + 1]));
-            rep->children.push_back(std::move(p.children[i + 2]));
-            return {3, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         // `new Type(arg1, arg2, ...)` — call form with multiple args.
         // The ParenGroup with multiple children hasn't folded into a
         // ParenExpr. Accept ParenGroup as the init-args slot.
         if (third && third->kind == NodeKind::ParenGroup) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[i + 1]));
-            rep->children.push_back(std::move(p.children[i + 2]));
-            return {3, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         // `new Type{init}` — brace-init. The trailing `{...}` may not
         // have become an InitList yet (init-list fires only when the
@@ -60,9 +60,9 @@ public:
         if (third && (third->kind == NodeKind::InitList
                        || third->kind == NodeKind::Block)) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[i + 1]));
-            rep->children.push_back(std::move(p.children[i + 2]));
-            return {3, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         // Bare `new Type`. Only fire when the trailing slot is a clear
         // expression-terminator so we don't prematurely close out a
@@ -73,8 +73,8 @@ public:
             || is_punct(third, PunctuatorId::Comma)
             || is_punct(third, PunctuatorId::RightParen)) {
             auto rep = fresh(NodeKind::NewExpr, *k, *ty);
-            rep->children.push_back(std::move(p.children[i + 1]));
-            return {2, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         return {};
     }
@@ -91,24 +91,24 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Delete)) return {};
-        const Node* second = peek(p, i + 1);
+        const Node* second = peek_alive_offset(p, i, 1);
         if (!second) return {};
 
         // `delete[] expr` — second is a BracketGroup with no children.
         if (second->kind == NodeKind::BracketGroup
             && second->children.empty()) {
-            const Node* e = peek(p, i + 2);
+            const Node* e = peek_alive_offset(p, i, 2);
             if (!e || !is_expr_kind(e->kind)) return {};
             auto rep = fresh(NodeKind::DeleteExpr, *k, *e);
             rep->is_pack = true;
-            rep->children.push_back(std::move(p.children[i + 2]));
-            return {3, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         // `delete expr`.
         if (is_expr_kind(second->kind)) {
             auto rep = fresh(NodeKind::DeleteExpr, *k, *second);
-            rep->children.push_back(std::move(p.children[i + 1]));
-            return {2, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         return {};
     }

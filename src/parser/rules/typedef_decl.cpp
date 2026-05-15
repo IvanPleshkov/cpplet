@@ -18,15 +18,15 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);
-        const Node* v = peek(p, i + 1);
+        const Node* v = peek_alive_offset(p, i, 1);
         if (!is_kw(k, KeywordId::Typedef)) return {};
         if (!v || v->kind != NodeKind::VarDecl) return {};
         if (v->children.size() < 2) return {};
 
         auto rep = fresh(NodeKind::TypedefDecl, *k, *v);
-        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-        rep->children.push_back(std::move(p.children[i + 1]->children[1]));
-        return {2, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[1]));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

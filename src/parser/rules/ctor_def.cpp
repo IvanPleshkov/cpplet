@@ -20,7 +20,7 @@ public:
         if (!in_class && !out_of_line) return {};
         if (in_class && !at_member_decl_start(p, i)) return {};
         const Node* n = peek(p, i);
-        const Node* pg = peek(p, i + 1);
+        const Node* pg = peek_alive_offset(p, i, 1);
         if (!n) return {};
         if (in_class) {
             if (n->kind != NodeKind::NameRef) return {};
@@ -29,10 +29,16 @@ public:
         }
         if (!is_func_param_paren(pg)) return {};
 
-        std::size_t body_idx = i + 2;
-        const Node* maybe_mil = peek(p, body_idx);
-        if (maybe_mil && maybe_mil->kind == NodeKind::MemInitList) ++body_idx;
-        const Node* b = peek(p, body_idx);
+        std::size_t body_idx = index_alive_offset(p, i, 2);
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
+        std::size_t mil_idx = static_cast<std::size_t>(-1);
+        const Node* maybe_mil = p.children[body_idx].get();
+        if (maybe_mil && maybe_mil->kind == NodeKind::MemInitList) {
+            mil_idx = body_idx;
+            body_idx = index_alive_offset(p, body_idx, 1);
+            if (body_idx == static_cast<std::size_t>(-1)) return {};
+        }
+        const Node* b = p.children[body_idx].get();
         // Function-try-block on a constructor is legal and special:
         // the `try` wraps the mem-init-list too. The TryStmt sits
         // in the body slot; the MemInitList (if any) still precedes
@@ -41,9 +47,9 @@ public:
 
         auto rep = fresh(NodeKind::CtorDef, *n, *b);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(take_param_list_from(*p.children[i + 1]));
-        if (body_idx == i + 3) {
-            rep->children.push_back(std::move(p.children[i + 2]));  // MemInitList
+        rep->children.push_back(take_param_list_from(*p.children[index_alive_offset(p, i, 1)]));
+        if (mil_idx != static_cast<std::size_t>(-1)) {
+            rep->children.push_back(std::move(p.children[mil_idx]));
         }
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};

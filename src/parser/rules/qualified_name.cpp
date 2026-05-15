@@ -13,13 +13,16 @@ namespace {
 class QualifiedNameRule : public Rule {
 public:
     std::string_view name() const override { return "qualified-name"; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+    }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::ScopeResolution; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lhs = peek(p, i);
-        const Node* sep = peek(p, i + 1);
-        const Node* rhs = peek(p, i + 2);
+        const Node* sep = peek_alive_offset(p, i, 1);
+        const Node* rhs = peek_alive_offset(p, i, 2);
         if (!lhs) return {};
         if (lhs->kind != NodeKind::NameRef
             && lhs->kind != NodeKind::QualifiedName) return {};
@@ -34,8 +37,8 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[i]));
         }
-        rep->children.push_back(std::move(p.children[i + 2]));
-        return {3, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };
 

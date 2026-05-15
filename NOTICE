@@ -1,0 +1,14 @@
+cpplet
+Copyright 2026 Ivan Pleshkov and cpplet contributors
+
+This product is licensed under the Apache License, Version 2.0, or the
+MIT License, at your option. See LICENSE-APACHE and LICENSE-MIT for the
+full license texts.
+
+This product currently bundles no third-party source code. The standard
+library headers under std/ are original work written from the published
+ISO C++ specification and the public cppreference.com documentation;
+they contain no copied snippets from those sources.
+
+If third-party material is added in the future, attribution for each
+component will be added below this line.

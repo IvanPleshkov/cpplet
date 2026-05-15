@@ -1,6 +1,8 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
+#include <vector>
+
 using namespace rules;
 
 namespace {
@@ -54,7 +56,7 @@ public:
             && p.kind != NodeKind::Block) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* declarator = peek(p, i + 1);
+        const Node* declarator = peek_alive_offset(p, i, 1);
         if (!declarator || declarator->kind != NodeKind::ParenExpr
             || declarator->children.size() != 1) return {};
         const Node& inner = *declarator->children[0];
@@ -63,30 +65,32 @@ public:
             || inner.children.size() != 1) return {};
         const Node& name_n = *inner.children[0];
         if (name_n.kind != NodeKind::NameRef) return {};
-        const Node* params_pg = peek(p, i + 2);
+        const Node* params_pg = peek_alive_offset(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
         // Optional `= Init`. Then `;` (or `,` — multi-declarator decls
         // aren't supported in this minimal slice).
-        std::size_t k = i + 3;
+        std::size_t k = index_alive_offset(p, i, 3);
+        if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
-        if (is_punct(peek(p, k), PunctuatorId::Assign)) {
-            const Node* init = peek(p, k + 1);
+        if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
+            const Node* init = peek_alive_offset(p, k, 1);
             if (!init || !is_expr_kind(init->kind)) return {};
-            init_idx = k + 1;
-            k += 2;
+            init_idx = index_alive_offset(p, k, 1);
+            k = index_alive_offset(p, k, 2);
+            if (k == static_cast<std::size_t>(-1)) return {};
         }
-        if (!is_punct(peek(p, k), PunctuatorId::Semicolon)) return {};
+        if (!is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
 
         auto fn_type = build_function_type(std::move(p.children[i]),
-                                             *p.children[i + 2]);
+                                             *p.children[index_alive_offset(p, i, 2)]);
         auto ptr = wrap_in_pointer(std::move(fn_type));
 
-        auto vd = fresh(NodeKind::VarDecl, *ptr, *peek(p, k));
+        auto vd = fresh(NodeKind::VarDecl, *ptr, *p.children[k]);
         vd->children.push_back(std::move(ptr));
         // Extract the NameRef out of the ParenExpr-UnaryOp shape.
         auto name_owned = std::move(
-            p.children[i + 1]->children[0]->children[0]);
+            p.children[index_alive_offset(p, i, 1)]->children[0]->children[0]);
         vd->children.push_back(std::move(name_owned));
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
@@ -107,17 +111,17 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* star_pg = peek(p, i + 1);
+        const Node* star_pg = peek_alive_offset(p, i, 1);
         if (!star_pg || star_pg->kind != NodeKind::ParenGroup) return {};
         if (star_pg->children.size() != 1) return {};
         if (!is_punct(star_pg->children[0].get(), PunctuatorId::Star)) return {};
-        const Node* params_pg = peek(p, i + 2);
+        const Node* params_pg = peek_alive_offset(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
         auto fn_type = build_function_type(std::move(p.children[i]),
-                                             *p.children[i + 2]);
+                                             *p.children[index_alive_offset(p, i, 2)]);
         auto ptr = wrap_in_pointer(std::move(fn_type));
-        return {3, std::move(ptr)};
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(ptr)};
     }
 };
 
@@ -139,7 +143,7 @@ public:
             && p.kind != NodeKind::Block) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* declarator = peek(p, i + 1);
+        const Node* declarator = peek_alive_offset(p, i, 1);
         if (!declarator || declarator->kind != NodeKind::ParenGroup) return {};
         // Two shapes for `(Class::*Name)`:
         //   raw 4-child:  [Class, ::, *, NameRef]
@@ -170,38 +174,40 @@ public:
         if (!cls || !is_type_kind(cls->kind)) return {};
         if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
         if (!name_n || name_n->kind != NodeKind::NameRef) return {};
-        const Node* params_pg = peek(p, i + 2);
+        const Node* params_pg = peek_alive_offset(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
-        std::size_t k = i + 3;
+        std::size_t k = index_alive_offset(p, i, 3);
+        if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
-        if (is_punct(peek(p, k), PunctuatorId::Assign)) {
-            const Node* init = peek(p, k + 1);
+        if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
+            const Node* init = peek_alive_offset(p, k, 1);
             if (!init || !is_expr_kind(init->kind)) return {};
-            init_idx = k + 1;
-            k += 2;
+            init_idx = index_alive_offset(p, k, 1);
+            k = index_alive_offset(p, k, 2);
+            if (k == static_cast<std::size_t>(-1)) return {};
         }
-        if (!is_punct(peek(p, k), PunctuatorId::Semicolon)) return {};
+        if (!is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
 
         auto fn_type = build_function_type(std::move(p.children[i]),
-                                             *p.children[i + 2]);
+                                             *p.children[index_alive_offset(p, i, 2)]);
         auto mpt = std::make_unique<Node>();
         mpt->kind = NodeKind::MemberPointerType;
         mpt->start_loc = fn_type->start_loc;
         mpt->end_loc = fn_type->end_loc;
         mpt->children.push_back(std::move(fn_type));
-        mpt->children.push_back(std::move(p.children[i + 1]->children[0]));
+        mpt->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
 
-        auto vd = fresh(NodeKind::VarDecl, *mpt, *peek(p, k));
+        auto vd = fresh(NodeKind::VarDecl, *mpt, *p.children[k]);
         vd->children.push_back(std::move(mpt));
         NodePtr name_owned;
         if (unary_form) {
             // [Class, ::, UnaryOp(*, NameRef)] — name is buried inside.
             name_owned = std::move(
-                p.children[i + 1]->children[2]->children[0]);
+                p.children[index_alive_offset(p, i, 1)]->children[2]->children[0]);
         } else {
             // [Class, ::, *, NameRef]
-            name_owned = std::move(p.children[i + 1]->children[3]);
+            name_owned = std::move(p.children[index_alive_offset(p, i, 1)]->children[3]);
         }
         vd->children.push_back(std::move(name_owned));
         if (init_idx != SIZE_MAX) {
@@ -228,7 +234,7 @@ public:
             && p.kind != NodeKind::Block) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* declarator = peek(p, i + 1);
+        const Node* declarator = peek_alive_offset(p, i, 1);
         if (!declarator || declarator->kind != NodeKind::ParenExpr
             || declarator->children.size() != 1) return {};
         const Node& inner = *declarator->children[0];
@@ -237,40 +243,43 @@ public:
                  && inner.punct_id != PunctuatorId::Amp)
             || inner.children.size() != 1) return {};
         if (inner.children[0]->kind != NodeKind::NameRef) return {};
-        const Node* first_bg = peek(p, i + 2);
+        const Node* first_bg = peek_alive_offset(p, i, 2);
         if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};
 
-        // Collect consecutive BracketGroup children.
-        std::size_t end = i + 2;
-        while (end < p.children.size()
-               && p.children[end]->kind == NodeKind::BracketGroup) {
-            ++end;
+        // Collect raw positions of consecutive BracketGroup children
+        // (tombstone-safe via index_alive_offset).
+        std::vector<std::size_t> bg_pos;
+        for (int off = 2; ; ++off) {
+            const std::size_t p_at = index_alive_offset(p, i, off);
+            if (p_at == static_cast<std::size_t>(-1)) break;
+            if (p.children[p_at]->kind != NodeKind::BracketGroup) break;
+            bg_pos.push_back(p_at);
         }
-        // Validate dimensions: empty (incomplete) or single-Expr.
-        for (std::size_t kk = i + 2; kk < end; ++kk) {
-            const Node& bg = *p.children[kk];
+        if (bg_pos.empty()) return {};
+        for (auto pos : bg_pos) {
+            const Node& bg = *p.children[pos];
             if (bg.children.empty()) continue;
             if (bg.children.size() == 1
                 && is_expr_kind(bg.children[0]->kind)) continue;
             return {};
         }
 
-        std::size_t k = end;
+        std::size_t k = index_alive_offset(p, bg_pos.back(), 1);
+        if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
-        if (is_punct(peek(p, k), PunctuatorId::Assign)) {
-            const Node* init = peek(p, k + 1);
+        if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
+            const Node* init = peek_alive_offset(p, k, 1);
             if (!init || !is_expr_kind(init->kind)) return {};
-            init_idx = k + 1;
-            k += 2;
+            init_idx = index_alive_offset(p, k, 1);
+            k = index_alive_offset(p, k, 2);
+            if (k == static_cast<std::size_t>(-1)) return {};
         }
-        if (!is_punct(peek(p, k), PunctuatorId::Semicolon)) return {};
+        if (!is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
 
         // Build ArrayType chain from inside out around the element type.
         NodePtr elem = std::move(p.children[i]);
-        std::size_t kk = end;
-        while (kk > i + 2) {
-            --kk;
-            auto& bg = *p.children[kk];
+        for (auto it = bg_pos.rbegin(); it != bg_pos.rend(); ++it) {
+            auto& bg = *p.children[*it];
             auto wrap = fresh(NodeKind::ArrayType, *elem, bg);
             wrap->children.push_back(std::move(elem));
             if (!bg.children.empty()) {
@@ -286,11 +295,11 @@ public:
         wrap->end_loc = elem->end_loc;
         wrap->children.push_back(std::move(elem));
 
-        auto vd = fresh(NodeKind::VarDecl, *wrap, *peek(p, k));
+        auto vd = fresh(NodeKind::VarDecl, *wrap, *p.children[k]);
         vd->children.push_back(std::move(wrap));
         // Extract Name from ParenExpr(UnaryOp(_, NameRef)).
         auto name_owned = std::move(
-            p.children[i + 1]->children[0]->children[0]);
+            p.children[index_alive_offset(p, i, 1)]->children[0]->children[0]);
         vd->children.push_back(std::move(name_owned));
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
@@ -313,8 +322,8 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
-        const Node* pg = peek(p, i + 1);
-        const Node* term = peek(p, i + 2);
+        const Node* pg = peek_alive_offset(p, i, 1);
+        const Node* term = peek_alive_offset(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!pg) return {};
         if (!is_punct(term, PunctuatorId::Greater)
@@ -324,8 +333,8 @@ public:
         if (pg->kind == NodeKind::ParenGroup) {
             if (!is_func_param_paren(pg)) return {};
             auto fn_type = build_function_type(std::move(p.children[i]),
-                                                 *p.children[i + 1]);
-            return {2, std::move(fn_type)};
+                                                 *p.children[index_alive_offset(p, i, 1)]);
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(fn_type)};
         }
         // Single-arg case: `(SingleType)` got lifted by paren-expr to
         // `ParenExpr(NameRef/QualifiedName/…)`. If the wrapped operand
@@ -337,7 +346,7 @@ public:
             auto pl = fresh(NodeKind::ParamList, *pg, *pg);
             auto pd = fresh(NodeKind::ParamDecl,
                               *pg->children[0], *pg->children[0]);
-            pd->children.push_back(std::move(p.children[i + 1]->children[0]));
+            pd->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
             pl->children.push_back(std::move(pd));
             auto fnt = std::make_unique<Node>();
             fnt->kind = NodeKind::FunctionType;
@@ -345,7 +354,7 @@ public:
             fnt->end_loc = pg->end_loc;
             fnt->children.push_back(std::move(p.children[i]));
             fnt->children.push_back(std::move(pl));
-            return {2, std::move(fnt)};
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(fnt)};
         }
         return {};
     }

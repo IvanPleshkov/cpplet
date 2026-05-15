@@ -18,14 +18,14 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* e = peek(p, i + 1);
-        const Node* colon = peek(p, i + 2);
+        const Node* e = peek_alive_offset(p, i, 1);
+        const Node* colon = peek_alive_offset(p, i, 2);
         if (!is_kw(k, KeywordId::Case)) return {};
         if (!e || !is_expr_kind(e->kind)) return {};
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
         auto rep = fresh(NodeKind::CaseLabel, *k, *colon);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {3, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };
 

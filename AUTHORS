@@ -1,0 +1,21 @@
+cpplet authors
+==============
+
+This file lists individuals who have contributed to cpplet, in the order
+they first contributed. The canonical list of contributors is the project's
+git history; this file is a curated, human-maintained roll for attribution
+purposes.
+
+If you contribute and would like to be listed here, add yourself as part
+of your pull request — append your name (and optional email / handle) to
+the list below.
+
+Initial author and maintainer
+-----------------------------
+
+Ivan Pleshkov <pleshkov.ivan@gmail.com>
+
+Contributors
+------------
+
+(none yet — be the first!)

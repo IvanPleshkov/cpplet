@@ -51,7 +51,7 @@ public:
                 rep->punct_id = op;
                 rep->int_value = 0;
                 rep->children.push_back(std::move(p.children[0]));
-                return {3, std::move(rep)};
+                return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
             }
             if (is_ellipsis(0)
                 && is_op(1, op)
@@ -60,7 +60,7 @@ public:
                 rep->punct_id = op;
                 rep->int_value = 1;
                 rep->children.push_back(std::move(p.children[2]));
-                return {3, std::move(rep)};
+                return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
             }
         }
 
@@ -84,7 +84,7 @@ public:
                 rep->int_value = 2;   // binary right
                 rep->children.push_back(std::move(p.children[0]));
                 rep->children.push_back(std::move(p.children[4]));
-                return {5, std::move(rep)};
+                return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
             }
         }
 

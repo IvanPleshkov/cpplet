@@ -15,7 +15,7 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* cond = peek(p, i + 1);
+        const Node* cond = peek_alive_offset(p, i, 1);
         if (!is_kw(k, KeywordId::While)) return {};
         if (!cond || cond->kind != NodeKind::ParenExpr) return {};
         if (cond->children.size() != 1) return {};
@@ -32,7 +32,7 @@ public:
         if (!body || !is_stmt_kind(body->kind)) return {};
 
         auto rep = fresh(NodeKind::WhileStmt, *k, *body);
-        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};
     }

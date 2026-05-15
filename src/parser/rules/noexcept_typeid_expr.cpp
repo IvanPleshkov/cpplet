@@ -18,7 +18,7 @@ public:
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* arg = peek(p, i + 1);
+        const Node* arg = peek_alive_offset(p, i, 1);
         if (!is_kw(k, KeywordId::Noexcept)) return {};
         if (!arg) return {};
         const Node* inner = nullptr;
@@ -33,8 +33,8 @@ public:
         }
         (void)inner;
         auto rep = fresh(NodeKind::NoexceptExpr, *k, *arg);
-        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-        return {2, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 
@@ -50,7 +50,7 @@ public:
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* arg = peek(p, i + 1);
+        const Node* arg = peek_alive_offset(p, i, 1);
         if (!is_kw(k, KeywordId::Typeid)) return {};
         if (!arg) return {};
         const Node* inner = nullptr;
@@ -65,8 +65,8 @@ public:
         }
         if (!inner) return {};
         auto rep = fresh(NodeKind::TypeidExpr, *k, *arg);
-        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-        return {2, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

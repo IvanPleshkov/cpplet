@@ -14,10 +14,13 @@ class SizeofRule : public Rule {
 public:
     std::string_view name() const override { return "sizeof"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId k) const override {
+        return k == KeywordId::Sizeof || k == KeywordId::Alignof;
+    }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* wrap = peek(p, i + 1);
+        const Node* wrap = peek_alive_offset(p, i, 1);
         if (!k || k->kind != NodeKind::TokenKw) return {};
         if (k->keyword_id != KeywordId::Sizeof
             && k->keyword_id != KeywordId::Alignof) return {};
@@ -29,7 +32,7 @@ public:
         // a still-raw ParenGroup with a single NameRef child.
         if (k->keyword_id == KeywordId::Sizeof
             && is_punct(wrap, PunctuatorId::Ellipsis)) {
-            const Node* wrap2 = peek(p, i + 2);
+            const Node* wrap2 = peek_alive_offset(p, i, 2);
             if (!wrap2) return {};
             const Node* name = nullptr;
             if (wrap2->kind == NodeKind::ParenExpr
@@ -43,15 +46,15 @@ public:
             }
             if (!name) return {};
             auto rep = fresh(NodeKind::SizeofPack, *k, *wrap2);
-            rep->children.push_back(std::move(p.children[i + 2]->children[0]));
-            return {3, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]->children[0]));
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
 
         if (wrap->kind == NodeKind::ParenExpr) {
             auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
             rep->keyword_id = k->keyword_id;
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-            return {2, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         if (wrap->kind == NodeKind::ParenGroup
             && wrap->children.size() == 1) {
@@ -59,8 +62,8 @@ public:
             if (is_type_kind(inner.kind) && inner.kind != NodeKind::NameRef) {
                 auto rep = fresh(NodeKind::SizeofType, *k, *wrap);
                 rep->keyword_id = k->keyword_id;
-                rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-                return {2, std::move(rep)};
+                rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
             }
         }
         // `sizeof <unary-operand>` without parens — `sizeof x`,
@@ -70,8 +73,8 @@ public:
             && is_expr_kind(wrap->kind)) {
             auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
             rep->keyword_id = k->keyword_id;
-            rep->children.push_back(std::move(p.children[i + 1]));
-            return {2, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         return {};
     }

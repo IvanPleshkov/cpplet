@@ -26,7 +26,31 @@ namespace {
 class StructuredBindingDeclRule : public Rule {
 public:
     std::string_view name() const override { return "structured-binding-decl"; }
+    bool accepts_first_kind(NodeKind k) const override {
+        // Leading token before the BracketGroup is one of: `const` kw,
+        // BuiltinType (auto), or QualifiedType (already-folded `const auto`).
+        return k == NodeKind::TokenKw
+            || k == NodeKind::BuiltinType
+            || k == NodeKind::QualifiedType;
+    }
+    bool accepts_first_keyword_id(KeywordId k) const override {
+        // Only fires when the leading TokenKw is `const`; BuiltinType
+        // and QualifiedType cases bypass this check (it's only consulted
+        // when ch->kind == TokenKw).
+        return k == KeywordId::Const;
+    }
+    bool accepts_second_kind(NodeKind k) const override {
+        // After leading `const`: BuiltinType (`auto`).
+        // After leading `auto`: TokenPunct (`&`/`&&`) or BracketGroup (`[...]`).
+        // After leading QualifiedType: same as auto's tail.
+        return k == NodeKind::BuiltinType
+            || k == NodeKind::TokenPunct
+            || k == NodeKind::BracketGroup;
+    }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::Block; }
+    // Window: `[const]? auto [&|&&]? [...] = init ;` — at most 7 slots
+    // ahead of the leading token.
+    std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::Block) return {};

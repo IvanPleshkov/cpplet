@@ -17,13 +17,19 @@ class NamedCastRule : public Rule {
 public:
     std::string_view name() const override { return "named-cast"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId k) const override {
+        return k == KeywordId::StaticCast
+            || k == KeywordId::DynamicCast
+            || k == KeywordId::ConstCast
+            || k == KeywordId::ReinterpretCast;
+    }
     std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* kw = peek(p, i);
-        const Node* lt = peek(p, i + 1);
-        const Node* type = peek(p, i + 2);
-        const Node* gt = peek(p, i + 3);
-        const Node* arg_wrap = peek(p, i + 4);
+        const Node* lt = peek_alive_offset(p, i, 1);
+        const Node* type = peek_alive_offset(p, i, 2);
+        const Node* gt = peek_alive_offset(p, i, 3);
+        const Node* arg_wrap = peek_alive_offset(p, i, 4);
         if (!kw || kw->kind != NodeKind::TokenKw) return {};
         if (kw->keyword_id != KeywordId::StaticCast
             && kw->keyword_id != KeywordId::DynamicCast
@@ -49,9 +55,9 @@ public:
 
         auto rep = fresh(NodeKind::NamedCast, *kw, *arg_wrap);
         rep->keyword_id = kw->keyword_id;
-        rep->children.push_back(std::move(p.children[i + 2]));
-        rep->children.push_back(std::move(p.children[i + 4]->children[0]));
-        return {5, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 4)]->children[0]));
+        return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
     }
 };
 

@@ -18,7 +18,7 @@ public:
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* operand = peek(p, i);
-        const Node* op = peek(p, i + 1);
+        const Node* op = peek_alive_offset(p, i, 1);
         if (!operand || !is_expr_kind(operand->kind)) return {};
         if (!op || op->kind != NodeKind::TokenPunct) return {};
         if (op->punct_id != PunctuatorId::PlusPlus
@@ -31,7 +31,7 @@ public:
         // that pins the ParenExpr as a control-flow condition, not an
         // expression operand.
         if (operand->kind == NodeKind::ParenExpr && i > 0) {
-            const Node* prev = peek(p, i - 1);
+            const Node* prev = peek_alive_offset(p, i, -1);
             if (is_kw(prev, KeywordId::While)
                 || is_kw(prev, KeywordId::If)
                 || is_kw(prev, KeywordId::Switch)) {
@@ -41,7 +41,7 @@ public:
         auto rep = fresh(NodeKind::PostfixUnaryOp, *operand, *op);
         rep->punct_id = op->punct_id;
         rep->children.push_back(std::move(p.children[i]));
-        return {2, std::move(rep)};
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

@@ -29,12 +29,12 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* pattern = peek(p, i);
-        const Node* ell = peek(p, i + 1);
+        const Node* ell = peek_alive_offset(p, i, 1);
         if (!pattern || !ell) return {};
         if (!is_punct(ell, PunctuatorId::Ellipsis)) return {};
         if (!is_expr_kind(pattern->kind) && !is_type_kind(pattern->kind)) return {};
 
-        const Node* next = peek(p, i + 2);
+        const Node* next = peek_alive_offset(p, i, 2);
         if (next) {
             if (next->kind != NodeKind::TokenPunct) return {};
             switch (next->punct_id) {
@@ -50,7 +50,7 @@ public:
 
         auto rep = fresh(NodeKind::PackExpansion, *pattern, *ell);
         rep->children.push_back(std::move(p.children[i]));
-        return {2, std::move(rep)};
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

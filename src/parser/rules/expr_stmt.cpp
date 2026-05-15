@@ -21,14 +21,14 @@ public:
         // also end with `;`).
         if (p.kind != NodeKind::Block && p.kind != NodeKind::ParenGroup) return {};
         const Node* e = peek(p, i);
-        const Node* s = peek(p, i + 1);
+        const Node* s = peek_alive_offset(p, i, 1);
         if (!e) return {};
         if (!is_expr_kind(e->kind)
             && e->kind != NodeKind::AttributeList) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
         auto rep = fresh(NodeKind::ExprStmt, *e, *s);
         rep->children.push_back(std::move(p.children[i]));
-        return {2, std::move(rep)};
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

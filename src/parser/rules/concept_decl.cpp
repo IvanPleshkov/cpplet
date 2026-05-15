@@ -18,10 +18,10 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)) return {};
         const Node* k = peek(p, i);
-        const Node* nm = peek(p, i + 1);
-        const Node* eq = peek(p, i + 2);
-        const Node* e = peek(p, i + 3);
-        const Node* s = peek(p, i + 4);
+        const Node* nm = peek_alive_offset(p, i, 1);
+        const Node* eq = peek_alive_offset(p, i, 2);
+        const Node* e = peek_alive_offset(p, i, 3);
+        const Node* s = peek_alive_offset(p, i, 4);
         if (!is_kw(k, KeywordId::Concept)) return {};
         if (!nm || nm->kind != NodeKind::NameRef) return {};
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
@@ -29,9 +29,9 @@ public:
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::ConceptDecl, *k, *s);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        rep->children.push_back(std::move(p.children[i + 3]));
-        return {5, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
+        return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
     }
 };
 

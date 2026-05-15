@@ -21,8 +21,8 @@ public:
             && p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::StaticAssert)) return {};
-        const Node* arg = peek(p, i + 1);
-        const Node* term = peek(p, i + 2);
+        const Node* arg = peek_alive_offset(p, i, 1);
+        const Node* term = peek_alive_offset(p, i, 2);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
         if (!arg) return {};
 
@@ -37,12 +37,12 @@ public:
                 && inner.children[1]->kind == NodeKind::StringLit) {
                 rep->children.push_back(std::move(inner.children[0]));
                 rep->children.push_back(std::move(inner.children[1]));
-                return {3, std::move(rep)};
+                return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
             }
             if (is_expr_kind(inner.kind)) {
                 rep->children.push_back(
-                    std::move(p.children[i + 1]->children[0]));
-                return {3, std::move(rep)};
+                    std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+                return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
             }
         }
         if (arg->kind == NodeKind::ParenGroup
@@ -54,7 +54,7 @@ public:
             if (al.children[1]->kind != NodeKind::StringLit) return {};
             rep->children.push_back(std::move(al.children[0]));
             rep->children.push_back(std::move(al.children[1]));
-            return {3, std::move(rep)};
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         return {};
     }

@@ -93,7 +93,7 @@ public:
             auto rep = fresh(NodeKind::DeclModifierList, *m, *d);
             rep->children.push_back(std::move(p.children[i]));
             if (has_explicit_arg) {
-                rep->children.push_back(std::move(p.children[i + 1]));
+                rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
             }
             for (auto& c : p.children[cur]->children) {
                 rep->children.push_back(std::move(c));
@@ -104,7 +104,7 @@ public:
         auto rep = fresh(NodeKind::DeclModifierList, *m, *d);
         rep->children.push_back(std::move(p.children[i]));
         if (has_explicit_arg) {
-            rep->children.push_back(std::move(p.children[i + 1]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         }
         rep->children.push_back(std::move(p.children[cur]));
         return {cur + 1 - i, std::move(rep)};

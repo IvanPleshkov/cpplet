@@ -45,31 +45,33 @@ public:
             default:
                 return {};
         }
-        const Node* name = peek(p, i + 1);
+        const Node* name = peek_alive_offset(p, i, 1);
         if (!name || name->kind != NodeKind::NameRef) return {};
 
         // Locate the comma that ends the first declarator. Two shapes:
         //   `Type Name , …`
         //   `Type Name = Init , …`
         //   `Type Name { … } , …`  (InitList)
+        // All raw positions are computed alive-aware so tombstones
+        // between the relevant siblings don't confuse the math.
         std::size_t comma_idx;
         std::size_t init_idx = SIZE_MAX;
-        const Node* third = peek(p, i + 2);
+        const Node* third = peek_alive_offset(p, i, 2);
         if (!third) return {};
         if (is_punct(third, PunctuatorId::Comma)) {
-            comma_idx = i + 2;
+            comma_idx = index_alive_offset(p, i, 2);
         } else if (is_punct(third, PunctuatorId::Assign)) {
-            const Node* e = peek(p, i + 3);
+            const Node* e = peek_alive_offset(p, i, 3);
             if (!e || !is_expr_kind(e->kind)) return {};
-            const Node* c = peek(p, i + 4);
+            const Node* c = peek_alive_offset(p, i, 4);
             if (!is_punct(c, PunctuatorId::Comma)) return {};
-            init_idx = i + 3;
-            comma_idx = i + 4;
+            init_idx = index_alive_offset(p, i, 3);
+            comma_idx = index_alive_offset(p, i, 4);
         } else if (third->kind == NodeKind::InitList) {
-            const Node* c = peek(p, i + 3);
+            const Node* c = peek_alive_offset(p, i, 3);
             if (!is_punct(c, PunctuatorId::Comma)) return {};
-            init_idx = i + 2;
-            comma_idx = i + 3;
+            init_idx = index_alive_offset(p, i, 2);
+            comma_idx = index_alive_offset(p, i, 3);
         } else {
             return {};
         }
@@ -78,13 +80,13 @@ public:
         // NameRef immediately after the comma. Without this, a stray
         // `,` (e.g. a comma expression in init position) could trip
         // the rule.
-        const Node* next_name = peek(p, comma_idx + 1);
+        const Node* next_name = peek_alive_offset(p, comma_idx, 1);
         if (!next_name || next_name->kind != NodeKind::NameRef) return {};
 
         // Build VarDecl for the first declarator.
-        auto vd = fresh(NodeKind::VarDecl, *t, *peek(p, comma_idx));
+        auto vd = fresh(NodeKind::VarDecl, *t, *p.children[comma_idx]);
         vd->children.push_back(std::move(p.children[i]));
-        vd->children.push_back(std::move(p.children[i + 1]));
+        vd->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
         }

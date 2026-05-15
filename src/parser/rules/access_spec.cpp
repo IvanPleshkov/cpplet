@@ -19,7 +19,7 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);
-        const Node* colon = peek(p, i + 1);
+        const Node* colon = peek_alive_offset(p, i, 1);
         if (!k || k->kind != NodeKind::TokenKw) return {};
         if (k->keyword_id != KeywordId::Public
             && k->keyword_id != KeywordId::Private
@@ -28,7 +28,7 @@ public:
 
         auto rep = fresh(NodeKind::AccessSpec, *k, *colon);
         rep->keyword_id = k->keyword_id;
-        return {2, std::move(rep)};
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

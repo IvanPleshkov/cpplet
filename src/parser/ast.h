@@ -3,7 +3,10 @@
 #include "lexer/source_location.h"
 #include "lexer/token.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -214,11 +217,291 @@ inline constexpr std::uint8_t kTypeModLongLong = 1 << 4;
 struct Node;
 using NodePtr = std::unique_ptr<Node>;
 
+// Container for a Node's children. Wraps a dense `std::vector<NodePtr>`
+// and maintains parallel invariants the parser driver relies on for
+// fast dispatch:
+//   - `kinds_`: shadow array of NodeKind values (1 byte each). Avoids
+//     the unique_ptr-then-Node dereference in the inner scan loop.
+//   - `kind_present_`: 128-bit mask of kinds present among children.
+//   - `kind_count_`: count of children per kind (for incremental
+//     mask updates on erase).
+//
+// API mimics `std::vector<NodePtr>` enough that existing code that
+// reads via `operator[]`, iterates via `begin()/end()`, or mutates
+// via `push_back`/`insert`/`erase` keeps working. Every mutation
+// method maintains the shadow state, so callers don't have to.
+//
+// `operator[]` returns a mutable `NodePtr&` so existing rules can do
+// `std::move(parent.children[i])` to extract a child. After such a
+// move the slot becomes null; the corresponding `kinds_[i]` entry is
+// stale until the driver commits the firing via `erase` / replace.
+class ChildList {
+public:
+    using value_type = NodePtr;
+    using iterator = std::vector<NodePtr>::iterator;
+    using const_iterator = std::vector<NodePtr>::const_iterator;
+
+    ChildList() = default;
+    ChildList(const ChildList&) = delete;
+    ChildList& operator=(const ChildList&) = delete;
+    ChildList(ChildList&&) noexcept = default;
+    ChildList& operator=(ChildList&&) noexcept = default;
+
+    std::size_t size() const noexcept { return data_.size(); }
+    bool empty() const noexcept { return data_.empty(); }
+
+    NodePtr& operator[](std::size_t i) noexcept { return data_[i]; }
+    const NodePtr& operator[](std::size_t i) const noexcept { return data_[i]; }
+
+    NodePtr& front() noexcept { return data_.front(); }
+    const NodePtr& front() const noexcept { return data_.front(); }
+    NodePtr& back() noexcept { return data_.back(); }
+    const NodePtr& back() const noexcept { return data_.back(); }
+
+    iterator begin() noexcept { return data_.begin(); }
+    iterator end() noexcept { return data_.end(); }
+    const_iterator begin() const noexcept { return data_.begin(); }
+    const_iterator end() const noexcept { return data_.end(); }
+    const_iterator cbegin() const noexcept { return data_.cbegin(); }
+    const_iterator cend() const noexcept { return data_.cend(); }
+
+    void reserve(std::size_t n) {
+        data_.reserve(n);
+        kinds_.reserve(n);
+    }
+    void clear() noexcept {
+        data_.clear();
+        kinds_.clear();
+        kind_count_.fill(0);
+        kind_present_[0] = kind_present_[1] = 0;
+    }
+
+    void push_back(NodePtr p) {
+        const std::uint8_t k = kind_byte(p.get());
+        data_.push_back(std::move(p));
+        kinds_.push_back(k);
+        if (k < 128) inc_kind(k);
+    }
+    void emplace_back(NodePtr p) { push_back(std::move(p)); }
+    void pop_back() {
+        const std::uint8_t k = kinds_.back();
+        if (k < 128) dec_kind(k);
+        kinds_.pop_back();
+        data_.pop_back();
+    }
+
+    iterator insert(iterator pos, NodePtr p) {
+        const std::size_t idx = static_cast<std::size_t>(pos - data_.begin());
+        const std::uint8_t k = kind_byte(p.get());
+        auto it = data_.insert(pos, std::move(p));
+        kinds_.insert(kinds_.begin() + idx, k);
+        if (k < 128) inc_kind(k);
+        if (positions_) {
+            // Shift all positions >= idx up by 1, then add the new one.
+            const auto idx32 = static_cast<std::uint32_t>(idx);
+            for (auto& v : *positions_) {
+                for (auto& p32 : v) if (p32 >= idx32) ++p32;
+            }
+            if (k < 128) {
+                auto& v = (*positions_)[k];
+                v.insert(std::upper_bound(v.begin(), v.end(), idx32), idx32);
+            }
+        }
+        return it;
+    }
+    // Range insert for move-iterators of NodePtr (used by semantic
+    // passes that prepend a batch of synthesised nodes).
+    template <typename It>
+    iterator insert(iterator pos, It first, It last) {
+        const std::size_t idx = static_cast<std::size_t>(pos - data_.begin());
+        const std::size_t n = static_cast<std::size_t>(std::distance(first, last));
+        auto out = data_.insert(pos, first, last);
+        kinds_.insert(kinds_.begin() + idx, n, 0xFF);
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::uint8_t kk = kind_byte(data_[idx + k].get());
+            kinds_[idx + k] = kk;
+            if (kk < 128) inc_kind(kk);
+        }
+        return out;
+    }
+
+    // Assign from a raw std::vector<NodePtr> (semantic passes still
+    // construct child collections in plain vectors and swap them in
+    // at the end). Recomputes the shadow state from scratch.
+    ChildList& operator=(std::vector<NodePtr>&& other) {
+        data_ = std::move(other);
+        kinds_.assign(data_.size(), 0xFF);
+        kind_count_.fill(0);
+        kind_present_[0] = kind_present_[1] = 0;
+        for (std::size_t i = 0; i < data_.size(); ++i) {
+            const std::uint8_t k = kind_byte(data_[i].get());
+            kinds_[i] = k;
+            if (k < 128) inc_kind(k);
+        }
+        return *this;
+    }
+
+    iterator erase(iterator pos) {
+        const std::size_t idx = static_cast<std::size_t>(pos - data_.begin());
+        const std::uint8_t k = kinds_[idx];
+        if (k < 128) dec_kind(k);
+        kinds_.erase(kinds_.begin() + idx);
+        return data_.erase(pos);
+    }
+    iterator erase(iterator first, iterator last) {
+        const std::size_t s = static_cast<std::size_t>(first - data_.begin());
+        const std::size_t e = static_cast<std::size_t>(last - data_.begin());
+        for (std::size_t i = s; i < e; ++i) {
+            const std::uint8_t k = kinds_[i];
+            if (k < 128) dec_kind(k);
+        }
+        kinds_.erase(kinds_.begin() + s, kinds_.begin() + e);
+        return data_.erase(first, last);
+    }
+
+    // Tombstone-based erase: nullifies slot(s) in place WITHOUT
+    // shifting subsequent elements. The vector retains its size and
+    // tombstone slots show up as null `data_[i]` with `kinds_[i] ==
+    // 0xFF`. Pairs with `compact()` to reclaim slots when the driver
+    // is ready to expose a dense view to the rest of the system.
+    void erase_tomb(std::size_t idx) {
+        const std::uint8_t k = kinds_[idx];
+        if (k < 128) {
+            dec_kind(k);
+            if (positions_) {
+                auto& v = (*positions_)[k];
+                const auto p32 = static_cast<std::uint32_t>(idx);
+                auto it = std::lower_bound(v.begin(), v.end(), p32);
+                if (it != v.end() && *it == p32) v.erase(it);
+            }
+        }
+        kinds_[idx] = 0xFF;
+        data_[idx].reset();
+        ++tombstone_count_;
+    }
+    void erase_tomb_range(std::size_t s, std::size_t e) {
+        for (std::size_t i = s; i < e; ++i) erase_tomb(i);
+    }
+    std::size_t tombstones() const noexcept { return tombstone_count_; }
+    void compact() {
+        std::size_t write = 0;
+        for (std::size_t read = 0; read < data_.size(); ++read) {
+            if (data_[read]) {
+                if (write != read) {
+                    data_[write] = std::move(data_[read]);
+                    kinds_[write] = kinds_[read];
+                }
+                ++write;
+            }
+        }
+        data_.resize(write);
+        kinds_.resize(write);
+        tombstone_count_ = 0;
+        if (positions_) {
+            for (auto& v : *positions_) v.clear();
+            for (std::size_t i = 0; i < kinds_.size(); ++i) {
+                const std::uint8_t k = kinds_[i];
+                if (k < 128) (*positions_)[k].push_back(
+                    static_cast<std::uint32_t>(i));
+            }
+        }
+    }
+
+    // Driver fast-path: read kind without dereferencing the unique_ptr.
+    // Returns 0xFF when the slot is null (post-move tombstone).
+    std::uint8_t kind_at(std::size_t i) const noexcept { return kinds_[i]; }
+    const std::uint8_t* kinds_data() const noexcept { return kinds_.data(); }
+
+    // Driver fast-path: which kinds are present anywhere among the
+    // children. Lower 64 kinds in [0], upper 64 in [1]. Maintained
+    // incrementally on every mutation method.
+    std::uint64_t kind_mask_lo() const noexcept { return kind_present_[0]; }
+    std::uint64_t kind_mask_hi() const noexcept { return kind_present_[1]; }
+
+
+    // Called by the driver after a rule has performed an in-place
+    // mutation through `operator[]` (e.g., `std::move` followed by
+    // assignment to a new node). Refreshes the shadow kind for `i`.
+    void refresh_kind(std::size_t i) {
+        const std::uint8_t old_k = kinds_[i];
+        const std::uint8_t new_k = kind_byte(data_[i].get());
+        if (old_k == new_k) return;
+        if (old_k == 0xFF && data_[i] && tombstone_count_ > 0) {
+            --tombstone_count_;
+        }
+        const auto p32 = static_cast<std::uint32_t>(i);
+        if (old_k < 128) {
+            dec_kind(old_k);
+            if (positions_) {
+                auto& vo = (*positions_)[old_k];
+                auto it = std::lower_bound(vo.begin(), vo.end(), p32);
+                if (it != vo.end() && *it == p32) vo.erase(it);
+            }
+        }
+        kinds_[i] = new_k;
+        if (new_k < 128) {
+            inc_kind(new_k);
+            if (positions_) {
+                auto& vn = (*positions_)[new_k];
+                vn.insert(std::upper_bound(vn.begin(), vn.end(), p32), p32);
+            }
+        }
+    }
+
+    // Raw vector access for the legacy semantic passes that explicitly
+    // need `std::vector<NodePtr>` semantics. New callers should prefer
+    // the wrapper API.
+    std::vector<NodePtr>& raw() noexcept { return data_; }
+    const std::vector<NodePtr>& raw() const noexcept { return data_; }
+
+private:
+    static std::uint8_t kind_byte(const Node* n);  // defined out-of-line — needs Node layout
+    void inc_kind(std::uint8_t k) {
+        if (++kind_count_[k] == 1) {
+            kind_present_[k >= 64 ? 1 : 0] |= (1ULL << (k & 63));
+        }
+    }
+    void dec_kind(std::uint8_t k) {
+        if (kind_count_[k] > 0 && --kind_count_[k] == 0) {
+            kind_present_[k >= 64 ? 1 : 0] &= ~(1ULL << (k & 63));
+        }
+    }
+    std::vector<NodePtr> data_;
+    std::vector<std::uint8_t> kinds_;
+    std::array<std::uint32_t, 128> kind_count_{};
+    std::array<std::uint64_t, 2> kind_present_{0, 0};
+    std::size_t tombstone_count_ = 0;
+public:
+    // Per-kind sorted vector of current vector indices. Lazily
+    // allocated — the driver calls `build_positions_index()` when
+    // the children list is large enough for the index to amortise
+    // its overhead. Maintained by `erase_tomb` and `refresh_kind`
+    // afterwards; ignored by the dense `erase`/`insert` paths used
+    // outside the parser fixpoint.
+    bool has_positions_index() const noexcept {
+        return static_cast<bool>(positions_);
+    }
+    const std::vector<std::uint32_t>& positions_of(std::uint8_t k) const noexcept {
+        return (*positions_)[k];
+    }
+    void build_positions_index() {
+        if (positions_) return;
+        positions_.reset(new PositionsArray);
+        for (std::size_t i = 0; i < kinds_.size(); ++i) {
+            const std::uint8_t k = kinds_[i];
+            if (k < 128) (*positions_)[k].push_back(static_cast<std::uint32_t>(i));
+        }
+    }
+private:
+    using PositionsArray = std::array<std::vector<std::uint32_t>, 128>;
+    std::unique_ptr<PositionsArray> positions_;
+};
+
 struct Node {
     NodeKind kind = NodeKind::Root;
     SourceLocation start_loc{};
     SourceLocation end_loc{};
-    std::vector<NodePtr> children;
+    ChildList children;
     // Per-kind payload. Each kind uses only a subset; others are zero/empty.
     KeywordId keyword_id = KeywordId::Invalid;   // TokenKw, BuiltinType
     PunctuatorId punct_id = PunctuatorId::Invalid; // TokenPunct

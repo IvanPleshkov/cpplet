@@ -20,12 +20,12 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::CoAwait; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* e = peek(p, i + 1);
+        const Node* e = peek_alive_offset(p, i, 1);
         if (!is_kw(k, KeywordId::CoAwait)) return {};
         if (!e || !is_expr_kind(e->kind)) return {};
         auto rep = fresh(NodeKind::CoAwaitExpr, *k, *e);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {2, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 
@@ -37,12 +37,12 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::CoYield; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* e = peek(p, i + 1);
+        const Node* e = peek_alive_offset(p, i, 1);
         if (!is_kw(k, KeywordId::CoYield)) return {};
         if (!e || !is_expr_kind(e->kind)) return {};
         auto rep = fresh(NodeKind::CoYieldExpr, *k, *e);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {2, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 
@@ -60,17 +60,17 @@ public:
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::CoReturn)) return {};
-        const Node* next = peek(p, i + 1);
+        const Node* next = peek_alive_offset(p, i, 1);
         if (is_punct(next, PunctuatorId::Semicolon)) {
             auto rep = fresh(NodeKind::CoReturnStmt, *k, *next);
-            return {2, std::move(rep)};
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
         if (!next || !is_expr_kind(next->kind)) return {};
-        const Node* term = peek(p, i + 2);
+        const Node* term = peek_alive_offset(p, i, 2);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
         auto rep = fresh(NodeKind::CoReturnStmt, *k, *term);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {3, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };
 

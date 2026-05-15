@@ -28,8 +28,8 @@ public:
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::ClassBody) return {};
         if (i < 2) return {};
-        const Node* type = peek(p, i - 2);
-        const Node* name = peek(p, i - 1);
+        const Node* type = peek_alive_offset(p, i, -2);
+        const Node* name = peek_alive_offset(p, i, -1);
         const Node* pe = peek(p, i);
         if (!type || !is_type_kind(type->kind)) return {};
         if (!name

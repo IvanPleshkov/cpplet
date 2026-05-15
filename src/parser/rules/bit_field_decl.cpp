@@ -25,25 +25,25 @@ public:
         // Unnamed bit-field: `Type : Width ;` (padding bits, or the
         // `:0` zero-width alignment marker). No NameRef between Type
         // and the `:`.
-        if (is_punct(peek(p, i + 1), PunctuatorId::Colon)) {
-            const Node* w = peek(p, i + 2);
-            const Node* s = peek(p, i + 3);
+        if (is_punct(peek_alive_offset(p, i, 1), PunctuatorId::Colon)) {
+            const Node* w = peek_alive_offset(p, i, 2);
+            const Node* s = peek_alive_offset(p, i, 3);
             if (!w || !is_expr_kind(w->kind)) return {};
             if (!is_punct(s, PunctuatorId::Semicolon)) return {};
             auto rep = fresh(NodeKind::BitFieldDecl, *t, *s);
             rep->children.push_back(std::move(p.children[i]));
-            rep->children.push_back(std::move(p.children[i + 2]));
-            return {4, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+            return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep)};
         }
 
         // Named bit-field: `Type Name : Width ;`. Also handles the
         // C++20 default-init form `Type Name : Width = Init ;`, where
         // binary-op typically folds `Width = Init` into a BinaryOp(=)
         // before this rule sees it.
-        const Node* n = peek(p, i + 1);
-        const Node* c = peek(p, i + 2);
-        const Node* w = peek(p, i + 3);
-        const Node* s = peek(p, i + 4);
+        const Node* n = peek_alive_offset(p, i, 1);
+        const Node* c = peek_alive_offset(p, i, 2);
+        const Node* w = peek_alive_offset(p, i, 3);
+        const Node* s = peek_alive_offset(p, i, 4);
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(c, PunctuatorId::Colon)) return {};
         if (!w) return {};
@@ -57,20 +57,20 @@ public:
             && is_expr_kind(w->children[1]->kind)) {
             auto rep = fresh(NodeKind::BitFieldDecl, *t, *s);
             rep->children.push_back(std::move(p.children[i]));
-            rep->children.push_back(std::move(p.children[i + 1]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
             // Width is BinaryOp's left operand; Init is the right.
-            auto& bin = *p.children[i + 3];
+            auto& bin = *p.children[index_alive_offset(p, i, 3)];
             rep->children.push_back(std::move(bin.children[0]));
             rep->children.push_back(std::move(bin.children[1]));
-            return {5, std::move(rep)};
+            return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
         }
         if (!is_expr_kind(w->kind)) return {};
 
         auto rep = fresh(NodeKind::BitFieldDecl, *t, *s);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(std::move(p.children[i + 1]));
-        rep->children.push_back(std::move(p.children[i + 3]));
-        return {5, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
+        return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
     }
 };
 

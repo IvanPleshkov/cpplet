@@ -18,10 +18,10 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);
-        const Node* n = peek(p, i + 1);
-        const Node* eq = peek(p, i + 2);
-        const Node* t = peek(p, i + 3);
-        const Node* s = peek(p, i + 4);
+        const Node* n = peek_alive_offset(p, i, 1);
+        const Node* eq = peek_alive_offset(p, i, 2);
+        const Node* t = peek_alive_offset(p, i, 3);
+        const Node* s = peek_alive_offset(p, i, 4);
         if (!is_kw(k, KeywordId::Using)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
@@ -30,7 +30,7 @@ public:
 
         NodePtr type_owned;
         if (is_type_kind(t->kind)) {
-            type_owned = std::move(p.children[i + 3]);
+            type_owned = std::move(p.children[index_alive_offset(p, i, 3)]);
         } else if (t->kind == NodeKind::SubscriptExpr
                     && t->children.size() == 2
                     && is_type_kind(t->children[0]->kind)
@@ -41,17 +41,17 @@ public:
             // defer (NameRef can be either). Rebuild as ArrayType
             // when we're sure we're in a type-alias slot.
             auto arr = fresh(NodeKind::ArrayType, *t, *t);
-            arr->children.push_back(std::move(p.children[i + 3]->children[0]));
-            arr->children.push_back(std::move(p.children[i + 3]->children[1]));
+            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]->children[0]));
+            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]->children[1]));
             type_owned = std::move(arr);
         } else {
             return {};
         }
 
         auto rep = fresh(NodeKind::UsingAliasDecl, *k, *s);
-        rep->children.push_back(std::move(p.children[i + 1]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         rep->children.push_back(std::move(type_owned));
-        return {5, std::move(rep)};
+        return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
     }
 };
 

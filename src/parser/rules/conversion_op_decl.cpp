@@ -28,7 +28,7 @@ public:
             && !is_decl_scope_kind(p.kind)) return {};
         if (!at_member_decl_start(p, i)) return {};
         const Node* op = peek(p, i);
-        const Node* pg = peek(p, i + 1);
+        const Node* pg = peek_alive_offset(p, i, 1);
         if (!op || op->kind != NodeKind::OperatorName) return {};
         // Conversion-operator forms recognised here:
         //   - builtin target  → keyword_id is a primary type kw
@@ -45,23 +45,25 @@ public:
         if (!builtin_form && !user_form) return {};
         if (!is_func_param_paren(pg)) return {};
 
-        std::size_t after_pg = i + 2;
+        std::size_t after_pg = index_alive_offset(p, i, 2);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
         bool is_const = false;
-        if (is_kw(peek(p, after_pg), KeywordId::Const)) {
+        if (is_kw(p.children[after_pg].get(), KeywordId::Const)) {
             is_const = true;
-            ++after_pg;
+            after_pg = index_alive_offset(p, after_pg, 1);
+            if (after_pg == static_cast<std::size_t>(-1)) return {};
         }
-        // Trailing override/final (rare on conversion ops but accept).
         while (true) {
-            const Node* t2 = peek(p, after_pg);
+            const Node* t2 = p.children[after_pg].get();
             if (t2 && t2->kind == NodeKind::NameRef
                 && (t2->text == "override" || t2->text == "final")) {
-                ++after_pg;
+                after_pg = index_alive_offset(p, after_pg, 1);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
                 continue;
             }
             break;
         }
-        const Node* term = peek(p, after_pg);
+        const Node* term = p.children[after_pg].get();
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
         // Synthesise the implicit return-type: a `BuiltinType` for
@@ -83,7 +85,7 @@ public:
         if (pg->children.empty()) {
             rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
         } else {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }
         return {after_pg + 1 - i, std::move(rep)};
     }

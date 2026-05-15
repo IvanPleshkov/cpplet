@@ -33,6 +33,7 @@ public:
     std::size_t outer_passes = 0;       // outer while(any_progress) passes
     std::vector<std::size_t> per_rule_apply_calls;
     std::vector<std::size_t> per_rule_firings;
+    std::vector<std::size_t> per_rule_iters;
 
 private:
     std::vector<RulePtr> rules_;
@@ -103,6 +104,15 @@ private:
     // payload-id level.
     std::vector<std::uint64_t> rule_first_punct_mask_;
     std::vector<std::uint64_t> rule_first_kw_mask_;
+    // Same wholesale check, but for the SECOND-position narrowing.
+    // Catches rules like qualified-name (`::` at +1), pack-expansion
+    // (`...` at +1), member-access (`.`/`->` at +1) when the block
+    // contains no token of the required punct/kw kind anywhere —
+    // before paying any per-position iter cost.
+    std::vector<std::uint64_t> rule_second_punct_mask_;
+    std::vector<std::uint8_t>  second_punct_required_;
+    std::vector<std::uint64_t> rule_second_mask_;
+    std::vector<std::uint8_t>  second_required_;
     // For each (rule_index ri, output NodeKind k): the smallest rule
     // index ri' < ri whose accept_first_kind set contains k. If no
     // such ri' exists, value is rules_.size() (meaning "no restart
@@ -128,4 +138,15 @@ private:
     // stored in `caring_pairs_` as [ri, F, ri, F, ...].
     std::vector<std::size_t> caring_offsets_;
     std::vector<std::size_t> caring_pairs_;
+    // Per-rule: the single kind accepted at first position, or 0xFF if
+    // the rule accepts ≥2 kinds (or none) at first. Used by the driver
+    // to choose positions_[K]-jump iteration for narrow rules.
+    std::vector<std::uint8_t> single_first_kind_;
+    // Per-rule: anchor offset (0, 1, or 2) and up to 2 narrow kinds at
+    // that offset. 0xFF in anchor_kind means no narrow anchor; fall back
+    // to linear scan. Driver iterates positions_[anchor_kind_(_2)] in
+    // merged sorted order and computes start = pos - anchor_offset.
+    std::vector<std::uint8_t> anchor_offset_;
+    std::vector<std::uint8_t> anchor_kind_;
+    std::vector<std::uint8_t> anchor_kind2_;  // 0xFF if single-kind anchor
 };

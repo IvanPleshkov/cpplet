@@ -32,7 +32,7 @@ public:
 
         auto rep = fresh(NodeKind::RequiresExpr, *k, *body);
         if (has_params) {
-            rep->children.push_back(std::move(p.children[i + 1]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         }
         rep->children.push_back(std::move(p.children[cur]));
         return {cur + 1 - i, std::move(rep)};

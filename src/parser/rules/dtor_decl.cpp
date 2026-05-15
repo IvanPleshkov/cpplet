@@ -21,27 +21,29 @@ public:
         if (p.kind != NodeKind::ClassBody) return {};
         if (!at_member_decl_start(p, i)) return {};
         const Node* tilde = peek(p, i);
-        const Node* n = peek(p, i + 1);
-        const Node* pg = peek(p, i + 2);
+        const Node* n = peek_alive_offset(p, i, 1);
+        const Node* pg = peek_alive_offset(p, i, 2);
         if (!is_punct(tilde, PunctuatorId::Tilde)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_func_param_paren(pg)) return {};
 
         // Optional `= default` / `= delete` for defaulted / deleted
         // destructors (C++11+).
-        std::size_t after_pg = i + 3;
-        if (is_punct(peek(p, after_pg), PunctuatorId::Assign)) {
-            const Node* rhs = peek(p, after_pg + 1);
+        std::size_t after_pg = index_alive_offset(p, i, 3);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
+        if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
+            const Node* rhs = peek_alive_offset(p, after_pg, 1);
             if (is_kw(rhs, KeywordId::Default)
                 || is_kw(rhs, KeywordId::Delete)) {
-                after_pg += 2;
+                after_pg = index_alive_offset(p, after_pg, 2);
+                if (after_pg == static_cast<std::size_t>(-1)) return {};
             }
         }
-        const Node* term = peek(p, after_pg);
+        const Node* term = p.children[after_pg].get();
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::DtorDecl, *tilde, *term);
-        rep->children.push_back(std::move(p.children[i + 1]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         return {after_pg + 1 - i, std::move(rep)};
     }
 };

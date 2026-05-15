@@ -26,11 +26,14 @@ namespace {
 class TemplateIdTypedRule : public Rule {
 public:
     std::string_view name() const override { return "template-id-typed"; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+    }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Less; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* nm = peek(p, i);
-        const Node* lt = peek(p, i + 1);
+        const Node* lt = peek_alive_offset(p, i, 1);
         if (!nm) return {};
         if (nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName) return {};
@@ -137,7 +140,7 @@ public:
         // clause survive intact.
         bool unambig_leading = false;
         if (i > 0) {
-            const Node* before = peek(p, i - 1);
+            const Node* before = peek_alive_offset(p, i, -1);
             if (is_kw(before, KeywordId::Requires)) unambig_leading = true;
             // `!P<T>` — boolean negation cannot apply to a
             // comparison-chain `P < T > foo` either, so the
@@ -155,7 +158,7 @@ public:
         auto rep = fresh(NodeKind::TemplateId, *nm, *peek(p, gt_idx));
         rep->children.push_back(std::move(p.children[i]));
         auto al = fresh(NodeKind::TemplateArgList,
-                        *peek(p, i + 2),
+                        *peek_alive_offset(p, i, 2),
                         *peek(p, gt_idx - 1));
         for (std::size_t idx : args) {
             al->children.push_back(std::move(p.children[idx]));

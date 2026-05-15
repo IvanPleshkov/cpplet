@@ -17,7 +17,7 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* cond = peek(p, i + 1);
+        const Node* cond = peek_alive_offset(p, i, 1);
         if (!is_kw(k, KeywordId::Switch)) return {};
         if (!cond) return {};
 
@@ -43,10 +43,10 @@ public:
 
         auto rep = fresh(NodeKind::SwitchStmt, *k, *body);
         if (init_form) {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-            rep->children.push_back(std::move(p.children[i + 1]->children[1]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[1]));
         } else {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};

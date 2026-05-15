@@ -18,7 +18,7 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_sequence_kind(p.kind)) return {};
         const Node* callee = peek(p, i);
-        const Node* tail = peek(p, i + 1);
+        const Node* tail = peek_alive_offset(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};
         if (!tail || tail->kind != NodeKind::BracketGroup) return {};
         if (tail->children.size() != 1) return {};
@@ -26,12 +26,12 @@ public:
         // A Type-shaped sibling to our left means `Type Name [...]` is
         // an array declarator, not a subscript expression. Defer to
         // the array-decl rule.
-        if (i > 0 && is_type_kind(peek(p, i - 1)->kind)) return {};
+        if (i > 0 && is_type_kind(peek_alive_offset(p, i, -1)->kind)) return {};
 
         auto rep = fresh(NodeKind::SubscriptExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(std::move(p.children[i + 1]->children[0]));
-        return {2, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
 };
 

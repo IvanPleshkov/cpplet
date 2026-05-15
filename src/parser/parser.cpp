@@ -30,22 +30,23 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens) {
                      rewriter.apply_calls, rewriter.kind_skips,
                      rewriter.inner_iters, rewriter.outer_passes);
         if (s[1] == '2' || (s[0] == '2')) {
-            // Top-15 rules by apply_calls.
+            // Top-15 rules by inner_iters.
             std::vector<std::pair<std::size_t, std::size_t>> idx;
-            for (std::size_t i = 0; i < rewriter.per_rule_apply_calls.size(); ++i) {
-                idx.emplace_back(rewriter.per_rule_apply_calls[i], i);
+            for (std::size_t i = 0; i < rewriter.per_rule_iters.size(); ++i) {
+                idx.emplace_back(rewriter.per_rule_iters[i], i);
             }
             std::sort(idx.rbegin(), idx.rend());
             const auto rules = spike_rules();
-            std::fprintf(stderr, "[per-rule top by apply_calls]\n");
+            std::fprintf(stderr, "[per-rule top by inner_iters]\n");
             for (std::size_t n = 0; n < idx.size() && n < 15; ++n) {
                 if (idx[n].first == 0) break;
                 const auto ri = idx[n].second;
+                const auto ap = rewriter.per_rule_apply_calls[ri];
                 const auto fr = rewriter.per_rule_firings[ri];
-                std::fprintf(stderr, "  %.*s: apply=%zu fire=%zu\n",
+                std::fprintf(stderr, "  %.*s: iters=%zu apply=%zu fire=%zu\n",
                              (int)rules[ri]->name().size(),
                              rules[ri]->name().data(),
-                             idx[n].first, fr);
+                             idx[n].first, ap, fr);
             }
         }
     }

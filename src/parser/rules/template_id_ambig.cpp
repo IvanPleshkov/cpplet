@@ -20,14 +20,17 @@ namespace {
 class TemplateIdAmbigRule : public Rule {
 public:
     std::string_view name() const override { return "template-id-ambig"; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+    }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Less; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* nm = peek(p, i);
-        const Node* lt = peek(p, i + 1);
-        const Node* arg = peek(p, i + 2);
-        const Node* gt = peek(p, i + 3);
-        const Node* tail = peek(p, i + 4);
+        const Node* lt = peek_alive_offset(p, i, 1);
+        const Node* arg = peek_alive_offset(p, i, 2);
+        const Node* gt = peek_alive_offset(p, i, 3);
+        const Node* tail = peek_alive_offset(p, i, 4);
         if (!nm) return {};
         if (nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName) return {};
@@ -88,7 +91,7 @@ public:
         // In those cases the only sensible parse is the template-
         // call interpretation; emit it directly (no Ambiguous).
         if (!tail_is_single_expr) {
-            return {5, std::move(call)};
+            return {index_alive_offset(p, i, 4) + 1 - i, std::move(call)};
         }
 
         auto inner_cmp = fresh(NodeKind::BinaryOp, *nm, *arg);
@@ -107,7 +110,7 @@ public:
         auto amb = fresh(NodeKind::Ambiguous, *nm, *tail);
         amb->children.push_back(std::move(call));
         amb->children.push_back(std::move(outer_cmp));
-        return {5, std::move(amb)};
+        return {index_alive_offset(p, i, 4) + 1 - i, std::move(amb)};
     }
 };
 

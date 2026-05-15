@@ -44,13 +44,13 @@ public:
         // Class-head form: `[class|struct, alignas, paren]`.
         if (k->keyword_id == KeywordId::Class
             || k->keyword_id == KeywordId::Struct) {
-            const Node* maybe_aln = peek(p, i + 1);
-            const Node* maybe_arg = peek(p, i + 2);
+            const Node* maybe_aln = peek_alive_offset(p, i, 1);
+            const Node* maybe_arg = peek_alive_offset(p, i, 2);
             if (is_kw(maybe_aln, KeywordId::Alignas)
                 && maybe_arg
                 && (maybe_arg->kind == NodeKind::ParenGroup
                     || maybe_arg->kind == NodeKind::ParenExpr)) {
-                return {3, std::move(p.children[i])};
+                return {index_alive_offset(p, i, 2) + 1 - i, std::move(p.children[i])};
             }
             return {};
         }
@@ -59,12 +59,12 @@ public:
         if (k->keyword_id != KeywordId::Alignas) return {};
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::ClassBody) return {};
-        const Node* arg = peek(p, i + 1);
-        const Node* dec = peek(p, i + 2);
+        const Node* arg = peek_alive_offset(p, i, 1);
+        const Node* dec = peek_alive_offset(p, i, 2);
         if (!arg || (arg->kind != NodeKind::ParenGroup
                       && arg->kind != NodeKind::ParenExpr)) return {};
         if (!dec || !is_decl_kind_for_alignas(dec->kind)) return {};
-        return {3, std::move(p.children[i + 2])};
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(p.children[index_alive_offset(p, i, 2)])};
     }
 };
 

@@ -204,6 +204,92 @@ inline const Node* peek(const Node& parent, std::size_t i) {
     return i < parent.children.size() ? parent.children[i].get() : nullptr;
 }
 
+// Walks backwards from `i` to find the nearest non-null preceding
+// sibling. Skips tombstone slots that the driver inserts after
+// firings (a position-stable mutation strategy: erase doesn't shift
+// the children vector — it leaves nulls behind, compacted at end of
+// step()). For dense (post-compaction) layouts this resolves to a
+// single load.
+inline const Node* peek_prev_alive(const Node& parent, std::size_t i) {
+    while (i > 0) {
+        --i;
+        const Node* n = parent.children[i].get();
+        if (n) return n;
+    }
+    return nullptr;
+}
+
+// Symmetric: nearest non-null sibling AT or AFTER `i`.
+inline const Node* peek_next_alive(const Node& parent, std::size_t i) {
+    while (i < parent.children.size()) {
+        const Node* n = parent.children[i].get();
+        if (n) return n;
+        ++i;
+    }
+    return nullptr;
+}
+
+// Returns the alive sibling at logical offset `delta` from `i`.
+// `delta == 0` returns parent.children[i] (may be null if `i` is a
+// tombstone). Positive delta walks forward, skipping tombstones,
+// counting only ALIVE positions. Negative delta walks backward in
+// the same fashion. Returns nullptr on out-of-bounds.
+//
+// Used by rules that need to inspect adjacent siblings — `peek(p, i +
+// k)` is unsafe under the driver's tombstone-erase protocol because
+// `i + k` may land on a freshly-nullified slot from a prior firing.
+inline const Node* peek_alive_offset(const Node& parent, std::size_t i, long delta) {
+    if (delta == 0) return parent.children[i].get();
+    if (delta > 0) {
+        std::size_t pos = i;
+        long remaining = delta;
+        while (remaining > 0) {
+            ++pos;
+            if (pos >= parent.children.size()) return nullptr;
+            if (parent.children.kind_at(pos) < 128) --remaining;
+        }
+        return parent.children[pos].get();
+    } else {
+        if (i == 0) return nullptr;
+        std::size_t pos = i;
+        long remaining = -delta;
+        while (remaining > 0) {
+            if (pos == 0) return nullptr;
+            --pos;
+            if (parent.children.kind_at(pos) < 128) --remaining;
+        }
+        return parent.children[pos].get();
+    }
+}
+
+// Index variant of peek_alive_offset: returns the raw vector index
+// of the alive sibling at offset `delta` from `i`. Returns SIZE_MAX
+// on out-of-bounds.
+inline std::size_t index_alive_offset(const Node& parent, std::size_t i, long delta) {
+    if (delta == 0)
+        return parent.children.kind_at(i) < 128 ? i : static_cast<std::size_t>(-1);
+    if (delta > 0) {
+        std::size_t pos = i;
+        long remaining = delta;
+        while (remaining > 0) {
+            ++pos;
+            if (pos >= parent.children.size()) return static_cast<std::size_t>(-1);
+            if (parent.children.kind_at(pos) < 128) --remaining;
+        }
+        return pos;
+    } else {
+        if (i == 0) return static_cast<std::size_t>(-1);
+        std::size_t pos = i;
+        long remaining = -delta;
+        while (remaining > 0) {
+            if (pos == 0) return static_cast<std::size_t>(-1);
+            --pos;
+            if (parent.children.kind_at(pos) < 128) --remaining;
+        }
+        return pos;
+    }
+}
+
 inline bool is_kw(const Node* n, KeywordId id) {
     return n && n->kind == NodeKind::TokenKw && n->keyword_id == id;
 }

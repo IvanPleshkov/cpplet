@@ -27,9 +27,9 @@ public:
         if (p.kind != NodeKind::Block
             && p.kind != NodeKind::InitList) return {};
         const Node* dot = peek(p, i);
-        const Node* name = peek(p, i + 1);
-        const Node* eq = peek(p, i + 2);
-        const Node* init = peek(p, i + 3);
+        const Node* name = peek_alive_offset(p, i, 1);
+        const Node* eq = peek_alive_offset(p, i, 2);
+        const Node* init = peek_alive_offset(p, i, 3);
         if (!is_punct(dot, PunctuatorId::Dot)) return {};
         if (!name || name->kind != NodeKind::NameRef) return {};
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
@@ -37,13 +37,13 @@ public:
 
         // Right-context guard: comma or end-of-parent (the closing
         // `}` was already stripped by Block formation).
-        const Node* term = peek(p, i + 4);
+        const Node* term = peek_alive_offset(p, i, 4);
         if (term && !is_punct(term, PunctuatorId::Comma)) return {};
 
         auto rep = fresh(NodeKind::DesignatedInit, *dot, *init);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        rep->children.push_back(std::move(p.children[i + 3]));
-        return {4, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
+        return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep)};
     }
 };
 

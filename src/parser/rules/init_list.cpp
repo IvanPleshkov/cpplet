@@ -18,6 +18,7 @@ class InitListRule : public Rule {
 public:
     std::string_view name() const override { return "init-list"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::Block; }
+    std::size_t lookforward() const override { return 0; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* b = peek(p, i);
         if (!b || b->kind != NodeKind::Block) return {};
@@ -60,7 +61,7 @@ public:
                 if (aggregate_shape) ok = true;
             }
         } else {
-            const Node* prev = peek(p, i - 1);
+            const Node* prev = peek_alive_offset(p, i, -1);
             if (is_punct(prev, PunctuatorId::Assign)) ok = true;
             else if (is_punct(prev, PunctuatorId::Comma)) ok = true;
             else if (is_kw(prev, KeywordId::Return)) ok = true;
@@ -74,7 +75,7 @@ public:
                      && (is_decl_scope_kind(p.kind)
                           || p.kind == NodeKind::Block
                           || p.kind == NodeKind::ClassBody)) {
-                const Node* prev2 = peek(p, i - 2);
+                const Node* prev2 = peek_alive_offset(p, i, -2);
                 if (prev2 && is_type_kind(prev2->kind)) ok = true;
             }
         }

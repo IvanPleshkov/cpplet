@@ -16,14 +16,14 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
-        const Node* label = peek(p, i + 1);
-        const Node* sc = peek(p, i + 2);
+        const Node* label = peek_alive_offset(p, i, 1);
+        const Node* sc = peek_alive_offset(p, i, 2);
         if (!is_kw(k, KeywordId::Goto)) return {};
         if (!label || label->kind != NodeKind::NameRef) return {};
         if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
         auto rep = fresh(NodeKind::GotoStmt, *k, *sc);
-        rep->children.push_back(std::move(p.children[i + 1]));
-        return {3, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };
 
@@ -40,15 +40,15 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* label = peek(p, i);
-        const Node* colon = peek(p, i + 1);
-        const Node* body = peek(p, i + 2);
+        const Node* colon = peek_alive_offset(p, i, 1);
+        const Node* body = peek_alive_offset(p, i, 2);
         if (!label || label->kind != NodeKind::NameRef) return {};
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
         if (!body || !is_stmt_kind(body->kind)) return {};
         auto rep = fresh(NodeKind::LabelStmt, *label, *body);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(std::move(p.children[i + 2]));
-        return {3, std::move(rep)};
+        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };
 
@@ -65,8 +65,8 @@ public:
         if (p.kind != NodeKind::Block
             && !is_decl_scope_kind(p.kind)) return {};
         const Node* k = peek(p, i);
-        const Node* arg = peek(p, i + 1);
-        const Node* sc = peek(p, i + 2);
+        const Node* arg = peek_alive_offset(p, i, 1);
+        const Node* sc = peek_alive_offset(p, i, 2);
         if (!is_kw(k, KeywordId::Asm)) return {};
         if (!arg) return {};
         if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
@@ -74,12 +74,12 @@ public:
         // Pull out the string content if present; otherwise just
         // emit an empty AsmStmt.
         if (arg->kind == NodeKind::ParenExpr && !arg->children.empty()) {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         } else if (arg->kind == NodeKind::ParenGroup
                     && arg->children.size() == 1) {
-            rep->children.push_back(std::move(p.children[i + 1]->children[0]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }
-        return {3, std::move(rep)};
+        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };
 
