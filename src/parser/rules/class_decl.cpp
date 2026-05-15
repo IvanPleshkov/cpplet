@@ -14,6 +14,8 @@ namespace {
 class ClassDeclRule : public Rule {
 public:
     std::string_view name() const override { return "class-decl"; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);

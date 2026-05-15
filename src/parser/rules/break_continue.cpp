@@ -10,6 +10,10 @@ namespace {
 class BreakStmtRule : public Rule {
 public:
     std::string_view name() const override { return "break-stmt"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Break; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
@@ -24,6 +28,10 @@ public:
 class ContinueStmtRule : public Rule {
 public:
     std::string_view name() const override { return "continue-stmt"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Continue; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);

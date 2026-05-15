@@ -14,6 +14,9 @@ namespace {
 class FuncDeclRule : public Rule {
 public:
     std::string_view name() const override { return "func-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName || k == NodeKind::OperatorName || k == NodeKind::TemplateId; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* t = peek(p, i);

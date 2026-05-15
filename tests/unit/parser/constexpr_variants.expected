@@ -1,0 +1,169 @@
+(Root
+  (DeclModifierList
+    (TokenKw constexpr)
+    (FuncDef
+      (BuiltinType int)
+      (NameRef add)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef a))
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef b)))
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (NameRef a)
+            (NameRef b))))))
+  (DeclModifierList
+    (TokenKw consteval)
+    (FuncDef
+      (BuiltinType int)
+      (NameRef compile_time)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (BinaryOp *
+            (NameRef x)
+            (IntegerLit 2))))))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (FuncDef
+      (BuiltinType int)
+      (NameRef square)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef n)))
+      (Block
+        (ReturnStmt
+          (BinaryOp *
+            (NameRef n)
+            (NameRef n))))))
+  (TemplateParamList
+    (TemplateTypeParam typename
+      (NameRef T)))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (FuncDef
+      (NameRef T)
+      (NameRef pow_n)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef base))
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef n)))
+      (Block
+        (TokenKw return)
+        (BinaryOp ==
+          (NameRef n)
+          (IntegerLit 0))
+        (TokenPunct ?)
+        (CallExpr
+          (NameRef T)
+          (ArgList
+            (IntegerLit 1)))
+        (TokenPunct :)
+        (VarDecl
+          (PointerType
+            (NameRef base))
+          (NameRef pow_n)
+          (ParenGroup
+            (ArgList
+              (NameRef base)
+              (BinaryOp -
+                (NameRef n)
+                (IntegerLit 1))))))))
+  (ClassDecl struct
+    (NameRef Point)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw constexpr)
+        (CtorDef
+          (NameRef Point)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x))
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef y)))
+          (MemInitList
+            (MemInit
+              (NameRef x_)
+              (ArgList
+                (NameRef x)))
+            (MemInit
+              (NameRef y_)
+              (ArgList
+                (NameRef y))))
+          (Block)))
+      (DeclModifierList
+        (TokenKw constexpr)
+        (FuncDef const
+          (BuiltinType int)
+          (NameRef x)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef x_)))))
+      (DeclModifierList
+        (TokenKw constexpr)
+        (FuncDef const
+          (BuiltinType int)
+          (NameRef y)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef y_)))))
+      (AccessSpec private)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x_))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y_))))
+  (DeclModifierList
+    (TokenKw constinit)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef global_counter)
+      (IntegerLit 0)))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (FuncDef
+      (BuiltinType int)
+      (NameRef factorial)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef n)))
+      (Block
+        (VarDecl
+          (BuiltinType int)
+          (NameRef result)
+          (IntegerLit 1))
+        (ForStmt
+          (VarDecl
+            (BuiltinType int)
+            (NameRef i)
+            (IntegerLit 2))
+          (ExprStmt
+            (BinaryOp <=
+              (NameRef i)
+              (NameRef n)))
+          (UnaryOp ++
+            (NameRef i))
+          (Block
+            (ExprStmt
+              (BinaryOp *=
+                (NameRef result)
+                (NameRef i)))))
+        (ReturnStmt
+          (NameRef result))))))

@@ -1,0 +1,136 @@
+(Root
+  (ClassDecl struct
+    (NameRef Pair)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef simple_lists)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 3))
+        (NameRef arr)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)
+          (IntegerLit 3)))
+      (VarDecl
+        (NameRef Pair)
+        (NameRef p)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)))
+      (VarDecl
+        (NameRef Pair)
+        (NameRef q)
+        (InitList
+          (IntegerLit 3)
+          (IntegerLit 4)))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef nested_lists)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 2))
+          (IntegerLit 2))
+        (NameRef matrix)
+        (InitList
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))
+          (InitList
+            (IntegerLit 3)
+            (IntegerLit 4))))
+      (VarDecl
+        (ArrayType
+          (NameRef Pair)
+          (IntegerLit 2))
+        (NameRef pairs)
+        (InitList
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))
+          (InitList
+            (IntegerLit 3)
+            (IntegerLit 4))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef empty_lists)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (InitList))
+      (VarDecl
+        (NameRef Pair)
+        (NameRef p)
+        (InitList))
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 3))
+        (NameRef arr)
+        (InitList))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef designated_inits)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Pair)
+        (NameRef p)
+        (InitList
+          (DesignatedInit
+            (NameRef x)
+            (IntegerLit 1))
+          (DesignatedInit
+            (NameRef y)
+            (IntegerLit 2))))
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 5))
+      (NameRef arr)
+      (TokenPunct =)
+      (Block
+        (BracketGroup
+          (IntegerLit 0))
+        (TokenPunct =)
+        (IntegerLit 10)
+        (TokenPunct ,)
+        (BracketGroup
+          (IntegerLit 4))
+        (TokenPunct =)
+        (IntegerLit 50))
+      (TokenPunct ;)))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef trailing_comma)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int))
+        (NameRef arr)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)
+          (IntegerLit 3)))
+      (VarDecl
+        (NameRef Pair)
+        (NameRef p)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2))))))

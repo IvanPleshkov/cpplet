@@ -15,6 +15,9 @@ namespace {
 class FuncCallRule : public Rule {
 public:
     std::string_view name() const override { return "func-call"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         // Only fire in horizontal source-order containers. Without
         // this, after `binary-op` folds `(a) + (b)` into a BinaryOp,

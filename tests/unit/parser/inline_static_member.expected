@@ -1,0 +1,77 @@
+(Root
+  (ClassDecl struct
+    (NameRef Counter)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw static)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef total)
+          (IntegerLit 0)))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw static)
+        (VarDecl
+          (PointerType
+            (QualifiedType const
+              (BuiltinType char)))
+          (NameRef name)
+          (StringLit "Counter")))
+      (DeclModifierList
+        (TokenKw static)
+        (TokenKw constexpr)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef max_value)
+          (IntegerLit 100)))))
+  (ClassDecl class
+    (NameRef Cache)
+    (ClassBody class
+      (AccessSpec public)
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw static)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef hits)
+          (IntegerLit 0)))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw static)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef misses)
+          (IntegerLit 0)))
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDef
+          (BuiltinType int)
+          (NameRef total)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef hits)
+                (NameRef misses))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef Registry)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw inline)
+          (TokenKw static)
+          (VarDecl
+            (NameRef T)
+            (NameRef global)
+            (InitList)))
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType int)
+            (NameRef version)
+            (IntegerLit 2)))))))

@@ -16,6 +16,9 @@ namespace {
 class OutOfLineDtorDefRule : public Rule {
 public:
     std::string_view name() const override { return "out-of-line-dtor-def"; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
+    std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)) return {};
         const Node* q = peek(p, i);

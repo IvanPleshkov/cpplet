@@ -1,0 +1,30 @@
+// `const` / `volatile` / ref-qualified member functions.
+
+struct S {
+    int get_const() const;
+    int get_volatile() volatile;
+    int get_cv() const volatile;
+
+    int by_ref() &;
+    int by_rref() &&;
+    int by_const_ref() const &;
+    int by_const_rref() const &&;
+
+    // With noexcept.
+    int safe() const noexcept;
+    int safe_rref() && noexcept;
+
+    // Out-of-line definitions.
+    int virtual_method() const;
+};
+
+int S::virtual_method() const { return 0; }
+
+// Function templates with cv-qualifiers.
+template<typename T>
+struct Box {
+    T get() const { return value; }
+    T& mut_get() & { return value; }
+    T&& move_get() && { return static_cast<T&&>(value); }
+    T value;
+};

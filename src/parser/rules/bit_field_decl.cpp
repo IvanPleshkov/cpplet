@@ -14,6 +14,9 @@ namespace {
 class BitFieldDeclRule : public Rule {
 public:
     std::string_view name() const override { return "bit-field-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody; }
+    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody) return {};
         const Node* t = peek(p, i);

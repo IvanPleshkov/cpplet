@@ -20,6 +20,8 @@ namespace {
 class TemplateIdAmbigRule : public Rule {
 public:
     std::string_view name() const override { return "template-id-ambig"; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Less; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* nm = peek(p, i);
         const Node* lt = peek(p, i + 1);

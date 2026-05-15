@@ -13,6 +13,10 @@ namespace {
 class DtorDeclRule : public Rule {
 public:
     std::string_view name() const override { return "dtor-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Tilde; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody) return {};
         if (!at_member_decl_start(p, i)) return {};

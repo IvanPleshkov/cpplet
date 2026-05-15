@@ -11,6 +11,8 @@ namespace {
 class ThisExprRule : public Rule {
 public:
     std::string_view name() const override { return "this-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool is_leaf_conversion() const override { return true; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* c = peek(p, i);
         if (!c || c->kind != NodeKind::TokenKw) return {};

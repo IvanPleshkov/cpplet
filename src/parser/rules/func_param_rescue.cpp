@@ -22,6 +22,8 @@ namespace {
 class FuncParamRescueRule : public Rule {
 public:
     std::string_view name() const override { return "func-param-rescue"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenExpr; }
+    std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::ClassBody) return {};

@@ -1,0 +1,39 @@
+// Explicit and partial template specializations.
+
+template<typename T>
+struct Box {
+    T value;
+};
+
+// Full specialization.
+template<>
+struct Box<int> {
+    int value;
+    int extra;
+};
+
+template<typename T, typename U>
+struct Pair {
+    T first;
+    U second;
+};
+
+// Partial specialization with pointer.
+template<typename T>
+struct Pair<T*, T*> {
+    T* head;
+    T* tail;
+};
+
+// Partial specialization with same-type constraint.
+template<typename T>
+struct Pair<T, T> {
+    T both;
+};
+
+// Function template + specialization.
+template<typename T>
+T identity(T x) { return x; }
+
+template<>
+int identity<int>(int x) { return x + 0; }

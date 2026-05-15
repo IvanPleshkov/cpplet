@@ -21,6 +21,8 @@ namespace {
 class DesignatedInitRule : public Rule {
 public:
     std::string_view name() const override { return "designated-init"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Dot; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block
             && p.kind != NodeKind::InitList) return {};

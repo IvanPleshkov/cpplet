@@ -18,6 +18,10 @@ namespace {
 class ArrayTypeRule : public Rule {
 public:
     std::string_view name() const override { return "array-type"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
+    bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::BracketGroup; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* nm = peek(p, i + 1);

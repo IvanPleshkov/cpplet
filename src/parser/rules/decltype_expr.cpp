@@ -11,6 +11,9 @@ namespace {
 class DecltypeExprRule : public Rule {
 public:
     std::string_view name() const override { return "decltype-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Decltype; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* kw = peek(p, i);
         const Node* arg = peek(p, i + 1);

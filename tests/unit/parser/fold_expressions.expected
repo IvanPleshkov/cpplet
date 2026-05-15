@@ -1,0 +1,118 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType auto)
+      (NameRef sum_right)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType auto)
+      (NameRef sum_left)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType auto)
+      (NameRef sum_init_right)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)
+              (IntegerLit 0)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType auto)
+      (NameRef sum_init_left)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (IntegerLit 0)
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType bool)
+      (NameRef all_true)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType bool)
+      (NameRef any_true)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename pack
+        (NameRef Args)))
+    (FuncDef
+      (BuiltinType void)
+      (NameRef print)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Args)
+          (NameRef args)))
+      (Block
+        (ParenGroup
+          (CastExpr
+            (BuiltinType void)
+            (NameRef args))
+          (TokenPunct ,)
+          (TokenPunct ...))
+        (TokenPunct ;)))))

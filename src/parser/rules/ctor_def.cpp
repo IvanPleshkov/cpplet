@@ -13,6 +13,7 @@ namespace {
 class CtorDefRule : public Rule {
 public:
     std::string_view name() const override { return "ctor-def"; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const bool in_class = (p.kind == NodeKind::ClassBody);
         const bool out_of_line = is_decl_scope_kind(p.kind);

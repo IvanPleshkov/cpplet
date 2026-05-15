@@ -19,6 +19,11 @@ namespace {
 class MemberPointerTypeRule : public Rule {
 public:
     std::string_view name() const override { return "member-pointer-type"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName; }
+    bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_third_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::ScopeResolution; }
+    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* cls = peek(p, i + 1);

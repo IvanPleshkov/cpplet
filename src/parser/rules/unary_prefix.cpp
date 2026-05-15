@@ -12,6 +12,9 @@ namespace {
 class UnaryPrefixRule : public Rule {
 public:
     std::string_view name() const override { return "unary-prefix"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Amp || pid == PunctuatorId::Star; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* op = peek(p, i);
         const Node* operand = peek(p, i + 1);

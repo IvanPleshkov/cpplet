@@ -1,0 +1,26 @@
+// C++14 variable templates.
+
+template<typename T>
+constexpr T pi = T(3.14159265358979);
+
+template<typename T>
+constexpr T zero = T{};
+
+template<int N>
+constexpr int factorial = N * factorial<N - 1>;
+
+template<>
+constexpr int factorial<0> = 1;
+
+template<typename T, typename U>
+constexpr bool same_type = false;
+
+template<typename T>
+constexpr bool same_type<T, T> = true;
+
+int main() {
+    auto x = pi<double>;
+    auto y = pi<float>;
+    auto z = factorial<5>;
+    return 0;
+}

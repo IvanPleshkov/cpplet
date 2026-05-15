@@ -13,6 +13,9 @@ namespace {
 class BaseSpecRule : public Rule {
 public:
     std::string_view name() const override { return "base-spec"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Colon; }
+    std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (i < 2) return {};
         const Node* colon = peek(p, i);

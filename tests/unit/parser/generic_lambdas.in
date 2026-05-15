@@ -1,0 +1,21 @@
+// C++14 generic lambdas + C++20 template-syntax lambdas.
+
+int main() {
+    auto g14 = [](auto x, auto y) { return x + y; };
+
+    auto g14_double = [](auto&& x) {
+        return x + x;
+    };
+
+    auto g20_template = []<typename T>(T x) { return x; };
+
+    auto g20_with_pack = []<typename... Ts>(Ts... args) {
+        return (args + ...);
+    };
+
+    auto g20_constrained = []<typename T>(T x) requires (sizeof(T) > 0) {
+        return x;
+    };
+
+    return 0;
+}

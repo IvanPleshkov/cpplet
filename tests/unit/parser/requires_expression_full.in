@@ -1,0 +1,31 @@
+// C++20 requires-expressions in various forms.
+
+template<typename T>
+concept HasSize = requires(T x) {
+    x.size();
+};
+
+template<typename T>
+concept Addable = requires(T a, T b) {
+    a + b;
+    a += b;
+};
+
+template<typename T>
+concept TypedReturn = requires(T x) {
+    { x.value() } -> int;
+};
+
+template<typename T>
+concept NoexceptCallable = requires(T t) {
+    { t() } noexcept;
+};
+
+template<typename T>
+concept Stringable = requires(T t) {
+    typename T::string_type;
+    { t.to_string() } -> int;
+};
+
+template<typename T> requires HasSize<T>
+int size_of(T x) { return x.size(); }

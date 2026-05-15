@@ -13,6 +13,8 @@ namespace {
 class ExprStmtRule : public Rule {
 public:
     std::string_view name() const override { return "expr-stmt"; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block || k == NodeKind::ParenGroup; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         // Fires in a function-body Block (normal statement context)
         // and inside a ParenGroup (for-loop header's init/cond slots

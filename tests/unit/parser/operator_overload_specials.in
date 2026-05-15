@@ -1,0 +1,33 @@
+// Special operator overloads not covered by the main fixture.
+
+struct Box {
+    // Conversion operators.
+    operator int() const;
+    operator bool() const;
+    explicit operator double() const;
+
+    // Subscript and call.
+    int operator[](int i) const;
+    int operator()(int a, int b) const;
+
+    // Arrow / arrow-star.
+    Box* operator->();
+    int Box::*operator->*(int Box::*p);
+
+    // Comma operator.
+    Box& operator,(const Box&);
+
+    // Address-of and deref.
+    Box* operator&();
+    int& operator*();
+
+    // Function-style with user-defined-literal.
+    friend int operator""_kg(long double);
+    friend int operator""_lb(const char*, unsigned long);
+
+    // operator new/delete.
+    void* operator new(unsigned long n);
+    void operator delete(void* p);
+    void* operator new[](unsigned long n);
+    void operator delete[](void* p);
+};

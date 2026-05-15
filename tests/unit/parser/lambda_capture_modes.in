@@ -1,0 +1,18 @@
+// Lambda capture-list variants.
+
+int main() {
+    int a = 1, b = 2;
+
+    auto by_value = [a, b]() { return a + b; };
+    auto by_ref = [&a, &b]() { a = 0; b = 0; };
+    auto mixed = [a, &b]() { return a + b; };
+    auto default_value = [=]() { return a + b; };
+    auto default_ref = [&]() { a = b; };
+    auto default_value_except = [=, &b]() { b = a; };
+    auto default_ref_except = [&, a]() { return a; };
+    auto init_capture = [x = 10]() { return x; };
+    auto init_ref_capture = [&y = a]() { return y; };
+    auto pack_capture = [a, b]() mutable { ++a; ++b; return a + b; };
+
+    return 0;
+}

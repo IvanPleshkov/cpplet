@@ -11,6 +11,10 @@ namespace {
 class BinaryOpRule : public Rule {
 public:
     std::string_view name() const override { return "binary-op"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return op_precedence(pid) > 0; }
+    std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* l = peek(p, i);
         const Node* o = peek(p, i + 1);

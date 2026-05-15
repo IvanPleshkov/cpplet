@@ -1,0 +1,98 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef g14)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (BuiltinType auto)
+              (NameRef x))
+            (ParamDecl
+              (BuiltinType auto)
+              (NameRef y)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef x)
+                (NameRef y))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef g14_double)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (BuiltinType auto))
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef x)
+                (NameRef x))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef g20_template)
+        (LambdaExpr
+          (CaptureList)
+          (TemplateParamList
+            (TemplateTypeParam typename
+              (NameRef T)))
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (NameRef x)))))
+      (BuiltinType auto)
+      (NameRef g20_with_pack)
+      (TokenPunct =)
+      (BracketGroup)
+      (TokenPunct <)
+      (TokenKw typename)
+      (TokenPunct ...)
+      (NameRef Ts)
+      (TokenPunct >)
+      (ParenGroup
+        (ParamList
+          (ParamDecl pack
+            (NameRef Ts)
+            (NameRef args))))
+      (Block
+        (ReturnStmt
+          (ParenExpr
+            (FoldExpr
+              (NameRef args)))))
+      (TokenPunct ;)
+      (BuiltinType auto)
+      (NameRef g20_constrained)
+      (TokenPunct =)
+      (BracketGroup)
+      (TokenPunct <)
+      (TokenKw typename)
+      (NameRef T)
+      (TokenPunct >)
+      (ParenGroup
+        (ParamList
+          (ParamDecl
+            (NameRef T)
+            (NameRef x))))
+      (TokenKw requires)
+      (ParenExpr
+        (BinaryOp >
+          (SizeofExpr
+            (NameRef T))
+          (IntegerLit 0)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))
+      (TokenPunct ;)
+      (ReturnStmt
+        (IntegerLit 0)))))

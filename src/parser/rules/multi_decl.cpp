@@ -20,6 +20,12 @@ namespace {
 class MultiDeclRule : public Rule {
 public:
     std::string_view name() const override { return "multi-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
+    bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::TokenPunct || k == NodeKind::InitList; }
+    bool accepts_third_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Comma || pid == PunctuatorId::Assign; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody || k == NodeKind::Block || k == NodeKind::ParenGroup; }
+    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::ClassBody

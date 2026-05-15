@@ -15,6 +15,9 @@ namespace {
 class QualifiedTypeConstRule : public Rule {
 public:
     std::string_view name() const override { return "qualified-type-const"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw || k == NodeKind::PointerType || k == NodeKind::MemberPointerType; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenKw || is_type_kind(k); }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* a = peek(p, i);
         const Node* b = peek(p, i + 1);

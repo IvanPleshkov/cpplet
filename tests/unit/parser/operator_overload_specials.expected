@@ -1,0 +1,128 @@
+(Root
+  (ClassDecl struct
+    (NameRef Box)
+    (ClassBody struct
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator int)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator bool)
+        (ParamList))
+      (DeclModifierList
+        (TokenKw explicit)
+        (FuncDecl const
+          (BuiltinType double)
+          (OperatorName operator double)
+          (ParamList)))
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator[])
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef i))))
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef a))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef b))))
+      (FuncDecl
+        (PointerType
+          (NameRef Box))
+        (OperatorName operator->)
+        (ParamList))
+      (BuiltinType int)
+      (NameRef Box)
+      (TokenPunct ::)
+      (TokenPunct *)
+      (OperatorName operator->*)
+      (ParenGroup
+        (ParamList
+          (ParamDecl
+            (MemberPointerType
+              (BuiltinType int)
+              (NameRef Box))
+            (NameRef p))))
+      (TokenPunct ;)
+      (FuncDecl
+        (ReferenceType
+          (NameRef Box))
+        (OperatorName operator,)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Box))))))
+      (FuncDecl
+        (PointerType
+          (NameRef Box))
+        (OperatorName operator&)
+        (ParamList))
+      (FuncDecl
+        (ReferenceType
+          (BuiltinType int))
+        (OperatorName operator*)
+        (ParamList))
+      (DeclModifierList
+        (TokenKw friend)
+        (FuncDecl
+          (BuiltinType int)
+          (OperatorName operator""_kg)
+          (ParamList
+            (ParamDecl
+              (BuiltinType long double)))))
+      (DeclModifierList
+        (TokenKw friend)
+        (FuncDecl
+          (BuiltinType int)
+          (OperatorName operator""_lb)
+          (ParamList
+            (ParamDecl
+              (PointerType
+                (QualifiedType const
+                  (BuiltinType char))))
+            (ParamDecl
+              (BuiltinType unsigned long int)))))
+      (FuncDecl
+        (PointerType
+          (BuiltinType void))
+        (OperatorName operator new)
+        (ParamList
+          (ParamDecl
+            (BuiltinType unsigned long int)
+            (NameRef n))))
+      (FuncDecl
+        (BuiltinType void)
+        (OperatorName operator delete)
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (BuiltinType void))
+            (NameRef p))))
+      (PointerType
+        (BuiltinType void))
+      (OperatorName operator new)
+      (BracketGroup)
+      (ParenGroup
+        (ParamList
+          (ParamDecl
+            (BuiltinType unsigned long int)
+            (NameRef n))))
+      (TokenPunct ;)
+      (BuiltinType void)
+      (OperatorName operator delete)
+      (BracketGroup)
+      (ParenGroup
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (BuiltinType void))
+            (NameRef p))))
+      (TokenPunct ;))))

@@ -1,0 +1,58 @@
+(Root
+  (ClassDecl struct
+    (NameRef Point)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))
+      (FuncDecl const
+        (BuiltinType auto)
+        (OperatorName operator<=>)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Point)))
+            (NameRef other))))))
+  (FuncDef
+    (BuiltinType bool)
+    (NameRef less)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r)
+        (BinaryOp <=>
+          (NameRef a)
+          (NameRef b)))
+      (ReturnStmt
+        (BinaryOp <
+          (NameRef r)
+          (IntegerLit 0)))))
+  (FuncDef
+    (BuiltinType bool)
+    (NameRef equal)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef y)))
+    (Block
+      (ReturnStmt
+        (BinaryOp ==
+          (ParenExpr
+            (BinaryOp <=>
+              (NameRef x)
+              (NameRef y)))
+          (IntegerLit 0))))))

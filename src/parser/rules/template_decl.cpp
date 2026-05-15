@@ -20,6 +20,8 @@ namespace {
 class TemplateParamListRule : public Rule {
 public:
     std::string_view name() const override { return "template-param-list"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Template; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* tkw = peek(p, i);
         const Node* lt = peek(p, i + 1);
@@ -49,14 +51,24 @@ public:
         if (j >= p.children.size() || depth != 0) return {};
         const std::size_t gt_idx = j;
 
-        // Walk param region, build TemplateParamList. Empty
-        // `template <>` is legal — used as the head of an explicit
-        // specialization (`template<> struct Box<int> { … };`); in
-        // that case the loop body never runs and we return an empty
-        // TemplateParamList.
-        auto param_list = fresh(NodeKind::TemplateParamList, *tkw, *peek(p, gt_idx));
+        // Walk param region in TWO phases: first VALIDATE every param
+        // and collect the indices we'll move from `p.children`,
+        // without moving anything; only on full success commit the
+        // moves. Moving before validation succeeds leaves null
+        // unique_ptrs behind if a later param turns out malformed,
+        // which segfaults the parent step() on the next pass.
+        enum class Kind { TypeParam, TemplateTemplateParam, NonTypeParam };
+        struct Slot {
+            Kind kind;
+            KeywordId kw_id = KeywordId::Invalid;
+            bool is_pack = false;
+            std::size_t type_or_inner_idx = SIZE_MAX; // for non-type / template-template
+            std::size_t name_idx = SIZE_MAX;
+            std::size_t default_idx = SIZE_MAX;
+        };
+        std::vector<Slot> slots;
         std::size_t k = i + 2;
-        bool expect_param = (k < gt_idx);   // false when params are empty
+        bool expect_param = (k < gt_idx);
         while (k < gt_idx) {
             const Node* x = peek(p, k);
             if (is_punct(x, PunctuatorId::Comma)) {
@@ -67,117 +79,97 @@ public:
             }
             if (!expect_param) return {};
 
-            // typename T / class T [= default-type]
-            // Variadic form: `typename... T` / `class... T` — sets
-            // `is_pack` on the resulting TemplateTypeParam.
-            // Anonymous form: bare `typename` / `class` (no name) is
-            // legal and gets a TemplateTypeParam with no NameRef child.
+            // typename T / class T [= default-type] — TypeParam.
             if (x && x->kind == NodeKind::TokenKw
                 && (x->keyword_id == KeywordId::Typename
                     || x->keyword_id == KeywordId::Class)) {
+                Slot s; s.kind = Kind::TypeParam; s.kw_id = x->keyword_id;
                 std::size_t kw_offset = 1;
-                bool is_pack = false;
                 if (k + kw_offset < gt_idx
-                    && is_punct(peek(p, k + kw_offset),
-                                  PunctuatorId::Ellipsis)) {
-                    is_pack = true;
+                    && is_punct(peek(p, k + kw_offset), PunctuatorId::Ellipsis)) {
+                    s.is_pack = true;
                     ++kw_offset;
                 }
                 const Node* name = peek(p, k + kw_offset);
-                auto tp = fresh(NodeKind::TemplateTypeParam, *x,
-                                  name ? *name : *x);
-                tp->keyword_id = x->keyword_id;
-                tp->is_pack = is_pack;
                 std::size_t consume = kw_offset;
                 if (name && name->kind == NodeKind::NameRef) {
-                    tp->children.push_back(std::move(p.children[k + kw_offset]));
+                    s.name_idx = k + kw_offset;
                     consume += 1;
                 }
                 if (k + consume < gt_idx
                     && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                     const Node* def = peek(p, k + consume + 1);
                     if (!def || !is_type_kind(def->kind)) return {};
-                    tp->children.push_back(std::move(p.children[k + consume + 1]));
+                    s.default_idx = k + consume + 1;
                     consume += 2;
                 }
-                param_list->children.push_back(std::move(tp));
+                slots.push_back(s);
                 k += consume;
                 expect_param = false;
                 continue;
             }
 
-            // Template-template parameter: `template <inner> class Name`
-            // (or `typename Name`). The inner `template <inner>` has
-            // already folded into a TemplateParamList (high-priority
-            // template-param-list applied first, anywhere in the tree).
-            // Children = (inner TemplateParamList, NameRef [, default]).
+            // template <inner> class/typename [Name] [= default] —
+            // TemplateTemplateParam.
             if (x && x->kind == NodeKind::TemplateParamList) {
+                Slot s; s.kind = Kind::TemplateTemplateParam;
+                s.type_or_inner_idx = k;
                 std::size_t off = 1;
-                bool is_pack = false;
                 if (k + off < gt_idx
                     && is_punct(peek(p, k + off), PunctuatorId::Ellipsis)) {
-                    is_pack = true;
+                    s.is_pack = true;
                     ++off;
                 }
                 const Node* kw_cls = peek(p, k + off);
                 if (!is_kw(kw_cls, KeywordId::Class)
                     && !is_kw(kw_cls, KeywordId::Typename)) return {};
+                s.kw_id = kw_cls->keyword_id;
                 ++off;
-                // Optional name (anonymous template-template param allowed).
                 const Node* name = peek(p, k + off);
-                auto tp = fresh(NodeKind::TemplateTemplateParam, *x,
-                                  name ? *name : *kw_cls);
-                tp->keyword_id = kw_cls->keyword_id;
-                tp->is_pack = is_pack;
-                tp->children.push_back(std::move(p.children[k]));
                 std::size_t consume = off;
                 if (name && name->kind == NodeKind::NameRef) {
-                    tp->children.push_back(std::move(p.children[k + off]));
+                    s.name_idx = k + off;
                     consume += 1;
                 }
                 if (k + consume < gt_idx
                     && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                     const Node* def = peek(p, k + consume + 1);
-                    if (!def) return {};
-                    // Default is a template-name (NameRef) or TemplateId.
-                    if (def->kind != NodeKind::NameRef
-                        && def->kind != NodeKind::QualifiedName
-                        && def->kind != NodeKind::TemplateId) return {};
-                    tp->children.push_back(std::move(p.children[k + consume + 1]));
+                    if (!def
+                        || (def->kind != NodeKind::NameRef
+                             && def->kind != NodeKind::QualifiedName
+                             && def->kind != NodeKind::TemplateId)) return {};
+                    s.default_idx = k + consume + 1;
                     consume += 2;
                 }
-                param_list->children.push_back(std::move(tp));
+                slots.push_back(s);
                 k += consume;
                 expect_param = false;
                 continue;
             }
 
-            // Type Name [= default-expr] — non-type parameter.
-            // Variadic form: `Type... Name` — sets `is_pack`.
+            // Type Name [= default-expr] — NonTypeParam.
             if (x && is_type_kind(x->kind)) {
+                Slot s; s.kind = Kind::NonTypeParam;
+                s.type_or_inner_idx = k;
                 std::size_t type_consume = 1;
-                bool is_pack = false;
                 if (k + type_consume < gt_idx
                     && is_punct(peek(p, k + type_consume),
                                   PunctuatorId::Ellipsis)) {
-                    is_pack = true;
+                    s.is_pack = true;
                     ++type_consume;
                 }
                 const Node* name = peek(p, k + type_consume);
                 if (!name || name->kind != NodeKind::NameRef) return {};
-                auto ntp = fresh(NodeKind::TemplateNonTypeParam, *x, *name);
-                ntp->is_pack = is_pack;
-                ntp->children.push_back(std::move(p.children[k]));
-                ntp->children.push_back(std::move(p.children[k + type_consume]));
+                s.name_idx = k + type_consume;
                 std::size_t consume = type_consume + 1;
                 if (k + consume < gt_idx
                     && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                     const Node* def = peek(p, k + consume + 1);
                     if (!def || !is_expr_kind(def->kind)) return {};
-                    ntp->children.push_back(std::move(p.children[k + consume + 1]));
+                    s.default_idx = k + consume + 1;
                     consume += 2;
                 }
-                param_list->children.push_back(std::move(ntp));
+                slots.push_back(s);
                 k += consume;
                 expect_param = false;
                 continue;
@@ -186,6 +178,59 @@ public:
             return {};
         }
         if (expect_param) return {};
+
+        // Validation passed — commit the moves.
+        auto param_list = fresh(NodeKind::TemplateParamList, *tkw, *peek(p, gt_idx));
+        for (const Slot& s : slots) {
+            switch (s.kind) {
+                case Kind::TypeParam: {
+                    const Node& head = (s.name_idx != SIZE_MAX)
+                        ? *p.children[s.name_idx]
+                        : *peek(p, gt_idx);
+                    auto tp = fresh(NodeKind::TemplateTypeParam, head, head);
+                    tp->keyword_id = s.kw_id;
+                    tp->is_pack = s.is_pack;
+                    if (s.name_idx != SIZE_MAX) {
+                        tp->children.push_back(std::move(p.children[s.name_idx]));
+                    }
+                    if (s.default_idx != SIZE_MAX) {
+                        tp->children.push_back(std::move(p.children[s.default_idx]));
+                    }
+                    param_list->children.push_back(std::move(tp));
+                    break;
+                }
+                case Kind::TemplateTemplateParam: {
+                    const Node& head = (s.name_idx != SIZE_MAX)
+                        ? *p.children[s.name_idx]
+                        : *p.children[s.type_or_inner_idx];
+                    auto tp = fresh(NodeKind::TemplateTemplateParam, head, head);
+                    tp->keyword_id = s.kw_id;
+                    tp->is_pack = s.is_pack;
+                    tp->children.push_back(std::move(p.children[s.type_or_inner_idx]));
+                    if (s.name_idx != SIZE_MAX) {
+                        tp->children.push_back(std::move(p.children[s.name_idx]));
+                    }
+                    if (s.default_idx != SIZE_MAX) {
+                        tp->children.push_back(std::move(p.children[s.default_idx]));
+                    }
+                    param_list->children.push_back(std::move(tp));
+                    break;
+                }
+                case Kind::NonTypeParam: {
+                    auto ntp = fresh(NodeKind::TemplateNonTypeParam,
+                                      *p.children[s.type_or_inner_idx],
+                                      *p.children[s.name_idx]);
+                    ntp->is_pack = s.is_pack;
+                    ntp->children.push_back(std::move(p.children[s.type_or_inner_idx]));
+                    ntp->children.push_back(std::move(p.children[s.name_idx]));
+                    if (s.default_idx != SIZE_MAX) {
+                        ntp->children.push_back(std::move(p.children[s.default_idx]));
+                    }
+                    param_list->children.push_back(std::move(ntp));
+                    break;
+                }
+            }
+        }
 
         RuleResult result;
         result.consumed = gt_idx + 1 - i;
@@ -212,6 +257,7 @@ public:
 class TemplateDeclRule : public Rule {
 public:
     std::string_view name() const override { return "template-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TemplateParamList; }
     RuleResult apply(Node& p, std::size_t i) const override {
         // Allowed at file/namespace scope (free templates) and inside
         // a ClassBody (member templates).

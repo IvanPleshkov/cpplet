@@ -1,0 +1,32 @@
+// `decltype` in various positions: type slots, trailing-return,
+// inside templates, with auto.
+
+int x = 0;
+double d = 3.14;
+
+decltype(x) y = 10;
+decltype(d) e = 2.71;
+
+decltype((x)) ref_x = x;
+
+template<typename T>
+auto twice(T v) -> decltype(v + v) {
+    return v + v;
+}
+
+template<typename T, typename U>
+auto cross(T a, U b) -> decltype(a * b) {
+    return a * b;
+}
+
+struct S { int m; };
+decltype(S{}.m) f_val = 0;
+
+template<typename T>
+struct Wrapper {
+    using value_type = decltype(T{} + T{});
+};
+
+void uses_decltype_auto() {
+    decltype(auto) z = x;
+}

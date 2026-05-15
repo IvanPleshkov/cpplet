@@ -12,6 +12,9 @@ namespace {
 class StaticAssertDeclRule : public Rule {
 public:
     std::string_view name() const override { return "static-assert-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::StaticAssert; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::ClassBody

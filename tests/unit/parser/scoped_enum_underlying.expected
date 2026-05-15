@@ -1,0 +1,76 @@
+(Root
+  (EnumDecl class
+    (NameRef Tiny)
+    (BuiltinType char)
+    (Enumerator
+      (NameRef A))
+    (Enumerator
+      (NameRef B))
+    (Enumerator
+      (NameRef C)))
+  (EnumDecl class
+    (NameRef Wide)
+    (BuiltinType long long int)
+    (Enumerator
+      (NameRef X)
+      (IntegerLit 1000000000)))
+  (EnumDecl class
+    (NameRef Synonym)
+    (BuiltinType unsigned int)
+    (Enumerator
+      (NameRef P)
+      (IntegerLit 1))
+    (Enumerator
+      (NameRef Q)
+      (IntegerLit 2)))
+  (EnumDecl class
+    (NameRef Fwd1))
+  (EnumDecl class
+    (NameRef Fwd2)
+    (BuiltinType int))
+  (EnumDecl class
+    (NameRef Fwd3)
+    (BuiltinType unsigned char))
+  (EnumDecl
+    (NameRef Old)
+    (BuiltinType short int)
+    (Enumerator
+      (NameRef Red))
+    (Enumerator
+      (NameRef Green))
+    (Enumerator
+      (NameRef Blue)))
+  (NamespaceDecl
+    (NameRef n)
+    (NamespaceBody
+      (EnumDecl class
+        (NameRef Color)
+        (Enumerator
+          (NameRef R))
+        (Enumerator
+          (NameRef G))
+        (Enumerator
+          (NameRef B)))
+      (UsingDirective enum
+        (NameRef Color))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef user)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Tiny)
+        (NameRef t)
+        (QualifiedName
+          (NameRef Tiny)
+          (NameRef A)))
+      (VarDecl
+        (NameRef Wide)
+        (NameRef w)
+        (QualifiedName
+          (NameRef Wide)
+          (NameRef X)))
+      (VarDecl
+        (NameRef Old)
+        (NameRef o)
+        (NameRef Red)))))

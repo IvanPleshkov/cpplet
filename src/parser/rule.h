@@ -40,6 +40,112 @@ public:
     virtual ~Rule() = default;
     virtual std::string_view name() const = 0;
     virtual RuleResult apply(Node& parent, std::size_t start) const = 0;
+    // Returns true if this rule is a "leaf-conversion": its firing at
+    // position `i` replaces a single child with a same-position
+    // refined leaf (`TokenIntLit` → `IntegerLit`, `TokenId` →
+    // `NameRef`, …) and CANNOT create new matches for any rule at
+    // earlier positions. The driver fast-paths these rules: instead
+    // of the O(R × K²) "restart after every firing" loop, leaf-
+    // conversions fire on every matching position in a single linear
+    // sweep before the main level-local fixpoint runs.
+    //
+    // Concretely, a leaf rule must:
+    //   - Always consume exactly 1 child (no growth, no shrinkage).
+    //   - Never emit a `trailing` node.
+    //   - Replace `children[i]` with a node whose presence/kind at
+    //     position `i` does not retroactively enable a higher-prio
+    //     rule at any position `p < i`.
+    virtual bool is_leaf_conversion() const { return false; }
+    // Returns true if this rule's product CANNOT enable a higher-
+    // priority rule at any earlier position. The driver fast-paths
+    // such rules with a linear "batch fire" pass: scan the parent
+    // left-to-right once, firing at every match without restart.
+    // Concretely, the produced node's kind must not appear as an
+    // accepted first-kind of any rule with priority strictly higher
+    // than this one. Default false (conservative).
+    virtual bool is_monotone() const { return false; }
+
+    // How far past the pivot this rule peeks during a match attempt.
+    // Used by the driver's level-local monotone scan-frontier
+    // optimisation: after a firing at position `k`, no rule with
+    // `lookforward() == F` can newly match at any position `p < k - F`
+    // (its input window can't reach `k`). The driver advances its
+    // scan-start cursor accordingly so re-scanning a 100K-child flat
+    // parent after each compound firing stays linear instead of O(N²).
+    //
+    // SIZE_MAX (the default) means "I peek dynamically until a
+    // matching close token / comma / etc." — the driver treats this
+    // as unbounded and re-scans the rule from position 0 every time.
+    // Rules with a static, bounded peek window should override with a
+    // small constant (e.g. binary-op = 2, var-decl = 4).
+    virtual std::size_t lookforward() const {
+        return static_cast<std::size_t>(-1);
+    }
+    // Returns true if this rule MIGHT fire when `children[start].kind == k`.
+    // Used by the driver to skip the apply() call entirely at positions
+    // whose kind the rule can't possibly match — a big win when most
+    // rules at each position would early-return on a kind check anyway.
+    //
+    // Default returns true (the rule accepts all kinds, i.e. it does
+    // its own dispatch or matches on parent-kind / multiple kinds).
+    // Rules that match a SPECIFIC kind at position 0 should override
+    // — e.g., block matches only `TokenPunct` (`{`), paren-group only
+    // `TokenPunct` (`(`).
+    virtual bool accepts_first_kind(NodeKind k) const {
+        (void)k;
+        return true;
+    }
+    // Returns true if this rule MIGHT fire when the SECOND child in
+    // its window (children[start + 1]) has kind `k`. Default accepts
+    // all. Combined with `accepts_first_kind`, lets the driver do a
+    // 2-token kind-pair lookup before paying the virtual-call cost
+    // of `apply()`. Rules whose pivot is a punctuator/keyword at
+    // position +1 (pointer-type `T *`, reference-type `T &`,
+    // member-access `expr . name`, binary-op `expr op expr`) can
+    // narrow drastically.
+    virtual bool accepts_second_kind(NodeKind k) const {
+        (void)k;
+        return true;
+    }
+    virtual bool accepts_third_kind(NodeKind k) const {
+        (void)k;
+        return true;
+    }
+    virtual bool accepts_third_punct_id(PunctuatorId pid) const {
+        (void)pid;
+        return true;
+    }
+    // Same idea as `accepts_second_punct_id`, but for the FIRST
+    // position: rules like paren-group / bracket-group / block fire
+    // on a single specific punctuator; without this they'd accept
+    // every TokenPunct child and scan the full Block.
+    virtual bool accepts_first_punct_id(PunctuatorId pid) const {
+        (void)pid;
+        return true;
+    }
+    virtual bool accepts_first_keyword_id(KeywordId kid) const {
+        (void)kid;
+        return true;
+    }
+    // For rules whose 2nd-position pivot is a SPECIFIC punctuator
+    // (member-access on `.`/`->`, qualified-name on `::`, template-id
+    // on `<`, binary-op on operators, …) — narrows beyond
+    // `accepts_second_kind == TokenPunct`. Driver only consults this
+    // when children[start+1].kind == TokenPunct. Default accepts all.
+    virtual bool accepts_second_punct_id(PunctuatorId pid) const {
+        (void)pid;
+        return true;
+    }
+    // Returns true if this rule MIGHT fire when its parent node has
+    // kind `k`. Used by the driver to skip the rule entirely at parent
+    // nodes whose kind it can't possibly target — e.g., arg-list and
+    // param-list only ever fire inside a ParenGroup, mem-init-list
+    // only inside a Block, etc. Default returns true (accept any
+    // parent).
+    virtual bool accepts_parent_kind(NodeKind k) const {
+        (void)k;
+        return true;
+    }
 };
 
 using RulePtr = std::unique_ptr<Rule>;

@@ -1,0 +1,25 @@
+// Scoped enums with underlying types and forward declarations.
+
+enum class Tiny : char { A, B, C };
+enum class Wide : long long { X = 1000000000LL };
+enum struct Synonym : unsigned int { P = 1, Q = 2 };
+
+// Forward declarations.
+enum class Fwd1;
+enum class Fwd2 : int;
+enum class Fwd3 : unsigned char;
+
+// Unscoped with underlying type.
+enum Old : short { Red, Green, Blue };
+
+// Using-enum.
+namespace n {
+    enum class Color { R, G, B };
+    using enum Color;
+}
+
+void user() {
+    Tiny t = Tiny::A;
+    Wide w = Wide::X;
+    Old o = Red;
+}

@@ -13,6 +13,8 @@ namespace {
 class BracketGroupRule : public Rule {
 public:
     std::string_view name() const override { return "bracket-group"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::LeftBracket; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lb = peek(p, i);
         if (!is_punct(lb, PunctuatorId::LeftBracket)) return {};

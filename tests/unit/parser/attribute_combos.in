@@ -1,0 +1,31 @@
+// Various attribute placements (`[[ ... ]]`).
+
+[[nodiscard]] int produce();
+
+[[nodiscard("computed value")]] int produce2();
+
+[[deprecated]] void old_api();
+[[deprecated("use new_api")]] void old_api2();
+
+[[noreturn]] void terminate();
+
+[[maybe_unused]] static int counter = 0;
+
+struct [[gnu::packed]] Packed {
+    int a;
+};
+
+void f([[maybe_unused]] int x, [[maybe_unused]] int y) {}
+
+[[likely]] void f_likely();
+
+void switch_with_attrs(int x) {
+    switch (x) {
+        [[likely]] case 1:
+            break;
+        [[unlikely]] case 2:
+            break;
+        default:
+            break;
+    }
+}

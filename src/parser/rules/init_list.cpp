@@ -17,6 +17,7 @@ namespace {
 class InitListRule : public Rule {
 public:
     std::string_view name() const override { return "init-list"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::Block; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* b = peek(p, i);
         if (!b || b->kind != NodeKind::Block) return {};

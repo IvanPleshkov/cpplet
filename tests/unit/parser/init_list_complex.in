@@ -1,0 +1,30 @@
+// Various list-initialization forms in expression positions.
+
+struct Pair { int x; int y; };
+
+void simple_lists() {
+    int arr[3] = {1, 2, 3};
+    Pair p = {1, 2};
+    Pair q{3, 4};
+}
+
+void nested_lists() {
+    int matrix[2][2] = {{1, 2}, {3, 4}};
+    Pair pairs[2] = {{1, 2}, {3, 4}};
+}
+
+void empty_lists() {
+    int x{};
+    Pair p{};
+    int arr[3] = {};
+}
+
+void designated_inits() {
+    Pair p = {.x = 1, .y = 2};
+    int arr[5] = {[0] = 10, [4] = 50};
+}
+
+void trailing_comma() {
+    int arr[] = {1, 2, 3,};
+    Pair p{1, 2,};
+}

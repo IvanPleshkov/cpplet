@@ -13,6 +13,9 @@ namespace {
 class QualifiedNameRule : public Rule {
 public:
     std::string_view name() const override { return "qualified-name"; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::ScopeResolution; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lhs = peek(p, i);
         const Node* sep = peek(p, i + 1);

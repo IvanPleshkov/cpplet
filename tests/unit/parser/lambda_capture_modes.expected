@@ -1,0 +1,159 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 1))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (IntegerLit 2))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef by_value)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef a))
+            (Capture
+              (NameRef b)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef by_ref)
+        (LambdaExpr
+          (CaptureList
+            (Capture &
+              (NameRef a))
+            (Capture &
+              (NameRef b)))
+          (ParamList)
+          (Block
+            (ExprStmt
+              (BinaryOp =
+                (NameRef a)
+                (IntegerLit 0)))
+            (ExprStmt
+              (BinaryOp =
+                (NameRef b)
+                (IntegerLit 0))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef mixed)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef a))
+            (Capture &
+              (NameRef b)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef default_value)
+        (LambdaExpr
+          (CaptureList =)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef default_ref)
+        (LambdaExpr
+          (CaptureList &)
+          (ParamList)
+          (Block
+            (ExprStmt
+              (BinaryOp =
+                (NameRef a)
+                (NameRef b))))))
+      (BuiltinType auto)
+      (NameRef default_value_except)
+      (TokenPunct =)
+      (BracketGroup
+        (TokenPunct =)
+        (TokenPunct ,)
+        (UnaryOp &
+          (NameRef b)))
+      (ParenGroup)
+      (Block
+        (ExprStmt
+          (BinaryOp =
+            (NameRef b)
+            (NameRef a))))
+      (TokenPunct ;)
+      (BuiltinType auto)
+      (NameRef default_ref_except)
+      (TokenPunct =)
+      (BracketGroup
+        (TokenPunct &)
+        (TokenPunct ,)
+        (NameRef a))
+      (ParenGroup)
+      (Block
+        (ReturnStmt
+          (NameRef a)))
+      (TokenPunct ;)
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef init_capture)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef x)
+              (IntegerLit 10)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef x)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef init_ref_capture)
+        (LambdaExpr
+          (CaptureList
+            (Capture &
+              (NameRef y)
+              (NameRef a)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef y)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef pack_capture)
+        (LambdaExpr
+          (CaptureList
+            (Capture
+              (NameRef a))
+            (Capture
+              (NameRef b)))
+          (ParamList)
+          (Block
+            (ExprStmt
+              (UnaryOp ++
+                (NameRef a)))
+            (ExprStmt
+              (UnaryOp ++
+                (NameRef b)))
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef a)
+                (NameRef b))))))
+      (ReturnStmt
+        (IntegerLit 0)))))

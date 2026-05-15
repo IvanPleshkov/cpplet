@@ -1,0 +1,28 @@
+// C++17 structured bindings — various forms.
+
+#include <utility>
+
+struct Point { int x; int y; };
+
+void by_value() {
+    auto [a, b] = Point{1, 2};
+}
+
+void by_ref() {
+    Point p{1, 2};
+    auto& [a, b] = p;
+}
+
+void const_ref() {
+    Point p{1, 2};
+    const auto& [a, b] = p;
+}
+
+void from_pair() {
+    auto [k, v] = std::pair<int, double>{1, 2.0};
+}
+
+void from_array() {
+    int arr[3] = {1, 2, 3};
+    auto [a, b, c] = arr;
+}

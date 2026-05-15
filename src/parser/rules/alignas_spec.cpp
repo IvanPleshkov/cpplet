@@ -35,6 +35,8 @@ bool is_decl_kind_for_alignas(NodeKind k) {
 class AlignasSpecRule : public Rule {
 public:
     std::string_view name() const override { return "alignas-spec"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!k || k->kind != NodeKind::TokenKw) return {};

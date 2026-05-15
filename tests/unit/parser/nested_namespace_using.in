@@ -1,0 +1,27 @@
+// Nested-namespace declarations + various using forms.
+
+namespace a::b::c {
+    int x = 0;
+    int y = 1;
+}
+
+namespace x = a::b::c;
+namespace y = a::b;
+
+namespace test {
+    using a::b::c::x;
+    using namespace a::b;
+    using cx = a::b::c;
+}
+
+namespace a::inline b::c2 {
+    int z = 2;
+}
+
+inline namespace v2 {
+    int feature = 1;
+}
+
+namespace {
+    int anon_local = 0;
+}

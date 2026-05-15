@@ -1,0 +1,135 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef HasSize)
+      (RequiresExpr
+        (ParenGroup
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef x))))
+        (Block
+          (ExprStmt
+            (CallExpr
+              (MemberAccess .
+                (NameRef x)
+                (NameRef size))
+              (ArgList)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef Addable)
+      (RequiresExpr
+        (ParenGroup
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef a))
+            (ParamDecl
+              (NameRef T)
+              (NameRef b))))
+        (Block
+          (ExprStmt
+            (BinaryOp +
+              (NameRef a)
+              (NameRef b)))
+          (ExprStmt
+            (BinaryOp +=
+              (NameRef a)
+              (NameRef b)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef TypedReturn)
+      (RequiresExpr
+        (ParenGroup
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef x))))
+        (Block
+          (Block
+            (CallExpr
+              (MemberAccess .
+                (NameRef x)
+                (NameRef value))
+              (ArgList)))
+          (TokenPunct ->)
+          (BuiltinType int)
+          (TokenPunct ;)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef NoexceptCallable)
+      (RequiresExpr
+        (ParenGroup
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef t))))
+        (Block
+          (Block
+            (CallExpr
+              (NameRef t)
+              (ArgList)))
+          (TokenKw noexcept)
+          (TokenPunct ;)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef Stringable)
+      (RequiresExpr
+        (ParenGroup
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef t))))
+        (Block
+          (TokenKw typename)
+          (ExprStmt
+            (QualifiedName
+              (NameRef T)
+              (NameRef string_type)))
+          (Block
+            (CallExpr
+              (MemberAccess .
+                (NameRef t)
+                (NameRef to_string))
+              (ArgList)))
+          (TokenPunct ->)
+          (BuiltinType int)
+          (TokenPunct ;)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (RequiresClause
+      (TemplateId
+        (NameRef HasSize)
+        (TemplateArgList
+          (NameRef T))))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef size_of)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (CallExpr
+            (MemberAccess .
+              (NameRef x)
+              (NameRef size))
+            (ArgList)))))))

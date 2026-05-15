@@ -13,6 +13,8 @@ namespace {
 class EnumDeclRule : public Rule {
 public:
     std::string_view name() const override { return "enum-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Enum; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);
@@ -57,6 +59,25 @@ public:
         const Node* term = peek(p, cur + 1);
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
+        // DRY-RUN the body first: any malformed enumerator would have
+        // us bail with {} after we'd already moved out name/under and
+        // earlier enumerators — leaving nulls in p.children. Validate
+        // every body-child up-front before committing any moves.
+        auto& bc_ref = p.children[cur]->children;
+        for (std::size_t jj = 0; jj < bc_ref.size(); ++jj) {
+            const Node* c = bc_ref[jj].get();
+            if (!c) return {};
+            if (is_punct(c, PunctuatorId::Comma)) continue;
+            if (c->kind == NodeKind::NameRef) continue;
+            if (c->kind == NodeKind::BinaryOp
+                && c->punct_id == PunctuatorId::Assign
+                && c->children.size() == 2
+                && c->children[0]
+                && c->children[0]->kind == NodeKind::NameRef
+                && c->children[1]) continue;
+            return {};
+        }
+
         auto rep = fresh(NodeKind::EnumDecl, *k, *term);
         if (scoped) rep->keyword_id = KeywordId::Class;
         if (name_idx != SIZE_MAX) {
@@ -66,34 +87,24 @@ public:
             rep->children.push_back(std::move(p.children[under_idx]));
         }
 
-        // Parse enumerators from the body's children.
+        // Commit moves on the body.
         auto& bc = p.children[cur]->children;
         std::size_t j = 0;
         while (j < bc.size()) {
-            // Skip trailing-comma case.
             if (is_punct(bc[j].get(), PunctuatorId::Comma)) { ++j; continue; }
-            // A bare NameRef is an enumerator with no initializer.
-            // A `BinaryOp(=, NameRef, Expr)` is one with an initializer
-            // (binary-op already folded it before we got here).
-            NodePtr enumerator;
             const Node* c = bc[j].get();
+            NodePtr enumerator;
             if (c->kind == NodeKind::NameRef) {
                 enumerator = fresh(NodeKind::Enumerator, *c, *c);
                 enumerator->children.push_back(std::move(bc[j]));
-                ++j;
-            } else if (c->kind == NodeKind::BinaryOp
-                       && c->punct_id == PunctuatorId::Assign
-                       && c->children.size() == 2
-                       && c->children[0]->kind == NodeKind::NameRef) {
+            } else {
+                // BinaryOp(=, NameRef, Expr) — verified by dry-run.
                 enumerator = fresh(NodeKind::Enumerator,
                                     *c->children[0], *c->children[1]);
                 enumerator->children.push_back(std::move(bc[j]->children[0]));
                 enumerator->children.push_back(std::move(bc[j]->children[1]));
-                ++j;
-            } else {
-                // Unexpected shape — bail and leave the form unrecognised.
-                return {};
             }
+            ++j;
             rep->children.push_back(std::move(enumerator));
             if (j < bc.size() && is_punct(bc[j].get(), PunctuatorId::Comma)) {
                 ++j;

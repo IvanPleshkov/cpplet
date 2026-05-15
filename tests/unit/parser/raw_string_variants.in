@@ -1,0 +1,22 @@
+// Raw string literal variants with different delimiters.
+
+const char* a = R"(plain)";
+const char* b = R"x(with delim x)x";
+const char* c = R"longer(content with )" embedded)longer";
+
+// With prefixes.
+const char16_t* u_str = uR"(unicode 16)";
+const char32_t* U_str = UR"(unicode 32)";
+const wchar_t* L_str = LR"(wide)";
+
+// UTF-8.
+const char* utf8 = u8R"(utf-8 string)";
+
+// Multi-line.
+const char* multi = R"(
+line 1
+line 2
+)";
+
+// Raw with quote inside.
+const char* with_quotes = R"x(He said "hi")x";

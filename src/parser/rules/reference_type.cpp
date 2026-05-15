@@ -13,6 +13,10 @@ namespace {
 class ReferenceTypeRule : public Rule {
 public:
     std::string_view name() const override { return "reference-type"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Amp || pid == PunctuatorId::LogicalAnd; }
+    std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* amp = peek(p, i + 1);

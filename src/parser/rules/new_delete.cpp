@@ -16,6 +16,9 @@ namespace {
 class NewExprRule : public Rule {
 public:
     std::string_view name() const override { return "new-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::New; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::New)) return {};
@@ -82,6 +85,9 @@ public:
 class DeleteExprRule : public Rule {
 public:
     std::string_view name() const override { return "delete-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Delete; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Delete)) return {};

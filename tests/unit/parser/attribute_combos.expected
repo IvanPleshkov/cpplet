@@ -1,0 +1,97 @@
+(Root
+  (DeclModifierList
+    (AttributeList
+      (NameRef nodiscard))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef produce)
+      (ParamList)))
+  (DeclModifierList
+    (AttributeList
+      (CallExpr
+        (NameRef nodiscard)
+        (ArgList
+          (StringLit "computed value"))))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef produce2)
+      (ParamList)))
+  (DeclModifierList
+    (AttributeList
+      (NameRef deprecated))
+    (FuncDecl
+      (BuiltinType void)
+      (NameRef old_api)
+      (ParamList)))
+  (DeclModifierList
+    (AttributeList
+      (CallExpr
+        (NameRef deprecated)
+        (ArgList
+          (StringLit "use new_api"))))
+    (FuncDecl
+      (BuiltinType void)
+      (NameRef old_api2)
+      (ParamList)))
+  (DeclModifierList
+    (AttributeList
+      (NameRef noreturn))
+    (FuncDecl
+      (BuiltinType void)
+      (NameRef terminate)
+      (ParamList)))
+  (DeclModifierList
+    (AttributeList
+      (NameRef maybe_unused))
+    (TokenKw static)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef counter)
+      (IntegerLit 0)))
+  (ClassDecl struct
+    (NameRef Packed)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef y)))
+    (Block))
+  (DeclModifierList
+    (AttributeList
+      (NameRef likely))
+    (FuncDecl
+      (BuiltinType void)
+      (NameRef f_likely)
+      (ParamList)))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef switch_with_attrs)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (SwitchStmt
+        (NameRef x)
+        (Block
+          (AttributeList
+            (NameRef likely))
+          (CaseLabel
+            (IntegerLit 1))
+          (BreakStmt)
+          (AttributeList
+            (NameRef unlikely))
+          (CaseLabel
+            (IntegerLit 2))
+          (BreakStmt)
+          (DefaultLabel)
+          (BreakStmt))))))

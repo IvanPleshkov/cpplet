@@ -16,6 +16,10 @@ namespace {
 class TernaryExprRule : public Rule {
 public:
     std::string_view name() const override { return "ternary-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Question; }
+    std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* cond = peek(p, i);
         const Node* q = peek(p, i + 1);

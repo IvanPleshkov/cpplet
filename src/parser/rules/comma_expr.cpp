@@ -25,6 +25,8 @@ namespace {
 class CommaExprRule : public Rule {
 public:
     std::string_view name() const override { return "comma-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind == NodeKind::ParenGroup) return {};
         const Node* pg = peek(p, i);

@@ -1,0 +1,73 @@
+(Root
+  (NamespaceDecl
+    (NameRef a)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef b)
+        (NamespaceBody
+          (NamespaceDecl
+            (NameRef c)
+            (NamespaceBody
+              (VarDecl
+                (BuiltinType int)
+                (NameRef x)
+                (IntegerLit 0))
+              (VarDecl
+                (BuiltinType int)
+                (NameRef y)
+                (IntegerLit 1))))))))
+  (UsingDirective namespace
+    (QualifiedName
+      (NameRef a)
+      (NameRef b)
+      (NameRef c)))
+  (UsingDirective namespace
+    (QualifiedName
+      (NameRef a)
+      (NameRef b)))
+  (NamespaceDecl
+    (NameRef test)
+    (NamespaceBody
+      (UsingDirective
+        (QualifiedName
+          (NameRef a)
+          (NameRef b)
+          (NameRef c)
+          (NameRef x)))
+      (UsingDirective namespace
+        (QualifiedName
+          (NameRef a)
+          (NameRef b)))
+      (TokenKw using)
+      (NameRef cx)
+      (TokenPunct =)
+      (ExprStmt
+        (QualifiedName
+          (NameRef a)
+          (NameRef b)
+          (NameRef c)))))
+  (TokenKw namespace)
+  (NameRef a)
+  (TokenPunct ::)
+  (TokenKw inline)
+  (QualifiedName
+    (NameRef b)
+    (NameRef c2))
+  (Block
+    (VarDecl
+      (BuiltinType int)
+      (NameRef z)
+      (IntegerLit 2)))
+  (NamespaceDecl inline
+    (NameRef v2)
+    (NamespaceBody
+      (VarDecl
+        (BuiltinType int)
+        (NameRef feature)
+        (IntegerLit 1))))
+  (NamespaceDecl
+    (NamespaceBody
+      (VarDecl
+        (BuiltinType int)
+        (NameRef anon_local)
+        (IntegerLit 0)))))

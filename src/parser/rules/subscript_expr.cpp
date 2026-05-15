@@ -12,6 +12,9 @@ namespace {
 class SubscriptExprRule : public Rule {
 public:
     std::string_view name() const override { return "subscript-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::BracketGroup; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_sequence_kind(p.kind)) return {};
         const Node* callee = peek(p, i);

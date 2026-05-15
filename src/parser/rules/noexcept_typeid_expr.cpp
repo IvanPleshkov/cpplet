@@ -13,6 +13,9 @@ namespace {
 class NoexceptExprRule : public Rule {
 public:
     std::string_view name() const override { return "noexcept-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Noexcept; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* arg = peek(p, i + 1);
@@ -42,6 +45,9 @@ public:
 class TypeidExprRule : public Rule {
 public:
     std::string_view name() const override { return "typeid-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Typeid; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* arg = peek(p, i + 1);

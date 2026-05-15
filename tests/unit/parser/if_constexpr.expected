@@ -1,0 +1,82 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef categorize)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef v)))
+      (Block
+        (IfStmt
+          (BinaryOp ==
+            (SizeofExpr
+              (NameRef T))
+            (IntegerLit 1))
+          (Block
+            (ReturnStmt
+              (IntegerLit 1)))
+          (IfStmt
+            (BinaryOp ==
+              (SizeofExpr
+                (NameRef T))
+              (IntegerLit 2))
+            (Block
+              (ReturnStmt
+                (IntegerLit 2)))
+            (IfStmt
+              (BinaryOp ==
+                (SizeofExpr
+                  (NameRef T))
+                (IntegerLit 4))
+              (Block
+                (ReturnStmt
+                  (IntegerLit 4)))
+              (Block
+                (ReturnStmt
+                  (IntegerLit 0)))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType bool)
+        (NameRef Flag)))
+    (FuncDef
+      (BuiltinType void)
+      (NameRef only_if_flag)
+      (ParamList)
+      (Block
+        (IfStmt
+          (NameRef Flag)
+          (Block
+            (VarDecl
+              (BuiltinType int)
+              (NameRef x)
+              (IntegerLit 1)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType auto)
+      (NameRef get)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef v)))
+      (Block
+        (IfStmt
+          (BinaryOp >
+            (SizeofExpr
+              (NameRef v))
+            (IntegerLit 1))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (NameRef v)
+                (NameRef v))))
+          (Block
+            (ReturnStmt
+              (NameRef v))))))))

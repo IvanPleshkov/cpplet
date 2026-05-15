@@ -55,6 +55,8 @@ bool apply_type_kw(KeywordId k,
 class TypeKeywordRule : public Rule {
 public:
     std::string_view name() const override { return "type-kw->builtin"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* first = peek(p, i);
         if (!first || first->kind != NodeKind::TokenKw) return {};

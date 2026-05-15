@@ -1,0 +1,90 @@
+(Root
+  (FuncDef
+    (BuiltinType auto)
+    (NameRef generic_add)
+    (ParamList
+      (ParamDecl
+        (BuiltinType auto)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType auto)
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef a)
+          (NameRef b)))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f1)
+    (ParamList
+      (ParamDecl
+        (BuiltinType auto)
+        (NameRef x)))
+    (Block))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f2)
+    (ParamList
+      (ParamDecl
+        (BuiltinType auto)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType auto)
+        (NameRef y))
+      (ParamDecl
+        (BuiltinType auto)
+        (NameRef z)))
+    (Block))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType void)
+      (NameRef mixed)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef explicit_param))
+        (ParamDecl
+          (BuiltinType auto)
+          (NameRef deduced)))
+      (Block)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef Sized)
+      (ParenExpr
+        (BinaryOp >
+          (SizeofExpr
+            (NameRef T))
+          (IntegerLit 0)))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef constrained)
+    (ParamList
+      (ParamDecl
+        (ConstrainedAutoType
+          (NameRef Sized))
+        (NameRef v)))
+    (Block))
+  (FuncDef
+    (BuiltinType auto)
+    (NameRef another)
+    (ParamList
+      (ParamDecl
+        (ConstrainedAutoType
+          (NameRef Sized))
+        (NameRef a))
+      (ParamDecl
+        (ConstrainedAutoType
+          (NameRef Sized))
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef a)
+          (NameRef b))))))

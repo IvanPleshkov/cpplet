@@ -19,6 +19,8 @@ namespace {
 class MemInitListRule : public Rule {
 public:
     std::string_view name() const override { return "mem-init-list"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Colon; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody && !is_decl_scope_kind(p.kind)) return {};
         if (i < 2) return {};
@@ -64,6 +66,21 @@ public:
         }
         if (slots.empty()) return {};
 
+        // Dry-run validation FIRST: a malformed args-wrap in slot N
+        // would have us bail with {} after slots [0..N-1] had their
+        // names moved out, leaving null unique_ptrs behind. Reject
+        // any unrecognised wrap shape up front, before committing.
+        for (const InitSlot& s : slots) {
+            const Node& wrap = *p.children[s.args];
+            if (wrap.kind == NodeKind::ParenExpr) continue;
+            if (wrap.children.empty()) continue;
+            if (wrap.children.size() == 1
+                && wrap.children[0]->kind == NodeKind::ArgList) continue;
+            if (wrap.children.size() == 1
+                && is_expr_kind(wrap.children[0]->kind)) continue;
+            return {};
+        }
+
         auto rep = fresh(NodeKind::MemInitList, *colon, *p.children[j - 1]);
         for (const InitSlot& s : slots) {
             auto mi = fresh(NodeKind::MemInit,
@@ -81,10 +98,6 @@ public:
             } else if (wrap.children.size() == 1
                        && is_expr_kind(wrap.children[0]->kind)) {
                 args_list->children.push_back(std::move(wrap.children[0]));
-            } else if (!wrap.children.empty()) {
-                // Doesn't fit our expected shapes — bail rather than
-                // produce a malformed MemInit.
-                return {};
             }
             mi->children.push_back(std::move(args_list));
             rep->children.push_back(std::move(mi));

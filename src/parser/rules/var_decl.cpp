@@ -10,6 +10,10 @@ namespace {
 class VarDeclRule : public Rule {
 public:
     std::string_view name() const override { return "var-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    // Peeks up to `i+4` for the with-init / direct-init / brace-init
+    // forms (`Type Name = Expr ;` is 5 children — pivot + 4 lookahead).
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::Block

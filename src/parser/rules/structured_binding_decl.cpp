@@ -26,6 +26,7 @@ namespace {
 class StructuredBindingDeclRule : public Rule {
 public:
     std::string_view name() const override { return "structured-binding-decl"; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::Block; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!is_decl_scope_kind(p.kind)
             && p.kind != NodeKind::Block) return {};

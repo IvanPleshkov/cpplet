@@ -12,6 +12,10 @@ namespace {
 class PostfixIncDecRule : public Rule {
 public:
     std::string_view name() const override { return "postfix-inc-dec"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::PlusPlus || pid == PunctuatorId::MinusMinus; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* operand = peek(p, i);
         const Node* op = peek(p, i + 1);

@@ -9,6 +9,10 @@ namespace {
 class GotoStmtRule : public Rule {
 public:
     std::string_view name() const override { return "goto-stmt"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Goto; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);
@@ -31,6 +35,8 @@ public:
 class LabelStmtRule : public Rule {
 public:
     std::string_view name() const override { return "label-stmt"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* label = peek(p, i);
@@ -51,6 +57,10 @@ public:
 class AsmStmtRule : public Rule {
 public:
     std::string_view name() const override { return "asm-stmt"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Asm; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block
             && !is_decl_scope_kind(p.kind)) return {};

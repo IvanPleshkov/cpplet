@@ -19,6 +19,7 @@ namespace {
 class CastUnaryAmbigRule : public Rule {
 public:
     std::string_view name() const override { return "cast-unary-ambig"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lhs = peek(p, i);
         const Node* op = peek(p, i + 1);

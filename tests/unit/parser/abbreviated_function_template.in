@@ -1,0 +1,18 @@
+// C++20 abbreviated function templates with `auto` parameters.
+
+auto generic_add(auto a, auto b) {
+    return a + b;
+}
+
+void f1(auto x) {}
+void f2(auto x, auto y, auto z) {}
+
+// Mixed: typed and abbreviated.
+template<typename T>
+void mixed(T explicit_param, auto deduced) {}
+
+// Concept-constrained auto.
+template<typename T> concept Sized = (sizeof(T) > 0);
+
+void constrained(Sized auto v) {}
+auto another(Sized auto a, Sized auto b) { return a + b; }

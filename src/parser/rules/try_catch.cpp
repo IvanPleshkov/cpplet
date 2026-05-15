@@ -21,6 +21,8 @@ namespace {
 class CatchClauseRule : public Rule {
 public:
     std::string_view name() const override { return "catch-clause"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Catch; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* pg = peek(p, i + 1);
@@ -77,6 +79,8 @@ public:
 class TryStmtRule : public Rule {
 public:
     std::string_view name() const override { return "try-stmt"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Try; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Try)) return {};
@@ -119,6 +123,8 @@ public:
 class ThrowExprRule : public Rule {
 public:
     std::string_view name() const override { return "throw-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Throw; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Throw)) return {};

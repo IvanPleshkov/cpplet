@@ -1,0 +1,16 @@
+// C++20 three-way comparison operator `<=>`.
+
+struct Point {
+    int x;
+    int y;
+    auto operator<=>(const Point& other) const = default;
+};
+
+bool less(int a, int b) {
+    auto r = a <=> b;
+    return r < 0;
+}
+
+bool equal(int x, int y) {
+    return (x <=> y) == 0;
+}

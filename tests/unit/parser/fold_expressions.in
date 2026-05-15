@@ -1,0 +1,36 @@
+// C++17 fold expressions in various forms.
+
+template<typename... Args>
+auto sum_right(Args... args) {
+    return (args + ...);
+}
+
+template<typename... Args>
+auto sum_left(Args... args) {
+    return (... + args);
+}
+
+template<typename... Args>
+auto sum_init_right(Args... args) {
+    return (args + ... + 0);
+}
+
+template<typename... Args>
+auto sum_init_left(Args... args) {
+    return (0 + ... + args);
+}
+
+template<typename... Args>
+bool all_true(Args... args) {
+    return (args && ...);
+}
+
+template<typename... Args>
+bool any_true(Args... args) {
+    return (... || args);
+}
+
+template<typename... Args>
+void print(Args... args) {
+    ((void)args, ...);
+}

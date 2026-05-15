@@ -13,6 +13,9 @@ namespace {
 class AccessSpecRule : public Rule {
 public:
     std::string_view name() const override { return "access-spec"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody) return {};
         const Node* k = peek(p, i);

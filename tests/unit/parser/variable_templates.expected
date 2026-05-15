@@ -1,0 +1,102 @@
+(Root
+  (TemplateParamList
+    (TemplateTypeParam typename
+      (NameRef T)))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (VarDecl
+      (NameRef T)
+      (NameRef pi)
+      (CallExpr
+        (NameRef T)
+        (ArgList
+          (FloatLit 3.14159)))))
+  (TemplateParamList
+    (TemplateTypeParam typename
+      (NameRef T)))
+  (TokenKw constexpr)
+  (NameRef T)
+  (BinaryOp =
+    (NameRef zero)
+    (NameRef T))
+  (Block)
+  (TokenPunct ;)
+  (TemplateParamList
+    (TemplateNonTypeParam
+      (BuiltinType int)
+      (NameRef N)))
+  (TokenKw constexpr)
+  (BuiltinType int)
+  (NameRef factorial)
+  (TokenPunct =)
+  (BinaryOp <
+    (BinaryOp *
+      (NameRef N)
+      (NameRef factorial))
+    (BinaryOp -
+      (NameRef N)
+      (IntegerLit 1)))
+  (TokenPunct >)
+  (TokenPunct ;)
+  (TemplateParamList)
+  (TokenKw constexpr)
+  (BuiltinType int)
+  (BinaryOp =
+    (TemplateId
+      (NameRef factorial)
+      (TemplateArgList
+        (IntegerLit 0)))
+    (IntegerLit 1))
+  (TokenPunct ;)
+  (TemplateParamList
+    (TemplateTypeParam typename
+      (NameRef T))
+    (TemplateTypeParam typename
+      (NameRef U)))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (VarDecl
+      (BuiltinType bool)
+      (NameRef same_type)
+      (BoolLit false)))
+  (TemplateParamList
+    (TemplateTypeParam typename
+      (NameRef T)))
+  (TokenKw constexpr)
+  (BuiltinType bool)
+  (BinaryOp =
+    (TemplateId
+      (NameRef same_type)
+      (TemplateArgList
+        (NameRef T)
+        (NameRef T)))
+    (BoolLit true))
+  (TokenPunct ;)
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef x)
+        (TemplateId
+          (NameRef pi)
+          (TemplateArgList
+            (BuiltinType double))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef y)
+        (TemplateId
+          (NameRef pi)
+          (TemplateArgList
+            (BuiltinType float))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef z)
+        (TemplateId
+          (NameRef factorial)
+          (TemplateArgList
+            (IntegerLit 5))))
+      (ReturnStmt
+        (IntegerLit 0)))))

@@ -1,0 +1,113 @@
+(Root
+  (ClassDecl struct
+    (NameRef Point)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef by_value)
+    (ParamList)
+    (Block
+      (BuiltinType auto)
+      (BracketGroup
+        (NameRef a)
+        (TokenPunct ,)
+        (NameRef b))
+      (TokenPunct =)
+      (NameRef Point)
+      (Block
+        (IntegerLit 1)
+        (TokenPunct ,)
+        (IntegerLit 2))
+      (TokenPunct ;)))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef by_ref)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Point)
+        (NameRef p)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)))
+      (StructuredBindingDecl
+        (ReferenceType
+          (BuiltinType auto))
+        (BracketGroup
+          (NameRef a)
+          (TokenPunct ,)
+          (NameRef b))
+        (NameRef p))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef const_ref)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Point)
+        (NameRef p)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)))
+      (StructuredBindingDecl
+        (ReferenceType
+          (QualifiedType const
+            (BuiltinType auto)))
+        (BracketGroup
+          (NameRef a)
+          (TokenPunct ,)
+          (NameRef b))
+        (NameRef p))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef from_pair)
+    (ParamList)
+    (Block
+      (BuiltinType auto)
+      (BracketGroup
+        (NameRef k)
+        (TokenPunct ,)
+        (NameRef v))
+      (TokenPunct =)
+      (TemplateId
+        (QualifiedName
+          (NameRef std)
+          (NameRef pair))
+        (TemplateArgList
+          (BuiltinType int)
+          (BuiltinType double)))
+      (Block
+        (IntegerLit 1)
+        (TokenPunct ,)
+        (FloatLit 2))
+      (TokenPunct ;)))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef from_array)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 3))
+        (NameRef arr)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)
+          (IntegerLit 3)))
+      (StructuredBindingDecl
+        (BuiltinType auto)
+        (BracketGroup
+          (NameRef a)
+          (TokenPunct ,)
+          (NameRef b)
+          (TokenPunct ,)
+          (NameRef c))
+        (NameRef arr)))))
+tests/unit/parser/structured_bindings_variants.in: error: '#include <utility>' file not found

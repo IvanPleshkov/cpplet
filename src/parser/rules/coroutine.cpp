@@ -16,6 +16,8 @@ namespace {
 class CoAwaitRule : public Rule {
 public:
     std::string_view name() const override { return "co-await"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::CoAwait; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* e = peek(p, i + 1);
@@ -31,6 +33,8 @@ public:
 class CoYieldRule : public Rule {
 public:
     std::string_view name() const override { return "co-yield"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::CoYield; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* e = peek(p, i + 1);
@@ -49,6 +53,9 @@ public:
 class CoReturnRule : public Rule {
 public:
     std::string_view name() const override { return "co-return"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
+    bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::CoReturn; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::Block) return {};
         const Node* k = peek(p, i);

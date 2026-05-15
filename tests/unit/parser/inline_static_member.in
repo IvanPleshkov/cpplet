@@ -1,0 +1,23 @@
+// C++17 inline static data members with in-class initialization.
+
+struct Counter {
+    inline static int total = 0;
+    inline static const char* name = "Counter";
+    static constexpr int max_value = 100;
+};
+
+class Cache {
+public:
+    inline static int hits = 0;
+    inline static int misses = 0;
+
+    static int total() {
+        return hits + misses;
+    }
+};
+
+template<typename T>
+struct Registry {
+    inline static T global{};
+    static constexpr int version = 2;
+};

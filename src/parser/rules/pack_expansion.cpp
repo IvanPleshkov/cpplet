@@ -24,6 +24,9 @@ namespace {
 class PackExpansionRule : public Rule {
 public:
     std::string_view name() const override { return "pack-expansion"; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Ellipsis; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* pattern = peek(p, i);
         const Node* ell = peek(p, i + 1);

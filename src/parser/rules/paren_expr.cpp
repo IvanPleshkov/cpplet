@@ -12,6 +12,7 @@ namespace {
 class ParenExprRule : public Rule {
 public:
     std::string_view name() const override { return "paren-expr"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* g = peek(p, i);
         if (!g || g->kind != NodeKind::ParenGroup) return {};

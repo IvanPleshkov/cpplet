@@ -21,6 +21,8 @@ namespace {
 class ConversionOpDeclRule : public Rule {
 public:
     std::string_view name() const override { return "conversion-op-decl"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::OperatorName; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (p.kind != NodeKind::ClassBody
             && !is_decl_scope_kind(p.kind)) return {};

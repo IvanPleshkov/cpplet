@@ -16,6 +16,8 @@ namespace {
 class NamedCastRule : public Rule {
 public:
     std::string_view name() const override { return "named-cast"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* kw = peek(p, i);
         const Node* lt = peek(p, i + 1);

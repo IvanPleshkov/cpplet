@@ -8,6 +8,8 @@ namespace {
 class CharLiteralRule : public Rule {
 public:
     std::string_view name() const override { return "char->literal"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenCharLit; }
+    bool is_leaf_conversion() const override { return true; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* c = peek(p, i);
         if (!c || c->kind != NodeKind::TokenCharLit) return {};

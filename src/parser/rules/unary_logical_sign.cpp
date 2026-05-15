@@ -17,6 +17,13 @@ namespace {
 class UnaryLogicalSignRule : public Rule {
 public:
     std::string_view name() const override { return "unary-logical-sign"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override {
+        return pid == PunctuatorId::LogicalNot || pid == PunctuatorId::Minus
+            || pid == PunctuatorId::Plus || pid == PunctuatorId::PlusPlus
+            || pid == PunctuatorId::MinusMinus || pid == PunctuatorId::Tilde;
+    }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* op = peek(p, i);
         const Node* operand = peek(p, i + 1);

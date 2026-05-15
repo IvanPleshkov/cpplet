@@ -10,6 +10,8 @@ namespace {
 class CastBuiltinRule : public Rule {
 public:
     std::string_view name() const override { return "cast-builtin"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lhs = peek(p, i);
         const Node* rhs = peek(p, i + 1);

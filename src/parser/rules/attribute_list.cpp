@@ -20,6 +20,7 @@ namespace {
 class AttributeListRule : public Rule {
 public:
     std::string_view name() const override { return "attribute-list"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::BracketGroup; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* outer = peek(p, i);
         if (!outer || outer->kind != NodeKind::BracketGroup) return {};

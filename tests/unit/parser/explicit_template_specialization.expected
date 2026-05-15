@@ -1,0 +1,106 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef value)))))
+  (TemplateDecl
+    (TemplateParamList)
+    (ClassDecl struct
+      (TemplateId
+        (NameRef Box)
+        (TemplateArgList
+          (BuiltinType int)))
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef value))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef extra)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateTypeParam typename
+        (NameRef U)))
+    (ClassDecl struct
+      (NameRef Pair)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef first))
+        (VarDecl
+          (NameRef U)
+          (NameRef second)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef Pair)
+        (TemplateArgList
+          (PointerType
+            (NameRef T))
+          (PointerType
+            (NameRef T))))
+      (ClassBody struct
+        (VarDecl
+          (PointerType
+            (NameRef T))
+          (NameRef head))
+        (VarDecl
+          (PointerType
+            (NameRef T))
+          (NameRef tail)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef Pair)
+        (TemplateArgList
+          (NameRef T)
+          (NameRef T)))
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef both)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (NameRef T)
+      (NameRef identity)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (NameRef x)))))
+  (TemplateDecl
+    (TemplateParamList)
+    (FuncDef
+      (BuiltinType int)
+      (TemplateId
+        (NameRef identity)
+        (TemplateArgList
+          (BuiltinType int)))
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (NameRef x)
+            (IntegerLit 0)))))))

@@ -1,0 +1,112 @@
+(Root
+  (VarDecl
+    (BuiltinType int)
+    (NameRef x)
+    (IntegerLit 0))
+  (VarDecl
+    (BuiltinType double)
+    (NameRef d)
+    (FloatLit 3.14))
+  (VarDecl
+    (DecltypeExpr
+      (NameRef x))
+    (NameRef y)
+    (IntegerLit 10))
+  (VarDecl
+    (DecltypeExpr
+      (NameRef d))
+    (NameRef e)
+    (FloatLit 2.71))
+  (VarDecl
+    (DecltypeExpr
+      (ParenExpr
+        (NameRef x)))
+    (NameRef ref_x)
+    (NameRef x))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (DecltypeExpr
+        (BinaryOp +
+          (NameRef v)
+          (NameRef v)))
+      (NameRef twice)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef v)))
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (NameRef v)
+            (NameRef v))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateTypeParam typename
+        (NameRef U)))
+    (FuncDef
+      (DecltypeExpr
+        (BinaryOp *
+          (NameRef a)
+          (NameRef b)))
+      (NameRef cross)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef a))
+        (ParamDecl
+          (NameRef U)
+          (NameRef b)))
+      (Block
+        (ReturnStmt
+          (BinaryOp *
+            (NameRef a)
+            (NameRef b))))))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef m))))
+  (TokenKw decltype)
+  (ParenGroup
+    (NameRef S)
+    (Block)
+    (TokenPunct .)
+    (NameRef m))
+  (BinaryOp =
+    (NameRef f_val)
+    (IntegerLit 0))
+  (TokenPunct ;)
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef Wrapper)
+      (ClassBody struct
+        (TokenKw using)
+        (NameRef value_type)
+        (TokenPunct =)
+        (TokenKw decltype)
+        (ParenGroup
+          (NameRef T)
+          (Block)
+          (UnaryOp +
+            (NameRef T))
+          (Block))
+        (TokenPunct ;))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef uses_decltype_auto)
+    (ParamList)
+    (Block
+      (VarDecl
+        (DecltypeExpr
+          (BuiltinType auto))
+        (NameRef z)
+        (NameRef x)))))
