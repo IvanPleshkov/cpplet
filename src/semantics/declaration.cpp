@@ -1,5 +1,7 @@
 #include "semantics/declaration.h"
 
+#include <unordered_set>
+
 const char* decl_kind_name(DeclKind kind) {
     switch (kind) {
         case DeclKind::Variable:       return "Variable";
@@ -12,4 +14,26 @@ const char* decl_kind_name(DeclKind kind) {
         case DeclKind::Enumerator:     return "Enumerator";
     }
     return "?";
+}
+
+bool is_derived_from(const Declaration* derived, const Declaration* base) {
+    if (!derived || !base) return false;
+    if (derived == base) return true;
+    // BFS through the bases graph. `visited` guards against
+    // diamond duplication AND any accidental cycles from a malformed
+    // base set (we never want this helper to spin forever).
+    std::unordered_set<const Declaration*> visited;
+    std::vector<const Declaration*> stack(derived->bases.begin(),
+                                            derived->bases.end());
+    while (!stack.empty()) {
+        const Declaration* cur = stack.back();
+        stack.pop_back();
+        if (!cur) continue;
+        if (cur == base) return true;
+        if (!visited.insert(cur).second) continue;
+        for (Declaration* b : cur->bases) {
+            if (b) stack.push_back(b);
+        }
+    }
+    return false;
 }

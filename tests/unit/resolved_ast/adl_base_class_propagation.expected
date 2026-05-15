@@ -1,0 +1,41 @@
+(Root
+  (NamespaceDecl
+    (NameRef base_ns)
+    (NamespaceBody
+      (ClassDecl struct
+        (NameRef Base)
+        (ClassBody struct))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef handle)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Base)))
+            (NameRef b))))))
+  (NamespaceDecl
+    (NameRef derived_ns)
+    (NamespaceBody
+      (ClassDecl struct
+        (NameRef Derived)
+        (BaseSpec
+          (QualifiedName
+            (NameRef base_ns)
+            (NameRef Base)))
+        (ClassBody struct))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (QualifiedName
+          (NameRef derived_ns)
+          (NameRef Derived))
+        (NameRef d))
+      (ReturnStmt
+        (CallExpr -> handle@10:5
+          (NameRef handle -> handle@10:5)
+          (ArgList
+            (NameRef d)))))))

@@ -7,6 +7,7 @@
 #include "preprocessor/preprocessor.h"
 #include "semantics/abbreviated_templates.h"
 #include "semantics/bind_capture_types.h"
+#include "semantics/derive_comparison_ops.h"
 #include "semantics/instantiate.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
@@ -15,6 +16,7 @@
 #include "semantics/scope_builder.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/validate_designated_inits.h"
 
 
 #include <cstdio>
@@ -549,9 +551,11 @@ int Compiler::dump_symbols() {
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
     lower_lambdas(st, *root);
+    derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    validate_designated_inits(st, diagnostics_, *root);
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -582,9 +586,11 @@ int Compiler::dump_resolved_ast() {
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
     lower_lambdas(st, *root);
+    derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
     InstanceRegistry registry;
@@ -626,9 +632,11 @@ int Compiler::dump_instantiations() {
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
     lower_lambdas(st, *root);
+    derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
 
@@ -671,9 +679,11 @@ int Compiler::dump_instance_symbols() {
     NodePtr root = parse_tokens_spike(tokens);
     SymbolTable st;
     lower_lambdas(st, *root);
+    derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
 

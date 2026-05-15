@@ -1,0 +1,19 @@
+// B5 — derived-to-base conversion in overload resolution. A `Derived`
+// argument should bind to a `Base` (or `const Base&`) parameter via
+// the inheritance graph populated by scope_builder.
+
+struct A {};
+struct B : A {};
+struct C : B {};
+
+void takes_a(const A& a);
+void takes_b(const B& b);
+
+int main() {
+    C c;
+    B b;
+    takes_a(c);  // C derived-from A through B
+    takes_a(b);  // direct base
+    takes_b(c);  // C derived-from B
+    return 0;
+}

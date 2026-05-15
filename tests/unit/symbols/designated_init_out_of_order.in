@@ -1,0 +1,10 @@
+struct Point {
+    int x;
+    int y;
+    int z;
+};
+
+int main() {
+    Point p = {.x = 1, .z = 30, .y = 2};
+    return 0;
+}

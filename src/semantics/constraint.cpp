@@ -174,7 +174,12 @@ NormalForm normalize(const Node& expr,
     // strict supersets, distinct concepts) and only deviates when
     // someone aliases one concept as another's body. Tier 5.5
     // standard-conformant inlining is parked for if/when a real
-    // std-lib header forces our hand.
+    // std-lib header forces our hand. Naïve inlining alone is
+    // insufficient: two distinct bool-literal concepts (`A = true`
+    // and `B = true`) would collapse into the same `true` atom,
+    // breaking the discrimination Tier 5 relies on. A faithful
+    // implementation needs source-expression provenance on each atom
+    // so distinct sources of identical text compare as different.
     // Atomic: substitute (or copy verbatim on failure) and emit a
     // singleton clause.
     SubstitutionResult sub = substitute(expr, mapping, packs);

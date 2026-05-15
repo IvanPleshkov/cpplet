@@ -1,0 +1,10 @@
+struct Foo {
+    int x;
+    int y;
+    auto operator<=>(const Foo&) const = default;
+};
+
+struct Bar {
+    int v;
+    auto operator<=>(const Bar&) const;
+};

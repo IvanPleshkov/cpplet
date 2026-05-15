@@ -77,6 +77,7 @@ public:
                 if (after_pg == static_cast<std::size_t>(-1)) return {};
             }
         }
+        bool is_defaulted = false;
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
             const Node* rhs = peek(p, after_pg, 1);
             if (rhs && rhs->kind == NodeKind::IntegerLit && rhs->int_value == 0) {
@@ -84,6 +85,7 @@ public:
                 if (after_pg == static_cast<std::size_t>(-1)) return {};
             } else if (is_kw(rhs, KeywordId::Default)
                        || is_kw(rhs, KeywordId::Delete)) {
+                if (rhs->keyword_id == KeywordId::Default) is_defaulted = true;
                 after_pg = index_alive_offset(p, after_pg, 2);
                 if (after_pg == static_cast<std::size_t>(-1)) return {};
             }
@@ -103,6 +105,7 @@ public:
 
         auto rep = fresh(NodeKind::FuncDecl, *t, *term);
         if (is_const) rep->keyword_id = KeywordId::Const;
+        if (is_defaulted) rep->is_defaulted = true;
         if (trailing_ret_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[trailing_ret_idx]));
         } else {

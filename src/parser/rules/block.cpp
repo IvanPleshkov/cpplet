@@ -93,6 +93,13 @@ public:
                 || x->kind == NodeKind::BaseSpecList
                 || is_punct(x, PunctuatorId::Colon)
                 || is_punct(x, PunctuatorId::Comma)
+                // `struct B : ns::A { … }` — the `::` between
+                // namespace and class names may not have folded into
+                // QualifiedName before block fires (block runs at
+                // higher priority than qualified-name). Treat raw
+                // `::` as transparent so the class-head detection
+                // doesn't bail before reaching the class-key.
+                || is_punct(x, PunctuatorId::ScopeResolution)
                 // `alignas(N)` between `class` and the class name —
                 // skip the paren and the keyword.
                 || x->kind == NodeKind::ParenGroup

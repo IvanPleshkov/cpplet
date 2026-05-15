@@ -528,6 +528,12 @@ struct Node {
     // substitution / deduction layer reads this to decide whether a
     // single Node or a vector of Nodes binds to the name.
     bool is_pack = false;
+    // S12 marker: set on `FuncDecl` / `FuncDef` when the source spelled
+    // a trailing `= default` (or for ctors/dtors, the `= default` after
+    // the param list). Used by `derive_comparison_ops` to find defaulted
+    // `operator<=>` declarations so `<`, `<=`, `>`, `>=` can be
+    // synthesised as siblings in the same ClassBody.
+    bool is_defaulted = false;
     // Slice-5 annotation: back-pointer to the `Declaration` this node
     // resolved to. Set by `resolve_overloads()` on `CallExpr` callee
     // nodes (NameRef or QualifiedName); other nodes leave it null.

@@ -6,9 +6,11 @@
 
 #include <memory>
 #include <string_view>
+#include <vector>
 
 struct Node;
 struct Scope;
+class SymbolTable;
 
 // What category a declaration falls into for lookup purposes. This is the
 // minimum set step 6 needs to populate; the trailing entries are reserved
@@ -109,6 +111,23 @@ struct Declaration {
     // existing trailing `requires` clause. `constraint_expr` points
     // into here when set.
     std::unique_ptr<Node> synthesized_constraint;
+
+    // Direct base classes for `DeclKind::Type` records that represent
+    // class / struct declarations with a `: base, base, ...` clause.
+    // Populated by `scope_builder` after the BaseSpec children of the
+    // ClassDecl are resolved through ordinary lookup. Unresolvable
+    // bases (forward refs, dependent template params, etc.) leave a
+    // null entry — callers should skip nulls. Used by
+    // `is_derived_from` for B5 catch matching and for
+    // derived-to-base argument conversion in overload resolution.
+    std::vector<Declaration*> bases;
 };
 
 const char* decl_kind_name(DeclKind kind);
+
+// Returns true when `derived` is the same class as `base` or
+// inherits transitively from it through any path in its `bases`
+// chain. Walks the graph defensively (skips nulls, treats cycles as
+// non-derivation). Callers pass class Declarations; behaviour on
+// non-class Declarations is undefined-but-safe (returns false).
+bool is_derived_from(const Declaration* derived, const Declaration* base);

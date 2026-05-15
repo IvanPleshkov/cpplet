@@ -256,6 +256,56 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     Scope* class_scope = st.make_scope(ScopeKind::Class, parent, &sd);
     decl->introduced_scope = class_scope;
     st.bind_node_scope(&sd, class_scope);
+    // Resolve direct base classes via ordinary lookup in the class's
+    // enclosing scope. We populate `decl->bases` with the resolved
+    // Declarations so `is_derived_from` can walk the graph for B5
+    // catch matching and overload-resolution derived-to-base
+    // conversions. Unresolvable bases (forward decls, dependent
+    // templates) leave a null slot — callers must skip them.
+    for (const auto& c : sd.children) {
+        if (c->kind != NodeKind::BaseSpec
+            && c->kind != NodeKind::BaseSpecList) continue;
+        auto handle = [&](const Node& bs) {
+            if (bs.children.empty()) return;
+            const Node& name = *bs.children[0];
+            std::vector<std::string_view> path;
+            if (name.kind == NodeKind::NameRef) {
+                path.push_back(name.text);
+            } else if (name.kind == NodeKind::QualifiedName) {
+                for (const auto& part : name.children) {
+                    if (part->kind != NodeKind::NameRef) { path.clear(); break; }
+                    path.push_back(part->text);
+                }
+            } else {
+                return;
+            }
+            if (path.empty()) return;
+            LookupRequest req;
+            req.path = std::move(path);
+            req.from_scope = parent;
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (!res.found_any() || res.is_ambiguous) {
+                decl->bases.push_back(nullptr);
+                return;
+            }
+            Declaration* base_decl = nullptr;
+            for (const Declaration* d : res.candidates) {
+                if (d->kind == DeclKind::Type) {
+                    base_decl = const_cast<Declaration*>(d);
+                    break;
+                }
+            }
+            decl->bases.push_back(base_decl);
+        };
+        if (c->kind == NodeKind::BaseSpec) {
+            handle(*c);
+        } else {
+            for (const auto& bs : c->children) {
+                if (bs->kind == NodeKind::BaseSpec) handle(*bs);
+            }
+        }
+    }
     // Walk the ClassBody contents so member declarations land in the
     // class scope. ClassDecl children may be `(Name, ClassBody)` or
     // `(Name, BaseSpec, ClassBody)` — find the ClassBody rather than
@@ -411,6 +461,55 @@ const Node* aggregate_field_type_at(const Declaration& class_decl,
     return nullptr;
 }
 
+// Walk a structured-binding Type slot to detect the user-written
+// qualifier set: `&`/`&&` (any ReferenceType wrap) and `const` (a
+// QualifiedType{const,…} wrap). The parser builds this slot in a
+// canonical [optional ReferenceType] [optional QualifiedType const]
+// [BuiltinType auto] shape, so we don't recurse arbitrarily — one
+// reference peel + one const peel is enough.
+void inspect_binding_qualifiers(const Node& type_slot, bool& has_ref,
+                                 bool& has_const) {
+    has_ref = false;
+    has_const = false;
+    const Node* cur = &type_slot;
+    if (cur->kind == NodeKind::ReferenceType
+        && !cur->children.empty()) {
+        has_ref = true;
+        cur = cur->children[0].get();
+    }
+    if (cur && cur->kind == NodeKind::QualifiedType
+        && cur->keyword_id == KeywordId::Const) {
+        has_const = true;
+    }
+}
+
+// Wrap a base per-binding type in the same qualifier chain the user
+// wrote on the binding declaration. Order matches the parser's:
+// const inside the reference, so `const auto& [a]` materialises as
+// `ReferenceType(QualifiedType<const>(T))` for each binding.
+NodePtr wrap_per_binding_type(const Node& base, bool has_const,
+                               bool has_ref) {
+    NodePtr cur = deep_copy(base);
+    if (has_const) {
+        auto qt = std::make_unique<Node>();
+        qt->kind = NodeKind::QualifiedType;
+        qt->keyword_id = KeywordId::Const;
+        qt->start_loc = cur->start_loc;
+        qt->end_loc = cur->end_loc;
+        qt->children.push_back(std::move(cur));
+        cur = std::move(qt);
+    }
+    if (has_ref) {
+        auto rt = std::make_unique<Node>();
+        rt->kind = NodeKind::ReferenceType;
+        rt->start_loc = cur->start_loc;
+        rt->end_loc = cur->end_loc;
+        rt->children.push_back(std::move(cur));
+        cur = std::move(rt);
+    }
+    return cur;
+}
+
 // Register names introduced by a `StructuredBindingDecl` against the
 // current scope. Children layout: (Type, BracketGroup(NameRefs), Init).
 // Each name binds to either:
@@ -419,9 +518,15 @@ const Node* aggregate_field_type_at(const Declaration& class_decl,
 //     i-th field's declared type.
 // Other source shapes (tuple-like via std::tuple_size, etc.) are
 // out of MVP scope; we leave the names typeless in those cases.
+//
+// Reference / const qualifiers on the binding (`auto&`, `const auto&`,
+// `auto&&`) are mirrored into each binding's `synthesized_type`. We
+// don't distinguish lvalue vs rvalue references — both fold into a
+// `ReferenceType` wrapper.
 void register_structured_binding(SymbolTable& st, const Node& sbd,
                                   Scope* parent) {
     if (sbd.children.size() < 3) return;
+    const Node& type_slot = *sbd.children[0];
     const Node& bracket = *sbd.children[1];
     const Node& init = *sbd.children[2];
     if (bracket.kind != NodeKind::BracketGroup) return;
@@ -432,6 +537,10 @@ void register_structured_binding(SymbolTable& st, const Node& sbd,
         if (c->kind == NodeKind::NameRef) names.push_back(c.get());
     }
     if (names.empty()) return;
+
+    bool has_ref = false;
+    bool has_const = false;
+    inspect_binding_qualifiers(type_slot, has_ref, has_const);
 
     // Resolve source type via the initializer.
     NodePtr source_type = infer_type(init, st, parent);
@@ -492,7 +601,10 @@ void register_structured_binding(SymbolTable& st, const Node& sbd,
         } else if (mode == Mode::Aggregate) {
             per_type = aggregate_field_type_at(*class_decl, i);
         }
-        if (per_type) d->synthesized_type = deep_copy(*per_type);
+        if (per_type) {
+            d->synthesized_type = wrap_per_binding_type(*per_type,
+                                                        has_const, has_ref);
+        }
     }
 }
 

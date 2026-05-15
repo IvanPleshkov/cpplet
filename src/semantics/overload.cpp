@@ -386,6 +386,14 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             // semantically the same type. One step up from incompatible.
             return kRankCvAdjust;
         }
+        // B5 — derived-to-base. Passing a `Derived` value where the
+        // param expects `Base` (or any further-base) is a standard
+        // conversion. Sub-ranks (private-base, multiple-base
+        // ambiguity, virtual bases) are deferred — for our purposes
+        // any reachable base is acceptable.
+        if (da && dp && is_derived_from(da, dp)) {
+            return kRankConversion;
+        }
     }
     if (a.kind == NodeKind::PointerType && p.kind == NodeKind::PointerType
         && !a.children.empty() && !p.children.empty()) {
@@ -394,6 +402,16 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
         return conversion_rank(a, *p.children[0],
+                                st, scope, param_scope, allow_udc);
+    }
+    // Peel a single ReferenceType wrapper off the arg side too. With M4
+    // structured-binding reference semantics, a `auto& [a, b] = arr;`
+    // binding's `a` carries `ReferenceType(T)`; matching it against a
+    // by-value param `f(T)` requires the implicit lvalue-to-rvalue
+    // adjustment that this peel models. Mirrors the param-side peel
+    // above; cv-tracking sub-ranks are deferred.
+    if (a.kind == NodeKind::ReferenceType && !a.children.empty()) {
+        return conversion_rank(*a.children[0], p,
                                 st, scope, param_scope, allow_udc);
     }
     if (is_numeric_builtin(a) && is_numeric_builtin(p)) {

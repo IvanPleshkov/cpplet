@@ -1,0 +1,14 @@
+(Scope Global
+  (Decl Type Foo
+    (Scope Class
+      (Decl Variable x)
+      (Decl Variable y)
+      (Decl Function operator<=>)
+      (Decl Function operator<)
+      (Decl Function operator<=)
+      (Decl Function operator>)
+      (Decl Function operator>=)))
+  (Decl Type Bar
+    (Scope Class
+      (Decl Variable v)
+      (Decl Function operator<=>))))

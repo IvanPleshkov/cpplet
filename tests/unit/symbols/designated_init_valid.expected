@@ -1,0 +1,12 @@
+(Scope Global
+  (Decl Type Point
+    (Scope Class
+      (Decl Variable x)
+      (Decl Variable y)
+      (Decl Variable z)))
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable a)
+        (Decl Variable b)
+        (Decl Variable c)))))

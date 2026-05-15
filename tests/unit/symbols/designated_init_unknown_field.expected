@@ -1,0 +1,10 @@
+(Scope Global
+  (Decl Type Point
+    (Scope Class
+      (Decl Variable x)
+      (Decl Variable y)))
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable p)))))
+<unknown>:7:25: error: no member named 'z' in 'Point'

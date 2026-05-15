@@ -1,0 +1,20 @@
+// M8 — ADL through base-class propagation. An unqualified call
+// `handle(d)` where `d : derived_ns::Derived : base_ns::Base` should
+// also consider `base_ns` as an associated namespace (because the
+// derived type's transitive bases pull in their owners). Without
+// base-class propagation, ordinary lookup misses `base_ns::handle`
+// and the call is left unresolved.
+
+namespace base_ns {
+    struct Base {};
+    int handle(const Base& b);
+}
+
+namespace derived_ns {
+    struct Derived : base_ns::Base {};
+}
+
+int main() {
+    derived_ns::Derived d;
+    return handle(d);
+}

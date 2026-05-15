@@ -1,0 +1,60 @@
+(Root
+  (ClassDecl struct
+    (NameRef A)
+    (ClassBody struct))
+  (ClassDecl struct
+    (NameRef B)
+    (BaseSpec
+      (NameRef A))
+    (ClassBody struct))
+  (ClassDecl struct
+    (NameRef C)
+    (BaseSpec
+      (NameRef B))
+    (ClassBody struct))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef takes_a)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef A)))
+        (NameRef a))))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef takes_b)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef B)))
+        (NameRef b))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef C)
+        (NameRef c))
+      (VarDecl
+        (NameRef B)
+        (NameRef b))
+      (ExprStmt
+        (CallExpr -> takes_a@9:1
+          (NameRef takes_a -> takes_a@9:1)
+          (ArgList
+            (NameRef c))))
+      (ExprStmt
+        (CallExpr -> takes_a@9:1
+          (NameRef takes_a -> takes_a@9:1)
+          (ArgList
+            (NameRef b))))
+      (ExprStmt
+        (CallExpr -> takes_b@10:1
+          (NameRef takes_b -> takes_b@10:1)
+          (ArgList
+            (NameRef c))))
+      (ReturnStmt
+        (IntegerLit 0)))))

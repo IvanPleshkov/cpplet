@@ -61,10 +61,20 @@ void add_unique(Scope* s, std::vector<Scope*>& out) {
 // Recurse into a type-shape node, adding associated namespaces of
 // each "leaf" class / template type we find. Wrappers (pointer,
 // reference, cv-qualified, array) are transparent.
+//
+// M8 extensions:
+//   * Base-class propagation — once a class Declaration is found, its
+//     transitive bases (via Declaration::bases) contribute their own
+//     enclosing namespaces. Recursion guarded by `seen_decls`.
+//   * Template type-arg propagation — for a TemplateId leaf, after
+//     handling the template's own namespace, walk the TemplateArgList
+//     children and treat each type argument as another leaf type
+//     (recursion goes through collect_from_type itself).
 void collect_from_type(const Node& t,
                        SymbolTable& st,
                        const Scope* call_scope,
-                       std::vector<Scope*>& out) {
+                       std::vector<Scope*>& out,
+                       std::unordered_set<const Declaration*>& seen_decls) {
     // Wrapper kinds: peel and recurse.
     switch (t.kind) {
         case NodeKind::PointerType:
@@ -72,7 +82,7 @@ void collect_from_type(const Node& t,
         case NodeKind::ArrayType:
         case NodeKind::QualifiedType:
             for (const auto& c : t.children) {
-                collect_from_type(*c, st, call_scope, out);
+                collect_from_type(*c, st, call_scope, out, seen_decls);
             }
             return;
         case NodeKind::BuiltinType:
@@ -98,8 +108,44 @@ void collect_from_type(const Node& t,
 
     for (const Declaration* d : res.candidates) {
         if (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias) continue;
-        if (!d->owning_scope) continue;
-        add_unique(enclosing_namespace(d->owning_scope), out);
+        if (!seen_decls.insert(d).second) continue;
+        if (d->owning_scope) {
+            add_unique(enclosing_namespace(d->owning_scope), out);
+        }
+        // Base-class propagation.
+        for (Declaration* base : d->bases) {
+            if (!base) continue;
+            if (!seen_decls.insert(base).second) continue;
+            if (base->owning_scope) {
+                add_unique(enclosing_namespace(base->owning_scope), out);
+            }
+            // Indirect bases: BFS-walk via the same path. Push them
+            // through a synthetic "name" path is unnecessary — we
+            // already have the Declaration; just keep walking.
+            std::vector<Declaration*> queue(base->bases.begin(), base->bases.end());
+            while (!queue.empty()) {
+                Declaration* b2 = queue.back();
+                queue.pop_back();
+                if (!b2 || !seen_decls.insert(b2).second) continue;
+                if (b2->owning_scope) {
+                    add_unique(enclosing_namespace(b2->owning_scope), out);
+                }
+                for (Declaration* bb : b2->bases) queue.push_back(bb);
+            }
+        }
+    }
+
+    // Template-type-arg propagation. For `Container<T>`, walk the
+    // TemplateArgList and treat each type-shaped argument as an
+    // additional associated source. Non-type args (NTTPs) and packs
+    // contribute nothing.
+    if (t.kind == NodeKind::TemplateId && t.children.size() >= 2) {
+        const Node& args = *t.children[1];
+        if (args.kind == NodeKind::TemplateArgList) {
+            for (const auto& a : args.children) {
+                if (a) collect_from_type(*a, st, call_scope, out, seen_decls);
+            }
+        }
     }
 }
 
@@ -110,11 +156,12 @@ std::vector<Scope*> associated_namespaces(
     SymbolTable& st,
     const Scope* call_scope) {
     std::vector<Scope*> out;
+    std::unordered_set<const Declaration*> seen_decls;
     for (const Node* arg : args) {
         if (!arg) continue;
         NodePtr ty = infer_type(*arg, st, call_scope);
         if (!ty) continue;
-        collect_from_type(*ty, st, call_scope, out);
+        collect_from_type(*ty, st, call_scope, out, seen_decls);
     }
     return out;
 }
