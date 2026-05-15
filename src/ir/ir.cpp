@@ -1,0 +1,123 @@
+#include "ir/ir.h"
+
+#include <utility>
+
+// Phase 0: TypeArena methods are stubs that return canonical pointers
+// via simple linear-search dedup. Phase 1 swaps in hash-map dedup once
+// we have lowering pushing real volume through.
+
+namespace ir {
+
+namespace {
+
+Type* fresh_type(std::vector<std::unique_ptr<Type>>& owned, TypeKind k) {
+    auto t = std::make_unique<Type>();
+    t->kind = k;
+    Type* raw = t.get();
+    owned.push_back(std::move(t));
+    return raw;
+}
+
+}  // namespace
+
+TypePtr TypeArena::void_t() {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Void) return t.get();
+    }
+    return fresh_type(owned_, TypeKind::Void);
+}
+
+TypePtr TypeArena::bool_t() {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Bool) return t.get();
+    }
+    return fresh_type(owned_, TypeKind::Bool);
+}
+
+TypePtr TypeArena::int_t(std::uint8_t bits, bool sgn) {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Int
+            && t->int_.bits == bits
+            && t->int_.sgn == sgn) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Int);
+    t->int_.bits = bits;
+    t->int_.sgn = sgn;
+    return t;
+}
+
+TypePtr TypeArena::float_t(std::uint8_t bits) {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Float && t->float_.bits == bits) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Float);
+    t->float_.bits = bits;
+    return t;
+}
+
+TypePtr TypeArena::pointer_to(TypePtr pointee) {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Pointer && t->pointee == pointee) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Pointer);
+    t->pointee = pointee;
+    return t;
+}
+
+TypePtr TypeArena::reference_to(TypePtr pointee) {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Reference && t->pointee == pointee) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Reference);
+    t->pointee = pointee;
+    return t;
+}
+
+TypePtr TypeArena::array_of(TypePtr elem, std::uint32_t size) {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Array
+            && t->array.elem == elem
+            && t->array.size == size) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Array);
+    t->array.elem = elem;
+    t->array.size = size;
+    return t;
+}
+
+TypePtr TypeArena::struct_of(Class* cls) {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Struct && t->class_def == cls) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Struct);
+    t->class_def = cls;
+    return t;
+}
+
+TypePtr TypeArena::function_of(TypePtr ret, std::vector<TypePtr> params) {
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Function
+            && t->return_type == ret
+            && t->param_types == params) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Function);
+    t->return_type = ret;
+    t->param_types = std::move(params);
+    return t;
+}
+
+}  // namespace ir

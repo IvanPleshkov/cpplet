@@ -1,0 +1,299 @@
+#pragma once
+
+#include "lexer/source_location.h"
+
+#include <cstdint>
+#include <memory>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+// Parser AST forward decl. IR nodes carry an optional back-pointer
+// for diagnostics; we never deref it from inside the IR layer itself.
+struct Node;
+
+namespace ir {
+
+// =============================================================================
+// Forward declarations
+// =============================================================================
+
+class TypeArena;
+struct Type;
+struct Module;
+struct Function;
+struct Class;
+struct GlobalVar;
+struct Variable;
+struct Field;
+struct IrNode;
+struct Value;
+
+using IrNodePtr = std::unique_ptr<IrNode>;
+// Canonical Type pointer. Owned by `TypeArena`; pointer equality
+// implies type equality. Always non-null in well-formed IR.
+using TypePtr = const Type*;
+
+// =============================================================================
+// Type system
+// =============================================================================
+
+enum class TypeKind {
+    Void,
+    Bool,
+    Int,        // arbitrary-width integer (bits + signedness)
+    Float,      // arbitrary-width float  (bits)
+    Pointer,
+    Reference,  // C++ reference — same payload as Pointer, distinct kind
+    Array,      // T[N]
+    Struct,     // user-defined class / struct (refs a Class)
+    Function,   // function signature; used for function-pointer types
+};
+
+// Single canonical Type record. Built and owned by `TypeArena`.
+// Per-kind payload lives in the union plus the two trailing vectors
+// (used by Function only).
+struct Type {
+    TypeKind kind = TypeKind::Void;
+
+    struct IntPayload   { std::uint8_t bits; bool sgn; };
+    struct FloatPayload { std::uint8_t bits; };
+    struct ArrayPayload { TypePtr elem; std::uint32_t size; };
+    union {
+        IntPayload   int_;          // Int
+        FloatPayload float_;        // Float
+        TypePtr      pointee;       // Pointer, Reference
+        ArrayPayload array;         // Array
+        Class*       class_def;     // Struct
+    };
+
+    // Function-only. Kept outside the union so we don't need
+    // placement-new dance — Function types are rare relative to
+    // the others and the wasted bytes don't matter for the count
+    // we'll have.
+    TypePtr return_type = nullptr;
+    std::vector<TypePtr> param_types;
+
+    // Default ctor: a Void type. TypeArena uses this as a starting
+    // point then patches the kind / payload.
+    Type() : int_{0, false} {}
+};
+
+// Canonical type pool. Each accessor returns the canonical pointer
+// for the requested shape, building it on first request. Dedup keys
+// are simple enough that we inline them in the implementation.
+//
+// Lifetime: TypeArena owns every Type* it returns. Callers store
+// borrowed pointers and never delete.
+class TypeArena {
+public:
+    TypePtr void_t();
+    TypePtr bool_t();
+    TypePtr int_t(std::uint8_t bits, bool sgn);
+    TypePtr float_t(std::uint8_t bits);
+    TypePtr pointer_to(TypePtr pointee);
+    TypePtr reference_to(TypePtr pointee);
+    TypePtr array_of(TypePtr elem, std::uint32_t size);
+    TypePtr struct_of(Class* cls);
+    TypePtr function_of(TypePtr ret, std::vector<TypePtr> params);
+
+private:
+    // Phase 0: linear-search storage. Phase 1 swaps in dedup maps.
+    std::vector<std::unique_ptr<Type>> owned_;
+};
+
+// =============================================================================
+// Values — runtime representation used by backends at `evaluate()`
+// boundaries. Shared across backends so constexpr-eval clients don't
+// care which backend produced the value.
+// =============================================================================
+
+struct Value;
+using ValueList = std::vector<Value>;
+
+struct Value {
+    TypePtr type = nullptr;
+
+    // Layered representation:
+    //   - monostate: void or "no value yet"
+    //   - int64:     any Int up to 64 bits, sign-extended
+    //   - double:    any Float up to double precision
+    //   - bool:      Bool
+    //   - ValueList: Struct (fields by declaration index) or Array
+    //                (elements by index)
+    //   - Value*:    Pointer / Reference — points to a Value owned
+    //                by the backend's value pool (not by this Value)
+    std::variant<
+        std::monostate,
+        std::int64_t,
+        double,
+        bool,
+        ValueList,
+        Value*
+    > payload;
+};
+
+// =============================================================================
+// IR nodes — tree of expressions / statements inside a Function body
+// =============================================================================
+
+enum class IrKind {
+    // ----- Expression nodes -----
+    IntConst,        // payload: int_value
+    FloatConst,      // payload: float_value
+    BoolConst,       // payload: bool_value
+    VarRef,          // payload: var_ref (lvalue)
+    GlobalRef,       // payload: global_ref (lvalue)
+    FieldAccess,     // children: [object], payload: field_index (lvalue)
+    Call,            // children: [args...], payload: callee
+    Construct,       // children: [args...], payload: class_ref
+    Convert,         // children: [expr]; `type` = target type
+    LValueToRValue,  // children: [lvalue]; `type` = decayed value type
+    BinaryOp,        // children: [lhs, rhs], payload: bin_op
+    UnaryOp,         // children: [operand], payload: un_op
+    Assign,          // children: [lvalue, rvalue]
+
+    // ----- Statement nodes -----
+    Block,           // children: [stmts...]
+    If,              // children: [cond, then, (else?)]
+    While,           // children: [cond, body]
+    For,             // children: [init, cond, step, body]
+    Return,          // children: [(expr?)]
+    ExprStmt,        // children: [expr]
+    VarDecl,         // children: [(init?)], payload: var_ref
+
+    // ----- Fallback -----
+    // Carries an AST back-pointer + reason. Lowering pass emits this
+    // for anything it can't yet translate. Backends emit an error and
+    // halt the current evaluation when they reach one.
+    Placeholder,
+};
+
+enum class BinOp {
+    Add, Sub, Mul, Div, Mod,
+    Lt, Le, Gt, Ge, Eq, Ne,
+    LogicalAnd, LogicalOr,
+    BitAnd, BitOr, BitXor, BitShl, BitShr,
+};
+
+enum class UnOp {
+    Neg, BitNot, LogicalNot,
+    AddrOf, Deref,
+    PreInc, PreDec, PostInc, PostDec,
+};
+
+struct IrNode {
+    IrKind kind = IrKind::Placeholder;
+    // Every value-producing node carries its type. Statement nodes
+    // leave it null.
+    TypePtr type = nullptr;
+    SourceLocation start_loc{};
+    // Optional back-pointer to the source AST. Always set for
+    // `Placeholder`; best-effort elsewhere.
+    const ::Node* ast_back = nullptr;
+    std::vector<IrNodePtr> children;
+
+    // ----- Per-kind payloads -----
+    std::int64_t  int_value = 0;          // IntConst
+    double        float_value = 0.0;      // FloatConst
+    bool          bool_value = false;     // BoolConst
+    Variable*     var_ref = nullptr;      // VarRef, VarDecl
+    GlobalVar*    global_ref = nullptr;   // GlobalRef
+    Function*     callee = nullptr;       // Call
+    Class*        class_ref = nullptr;    // Construct, FieldAccess.owner
+    std::uint32_t field_index = 0;        // FieldAccess
+    BinOp         bin_op = BinOp::Add;    // BinaryOp
+    UnOp          un_op = UnOp::Neg;      // UnaryOp
+    std::string_view placeholder_reason;  // Placeholder
+};
+
+// =============================================================================
+// Variables, fields, classes, functions, globals
+// =============================================================================
+
+// A named storage cell — function parameter or local. Owned by the
+// Function it belongs to. Referenced from IR via `VarRef::var_ref`.
+struct Variable {
+    std::string_view name;
+    TypePtr type = nullptr;
+    SourceLocation start_loc{};
+    const ::Node* ast_back = nullptr;
+};
+
+// Data member of a Class. Order in `Class::fields` is the field
+// index used by `FieldAccess::field_index`.
+struct Field {
+    std::string_view name;
+    TypePtr type = nullptr;
+    SourceLocation start_loc{};
+};
+
+struct Class {
+    std::string_view name;
+    std::vector<Field> fields;
+    // Non-owning back-pointers into Module::functions. A method is
+    // just a Function whose first parameter is the implicit `this`.
+    std::vector<Function*> methods;
+    SourceLocation start_loc{};
+    const ::Node* ast_back = nullptr;
+};
+
+struct GlobalVar {
+    std::string_view name;
+    TypePtr type = nullptr;
+    IrNodePtr init;   // optional initializer expression
+    SourceLocation start_loc{};
+    const ::Node* ast_back = nullptr;
+};
+
+struct Function {
+    std::string_view name;
+    TypePtr return_type = nullptr;
+    std::vector<std::unique_ptr<Variable>> params;
+    // All locals, including those declared mid-body. Allocated up-
+    // front so `VarRef` can point at them stably. `VarDecl` IR nodes
+    // mark "initialise this var now" and reference the entry.
+    std::vector<std::unique_ptr<Variable>> locals;
+    IrNodePtr body;   // null = declaration only (extern)
+    Class*    owning_class = nullptr;  // non-null for methods
+    bool is_constexpr = false;
+    bool is_inline = false;
+    SourceLocation start_loc{};
+    const ::Node* ast_back = nullptr;
+};
+
+struct Module {
+    std::vector<std::unique_ptr<Function>>  functions;
+    std::vector<std::unique_ptr<Class>>     classes;
+    std::vector<std::unique_ptr<GlobalVar>> globals;
+    // Resolved `main`, if present. Backends use this as the entry
+    // point for `--execute` mode.
+    Function* entry = nullptr;
+    TypeArena types;
+};
+
+// =============================================================================
+// Backend interface
+// =============================================================================
+
+// Abstract target backend. Concrete impls (TreeInterp, future
+// WasmBackend, etc.) plug in here. Constexpr eval clients never see
+// a concrete backend — only this interface.
+class Backend {
+public:
+    virtual ~Backend() = default;
+
+    // AOT path: ingest the whole Module. For TreeInterp this is
+    // mostly bookkeeping (store the pointer, validate). For codegen
+    // backends this is where bytecode / native code is emitted.
+    virtual void compile_module(const Module& m) = 0;
+
+    // JIT path: execute one function call. Both `--execute main` and
+    // the constexpr engine route through here. Throws (or returns a
+    // sentinel Value, TBD) on hitting a Placeholder or unsupported
+    // node — backends should be conservative and never crash.
+    virtual Value evaluate(const Function& fn,
+                           const std::vector<Value>& args) = 0;
+};
+
+}  // namespace ir
