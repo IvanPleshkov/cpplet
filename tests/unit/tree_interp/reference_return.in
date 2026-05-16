@@ -1,0 +1,14 @@
+// Return-by-reference: the returned `T&` is an lvalue at the call
+// site, so `xref(p) = 77` writes through to p.x.
+
+struct Point { int x; int y; };
+
+int& xref(Point& p) { return p.x; }
+
+int main() {
+    Point p;
+    p.x = 10;
+    p.y = 20;
+    xref(p) = 77;
+    return p.x + p.y;   // expect 97
+}

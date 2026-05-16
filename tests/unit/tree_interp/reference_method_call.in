@@ -1,0 +1,19 @@
+// Calling a method through a reference parameter — `c.bump()` on a
+// `Counter&` dispatches as if c were the local Counter.
+
+struct Counter {
+    int n;
+    void bump() { n = n + 1; }
+};
+
+void bump_twice(Counter& c) {
+    c.bump();
+    c.bump();
+}
+
+int main() {
+    Counter c;
+    c.n = 5;
+    bump_twice(c);
+    return c.n;
+}

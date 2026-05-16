@@ -148,7 +148,22 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
                 fail(n, "access to uninitialised variable '"
                           + std::string(n.var_ref->name) + "'");
             }
-            return Place{&it->second};
+            Value* slot = &it->second;
+            // Reference variables hold a `Value*` aimed at the
+            // referent's storage. Auto-deref so every lvalue use of
+            // the reference flows through to the bound object —
+            // assignment writes there, reads load from there, AddrOf
+            // yields the referent's address.
+            if (n.var_ref->type
+                && n.var_ref->type->kind == TypeKind::Reference) {
+                auto* target = std::get_if<Value*>(&slot->payload);
+                if (!target || !*target) {
+                    fail(n, "use of uninitialised reference '"
+                              + std::string(n.var_ref->name) + "'");
+                }
+                return Place{*target};
+            }
+            return Place{slot};
         }
         case IrKind::FieldAccess: {
             if (n.children.empty()) fail(n, "FieldAccess missing object");
@@ -170,6 +185,21 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
                 return Place{*target};
             }
             fail(n, "unary op not lvalue");
+        case IrKind::Call:
+        case IrKind::VirtualCall: {
+            // Calls returning `T&` produce a `Value*` payload pointing
+            // at the bound storage. Treat them as lvalues so writing
+            // `f(x) = v;` (or binding `T& r = f(x);`) flows through.
+            if (!n.type || n.type->kind != TypeKind::Reference) {
+                fail(n, "non-reference call used as lvalue");
+            }
+            Value v = rvalue(n);
+            auto* target = std::get_if<Value*>(&v.payload);
+            if (!target || !*target) {
+                fail(n, "reference-returning call yielded null");
+            }
+            return Place{*target};
+        }
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit in lvalue: ")
                       + std::string(n.placeholder_reason));

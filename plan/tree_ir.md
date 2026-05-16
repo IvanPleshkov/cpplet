@@ -239,9 +239,29 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   most-derived class works correctly today.
 
 ### Phase 5+ — Other incremental coverage
-❌ not started
 
-- References, pointer arithmetic
+- ✅ **References (lvalue, with caveats).** Reference variables /
+  parameters / return-by-ref work end-to-end on top of the existing
+  pointer machinery — a reference cell stores `Value*` and
+  `place_of` auto-derefs. Wiring lives in
+  [src/ir/lower.cpp](../src/ir/lower.cpp) (`bind_ref` helper +
+  reference-aware `lower_var_decl`, `lower_call_args`,
+  `lower_return`) and
+  [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp)
+  (`place_of(VarRef)` deref for `TypeKind::Reference`; `Call` /
+  `VirtualCall` with reference return type usable as lvalue).
+  Parser-side, `&` and `&&` both fold to `ReferenceType` (no
+  lvalue/rvalue distinction in IR yet).
+  Tests under `tests/unit/tree_interp/`: `reference_basic`,
+  `reference_param_swap`, `reference_return`,
+  `reference_method_call`. 541/541.
+  - **Deferred**: binding `T&&` / `const T&` to a *prvalue* (needs
+    temporary-lifetime materialisation — synthesise a hidden local
+    in the enclosing scope; couples with RAII work). Lvalue→T&&
+    binding works today.
+  - **Deferred**: distinguishing lvalue vs rvalue refs for overload
+    resolution.
+- Pointer arithmetic
 - Strings (needs storage model)
 - Templates — already concrete after instantiate; lower each instance
 - Heap (`new` / `delete`) — adds `Alloc` IR node + heap pool

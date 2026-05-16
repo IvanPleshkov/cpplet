@@ -1,0 +1,16 @@
+// Pass-by-reference: `swap(int&, int&)` mutates caller-side locals.
+// Sum check side-steps exit-code truncation on the 8-bit shell return.
+
+void swap(int& a, int& b) {
+    int t = a;
+    a = b;
+    b = t;
+}
+
+int main() {
+    int x = 11;
+    int y = 22;
+    swap(x, y);
+    // After swap: x=22, y=11. Encoded so it fits in an 8-bit exit code.
+    return (x - y) + 100;   // expect 111
+}

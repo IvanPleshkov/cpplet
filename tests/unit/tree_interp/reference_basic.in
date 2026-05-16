@@ -1,0 +1,8 @@
+// `int& r = x` binds r to x's storage — writes through r mutate x.
+
+int main() {
+    int x = 10;
+    int& r = x;
+    r = 42;
+    return x;
+}

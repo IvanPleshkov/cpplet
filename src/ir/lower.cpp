@@ -863,7 +863,17 @@ private:
     IrNodePtr lower_return(const Node& n) {
         auto out = make_node(IrKind::Return, n);
         if (!n.children.empty() && n.children[0]) {
-            out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
+            auto expr = lower_expr(*n.children[0]);
+            TypePtr ret_t = current_fn_ ? current_fn_->return_type : nullptr;
+            if (ret_t && ret_t->kind == TypeKind::Reference) {
+                // Return-by-reference: yield the bound storage as a
+                // `Value*`, mirroring how reference parameters are
+                // passed. The caller turns it back into a place when
+                // the call result is used as an lvalue.
+                out->children.push_back(bind_ref(std::move(expr), ret_t, n));
+            } else {
+                out->children.push_back(to_rvalue(std::move(expr)));
+            }
         }
         return out;
     }
@@ -905,7 +915,12 @@ private:
         auto out = make_node(IrKind::VarDecl, n);
         out->var_ref = v_ptr;
         if (n.children.size() >= 3 && n.children[2]) {
-            out->children.push_back(to_rvalue(lower_expr(*n.children[2])));
+            auto init = lower_expr(*n.children[2]);
+            const bool is_ref = v_ptr->type
+                && v_ptr->type->kind == TypeKind::Reference;
+            out->children.push_back(is_ref
+                ? bind_ref(std::move(init), v_ptr->type, n)
+                : to_rvalue(std::move(init)));
         }
         return out;
     }
@@ -1324,8 +1339,34 @@ private:
         if (call_ast.children.size() < 2) return;
         const Node& args = *call_ast.children[1];
         if (args.kind != NodeKind::ArgList) return;
+        // For reference-typed parameters, pass the argument as a
+        // `Value*` binding (AddrOf of the lvalue) so the callee shares
+        // storage with the caller. Non-reference params keep the
+        // existing rvalue-decay behaviour. Member calls have already
+        // pushed `this` into `call_out.children`; the offset accounts
+        // for that.
+        const Function* callee = call_out.callee;
+        const std::size_t param_base = call_out.children.size();
+        std::size_t i = 0;
         for (const auto& a : args.children) {
-            if (a) call_out.children.push_back(to_rvalue(lower_expr(*a)));
+            if (!a) continue;
+            const std::size_t pidx = param_base + i;
+            TypePtr ref_type = nullptr;
+            if (callee && pidx < callee->params.size()) {
+                const Variable* p = callee->params[pidx].get();
+                if (p && p->type
+                    && p->type->kind == TypeKind::Reference) {
+                    ref_type = p->type;
+                }
+            }
+            auto lowered = lower_expr(*a);
+            if (ref_type) {
+                call_out.children.push_back(
+                    bind_ref(std::move(lowered), ref_type, *a));
+            } else {
+                call_out.children.push_back(to_rvalue(std::move(lowered)));
+            }
+            ++i;
         }
     }
 
@@ -1360,6 +1401,27 @@ private:
         wrap->type = expr->type;
         wrap->children.push_back(std::move(expr));
         return wrap;
+    }
+
+    // Reference binding: produce the `Value*` the reference cell will
+    // store. If the source is an lvalue, take its address. If the
+    // source is already a reference-typed rvalue (e.g. a call
+    // returning `T&`, or another reference variable being copied as a
+    // reference), keep it — the payload is already `Value*`.
+    IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src) {
+        if (!expr) return expr;
+        const bool is_lv = is_lvalue_kind(expr->kind)
+                              || (expr->kind == IrKind::UnaryOp
+                                   && expr->un_op == UnOp::Deref);
+        if (is_lv) {
+            auto addr = make_node(IrKind::UnaryOp, src);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = ref_type;
+            addr->children.push_back(std::move(expr));
+            return addr;
+        }
+        // Already a reference-valued rvalue — leave it.
+        return expr;
     }
 
     static bool map_bin_op(PunctuatorId p, BinOp& out) {
