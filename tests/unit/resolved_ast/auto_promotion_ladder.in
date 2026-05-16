@@ -1,0 +1,24 @@
+// `auto` deduction on BinaryOp / UnaryOp operands runs the
+// [expr.arith.conv] usual-arithmetic-conversions ladder when no
+// operator overload is in play: narrow ints (bool/char/short)
+// promote to `int`, mixed operands pick the higher-ranked type,
+// `double` beats `float` beats integers, and `long` beats plain
+// `int`.
+
+int main() {
+    int i = 1;
+    long l = 2;
+    long long ll = 3;
+    float f = 1.0f;
+    double d = 2.0;
+    char c = 'a';
+
+    auto a = i + l;      // long int (long > int)
+    auto b = i + ll;     // long long int
+    auto e = i + f;      // float
+    auto g = f + d;      // double
+    auto h = i + d;      // double
+    auto k = c + c;      // int (narrow promotes)
+    auto m = -c;         // int (unary promotion)
+    return 0;
+}

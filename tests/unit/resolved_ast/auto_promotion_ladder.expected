@@ -1,0 +1,73 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef i)
+        (IntegerLit 1))
+      (VarDecl
+        (BuiltinType long int)
+        (NameRef l)
+        (IntegerLit 2))
+      (VarDecl
+        (BuiltinType long long int)
+        (NameRef ll)
+        (IntegerLit 3))
+      (VarDecl
+        (BuiltinType float)
+        (NameRef f)
+        (FloatLit 1))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef d)
+        (FloatLit 2))
+      (VarDecl
+        (BuiltinType char)
+        (NameRef c)
+        (CharLit 'a'))
+      (VarDecl
+        (BuiltinType long int)
+        (NameRef a)
+        (BinaryOp +
+          (NameRef i)
+          (NameRef l)))
+      (VarDecl
+        (BuiltinType long long int)
+        (NameRef b)
+        (BinaryOp +
+          (NameRef i)
+          (NameRef ll)))
+      (VarDecl
+        (BuiltinType float)
+        (NameRef e)
+        (BinaryOp +
+          (NameRef i)
+          (NameRef f)))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef g)
+        (BinaryOp +
+          (NameRef f)
+          (NameRef d)))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef h)
+        (BinaryOp +
+          (NameRef i)
+          (NameRef d)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k)
+        (BinaryOp +
+          (NameRef c)
+          (NameRef c)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef m)
+        (UnaryOp -
+          (NameRef c)))
+      (ReturnStmt
+        (IntegerLit 0)))))

@@ -1,0 +1,27 @@
+// `auto operator<=>(const Pair&) const = default;` synthesises the
+// six derived comparison operators (<, <=, >, >=, ==, !=) per
+// [class.spaceship]. Each is generated as a member FuncDef with a
+// lexicographic body over the class's data members; overload
+// resolution routes `p1 < p2` (etc.) to the synthesised function,
+// and lowering emits a regular Call.
+
+struct Pair {
+    int a;
+    int b;
+    auto operator<=>(const Pair&) const = default;
+};
+
+int main() {
+    Pair p1; p1.a = 1; p1.b = 5;
+    Pair p2; p2.a = 1; p2.b = 7;
+    Pair p3; p3.a = 1; p3.b = 5;
+    int score = 0;
+    if (p1 < p2)   score = score + 1;
+    if (!(p2 < p1))score = score + 2;
+    if (p1 == p3)  score = score + 4;
+    if (p1 != p2)  score = score + 8;
+    if (p1 <= p3)  score = score + 16;
+    if (p2 > p1)   score = score + 32;
+    if (p2 >= p1)  score = score + 64;
+    return score;
+}

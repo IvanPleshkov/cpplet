@@ -36,18 +36,26 @@ std::int64_t to_int(const Value& v) {
     return 0;
 }
 
-// Forward declarations.
-Value default_value(TypePtr t);
+class Interpreter;
 
-// Subobject default construction. We use the same complete-layout
-// shape as a freestanding object (vbase slots duplicated in each
-// subobject). The duplicates leak memory but their dtors don't fire
-// because subobject destruction in `build_complete_destruction` skips
-// vbases — see [class.dtor]. Method bodies compiled against the
-// class's complete layout then index into either kind of storage
-// (freestanding or embedded subobject) with the SAME slot positions,
-// avoiding the otherwise-required pointer adjustment.
-Value default_subobject_value(Class* cls, TypePtr t);
+// Forward declarations. The optional `Interpreter*` lets the
+// default-value path evaluate per-field default member initializers
+// (`int x = 5;` / `int z{42};` in a class body) when one is present
+// in `Class::field_init_ir` — falls back to zero-init when the
+// interpreter pointer is null (callers that don't yet have a frame
+// to evaluate against) or no init was recorded.
+Value default_value(TypePtr t, Interpreter* interp = nullptr);
+
+// Subobject default construction. Same complete-layout shape as a
+// freestanding object (vbase slots duplicated in each subobject);
+// the duplicates' dtors never fire because subobject destruction in
+// `build_complete_destruction` skips vbases per [class.dtor].
+Value default_subobject_value(Class* cls, TypePtr t,
+                              Interpreter* interp = nullptr);
+
+// Evaluate a single field's lowered default-member-initializer
+// expression in a stand-alone frame and return its value.
+Value eval_field_init(Interpreter* interp, const IrNode& init);
 
 // Is slot `i` in `cls->fields` the vbase-subobject slot for one of
 // `cls`'s transitively-virtual bases? Used to skip vbase slots when
@@ -129,7 +137,7 @@ bool find_subobject_path_in(Class* cls, Class* target,
     return true;
 }
 
-Value default_subobject_value(Class* cls, TypePtr t) {
+Value default_subobject_value(Class* cls, TypePtr t, Interpreter* interp) {
     // Subobjects use the same complete layout as freestanding
     // objects — duplication of vbase storage is tolerated because the
     // subobject dtor path never invokes vbase dtors, so the extra
@@ -146,10 +154,19 @@ Value default_subobject_value(Class* cls, TypePtr t) {
     fields.reserve(cls->fields.size());
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (cls->field_origin[i] == cls) {
-            fields.push_back(default_value(cls->fields[i].type));
+            // Honour the per-field default member initializer when
+            // one was lowered. Falls back to zero-init when no init
+            // was declared or the interpreter wasn't supplied.
+            if (interp && i < cls->field_init_ir.size()
+                && cls->field_init_ir[i]) {
+                fields.push_back(eval_field_init(interp,
+                                                  *cls->field_init_ir[i]));
+            } else {
+                fields.push_back(default_value(cls->fields[i].type, interp));
+            }
         } else {
             fields.push_back(default_subobject_value(
-                cls->field_origin[i], cls->fields[i].type));
+                cls->field_origin[i], cls->fields[i].type, interp));
         }
     }
     v.payload = std::move(fields);
@@ -158,9 +175,10 @@ Value default_subobject_value(Class* cls, TypePtr t) {
 
 // Recursively build the canonical "zero" Value for a type. Structs
 // recurse into their flattened field list so default-constructing
-// `Foo p;` materialises a ValueList of the right shape with
-// zero-initialised cells.
-Value default_value(TypePtr t) {
+// `Foo p;` materialises a ValueList of the right shape with the
+// declared per-field initialisers applied (zero-init for fields
+// without an explicit initializer).
+Value default_value(TypePtr t, Interpreter* interp) {
     Value v;
     v.type = t;
     if (!t) return v;
@@ -172,19 +190,26 @@ Value default_value(TypePtr t) {
         case TypeKind::Reference: v.payload = static_cast<Value*>(nullptr); break;
         case TypeKind::Struct: {
             // Complete-object layout: nested vbase slots + nested
-            // non-virtual base slots + own fields. Each subobject
-            // slot is constructed with subobj layout (no further
-            // vbase allocation inside it).
+            // non-virtual base slots + own fields. Own fields with a
+            // lowered default member initializer are evaluated; the
+            // rest zero-init.
             ValueList fields;
             Class* c = t->class_def;
             if (c) {
                 fields.reserve(c->fields.size());
                 for (std::size_t i = 0; i < c->fields.size(); ++i) {
                     if (c->field_origin[i] == c) {
-                        fields.push_back(default_value(c->fields[i].type));
+                        if (interp && i < c->field_init_ir.size()
+                            && c->field_init_ir[i]) {
+                            fields.push_back(eval_field_init(
+                                interp, *c->field_init_ir[i]));
+                        } else {
+                            fields.push_back(default_value(
+                                c->fields[i].type, interp));
+                        }
                     } else {
                         fields.push_back(default_subobject_value(
-                            c->field_origin[i], c->fields[i].type));
+                            c->field_origin[i], c->fields[i].type, interp));
                     }
                 }
             }
@@ -200,7 +225,7 @@ Value default_value(TypePtr t) {
             ValueList elems;
             elems.reserve(t->array.size);
             for (std::uint32_t i = 0; i < t->array.size; ++i) {
-                elems.push_back(default_value(t->array.elem));
+                elems.push_back(default_value(t->array.elem, interp));
             }
             v.payload = std::move(elems);
             break;
@@ -297,14 +322,14 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
     Frame frame;
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         const Variable* v = fn.params[i].get();
-        Value val = (i < args.size()) ? args[i] : default_value(v->type);
+        Value val = (i < args.size()) ? args[i] : default_value(v->type, this);
         frame.env[v] = std::move(val);
     }
     frames_.push_back(std::move(frame));
     FlowResult r = run_stmt(*fn.body);
     frames_.pop_back();
     if (r.status == FlowStatus::Returned) return r.value;
-    return default_value(fn.return_type);
+    return default_value(fn.return_type, this);
 }
 
 Interpreter::Place Interpreter::place_of(const IrNode& n) {
@@ -766,11 +791,11 @@ Value Interpreter::eval_new(const IrNode& n) {
     auto block = std::make_unique<std::vector<Value>>();
     block->reserve(count == 0 ? 1 : count);
     for (std::size_t i = 0; i < count; ++i) {
-        block->push_back(default_value(n.type->pointee));
+        block->push_back(default_value(n.type->pointee, this));
     }
     // `new T[0]` is allowed and yields a non-null pointer. Reserve
     // one slot so `data()` is dereferenceable as a base address.
-    if (count == 0) block->push_back(default_value(n.type->pointee));
+    if (count == 0) block->push_back(default_value(n.type->pointee, this));
     Value* base = block->data();
     if (!n.children.empty()) {
         // Array form: stash the count so `delete[]` can walk it.
@@ -866,7 +891,7 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             if (!n.var_ref) fail(n, "VarDecl with null var_ref");
             Value v = (!n.children.empty() && n.children[0])
                 ? rvalue(*n.children[0])
-                : default_value(n.var_ref->type);
+                : default_value(n.var_ref->type, this);
             cur().env[n.var_ref] = std::move(v);
             return {};
         }
@@ -915,6 +940,15 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
         default:
             fail(n, "unsupported statement kind in evaluator");
     }
+}
+
+Value eval_field_init(Interpreter* interp, const IrNode& init) {
+    if (!interp) {
+        Value v;
+        v.type = init.type;
+        return v;
+    }
+    return interp->eval_standalone(init);
 }
 
 }  // namespace

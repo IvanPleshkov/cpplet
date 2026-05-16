@@ -1,0 +1,76 @@
+(Root
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef freefunc)
+    (ParamList))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 5))
+      (VarDecl
+        (QualifiedType const
+          (BuiltinType int))
+        (NameRef cx)
+        (IntegerLit 5))
+      (VarDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef rx)
+        (NameRef x))
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 3))
+        (NameRef arr))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (NameRef x))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (NameRef cx))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (NameRef rx))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef d)
+        (NameRef arr))
+      (VarDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType void)
+            (ParamList)))
+        (NameRef e)
+        (NameRef freefunc))
+      (VarDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef ra)
+        (NameRef x))
+      (VarDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef rb)
+        (NameRef rx))
+      (VarDecl
+        (QualifiedType const
+          (BuiltinType int))
+        (NameRef kc)
+        (NameRef rx))
+      (VarDecl
+        (ReferenceType
+          (QualifiedType const
+            (BuiltinType int)))
+        (NameRef kr)
+        (NameRef x))
+      (ReturnStmt
+        (IntegerLit 0)))))

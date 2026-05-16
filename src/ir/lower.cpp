@@ -91,6 +91,13 @@ public:
                                    // being known and on `is_virtual`
                                    // already propagated to Function
         lower_bodies();
+        lower_member_initializers();           // lowers `int x = 5;` /
+                                               // `int z{42};` member
+                                               // defaults captured at
+                                               // flatten time so the
+                                               // interpreter can apply
+                                               // them when constructing
+                                               // fresh class Values.
         append_member_destruction_to_dtors();  // walks every dtor body
                                                // and appends per-field
                                                // dtor calls (in reverse
@@ -222,6 +229,7 @@ private:
                 f.start_loc = cls->start_loc;
                 cls->nv_fields.push_back(std::move(f));
                 cls->nv_field_origin.push_back(base);
+                cls->nv_field_init_ast.push_back(nullptr);
             }
             const Node* body = find_classbody(*cls->ast_back);
             if (body) {
@@ -235,6 +243,15 @@ private:
                         f.start_loc = c->start_loc;
                         cls->nv_fields.push_back(std::move(f));
                         cls->nv_field_origin.push_back(cls.get());
+                        // Capture the optional default-member
+                        // initializer (`= 5;` / `{42};`) — sits at
+                        // children[2] when present. Lowered later in
+                        // `lower_member_initializers`.
+                        const Node* init_ast = nullptr;
+                        if (c->children.size() >= 3 && c->children[2]) {
+                            init_ast = c->children[2].get();
+                        }
+                        cls->nv_field_init_ast.push_back(init_ast);
                     }
                 }
             }
@@ -252,11 +269,14 @@ private:
                 f.start_loc = cls->start_loc;
                 cls->fields.push_back(std::move(f));
                 cls->field_origin.push_back(v);
+                cls->field_init_ast.push_back(nullptr);
             }
             for (std::size_t k = 0; k < cls->nv_fields.size(); ++k) {
                 cls->fields.push_back(cls->nv_fields[k]);
                 cls->field_origin.push_back(cls->nv_field_origin[k]);
+                cls->field_init_ast.push_back(cls->nv_field_init_ast[k]);
             }
+            cls->field_init_ir.resize(cls->fields.size());
         }
     }
 
@@ -492,10 +512,34 @@ private:
     void collect_one_function(const Node& fn_ast, Class* owning, DeclMods mods) {
         if (fn_ast.children.size() < 3) return;
         const Node& name_n = *fn_ast.children[1];
-        if (name_n.kind != NodeKind::NameRef) return;   // operators / qual: defer
+        std::string_view fn_name;
+        if (name_n.kind == NodeKind::NameRef) {
+            fn_name = name_n.text;
+        } else if (name_n.kind == NodeKind::OperatorName) {
+            // Synthesise a stable spelling for the IR — backends use
+            // this only as a debug / dispatch handle, not for source
+            // lookup. Covers the comparison operators that get
+            // auto-derived from a defaulted `<=>` plus the spaceship
+            // itself; other operators fall through and remain
+            // unlowered until a real need arises.
+            std::string buf = "operator";
+            switch (name_n.punct_id) {
+                case PunctuatorId::Less:         buf += "<";   break;
+                case PunctuatorId::LessEqual:    buf += "<=";  break;
+                case PunctuatorId::Greater:      buf += ">";   break;
+                case PunctuatorId::GreaterEqual: buf += ">=";  break;
+                case PunctuatorId::Equal:        buf += "==";  break;
+                case PunctuatorId::NotEqual:     buf += "!=";  break;
+                case PunctuatorId::Spaceship:    buf += "<=>"; break;
+                default: return;
+            }
+            fn_name = st_.intern(buf);
+        } else {
+            return;
+        }
 
         auto fn = std::make_unique<Function>();
-        fn->name = name_n.text;
+        fn->name = fn_name;
         fn->return_type = lower_type(*fn_ast.children[0]);
         fn->is_constexpr = mods.is_constexpr;
         fn->is_consteval = mods.is_consteval;
@@ -642,6 +686,46 @@ private:
 
             cls->methods.push_back(fn.get());
             module_->functions.push_back(std::move(fn));
+        }
+    }
+
+    // Lower the AST nodes captured at flatten time for each Field's
+    // default member initializer (`int x = 5;` / `int z{42};`) into
+    // standalone IR. Runs after function bodies so the existing
+    // `lower_expr` machinery has all the type / scope state it needs.
+    // The interpreter consults `Class::field_init_ir` when default-
+    // constructing a Value of class type — see
+    // `Interpreter::default_value` in tree_interp.cpp.
+    void lower_member_initializers() {
+        for (const auto& cls : module_->classes) {
+            if (!cls) continue;
+            // The init expression lives in the source class's scope.
+            // For an inherited slot (origin != cls), the AST init
+            // pointer comes from the base; lower against THAT class's
+            // own scope so name lookup resolves correctly.
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                const Node* ast = cls->field_init_ast[i];
+                if (!ast) continue;
+                if (cls->field_init_ir[i]) continue;     // already lowered
+                Class* origin = cls->field_origin[i];
+                Scope* saved = current_scope_;
+                current_scope_ = (origin && origin->ast_back)
+                                     ? st_.scope_for(origin->ast_back)
+                                     : nullptr;
+                Function* saved_fn = current_fn_;
+                Class* saved_cls = current_class_;
+                Variable* saved_this = this_var_;
+                current_fn_ = nullptr;
+                current_class_ = origin;
+                this_var_ = nullptr;
+                IrNodePtr ir = to_rvalue(lower_expr(*ast));
+                current_scope_ = saved;
+                current_fn_ = saved_fn;
+                current_class_ = saved_cls;
+                this_var_ = saved_this;
+                if (!ir) continue;
+                cls->field_init_ir[i] = std::move(ir);
+            }
         }
     }
 
@@ -1416,6 +1500,16 @@ private:
             }
             case NodeKind::NameRef:
                 return lower_name_ref(n);
+            case NodeKind::ThisExpr: {
+                // `this` inside a method body resolves to the
+                // synthetic `this` parameter (a `Pointer(Struct(C))`
+                // local set up by `collect_one_function`).
+                if (!this_var_) return placeholder(n, "this outside a method");
+                auto out = make_node(IrKind::VarRef, n);
+                out->var_ref = this_var_;
+                out->type = this_var_->type;
+                return out;
+            }
             case NodeKind::BinaryOp:
                 return lower_binary_op(n);
             case NodeKind::UnaryOp:
@@ -1436,6 +1530,19 @@ private:
                     return lower_expr(*n.children[0]);
                 }
                 return placeholder(n, "empty paren-expr");
+            case NodeKind::InitList: {
+                // V1 brace-init: only the single-element shape
+                // `T name{expr};` is honoured at the expression
+                // level — equivalent to `T name = expr;`. Empty
+                // `{}` falls back to default-init (no IR node;
+                // caller treats absent init as zero-init).
+                if (n.children.empty()) return nullptr;
+                if (n.children.size() == 1 && n.children[0]) {
+                    return lower_expr(*n.children[0]);
+                }
+                return placeholder(n, "multi-element brace-init"
+                                       " not yet supported");
+            }
             default:
                 return placeholder(n, "unsupported expression kind");
         }
@@ -1538,8 +1645,78 @@ private:
         return obj;
     }
 
+    // Build a `Call` to `target` for the operator-overload form of a
+    // BinaryOp. Member operators consume LHS as `this` and RHS as the
+    // single parameter; free operators take both sides as call args.
+    // Each arg is bound according to the param's static type — by
+    // value via `to_rvalue` for non-reference params, or via
+    // `bind_ref` for `T&` / `const T&` params.
+    IrNodePtr lower_overloaded_bin_op(const Node& n, Function* target) {
+        if (!target) return nullptr;
+        if (target->owning_class) {
+            IrNodePtr obj_ir = lower_expr(*n.children[0]);
+            if (!obj_ir) return nullptr;
+            obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+            TypePtr this_t = module_->types.pointer_to(
+                module_->types.struct_of(target->owning_class));
+            auto addr = make_node(IrKind::UnaryOp, n);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = this_t;
+            addr->children.push_back(std::move(obj_ir));
+
+            auto call = make_node(IrKind::Call, n);
+            call->callee = target;
+            call->type = target->return_type;
+            call->children.push_back(std::move(addr));
+
+            // The synth `operator<` style takes one explicit parameter
+            // (the RHS). The implicit `this` already sits at param 0,
+            // so the explicit RHS binds to param index 1.
+            IrNodePtr rhs_ir = lower_expr(*n.children[1]);
+            if (target->params.size() >= 2
+                && target->params[1]->type
+                && target->params[1]->type->kind == TypeKind::Reference) {
+                rhs_ir = bind_ref(std::move(rhs_ir),
+                                   target->params[1]->type, *n.children[1]);
+            } else {
+                rhs_ir = to_rvalue(std::move(rhs_ir));
+            }
+            call->children.push_back(std::move(rhs_ir));
+            return call;
+        }
+        // Free operator: both operands as call args.
+        auto call = make_node(IrKind::Call, n);
+        call->callee = target;
+        call->type = target->return_type;
+        for (std::size_t i = 0; i < 2; ++i) {
+            IrNodePtr arg = lower_expr(*n.children[i]);
+            if (i < target->params.size()
+                && target->params[i]->type
+                && target->params[i]->type->kind == TypeKind::Reference) {
+                arg = bind_ref(std::move(arg),
+                                target->params[i]->type, *n.children[i]);
+            } else {
+                arg = to_rvalue(std::move(arg));
+            }
+            call->children.push_back(std::move(arg));
+        }
+        return call;
+    }
+
     IrNodePtr lower_binary_op(const Node& n) {
         if (n.children.size() < 2) return placeholder(n, "binary-op missing parts");
+        // Overload-resolved class operator (e.g. defaulted `<=>` derives
+        // `<` / `==` / …): route through a regular `Call` to the picked
+        // function. Member operators take `this` from the LHS; free
+        // operators consume both sides as call args.
+        if (n.resolved_decl && n.resolved_decl->ast_node) {
+            auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
+            if (it != fn_ast_to_ir_.end()) {
+                if (auto call = lower_overloaded_bin_op(n, it->second)) {
+                    return call;
+                }
+            }
+        }
         if (n.punct_id == PunctuatorId::Assign) {
             auto out = make_node(IrKind::Assign, n);
             out->children.push_back(lower_expr(*n.children[0]));

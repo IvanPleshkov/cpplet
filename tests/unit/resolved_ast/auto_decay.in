@@ -1,0 +1,28 @@
+// Plain `auto x = init;` follows the template deduction rules from
+// [dcl.spec.auto.deduct]/5.1: top-level reference dropped, top-level
+// cv dropped, arrays decay to pointers, functions decay to pointers.
+// Qualifier variants strip only the outer reference (so the
+// wrapper's binding/cv apply) — `auto&` / `const auto&` preserve cv
+// of the referent.
+
+void freefunc();
+
+int main() {
+    int x = 5;
+    const int cx = 5;
+    int& rx = x;
+    int arr[3];
+
+    auto a = x;             // int
+    auto b = cx;             // int   (cv stripped)
+    auto c = rx;             // int   (reference stripped)
+    auto d = arr;            // int*  (array decay)
+    auto e = freefunc;       // void(*)()  (function decay)
+
+    // Qualifier variants:
+    auto& ra = x;            // int&  (auto& binds to lvalue x)
+    auto& rb = rx;           // int&  (top-ref stripped from rx, then auto& re-adds)
+    const auto kc = rx;      // const int (ref + cv stripped, const added)
+    const auto& kr = x;      // const int&
+    return 0;
+}

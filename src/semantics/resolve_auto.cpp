@@ -15,15 +15,113 @@ bool is_auto_builtin(const Node& n) {
 }
 
 // `decltype(auto)` shape: DecltypeExpr whose single child is bare auto.
-// Behaves like plain `auto` for deduction, except the inferred type
-// replaces the whole DecltypeExpr — the user wanted "exactly what
-// decltype(init) returns", which is what `infer_type` already
-// produces. (Full reference-preservation per spec would also keep
-// references when init is one; we accept the simplified form.)
+// Preserves value category per [dcl.spec.auto.deduct]/5.2 —
+// `is_lvalue_expr` below classifies the initializer so the inferred
+// type can be wrapped in a `ReferenceType` when init is an lvalue.
 bool is_decltype_auto(const Node& n) {
     return n.kind == NodeKind::DecltypeExpr
         && n.children.size() == 1
         && is_auto_builtin(*n.children[0]);
+}
+
+// Conservative AST-shape lvalue classification — covers the common
+// shapes that drive `decltype(auto)` deduction. Anything not on the
+// list is treated as a prvalue (so the inferred type is taken as-is
+// without a reference wrap). Function-call expressions are prvalues
+// unless overload resolution annotated them with a reference return
+// type, which `infer_type` already surfaces.
+bool is_lvalue_expr(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::SubscriptExpr:
+        case NodeKind::ThisExpr:
+            return true;
+        case NodeKind::UnaryOp:
+            // `*p` yields an lvalue. Prefix `++` / `--` too —
+            // postfix returns a prvalue.
+            if (e.punct_id == PunctuatorId::Star) return true;
+            if (e.punct_id == PunctuatorId::PlusPlus
+                || e.punct_id == PunctuatorId::MinusMinus) {
+                return true;
+            }
+            return false;
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && is_lvalue_expr(*e.children[0]);
+        case NodeKind::MemberAccess:
+            // `obj.field` / `ptr->field` — lvalue when the field
+            // resolves to a data member.
+            return true;
+        default:
+            return false;
+    }
+}
+
+// True iff the `auto`-anchor wrapper chain contains a
+// `ReferenceType`, i.e. the user wrote `auto&` / `auto&&` /
+// `const auto&` etc. — anything where the wrapper supplies the
+// reference binding. Used to decide which deduction-decay strength
+// applies before splicing.
+bool wrapper_chain_has_reference(const Node& t) {
+    if (t.kind == NodeKind::ReferenceType) return true;
+    if (t.kind == NodeKind::QualifiedType
+        && !t.children.empty()) {
+        return wrapper_chain_has_reference(*t.children[0]);
+    }
+    return false;
+}
+
+// Strip exactly one top-level `ReferenceType` wrapper from a type.
+// Used when splicing into an `auto&` / `const auto&` anchor: the
+// wrapper supplies the reference, so the deduced T should be the
+// referent (cv preserved per the reference-binding rules).
+NodePtr strip_top_reference(NodePtr t) {
+    if (t && t->kind == NodeKind::ReferenceType
+        && t->children.size() == 1) {
+        return std::move(t->children[0]);
+    }
+    return t;
+}
+
+// Apply [dcl.spec.auto.deduct]/(5.1) deduction rules to a freshly-
+// inferred initializer type when the user wrote bare `auto` (no
+// reference / cv-qualifier wrappers around it). Strip top-level
+// references, strip top-level cv, decay arrays to pointers, decay
+// functions to function-pointers. `decltype(auto)` and wrapper
+// variants (`auto&` / `const auto` / `const auto&`) bypass this —
+// the wrapper itself supplies the binding/qualification.
+NodePtr decay_auto_inference(NodePtr t) {
+    if (!t) return t;
+    // Reference → referent.
+    if (t->kind == NodeKind::ReferenceType
+        && t->children.size() == 1) {
+        return decay_auto_inference(std::move(t->children[0]));
+    }
+    // CV qualifier → unqualified.
+    if (t->kind == NodeKind::QualifiedType
+        && t->children.size() == 1) {
+        return decay_auto_inference(std::move(t->children[0]));
+    }
+    // Array T[N] → T*.
+    if (t->kind == NodeKind::ArrayType
+        && !t->children.empty()) {
+        auto ptr = std::make_unique<Node>();
+        ptr->kind = NodeKind::PointerType;
+        ptr->start_loc = t->start_loc;
+        ptr->end_loc = t->end_loc;
+        ptr->children.push_back(decay_auto_inference(
+            std::move(t->children[0])));
+        return ptr;
+    }
+    // Function R(Args) → pointer-to-function R(*)(Args).
+    if (t->kind == NodeKind::FunctionType) {
+        auto ptr = std::make_unique<Node>();
+        ptr->kind = NodeKind::PointerType;
+        ptr->start_loc = t->start_loc;
+        ptr->end_loc = t->end_loc;
+        ptr->children.push_back(std::move(t));
+        return ptr;
+    }
+    return t;
 }
 
 // Detect whether `t` contains an `auto`-anchor — i.e. is either bare
@@ -82,6 +180,30 @@ void resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
     const Node& init = *vd.children[2];
     NodePtr inferred = infer_type(init, st, scope);
     if (!inferred) return;
+    // Template-style deduction per [dcl.spec.auto.deduct]:
+    //   - bare `auto` / non-reference wrapper (`const auto`): full
+    //     decay — strip top-level ref + cv, decay arrays / functions.
+    //   - reference wrapper (`auto&`, `const auto&`): strip outer
+    //     reference only — the wrapper supplies the binding and cv
+    //     of the referent is preserved.
+    //   - `decltype(auto)`: preserve value category — wrap the
+    //     inferred type in `ReferenceType` when init is an lvalue
+    //     (and the inference didn't already produce a reference).
+    if (is_decltype_auto(type)) {
+        if (is_lvalue_expr(init)
+            && inferred->kind != NodeKind::ReferenceType) {
+            auto ref = std::make_unique<Node>();
+            ref->kind = NodeKind::ReferenceType;
+            ref->start_loc = inferred->start_loc;
+            ref->end_loc = inferred->end_loc;
+            ref->children.push_back(std::move(inferred));
+            inferred = std::move(ref);
+        }
+    } else if (wrapper_chain_has_reference(type)) {
+        inferred = strip_top_reference(std::move(inferred));
+    } else {
+        inferred = decay_auto_inference(std::move(inferred));
+    }
     if (is_auto_builtin(type) || is_decltype_auto(type)) {
         vd.children[0] = std::move(inferred);
     } else {
@@ -110,6 +232,14 @@ void resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
         NodePtr other = infer_type(*returns[i], st, body_scope);
         if (!other) return;
         if (!types_equal(*inferred, *other)) return;
+    }
+    // Same decay rule as for var-decl auto.
+    if (is_decltype_auto(type)) {
+        // no-op
+    } else if (wrapper_chain_has_reference(type)) {
+        inferred = strip_top_reference(std::move(inferred));
+    } else {
+        inferred = decay_auto_inference(std::move(inferred));
     }
     if (is_auto_builtin(type) || is_decltype_auto(type)) {
         fd.children[0] = std::move(inferred);

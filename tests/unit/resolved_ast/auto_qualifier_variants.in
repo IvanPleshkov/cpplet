@@ -4,8 +4,7 @@ int main() {
     auto& b = x;            // auto& → int&
     const auto c = x;       // const auto → const int
     const auto& d = x;      // const auto& → const int&
-    decltype(auto) e = x;   // decltype(auto) → int (simplified — full
-                            // value-category preservation deferred)
-    decltype(auto) f = 42;  // → int
+    decltype(auto) e = x;   // decltype(auto) → int& (x is an lvalue)
+    decltype(auto) f = 42;  // decltype(auto) → int (literal is a prvalue)
     return 0;
 }

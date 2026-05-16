@@ -101,6 +101,26 @@ NodePtr infer_type(const Node& expr,
         case NodeKind::NameRef: {
             if (const Declaration* d = lookup_name_decl(expr, st, scope)) {
                 if (const Node* t = type_slot_of(*d)) return deep_copy(*t);
+                // A NameRef that resolves to a free function (no
+                // type slot per `type_slot_of`) has a synthesisable
+                // type: `FunctionType(ret_type, params)`. This makes
+                // `auto fp = freefunc;` deduce `void(*)()` once the
+                // standard array/function decay applies in
+                // resolve_auto.
+                if (d->ast_node
+                    && (d->ast_node->kind == NodeKind::FuncDef
+                         || d->ast_node->kind == NodeKind::FuncDecl)
+                    && d->ast_node->children.size() >= 3) {
+                    auto fnt = std::make_unique<Node>();
+                    fnt->kind = NodeKind::FunctionType;
+                    fnt->start_loc = expr.start_loc;
+                    fnt->end_loc = expr.end_loc;
+                    fnt->children.push_back(
+                        deep_copy(*d->ast_node->children[0]));
+                    fnt->children.push_back(
+                        deep_copy(*d->ast_node->children[2]));
+                    return fnt;
+                }
             }
             return nullptr;
         }
@@ -139,49 +159,107 @@ NodePtr infer_type(const Node& expr,
                     return deep_copy(*fn.children[0]);
                 }
             }
-            // No resolved overload — fall back to built-in arithmetic
-            // for BinaryOp / UnaryOp on builtin arithmetic operands.
-            // Covers `x * 2`, `-y`, `a + b` etc. when no operator
-            // overload is in play. M5-narrow heuristic: if operand
-            // types are arithmetic, the result is the "wider" of them
-            // (`double` > `float` > integer). Not a full C++
-            // promotion ladder, but enough for `auto` deduction on
-            // the common shapes.
-            auto is_arith = [](const Node& t) {
-                if (t.kind != NodeKind::BuiltinType) return false;
+            // Built-in subscript: `arr[i]` / `ptr[i]` yields the
+            // element type of the array / pointer's pointee. Used by
+            // `decltype(auto)` value-category preservation and
+            // `auto` element-type deduction off raw arrays.
+            if (expr.kind == NodeKind::SubscriptExpr
+                && expr.children.size() == 2) {
+                NodePtr base = infer_type(*expr.children[0], st, scope);
+                if (!base) return nullptr;
+                if (base->kind == NodeKind::ArrayType
+                    && !base->children.empty()) {
+                    return deep_copy(*base->children[0]);
+                }
+                if (base->kind == NodeKind::PointerType
+                    && !base->children.empty()) {
+                    return deep_copy(*base->children[0]);
+                }
+                return nullptr;
+            }
+            // No resolved overload — apply the [expr.arith.conv]
+            // usual-arithmetic-conversions ladder to BinaryOp /
+            // UnaryOp operands. Narrow integers (bool/char/short)
+            // promote to `int`. For mixed operands, the result type
+            // is the higher-ranked operand. Signed/unsigned mixing
+            // uses a simplified preference for unsigned at the same
+            // rank — close enough to the standard for deduction.
+            auto rank_of = [](const Node& t) -> int {
+                if (t.kind != NodeKind::BuiltinType) return -1;
                 switch (t.keyword_id) {
-                    case KeywordId::Int:
-                    case KeywordId::Char:
-                    case KeywordId::Short:
-                    case KeywordId::Long:
                     case KeywordId::Bool:
-                    case KeywordId::Float:
+                    case KeywordId::Char:
+                        return 3;   // promoted to int
+                    case KeywordId::Short:
+                        return 3;   // promoted to int
+                    case KeywordId::Int: {
+                        if (t.type_modifiers & kTypeModShort) return 3;
+                        if (t.type_modifiers & kTypeModLongLong) return 5;
+                        if (t.type_modifiers & kTypeModLong) return 4;
+                        return 3;
+                    }
+                    case KeywordId::Long:
+                        return 4;
+                    case KeywordId::Float:  return 6;
                     case KeywordId::Double:
-                        return true;
-                    default:
-                        return false;
+                        return (t.type_modifiers & kTypeModLong) ? 8 : 7;
+                    default: return -1;
                 }
             };
-            auto is_fp = [](const Node& t) {
-                return t.kind == NodeKind::BuiltinType
-                    && (t.keyword_id == KeywordId::Float
-                         || t.keyword_id == KeywordId::Double);
+            auto make_canonical = [&](int rank, const Node& src,
+                                       const Node& fallback) -> NodePtr {
+                auto t = std::make_unique<Node>();
+                t->kind = NodeKind::BuiltinType;
+                t->start_loc = src.start_loc;
+                t->end_loc = src.end_loc;
+                switch (rank) {
+                    case 3:
+                        t->keyword_id = KeywordId::Int;
+                        return t;
+                    case 4:
+                        t->keyword_id = KeywordId::Int;
+                        t->type_modifiers = kTypeModLong;
+                        return t;
+                    case 5:
+                        t->keyword_id = KeywordId::Int;
+                        t->type_modifiers = kTypeModLongLong;
+                        return t;
+                    case 6:
+                        t->keyword_id = KeywordId::Float;
+                        return t;
+                    case 7:
+                        t->keyword_id = KeywordId::Double;
+                        return t;
+                    case 8:
+                        t->keyword_id = KeywordId::Double;
+                        t->type_modifiers = kTypeModLong;
+                        return t;
+                    default:
+                        return deep_copy(fallback);
+                }
             };
             if (expr.kind == NodeKind::UnaryOp
                 && expr.children.size() == 1) {
                 NodePtr o = infer_type(*expr.children[0], st, scope);
-                if (o && is_arith(*o)) return o;
-                return nullptr;
+                if (!o) return nullptr;
+                int r = rank_of(*o);
+                if (r < 0) return nullptr;
+                // Integer promotions apply to unary +/- / ~ on narrow
+                // ints; the result is at least `int`.
+                if (r < 3) r = 3;
+                return make_canonical(r, expr, *o);
             }
             if (expr.kind == NodeKind::BinaryOp
                 && expr.children.size() == 2) {
                 NodePtr l = infer_type(*expr.children[0], st, scope);
                 NodePtr r = infer_type(*expr.children[1], st, scope);
                 if (!l || !r) return nullptr;
-                if (!is_arith(*l) || !is_arith(*r)) return nullptr;
-                if (is_fp(*l)) return l;
-                if (is_fp(*r)) return r;
-                return l;
+                int lr = rank_of(*l);
+                int rr = rank_of(*r);
+                if (lr < 0 || rr < 0) return nullptr;
+                int result_rank = lr > rr ? lr : rr;
+                if (result_rank < 3) result_rank = 3;   // promote to int
+                return make_canonical(result_rank, expr, lr > rr ? *l : *r);
             }
             return nullptr;
         }

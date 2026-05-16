@@ -29,7 +29,8 @@
         (NameRef d)
         (NameRef x))
       (VarDecl
-        (BuiltinType int)
+        (ReferenceType
+          (BuiltinType int))
         (NameRef e)
         (NameRef x))
       (VarDecl

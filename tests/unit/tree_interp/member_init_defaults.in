@@ -1,0 +1,17 @@
+// Default member initializers ([class.mem]/13): the parser captured
+// `= 5`, `{42}`, and equals-form `= 7` at flatten time; a dedicated
+// pass after function bodies lowered each to IR, and the
+// interpreter's default-value path now evaluates the lowered
+// initializer when constructing a fresh class Value. So `S s;`
+// honors the declared defaults instead of zero-initialising.
+
+struct S {
+    int a = 5;
+    int b{7};
+    int c = 11;
+};
+
+int main() {
+    S s;
+    return s.a + s.b + s.c;
+}

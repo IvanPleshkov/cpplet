@@ -21,7 +21,7 @@
     (Body
       (Block
         (VarDecl p
-          (Placeholder "unsupported expression kind" @10:15))
+          (Placeholder "multi-element brace-init not yet supported" @10:15))
         (Block
           (ExprStmt
             (Call ~Point

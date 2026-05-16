@@ -1,0 +1,14 @@
+// `new S` (and `new S[N]`) honor default member initializers — the
+// heap allocator goes through the same `default_value` path as
+// stack locals, so each cell starts with the declared defaults.
+
+struct Cell {
+    int value = 42;
+};
+
+int main() {
+    Cell* p = new Cell;
+    int v = p->value;
+    delete p;
+    return v;
+}

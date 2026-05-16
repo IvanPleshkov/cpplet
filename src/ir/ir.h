@@ -286,6 +286,17 @@ struct Class {
     // member list contributed it. Used to (a) detect diamond
     // ambiguity at member-access lookup time, (b) annotate dumps.
     std::vector<Class*> field_origin;
+    // Parallel to `fields`. AST pointer to the default member
+    // initializer (`int x = 5;` / `int z{42};` in the class body)
+    // captured at flatten time; most entries are null. Carried
+    // across class-flattening passes (which copy `Field` values)
+    // so the lowering pass that follows can produce IR.
+    std::vector<const ::Node*> field_init_ast;
+    // Parallel to `fields`. Lowered IR for the init when present.
+    // Populated by `lower_member_initializers` after function
+    // bodies; the interpreter's default-value path evaluates this
+    // to give `S s;` the declared defaults instead of zero-init.
+    std::vector<IrNodePtr> field_init_ir;
     // Non-owning back-pointers into Module::functions. Includes
     // inherited methods (each appears once per inheritance path).
     // A method is just a Function whose first parameter is `this`.
@@ -314,6 +325,7 @@ struct Class {
     // anywhere, `nv_fields` == `fields`.
     std::vector<Field> nv_fields;
     std::vector<Class*> nv_field_origin;
+    std::vector<const ::Node*> nv_field_init_ast;
     // Virtual-method dispatch table. Built by `build_vtables` after
     // `flatten_class_methods`. Indexed by slot; each entry holds the
     // most-derived override visible to this class. Single-inheritance
