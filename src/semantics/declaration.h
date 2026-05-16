@@ -150,6 +150,18 @@ struct Declaration {
     // when an argument's type names this class as an associated
     // class.
     std::vector<Declaration*> hidden_friends;
+
+    // B3 (coroutines): true when this function's body contains any
+    // `co_await` / `co_yield` / `co_return` (recursive search, NOT
+    // descending into nested lambdas). Set by scope_builder after
+    // the body is folded. Coroutine bodies undergo a separate
+    // ramp + dispatcher rewrite in `lower_coroutines`.
+    bool is_coroutine = false;
+    // Resolved `std::coroutine_traits<R, Args…>::promise_type` for a
+    // coroutine function. Owned NodePtr (typically a NameRef /
+    // QualifiedName / TemplateId). Null when `is_coroutine` is false
+    // or resolution failed (the resolver leaves a diagnostic).
+    std::unique_ptr<Node> promise_type_node;
 };
 
 const char* decl_kind_name(DeclKind kind);

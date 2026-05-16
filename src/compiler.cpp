@@ -13,7 +13,9 @@
 #include "semantics/intrinsics.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
+#include "semantics/lower_coroutines.h"
 #include "semantics/resolve_auto.h"
+#include "semantics/resolve_coroutines.h"
 #include "semantics/resolver.h"
 #include "semantics/scope_builder.h"
 #include "semantics/substitute.h"
@@ -564,9 +566,11 @@ int Compiler::dump_symbols() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
+    resolve_coroutine_promise_types(st, *root, diagnostics_);
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -600,6 +604,7 @@ int Compiler::dump_resolved_ast() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -615,6 +620,9 @@ int Compiler::dump_resolved_ast() {
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
+    resolve_coroutine_promise_types(st, *root, diagnostics_);
+    lower_coroutines(st, *root, diagnostics_);
+    resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
     print_ast(*root, std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -648,6 +656,7 @@ int Compiler::dump_instantiations() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -662,6 +671,9 @@ int Compiler::dump_instantiations() {
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
+    resolve_coroutine_promise_types(st, *root, diagnostics_);
+    lower_coroutines(st, *root, diagnostics_);
+    resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
 
     print_ast(*root, std::cout);
     std::cout << '\n';
@@ -699,6 +711,7 @@ int Compiler::dump_instance_symbols() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -713,6 +726,9 @@ int Compiler::dump_instance_symbols() {
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
+    resolve_coroutine_promise_types(st, *root, diagnostics_);
+    lower_coroutines(st, *root, diagnostics_);
+    resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
 
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);
@@ -763,6 +779,7 @@ int Compiler::dump_tree_ir() {
     t("derive_comparison_ops", [&] { derive_comparison_ops(*root); });
     t("abbreviate_function_templates", [&] { abbreviate_function_templates(st, *root); });
     t("fold_noexcept_operator", [&] { semantics::fold_noexcept_operator(*root); });
+    t("synth_coroutine_frames", [&] { synth_coroutine_frames(st, *root); });
     t("build_scopes", [&] { build_scopes(st, *root); });
     t("bind_capture_types", [&] { bind_capture_types(st, *root); });
     t("validate_designated_inits", [&] { validate_designated_inits(st, diagnostics_, *root); });
@@ -777,6 +794,9 @@ int Compiler::dump_tree_ir() {
     t("resolve_auto_types#1", [&] { resolve_auto_types(st, *root); });
     t("resolve_overloads", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
     t("resolve_auto_types#2", [&] { resolve_auto_types(st, *root); });
+    t("resolve_coroutine_promise_types", [&] { resolve_coroutine_promise_types(st, *root, diagnostics_); });
+    t("lower_coroutines", [&] { lower_coroutines(st, *root, diagnostics_); });
+    t("resolve_auto_types#coro", [&] { resolve_auto_types(st, *root); });
 
     std::unique_ptr<ir::Module> module;
     t("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
@@ -840,6 +860,7 @@ int Compiler::execute() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -854,6 +875,9 @@ int Compiler::execute() {
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
+    resolve_coroutine_promise_types(st, *root, diagnostics_);
+    lower_coroutines(st, *root, diagnostics_);
+    resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
 
     auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
     ir::TreeInterpBackend backend;

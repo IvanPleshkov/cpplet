@@ -1,0 +1,27 @@
+// B3 Tier 0 — coroutine detection + promise-type resolution.
+//
+// Body containing co_await / co_yield / co_return classifies the
+// function as a coroutine. Lambdas don't propagate the marker to
+// their enclosing function. Return type 'Task' resolves through
+// the default coroutine_traits to 'Task::promise_type'.
+
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+// All three forms classify.
+Task uses_co_return() { co_return; }
+Task uses_co_yield()  { co_yield 1; co_return; }
+
+// Nested lambda's co_return must NOT classify the enclosing function.
+int outer_with_lambda_coroutine() {
+    auto inner = []() -> Task { co_return; };
+    return 0;
+}
+
+// Plain function — no marker.
+int plain() { return 7; }

@@ -1,0 +1,46 @@
+// B3 Tier 2 step 1: promise lives on a heap-allocated __CoroFrame.
+//
+// The Tier 1 rewrite stored the promise as a function-local — it
+// died when the ramp returned, so any observable state set by
+// return_value / yield_value was lost. Tier 2 allocates the frame
+// via `new __CoroFrame_<fn>`, so the promise outlives the ramp.
+//
+// We prove the lifetime extension by capturing &promise.current in
+// get_return_object and reading it back from main after the ramp
+// (and the body) finishes. With heap allocation the read sees the
+// last yield's value (42); without it the access would dangle.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+struct Task {
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Task get_return_object() {
+            Task t;
+            t.current_ptr = &current;
+            return t;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_never yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Task gen() {
+    co_yield 1;
+    co_yield 5;
+    co_yield 42;
+    co_return;
+}
+
+int main() {
+    Task t = gen();
+    return *t.current_ptr;  // 42 — last yield value, observed post-ramp
+}

@@ -1,7 +1,10 @@
 #include "semantics/symbol_table.h"
 
+#include "parser/ast.h"
+
 #include <algorithm>
 #include <ostream>
+#include <string_view>
 #include <vector>
 
 SymbolTable::SymbolTable() {
@@ -117,12 +120,38 @@ namespace {
 
 void print_scope(std::ostream& out, const Scope& scope, int indent);
 
+// Brief text rendering of a type node's leaf identifier for dump
+// purposes. NameRef → its text. QualifiedName / TemplateId → head's
+// rendering. Anything else → empty (caller falls back).
+std::string_view type_leaf_name(const Node* n) {
+    if (!n) return {};
+    if (n->kind == NodeKind::NameRef) return n->text;
+    if ((n->kind == NodeKind::QualifiedName
+         || n->kind == NodeKind::TemplateId)
+        && !n->children.empty()) {
+        return type_leaf_name(n->children[0].get());
+    }
+    return {};
+}
+
 void print_decl(std::ostream& out, const Declaration& d, int indent) {
     for (int i = 0; i < indent; ++i) out.put(' ');
     out << "(Decl " << decl_kind_name(d.kind) << ' ' << d.name;
     if (d.is_template) out << " template";
     if (d.is_specialization) out << " specialization";
     if (d.is_dependent) out << " dependent";
+    if (d.is_coroutine) {
+        out << " coroutine";
+        if (d.promise_type_node
+            && d.promise_type_node->kind == NodeKind::QualifiedName
+            && !d.promise_type_node->children.empty()) {
+            std::string_view head = type_leaf_name(
+                d.promise_type_node->children[0].get());
+            if (!head.empty()) {
+                out << " promise=" << head << "::promise_type";
+            }
+        }
+    }
     if (d.introduced_scope) {
         out << '\n';
         print_scope(out, *d.introduced_scope, indent + 2);

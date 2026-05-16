@@ -1,0 +1,40 @@
+// B3 Tier 1 — co_yield rewrites to `co_await promise.yield_value(E)`.
+// Each `co_yield` becomes a method call; with `yield_value` returning
+// `suspend_never`, the entire body runs straight through. We observe
+// every body statement firing via a counter the caller passes by
+// pointer.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+struct Task {
+    int dummy;
+    struct promise_type {
+        Task get_return_object() { Task t; t.dummy = 0; return t; }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_never yield_value(int* p) { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+void bump(int* p) { *p = *p + 1; }
+
+Task gen(int* counter) {
+    bump(counter);
+    co_yield counter;
+    bump(counter);
+    co_yield counter;
+    bump(counter);
+    co_return;
+}
+
+int main() {
+    int n = 0;
+    Task t = gen(&n);
+    return n;  // 3 — all three bumps fired across the two co_yields
+}

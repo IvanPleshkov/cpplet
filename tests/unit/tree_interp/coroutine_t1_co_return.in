@@ -1,0 +1,31 @@
+// B3 Tier 1 — minimal coroutine end-to-end.
+//
+// `co_return;` reaches `__promise.return_void()` and jumps to the
+// epilogue, which runs `final_suspend().await_resume()` and returns
+// the `__ret` slot captured from `get_return_object()` BEFORE the
+// body ran. With `suspend_never` for both initial/final suspends
+// the whole pipeline runs synchronously.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+struct Task {
+    int x;
+    struct promise_type {
+        Task get_return_object() { Task t; t.x = 7; return t; }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Task f() { co_return; }
+
+int main() {
+    Task t = f();
+    return t.x;  // 7 — value captured from get_return_object
+}

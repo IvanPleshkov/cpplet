@@ -128,6 +128,37 @@ void visit_children(SymbolTable& st, const Node& node, Scope* current) {
     }
 }
 
+// B3 (coroutines) — Tier 0 detection. Walks `body` and returns true
+// when it contains any `co_await` / `co_yield` / `co_return`. Stops
+// descent at `LambdaExpr` so a `co_yield` inside a nested lambda
+// does NOT classify the enclosing function as a coroutine (the
+// lambda's own `operator()` is a separate function whose body is
+// lowered later under `lower_lambdas`).
+//
+// Also stops at unevaluated-operand contexts (`DecltypeExpr`,
+// `NoexceptExpr`, `SizeofExpr`) — `co_*` inside those is ill-formed
+// per [expr.await]/2, but we don't diagnose here; just don't
+// misclassify the function.
+bool body_has_co_construct(const Node& body) {
+    switch (body.kind) {
+        case NodeKind::CoAwaitExpr:
+        case NodeKind::CoYieldExpr:
+        case NodeKind::CoReturnStmt:
+            return true;
+        case NodeKind::LambdaExpr:
+        case NodeKind::DecltypeExpr:
+        case NodeKind::NoexceptExpr:
+        case NodeKind::SizeofExpr:
+            return false;
+        default:
+            break;
+    }
+    for (const NodePtr& c : body.children) {
+        if (c && body_has_co_construct(*c)) return true;
+    }
+    return false;
+}
+
 // FuncDef children = (ReturnType, Name, ParamList, [Block]).
 // If `Name` is a `QualifiedName` this is an out-of-line definition —
 // it doesn't add a fresh declaration to `parent`; it should bind to
@@ -151,6 +182,13 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
                                             parent, &fd);
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
+    // B3 Tier 0: classify as coroutine when the body holds any
+    // `co_*` construct (lambdas excluded). Promise type resolution
+    // is a separate pass that runs after instantiation.
+    if (fd.children.size() >= 4) {
+        const Node& body = *fd.children[3];
+        if (body_has_co_construct(body)) decl->is_coroutine = true;
+    }
 
     Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &fd);
     decl->introduced_scope = func_scope;

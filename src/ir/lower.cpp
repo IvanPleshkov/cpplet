@@ -152,6 +152,17 @@ private:
                 cls->ast_back = &n;
                 class_ast_to_ir_[&n] = cls.get();
                 module_->classes.push_back(std::move(cls));
+                // Recurse into the body to pick up nested classes.
+                // Without this, `Outer::Inner` lookup at lower-type time
+                // finds the Declaration but no matching ir::Class, and
+                // `Inner p;` falls through to placeholder.
+                for (const auto& c : n.children) {
+                    if (c && c->kind == NodeKind::ClassBody) {
+                        for (const auto& bc : c->children) {
+                            if (bc) collect_classes(*bc);
+                        }
+                    }
+                }
                 return;
             }
             default:
@@ -464,6 +475,10 @@ private:
                     } else if (c->kind == NodeKind::DtorDef
                                || c->kind == NodeKind::DtorDecl) {
                         collect_one_destructor(*c, cls, {});
+                    } else if (c->kind == NodeKind::ClassDecl) {
+                        // Nested class — recurse so its methods are
+                        // collected against the nested ir::Class.
+                        collect_functions(*c);
                     }
                 }
                 return;

@@ -270,6 +270,45 @@ becomes (where `__a` is a fresh temp):
 
 ## Tier 2 — Frame & state-machine lowering
 
+Split across three sub-tiers to keep landings reviewable.
+
+### Tier 2a — Heap-allocated frame (✅ shipped)
+
+The promise no longer lives as a function-local on the ramp's stack;
+it sits inside a synthesised `__CoroFrame_<fn>` heap object the
+ramp allocates via `new`. Sub-tiers 2b/2c build on this foundation —
+real suspension needs the frame to outlive any single resume call,
+and `coroutine_handle::from_promise` needs a heap address it can
+back-derive into a frame pointer.
+
+**Implementation**:
+- New pass [`synth_coroutine_frames`](../src/semantics/lower_coroutines.cpp)
+  runs BEFORE `build_scopes` (alongside `lower_lambdas`). For each
+  free-function FuncDef whose body holds any `co_*` (lambdas
+  excluded), splices a `struct __CoroFrame_<fn> { int state;
+  R::promise_type promise; };` AST node into the same root child
+  list, right before the FuncDef. Scope-builder then registers it
+  uniformly with user-written types.
+- The Tier 1 [`lower_coroutines`](../src/semantics/lower_coroutines.cpp)
+  rewrite is updated: `__promise` (a stack local of `P` type)
+  becomes `__frame` (a stack local of `__CoroFrame_<fn>*` initialised
+  by `new __CoroFrame_<fn>`). Every promise reference flows through
+  `__frame->promise.X` via the `promise_ref` helper. `__frame->state
+  = 0;` is emitted in the prologue.
+- Side-fixes in [`src/ir/lower.cpp`](../src/ir/lower.cpp):
+  `collect_classes` and `collect_functions` now recurse into nested
+  ClassBody — previously `Task::promise_type` produced no `ir::Class`
+  / no collected methods, so `Task::promise_type p;` lowered to a
+  placeholder regardless of coroutines.
+
+**Test**: [`coroutine_t2_promise_on_heap.in`](../tests/unit/tree_interp/coroutine_t2_promise_on_heap.in)
+  — `Task` captures `&promise.current` in `get_return_object`;
+  `yield_value(42)` runs during the body; after the ramp returns
+  `*t.current_ptr` reads `42` (would dangle on Tier 1's stack
+  promise).
+
+### Tier 2b — State-machine body rewrite (deferred)
+
 **Goal**: real suspend / resume. A coroutine with N suspend points
 yields a frame with state ∈ {0…N, -1}; resume() dispatches.
 

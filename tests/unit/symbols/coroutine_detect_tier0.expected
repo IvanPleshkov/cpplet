@@ -1,0 +1,42 @@
+(Scope Global
+  (Decl Type Task
+    (Scope Class
+      (Decl Type promise_type
+        (Scope Class
+          (Decl Function get_return_object
+            (Scope Function
+              (Scope Block)))
+          (Decl Function return_void
+            (Scope Function
+              (Scope Block)))
+          (Decl Function unhandled_exception
+            (Scope Function
+              (Scope Block)))))))
+  (Decl Type __CoroFrame_uses_co_return
+    (Scope Class
+      (Decl Variable promise)
+      (Decl Variable state)))
+  (Decl Function uses_co_return coroutine promise=Task::promise_type
+    (Scope Function
+      (Scope Block)))
+  (Decl Type __CoroFrame_uses_co_yield
+    (Scope Class
+      (Decl Variable promise)
+      (Decl Variable state)))
+  (Decl Function uses_co_yield coroutine promise=Task::promise_type
+    (Scope Function
+      (Scope Block)))
+  (Decl Function outer_with_lambda_coroutine
+    (Scope Function
+      (Scope Block
+        (Decl Variable inner)
+        (Scope Function
+          (Scope Block)))))
+  (Decl Type __lambda_0
+    (Scope Class
+      (Decl Function operator() coroutine promise=Task::promise_type
+        (Scope Function
+          (Scope Block)))))
+  (Decl Function plain
+    (Scope Function
+      (Scope Block))))
