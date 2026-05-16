@@ -1,0 +1,10 @@
+// C-array local: `int a[3]` allocates a flat 3-cell ValueList in env.
+// Subscript reads/writes index by position.
+
+int main() {
+    int a[3];
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    return a[0] + a[1] + a[2];
+}

@@ -1,0 +1,17 @@
+// `delete p` invokes the dtor of the pointee's dynamic class. The
+// `Tracker` dtor mutates a shared counter so the side effect is
+// observable after the cell itself is gone.
+
+struct Tracker {
+    int* counter;
+    ~Tracker() { *counter = *counter + 1; }
+};
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    Tracker* t = new Tracker;
+    t->counter = pp;
+    delete t;
+    return count;
+}

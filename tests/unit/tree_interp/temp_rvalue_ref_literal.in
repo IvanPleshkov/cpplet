@@ -1,0 +1,9 @@
+// `T&& r = 41` binds the rvalue reference to a materialised
+// temporary holding the prvalue's value. The temp lives until the
+// end of the enclosing block; the reference auto-derefs on every
+// access, so `r + 1` reads the materialised int.
+
+int main() {
+    int&& r = 41;
+    return r + 1;
+}

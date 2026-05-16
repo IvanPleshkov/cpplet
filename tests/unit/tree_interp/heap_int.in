@@ -1,0 +1,10 @@
+// `new int` allocates a primitive cell. No dtor to run — `delete`
+// just releases.
+
+int main() {
+    int* p = new int;
+    *p = 7;
+    int x = *p;
+    delete p;
+    return x;
+}

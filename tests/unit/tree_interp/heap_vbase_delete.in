@@ -1,0 +1,22 @@
+// `delete d` on a class with a virtual base must fire the virtual
+// base dtor exactly once at the most-derived level — same rule as
+// stack locals, just sourced from the heap pool's dynamic-class
+// lookup.
+
+struct V {
+    int* p;
+    ~V() { *p = *p + 1; }
+};
+struct D : virtual V {
+    ~D() { *p = *p + 10; }
+};
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    D* d = new D;
+    d->p = pp;
+    delete d;
+    // ~D (+10), then ~V (+1) → 11
+    return count;
+}

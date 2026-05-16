@@ -240,7 +240,48 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
 
 ### Phase 5+ — Other incremental coverage
 
-- ✅ **References (lvalue, with caveats).** Reference variables /
+- ✅ **Nested subobject layout for non-virtual bases.** Each class's
+  `fields` now allocates ONE slot per direct non-virtual base (a
+  Value of struct-base-type, recursively populated) instead of
+  inlining the base's fields flat. Virtual bases keep the front-slot
+  position (one slot per vbase, shared at the most-derived). Member
+  access becomes a chain of `FieldAccess` steps that
+  `build_field_chain` materialises from the path returned by the
+  new path-based `find_field` in
+  [src/ir/lower.cpp](../src/ir/lower.cpp). Non-virtual method calls
+  navigate to the method's owning-class subobject via
+  `path_to_subobject` before taking `AddrOf` so inherited methods
+  receive a properly-shaped `this`. Subobject Values are constructed
+  with the same complete layout as freestanding ones (vbase slots
+  duplicated inside each subobject — leak-on-construction, but their
+  dtors never fire because subobject destruction skips vbases per
+  [class.dtor]). The interpreter's `FieldAccess` adds a runtime
+  translation step in
+  [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp):
+  when the static class (from the IR's `class_ref`) differs from
+  the dynamic class on the parent payload, look up the slot's
+  meaning (own field by name, or base subobject by origin class) in
+  the dynamic class and walk the translated path. This makes
+  polymorphic field access through a non-first base pointer work —
+  `B* b = derived_ptr; b->field` no longer reads the wrong slot, and
+  polymorphic `delete b` correctly fires `~Derived → ~B subobject →
+  ~A subobject` along the nested path.
+  New regression test:
+  `tests/unit/tree_interp/multi_inheritance_polymorphic_delete.in`.
+  Existing tests carried over after a minor rewrite to
+  `raii_vbase_diamond.in` — vbase fields are now reached only at
+  the most-derived's direct body, with each base storing its own
+  pointer copy (the previous test relied on accessing the vbase's
+  field from a subobject's dtor body, which the layout does not
+  support without runtime vbase-pointer infrastructure).
+  - **Deferred**: vbase-field access from a non-most-derived
+    method body (requires real vbase-pointer machinery), more
+    nuanced `this` adjustment for virtual dispatch when the
+    override's owning class isn't the receiver's static class
+    (works today for the common single-inheritance chain case).
+
+
+- ✅ **References + temporary lifetimes.** Reference variables /
   parameters / return-by-ref work end-to-end on top of the existing
   pointer machinery — a reference cell stores `Value*` and
   `place_of` auto-derefs. Wiring lives in
@@ -252,20 +293,153 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   `VirtualCall` with reference return type usable as lvalue).
   Parser-side, `&` and `&&` both fold to `ReferenceType` (no
   lvalue/rvalue distinction in IR yet).
+
+  Prvalue-bound references and prvalue-receiver member access /
+  method calls work via a new `IrKind::Materialize` —
+  `make_materialize` allocates a synthetic local in the enclosing
+  function, registers it for scope-exit dtor, and yields an lvalue
+  pointing at it. `bind_ref` invokes Materialize when its source is
+  a non-lvalue prvalue; `lower_member_access` / `lower_call_expr`'s
+  member-call branch invoke it via `materialize_if_class_prvalue`
+  when the receiver is a class-typed prvalue. `lower_return`
+  snapshots `block_locals_` depths before lowering the expression
+  so transient temps added during expr lowering aren't dtor'd by
+  this return's cleanup (the standard would destroy them at full-
+  expression end which is after the return jumps out; for V1 they
+  leak past the return).
   Tests under `tests/unit/tree_interp/`: `reference_basic`,
   `reference_param_swap`, `reference_return`,
-  `reference_method_call`. 541/541.
-  - **Deferred**: binding `T&&` / `const T&` to a *prvalue* (needs
-    temporary-lifetime materialisation — synthesise a hidden local
-    in the enclosing scope; couples with RAII work). Lvalue→T&&
-    binding works today.
+  `reference_method_call`, `temp_rvalue_ref_literal`,
+  `temp_member_on_prvalue`, `temp_method_on_prvalue`,
+  `temp_rvalue_ref_class_dtor`. 561/561.
+  - **Deferred**: lifetime exactly at full-expression end (V1 ties
+    temps to the enclosing block — strictly longer than the
+    standard says, but the only observable difference is when a
+    reference binding extends the temp's lifetime, which the
+    standard already extends to match the reference). NRVO / copy
+    elision for value-returning functions (callee's local and
+    caller's temp count as two distinct objects today).
   - **Deferred**: distinguishing lvalue vs rvalue refs for overload
     resolution.
-- Pointer arithmetic
+- ✅ **RAII — destructors fire at scope exit / early return / break /
+  continue.** Implicit destructors are synthesised for every class
+  without a user-defined `~T()` (empty body, with member-destruction
+  tail appended below). User-defined dtor bodies lower normally;
+  `append_member_destruction_to_dtors` then appends, in reverse
+  order, dtor calls for each class-typed own field and then each
+  direct non-virtual base — so `~Derived` ends with `~Base(this)`
+  transparently. Per-block local tracking in
+  [src/ir/lower.cpp](../src/ir/lower.cpp) (`block_locals_` stack)
+  drives three dtor-injection points: `lower_block` appends
+  scope-exit dtor calls as extra Block children (run only on normal
+  completion because the existing `Block` interp loop bails on
+  non-Normal flow); `lower_return` prefixes the Return with dtor
+  calls for every live local in the whole scope chain; `lower_break`
+  / `lower_continue` (new `IrKind::Break`/`Continue` +
+  `FlowStatus::Broken`/`Continued`) emit cleanup for the frames
+  inside the current loop body only, bounded by a parallel
+  `loop_frames_` stack.
+  For virtual bases, the "most-derived runs the dtor" rule is
+  honoured by emitting vbase dtor calls at the *complete-object*
+  level (scope-exit + member destruction) — never inside a subobject
+  dtor body. `build_complete_destruction` builds the sequence
+  `Call(~T)` then one `Call(~V)` per virtual base in reverse
+  construction order, sharing one helper between
+  `emit_local_dtor_call` and `emit_member_dtor_call`. Subobject
+  base-dtor calls inside a derived dtor's tail intentionally skip
+  vbases — preventing double-fire along diamonds.
+  For-init locals are scoped to the for-statement via a synthetic
+  wrap Block in `lower_for` (the init's frame catches the local; the
+  wrap emits its dtor when the For exits, normally or via break).
+  Tests under `tests/unit/tree_interp/`: `raii_scope_exit`,
+  `raii_early_return`, `raii_member_destruction`,
+  `raii_base_destruction`, `raii_break`, `raii_continue`,
+  `break_basic`, `continue_basic`, `raii_for_init_scope`,
+  `raii_vbase_single`, `raii_vbase_diamond`. 552/552.
+  - **Deferred**: `goto` cross-scope cleanup, temporary-lifetime
+    destruction at full-expression end (couples with prvalue→
+    reference binding), exception unwinding, this-pointer
+    adjustment for multi-vbase (single-vbase diamonds work; layout
+    constraints from Phase 5e still apply).
+- ✅ **Heap — `new T` / `delete p`.** Two new IR kinds in
+  [src/ir/ir.h](../src/ir/ir.h) (`IrKind::New`, `IrKind::Delete`)
+  lower from `NewExpr` / `DeleteExpr` in
+  [src/ir/lower.cpp](../src/ir/lower.cpp) (`lower_new_expr`,
+  `lower_delete_expr`). Interpreter side
+  ([src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp))
+  owns a `std::vector<std::unique_ptr<Value>>` heap pool — each
+  `new` pushes a default-initialised Value at a stable address and
+  returns its raw pointer; `delete` looks up the pointee's dynamic
+  class, runs the dtor (with the most-derived vbase tail mirroring
+  the static stack-local sequence) via `run_complete_destruction`,
+  and leaks the cell. Polymorphic delete works: `Base* b = new
+  Derived; delete b` dispatches to `~Derived` because the runtime
+  `Value::type` records the actual class at `new` time.
+  Tests under `tests/unit/tree_interp/`: `heap_basic`,
+  `heap_int`, `heap_dtor`, `heap_virtual_delete`,
+  `heap_vbase_delete`. 557/557.
+  - ✅ **Array `new` / `delete[]`.** `new T[N]` reuses
+    `IrKind::New` with a count child; `delete[]` sets `int_value=1`
+    on `IrKind::Delete`. Interpreter switched to a block-shaped heap
+    pool — each entry owns a `std::vector<Value>` whose `data()` is
+    pointer-stable across `heap_` growth, so `Value*` pointer
+    arithmetic walks contiguous elements. An `unordered_map<Value*,
+    std::size_t>` side table records each array allocation's
+    extent; `delete[]` consults it to fire the dtor on every
+    element (with the most-derived vbase tail per element). Parser
+    fix in [src/parser/rules/new_delete.cpp](../src/parser/rules/new_delete.cpp)
+    rescues `new T[N]` when `T` is a class name — the subscript-
+    expr rule eats `T[N]` before new-expr otherwise, so we
+    reinterpret the resulting `SubscriptExpr(T, N)` as
+    `ArrayType(T, N)`.
+    Tests under `tests/unit/tree_interp/`: `heap_array_basic`,
+    `heap_array_dtor`, `heap_array_pointer_arith`. 572/572.
+  - **Deferred**: ctor calls (the `new T(args)` form), placement
+    new, `operator new` overloads, double-free / use-after-free
+    diagnostics, mismatched `delete` vs `delete[]` diagnostics.
+    The cell leak is intentional for V1 — switch to a free list
+    when a real program shows memory pressure.
+- ✅ **C-arrays + pointer arithmetic.** `int a[N]` lowers to a
+  `TypeKind::Array` local whose Value payload is a flat
+  `std::vector<Value>` (contiguous storage with stable addresses).
+  Lowering: [src/ir/lower.cpp](../src/ir/lower.cpp) handles
+  `ArrayType` in `lower_type`, `SubscriptExpr` via the new
+  `IrKind::Subscript`, and binary `+` / `-` recognise pointer
+  operands to compute pointer-typed (or ptrdiff) results. The
+  `lower_unary_op` rule now sets `AddrOf` result type to
+  `Pointer(operand)` and `Deref` to `pointee` — previously both
+  reused the operand's type, which silently worked through variant
+  payload coincidence but broke pointer inc/dec.
+  Interpreter
+  ([src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp)):
+  `place_of(Subscript)` indexes the array's ValueList for array
+  bases, advances `Value*` for pointer bases. `eval_bin_op`
+  detects pointer payloads on either operand and dispatches to
+  pointer arithmetic — `p + i`, `i + p`, `p - i` advance by Value
+  cells; `p - q` returns the cell-count difference; ==/!=/</≤/>/≥
+  compare addresses. `eval_unary_op` PreInc/PostInc/PreDec/PostDec
+  step the pointer payload by one cell when the operand's type is
+  Pointer. `default_value(Array)` sizes the ValueList to the type's
+  declared extent.
+  Array-to-pointer decay fires implicitly in rvalue contexts: an
+  array lvalue passed through `to_rvalue` is rewritten as
+  `AddrOf(Subscript(arr, 0))`, so `int* p = a;`, `a + 1`, and
+  `sum(a, n)` all work without an explicit `&a[0]`. Overload
+  resolution recognises `T[N]` → `T*` as an exact-match conversion
+  via a new branch in `conversion_rank`
+  ([src/semantics/overload.cpp](../src/semantics/overload.cpp)),
+  matching [over.ics.scs]'s lvalue-transformation rank.
+  Tests under `tests/unit/tree_interp/`: `array_basic`,
+  `pointer_arith_add`, `pointer_iterate` (canonical `while (p <
+  end) ++p` walk), `pointer_diff`, `pointer_subscript`,
+  `array_decay_init`, `array_decay_arg`, `array_decay_arith`.
+  569/569.
+  - **Deferred**: array `new[]` / `delete[]`, multi-dim arrays,
+    designated array initialisers, reference-to-array params
+    (`void f(int (&a)[N])`), `sizeof(arr)` against the
+    non-decayed form.
 - Strings (needs storage model)
 - Templates — already concrete after instantiate; lower each instance
-- Heap (`new` / `delete`) — adds `Alloc` IR node + heap pool
-- RAII / destructors at scope exit
 - Exceptions (`try` / `catch` / `throw`)
 - Coroutines (way later)
 

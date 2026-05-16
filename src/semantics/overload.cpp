@@ -400,6 +400,14 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         return conversion_rank(*a.children[0], *p.children[0],
                                 st, scope, param_scope, allow_udc);
     }
+    // Array-to-pointer decay: `T[N]` argument matches a `T*` param
+    // via the lvalue transformation from [conv.array]. Standard
+    // ranks this as Exact Match per [over.ics.scs].
+    if (a.kind == NodeKind::ArrayType && p.kind == NodeKind::PointerType
+        && !a.children.empty() && !p.children.empty()) {
+        return conversion_rank(*a.children[0], *p.children[0],
+                                st, scope, param_scope, allow_udc);
+    }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
         return conversion_rank(a, *p.children[0],
                                 st, scope, param_scope, allow_udc);

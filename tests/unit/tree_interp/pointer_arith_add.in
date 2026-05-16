@@ -1,0 +1,16 @@
+// `p + n` advances by n Value cells (contiguous storage inside the
+// array's ValueList). `p = p + 1` walks element-by-element.
+
+int main() {
+    int a[3];
+    a[0] = 10;
+    a[1] = 20;
+    a[2] = 30;
+    int* p = &a[0];
+    int sum = *p;       // 10
+    p = p + 1;
+    sum = sum + *p;     // 30
+    p = p + 1;
+    sum = sum + *p;     // 60
+    return sum;
+}

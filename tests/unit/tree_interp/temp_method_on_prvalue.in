@@ -1,0 +1,13 @@
+// `make().get()` — method call on a class-typed prvalue. Same
+// materialisation as field access: the call result is stashed in a
+// hidden temp, `this` is taken as the address of that temp.
+
+struct Box {
+    int v;
+    int get() const { return v; }
+};
+Box make() { Box b; b.v = 42; return b; }
+
+int main() {
+    return make().get();
+}

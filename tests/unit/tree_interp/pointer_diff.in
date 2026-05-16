@@ -1,0 +1,9 @@
+// `p - q` returns the number of elements between two pointers into
+// the same array. Useful for size computations.
+
+int main() {
+    int a[7];
+    int* begin = &a[0];
+    int* end = &a[0] + 7;
+    return end - begin;
+}

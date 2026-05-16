@@ -1,0 +1,13 @@
+// `new int[3]` allocates a contiguous block of 3 cells on the heap;
+// `p[i]` indexes through them. `delete[] p` reclaims the block (V1
+// leaks the storage but the count side-table guides the dtor walk).
+
+int main() {
+    int* p = new int[3];
+    p[0] = 10;
+    p[1] = 20;
+    p[2] = 30;
+    int sum = p[0] + p[1] + p[2];
+    delete[] p;
+    return sum;
+}

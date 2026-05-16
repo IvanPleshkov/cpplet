@@ -145,6 +145,13 @@ enum class IrKind {
     VarRef,          // payload: var_ref (lvalue)
     GlobalRef,       // payload: global_ref (lvalue)
     FieldAccess,     // children: [object], payload: field_index (lvalue)
+    Subscript,       // children: [base, index]; lvalue. `base` is
+                     // either an Array lvalue (then `base.payload`
+                     // holds the flat ValueList we index into) or a
+                     // Pointer rvalue (then we index `*(base + idx)`
+                     // through the contiguous Value cells the
+                     // pointer points into). Element type lives in
+                     // `type`.
     Call,            // children: [args...], payload: callee
     VirtualCall,     // children: [this_ptr, args...], payload: callee
                      // (used only for static return-type + method
@@ -154,7 +161,31 @@ enum class IrKind {
                      // computed at lowering time from the static
                      // class — runtime indexes dyn->vtable[slot].
     Construct,       // children: [args...], payload: class_ref
+    New,             // children: [(count?)]; `type` = `Pointer(T)`.
+                     // Scalar form (children empty): allocates one cell
+                     // of `type->pointee`. Array form (one child = the
+                     // count expression): allocates `count` contiguous
+                     // cells and returns a pointer to element 0. Ctor
+                     // args still deferred — cells start default-
+                     // initialised.
+    Delete,          // children: [ptr]; `int_value == 1` marks the
+                     // array form (`delete[]`). Runs the dtor of the
+                     // pointee's dynamic class (with most-derived vbase
+                     // tail). Array form runs that sequence on each
+                     // element from base..base+N, where N comes from
+                     // the heap-pool side table populated by array
+                     // `new`.
     Convert,         // children: [expr]; `type` = target type
+    Materialize,     // children: [rvalue]; payload: `var_ref` (a
+                     // synthetic Variable in the enclosing function's
+                     // locals). Evaluates the rvalue and stashes it
+                     // in the temp's env slot, then yields an lvalue
+                     // pointing at that slot. Used when a prvalue
+                     // needs an addressable identity — binding `T&&`
+                     // or `const T&` to a prvalue, or member access /
+                     // method call on a class-typed call result.
+                     // The temp is registered with `block_locals_`
+                     // for the usual scope-exit dtor sequence.
     LValueToRValue,  // children: [lvalue]; `type` = decayed value type
     BinaryOp,        // children: [lhs, rhs], payload: bin_op
     UnaryOp,         // children: [operand], payload: un_op
@@ -166,6 +197,14 @@ enum class IrKind {
     While,           // children: [cond, body]
     For,             // children: [init, cond, step, body]
     Return,          // children: [(expr?)]
+    Break,           // children: [] — propagates `Broken` flow up to
+                     // the nearest enclosing loop, which catches it.
+                     // Any RAII cleanup for locals between the break
+                     // site and the loop body is inlined before the
+                     // Break node by the lowerer.
+    Continue,        // children: [] — same shape as Break, propagates
+                     // `Continued` flow to the loop, which resumes at
+                     // the loop-step / re-test.
     ExprStmt,        // children: [expr]
     VarDecl,         // children: [(init?)], payload: var_ref
 

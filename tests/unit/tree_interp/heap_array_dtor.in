@@ -1,0 +1,22 @@
+// `delete[] arr` runs each element's destructor. Side-table records
+// the count from `new Tracker[4]`, and `run_complete_destruction`
+// fires once per element. Each Tracker bumps the shared counter, so
+// the final count tells us how many dtor calls actually ran.
+
+struct Tracker {
+    int* counter;
+    ~Tracker() { *counter = *counter + 1; }
+};
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    Tracker* arr = new Tracker[4];
+    int i = 0;
+    while (i < 4) {
+        arr[i].counter = pp;
+        i = i + 1;
+    }
+    delete[] arr;
+    return count;
+}

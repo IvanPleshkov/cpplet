@@ -1,0 +1,23 @@
+// `delete b` where `b` is a `Base*` whose dynamic class is `Derived`.
+// The cell's runtime `type` carries the dynamic class, so the dtor
+// dispatch picks `~Derived` (which then chains to `~Base` as a
+// subobject) — matching what `delete` would do on a polymorphic
+// heap object in real C++.
+
+struct Base {
+    int* p;
+    virtual ~Base() { *p = *p + 1; }
+};
+struct Derived : Base {
+    ~Derived() { *p = *p + 100; }
+};
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    Base* b = new Derived;
+    b->p = pp;
+    delete b;
+    // ~Derived (+100), then base ~Base subobject (+1) → 101
+    return count;
+}

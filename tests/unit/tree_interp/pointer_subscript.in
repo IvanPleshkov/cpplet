@@ -1,0 +1,22 @@
+// `p[i]` is `*(p + i)`. A function that takes `int* p, int n` and
+// sums via subscripting is the standard C-style array-accepting API.
+
+int sum(int* p, int n) {
+    int s = 0;
+    int i = 0;
+    while (i < n) {
+        s = s + p[i];
+        i = i + 1;
+    }
+    return s;
+}
+
+int main() {
+    int a[4];
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    a[3] = 4;
+    int* p = &a[0];
+    return sum(p, 4);
+}

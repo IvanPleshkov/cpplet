@@ -1,0 +1,10 @@
+// `make().v` — member access on a class-typed prvalue. The call
+// result has to be materialised into an addressable temp before the
+// FieldAccess can index into it.
+
+struct Box { int v; };
+Box make() { Box b; b.v = 42; return b; }
+
+int main() {
+    return make().v;
+}

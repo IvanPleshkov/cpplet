@@ -1,11 +1,13 @@
 #include "backends/tree_interp/tree_interp.h"
 
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace ir {
 
@@ -17,7 +19,7 @@ struct Frame {
     std::unordered_map<const Variable*, Value> env;
 };
 
-enum class FlowStatus { Normal, Returned };
+enum class FlowStatus { Normal, Returned, Broken, Continued };
 struct FlowResult { FlowStatus status = FlowStatus::Normal; Value value; };
 
 bool to_bool(const Value& v) {
@@ -32,6 +34,126 @@ std::int64_t to_int(const Value& v) {
     if (auto* b = std::get_if<bool>(&v.payload))         return *b ? 1 : 0;
     if (auto* f = std::get_if<double>(&v.payload))       return static_cast<std::int64_t>(*f);
     return 0;
+}
+
+// Forward declarations.
+Value default_value(TypePtr t);
+
+// Subobject default construction. We use the same complete-layout
+// shape as a freestanding object (vbase slots duplicated in each
+// subobject). The duplicates leak memory but their dtors don't fire
+// because subobject destruction in `build_complete_destruction` skips
+// vbases — see [class.dtor]. Method bodies compiled against the
+// class's complete layout then index into either kind of storage
+// (freestanding or embedded subobject) with the SAME slot positions,
+// avoiding the otherwise-required pointer adjustment.
+Value default_subobject_value(Class* cls, TypePtr t);
+
+// Is slot `i` in `cls->fields` the vbase-subobject slot for one of
+// `cls`'s transitively-virtual bases? Used to skip vbase slots when
+// recursing into a subobject during field/subobject lookup — the
+// most-derived owns the canonical vbase copy.
+static bool is_vbase_slot_runtime(Class* cls, std::size_t i) {
+    if (!cls || i >= cls->field_origin.size()) return false;
+    Class* origin = cls->field_origin[i];
+    if (!origin || origin == cls) return false;
+    for (Class* v : cls->virtual_subobjects) {
+        if (v == origin) return true;
+    }
+    return false;
+}
+
+// Resolve a field NAME against `cls`'s complete layout, returning a
+// path (vector of slot indices) through nested subobjects. Mirrors
+// the lowering's find_field. Subobjects use the same complete-layout
+// shape as freestanding objects, so the path indices match runtime
+// payloads directly.
+bool find_field_path_in(Class* cls, std::string_view name,
+                        std::vector<std::size_t>& out) {
+    out.clear();
+    if (!cls) return false;
+    std::vector<std::vector<std::size_t>> hits;
+    auto walk = [&](auto& self, Class* c, bool subobj,
+                    std::vector<std::size_t> p) -> void {
+        if (!c) return;
+        const std::size_t before = hits.size();
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (c->field_origin[i] == c && c->fields[i].name == name) {
+                auto pp = p;
+                pp.push_back(i);
+                hits.push_back(std::move(pp));
+            }
+        }
+        if (hits.size() > before) return;
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (c->field_origin[i] == c) continue;
+            if (subobj && is_vbase_slot_runtime(c, i)) continue;
+            Class* sub = c->field_origin[i];
+            auto pp = p;
+            pp.push_back(i);
+            self(self, sub, true, std::move(pp));
+        }
+    };
+    walk(walk, cls, false, {});
+    if (hits.size() != 1) return false;
+    out = std::move(hits.front());
+    return true;
+}
+
+// Resolve `target` as a (transitive) base subobject of `cls`.
+bool find_subobject_path_in(Class* cls, Class* target,
+                            std::vector<std::size_t>& out) {
+    out.clear();
+    if (!cls || !target) return false;
+    if (cls == target) return true;
+    std::vector<std::vector<std::size_t>> hits;
+    auto walk = [&](auto& self, Class* c, bool subobj,
+                    std::vector<std::size_t> p) -> void {
+        if (!c) return;
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (c->field_origin[i] == c) continue;
+            if (subobj && is_vbase_slot_runtime(c, i)) continue;
+            Class* sub = c->field_origin[i];
+            auto pp = p;
+            pp.push_back(i);
+            if (sub == target) {
+                hits.push_back(std::move(pp));
+            } else {
+                self(self, sub, true, std::move(pp));
+            }
+        }
+    };
+    walk(walk, cls, false, {});
+    if (hits.size() != 1) return false;
+    out = std::move(hits.front());
+    return true;
+}
+
+Value default_subobject_value(Class* cls, TypePtr t) {
+    // Subobjects use the same complete layout as freestanding
+    // objects — duplication of vbase storage is tolerated because the
+    // subobject dtor path never invokes vbase dtors, so the extra
+    // copies are inert. Keeping layouts uniform means methods can use
+    // class->fields indices unchanged whether they're called as
+    // freestanding or as a subobject of a derived.
+    Value v;
+    v.type = t;
+    if (!cls) {
+        v.payload = ValueList{};
+        return v;
+    }
+    ValueList fields;
+    fields.reserve(cls->fields.size());
+    for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+        if (cls->field_origin[i] == cls) {
+            fields.push_back(default_value(cls->fields[i].type));
+        } else {
+            fields.push_back(default_subobject_value(
+                cls->field_origin[i], cls->fields[i].type));
+        }
+    }
+    v.payload = std::move(fields);
+    return v;
 }
 
 // Recursively build the canonical "zero" Value for a type. Structs
@@ -49,14 +171,38 @@ Value default_value(TypePtr t) {
         case TypeKind::Pointer:
         case TypeKind::Reference: v.payload = static_cast<Value*>(nullptr); break;
         case TypeKind::Struct: {
+            // Complete-object layout: nested vbase slots + nested
+            // non-virtual base slots + own fields. Each subobject
+            // slot is constructed with subobj layout (no further
+            // vbase allocation inside it).
             ValueList fields;
-            if (t->class_def) {
-                fields.reserve(t->class_def->fields.size());
-                for (const auto& f : t->class_def->fields) {
-                    fields.push_back(default_value(f.type));
+            Class* c = t->class_def;
+            if (c) {
+                fields.reserve(c->fields.size());
+                for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                    if (c->field_origin[i] == c) {
+                        fields.push_back(default_value(c->fields[i].type));
+                    } else {
+                        fields.push_back(default_subobject_value(
+                            c->field_origin[i], c->fields[i].type));
+                    }
                 }
             }
             v.payload = std::move(fields);
+            break;
+        }
+        case TypeKind::Array: {
+            // Allocate the array as a flat ValueList sized to the
+            // declared extent. Pointer arithmetic relies on these
+            // Value cells being contiguous in memory (the
+            // `std::vector` backing storage guarantees that), so
+            // `Value* p` to element 0 + n addresses element n.
+            ValueList elems;
+            elems.reserve(t->array.size);
+            for (std::uint32_t i = 0; i < t->array.size; ++i) {
+                elems.push_back(default_value(t->array.elem));
+            }
+            v.payload = std::move(elems);
             break;
         }
         case TypeKind::Void:
@@ -89,6 +235,20 @@ public:
 private:
     const Module& module_;
     std::vector<Frame> frames_;
+    // Heap pool for `new`-allocated cells. Each entry owns a
+    // contiguous block of Values — one cell for scalar `new T`,
+    // `N` cells for `new T[N]`. Wrapping each block in
+    // `unique_ptr<vector<Value>>` keeps the data() pointer stable
+    // across `heap_` growth (only the outer vector reallocates).
+    // `delete` runs dtors but leaves the entry alive for V1 — the
+    // tests check return values, not memory accounting.
+    std::vector<std::unique_ptr<std::vector<Value>>> heap_;
+    // Element count for array allocations, keyed by the block's
+    // base pointer. Absent for scalar `new`. `delete[]` consults
+    // this; using `delete` on an array key (or `delete[]` on a
+    // scalar) is undefined per the standard — V1 accepts both
+    // leniently rather than diagnosing.
+    std::unordered_map<Value*, std::size_t> heap_array_count_;
 
     Frame& cur() { return frames_.back(); }
 
@@ -109,6 +269,15 @@ private:
     Value eval_unary_op(const IrNode& n);
     Value eval_call(const IrNode& n);
     Value eval_virtual_call(const IrNode& n);
+    Value eval_new(const IrNode& n);
+    Value eval_delete(const IrNode& n);
+
+    // Complete-object destruction for `delete`: invoke the dtor of
+    // the cell's dynamic class (looked up at runtime, like
+    // VirtualCall), followed by one call per virtual base subobject
+    // in reverse construction order. Mirrors the IR sequence built
+    // statically for stack locals.
+    void run_complete_destruction(Value* cell);
 
     [[noreturn]] void fail(const IrNode& n, const std::string& msg);
 };
@@ -171,10 +340,78 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
             if (!parent.slot) fail(n, "FieldAccess on null place");
             auto* fields = std::get_if<ValueList>(&parent.slot->payload);
             if (!fields) fail(n, "FieldAccess parent is not a struct value");
+
+            // Polymorphic field access: the IR's `field_index` is in
+            // the static class's layout, but at runtime the parent's
+            // storage may be a derived class's. Translate via the
+            // static slot's identity (its origin class for a base
+            // subobject slot, or its name for an own field) into the
+            // dynamic class's path.
+            Class* stat = n.class_ref;
+            Class* dyn = (parent.slot->type
+                           && parent.slot->type->kind == TypeKind::Struct)
+                              ? parent.slot->type->class_def
+                              : nullptr;
+            if (stat && dyn && stat != dyn
+                && n.field_index < stat->fields.size()) {
+                Class* origin = (n.field_index < stat->field_origin.size())
+                                    ? stat->field_origin[n.field_index]
+                                    : nullptr;
+                std::vector<std::size_t> dyn_path;
+                bool ok = false;
+                if (origin == stat) {
+                    // Own field — translate by name.
+                    ok = find_field_path_in(dyn,
+                                             stat->fields[n.field_index].name,
+                                             dyn_path);
+                } else if (origin) {
+                    // Base / vbase slot — find subobject of origin.
+                    ok = find_subobject_path_in(dyn, origin, dyn_path);
+                }
+                if (ok) {
+                    Value* cur = parent.slot;
+                    for (std::size_t step : dyn_path) {
+                        auto* f = std::get_if<ValueList>(&cur->payload);
+                        if (!f || step >= f->size()) {
+                            fail(n, "FieldAccess: runtime path step "
+                                    "out of range");
+                        }
+                        cur = &(*f)[step];
+                    }
+                    return Place{cur};
+                }
+                // Fall through to direct indexing if translation
+                // failed — preserves the trivial cases for now.
+            }
+
             if (n.field_index >= fields->size()) {
                 fail(n, "FieldAccess index out of range");
             }
             return Place{&(*fields)[n.field_index]};
+        }
+        case IrKind::Subscript: {
+            if (n.children.size() < 2) fail(n, "Subscript missing parts");
+            const IrNode& base_n = *n.children[0];
+            std::int64_t idx = to_int(rvalue(*n.children[1]));
+            // Array base: the base is an lvalue with payload = ValueList.
+            // Pointer base: the base evaluates to a `Value*` and we
+            // step by `idx` cells through the contiguous storage.
+            if (base_n.type
+                && base_n.type->kind == TypeKind::Array) {
+                Place base = place_of(base_n);
+                if (!base.slot) fail(n, "Subscript on null place");
+                auto* elems = std::get_if<ValueList>(&base.slot->payload);
+                if (!elems) fail(n, "Subscript base isn't an array value");
+                if (idx < 0 || static_cast<std::size_t>(idx) >= elems->size()) {
+                    fail(n, "Subscript index out of range");
+                }
+                return Place{&(*elems)[static_cast<std::size_t>(idx)]};
+            }
+            // Pointer subscript: read the pointer, advance by idx.
+            Value p = rvalue(base_n);
+            auto* target = std::get_if<Value*>(&p.payload);
+            if (!target || !*target) fail(n, "Subscript on null pointer");
+            return Place{*target + idx};
         }
         case IrKind::UnaryOp:
             if (n.un_op == UnOp::Deref) {
@@ -200,6 +437,21 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
             }
             return Place{*target};
         }
+        case IrKind::Materialize: {
+            // Evaluate the rvalue child, stash it in the temp's env
+            // slot, hand back the slot's address. Future accesses
+            // through this Materialize node would overwrite the
+            // stored value — for V1 we accept that (the IR doesn't
+            // re-visit a Materialize node within the same expression
+            // tree; loops re-execute the whole subtree fresh).
+            if (n.children.empty()) fail(n, "materialize missing operand");
+            if (!n.var_ref) fail(n, "materialize without temp slot");
+            Value v = rvalue(*n.children[0]);
+            v.type = n.type ? n.type : v.type;
+            auto [it, _] = cur().env.insert_or_assign(n.var_ref,
+                                                      std::move(v));
+            return Place{&it->second};
+        }
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit in lvalue: ")
                       + std::string(n.placeholder_reason));
@@ -221,6 +473,8 @@ Value Interpreter::rvalue(const IrNode& n) {
         }
         case IrKind::VarRef:
         case IrKind::FieldAccess:
+        case IrKind::Subscript:
+        case IrKind::Materialize:
             // Bare lvalue used in rvalue position (rare — usually
             // LValueToRValue wraps these). Same effect: read the cell.
             return *place_of(n).slot;
@@ -242,6 +496,10 @@ Value Interpreter::rvalue(const IrNode& n) {
             return eval_call(n);
         case IrKind::VirtualCall:
             return eval_virtual_call(n);
+        case IrKind::New:
+            return eval_new(n);
+        case IrKind::Delete:
+            return eval_delete(n);
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit: ")
                       + std::string(n.placeholder_reason));
@@ -268,6 +526,61 @@ Value Interpreter::eval_bin_op(BinOp op, const IrNode& n) {
     }
     Value l = rvalue(*n.children[0]);
     Value r = rvalue(*n.children[1]);
+    // Pointer arithmetic / comparison: either operand carries a
+    // `Value*` payload. C++ defines `p + i`, `p - i`, `p - q`, and
+    // pointer/equality/ordered comparisons; everything else with a
+    // pointer operand is rejected. Stepping is in Value units —
+    // contiguous Value storage (arrays / heap blocks) advances one
+    // cell per `+1`, mirroring native C pointer arithmetic.
+    auto* lp = std::get_if<Value*>(&l.payload);
+    auto* rp = std::get_if<Value*>(&r.payload);
+    if (lp || rp) {
+        Value out; out.type = n.type;
+        if (op == BinOp::Add) {
+            if (lp && !rp) { out.payload = *lp + to_int(r); return out; }
+            if (rp && !lp) { out.payload = *rp + to_int(l); return out; }
+            fail(n, "cannot add two pointers");
+        }
+        if (op == BinOp::Sub) {
+            if (lp && rp) {
+                // ptrdiff in Value-cell units. Standard says
+                // ptrdiff_t but cpplet's int model is 64-bit, so we
+                // store it as an int64.
+                std::int64_t d = (*lp) - (*rp);
+                out.payload = d;
+                return out;
+            }
+            if (lp && !rp) { out.payload = *lp - to_int(r); return out; }
+            fail(n, "invalid pointer subtraction");
+        }
+        if (lp && rp) {
+            Value* L = *lp;
+            Value* R = *rp;
+            switch (op) {
+                case BinOp::Eq: out.payload = (L == R); return out;
+                case BinOp::Ne: out.payload = (L != R); return out;
+                case BinOp::Lt:
+                    out.payload = std::less<Value*>{}(L, R); return out;
+                case BinOp::Le:
+                    out.payload = !std::less<Value*>{}(R, L); return out;
+                case BinOp::Gt:
+                    out.payload = std::less<Value*>{}(R, L); return out;
+                case BinOp::Ge:
+                    out.payload = !std::less<Value*>{}(L, R); return out;
+                default: break;
+            }
+        }
+        // Mixed pointer/non-pointer comparison or unsupported op.
+        if ((lp && !rp) || (!lp && rp)) {
+            // Allow `p == nullptr` / `p != nullptr` style comparisons
+            // where the non-pointer side reduces to a null Value*.
+            Value* L = lp ? *lp : nullptr;
+            Value* R = rp ? *rp : nullptr;
+            if (op == BinOp::Eq) { out.payload = (L == R); return out; }
+            if (op == BinOp::Ne) { out.payload = (L != R); return out; }
+        }
+        fail(n, "unsupported pointer binary op");
+    }
     Value out; out.type = n.type;
     const std::int64_t li = to_int(l);
     const std::int64_t ri = to_int(r);
@@ -319,14 +632,28 @@ Value Interpreter::eval_unary_op(const IrNode& n) {
         case UnOp::PostInc:
         case UnOp::PostDec: {
             Place p = place_of(*n.children[0]);
-            std::int64_t prev = to_int(*p.slot);
             const std::int64_t delta =
                 (n.un_op == UnOp::PreInc || n.un_op == UnOp::PostInc) ? 1 : -1;
+            const bool is_pre = (n.un_op == UnOp::PreInc
+                                  || n.un_op == UnOp::PreDec);
+            // Pointer inc/dec advances by one Value cell, matching
+            // the `p + 1` semantics in `eval_bin_op`.
+            if (p.slot->type
+                && p.slot->type->kind == TypeKind::Pointer) {
+                auto* curr = std::get_if<Value*>(&p.slot->payload);
+                if (!curr) fail(n, "inc/dec of pointer-typed cell with"
+                                    " non-pointer payload");
+                Value* before = *curr;
+                Value* after  = before + delta;
+                p.slot->payload = after;
+                Value out; out.type = n.type;
+                out.payload = is_pre ? after : before;
+                return out;
+            }
+            std::int64_t prev = to_int(*p.slot);
             Value updated; updated.type = p.slot->type;
             updated.payload = prev + delta;
             *p.slot = updated;
-            const bool is_pre = (n.un_op == UnOp::PreInc
-                                  || n.un_op == UnOp::PreDec);
             Value out; out.type = n.type;
             out.payload = is_pre ? (prev + delta) : prev;
             return out;
@@ -421,6 +748,100 @@ Value Interpreter::eval_virtual_call(const IrNode& n) {
     return call(*actual, args);
 }
 
+Value Interpreter::eval_new(const IrNode& n) {
+    if (!n.type || n.type->kind != TypeKind::Pointer || !n.type->pointee) {
+        fail(n, "new: missing pointee type");
+    }
+    // Scalar form: one child slot, no count expression.
+    // Array form: single child = the count expression. Both share
+    // the same contiguous-block layout so the returned pointer can
+    // be incremented through the elements via the existing pointer
+    // arithmetic path.
+    std::size_t count = 1;
+    if (!n.children.empty() && n.children[0]) {
+        std::int64_t c = to_int(rvalue(*n.children[0]));
+        if (c < 0) fail(n, "new[]: negative element count");
+        count = static_cast<std::size_t>(c);
+    }
+    auto block = std::make_unique<std::vector<Value>>();
+    block->reserve(count == 0 ? 1 : count);
+    for (std::size_t i = 0; i < count; ++i) {
+        block->push_back(default_value(n.type->pointee));
+    }
+    // `new T[0]` is allowed and yields a non-null pointer. Reserve
+    // one slot so `data()` is dereferenceable as a base address.
+    if (count == 0) block->push_back(default_value(n.type->pointee));
+    Value* base = block->data();
+    if (!n.children.empty()) {
+        // Array form: stash the count so `delete[]` can walk it.
+        heap_array_count_[base] = count;
+    }
+    heap_.push_back(std::move(block));
+    Value out;
+    out.type = n.type;
+    out.payload = base;
+    return out;
+}
+
+Value Interpreter::eval_delete(const IrNode& n) {
+    if (n.children.empty()) fail(n, "delete missing operand");
+    Value ptr = rvalue(*n.children[0]);
+    auto* target = std::get_if<Value*>(&ptr.payload);
+    if (!target) fail(n, "delete: operand is not a pointer");
+    if (!*target) {
+        // `delete nullptr` is a no-op per [expr.delete]/2.
+        Value v; v.type = n.type; return v;
+    }
+    Value* base = *target;
+    const bool array_form = (n.int_value == 1);
+    std::size_t count = 1;
+    if (array_form) {
+        auto it = heap_array_count_.find(base);
+        if (it != heap_array_count_.end()) count = it->second;
+        // If the pointer doesn't live in the heap-array side table,
+        // assume `count = 1` and proceed — leniency matches the rest
+        // of V1's heap behaviour.
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        run_complete_destruction(base + i);
+    }
+    // V1: leak the storage. Adding a free-list would require
+    // unique-owner tracking; revisit when programs need pressure.
+    Value v; v.type = n.type; return v;
+}
+
+void Interpreter::run_complete_destruction(Value* cell) {
+    if (!cell || !cell->type) return;
+    if (cell->type->kind != TypeKind::Struct) return;  // trivial
+    Class* dyn = cell->type->class_def;
+    if (!dyn) return;
+    auto find_own_dtor = [](Class* c) -> Function* {
+        for (Function* m : c->methods) {
+            if (m && m->is_destructor && m->owning_class == c) return m;
+        }
+        return nullptr;
+    };
+    auto invoke = [&](Function* d, Value* this_target) {
+        if (!d || !d->body) return;
+        Value this_arg;
+        this_arg.type = d->params.empty() ? nullptr : d->params.front()->type;
+        this_arg.payload = this_target;
+        std::vector<Value> args = { std::move(this_arg) };
+        call(*d, args);
+    };
+    invoke(find_own_dtor(dyn), cell);
+    // Most-derived rule: this `delete` site is the complete-object
+    // destruction, so virtual base subobjects fire here (once each),
+    // in reverse construction order — same pattern as the static
+    // sequence emitted at stack-local scope exit.
+    for (auto it = dyn->virtual_subobjects.rbegin();
+         it != dyn->virtual_subobjects.rend(); ++it) {
+        Class* vbase = *it;
+        if (!vbase) continue;
+        invoke(find_own_dtor(vbase), cell);
+    }
+}
+
 FlowResult Interpreter::run_stmt(const IrNode& n) {
     switch (n.kind) {
         case IrKind::Block:
@@ -462,7 +883,9 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             if (n.children.size() < 2) fail(n, "while missing parts");
             while (to_bool(rvalue(*n.children[0]))) {
                 FlowResult r = run_stmt(*n.children[1]);
-                if (r.status != FlowStatus::Normal) return r;
+                if (r.status == FlowStatus::Returned) return r;
+                if (r.status == FlowStatus::Broken) break;
+                // Continued (or Normal) — just iterate again.
             }
             return {};
         }
@@ -472,10 +895,19 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             if (r.status != FlowStatus::Normal) return r;
             while (to_bool(rvalue(*n.children[1]))) {
                 r = run_stmt(*n.children[3]);
-                if (r.status != FlowStatus::Normal) return r;
+                if (r.status == FlowStatus::Returned) return r;
+                if (r.status == FlowStatus::Broken) break;
+                // Continued falls through to the step — `continue` in
+                // a for-loop still runs the step before re-testing.
                 rvalue(*n.children[2]);
             }
             return {};
+        }
+        case IrKind::Break: {
+            FlowResult r; r.status = FlowStatus::Broken; return r;
+        }
+        case IrKind::Continue: {
+            FlowResult r; r.status = FlowStatus::Continued; return r;
         }
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit in statement: ")

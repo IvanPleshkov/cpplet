@@ -59,10 +59,14 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::VarRef:         return "VarRef";
         case IrKind::GlobalRef:      return "GlobalRef";
         case IrKind::FieldAccess:    return "FieldAccess";
+        case IrKind::Subscript:      return "Subscript";
         case IrKind::Call:           return "Call";
         case IrKind::VirtualCall:    return "VirtualCall";
         case IrKind::Construct:      return "Construct";
+        case IrKind::New:            return "New";
+        case IrKind::Delete:         return "Delete";
         case IrKind::Convert:        return "Convert";
+        case IrKind::Materialize:    return "Materialize";
         case IrKind::LValueToRValue: return "LValueToRValue";
         case IrKind::BinaryOp:       return "BinaryOp";
         case IrKind::UnaryOp:        return "UnaryOp";
@@ -72,6 +76,8 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::While:          return "While";
         case IrKind::For:            return "For";
         case IrKind::Return:         return "Return";
+        case IrKind::Break:          return "Break";
+        case IrKind::Continue:       return "Continue";
         case IrKind::ExprStmt:       return "ExprStmt";
         case IrKind::VarDecl:        return "VarDecl";
         case IrKind::Placeholder:    return "Placeholder";

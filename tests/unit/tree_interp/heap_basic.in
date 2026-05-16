@@ -1,0 +1,12 @@
+// `new T` allocates a heap cell; `->` reads/writes flow through;
+// `delete` releases. Default initialisation gives zero-shaped cells.
+
+struct A { int n; };
+
+int main() {
+    A* p = new A;
+    p->n = 42;
+    int x = p->n;
+    delete p;
+    return x;
+}

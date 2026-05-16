@@ -1,0 +1,29 @@
+// `T&& r = make_t(pp)` — the call's result is a class prvalue; it
+// gets materialised into a temporary that the reference binds to.
+// The temporary's dtor fires when the reference's scope ends.
+// We toggle `alive` on the bound temp so only its dtor (not the
+// callee-side local's) registers a count, isolating what the V1
+// most-derived destruction emits at the most-derived site.
+
+struct Tracker {
+    int* counter;
+    int alive;
+    ~Tracker() { if (alive == 1) *counter = *counter + 1; }
+};
+
+Tracker make_t(int* p) {
+    Tracker t;
+    t.counter = p;
+    t.alive = 0;
+    return t;
+}
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    {
+        Tracker&& r = make_t(pp);
+        r.alive = 1;
+    }
+    return count;
+}

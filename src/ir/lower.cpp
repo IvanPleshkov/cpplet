@@ -41,6 +41,8 @@ bool is_lvalue_kind(IrKind k) {
         case IrKind::VarRef:
         case IrKind::GlobalRef:
         case IrKind::FieldAccess:
+        case IrKind::Subscript:
+        case IrKind::Materialize:
             return true;
         default:
             return false;
@@ -77,12 +79,27 @@ public:
                 collect_functions(*inst->tree);
             }
         }
+        synthesize_implicit_destructors();  // every class gets one;
+                                            // must run AFTER user dtors
+                                            // are collected and BEFORE
+                                            // method/vtable flattening
+                                            // so derived classes inherit
+                                            // the synthetic dtor too.
         flatten_class_methods();   // inherits methods from bases — must
                                    // run AFTER collect_functions
         build_vtables();           // depends on every class's methods
                                    // being known and on `is_virtual`
                                    // already propagated to Function
         lower_bodies();
+        append_member_destruction_to_dtors();  // walks every dtor body
+                                               // and appends per-field
+                                               // dtor calls (in reverse
+                                               // declaration order).
+                                               // Runs after body lowering
+                                               // so user-written `return`
+                                               // statements have already
+                                               // been wired with their
+                                               // local-cleanup tails.
         // Static asserts last: their conditions may reference
         // functions / classes the earlier phases just populated.
         collect_static_asserts(root, &st_.root());
@@ -174,8 +191,8 @@ private:
             if (!cls) continue;
             // Step 1: compute the transitive virtual-subobject set.
             // Declaration-order DFS over the base graph; each Class*
-            // recorded once (the most-derived class controls layout of
-            // shared virtual bases — see [class.mi]).
+            // recorded once (the most-derived class controls layout
+            // of shared virtual bases — see [class.mi]).
             std::vector<Class*> vbases;
             auto add_vbase = [&](Class* v) {
                 for (Class* existing : vbases) {
@@ -191,18 +208,20 @@ private:
             }
             cls->virtual_subobjects = std::move(vbases);
 
-            // Step 2: build the non-virtual portion. Direct virtual
-            // bases contribute nothing here — their fields live in the
-            // shared portion below. Direct non-virtual bases contribute
-            // their own non-virtual portion.
+            // Step 2: build `nv_fields` = subobject layout. One slot
+            // per direct non-virtual base (nested — each slot stores a
+            // Value of that base's struct type, with its OWN complete
+            // layout payload), then this class's own data members.
             for (std::size_t i = 0; i < cls->bases.size(); ++i) {
                 Class* base = cls->bases[i];
                 if (!base) continue;
                 if (cls->base_is_virtual[i]) continue;
-                for (std::size_t k = 0; k < base->nv_fields.size(); ++k) {
-                    cls->nv_fields.push_back(base->nv_fields[k]);
-                    cls->nv_field_origin.push_back(base->nv_field_origin[k]);
-                }
+                Field f;
+                f.name = base->name;
+                f.type = module_->types.struct_of(base);
+                f.start_loc = cls->start_loc;
+                cls->nv_fields.push_back(std::move(f));
+                cls->nv_field_origin.push_back(base);
             }
             const Node* body = find_classbody(*cls->ast_back);
             if (body) {
@@ -220,14 +239,19 @@ private:
                 }
             }
 
-            // Step 3: assemble the most-derived layout — shared virtual
-            // subobjects first (each contributes its OWN non-virtual
-            // portion exactly once), then this class's nv portion.
+            // Step 3: assemble the most-derived layout — one slot per
+            // shared virtual base subobject (nested Value of vbase
+            // type), then `nv_fields`. find_field's complete-mode
+            // search may walk the vbase slots; subobj-mode (used when
+            // recursing into a nested base subobject) skips them so
+            // diamonds resolve to the one most-derived vbase copy.
             for (Class* v : cls->virtual_subobjects) {
-                for (std::size_t k = 0; k < v->nv_fields.size(); ++k) {
-                    cls->fields.push_back(v->nv_fields[k]);
-                    cls->field_origin.push_back(v->nv_field_origin[k]);
-                }
+                Field f;
+                f.name = v->name;
+                f.type = module_->types.struct_of(v);
+                f.start_loc = cls->start_loc;
+                cls->fields.push_back(std::move(f));
+                cls->field_origin.push_back(v);
             }
             for (std::size_t k = 0; k < cls->nv_fields.size(); ++k) {
                 cls->fields.push_back(cls->nv_fields[k]);
@@ -555,11 +579,284 @@ private:
         fn->params.push_back(std::move(this_var));
 
         fn_ast_to_ir_.emplace(&dtor_ast, fn.get());
-        // No body lowering scheduled: even when DtorDef carries a
-        // Block, the interpreter has no destructor-call sites today.
-        // Once RAII lands, push to `pending_bodies_` like methods do.
+        // Schedule body lowering when the source carried one.
+        // `DtorDef` has the Block; `DtorDecl` is declaration-only and
+        // skips this — declaration-only dtors stay body-less and act
+        // like the synthetic implicit dtor for cleanup purposes.
+        if (dtor_ast.kind == NodeKind::DtorDef) {
+            pending_bodies_.push_back({fn.get(), &dtor_ast, owning});
+        }
         owning->methods.push_back(fn.get());
         module_->functions.push_back(std::move(fn));
+    }
+
+    // =========================================================================
+    // Implicit destructor synthesis. Every class needs a dtor Function
+    // so scope-exit cleanup can call something — classes without a
+    // user-defined `~T()` get an empty Function here. Member-wise
+    // destruction lands in `append_member_destruction_to_dtors` after
+    // body lowering, so both user-written and synthetic dtors share
+    // the same per-field-dtor tail.
+    // =========================================================================
+
+    void synthesize_implicit_destructors() {
+        // `module_->functions` and `cls->methods` get mutated below, so
+        // capture the current class set up-front (the loop only adds
+        // Functions, not Classes, but we keep this defensive).
+        for (const auto& cls : module_->classes) {
+            if (!cls) continue;
+            bool has_user_dtor = false;
+            for (Function* m : cls->methods) {
+                if (m && m->is_destructor
+                    && m->owning_class == cls.get()) {
+                    has_user_dtor = true;
+                    break;
+                }
+            }
+            if (has_user_dtor) continue;
+
+            auto fn = std::make_unique<Function>();
+            std::string buf = "~";
+            buf.append(cls->name);
+            fn->name = st_.intern(buf);
+            fn->return_type = module_->types.void_t();
+            fn->is_destructor = true;
+            fn->owning_class = cls.get();
+            fn->start_loc = cls->start_loc;
+            fn->ast_back = cls->ast_back;
+
+            auto this_var = std::make_unique<Variable>();
+            this_var->name = st_.intern("this");
+            this_var->type = module_->types.pointer_to(
+                module_->types.struct_of(cls.get()));
+            this_var->start_loc = cls->start_loc;
+            this_var->ast_back = cls->ast_back;
+            fn->params.push_back(std::move(this_var));
+
+            // Empty body — member destruction is patched in later. A
+            // non-null body distinguishes "implicit dtor, callable" from
+            // "declaration only, not callable".
+            if (cls->ast_back) {
+                fn->body = make_node(IrKind::Block, *cls->ast_back);
+            }
+
+            cls->methods.push_back(fn.get());
+            module_->functions.push_back(std::move(fn));
+        }
+    }
+
+    // Walk every dtor body and append `Call(member_dtor, &this->field)`
+    // for each class-typed field, in reverse declaration order. Runs
+    // after `lower_bodies` so user-written code (including any
+    // already-injected scope-exit dtor calls for the dtor's own locals)
+    // sits ahead of the member-destruction tail. Reverse order matches
+    // the C++ rule from [class.dtor].
+    void append_member_destruction_to_dtors() {
+        for (const auto& fn : module_->functions) {
+            if (!fn || !fn->is_destructor) continue;
+            if (!fn->body) continue;
+            Class* cls = fn->owning_class;
+            if (!cls) continue;
+            Variable* this_var = fn->params.empty()
+                                     ? nullptr
+                                     : fn->params.front().get();
+            if (!this_var) continue;
+            // Walk the class's OWN fields (not inherited ones — those
+            // get destroyed transitively by the base dtor calls
+            // appended below). Reverse declaration order per
+            // [class.dtor].
+            for (std::size_t i = cls->fields.size(); i > 0; --i) {
+                const std::size_t idx = i - 1;
+                if (cls->field_origin[idx] != cls) continue;  // inherited
+                TypePtr ft = cls->fields[idx].type;
+                if (!ft || ft->kind != TypeKind::Struct
+                    || !ft->class_def) continue;
+                Function* member_dtor = find_dtor(ft->class_def);
+                if (!member_dtor) continue;
+                fn->body->children.push_back(
+                    emit_member_dtor_call(this_var, cls, idx, member_dtor));
+            }
+            // Then call each direct non-virtual base's dtor in reverse
+            // declaration order. Virtual bases are deliberately
+            // skipped here — they're shared subobjects owned by the
+            // most-derived class; their dtors fire at the complete-
+            // destruction site via `build_complete_destruction`.
+            for (std::size_t bi = cls->bases.size(); bi > 0; --bi) {
+                const std::size_t idx = bi - 1;
+                Class* base = cls->bases[idx];
+                if (!base) continue;
+                if (idx < cls->base_is_virtual.size()
+                    && cls->base_is_virtual[idx]) continue;
+                Function* base_dtor = find_dtor(base);
+                if (!base_dtor) continue;
+                fn->body->children.push_back(
+                    emit_base_dtor_call(this_var, cls, base, base_dtor));
+            }
+        }
+    }
+
+    // Build `Call(~Base, &this->base_subobject)`. The base subobject
+    // lives at the slot in `derived->fields` whose origin == base;
+    // FieldAccess into that slot yields the nested base Value, and
+    // taking its address gives the `Base*` the dtor expects. With the
+    // nested layout, the base dtor then indexes into its own subobj
+    // payload using its own (subobj-mode) field indices — no offset
+    // arithmetic on the pointer.
+    IrNodePtr emit_base_dtor_call(Variable* this_var, Class* derived,
+                                  Class* base, Function* dtor) {
+        const Node* src = this_var->ast_back;
+        if (!src) src = derived->ast_back;
+        if (!src) return nullptr;
+        std::size_t base_slot = SIZE_MAX;
+        for (std::size_t i = 0; i < derived->fields.size(); ++i) {
+            if (derived->field_origin[i] == base) {
+                base_slot = i;
+                break;
+            }
+        }
+        if (base_slot == SIZE_MAX) return nullptr;
+
+        auto this_ref = make_node(IrKind::VarRef, *src);
+        this_ref->var_ref = this_var;
+        this_ref->type = this_var->type;
+
+        auto deref = make_node(IrKind::UnaryOp, *src);
+        deref->un_op = UnOp::Deref;
+        deref->type = module_->types.struct_of(derived);
+        deref->children.push_back(std::move(this_ref));
+
+        auto fa = make_node(IrKind::FieldAccess, *src);
+        fa->class_ref = derived;
+        fa->field_index = static_cast<std::uint32_t>(base_slot);
+        fa->type = module_->types.struct_of(base);
+        fa->children.push_back(std::move(deref));
+
+        auto addr = make_node(IrKind::UnaryOp, *src);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(fa->type);
+        addr->children.push_back(std::move(fa));
+
+        auto call = make_node(IrKind::Call, *src);
+        call->callee = dtor;
+        call->type = module_->types.void_t();
+        call->children.push_back(std::move(addr));
+
+        auto stmt = make_node(IrKind::ExprStmt, *src);
+        stmt->children.push_back(std::move(call));
+        return stmt;
+    }
+
+    // Build the complete destruction sequence for a member subobject
+    // located at `this->field[field_idx]` of static type
+    // `cls->fields[field_idx].type`. Issues the primary
+    // `Call(~MemberType, &this->field)` and, since member subobjects
+    // are themselves complete objects (their virtual bases are owned
+    // by the member, not by the enclosing class), follows up with one
+    // call per virtual base in reverse construction order.
+    IrNodePtr emit_member_dtor_call(Variable* this_var, Class* cls,
+                                    std::size_t field_idx,
+                                    Function* dtor) {
+        const Node* src = cls->ast_back;
+        if (!src) src = this_var->ast_back;
+        if (!src) return nullptr;
+        TypePtr mem_type = cls->fields[field_idx].type;
+        Class* mem_cls = (mem_type && mem_type->kind == TypeKind::Struct)
+                             ? mem_type->class_def : nullptr;
+        auto fresh_member_lvalue = [&]() -> IrNodePtr {
+            auto this_ref = make_node(IrKind::VarRef, *src);
+            this_ref->var_ref = this_var;
+            this_ref->type = this_var->type;
+            auto deref = make_node(IrKind::UnaryOp, *src);
+            deref->un_op = UnOp::Deref;
+            deref->type = module_->types.struct_of(cls);
+            deref->children.push_back(std::move(this_ref));
+            auto fa = make_node(IrKind::FieldAccess, *src);
+            fa->class_ref = cls;
+            fa->field_index = static_cast<std::uint32_t>(field_idx);
+            fa->type = mem_type;
+            fa->children.push_back(std::move(deref));
+            return fa;
+        };
+        return build_complete_destruction(
+            mem_cls, mem_type, dtor, fresh_member_lvalue, *src);
+    }
+
+    // Common helper: emit `Call(~T)` followed by `Call(~V)` for each
+    // virtual base subobject of T, in reverse `virtual_subobjects`
+    // order. Each call uses a fresh lvalue built by `lv_factory` (the
+    // IR doesn't share subtrees, so every Call gets its own copy of
+    // the addressee expression). Returns either a single ExprStmt
+    // (no vbases) or a Block wrapping the sequence.
+    template <typename Factory>
+    IrNodePtr build_complete_destruction(Class* obj_cls, TypePtr obj_type,
+                                          Function* primary_dtor,
+                                          Factory lv_factory,
+                                          const Node& src) {
+        auto seq = make_node(IrKind::Block, src);
+        auto emit = [&](IrNodePtr lvalue, TypePtr lv_type, Function* d) {
+            auto addr = make_node(IrKind::UnaryOp, src);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = module_->types.pointer_to(lv_type);
+            addr->children.push_back(std::move(lvalue));
+            auto call = make_node(IrKind::Call, src);
+            call->callee = d;
+            call->type = module_->types.void_t();
+            call->children.push_back(std::move(addr));
+            auto stmt = make_node(IrKind::ExprStmt, src);
+            stmt->children.push_back(std::move(call));
+            seq->children.push_back(std::move(stmt));
+        };
+        // Primary dtor: receive `&local` directly.
+        emit(lv_factory(), obj_type, primary_dtor);
+        // Virtual base subobjects live at specific slots in
+        // `obj_cls->fields` (the nested layout). Navigate to each
+        // vbase slot before calling its dtor so the `this` it
+        // receives points at the actual vbase Value, not the
+        // most-derived storage root.
+        if (obj_cls) {
+            for (auto it = obj_cls->virtual_subobjects.rbegin();
+                 it != obj_cls->virtual_subobjects.rend(); ++it) {
+                Class* vbase = *it;
+                if (!vbase) continue;
+                Function* vd = find_dtor(vbase);
+                if (!vd) continue;
+                std::size_t slot_idx = SIZE_MAX;
+                for (std::size_t i = 0; i < obj_cls->fields.size(); ++i) {
+                    if (obj_cls->field_origin[i] == vbase) {
+                        slot_idx = i;
+                        break;
+                    }
+                }
+                if (slot_idx == SIZE_MAX) continue;
+                auto lv = lv_factory();
+                auto fa = make_node(IrKind::FieldAccess, src);
+                fa->class_ref = obj_cls;
+                fa->field_index = static_cast<std::uint32_t>(slot_idx);
+                TypePtr vb_type = module_->types.struct_of(vbase);
+                fa->type = vb_type;
+                fa->children.push_back(std::move(lv));
+                emit(std::move(fa), vb_type, vd);
+            }
+        }
+        if (seq->children.size() == 1) {
+            return std::move(seq->children.front());
+        }
+        return seq;
+    }
+
+    // Locate the destructor for a class. Prefers the class's own dtor
+    // (user-defined or implicit-synthesised); falls back to inherited
+    // — but every class gets its own implicit dtor synthesised before
+    // this is called, so inherited fallback should never trigger.
+    static Function* find_dtor(Class* cls) {
+        if (!cls) return nullptr;
+        for (Function* m : cls->methods) {
+            if (m && m->is_destructor && m->owning_class == cls) return m;
+        }
+        for (Function* m : cls->methods) {
+            if (m && m->is_destructor) return m;
+        }
+        return nullptr;
     }
 
     // =========================================================================
@@ -624,16 +921,31 @@ private:
             var_map_.clear();
 
             const Node& fn_ast = *job.fn_ast;
-            if (fn_ast.kind != NodeKind::FuncDef) continue;   // decl-only
-            if (fn_ast.children.size() < 4) continue;
+            const Node* body_ast = nullptr;
+            if (fn_ast.kind == NodeKind::FuncDef
+                && fn_ast.children.size() >= 4) {
+                body_ast = fn_ast.children[3].get();
+            } else if (fn_ast.kind == NodeKind::DtorDef
+                       && fn_ast.children.size() >= 2) {
+                // `DtorDef` is `(NameRef, Block)` — no return-type or
+                // ParamList children. Body sits at index 1.
+                body_ast = fn_ast.children[1].get();
+            }
+            if (!body_ast) continue;  // decl-only
 
             seed_param_var_map(*job.fn, fn_ast);
             current_scope_ = st_.scope_for(&fn_ast);
-            job.fn->body = lower_stmt(*fn_ast.children[3]);
+            block_locals_.clear();
+            loop_frames_.clear();
+            temp_counter_ = 0;
+            job.fn->body = lower_stmt(*body_ast);
         }
     }
 
     void seed_param_var_map(Function& fn, const Node& fn_ast) {
+        // Dtors carry no ParamList in the AST — only `this` (synthesised
+        // in IR), no user params to seed. Skip cleanly.
+        if (fn_ast.kind == NodeKind::DtorDef) return;
         const Node& params_n = *fn_ast.children[2];
         // Skip synth `this` (param 0 for methods).
         const std::size_t fn_param_offset = (fn.owning_class ? 1 : 0);
@@ -687,6 +999,19 @@ private:
                 return t.children.empty()
                     ? nullptr
                     : a.reference_to(lower_type(*t.children[0]));
+            case NodeKind::ArrayType: {
+                if (t.children.size() < 2) return nullptr;
+                TypePtr elem = lower_type(*t.children[0]);
+                if (!elem) return nullptr;
+                // Size must be an integer literal for V1 — VLA-style
+                // dynamic sizes are not modelled (constexpr-folded
+                // sizes could be lifted to literals upstream).
+                std::uint32_t size = 0;
+                if (t.children[1]->kind == NodeKind::IntegerLit) {
+                    size = static_cast<std::uint32_t>(t.children[1]->int_value);
+                }
+                return a.array_of(elem, size);
+            }
             case NodeKind::QualifiedType:
                 // Phase 5: peel qualifiers — we don't model cv on
                 // types at the IR level yet.
@@ -802,6 +1127,8 @@ private:
             case NodeKind::WhileStmt:    out = lower_while(n); break;
             case NodeKind::ForStmt:      out = lower_for(n); break;
             case NodeKind::ReturnStmt:   out = lower_return(n); break;
+            case NodeKind::BreakStmt:    out = lower_break(n); break;
+            case NodeKind::ContinueStmt: out = lower_continue(n); break;
             case NodeKind::ExprStmt:     out = lower_expr_stmt(n); break;
             case NodeKind::VarDecl:      out = lower_var_decl(n); break;
             default:
@@ -814,9 +1141,22 @@ private:
 
     IrNodePtr lower_block(const Node& n) {
         auto out = make_node(IrKind::Block, n);
+        block_locals_.emplace_back();
         for (const auto& c : n.children) {
             if (c) out->children.push_back(lower_stmt(*c));
         }
+        // Scope-exit dtor calls — reverse declaration order. These are
+        // appended as additional Block children: the existing `Block`
+        // interp loop bails on any non-Normal flow, so cleanup tails
+        // run only when the body completed normally. Early exits
+        // (`return`) emit their own cleanup inline before the jump.
+        auto& locals = block_locals_.back();
+        for (auto it = locals.rbegin(); it != locals.rend(); ++it) {
+            if (auto dtor = emit_local_dtor_call(*it, n)) {
+                out->children.push_back(std::move(dtor));
+            }
+        }
+        block_locals_.pop_back();
         return out;
     }
 
@@ -835,23 +1175,83 @@ private:
         if (n.children.size() < 2) return placeholder(n, "while missing parts");
         auto out = make_node(IrKind::While, n);
         out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
+        // Boundary is the block_locals_ depth BEFORE the body's Block
+        // pushes its frame. Break/continue inside dtor frames at
+        // `loop_frames_.back()` and above.
+        loop_frames_.push_back(block_locals_.size());
         out->children.push_back(lower_stmt(*n.children[1]));
+        loop_frames_.pop_back();
         return out;
     }
 
     IrNodePtr lower_for(const Node& n) {
         if (n.children.size() < 4) return placeholder(n, "for missing parts");
-        auto out = make_node(IrKind::For, n);
-        out->children.push_back(lower_for_init(*n.children[0]));
+        // Push a synthetic frame so `for (T x = …; …;) { … }` scopes x
+        // to the for-stmt rather than leaking it to the enclosing
+        // block. If the init declares a destructible local, this
+        // frame catches it; the enclosing wrap-Block emits its dtor
+        // when the For exits (normally or via break).
+        block_locals_.emplace_back();
+        auto for_node = make_node(IrKind::For, n);
+        for_node->children.push_back(lower_for_init(*n.children[0]));
         const Node& cond_ast = *n.children[1];
         const Node* cond_expr = &cond_ast;
         if (cond_ast.kind == NodeKind::ExprStmt && !cond_ast.children.empty()) {
             cond_expr = cond_ast.children[0].get();
         }
-        out->children.push_back(to_rvalue(lower_expr(*cond_expr)));
-        out->children.push_back(to_rvalue(lower_expr(*n.children[2])));
-        out->children.push_back(lower_stmt(*n.children[3]));
-        return out;
+        for_node->children.push_back(to_rvalue(lower_expr(*cond_expr)));
+        for_node->children.push_back(to_rvalue(lower_expr(*n.children[2])));
+        // Loop boundary sits ABOVE the for-init frame so `break`/
+        // `continue` inside the body don't dtor the init local —
+        // that fires when the For exits.
+        loop_frames_.push_back(block_locals_.size());
+        for_node->children.push_back(lower_stmt(*n.children[3]));
+        loop_frames_.pop_back();
+
+        auto& init_frame = block_locals_.back();
+        if (init_frame.empty()) {
+            block_locals_.pop_back();
+            return for_node;
+        }
+        auto wrap = make_node(IrKind::Block, n);
+        wrap->children.push_back(std::move(for_node));
+        for (auto it = init_frame.rbegin(); it != init_frame.rend(); ++it) {
+            if (auto dtor = emit_local_dtor_call(*it, n)) {
+                wrap->children.push_back(std::move(dtor));
+            }
+        }
+        block_locals_.pop_back();
+        return wrap;
+    }
+
+    // Break / continue: dtor every live local inside the current
+    // loop body, then jump. Locals declared OUTSIDE the loop are
+    // left alive — the loop's enclosing scope handles them when it
+    // unwinds in turn (or doesn't, if the function continues past
+    // the loop). `goto`-style cross-scope jumps aren't supported.
+    IrNodePtr lower_break(const Node& n) {
+        return wrap_with_loop_exit_cleanup(make_node(IrKind::Break, n), n);
+    }
+
+    IrNodePtr lower_continue(const Node& n) {
+        return wrap_with_loop_exit_cleanup(make_node(IrKind::Continue, n), n);
+    }
+
+    IrNodePtr wrap_with_loop_exit_cleanup(IrNodePtr jump, const Node& src) {
+        if (loop_frames_.empty()) return jump;          // not in a loop
+        const std::size_t boundary = loop_frames_.back();
+        if (block_locals_.size() <= boundary) return jump;
+        auto wrap = make_node(IrKind::Block, src);
+        for (std::size_t f = block_locals_.size(); f > boundary; --f) {
+            auto& frame = block_locals_[f - 1];
+            for (auto it = frame.rbegin(); it != frame.rend(); ++it) {
+                if (auto dtor = emit_local_dtor_call(*it, src)) {
+                    wrap->children.push_back(std::move(dtor));
+                }
+            }
+        }
+        wrap->children.push_back(std::move(jump));
+        return wrap;
     }
 
     IrNodePtr lower_for_init(const Node& n) {
@@ -861,6 +1261,17 @@ private:
     }
 
     IrNodePtr lower_return(const Node& n) {
+        // Snapshot frame sizes BEFORE lowering the return expression.
+        // Materialisation of class prvalues inside the expression
+        // registers their temps with `block_locals_`; those temps
+        // shouldn't appear in this return's cleanup tail (their dtor
+        // would run before the expr that initialises them). They
+        // simply leak past the return — same liberty we took at the
+        // function-scope level, accepted for V1.
+        std::vector<std::size_t> frame_sizes;
+        frame_sizes.reserve(block_locals_.size());
+        for (const auto& f : block_locals_) frame_sizes.push_back(f.size());
+
         auto out = make_node(IrKind::Return, n);
         if (!n.children.empty() && n.children[0]) {
             auto expr = lower_expr(*n.children[0]);
@@ -875,7 +1286,53 @@ private:
                 out->children.push_back(to_rvalue(std::move(expr)));
             }
         }
-        return out;
+        // Early exit: dtor every live local on the way out, innermost
+        // scope first, reverse declaration order within each. We
+        // walk only up to the per-frame snapshot — anything added
+        // since (materialised temps) is outside this return's cleanup.
+        bool any_live = false;
+        for (std::size_t lim : frame_sizes) {
+            if (lim > 0) { any_live = true; break; }
+        }
+        if (!any_live) return out;
+        auto wrap = make_node(IrKind::Block, n);
+        for (std::size_t f = frame_sizes.size(); f > 0; --f) {
+            const std::size_t lim = frame_sizes[f - 1];
+            const auto& frame = block_locals_[f - 1];
+            for (std::size_t i = lim; i > 0; --i) {
+                if (auto dtor = emit_local_dtor_call(frame[i - 1], n)) {
+                    wrap->children.push_back(std::move(dtor));
+                }
+            }
+        }
+        wrap->children.push_back(std::move(out));
+        return wrap;
+    }
+
+    // Build the complete destruction sequence for a class-typed
+    // local. The local is the most-derived object of its scope, so
+    // after `Call(~T)` we emit one `Call(~V)` per virtual base
+    // subobject in reverse construction order. Returns null when
+    // the local has no resolvable dtor — implicit-dtor synthesis
+    // populates one for every class, so a null here points at a
+    // synthesis miss.
+    IrNodePtr emit_local_dtor_call(Variable* local, const Node& src) {
+        if (!local || !local->type
+            || local->type->kind != TypeKind::Struct
+            || !local->type->class_def) {
+            return nullptr;
+        }
+        Class* cls = local->type->class_def;
+        Function* dtor = find_dtor(cls);
+        if (!dtor) return nullptr;
+        auto fresh_local_lvalue = [&]() -> IrNodePtr {
+            auto var_ref = make_node(IrKind::VarRef, src);
+            var_ref->var_ref = local;
+            var_ref->type = local->type;
+            return var_ref;
+        };
+        return build_complete_destruction(
+            cls, local->type, dtor, fresh_local_lvalue, src);
     }
 
     IrNodePtr lower_expr_stmt(const Node& n) {
@@ -922,6 +1379,15 @@ private:
                 ? bind_ref(std::move(init), v_ptr->type, n)
                 : to_rvalue(std::move(init)));
         }
+        // Register the local with the current Block so its dtor fires
+        // at scope exit. Reference locals don't own their referent and
+        // are excluded — the bound object's owner runs its own dtor.
+        if (v_ptr->type
+            && v_ptr->type->kind == TypeKind::Struct
+            && v_ptr->type->class_def
+            && !block_locals_.empty()) {
+            block_locals_.back().push_back(v_ptr);
+        }
         return out;
     }
 
@@ -959,6 +1425,12 @@ private:
                 return lower_call_expr(n);
             case NodeKind::MemberAccess:
                 return lower_member_access(n);
+            case NodeKind::SubscriptExpr:
+                return lower_subscript_expr(n);
+            case NodeKind::NewExpr:
+                return lower_new_expr(n);
+            case NodeKind::DeleteExpr:
+                return lower_delete_expr(n);
             case NodeKind::ParenExpr:
                 if (!n.children.empty() && n.children[0]) {
                     return lower_expr(*n.children[0]);
@@ -993,10 +1465,10 @@ private:
                     && d->ast_node
                     && d->owning_scope
                     && d->owning_scope->kind == ScopeKind::Class) {
-                    std::size_t idx = 0;
+                    std::vector<std::size_t> path;
                     bool ambiguous = false;
-                    if (find_field(current_class_, n.text, idx, ambiguous)) {
-                        return synthesize_this_field_access(n, idx);
+                    if (find_field(current_class_, n.text, path, ambiguous)) {
+                        return synthesize_this_field_access(n, path);
                     }
                 }
             }
@@ -1007,10 +1479,10 @@ private:
         // doesn't surface through find_direct. Walk the enclosing
         // class's flattened field list with diamond detection.
         if (current_class_ && this_var_) {
-            std::size_t idx = 0;
+            std::vector<std::size_t> path;
             bool ambiguous = false;
-            if (find_field(current_class_, n.text, idx, ambiguous)) {
-                return synthesize_this_field_access(n, idx);
+            if (find_field(current_class_, n.text, path, ambiguous)) {
+                return synthesize_this_field_access(n, path);
             }
             if (ambiguous) {
                 emit_ambiguous_member(n, *current_class_, n.text);
@@ -1020,24 +1492,50 @@ private:
         return placeholder(n, "ambiguous or unresolved name");
     }
 
-    // Build (FieldAccess (Deref (VarRef this)) idx).
-    IrNodePtr synthesize_this_field_access(const Node& src, std::size_t idx) {
+    // Build a FieldAccess chain `Deref(this)`.f[path[0]].f[path[1]]…
+    // navigating nested base subobjects to reach the targeted field.
+    IrNodePtr synthesize_this_field_access(const Node& src,
+                                           const std::vector<std::size_t>& path) {
         auto this_ref = make_node(IrKind::VarRef, src);
         this_ref->var_ref = this_var_;
         this_ref->type = this_var_->type;
 
         auto deref = make_node(IrKind::UnaryOp, src);
         deref->un_op = UnOp::Deref;
-        // Result of Deref is the pointee type — a struct lvalue.
         deref->type = module_->types.struct_of(current_class_);
         deref->children.push_back(std::move(this_ref));
 
-        auto fa = make_node(IrKind::FieldAccess, src);
-        fa->class_ref = current_class_;
-        fa->field_index = static_cast<std::uint32_t>(idx);
-        fa->type = current_class_->fields[idx].type;
-        fa->children.push_back(std::move(deref));
-        return fa;
+        return build_field_chain(std::move(deref), current_class_,
+                                 path, /*subobj_mode_after_first=*/true, src);
+    }
+
+    // Walk `path` from `obj` (a struct lvalue of class `cls`), wrapping
+    // each step in a FieldAccess. `subobj_after_first` flips the layout
+    // we index into after the first step — the entry-level uses
+    // complete layout (vbases + nv); subsequent steps use the nested
+    // subobject's nv_fields, matching the storage shape that the
+    // subobject Values were built with.
+    IrNodePtr build_field_chain(IrNodePtr obj, Class* cls,
+                                const std::vector<std::size_t>& path,
+                                bool /*unused*/,
+                                const Node& src) {
+        for (std::size_t step = 0; step < path.size(); ++step) {
+            if (!cls) break;
+            const std::size_t idx = path[step];
+            if (idx >= cls->fields.size()) break;
+            TypePtr step_type = cls->fields[idx].type;
+            auto fa = make_node(IrKind::FieldAccess, src);
+            fa->class_ref = cls;
+            fa->field_index = static_cast<std::uint32_t>(idx);
+            fa->type = step_type;
+            fa->children.push_back(std::move(obj));
+            obj = std::move(fa);
+            cls = (step_type
+                    && step_type->kind == TypeKind::Struct)
+                       ? step_type->class_def
+                       : nullptr;
+        }
+        return obj;
     }
 
     IrNodePtr lower_binary_op(const Node& n) {
@@ -1057,14 +1555,30 @@ private:
         out->bin_op = op;
         out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
         out->children.push_back(to_rvalue(lower_expr(*n.children[1])));
+        const TypePtr lt = out->children[0] ? out->children[0]->type : nullptr;
+        const TypePtr rt = out->children[1] ? out->children[1]->type : nullptr;
+        const bool l_ptr = lt && lt->kind == TypeKind::Pointer;
+        const bool r_ptr = rt && rt->kind == TypeKind::Pointer;
         switch (op) {
             case BinOp::Lt: case BinOp::Le: case BinOp::Gt: case BinOp::Ge:
             case BinOp::Eq: case BinOp::Ne:
             case BinOp::LogicalAnd: case BinOp::LogicalOr:
                 out->type = module_->types.bool_t();
                 break;
+            case BinOp::Add:
+                // `p + i` or `i + p` → pointer; otherwise lhs type.
+                out->type = l_ptr ? lt : (r_ptr ? rt : lt);
+                break;
+            case BinOp::Sub:
+                // `p - i` → pointer; `p - q` → ptrdiff (int).
+                if (l_ptr && r_ptr) {
+                    out->type = module_->types.int_t(32, true);
+                } else {
+                    out->type = lt;
+                }
+                break;
             default:
-                if (out->children[0]) out->type = out->children[0]->type;
+                out->type = lt;
                 break;
         }
         return out;
@@ -1083,7 +1597,21 @@ private:
                                     || op == UnOp::AddrOf);
         IrNodePtr operand = lower_expr(*n.children[0]);
         if (!needs_lvalue) operand = to_rvalue(std::move(operand));
-        if (operand) out->type = operand->type;
+        if (operand) {
+            // AddrOf: result is `pointer-to-operand`. Deref: result
+            // is the pointee. Inc/dec keep the operand's type
+            // (a pointer stays a pointer; an int stays an int).
+            if (op == UnOp::AddrOf && operand->type) {
+                out->type = module_->types.pointer_to(operand->type);
+            } else if (op == UnOp::Deref && operand->type
+                       && (operand->type->kind == TypeKind::Pointer
+                            || operand->type->kind == TypeKind::Reference)
+                       && operand->type->pointee) {
+                out->type = operand->type->pointee;
+            } else {
+                out->type = operand->type;
+            }
+        }
         out->children.push_back(std::move(operand));
         return out;
     }
@@ -1102,32 +1630,113 @@ private:
     //
     // Strategy: if `cls` itself declares the name, take it. Otherwise
     // count inherited slots with that name; >1 → ambiguous.
+    // Path through nested base subobjects to reach a named field.
+    // The first index keys into `cls->fields` (the complete layout —
+    // vbase slots + non-virtual base slots + own fields). Subsequent
+    // indices key into the base/vbase slot's own nv_fields layout
+    // (subobj mode — vbases of the recursive class are skipped, so
+    // diamonds resolve to the single most-derived vbase copy).
     bool find_field(Class* cls, std::string_view name,
-                    std::size_t& out_index, bool& out_ambiguous) {
+                    std::vector<std::size_t>& out_path,
+                    bool& out_ambiguous) {
         out_ambiguous = false;
-        bool found_own = false;
-        std::size_t own_idx = 0;
-        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-            if (cls->field_origin[i] == cls && cls->fields[i].name == name) {
-                if (found_own) { out_ambiguous = true; return false; }
-                own_idx = i;
-                found_own = true;
-            }
-        }
-        if (found_own) { out_index = own_idx; return true; }
-
-        std::size_t first_idx = 0;
-        std::size_t match_count = 0;
-        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-            if (cls->fields[i].name == name) {
-                if (match_count == 0) first_idx = i;
-                ++match_count;
-            }
-        }
-        if (match_count == 0) return false;
-        if (match_count > 1) { out_ambiguous = true; return false; }
-        out_index = first_idx;
+        out_path.clear();
+        std::vector<std::vector<std::size_t>> hits;
+        find_field_collect(cls, name, /*mode=*/Mode::Complete, {}, hits);
+        if (hits.empty()) return false;
+        if (hits.size() > 1) { out_ambiguous = true; return false; }
+        out_path = std::move(hits.front());
         return true;
+    }
+
+    enum class Mode { Complete, Subobj };
+
+    // Compute the path from `start` to its `target` base subobject
+    // (direct, transitive, or virtual). Returns false if `target`
+    // isn't reachable; sets `ambig` if multiple distinct paths reach
+    // it (legal-but-rejected per C++ ambiguity rules). `start == target`
+    // yields an empty path.
+    bool path_to_subobject(Class* start, Class* target,
+                           std::vector<std::size_t>& out_path,
+                           bool& ambig) {
+        ambig = false;
+        out_path.clear();
+        if (!start || !target) return false;
+        if (start == target) return true;
+        std::vector<std::vector<std::size_t>> hits;
+        path_to_subobject_collect(start, target, Mode::Complete, {}, hits);
+        if (hits.empty()) return false;
+        if (hits.size() > 1) { ambig = true; return false; }
+        out_path = std::move(hits.front());
+        return true;
+    }
+
+    void path_to_subobject_collect(Class* cls, Class* target, Mode mode,
+                                   std::vector<std::size_t> path_so_far,
+                                   std::vector<std::vector<std::size_t>>& hits) {
+        if (!cls) return;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (cls->field_origin[i] == cls) continue;
+            if (mode == Mode::Subobj && is_vbase_slot(cls, i)) continue;
+            Class* sub = cls->field_origin[i];
+            auto p = path_so_far;
+            p.push_back(i);
+            if (sub == target) {
+                hits.push_back(std::move(p));
+            } else {
+                path_to_subobject_collect(sub, target, Mode::Subobj,
+                                          std::move(p), hits);
+            }
+        }
+    }
+
+    void find_field_collect(Class* cls, std::string_view name,
+                            Mode mode,
+                            std::vector<std::size_t> path_so_far,
+                            std::vector<std::vector<std::size_t>>& hits) {
+        if (!cls) return;
+        // We always traverse `cls->fields` (complete layout) — that's
+        // also the storage shape `default_subobject_value` builds, so
+        // path indices stay valid whether the runtime Value is
+        // freestanding or embedded as a subobject. Subobj mode just
+        // skips vbase slots: the most-derived enclosing class owns
+        // the canonical vbase copy, and recursing through duplicated
+        // vbase slots inside a subobject would create spurious
+        // ambiguity in diamond patterns.
+        const std::size_t hits_at_entry = hits.size();
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (cls->field_origin[i] == cls
+                && cls->fields[i].name == name) {
+                auto p = path_so_far;
+                p.push_back(i);
+                hits.push_back(std::move(p));
+            }
+        }
+        if (hits.size() > hits_at_entry) return;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (cls->field_origin[i] == cls) continue;     // own
+            if (mode == Mode::Subobj
+                && is_vbase_slot(cls, i)) continue;
+            Class* sub = nullptr;
+            if (cls->fields[i].type
+                && cls->fields[i].type->kind == TypeKind::Struct) {
+                sub = cls->fields[i].type->class_def;
+            }
+            if (!sub) continue;
+            auto p = path_so_far;
+            p.push_back(i);
+            find_field_collect(sub, name, Mode::Subobj, std::move(p), hits);
+        }
+    }
+
+    static bool is_vbase_slot(Class* cls, std::size_t slot_idx) {
+        if (!cls || slot_idx >= cls->field_origin.size()) return false;
+        Class* origin = cls->field_origin[slot_idx];
+        if (!origin || origin == cls) return false;
+        for (Class* v : cls->virtual_subobjects) {
+            if (v == origin) return true;
+        }
+        return false;
     }
 
     // Same shadowing / ambiguity rules but for methods. Two flat
@@ -1201,15 +1810,17 @@ private:
         Class* cls = class_of(*obj_ir);
         if (!cls) return placeholder(n, "member-access on non-class type");
 
-        std::size_t idx = 0;
+        // A class-typed prvalue (e.g. a call returning `T` by value)
+        // needs an addressable identity before we can index a field
+        // out of it. Materialise into a hidden temp; its dtor fires
+        // at the enclosing block's scope exit.
+        obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+
+        std::vector<std::size_t> path;
         bool ambiguous = false;
-        if (find_field(cls, field_ast.text, idx, ambiguous)) {
-            auto fa = make_node(IrKind::FieldAccess, n);
-            fa->class_ref = cls;
-            fa->field_index = static_cast<std::uint32_t>(idx);
-            fa->type = cls->fields[idx].type;
-            fa->children.push_back(std::move(obj_ir));
-            return fa;
+        if (find_field(cls, field_ast.text, path, ambiguous)) {
+            return build_field_chain(std::move(obj_ir), cls, path,
+                                      /*subobj_after_first=*/true, n);
         }
         if (ambiguous) {
             emit_ambiguous_member(n, *cls, field_ast.text);
@@ -1219,6 +1830,83 @@ private:
         // call. We don't model first-class function references in IR
         // yet; defer.
         return placeholder(n, "member is not a data field");
+    }
+
+    IrNodePtr lower_subscript_expr(const Node& n) {
+        if (n.children.size() < 2) {
+            return placeholder(n, "subscript missing parts");
+        }
+        IrNodePtr base = lower_expr(*n.children[0]);
+        IrNodePtr idx  = to_rvalue(lower_expr(*n.children[1]));
+        if (!base || !idx) return placeholder(n, "subscript: child didn't lower");
+        if (!base->type) return placeholder(n, "subscript: base has no type");
+        TypePtr elem_type;
+        if (base->type->kind == TypeKind::Array) {
+            elem_type = base->type->array.elem;
+        } else if (base->type->kind == TypeKind::Pointer) {
+            elem_type = base->type->pointee;
+            // Pointer indexing needs the pointer's rvalue (the
+            // address) — the FieldAccess-like array form keeps the
+            // base as an lvalue.
+            base = to_rvalue(std::move(base));
+        } else {
+            return placeholder(n, "subscript: base is not array or pointer");
+        }
+        auto out = make_node(IrKind::Subscript, n);
+        out->type = elem_type;
+        out->children.push_back(std::move(base));
+        out->children.push_back(std::move(idx));
+        return out;
+    }
+
+    IrNodePtr lower_new_expr(const Node& n) {
+        if (n.children.empty()) return placeholder(n, "new missing type");
+        const Node& type_n = *n.children[0];
+        // Array form `new T[N]` — type_n is `ArrayType(T, N)`. The
+        // result type is `Pointer(T)` (decayed), and N rides along as
+        // a child expression so the count can in principle be
+        // computed at runtime. V1 only sees literal counts because
+        // `lower_type` already required that for the type form.
+        if (type_n.kind == NodeKind::ArrayType) {
+            if (type_n.children.size() < 2) {
+                return placeholder(n, "array new missing element type or count");
+            }
+            TypePtr elem = lower_type(*type_n.children[0]);
+            if (!elem) return placeholder(n, "array new: elem didn't lower");
+            auto count = to_rvalue(lower_expr(*type_n.children[1]));
+            if (!count) return placeholder(n, "array new: count didn't lower");
+            auto out = make_node(IrKind::New, n);
+            out->type = module_->types.pointer_to(elem);
+            if (elem->kind == TypeKind::Struct) {
+                out->class_ref = elem->class_def;
+            }
+            out->children.push_back(std::move(count));
+            return out;
+        }
+        TypePtr pointee = lower_type(type_n);
+        if (!pointee) return placeholder(n, "new: type didn't lower");
+        // V1: ctor args / init lists are ignored. A class with a user
+        // ctor would normally run it here; tree-interp's IR doesn't
+        // model ctors yet, so the cell starts default-initialised.
+        auto out = make_node(IrKind::New, n);
+        out->type = module_->types.pointer_to(pointee);
+        if (pointee->kind == TypeKind::Struct) {
+            out->class_ref = pointee->class_def;
+        }
+        return out;
+    }
+
+    IrNodePtr lower_delete_expr(const Node& n) {
+        if (n.children.empty()) return placeholder(n, "delete missing operand");
+        auto ptr = to_rvalue(lower_expr(*n.children[0]));
+        auto out = make_node(IrKind::Delete, n);
+        out->type = module_->types.void_t();
+        // `int_value == 1` flags array form; the interp side reads
+        // it to walk the per-element dtors and to consult the heap
+        // pool's element-count side table.
+        out->int_value = n.is_pack ? 1 : 0;
+        out->children.push_back(std::move(ptr));
+        return out;
     }
 
     void emit_ambiguous_member(const Node& src, const Class& cls,
@@ -1287,13 +1975,37 @@ private:
             }
             if (!method) return placeholder(n, "method not found");
 
+            // A prvalue receiver (`make().foo()`) needs an addressable
+            // identity for the synthesized `this` arg. Materialise it
+            // first; the temp's dtor fires at scope exit.
+            obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+
+            // With the nested-subobject layout, an inherited method
+            // expects `this` to point at its OWNING class's subobject
+            // inside the derived storage. Compute the path from `cls`
+            // to the owning class and chain FieldAccess nodes onto
+            // `obj_ir` before taking its address.
+            Class* owning = method->owning_class
+                                 ? method->owning_class : cls;
+            TypePtr addr_pointee = module_->types.struct_of(owning);
+            if (owning != cls) {
+                std::vector<std::size_t> sub_path;
+                bool sub_ambig = false;
+                if (path_to_subobject(cls, owning, sub_path, sub_ambig)
+                    && !sub_path.empty()) {
+                    obj_ir = build_field_chain(std::move(obj_ir), cls,
+                                                sub_path,
+                                                /*subobj_after_first=*/true,
+                                                callee);
+                }
+            }
+
             // Synthesise `this` argument as `AddrOf(obj)`. The object
             // must be an lvalue for AddrOf to make sense — in idiomatic
             // C++ `obj.m()` always has an lvalue receiver here.
             auto addr = make_node(IrKind::UnaryOp, callee);
             addr->un_op = UnOp::AddrOf;
-            addr->type = module_->types.pointer_to(
-                module_->types.struct_of(cls));
+            addr->type = module_->types.pointer_to(addr_pointee);
             addr->children.push_back(std::move(obj_ir));
 
             // Virtual methods dispatch at runtime: emit VirtualCall.
@@ -1394,6 +2106,16 @@ private:
                               || (expr->kind == IrKind::UnaryOp
                                    && expr->un_op == UnOp::Deref);
         if (!is_lv) return expr;
+        // Array-to-pointer decay: an array lvalue used in an
+        // rvalue context becomes a pointer to its first element
+        // (`T[N]` → `T*` per [conv.array]). We emit `&arr[0]`
+        // explicitly so the existing Subscript / AddrOf paths cover
+        // every downstream interpretation. `sizeof(arr)` would
+        // need a separate non-decaying read path, which we don't
+        // model yet.
+        if (expr->type && expr->type->kind == TypeKind::Array) {
+            return decay_array_to_pointer(std::move(expr));
+        }
         auto wrap = std::make_unique<IrNode>();
         wrap->kind = IrKind::LValueToRValue;
         wrap->start_loc = expr->start_loc;
@@ -1403,11 +2125,49 @@ private:
         return wrap;
     }
 
+    IrNodePtr decay_array_to_pointer(IrNodePtr arr_lvalue) {
+        TypePtr elem = arr_lvalue->type->array.elem;
+        if (!elem) return arr_lvalue;
+        const Node* src = arr_lvalue->ast_back;
+        auto fake_src_holder = (const Node*)nullptr;
+        if (!src) src = fake_src_holder;
+        // make_node demands a Node&; reuse the array lvalue's
+        // source location when present, else fall back to a
+        // best-effort default by reusing the existing node's loc.
+        SourceLocation loc = arr_lvalue->start_loc;
+
+        auto zero = std::make_unique<IrNode>();
+        zero->kind = IrKind::IntConst;
+        zero->int_value = 0;
+        zero->type = module_->types.int_t(32, true);
+        zero->start_loc = loc;
+        zero->ast_back = src;
+
+        auto sub = std::make_unique<IrNode>();
+        sub->kind = IrKind::Subscript;
+        sub->type = elem;
+        sub->start_loc = loc;
+        sub->ast_back = src;
+        sub->children.push_back(std::move(arr_lvalue));
+        sub->children.push_back(std::move(zero));
+
+        auto addr = std::make_unique<IrNode>();
+        addr->kind = IrKind::UnaryOp;
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(elem);
+        addr->start_loc = loc;
+        addr->ast_back = src;
+        addr->children.push_back(std::move(sub));
+        return addr;
+    }
+
     // Reference binding: produce the `Value*` the reference cell will
     // store. If the source is an lvalue, take its address. If the
-    // source is already a reference-typed rvalue (e.g. a call
-    // returning `T&`, or another reference variable being copied as a
-    // reference), keep it — the payload is already `Value*`.
+    // source is a prvalue, materialise it into a hidden temp (so
+    // `T&& r = expr;` / `const T& r = expr;` give the reference real
+    // storage to bind to). If the source is already a reference-
+    // typed rvalue (e.g. a call returning `T&`), keep it — the
+    // payload is already `Value*`.
     IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src) {
         if (!expr) return expr;
         const bool is_lv = is_lvalue_kind(expr->kind)
@@ -1420,8 +2180,73 @@ private:
             addr->children.push_back(std::move(expr));
             return addr;
         }
-        // Already a reference-valued rvalue — leave it.
-        return expr;
+        // Reference-valued rvalue (e.g. Call returning `T&`) carries
+        // a `Value*` payload already — bind it directly.
+        if (expr->type
+            && expr->type->kind == TypeKind::Reference) {
+            return expr;
+        }
+        // Prvalue of an addressable type — materialise it.
+        TypePtr underlying = ref_type ? ref_type->pointee : expr->type;
+        if (!underlying) return expr;  // nothing to bind to, fall through
+        auto mat = make_materialize(std::move(expr), underlying, src);
+        auto addr = make_node(IrKind::UnaryOp, src);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = ref_type;
+        addr->children.push_back(std::move(mat));
+        return addr;
+    }
+
+    // If `expr` is a class-typed prvalue (not already an lvalue and
+    // not already a Materialize / Deref-via-pointer), wrap it in a
+    // Materialize so it has an addressable identity. Non-class
+    // prvalues fall through unchanged — int prvalues are fine to
+    // store in a Value with primitive payload, and they aren't used
+    // as the receiver of member access in C++.
+    IrNodePtr materialize_if_class_prvalue(IrNodePtr expr, const Node& src) {
+        if (!expr || !expr->type) return expr;
+        if (expr->type->kind != TypeKind::Struct) return expr;
+        if (is_lvalue_kind(expr->kind)) return expr;
+        if (expr->kind == IrKind::UnaryOp
+            && expr->un_op == UnOp::Deref) return expr;
+        TypePtr underlying = expr->type;
+        return make_materialize(std::move(expr), underlying, src);
+    }
+
+    // Build a `Materialize(rvalue)` node backed by a freshly-
+    // allocated temp Variable in the current function's locals.
+    // Class-typed temps are registered with `block_locals_` so the
+    // scope-exit cleanup tail emits their dtor in the usual reverse
+    // order. The temp's lifetime extends until the end of the
+    // enclosing block — slightly longer than the standard
+    // full-expression rule, but the difference only matters when a
+    // reference is bound to the temp (in which case the standard
+    // already extends the lifetime to match the reference), so this
+    // covers the cases that actually matter for V1.
+    IrNodePtr make_materialize(IrNodePtr rvalue, TypePtr underlying,
+                               const Node& src) {
+        if (!current_fn_ || !rvalue || !underlying) return rvalue;
+        auto var = std::make_unique<Variable>();
+        std::string nm = "__tmp_";
+        nm.append(std::to_string(temp_counter_++));
+        var->name = st_.intern(nm);
+        var->type = underlying;
+        var->start_loc = src.start_loc;
+        var->ast_back = &src;
+        Variable* var_ptr = var.get();
+        current_fn_->locals.push_back(std::move(var));
+
+        if (underlying->kind == TypeKind::Struct
+            && underlying->class_def
+            && !block_locals_.empty()) {
+            block_locals_.back().push_back(var_ptr);
+        }
+
+        auto mat = make_node(IrKind::Materialize, src);
+        mat->var_ref = var_ptr;
+        mat->type = underlying;
+        mat->children.push_back(std::move(rvalue));
+        return mat;
     }
 
     static bool map_bin_op(PunctuatorId p, BinOp& out) {
@@ -1488,6 +2313,29 @@ private:
         Class* owning;
     };
     std::vector<BodyJob> pending_bodies_;
+
+    // Per-Block stacks of destructible locals — one frame per
+    // enclosing block being lowered. `lower_block` pushes an empty
+    // frame on entry, pops on exit and appends scope-exit dtor calls.
+    // `lower_var_decl` registers class-typed locals into the topmost
+    // frame. `lower_return` walks the whole stack innermost-first to
+    // emit dtor calls for every live local before the actual return.
+    std::vector<std::vector<Variable*>> block_locals_;
+
+    // Parallel stack of "loop boundaries" — `block_locals_.size()`
+    // captured the moment a loop body started lowering. Used by
+    // `lower_break` / `lower_continue` to dtor only the frames sitting
+    // inside the current loop body (everything from `loop_frames_.back()`
+    // up to and including the top), leaving outer scopes untouched —
+    // those get cleaned by the loop's own end-of-block / Return
+    // cleanup once flow propagates that far.
+    std::vector<std::size_t> loop_frames_;
+
+    // Bumped each time `make_materialize` synthesises a temp Variable.
+    // Per-function counter so temp names like `__tmp_3` are unique
+    // within a function; collisions across functions are fine since
+    // names are diagnostic-only at this point.
+    std::size_t temp_counter_ = 0;
 };
 
 }  // namespace

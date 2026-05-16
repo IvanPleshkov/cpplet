@@ -23,6 +23,22 @@ public:
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::New)) return {};
         const Node* ty = peek(p, i, 1);
+        // `new T[N]` where T is a class-name folds the wrong way:
+        // subscript-expr eats `T[N]` before new-expr sees it. Detect
+        // that pattern and reinterpret the SubscriptExpr's halves as
+        // (ArrayType(T, N)) — the same shape `new int[N]` produces
+        // directly via the BracketGroup branch below.
+        if (ty && ty->kind == NodeKind::SubscriptExpr
+            && ty->children.size() == 2
+            && is_type_kind(ty->children[0]->kind)) {
+            auto& sub = p.children[index_alive_offset(p, i, 1)];
+            auto arr = fresh(NodeKind::ArrayType, *sub, *sub);
+            arr->children.push_back(std::move(sub->children[0]));
+            arr->children.push_back(std::move(sub->children[1]));
+            auto rep = fresh(NodeKind::NewExpr, *k, *sub);
+            rep->children.push_back(std::move(arr));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        }
         if (!ty || !is_type_kind(ty->kind)) return {};
 
         const Node* third = peek(p, i, 2);

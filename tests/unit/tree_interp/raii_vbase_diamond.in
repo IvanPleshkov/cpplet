@@ -1,0 +1,47 @@
+// Diamond with shared virtual base. Most-derived rule: V is
+// destroyed exactly once when D goes out of scope, despite being
+// reachable through both B1 and B2. The base-subobject dtors ~B1 and
+// ~B2 do NOT call ~V — they fire as subobject dtors. Only D's
+// scope-exit emits the trailing ~V.
+//
+// In the nested-subobject layout each class's dtor uses its OWN
+// pointer field (not the shared vbase's), since vbase-field access
+// from a non-most-derived's body would have to bridge across
+// subobjects (a real C++ ABI uses vbase pointers; we don't model
+// those yet). The shared `count` is observed via the D-level
+// pointers — each base subobject just stores its own copy.
+
+struct V {
+    int* pv;
+    ~V() { *pv = *pv + 1; }
+};
+
+struct B1 : virtual V {
+    int* p1;
+    ~B1() { *p1 = *p1 + 10; }
+};
+
+struct B2 : virtual V {
+    int* p2;
+    ~B2() { *p2 = *p2 + 100; }
+};
+
+struct D : B1, B2 {
+    int* pd;
+    ~D() { *pd = *pd + 1000; }
+};
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    {
+        D d;
+        d.pd = pp;
+        d.p1 = pp;
+        d.p2 = pp;
+        d.pv = pp;
+    }
+    // ~D (+1000), then ~B2 subobject (+100), then ~B1 subobject (+10),
+    // then ~V (+1, once). Total 1111.
+    return count;
+}

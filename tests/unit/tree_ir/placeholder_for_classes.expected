@@ -1,7 +1,8 @@
 (Module
   (Class Point
     (Field x (Int 32 signed))
-    (Field y (Int 32 signed)))
+    (Field y (Int 32 signed))
+    (Methods ~Point))
   (Function sum_xy
     (Returns (Int 32 signed))
     (Param x (Int 32 signed))
@@ -21,12 +22,26 @@
       (Block
         (VarDecl p
           (Placeholder "unsupported expression kind" @10:15))
-        (Return
-          (Call sum_xy
-            (LValueToRValue
-              (FieldAccess Point.x
-                (VarRef p)))
-            (LValueToRValue
-              (FieldAccess Point.y
-                (VarRef p))))))))
+        (Block
+          (ExprStmt
+            (Call ~Point
+              (UnaryOp AddrOf
+                (VarRef p))))
+          (Return
+            (Call sum_xy
+              (LValueToRValue
+                (FieldAccess Point.x
+                  (VarRef p)))
+              (LValueToRValue
+                (FieldAccess Point.y
+                  (VarRef p))))))
+        (ExprStmt
+          (Call ~Point
+            (UnaryOp AddrOf
+              (VarRef p)))))))
+  (Function Point::~Point
+    (Returns (Void))
+    (Param this (Pointer (Struct Point)))
+    (Body
+      (Block)))
   (Entry main))

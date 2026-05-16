@@ -3,14 +3,25 @@
     (Methods ~A)
     (Vtable A::~A))
   (Class B
+    (Field A (Struct A))
     (Methods ~A ~B)
     (Vtable B::~B))
   (Function A::~A virtual
     (Returns (Void))
-    (Param this (Pointer (Struct A))))
+    (Param this (Pointer (Struct A)))
+    (Body
+      (Block)))
   (Function B::~B virtual
     (Returns (Void))
-    (Param this (Pointer (Struct B))))
+    (Param this (Pointer (Struct B)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~A
+            (UnaryOp AddrOf
+              (FieldAccess B.A
+                (UnaryOp Deref
+                  (VarRef this)))))))))
   (Function main
     (Returns (Int 32 signed))
     (Body

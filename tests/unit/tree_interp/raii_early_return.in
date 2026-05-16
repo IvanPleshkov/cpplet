@@ -1,0 +1,33 @@
+// Early `return` must dtor every live local — including ones from
+// outer scopes — in reverse construction order. We count from two
+// functions: one that returns from a nested point with TWO live
+// trackers, one that returns normally with ONE.
+
+struct Tracker {
+    int* counter;
+    ~Tracker() { *counter = *counter + 1; }
+};
+
+int run_early(int* count) {
+    Tracker t1;
+    t1.counter = count;
+    Tracker t2;
+    t2.counter = count;
+    return 1;            // both t2 and t1 should be dtor'd → +2
+}
+
+int run_normal(int* count) {
+    Tracker t1;
+    t1.counter = count;
+    return 0;            // only t1 → +1
+}
+
+int main() {
+    int count_early = 0;
+    int* pe = &count_early;
+    run_early(pe);
+    int count_normal = 0;
+    int* pn = &count_normal;
+    run_normal(pn);
+    return count_early * 10 + count_normal;   // expect 21
+}

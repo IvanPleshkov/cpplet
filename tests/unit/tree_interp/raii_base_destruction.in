@@ -1,0 +1,22 @@
+// Derived destructor flow: user body, then own member dtors, then
+// each direct non-virtual base dtor in reverse declaration order.
+// Here `~Derived` (+100) runs first; then the implicit append calls
+// base `~Base` (+1).
+
+struct Base {
+    int* p;
+    ~Base() { *p = *p + 1; }
+};
+struct Derived : Base {
+    ~Derived() { *p = *p + 100; }
+};
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    {
+        Derived d;
+        d.p = pp;
+    }
+    return count;
+}

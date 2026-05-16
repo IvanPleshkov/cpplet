@@ -1,0 +1,17 @@
+// Heap-allocated array is a contiguous Value block, so pointer
+// arithmetic (`p + n`, `++p`) walks elements exactly as for stack
+// C-arrays. Common iteration pattern with begin/end.
+
+int main() {
+    int* p = new int[5];
+    p[0] = 1; p[1] = 2; p[2] = 3; p[3] = 4; p[4] = 5;
+    int* q = p;
+    int* end = p + 5;
+    int sum = 0;
+    while (q < end) {
+        sum = sum + *q;
+        ++q;
+    }
+    delete[] p;
+    return sum;
+}

@@ -1,0 +1,12 @@
+// Array-to-pointer decay in a pointer initialiser: `int* p = a;`
+// converts the array lvalue to `&a[0]`. Subsequent `p[i]` indexing
+// then walks the same flat storage.
+
+int main() {
+    int a[3];
+    a[0] = 7;
+    a[1] = 11;
+    a[2] = 13;
+    int* p = a;
+    return p[0] + p[1] + p[2];
+}

@@ -1,0 +1,23 @@
+// Single virtual-inheritance chain. `B : virtual V`. When a stack
+// local of type B goes out of scope, B is most-derived, so its
+// virtual base V's destructor fires exactly once after ~B.
+
+struct V {
+    int* p;
+    ~V() { *p = *p + 1; }
+};
+
+struct B : virtual V {
+    ~B() { *p = *p + 10; }
+};
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    {
+        B b;
+        b.p = pp;
+    }
+    // ~B body (+10) → vbase ~V (+1) → 11
+    return count;
+}

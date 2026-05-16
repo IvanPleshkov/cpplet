@@ -1,0 +1,32 @@
+// Polymorphic delete via a non-first base pointer used to be broken
+// in the flat layout: `B*` pointed at the root of D's storage, and
+// `~B`'s body indexed B's fields by B-static offsets, hitting A's
+// slots instead. The nested-subobject layout puts each base in its
+// own slot Value, and the FieldAccess interp translates static-class
+// indices to the dynamic class's path at run-time, so `delete b`
+// now fires `~D → ~B (subobject) → ~A (subobject)` correctly even
+// when the static type is the second base.
+
+struct A {
+    int x;
+    virtual ~A() { }
+};
+struct B {
+    int* pb;
+    virtual ~B() { *pb = *pb + 10; }
+};
+struct D : A, B {
+    ~D() { *pb = *pb + 100; }
+};
+
+int main() {
+    int count = 0;
+    int* pp = &count;
+    D* d = new D;
+    d->pb = pp;
+    B* b = d;
+    delete b;
+    // ~D (+100), then base ~B subobject (+10), then ~A subobject
+    // (trivial). Total 110.
+    return count;
+}

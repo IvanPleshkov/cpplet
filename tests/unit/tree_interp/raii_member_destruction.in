@@ -1,0 +1,25 @@
+// A class's destructor implicitly destroys its class-typed members in
+// reverse declaration order. `Outer` has a user-written body (+10) and
+// one Tracker member (+1) — together +11 per Outer instance.
+
+struct Tracker {
+    int* counter;
+    ~Tracker() { *counter = *counter + 1; }
+};
+
+struct Outer {
+    Tracker inner;
+    int* counter;
+    ~Outer() { *counter = *counter + 10; }
+};
+
+int main() {
+    int count = 0;
+    int* p = &count;
+    {
+        Outer o;
+        o.inner.counter = p;
+        o.counter = p;
+    }
+    return count;
+}
