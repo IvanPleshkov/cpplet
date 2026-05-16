@@ -1,0 +1,59 @@
+#include "ir/constexpr_eval.h"
+
+#include "diagnostics/diagnostics.h"
+#include "ir/ir.h"
+
+#include <cstdint>
+#include <exception>
+#include <string>
+#include <variant>
+
+namespace ir {
+
+namespace {
+
+// Coerce any numeric / bool Value into a bool the same way the
+// interpreter does — duplicated here to keep this module free of
+// backend-internal symbols.
+bool value_to_bool(const Value& v) {
+    if (auto* b = std::get_if<bool>(&v.payload))         return *b;
+    if (auto* i = std::get_if<std::int64_t>(&v.payload)) return *i != 0;
+    if (auto* f = std::get_if<double>(&v.payload))       return *f != 0.0;
+    return false;
+}
+
+DiagnosticLocation loc_of(const StaticAssert& sa) {
+    DiagnosticLocation loc;
+    loc.line   = static_cast<std::uint32_t>(sa.loc.line);
+    loc.column = static_cast<std::uint32_t>(sa.loc.column);
+    return loc;
+}
+
+}  // namespace
+
+void evaluate_static_asserts(Module& module, Backend& backend,
+                              Diagnostics& diag) {
+    for (const StaticAssert& sa : module.static_asserts) {
+        if (!sa.cond) {
+            diag.error(loc_of(sa),
+                "static_assert: condition expression missing from IR");
+            continue;
+        }
+        try {
+            Value v = backend.evaluate_expr(*sa.cond);
+            if (value_to_bool(v)) continue;
+            std::string msg = "static_assert failed";
+            if (!sa.message.empty()) {
+                msg += ": ";
+                msg.append(sa.message.data(), sa.message.size());
+            }
+            diag.error(loc_of(sa), std::move(msg));
+        } catch (const std::exception& e) {
+            std::string msg = "static_assert could not be evaluated: ";
+            msg += e.what();
+            diag.error(loc_of(sa), std::move(msg));
+        }
+    }
+}
+
+}  // namespace ir

@@ -4,6 +4,7 @@
 #include "ir/ir.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -60,12 +61,28 @@ public:
         //   B:  collect free functions + methods into Functions
         //   C:  lower function bodies
         collect_classes(root);
+        // Template instances live in the InstanceRegistry, not under
+        // root. Walk their substituted subtrees so generated
+        // ClassDecls / FuncDefs get IR alongside source-level ones.
+        for (const auto& inst : reg_.entries()) {
+            if (inst && !inst->pruned && inst->tree) {
+                collect_classes(*inst->tree);
+            }
+        }
         resolve_class_bases();
         flatten_class_fields(root);
-        collect_functions(root);   // populates each class's own methods
+        collect_functions(root);
+        for (const auto& inst : reg_.entries()) {
+            if (inst && !inst->pruned && inst->tree) {
+                collect_functions(*inst->tree);
+            }
+        }
         flatten_class_methods();   // inherits methods from bases — must
                                    // run AFTER collect_functions
         lower_bodies();
+        // Static asserts last: their conditions may reference
+        // functions / classes the earlier phases just populated.
+        collect_static_asserts(root, &st_.root());
         for (const auto& f : module_->functions) {
             if (f && f->name == "main" && !f->owning_class) {
                 module_->entry = f.get();
@@ -290,6 +307,53 @@ private:
     }
 
     // =========================================================================
+    // Phase D — static_assert collection (after bodies are lowered so
+    // the conditions can reference fully-lowered functions / classes).
+    // =========================================================================
+
+    void collect_static_asserts(const Node& n, Scope* scope) {
+        switch (n.kind) {
+            case NodeKind::Root:
+                for (const auto& c : n.children) {
+                    if (c) collect_static_asserts(*c, &st_.root());
+                }
+                return;
+            case NodeKind::NamespaceBody:
+                for (const auto& c : n.children) {
+                    if (c) collect_static_asserts(*c, scope);
+                }
+                return;
+            case NodeKind::NamespaceDecl: {
+                if (n.children.size() < 2 || !n.children[1]) return;
+                Scope* ns = st_.scope_for(&n);
+                collect_static_asserts(*n.children[1], ns ? ns : scope);
+                return;
+            }
+            case NodeKind::StaticAssertDecl: {
+                if (n.children.empty() || !n.children[0]) return;
+                StaticAssert sa;
+                sa.loc = n.start_loc;
+                sa.ast_back = &n;
+                // Set the lookup scope so the expression's NameRefs
+                // (constexpr-function calls, etc.) resolve correctly.
+                Scope* saved = current_scope_;
+                current_scope_ = scope;
+                sa.cond = to_rvalue(lower_expr(*n.children[0]));
+                current_scope_ = saved;
+                // Optional message — second child, a StringLit.
+                if (n.children.size() >= 2 && n.children[1]
+                    && n.children[1]->kind == NodeKind::StringLit) {
+                    sa.message = n.children[1]->text;
+                }
+                module_->static_asserts.push_back(std::move(sa));
+                return;
+            }
+            default:
+                return;
+        }
+    }
+
+    // =========================================================================
     // Phase C — bodies
     // =========================================================================
 
@@ -381,8 +445,62 @@ private:
                 if (it == class_ast_to_ir_.end()) return nullptr;
                 return a.struct_of(it->second);
             }
+            case NodeKind::TemplateId: {
+                // Constant-folded TemplateId post fold_template_arg_constants
+                // looks like `TemplateId(NameRef Buf, TemplateArgList(IntegerLit 7))`.
+                // Build the canonical spelling `Buf<7>` and match it to
+                // the instance ir::Class collected from the registry.
+                std::string canonical;
+                if (!canonicalize_template_id(t, canonical)) return nullptr;
+                for (const auto& cls : module_->classes) {
+                    if (cls && cls->name == canonical) {
+                        return a.struct_of(cls.get());
+                    }
+                }
+                return nullptr;
+            }
             default:
                 return nullptr;
+        }
+    }
+
+    // Build a canonical "Name<arg, arg, …>" string for a TemplateId
+    // whose args have already been folded to literals (or NameRef
+    // type-name leaves). Returns false on a shape we don't recognise.
+    bool canonicalize_template_id(const Node& tid, std::string& out) {
+        if (tid.children.size() < 2) return false;
+        const Node& head = *tid.children[0];
+        if (head.kind == NodeKind::NameRef) {
+            out.append(head.text.data(), head.text.size());
+        } else {
+            return false;
+        }
+        out.push_back('<');
+        const Node& args = *tid.children[1];
+        if (args.kind != NodeKind::TemplateArgList) return false;
+        for (std::size_t i = 0; i < args.children.size(); ++i) {
+            if (i > 0) out.append(", ");
+            if (!spell_arg(*args.children[i], out)) return false;
+        }
+        out.push_back('>');
+        return true;
+    }
+
+    bool spell_arg(const Node& a, std::string& out) {
+        switch (a.kind) {
+            case NodeKind::IntegerLit:
+                out += std::to_string(a.int_value);
+                return true;
+            case NodeKind::BoolLit:
+                out += (a.int_value != 0) ? "true" : "false";
+                return true;
+            case NodeKind::NameRef:
+                out.append(a.text.data(), a.text.size());
+                return true;
+            case NodeKind::TemplateId:
+                return canonicalize_template_id(a, out);
+            default:
+                return false;
         }
     }
 
@@ -545,8 +663,11 @@ private:
                 return out;
             }
             case NodeKind::BoolLit: {
+                // BoolLit's truth value is carried in keyword_id
+                // (True / False) — int_value is unused at the parser
+                // side. Reading int_value here would always yield 0.
                 auto out = make_node(IrKind::BoolConst, n);
-                out->bool_value = (n.int_value != 0);
+                out->bool_value = (n.keyword_id == KeywordId::True);
                 out->type = module_->types.bool_t();
                 return out;
             }

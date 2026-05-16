@@ -18,6 +18,7 @@ public:
     void compile_module(const Module& m) override;
     Value evaluate(const Function& fn,
                    const std::vector<Value>& args) override;
+    Value evaluate_expr(const IrNode& expr) override;
 
 private:
     const Module* module_ = nullptr;

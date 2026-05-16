@@ -194,13 +194,83 @@ the infrastructure changes Module / Class / Value shape.
 - Coroutines (way later)
 
 ### Phase N — Constexpr hooks
-❌ not started
+🟡 in progress
 
-Wire `Backend::evaluate` into the rest of the compiler:
-- `static_assert(expr)` evaluation
-- NTTP arithmetic at template-arg substitution
-- `if constexpr` branch dropping
-- `consteval` enforcement
+**v1 (`static_assert`) — ✅ done.**
+- [src/ir/ir.h](../src/ir/ir.h): `StaticAssert` struct + `Module`
+  vector. `Backend::evaluate_expr(IrNode&)` — new pure-virtual for
+  standalone expression eval.
+- [src/ir/lower.cpp](../src/ir/lower.cpp): new Phase-D sweep
+  collects `StaticAssertDecl` at root + namespace scope, lowers
+  cond + captures optional message. Runs after bodies so cond can
+  call already-lowered functions.
+- [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp):
+  `evaluate_expr` opens an empty frame and calls `rvalue()` —
+  literally reuses the same interpreter, no separate eval engine.
+- [src/ir/constexpr_eval.h](../src/ir/constexpr_eval.h),
+  [.cpp](../src/ir/constexpr_eval.cpp): `evaluate_static_asserts`
+  pass walks `Module::static_asserts`, hands each cond to the
+  backend, emits diagnostic on false / on evaluation failure.
+- [src/compiler.cpp](../src/compiler.cpp): pass runs after lowering
+  in both `--dump-tree-ir` and `--execute`. `--execute` short-
+  circuits to exit 1 if compile-time asserts fail.
+- Tests under `tests/unit/tree_interp/`: `static_assert_pass`
+  (literals + function calls in cond), `static_assert_fail`
+  (diagnostic surfaces). 523/523 (release + debug-with-asserts).
+- **Second milestone**: TreeInterp now plays both roles —
+  compile-time evaluator AND runtime executor — exactly as the
+  unified-backend architecture predicted.
+
+**v2 (NTTP arithmetic) — ✅ done.**
+- [src/semantics/fold_constants.h](../src/semantics/fold_constants.h),
+  [.cpp](../src/semantics/fold_constants.cpp): standalone AST
+  folder for literals + arithmetic / comparison / logical / bitwise
+  / unary on literal operands. `fold_template_arg_constants` walks
+  TemplateArgList nodes and replaces non-literal args with their
+  folded literal form.
+- Wired BEFORE `instantiate_all` in every compile pipeline so the
+  instantiator sees concrete-int args. `Buf<3+4>` becomes
+  `Buf<7>`; structurally-different but value-equal sites share
+  the same instance.
+- Lowering extended to walk `InstanceRegistry::entries()` —
+  instances live there, not in the AST root, so the previous
+  collect_classes / collect_functions missed them.
+- New `lower_type` case for `TemplateId`: canonicalises to the
+  instance's spelling (`Buf<7>`) and looks up the matching
+  ir::Class by name.
+- **Limitation**: function calls in NTTP cond aren't yet folded —
+  AST folder can't call functions, and the IR-based path needs a
+  pipeline reorder (chicken-and-egg with instantiation order).
+  Tracked as v2.5.
+
+**v3 (`if constexpr`) — ✅ done.**
+- Parser ([src/parser/rules/if_stmt.cpp](../src/parser/rules/if_stmt.cpp)):
+  the previously-silent `constexpr` keyword now tags the IfStmt
+  via `keyword_id == Constexpr`.
+- [src/semantics/fold_constants.cpp](../src/semantics/fold_constants.cpp):
+  new `evaluate_if_constexpr` pass walks the AST; for every
+  tagged IfStmt it folds the condition (via `try_fold_constant`)
+  and splices the chosen branch into the parent's children slot,
+  dropping the other entirely. Empty Block when the false branch
+  has no `else`.
+- Wired AFTER `instantiate_all` in every compile pipeline so
+  conds depending on template params have been substituted by
+  the time we evaluate them.
+- Dead branches never reach the interpreter — verified via the
+  `if_constexpr` golden where the dropped branch calls a
+  declaration-only `never_defined()` that would otherwise crash
+  the run.
+- **Side fix**: `BoolLit`'s truth value lives in `keyword_id`
+  (True / False), not `int_value` — both the AST folder and IR
+  lowering now read the right field.
+
+**v2.5 (NTTP function-call folding) — ❌ not started.**
+Needs the IR-based eval path during instantiation. Requires
+breaking the current "lower-runs-after-instantiate" ordering.
+
+**v4 (`consteval`) — ❌ not started.**
+Enforce that every call to a `consteval` function is constant-
+evaluatable. Builds on v1/v2/v3 machinery.
 
 ### Phase ∞ — WASM backend
 ❌ not started

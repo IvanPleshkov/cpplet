@@ -31,7 +31,7 @@
               (VarRef x))))
         (VarDecl b
           (UnaryOp LogicalNot
-            (BoolConst false)))
+            (BoolConst true)))
         (Return
           (LValueToRValue
             (VarRef neg))))))

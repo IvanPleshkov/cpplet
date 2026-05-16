@@ -276,10 +276,23 @@ struct Function {
     const ::Node* ast_back = nullptr;
 };
 
+// A single `static_assert(cond, "msg")` at top-level or inside a
+// namespace. The condition is fully lowered IR; the constexpr pass
+// hands it to a Backend's evaluate_expr() to materialise its value.
+struct StaticAssert {
+    IrNodePtr        cond;
+    std::string_view message;        // empty when the source omitted it
+    SourceLocation   loc{};
+    const ::Node*    ast_back = nullptr;
+};
+
 struct Module {
     std::vector<std::unique_ptr<Function>>  functions;
     std::vector<std::unique_ptr<Class>>     classes;
     std::vector<std::unique_ptr<GlobalVar>> globals;
+    // Compile-time assertions to be checked by the constexpr pass.
+    // Populated by lowering; consumed by `evaluate_static_asserts`.
+    std::vector<StaticAssert>               static_asserts;
     // Resolved `main`, if present. Backends use this as the entry
     // point for `--execute` mode.
     Function* entry = nullptr;
@@ -308,6 +321,14 @@ public:
     // node — backends should be conservative and never crash.
     virtual Value evaluate(const Function& fn,
                            const std::vector<Value>& args) = 0;
+
+    // Standalone expression evaluation. Used by the constexpr engine
+    // (static_assert, future NTTP arithmetic / `if constexpr`) to
+    // materialise the value of an expression without wrapping it in
+    // a synthetic Function. Backends interpret in an empty
+    // function-frame; only side-effect-free, locals-free expressions
+    // are meaningful here.
+    virtual Value evaluate_expr(const IrNode& expr) = 0;
 };
 
 }  // namespace ir

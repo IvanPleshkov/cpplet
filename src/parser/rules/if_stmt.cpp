@@ -24,11 +24,13 @@ public:
         const Node* cond = peek(p, i, 1);
         if (!is_kw(k, KeywordId::If)) return {};
         if (!cond) return {};
-        // `if constexpr (cond) …` (C++17) — absorb the `constexpr`
-        // keyword silently. We don't model "constexpr-if" semantics
-        // separately at parse time; downstream sees an ordinary IfStmt.
+        // `if constexpr (cond) …` (C++17). Tag the resulting IfStmt
+        // via `keyword_id = Constexpr` so the constexpr eval pass
+        // can find it and drop the dead branch after substitution.
         std::size_t cond_off = 1;
+        bool is_constexpr = false;
         if (is_kw(cond, KeywordId::Constexpr)) {
+            is_constexpr = true;
             cond = peek(p, i, 2);
             if (!cond) return {};
             cond_off = 2;
@@ -103,6 +105,7 @@ public:
         const std::size_t end_idx = (else_idx == SIZE_MAX)
             ? then_idx : else_idx;
         auto rep = fresh(NodeKind::IfStmt, *k, *peek(p, end_idx));
+        if (is_constexpr) rep->keyword_id = KeywordId::Constexpr;
         // ParenExpr → single child = cond_expr at index 0.
         // ParenGroup init form → child 0 = init-stmt, child 1 = cond.
         const std::size_t cond_idx = i + cond_off;

@@ -1,0 +1,22 @@
+// Static dispatch via `if constexpr`. Each call to dispatch() picks a
+// branch at compile time — without `if constexpr`, the dead branch's
+// call to `never_defined` (declaration only, no body) would reach the
+// interpreter and fail at runtime. With the dead-branch drop, the
+// program runs cleanly and returns 7.
+
+int never_defined(int);
+
+int main() {
+    int total = 0;
+    if constexpr (1 + 1 == 2) {
+        total = total + 3;
+    } else {
+        total = never_defined(0);
+    }
+    if constexpr (1 == 2) {
+        total = never_defined(0);
+    } else {
+        total = total + 4;
+    }
+    return total;
+}

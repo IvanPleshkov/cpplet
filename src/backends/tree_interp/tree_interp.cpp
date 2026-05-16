@@ -71,6 +71,21 @@ public:
 
     Value call(const Function& fn, const std::vector<Value>& args);
 
+    // Evaluate a standalone expression in an empty function frame.
+    // Used by the constexpr engine (static_assert et al.) so callers
+    // don't need to synthesise a wrapper Function per expression.
+    Value eval_standalone(const IrNode& expr) {
+        frames_.push_back({});
+        try {
+            Value v = rvalue(expr);
+            frames_.pop_back();
+            return v;
+        } catch (...) {
+            frames_.pop_back();
+            throw;
+        }
+    }
+
 private:
     const Module& module_;
     std::vector<Frame> frames_;
@@ -383,6 +398,14 @@ Value TreeInterpBackend::evaluate(const Function& fn,
     }
     Interpreter interp(*module_);
     return interp.call(fn, args);
+}
+
+Value TreeInterpBackend::evaluate_expr(const IrNode& expr) {
+    if (!module_) {
+        throw std::runtime_error("tree-interp: compile_module not called");
+    }
+    Interpreter interp(*module_);
+    return interp.eval_standalone(expr);
 }
 
 }  // namespace ir

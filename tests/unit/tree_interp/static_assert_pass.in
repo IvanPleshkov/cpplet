@@ -1,0 +1,13 @@
+// Compile-time assertions that should silently succeed. Includes
+// arithmetic, comparisons, and a call to a regular function (which
+// the interpreter evaluates at compile time — no constexpr keyword
+// needed on this side of the wire).
+
+int square(int x) { return x * x; }
+
+static_assert(1 + 2 == 3, "addition");
+static_assert(2 * 21 == 42);
+static_assert(square(5) == 25, "square");
+static_assert(square(7) == 49);
+
+int main() { return 0; }

@@ -1,0 +1,16 @@
+// NTTP whose template-arg is a folded arithmetic expression. The
+// constant-folder turns `3 + 4` into `IntegerLit 7` BEFORE instance
+// instantiation, so the same `Buf<7>` is reused across call sites
+// with structurally different (but value-equal) arg expressions.
+
+template<int N>
+struct Buf {
+    int size_is() const { return N; }
+};
+
+int main() {
+    Buf<3 + 4>     a;
+    Buf<14 / 2>    b;
+    Buf<2 * 3 + 1> c;
+    return a.size_is() + b.size_is() + c.size_is();
+}

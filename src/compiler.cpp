@@ -8,6 +8,7 @@
 #include "semantics/abbreviated_templates.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/derive_comparison_ops.h"
+#include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
@@ -19,6 +20,7 @@
 #include "semantics/validate_designated_inits.h"
 
 #include "backends/tree_interp/tree_interp.h"
+#include "ir/constexpr_eval.h"
 #include "ir/dump.h"
 #include "ir/ir.h"
 #include "ir/lower.h"
@@ -646,7 +648,9 @@ int Compiler::dump_instantiations() {
     mark_dependent_names(st, *root);
 
     InstanceRegistry registry;
+    semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    semantics::evaluate_if_constexpr(*root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
@@ -693,7 +697,9 @@ int Compiler::dump_instance_symbols() {
     mark_dependent_names(st, *root);
 
     InstanceRegistry registry;
+    semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    semantics::evaluate_if_constexpr(*root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
@@ -737,12 +743,22 @@ int Compiler::dump_tree_ir() {
     mark_dependent_names(st, *root);
 
     InstanceRegistry registry;
+    semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    semantics::evaluate_if_constexpr(*root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
 
     auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
+    // Static-asserts are part of the IR contract — evaluate here too
+    // so `--dump-tree-ir` surfaces compile-time failures before
+    // printing.
+    {
+        ir::TreeInterpBackend backend;
+        backend.compile_module(*module);
+        ir::evaluate_static_asserts(*module, backend, diagnostics_);
+    }
     ir::dump_module(std::cout, *module);
 
     diagnostics_.emit_to(std::cerr);
@@ -783,7 +799,9 @@ int Compiler::execute() {
     mark_dependent_names(st, *root);
 
     InstanceRegistry registry;
+    semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    semantics::evaluate_if_constexpr(*root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
@@ -797,6 +815,13 @@ int Compiler::execute() {
 
     ir::TreeInterpBackend backend;
     backend.compile_module(*module);
+    // Compile-time checks first — abort the run if any static_assert
+    // fails so we don't pretend the program compiled cleanly.
+    ir::evaluate_static_asserts(*module, backend, diagnostics_);
+    if (diagnostics_.has_errors()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
     try {
         ir::Value result = backend.evaluate(*module->entry, {});
         // For now we only meaningfully execute programs that return
