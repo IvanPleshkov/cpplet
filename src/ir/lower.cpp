@@ -1215,6 +1215,8 @@ private:
             case NodeKind::ContinueStmt: out = lower_continue(n); break;
             case NodeKind::ExprStmt:     out = lower_expr_stmt(n); break;
             case NodeKind::VarDecl:      out = lower_var_decl(n); break;
+            case NodeKind::StructuredBindingDecl:
+                out = lower_structured_binding_decl(n); break;
             default:
                 out = placeholder(n, "unsupported statement kind");
                 break;
@@ -1473,6 +1475,210 @@ private:
             block_locals_.back().push_back(v_ptr);
         }
         return out;
+    }
+
+    // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
+    // produced IR is a Block:
+    //   1. A hidden `__sb_N` local of the initializer's type — copies
+    //      the source value (or binds it as a reference when the
+    //      binding-decl uses `auto&` / `const auto&`).
+    //   2. One reference-typed local per binding name. Each is
+    //      initialised with `AddrOf(FieldAccess(__sb, i))` for class
+    //      sources or `AddrOf(Subscript(__sb, i))` for array sources,
+    //      so reading / writing the binding flows through to the
+    //      element. Bindings stay references uniformly; the source-
+    //      level `auto` vs `auto&` distinction is captured by what
+    //      `__sb` holds (copy vs reference).
+    IrNodePtr lower_structured_binding_decl(const Node& n) {
+        if (n.children.size() < 3) {
+            return placeholder(n, "structured-binding: missing parts");
+        }
+        const Node& type_spec = *n.children[0];
+        const Node& bracket = *n.children[1];
+        const Node& init_ast = *n.children[2];
+        if (bracket.kind != NodeKind::BracketGroup) {
+            return placeholder(n, "structured-binding: bracket missing");
+        }
+
+        // Lower the initializer. For `auto&` / `const auto&` the
+        // synthesized `__sb` binds as a reference; for plain `auto`
+        // it copies. We detect the reference form by walking the
+        // type spec for a ReferenceType wrapper.
+        IrNodePtr init_ir = lower_expr(init_ast);
+        if (!init_ir) {
+            return placeholder(n, "structured-binding: init didn't lower");
+        }
+        bool wants_ref = type_spec_has_reference(type_spec);
+        TypePtr src_type = init_ir->type;
+        if (!src_type) {
+            return placeholder(n, "structured-binding: init has no type");
+        }
+        // Resolve the source's class (for aggregate decomposition)
+        // or its element type (for array decomposition).
+        Class* src_class = nullptr;
+        TypePtr array_elem;
+        std::uint32_t array_size = 0;
+        if (src_type->kind == TypeKind::Struct) {
+            src_class = src_type->class_def;
+        } else if (src_type->kind == TypeKind::Array) {
+            array_elem = src_type->array.elem;
+            array_size = src_type->array.size;
+            // Arrays aren't value-copyable in cpplet's runtime model
+            // (`to_rvalue` decays them to pointers). Force the
+            // hidden `__sb` to bind by reference so its storage
+            // stays array-shaped and Subscript indexes through it
+            // directly. The user-level `auto` vs `auto&` distinction
+            // is invisible here — bindings still alias the source.
+            wants_ref = true;
+        } else {
+            return placeholder(n, "structured-binding: source isn't a "
+                                   "class aggregate or built-in array");
+        }
+
+        auto wrap_block = make_node(IrKind::Block, n);
+
+        // Build the hidden `__sb` local.
+        std::string sb_name = "__sb_";
+        sb_name.append(std::to_string(temp_counter_++));
+        auto sb_var = std::make_unique<Variable>();
+        sb_var->name = st_.intern(sb_name);
+        sb_var->type = wants_ref
+                            ? module_->types.reference_to(src_type)
+                            : src_type;
+        sb_var->start_loc = n.start_loc;
+        sb_var->ast_back = &n;
+        Variable* sb_ptr = sb_var.get();
+        current_fn_->locals.push_back(std::move(sb_var));
+        // Stack-class temps get their dtor run at scope exit — same
+        // path the regular `lower_var_decl` walks for class locals.
+        if (!wants_ref
+            && sb_ptr->type
+            && sb_ptr->type->kind == TypeKind::Struct
+            && sb_ptr->type->class_def
+            && !block_locals_.empty()) {
+            block_locals_.back().push_back(sb_ptr);
+        }
+
+        // `VarDecl(__sb) = bind/copy of init`.
+        auto sb_decl = make_node(IrKind::VarDecl, n);
+        sb_decl->var_ref = sb_ptr;
+        sb_decl->children.push_back(wants_ref
+            ? bind_ref(std::move(init_ir), sb_ptr->type, n)
+            : to_rvalue(std::move(init_ir)));
+        wrap_block->children.push_back(std::move(sb_decl));
+
+        // For class sources, locate the own-field slots in the
+        // class's complete layout — bindings address each in order.
+        std::vector<std::size_t> own_slots;
+        if (src_class) {
+            for (std::size_t k = 0; k < src_class->fields.size(); ++k) {
+                if (src_class->field_origin[k] == src_class) {
+                    own_slots.push_back(k);
+                }
+            }
+        }
+
+        // Iterate binding names and emit a reference-typed local per
+        // position. Each binding's Declaration carries the field's
+        // type via `synthesized_type` (set by scope-builder).
+        std::size_t bind_idx = 0;
+        for (const auto& c : bracket.children) {
+            if (!c || c->kind != NodeKind::NameRef) continue;
+            // Find the binding's Declaration in scope so we can
+            // register the IR Variable in `var_map_` keyed by it.
+            Declaration* decl = nullptr;
+            if (current_scope_) {
+                const auto* hit = current_scope_->find_direct(c->text);
+                if (hit) {
+                    for (Declaration* d : *hit) {
+                        if (d->ast_node == &n) { decl = d; break; }
+                    }
+                }
+            }
+            // Element type comes from the source: own-field type for
+            // class, element type for array.
+            TypePtr elem_type;
+            if (src_class) {
+                if (bind_idx < own_slots.size()) {
+                    elem_type = src_class->fields[own_slots[bind_idx]].type;
+                }
+            } else if (array_elem) {
+                if (bind_idx < array_size) elem_type = array_elem;
+            }
+            if (!elem_type) {
+                ++bind_idx;
+                continue;
+            }
+            TypePtr ref_type = module_->types.reference_to(elem_type);
+
+            auto bvar = std::make_unique<Variable>();
+            bvar->name = c->text;
+            bvar->type = ref_type;
+            bvar->start_loc = c->start_loc;
+            bvar->ast_back = &n;
+            Variable* bvar_ptr = bvar.get();
+            current_fn_->locals.push_back(std::move(bvar));
+            if (decl) var_map_[decl] = bvar_ptr;
+
+            // Build `AddrOf(<element-lvalue>)` for the binding's
+            // initialiser. Class: FieldAccess on __sb's deref; array:
+            // Subscript. The IR-level type on the VarRef matches the
+            // shape the interpreter will see after `place_of` auto-
+            // derefs a reference — Subscript / FieldAccess branch on
+            // this static type to pick the right access path.
+            auto sb_ref = make_node(IrKind::VarRef, n);
+            sb_ref->var_ref = sb_ptr;
+            TypePtr ref_static_type = sb_ptr->type;
+            if (ref_static_type
+                && ref_static_type->kind == TypeKind::Reference
+                && ref_static_type->pointee) {
+                ref_static_type = ref_static_type->pointee;
+            }
+            sb_ref->type = ref_static_type;
+
+            IrNodePtr element;
+            if (src_class) {
+                auto fa = make_node(IrKind::FieldAccess, n);
+                fa->class_ref = src_class;
+                fa->field_index = static_cast<std::uint32_t>(
+                    own_slots[bind_idx]);
+                fa->type = elem_type;
+                fa->children.push_back(std::move(sb_ref));
+                element = std::move(fa);
+            } else {
+                auto sub = make_node(IrKind::Subscript, n);
+                sub->type = elem_type;
+                sub->children.push_back(std::move(sb_ref));
+                auto idx = make_node(IrKind::IntConst, n);
+                idx->type = module_->types.int_t(32, true);
+                idx->int_value = static_cast<std::int64_t>(bind_idx);
+                sub->children.push_back(std::move(idx));
+                element = std::move(sub);
+            }
+            auto addr = make_node(IrKind::UnaryOp, n);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = ref_type;
+            addr->children.push_back(std::move(element));
+
+            auto bdecl = make_node(IrKind::VarDecl, n);
+            bdecl->var_ref = bvar_ptr;
+            bdecl->children.push_back(std::move(addr));
+            wrap_block->children.push_back(std::move(bdecl));
+
+            ++bind_idx;
+        }
+        return wrap_block;
+    }
+
+    // True iff `type_spec` has a `ReferenceType` wrapper anywhere
+    // along the chain (`auto&`, `auto&&`, `const auto&`).
+    static bool type_spec_has_reference(const Node& t) {
+        if (t.kind == NodeKind::ReferenceType) return true;
+        if (t.kind == NodeKind::QualifiedType
+            && !t.children.empty()) {
+            return type_spec_has_reference(*t.children[0]);
+        }
+        return false;
     }
 
     IrNodePtr lower_expr(const Node& n) {

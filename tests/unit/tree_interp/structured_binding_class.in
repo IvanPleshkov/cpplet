@@ -1,0 +1,13 @@
+// `auto [a, b] = p` over a class aggregate copies `p` into a
+// hidden `__sb` local and binds each name to one of `__sb`'s own
+// fields. Bindings are modelled as references at the IR level —
+// the source-level `auto` vs `auto&` distinction only affects
+// whether `__sb` itself is a copy or a reference to the source.
+
+struct Point { int x; int y; };
+
+int main() {
+    Point p; p.x = 5; p.y = 7;
+    auto [a, b] = p;
+    return a + b;
+}

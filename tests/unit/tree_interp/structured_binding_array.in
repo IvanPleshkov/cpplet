@@ -1,0 +1,13 @@
+// `auto [a, b, c] = arr` over a built-in array binds each name
+// positionally to `__sb[i]`. Array sources always bind `__sb` as a
+// reference internally (the runtime model doesn't value-copy
+// arrays — `to_rvalue` decays them to pointers), but the bindings
+// still alias the source elements exactly like for class
+// aggregates.
+
+int main() {
+    int arr[3];
+    arr[0] = 1; arr[1] = 2; arr[2] = 3;
+    auto [a, b, c] = arr;
+    return a + b + c;
+}

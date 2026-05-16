@@ -1,0 +1,12 @@
+// `auto& [a, b] = p` binds the hidden `__sb` as a reference to `p`,
+// so writes through the bindings flow back to the original. After
+// `a = 100;` we expect `p.x` to be 100 and `a + b == 107`.
+
+struct Point { int x; int y; };
+
+int main() {
+    Point p; p.x = 5; p.y = 7;
+    auto& [a, b] = p;
+    a = 100;
+    return a + b;
+}
