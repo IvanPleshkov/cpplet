@@ -110,6 +110,11 @@ private:
                     collect_classes(*n.children[1]);
                 }
                 return;
+            case NodeKind::DeclModifierList:
+                // Recurse into the wrapped declaration. The wrapped
+                // Decl is the last non-TokenKw child.
+                if (const Node* w = wrapped_decl(n)) collect_classes(*w);
+                return;
             case NodeKind::ClassDecl: {
                 if (n.children.empty()) return;
                 const Node& name_n = *n.children[0];
@@ -234,6 +239,17 @@ private:
                     collect_functions(*n.children[1]);
                 }
                 return;
+            case NodeKind::DeclModifierList:
+                if (const Node* w = wrapped_decl(n)) {
+                    DeclMods mods = collect_mods(n);
+                    if (w->kind == NodeKind::FuncDef
+                        || w->kind == NodeKind::FuncDecl) {
+                        collect_one_function(*w, nullptr, mods);
+                    } else {
+                        collect_functions(*w);
+                    }
+                }
+                return;
             case NodeKind::ClassDecl: {
                 auto it = class_ast_to_ir_.find(&n);
                 if (it == class_ast_to_ir_.end()) return;
@@ -242,23 +258,71 @@ private:
                 if (!body) return;
                 for (const auto& c : body->children) {
                     if (!c) continue;
-                    if (c->kind == NodeKind::FuncDef
-                        || c->kind == NodeKind::FuncDecl) {
-                        collect_one_function(*c, cls);
+                    if (c->kind == NodeKind::DeclModifierList) {
+                        if (const Node* w = wrapped_decl(*c)) {
+                            DeclMods mods = collect_mods(*c);
+                            if (w->kind == NodeKind::FuncDef
+                                || w->kind == NodeKind::FuncDecl) {
+                                collect_one_function(*w, cls, mods);
+                            }
+                        }
+                    } else if (c->kind == NodeKind::FuncDef
+                               || c->kind == NodeKind::FuncDecl) {
+                        collect_one_function(*c, cls, {});
                     }
                 }
                 return;
             }
             case NodeKind::FuncDef:
             case NodeKind::FuncDecl:
-                collect_one_function(n, nullptr);
+                collect_one_function(n, nullptr, {});
                 return;
             default:
                 return;
         }
     }
 
-    void collect_one_function(const Node& fn_ast, Class* owning) {
+    // Modifiers a function's DeclModifierList wrapper can carry. Only
+    // the ones IR currently models are tracked; others are absorbed
+    // silently so adding new modifiers doesn't break the lower.
+    struct DeclMods {
+        bool is_constexpr = false;
+        bool is_consteval = false;
+        bool is_inline = false;
+        bool is_virtual = false;
+    };
+
+    DeclMods collect_mods(const Node& dml) {
+        DeclMods m;
+        for (const auto& c : dml.children) {
+            if (!c) continue;
+            if (c->kind != NodeKind::TokenKw) continue;
+            switch (c->keyword_id) {
+                case KeywordId::Constexpr: m.is_constexpr = true; break;
+                case KeywordId::Consteval: m.is_consteval = true; break;
+                case KeywordId::Inline:    m.is_inline    = true; break;
+                case KeywordId::Virtual:   m.is_virtual   = true; break;
+                default: break;
+            }
+        }
+        return m;
+    }
+
+    // Last non-TokenKw child of a DeclModifierList — the actual
+    // wrapped declaration (FuncDef / ClassDecl / etc.). ChildList
+    // doesn't expose reverse iterators, so scan from the back via
+    // index.
+    static const Node* wrapped_decl(const Node& dml) {
+        const std::size_t n = dml.children.size();
+        for (std::size_t i = n; i > 0; --i) {
+            const auto& c = dml.children[i - 1];
+            if (!c) continue;
+            if (c->kind != NodeKind::TokenKw) return c.get();
+        }
+        return nullptr;
+    }
+
+    void collect_one_function(const Node& fn_ast, Class* owning, DeclMods mods) {
         if (fn_ast.children.size() < 3) return;
         const Node& name_n = *fn_ast.children[1];
         if (name_n.kind != NodeKind::NameRef) return;   // operators / qual: defer
@@ -266,6 +330,10 @@ private:
         auto fn = std::make_unique<Function>();
         fn->name = name_n.text;
         fn->return_type = lower_type(*fn_ast.children[0]);
+        fn->is_constexpr = mods.is_constexpr;
+        fn->is_consteval = mods.is_consteval;
+        fn->is_inline    = mods.is_inline;
+        fn->is_virtual   = mods.is_virtual;
         fn->start_loc = fn_ast.start_loc;
         fn->ast_back = &fn_ast;
         fn->owning_class = owning;
@@ -1025,7 +1093,14 @@ private:
                 module_->types.struct_of(cls));
             addr->children.push_back(std::move(obj_ir));
 
-            auto out = make_node(IrKind::Call, n);
+            // Virtual methods dispatch at runtime: emit VirtualCall.
+            // The static `method` ride-alongs only for return-type +
+            // method-name; the interpreter walks the receiver's
+            // dynamic class to pick the actual override.
+            const IrKind call_kind = method->is_virtual
+                ? IrKind::VirtualCall
+                : IrKind::Call;
+            auto out = make_node(call_kind, n);
             out->callee = method;
             out->type = method->return_type;
             out->children.push_back(std::move(addr));

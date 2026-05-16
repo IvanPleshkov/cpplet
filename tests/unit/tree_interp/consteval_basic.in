@@ -1,0 +1,14 @@
+// consteval forces every call to be folded at compile time. The
+// `sq(3)` and `factorial(5)` calls become IntegerLit before
+// runtime; main's body never actually executes them.
+
+consteval int sq(int x) { return x * x; }
+
+consteval int factorial(int n) {
+    if (n <= 1) return 1;
+    return n * factorial(n - 1);
+}
+
+int main() {
+    return sq(3) + factorial(5);   // 9 + 120 = 129
+}

@@ -1,0 +1,21 @@
+// Phase 5d — dynamic dispatch on a virtual method. test_via_ptr
+// takes an Animal* but the actual object is a Dog; calling
+// a->sound() routes through VirtualCall and dispatches to Dog's
+// override (42) rather than Animal's base version (0).
+
+struct Animal {
+    virtual int sound() const { return 0; }
+};
+
+struct Dog : Animal {
+    int sound() const { return 42; }
+};
+
+int test_via_ptr(Animal* a) {
+    return a->sound();
+}
+
+int main() {
+    Dog d;
+    return test_via_ptr(&d);
+}

@@ -1,0 +1,19 @@
+// Function calls in NTTP cond: AST folder can't crack these, but the
+// second-wave backend-aware fold compiles + JITs them via the same
+// TreeInterpBackend already used for runtime execution. Nested calls
+// fall out naturally — the interpreter just walks the call graph.
+
+int helper() { return 3; }
+int compute() { return helper() * helper() + 1; }   // → 10
+
+template<int N>
+struct Buf {
+    int size_is() const { return N; }
+};
+
+int main() {
+    Buf<compute()>          a;   // 10
+    Buf<helper() + 2 * 4>   b;   // 11
+    Buf<compute() + helper()> c; // 13
+    return a.size_is() + b.size_is() + c.size_is();
+}

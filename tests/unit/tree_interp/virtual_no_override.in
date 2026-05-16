@@ -1,0 +1,15 @@
+// Derived doesn't override the virtual — dispatch falls back to the
+// inherited base implementation.
+
+struct Animal {
+    virtual int sound() const { return 7; }
+};
+
+struct Cat : Animal { };   // no override
+
+int sound_of(Animal* a) { return a->sound(); }
+
+int main() {
+    Cat c;
+    return sound_of(&c);
+}

@@ -1,8 +1,15 @@
 #include "semantics/fold_constants.h"
 
+#include "diagnostics/diagnostics.h"
+#include "ir/ir.h"
+#include "semantics/declaration.h"
+
 #include <cstdint>
+#include <exception>
 #include <memory>
+#include <string>
 #include <utility>
+#include <variant>
 
 namespace semantics {
 
@@ -158,6 +165,29 @@ NodePtr try_fold_constant(const Node& expr) {
     return nullptr;
 }
 
+void fold_noexcept_operator(Node& n) {
+    // Replace each NoexceptExpr child in place with BoolLit true.
+    // The conservative answer matches the absence of throw-tracking
+    // in our IR / interpreter. (make_bool_lit lives in the anon
+    // namespace above; inline the construction here.)
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        auto& slot = n.children[i];
+        if (!slot) continue;
+        if (slot->kind == NodeKind::NoexceptExpr) {
+            auto b = std::make_unique<Node>();
+            b->kind = NodeKind::BoolLit;
+            b->keyword_id = KeywordId::True;
+            b->int_value = 1;
+            b->start_loc = slot->start_loc;
+            b->end_loc = slot->end_loc;
+            slot = std::move(b);
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) fold_noexcept_operator(*c);
+    }
+}
+
 void fold_template_arg_constants(Node& n) {
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
@@ -220,6 +250,284 @@ void evaluate_if_constexpr(Node& n) {
     for (auto& c : n.children) {
         if (c) evaluate_if_constexpr(*c);
     }
+}
+
+// =============================================================================
+// Phase N v2.5 — backend-aware NTTP folding.
+//
+// Lowers AST expressions to a small standalone ir::IrNode (no locals,
+// no this-pointer) referencing functions already collected in the
+// existing Module, then asks Backend.evaluate_expr for the value.
+// Only handles the shapes that actually appear in NTTP cond context:
+// literals, arithmetic, comparisons, logical, unary, and direct calls
+// to free functions whose ir::Function is in `module`.
+// =============================================================================
+
+namespace {
+
+ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m);
+
+ir::Function* find_function_by_ast(ir::Module& m, const Node* fn_ast) {
+    if (!fn_ast) return nullptr;
+    for (const auto& f : m.functions) {
+        if (f && f->ast_back == fn_ast) return f.get();
+    }
+    return nullptr;
+}
+
+bool map_bin_op(PunctuatorId p, ir::BinOp& out) {
+    switch (p) {
+        case PunctuatorId::Plus:          out = ir::BinOp::Add; return true;
+        case PunctuatorId::Minus:         out = ir::BinOp::Sub; return true;
+        case PunctuatorId::Star:          out = ir::BinOp::Mul; return true;
+        case PunctuatorId::Slash:         out = ir::BinOp::Div; return true;
+        case PunctuatorId::Percent:       out = ir::BinOp::Mod; return true;
+        case PunctuatorId::Less:          out = ir::BinOp::Lt;  return true;
+        case PunctuatorId::LessEqual:     out = ir::BinOp::Le;  return true;
+        case PunctuatorId::Greater:       out = ir::BinOp::Gt;  return true;
+        case PunctuatorId::GreaterEqual:  out = ir::BinOp::Ge;  return true;
+        case PunctuatorId::Equal:         out = ir::BinOp::Eq;  return true;
+        case PunctuatorId::NotEqual:      out = ir::BinOp::Ne;  return true;
+        case PunctuatorId::LogicalAnd:    out = ir::BinOp::LogicalAnd; return true;
+        case PunctuatorId::LogicalOr:     out = ir::BinOp::LogicalOr;  return true;
+        case PunctuatorId::Amp:           out = ir::BinOp::BitAnd; return true;
+        case PunctuatorId::Pipe:          out = ir::BinOp::BitOr;  return true;
+        case PunctuatorId::Caret:         out = ir::BinOp::BitXor; return true;
+        case PunctuatorId::LeftShift:     out = ir::BinOp::BitShl; return true;
+        case PunctuatorId::RightShift:    out = ir::BinOp::BitShr; return true;
+        default: return false;
+    }
+}
+
+bool map_un_op(PunctuatorId p, bool postfix, ir::UnOp& out) {
+    if (postfix) return false;       // Post-inc/dec not constexpr-foldable
+    switch (p) {
+        case PunctuatorId::Minus:      out = ir::UnOp::Neg;         return true;
+        case PunctuatorId::Tilde:      out = ir::UnOp::BitNot;      return true;
+        case PunctuatorId::LogicalNot: out = ir::UnOp::LogicalNot;  return true;
+        default: return false;
+    }
+}
+
+ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m) {
+    switch (expr.kind) {
+        case NodeKind::IntegerLit: {
+            auto n = std::make_unique<ir::IrNode>();
+            n->kind = ir::IrKind::IntConst;
+            n->int_value = expr.int_value;
+            n->type = m.types.int_t(32, true);
+            n->start_loc = expr.start_loc;
+            return n;
+        }
+        case NodeKind::BoolLit: {
+            auto n = std::make_unique<ir::IrNode>();
+            n->kind = ir::IrKind::BoolConst;
+            n->bool_value = (expr.keyword_id == KeywordId::True);
+            n->type = m.types.bool_t();
+            n->start_loc = expr.start_loc;
+            return n;
+        }
+        case NodeKind::ParenExpr:
+            return expr.children.empty() ? nullptr
+                                          : lower_for_fold(*expr.children[0], m);
+        case NodeKind::BinaryOp: {
+            if (expr.children.size() != 2) return nullptr;
+            ir::BinOp op;
+            if (!map_bin_op(expr.punct_id, op)) return nullptr;
+            auto l = lower_for_fold(*expr.children[0], m);
+            auto r = lower_for_fold(*expr.children[1], m);
+            if (!l || !r) return nullptr;
+            auto n = std::make_unique<ir::IrNode>();
+            n->kind = ir::IrKind::BinaryOp;
+            n->bin_op = op;
+            n->start_loc = expr.start_loc;
+            switch (op) {
+                case ir::BinOp::Lt: case ir::BinOp::Le:
+                case ir::BinOp::Gt: case ir::BinOp::Ge:
+                case ir::BinOp::Eq: case ir::BinOp::Ne:
+                case ir::BinOp::LogicalAnd: case ir::BinOp::LogicalOr:
+                    n->type = m.types.bool_t(); break;
+                default:
+                    n->type = l->type; break;
+            }
+            n->children.push_back(std::move(l));
+            n->children.push_back(std::move(r));
+            return n;
+        }
+        case NodeKind::UnaryOp:
+        case NodeKind::PostfixUnaryOp: {
+            if (expr.children.empty()) return nullptr;
+            ir::UnOp op;
+            if (!map_un_op(expr.punct_id,
+                            expr.kind == NodeKind::PostfixUnaryOp, op)) {
+                return nullptr;
+            }
+            auto operand = lower_for_fold(*expr.children[0], m);
+            if (!operand) return nullptr;
+            auto n = std::make_unique<ir::IrNode>();
+            n->kind = ir::IrKind::UnaryOp;
+            n->un_op = op;
+            n->start_loc = expr.start_loc;
+            n->type = (op == ir::UnOp::LogicalNot) ? m.types.bool_t()
+                                                    : operand->type;
+            n->children.push_back(std::move(operand));
+            return n;
+        }
+        case NodeKind::CallExpr: {
+            if (expr.children.size() < 2) return nullptr;
+            const Node& callee = *expr.children[0];
+            if (callee.kind != NodeKind::NameRef
+                || !callee.resolved_decl
+                || !callee.resolved_decl->ast_node) return nullptr;
+            ir::Function* target =
+                find_function_by_ast(m, callee.resolved_decl->ast_node);
+            if (!target) return nullptr;
+            auto n = std::make_unique<ir::IrNode>();
+            n->kind = ir::IrKind::Call;
+            n->callee = target;
+            n->type = target->return_type;
+            n->start_loc = expr.start_loc;
+            const Node& args = *expr.children[1];
+            if (args.kind != NodeKind::ArgList) return nullptr;
+            for (const auto& a : args.children) {
+                if (!a) continue;
+                auto arg_ir = lower_for_fold(*a, m);
+                if (!arg_ir) return nullptr;
+                n->children.push_back(std::move(arg_ir));
+            }
+            return n;
+        }
+        default:
+            return nullptr;
+    }
+}
+
+NodePtr value_to_literal(const ir::Value& v, const Node& src) {
+    if (auto* i = std::get_if<std::int64_t>(&v.payload)) {
+        return make_int_lit(*i, src);
+    }
+    if (auto* b = std::get_if<bool>(&v.payload)) {
+        return make_bool_lit(*b, src);
+    }
+    return nullptr;
+}
+
+bool is_consteval_callee(const Node& call_expr, ir::Module& m) {
+    if (call_expr.children.empty()) return false;
+    const Node& callee = *call_expr.children[0];
+    if (callee.kind != NodeKind::NameRef) return false;
+    if (!callee.resolved_decl || !callee.resolved_decl->ast_node) return false;
+    ir::Function* fn =
+        find_function_by_ast(m, callee.resolved_decl->ast_node);
+    return fn && fn->is_consteval;
+}
+
+DiagnosticLocation loc_of_node(const Node& n) {
+    DiagnosticLocation loc;
+    loc.line   = static_cast<std::uint32_t>(n.start_loc.line);
+    loc.column = static_cast<std::uint32_t>(n.start_loc.column);
+    return loc;
+}
+
+NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
+                               ir::Backend& backend, Diagnostics& /*diag*/) {
+    auto ir_expr = lower_for_fold(expr, m);
+    if (!ir_expr) return nullptr;
+    try {
+        ir::Value v = backend.evaluate_expr(*ir_expr);
+        return value_to_literal(v, expr);
+    } catch (const std::exception&) {
+        // Evaluation hit a Placeholder, undefined function, etc.
+        // Leave the arg unfolded — caller falls back to the original
+        // (broken) instance path which surfaces the eventual error.
+        return nullptr;
+    }
+}
+
+}  // namespace
+
+bool fold_template_arg_constants_with_backend(Node& n,
+                                                ir::Module& module,
+                                                ir::Backend& backend,
+                                                Diagnostics& diag) {
+    bool changed = false;
+    if (n.kind == NodeKind::TemplateArgList) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            Node& arg = *n.children[i];
+            if (is_literal(arg)) continue;
+            // Cheap path first — pure-literal arithmetic.
+            if (auto folded = try_fold_constant(arg)) {
+                n.children[i] = std::move(folded);
+                changed = true;
+                continue;
+            }
+            // Backend path — lower the expression and execute.
+            if (auto folded = try_fold_via_backend(arg, module, backend, diag)) {
+                n.children[i] = std::move(folded);
+                changed = true;
+            }
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) {
+            if (fold_template_arg_constants_with_backend(
+                    *c, module, backend, diag)) {
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+namespace {
+
+// Recursive consteval calls inside a consteval function's body are
+// legitimate — the recursion bottoms out when the outer call gets
+// folded with a concrete argument. Skip walking into the bodies of
+// `consteval`-modified functions so we don't flag those inner calls
+// as "couldn't be evaluated".
+bool is_consteval_wrapper(const Node& n) {
+    if (n.kind != NodeKind::DeclModifierList) return false;
+    for (const auto& c : n.children) {
+        if (c && c->kind == NodeKind::TokenKw
+            && c->keyword_id == KeywordId::Consteval) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool enforce_consteval_calls(Node& n,
+                              ir::Module& module,
+                              ir::Backend& backend,
+                              Diagnostics& diag) {
+    if (is_consteval_wrapper(n)) return false;
+    bool changed = false;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        auto& slot = n.children[i];
+        if (!slot) continue;
+        // Try the consteval rewrite at this slot first. A successful
+        // fold replaces the CallExpr with a literal — recursion below
+        // then walks the literal harmlessly. Failed fold emits a
+        // diagnostic and leaves the call so downstream surfaces
+        // whatever it can.
+        if (slot->kind == NodeKind::CallExpr
+            && is_consteval_callee(*slot, module)) {
+            if (auto folded =
+                    try_fold_via_backend(*slot, module, backend, diag)) {
+                slot = std::move(folded);
+                changed = true;
+                continue;
+            }
+            diag.error(loc_of_node(*slot),
+                "consteval function call could not be evaluated at"
+                " compile time");
+        }
+        if (enforce_consteval_calls(*slot, module, backend, diag)) {
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 }  // namespace semantics

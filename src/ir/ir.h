@@ -146,6 +146,10 @@ enum class IrKind {
     GlobalRef,       // payload: global_ref (lvalue)
     FieldAccess,     // children: [object], payload: field_index (lvalue)
     Call,            // children: [args...], payload: callee
+    VirtualCall,     // children: [this_ptr, args...], payload: callee
+                     // (used only for static return-type + method name;
+                     // the actual function comes from the receiver's
+                     // dynamic class at evaluation time).
     Construct,       // children: [args...], payload: class_ref
     Convert,         // children: [expr]; `type` = target type
     LValueToRValue,  // children: [lvalue]; `type` = decayed value type
@@ -271,7 +275,13 @@ struct Function {
     IrNodePtr body;   // null = declaration only (extern)
     Class*    owning_class = nullptr;  // non-null for methods
     bool is_constexpr = false;
+    bool is_consteval = false;
     bool is_inline = false;
+    // C++ `virtual` modifier on the method's declaration. Carried to
+    // backends so member-call sites can route through dynamic dispatch
+    // instead of a static `Call`. Derived overrides retain the slot
+    // — virtual-call lookup walks the receiver's actual class.
+    bool is_virtual = false;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
 };

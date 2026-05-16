@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -1110,11 +1111,25 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                             if (inner_expr->keyword_id == KeywordId::False) {
                                 explicit_disabled = true;
                             }
+                        } else if (inner_expr) {
+                            // Non-literal: try the AST folder (handles
+                            // literal arithmetic / comparisons). Falls
+                            // through to "conservatively explicit" if
+                            // the cond doesn't fold (e.g. depends on a
+                            // function call — those need the
+                            // backend-aware path which runs much later
+                            // in the pipeline).
+                            if (auto folded =
+                                    semantics::try_fold_constant(*inner_expr)) {
+                                if (folded->kind == NodeKind::BoolLit
+                                    && folded->keyword_id == KeywordId::False) {
+                                    explicit_disabled = true;
+                                } else if (folded->kind == NodeKind::IntegerLit
+                                           && folded->int_value == 0) {
+                                    explicit_disabled = true;
+                                }
+                            }
                         }
-                        // Non-literal expressions need constexpr eval
-                        // (B6); we conservatively treat them as
-                        // `explicit(true)` since the user wrote the
-                        // keyword.
                     }
                     break;
                 }

@@ -14,9 +14,14 @@ estimates for the cpplet pace, not days of human-only work.
 
 ## Current state
 
-~21k lines of C++17. 77 parser rule files. 12 semantic modules.
-404 golden tests. Stress test (`tests/stress/graphlib.cpp`, 1112
-lines of C++) parses with zero loose tokens. Binary ~545 KB.
+~35k lines of C++17. 88 parser rule files. 20 semantic modules
+plus a Tree IR layer ([`src/ir/`](../src/ir/)) and a tree-walking
+backend ([`src/backends/tree_interp/`](../src/backends/tree_interp/)).
+530 golden tests. cpplet can `--execute` programs end-to-end
+(constexpr eval AND runtime execution route through the same
+backend). Stress test (`tests/stress/graphlib.cpp`, 1112 lines of
+C++) parses with zero loose tokens. Binary ~960 KB (debug-friendly
+flags; release O2 with no asserts smaller).
 
 ### What's done
 
@@ -52,9 +57,10 @@ lines of C++) parses with zero loose tokens. Binary ~545 KB.
   subscript, member access (`.` and `->`), `sizeof` expr/type,
   named casts (`static_cast<T>(x)` etc.), parenthesized cast.
 - ✅ Modifiers: `static`, `virtual`, `inline`, `extern`, `explicit`,
-  `friend`, `constexpr`, `consteval`, `constinit`, `mutable`
-  (parsed and recognised; `constexpr`/`consteval` semantics
-  deferred to B6).
+  `friend`, `constexpr`, `consteval`, `constinit`, `mutable`. All
+  parsed and recognised. `constexpr` / `consteval` semantics now
+  active through B6 (consteval calls forced to fold at compile
+  time; constexpr functions evaluatable via the same engine).
 
 #### Templates (slices 1-7 complete)
 
@@ -156,8 +162,8 @@ multi-session slice, **XL** = month-scale.
 | ❌ | B3 | **Coroutines** (`co_await`, `co_yield`, `co_return`) | L | Parser + state-machine lowering. Touches type system (promise types). |
 | 🟡 | B4 | **Concepts** (`concept`, `requires` clauses + expressions) | L | Language mechanism shipped across five tiers + tail-cleanup — detailed plan in [`concepts.md`](concepts.md). Tier 1: parser absorbs trailing `requires`-clauses (template head + declarator), scope-builder registers `ConceptDecl` as `DeclKind::Concept`, `Declaration::constraint_expr` threads the constraint into the picker. Tier 2: [`evaluate_constraint`](../src/semantics/constraint.cpp) handles bool-literal, `&&` / `\|\|` / `!`, and concept-id atoms; picker filters candidates whose constraint is unsatisfied (SFINAE-style). Tier 3: simple requirements inside `requires { … }` piggy-back on slice-6 `SubstitutionResult.ok`. Tier 4: type / nested requirements fully wired; compound requirements check expression well-formedness. Tier 5: CNF/DNF subsumption tie-break with `||`-aware distribution (concept-ids as opaque atoms keyed by `(name, args)`). Tail-cleanup: type-constrained template parameter (`template<C T>`) reclassified during scope-binding — `TemplateNonTypeParam` mutates into `TemplateTypeParam` and the implicit `C<T>` atom is conjoined with any user-written constraint via `Declaration::synthesized_constraint`. **Deferred:** abbreviated function templates `void f(C auto x)` (shares M5 `auto`-deduction machinery); compound-requirement's result-type-satisfies-concept check (needs B6 `infer_type` + synthetic requires-expr-parameter scope); strict standard subsumption with mapping-tagged atom identity (Tier 5.5). Tested with synthetic concepts only — std `<concepts>` lives under B4.5. |
 | ❌ | B4.5 | **Standard concept library** (`<concepts>`, `<type_traits>`) | L | The std layer on top of B4. Skeleton headers exist ([`std/concepts`](../std/concepts), [`std/type_traits`](../std/type_traits)) but both segfault on parse today. Needs: ~25 type-trait intrinsics from [`intrinsics.md`](intrinsics.md) (`__is_integral`, `__is_base_of`, `__is_constructible`, `__is_convertible_to`, …), each as a NodeKind + builtin evaluator; `declval<T>()` special-case (unevaluated `T&&`); parse-cleanliness across the full type_traits header (member-pointer partial specs, cv-propagation, `T C::*`, variadic `is_constructible<T, Args...>`, `T[N]` array specs). No new evaluator engine — B4's machinery handles it once the type-traits substrate parses. |
-| 🟡 | B5 | **Exceptions** (`try`/`catch`/`throw`/`noexcept` spec + operator) | M | Parse + scope-bind landed (`try`/`catch (T [name]) / catch (...)`, `throw expr` / `throw;` rethrow, function-try-block on free functions AND on ctors with mem-init-list; catch param registered in handler scope). Type matching (derived-to-base, cv rules) deferred with runtime. `noexcept(expr)` operator deferred with B6 constexpr. |
-| ❌ | B6 | **Constexpr evaluation** | L | AST-walking interpreter for `int`/`bool`/`char`/`double` constants, control flow, function calls. Unlocks `if constexpr`, `static_assert`, NTTP arithmetic. |
+| 🟡 | B5 | **Exceptions** (`try`/`catch`/`throw`/`noexcept` spec + operator) | M | Parse + scope-bind landed (`try`/`catch (T [name]) / catch (...)`, `throw expr` / `throw;` rethrow, function-try-block on free functions AND on ctors with mem-init-list; catch param registered in handler scope). Type matching (derived-to-base, cv rules) deferred with runtime. **`noexcept(expr)` operator** now folds via a pre-scope-builder AST pass ([`fold_noexcept_operator`](../src/semantics/fold_constants.cpp)) to a conservative `BoolLit true` — cpplet doesn't model runtime throwing, so "nothing throws" is the universal answer. Real throw-tracking is a future refinement when exception semantics get fleshed out. |
+| ✅ | B6 | **Constexpr evaluation** | L | Done via a unified Tree IR + `Backend.evaluate_expr` architecture rather than a standalone interpreter. Full plan / phase log in [`tree_ir.md`](tree_ir.md). The current [`TreeInterpBackend`](../src/backends/tree_interp/tree_interp.cpp) walks the IR with a `Place`-based lvalue model and serves BOTH `--execute` runtime AND every compile-time eval site: `static_assert` ([`evaluate_static_asserts`](../src/ir/constexpr_eval.cpp)), NTTP template-arg folding (AST-folder for literals + a second-wave backend pass for `CallExpr`-bearing args), `if constexpr` branch dropping ([`evaluate_if_constexpr`](../src/semantics/fold_constants.cpp)), and `consteval` enforcement ([`enforce_consteval_calls`](../src/semantics/fold_constants.cpp)). Folder covers `int` / `bool` / `char` / `float` / `double` constants, arithmetic / comparison / logical / bitwise / unary ops, free-function calls (with recursion). Same engine will plug into a future WASM/LLVM backend's JIT path. **Deferred:** classes / heap / exceptions in constexpr (lockstep with Phase 5+ IR coverage), full `decltype(auto)` value-category preservation, `consteval` enforcement for member-call sites. |
 | ❌ | B7 | **Codegen → WASM** | XL | Nothing today. README's stated goal. The biggest single piece left for any "real compiler" outcome. |
 
 ### Mid-size pieces
@@ -166,14 +172,14 @@ multi-session slice, **XL** = month-scale.
 |--|----|---------|------|-------|
 | ✅ | M1 | **Explicit / partial template specialization** (`template<> struct X<int>`, `template<T> struct X<T*>`) | M | Done across three phases. **Phase 1:** function-template partial ordering tie-break in pick_best (`is_more_specialized`, deduce.cpp). **Phase 2:** explicit specialisation for both class (`template<> struct Box<int>`) and function (`template<> int f<int>(int)`) templates. SymbolTable side-table `specializations_of()` keyed by primary Declaration. **Phase 3:** class partial specialisation (`template<T> struct Box<T*>`). `select_specialization` now uses `deduce_pattern` for partials and returns a `SpecMatch` with the deduced mapping. Most-specialised tie-break across competing partial specs via `patterns_more_specialized`. `materialize_one` applies the spec's own mapping to the spec body. Deferred: member specialisation, function-spec attachment when primary has multiple overloaded templates with same arity. |
 | ✅ | M2 | **Variadic templates / parameter packs** (`template<typename... Ts>`, `sizeof...(Ts)`, fold expressions) | L | Complete: parser, substitution, deduction, fold evaluation, mid-list packs. AST: `PackExpansion`, `SizeofPack`, `FoldExpr` + `is_pack` flag. `SubstitutionPackMap` threads through substitute / deduce / materialize_one / instantiate_on_demand. `materialize_one` pre-expands pack ParamDecls into N concrete ParamDecls with fresh identifiers (`args_0, args_1, …`); body references like `f(args...)` unfold to `f(args_0, args_1, args_2)`. `sizeof...(pack)` folds to IntegerLit. Fold expressions evaluate at substitution time — all four forms (unary right/left, binary right/left) expand into proper left/right-associative BinaryOp chains. Empty explicit `Foo<>` parses against variadic primaries. **Mid-list packs**: `template<T, ...Mid, U> f(T, Mid..., U)` and class partial specs `template<First, ...Mid, Last> struct X<First, Mid..., Last>` work via head/pack/tail split in deduce / build_mapping / select_specialization. |
-| ❌ | M3 | **`if constexpr`** | S (after B6) | One rule + integration with constexpr eval to drop the dead branch. |
+| ✅ | M3 | **`if constexpr`** | S | Parser marks the IfStmt with `keyword_id == Constexpr` ([`if-stmt`](../src/parser/rules/if_stmt.cpp)). A post-instantiate AST pass [`evaluate_if_constexpr`](../src/semantics/fold_constants.cpp) folds the condition via `try_fold_constant` and splices the chosen branch into the parent's children slot (empty Block when the false branch lacks an `else`). Dead branches never reach lowering or the interpreter — verified end-to-end with `if_constexpr` golden where the dropped branch calls a declaration-only function that would otherwise crash the run. Conds that don't fold (e.g. depend on a function call beyond the AST folder's reach) are left as ordinary IfStmts. |
 | 🟡 | M4 | **Structured bindings** (`auto [a, b] = ...`) | M | Parser + scope binding for the two common cases plus ref/const variants. Parser: `[const]? auto [&|&&]? [name1, name2, ...] = init ;`. All four variant prefixes (`auto`, `auto&`, `auto&&`, `const auto`, `const auto&`) accepted; the rule synthesises QualifiedType / ReferenceType wrappers in the Type slot for AST fidelity. New `StructuredBindingDecl` NodeKind. Scope-builder dispatches to `register_structured_binding`: infers init's type, then for arrays sets each binding's type to the element type, for class-aggregates walks the source ClassDecl's fields in declaration order (VarDecl / BitFieldDecl / FieldDecl). `Declaration::synthesized_type` owns the per-binding type slot so `type_slot_of` returns the right thing for downstream `infer_type` lookups. Bit-field members work as binding sources (each gets its underlying integral type). **Deferred:** tuple-like sources via `std::tuple_size` / `get<I>` (needs stdlib); reference-binding semantics aren't tracked (binding by-ref vs by-value behaves identically in our type-inference path). |
 | 🟡 | M5 | **`auto` deduction** | M | Narrow + extension + abbreviated function templates shipped. Narrow: var-decl initializer `auto x = init;` and function return `auto f() { return …; }`. Extension: qualifier variants (`auto&` / `const auto` / `const auto&`) via an auto-anchor walker that finds the bare `auto` inside `ReferenceType` / `QualifiedType` wrappers and splices the inferred type, preserving the surrounding shape; `decltype(auto)` (simplified — replaced wholesale by the inferred type, full value-category preservation deferred to B6); `template<auto N>` non-type template parameters; multiple-return-statement consistency via `types_equal`. **Abbreviated function templates** (`void f(auto x)` and `void f(Concept auto x)`): new `ConstrainedAutoType` NodeKind; a pre-scope-build [`abbreviate_function_templates`](../src/semantics/abbreviated_templates.cpp) pass rewrites every FuncDef/FuncDecl with `auto` params — synthesises `__auto_N` template parameters (names interned in SymbolTable for lifetime), replaces the type slots with dependent NameRefs, wraps the function in a TemplateDecl (or extends an existing one), and conjoins `Concept<__auto_N>` constraint atoms when an `auto` param was concept-prefixed. [`resolve_auto`](../src/semantics/resolve_auto.cpp) handles the var-decl and return-type sides. `infer_type` extended to handle BinaryOp / UnaryOp on built-in arithmetic operands when no operator overload is in play. **Deferred:** generic lambdas (`[](auto x){…}`) — parser parses cleanly today but the auto params aren't yet desugared into a templated `operator()`, which lives under B1 Tier 2 (closure-type synthesis); full C++ promotion ladder; reference-stripping of `auto T = ref;`. |
 | 🟡 | M6 | **Designated initializers** (`{.x = 1, .y = 2}`) | S-M | Parser shipped. New `DesignatedInit` NodeKind (children: NameRef field, Expr init). New `designated-init` rule recognises `[Dot, NameRef, =, Expr]` inside Block / InitList contexts; runs before `binary-op` so the `=` between field and value isn't claimed as BinaryOp(=). `is_expr_kind(DesignatedInit) = true` so init-list folds them as valid elements. Bonus fix: `init-list` rule used to partially-move-then-bail on validation failure, leaving null children behind — now validates first, moves second. **Deferred:** semantic match against struct fields (verify each .name resolves to a member, check order matches declaration order). |
 | ✅ | M7 | **Attributes** (`[[nodiscard]]`, `[[deprecated]]`, `[[maybe_unused]]`, `[[noreturn]]`, `[[likely]]`/`[[unlikely]]`, `[[fallthrough]]`) | S | Parser-only support, all positions. New `AttributeList` NodeKind. `attribute-list` rule folds nested `BracketGroup{BracketGroup{…}}` (the C++ `[[…]]` shape) into a single AttributeList preserving contents verbatim. Tier 1 positions: `decl-modifier` accepts AttributeList as a modifier-style prefix, so `[[nodiscard]] int f();`, `[[deprecated("…")]]`, mixed `[[…]] static int x;` and chained `[[a]][[b]]` all produce a clean `DeclModifierList` decoration. Tier 2 positions: (a) per-param attributes inside ParamList (`void f([[maybe_unused]] int x)`), with the param-loop and shape-detection both skipping leading AttributeList; (b) class-head (`class [[deprecated]] Foo {};`), via `block`'s class-head transparent-token list plus `class-decl` skipping AttributeList between the class-key and the name; (c) branch / loop attributes (`if (..) [[likely]] stmt`, `for (..) [[likely]] stmt`, also while / do / switch / else), absorbed by each stmt rule; (d) standalone statement attributes (`[[fallthrough]];`), accepted by `expr-stmt` as a stand-alone AttributeList element wrapped uniformly as ExprStmt. **Deferred:** per-attribute semantics (actual `nodiscard` discard warnings, `noreturn` flow analysis, `deprecated` use diagnostics, branch-prediction codegen hints) — a diagnostic-time / codegen concern, no parse-side blocker. |
 | 🟡 | M8 | **Two-phase lookup** (strict standard) | M | ADL done for free functions and operators. What remains: phase-1 pre-resolution of non-dependent names at template definition time, post-substitute re-lookup of QualifiedNames through template params (e.g. `T::value_type`), associated classes for hidden-friend ADL, base-class propagation, template-type-arg propagation. |
 | 🟡 | M9 | **Member initializer for non-static fields** (`class C { int x = 5; };`) | S | Parsing complete. Equals-init (`int x = 5;`) was already shaping into VarDecl inside ClassBody. Brace-init (`int z{42};`, `int z{};`) added via extending `init-list` to fire inside ClassBody / Block when prev = NameRef, prev-2 = Type, and var-decl now accepts `Type Name InitList ;`. Works at function-local scope too (`int x{5};` in main). **Deferred:** ctor synthesis that wires default initializers into the implicit constructor — runtime/codegen concern, no semantic blocker today since we don't synthesize ctors. |
-| ✅ | M10 | **`explicit operator T()`** | S | `Declaration::is_explicit` flag set by scope-builder when a DeclModifierList wraps a conversion operator with the `explicit` keyword. `user_defined_conversion` filters explicit-flagged declarations out of the implicit-conversion path, so `eat_int(foo)` no longer silently invokes `explicit operator int()`. Explicit-cast contexts (`static_cast<T>(obj)`) don't go through that rank and are unaffected. Also handles C++20 conditional `explicit(condition)` — `decl-modifier` rule absorbs the parenthesised expression; when it's a literal `true`/`false` it gates `is_explicit` accordingly. Non-literal conditions conservatively map to "explicit" (full evaluation needs B6 constexpr). |
+| ✅ | M10 | **`explicit operator T()`** | S | `Declaration::is_explicit` flag set by scope-builder when a DeclModifierList wraps a conversion operator with the `explicit` keyword. `user_defined_conversion` filters explicit-flagged declarations out of the implicit-conversion path, so `eat_int(foo)` no longer silently invokes `explicit operator int()`. Explicit-cast contexts (`static_cast<T>(obj)`) don't go through that rank and are unaffected. Also handles C++20 conditional `explicit(condition)` — `decl-modifier` rule absorbs the parenthesised expression; literal `true`/`false` directly gates `is_explicit`. **Non-literal conditions** now flow through [`try_fold_constant`](../src/semantics/fold_constants.cpp); literal-arithmetic / comparison / logical forms (`explicit(1+1==2)`, `explicit(sizeof(int)==4)` once `sizeof` lands, etc.) fold to a BoolLit and gate properly. Function-call conds still conservatively map to explicit (those need the late backend-aware folder, which runs after scope-build). |
 | ✅ | M10.5 | **`explicit` on single-arg constructors** + ctor-based implicit conversion | M | `user_defined_conversion` now has two paths: source-side `operator T()` (existing) and target-side ctor `T(source)` (new). Target path resolves the param class, walks ctors in its class scope, requires a single effective parameter (subsequent ParamDecls must have default args — detected via 3-child ParamDecl layout), and matches the first param's type against the arg via `conversion_rank` with UDC suppressed. The recursion guard (`allow_udc=false`) blocks UDC+UDC chains while preserving the standard-conversion → UDC path (`char → int → Wrap`). `is_explicit` ctors are filtered out exactly like explicit conversion operators. |
 
 ### Small chunks (low-hanging fruits)
@@ -208,27 +214,32 @@ multi-session slice, **XL** = month-scale.
 ## Suggested order of attack
 
 Each step opens the next; cross-cutting prerequisites in
-parentheses.
+parentheses. Items marked ✅ are landed; ❌ remain.
 
-1. **B1 lambdas** — unlocks self-hosting + std-lib parsing.
-2. **B6 constexpr evaluation** — opens M3, makes `static_assert`
-   real.
-3. **M5 `auto` deduction** + **M9 member initializers** — closes
-   common ergonomic gaps.
-4. **B5 exceptions** (parsing only) — std-lib stops choking on
-   `throw`.
-5. **M1 specialization** — feature-completes templates.
-6. **B7 codegen MVP** — first end-to-end demo (constexpr ints →
-   WASM).
-7. **B4 concepts** (builds on slice-6 SFINAE) — language mechanism
-   only, with synthetic test concepts.
-8. **B4.5 standard concept library** — type-trait intrinsics +
+1. ✅ **B1 lambdas** — unlocked self-hosting + std-lib parsing.
+2. ✅ **B6 constexpr evaluation** — done via Tree IR + unified
+   Backend ([`tree_ir.md`](tree_ir.md)). Opened M3 + real
+   `static_assert` + NTTP arith + `consteval` enforcement.
+3. ✅ **M5 `auto` deduction** + ✅ **M9 member initializers**.
+4. ✅ **B5 exceptions parsing** + `noexcept(expr)` operator;
+   runtime type matching still deferred.
+5. ✅ **M1 specialization**.
+6. ❌ **B7 codegen MVP** — first end-to-end demo (constexpr ints →
+   WASM). The biggest remaining single piece for "real compiler".
+7. ✅ **B4 concepts** — Tier 1-5 landed (synthetic concepts).
+8. ❌ **B4.5 standard concept library** — type-trait intrinsics +
    `declval` + parse-cleanliness of `<type_traits>` so `<concepts>`
    finally works end-to-end against the real std layer.
-9. **M2 variadic templates / packs** — needed for `std::tuple` etc.
-10. **B3 coroutines** — niche but cheap once codegen exists.
-11. **B2 modules** — the heaviest infrastructure piece; do it when
-    everything else justifies the integration cost.
+9. ✅ **M2 variadic templates / packs**.
+10. ❌ **B3 coroutines** — niche but cheap once codegen exists.
+11. ❌ **B2 modules** — the heaviest infrastructure piece.
+
+Mid-stream picks still to make: **Phase 5d virtual methods** (vtable
+dispatch over the Tree IR) and the remaining IR-coverage bumps
+(references, heap, RAII, exceptions runtime) tracked in
+[`tree_ir.md`](tree_ir.md). These don't sit cleanly above as "open
+the next" gates — they're capability extensions that gate specific
+real-world programs.
 
 ## Notes on cost realism
 

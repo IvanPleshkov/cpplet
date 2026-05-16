@@ -60,6 +60,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::GlobalRef:      return "GlobalRef";
         case IrKind::FieldAccess:    return "FieldAccess";
         case IrKind::Call:           return "Call";
+        case IrKind::VirtualCall:    return "VirtualCall";
         case IrKind::Construct:      return "Construct";
         case IrKind::Convert:        return "Convert";
         case IrKind::LValueToRValue: return "LValueToRValue";
@@ -173,6 +174,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             }
             break;
         case IrKind::Call:
+        case IrKind::VirtualCall:
             if (n.callee) out << ' ' << n.callee->name;
             else          out << " ?";
             break;
@@ -279,7 +281,9 @@ void dump_function(std::ostream& out, const Function& f, int indent) {
     }
     out << f.name;
     if (f.is_constexpr) out << " constexpr";
+    if (f.is_consteval) out << " consteval";
     if (f.is_inline)    out << " inline";
+    if (f.is_virtual)   out << " virtual";
 
     // Single-line body if there's nothing past the signature
     // (declaration-only entries with no params).

@@ -172,12 +172,37 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   `single_inheritance`, `multiple_inheritance`, `method_shadowing`,
   `diamond_ambiguous`. 521/521 (release + debug-with-asserts).
 
-### Phase 5d — Virtual methods (vtable dispatch)
-❌ not started
+### Phase 5d — Virtual methods (dynamic dispatch)
+✅ done
 
-Adds a vtable pointer to struct values, virtual-method override
-tracking, dynamic dispatch in `Call`. Separate big chunk because
-the infrastructure changes Module / Class / Value shape.
+- `Function::is_virtual` carried through the DeclModifierList
+  unwrap: parser already recognises the `virtual` keyword; the
+  `DeclMods` collector in lower.cpp now propagates it onto
+  the resulting ir::Function. Dump prints `virtual` after the
+  function name.
+- New `IrKind::VirtualCall` (children: [this_ptr, args...],
+  callee = the statically-resolved method for name + return type).
+  `lower_call_expr` emits VirtualCall instead of Call whenever
+  the bound method is virtual.
+- Interpreter ([src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp))
+  `eval_virtual_call`: derefs the `this`-pointer, reads the
+  receiver Value's `type->class_def` (the dynamic class), runs
+  `dynamic_method_lookup` (own > inherited search by name), and
+  invokes the actual override. Pure-virtual (declaration-only
+  override) fails with `"pure virtual function … called"`.
+- **No explicit vtable** is built; dynamic dispatch is a per-call
+  linear search through the receiver class's flattened methods.
+  Cheap, correct, and trivially extends to a real vtable when
+  a backend (LLVM / WASM) needs the per-class lookup table laid
+  out in memory.
+- Tests under `tests/unit/tree_interp/`: `virtual_dispatch`
+  (Dog overrides Animal::sound, dispatched through Animal\*),
+  `virtual_multi_derived` (three subclasses), `virtual_no_override`
+  (inheritance falls back to base implementation). 533/533
+  (release + debug-with-asserts).
+- **Deferred**: real vtable construction (single combined table
+  per class, slot assignment, covariant returns), virtual
+  inheritance (Phase 5e), `override` / `final` keyword checks.
 
 ### Phase 5e — Virtual inheritance
 ❌ deferred — rare in real code; revisit if a std-lib header forces it.
@@ -264,13 +289,52 @@ the infrastructure changes Module / Class / Value shape.
   (True / False), not `int_value` — both the AST folder and IR
   lowering now read the right field.
 
-**v2.5 (NTTP function-call folding) — ❌ not started.**
-Needs the IR-based eval path during instantiation. Requires
-breaking the current "lower-runs-after-instantiate" ordering.
+**v2.5 (NTTP function-call folding) — ✅ done.**
+- Pipeline picks up a **second wave** after the first
+  `lower_to_ir` + `backend.compile_module`. Backend is now ready
+  to evaluate arbitrary IR expressions referencing the lowered
+  functions.
+- [src/semantics/fold_constants.cpp](../src/semantics/fold_constants.cpp):
+  new `fold_template_arg_constants_with_backend` first tries the
+  cheap AST folder, falls back to `try_fold_via_backend` which
+  lowers the expression standalone (`lower_for_fold` — local mini
+  lowerer handling literals / arith / unary / `CallExpr` to free
+  functions) and dispatches to `Backend.evaluate_expr`.
+- Caller (compiler.cpp): if anything new folded, re-runs
+  `instantiate_all` + `evaluate_if_constexpr` + `resolve_auto_types`
+  + `resolve_overloads` + `lower_to_ir` + `backend.compile_module`
+  so the freshly-canonicalisable instances land in the Module.
+- Tests: `nttp_function_call` golden — `compute()`,
+  `helper() * helper() + 1`, mixed expressions all resolve and
+  produce expected exit codes. 526/526 (release + debug-with-asserts).
+- **No pipeline reorder** of existing passes — the second wave is
+  additive, so dump-resolved-ast / dump-instantiations / etc.
+  paths are unchanged.
 
-**v4 (`consteval`) — ❌ not started.**
-Enforce that every call to a `consteval` function is constant-
-evaluatable. Builds on v1/v2/v3 machinery.
+**v4 (`consteval`) — ✅ done.**
+- **Side fix**: lowering used to skip every function wrapped in
+  `DeclModifierList` (anything with `constexpr` / `inline` /
+  `static` / `friend` / `consteval`) — those were invisible to
+  the Module. Now `lower.cpp::collect_classes` and
+  `collect_functions` both unwrap modifiers via a tiny `DeclMods`
+  helper that propagates `is_constexpr` / `is_consteval` /
+  `is_inline` onto `ir::Function`.
+- New `ir::Function::is_consteval`. Dump prints `constexpr` /
+  `consteval` / `inline` flags after the function name.
+- [src/semantics/fold_constants.cpp](../src/semantics/fold_constants.cpp)
+  adds `enforce_consteval_calls`: walks the whole AST, for every
+  `CallExpr` whose callee's ir::Function is `is_consteval`, tries
+  `try_fold_via_backend`. Success → replace with literal in
+  parent's children slot. Failure → diagnostic
+  ("consteval function call could not be evaluated at compile
+  time"). Skips the bodies of `consteval`-wrapped functions so
+  recursive calls inside the definition aren't flagged.
+- Wired in the second-wave block of both `dump_tree_ir` and
+  `execute`; combined with NTTP fold under one re-instantiate +
+  re-lower if anything changed.
+- Tests: `consteval_basic` (recursive `factorial(5)` + `sq(3)`
+  → 129), `consteval_runtime_arg` (diagnostic surfaces).
+  528/528 (release + debug-with-asserts).
 
 ### Phase ∞ — WASM backend
 ❌ not started

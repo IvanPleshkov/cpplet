@@ -1,0 +1,25 @@
+// `explicit(non-literal-cond)` whose cond reduces via the AST
+// folder. Before this fix non-literal conds were conservatively
+// treated as `explicit(true)`; now `1 + 1 == 2` folds to `true`,
+// `2 * 2 == 5` folds to `false`, and the resulting implicit /
+// explicit behavior matches what the user wrote.
+
+class A {
+public:
+    explicit(1 + 1 == 2)  operator int() const;   // folded true → explicit
+};
+
+class B {
+public:
+    explicit(2 * 2 == 5)  operator int() const;   // folded false → implicit
+};
+
+int eat_int(int x);
+
+int main() {
+    A a;
+    B b;
+    int r1 = eat_int(a);   // a's conversion is explicit → rejected
+    int r2 = eat_int(b);   // b's conversion is implicit → accepted
+    return r1 + r2;
+}

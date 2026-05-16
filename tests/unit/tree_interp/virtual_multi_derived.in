@@ -1,0 +1,19 @@
+// Three subclasses overriding the same virtual; the same dispatch
+// site picks each at runtime. Sum is 10 + 20 + 30 = 60.
+
+struct Shape {
+    virtual int area() const { return 0; }
+};
+
+struct Square    : Shape { int area() const { return 10; } };
+struct Circle    : Shape { int area() const { return 20; } };
+struct Triangle  : Shape { int area() const { return 30; } };
+
+int sum_area(Shape* s) { return s->area(); }
+
+int main() {
+    Square sq;
+    Circle ci;
+    Triangle tr;
+    return sum_area(&sq) + sum_area(&ci) + sum_area(&tr);
+}

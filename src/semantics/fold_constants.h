@@ -2,6 +2,14 @@
 
 #include "parser/ast.h"
 
+class Diagnostics;
+class SymbolTable;
+
+namespace ir {
+struct Module;
+class Backend;
+}
+
 namespace semantics {
 
 // Attempt to fold an AST expression to a literal node — IntegerLit
@@ -25,6 +33,17 @@ NodePtr try_fold_constant(const Node& expr);
 // concrete-int values to NTTPs.
 void fold_template_arg_constants(Node& root);
 
+// B5 (noexcept operator) — replace every `noexcept(expr)` expression
+// with `BoolLit true`. cpplet doesn't model runtime throwing, so the
+// conservative answer "nothing throws" is what every call site sees.
+// Run BEFORE scope_builder so subsequent passes (explicit(cond),
+// NTTP folding, …) treat the result as a literal.
+//
+// Caveat: real C++ analyses the expression's evaluation chain for
+// `throw` / `noexcept(false)` / dynamic-throwing standard ops. We
+// always answer true.
+void fold_noexcept_operator(Node& root);
+
 // Walks the AST and drops the dead branch of every `if constexpr`
 // whose condition folds to a literal. The IfStmt (marked at parse
 // time with `keyword_id == Constexpr`) is replaced in its parent's
@@ -36,5 +55,30 @@ void fold_template_arg_constants(Node& root);
 // ordinary IfStmt; lowering and the interpreter treat it like any
 // runtime `if`.
 void evaluate_if_constexpr(Node& root);
+
+// Phase N v2.5 — second-wave NTTP folding that uses a fully-built
+// ir::Module + Backend to evaluate `CallExpr`-bearing template args.
+// Run AFTER the first lower_to_ir + backend.compile_module so callee
+// Function*'s exist; the function returns true iff at least one
+// template-arg slot was replaced (caller then re-instantiates and
+// re-lowers to pick up the new specialisations).
+bool fold_template_arg_constants_with_backend(Node& root,
+                                               ir::Module& module,
+                                               ir::Backend& backend,
+                                               Diagnostics& diag);
+
+// Phase N v4 — `consteval` enforcement. Walks the AST and for every
+// CallExpr whose callee resolves to a `consteval` function:
+//   * If foldable via the backend → replaces the CallExpr in its
+//     parent's children slot with the resulting literal.
+//   * Otherwise → emits a diagnostic ("consteval function call
+//     could not be evaluated at compile time").
+//
+// Returns true iff at least one call was successfully folded —
+// caller re-instantiates + re-lowers to pick up the rewrites.
+bool enforce_consteval_calls(Node& root,
+                              ir::Module& module,
+                              ir::Backend& backend,
+                              Diagnostics& diag);
 
 }  // namespace semantics

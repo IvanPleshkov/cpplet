@@ -108,6 +108,7 @@ private:
     Value eval_bin_op(BinOp op, const IrNode& n);
     Value eval_unary_op(const IrNode& n);
     Value eval_call(const IrNode& n);
+    Value eval_virtual_call(const IrNode& n);
 
     [[noreturn]] void fail(const IrNode& n, const std::string& msg);
 };
@@ -209,6 +210,8 @@ Value Interpreter::rvalue(const IrNode& n) {
             return eval_unary_op(n);
         case IrKind::Call:
             return eval_call(n);
+        case IrKind::VirtualCall:
+            return eval_virtual_call(n);
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit: ")
                       + std::string(n.placeholder_reason));
@@ -319,6 +322,58 @@ Value Interpreter::eval_call(const IrNode& n) {
         if (c) args.push_back(rvalue(*c));
     }
     return call(*n.callee, args);
+}
+
+// Locate a method by name in `cls`'s flat method list. Prefers own
+// methods (so derived overrides win); falls back to inherited.
+// Mirrors the lowerer's find_method but using only ir::Class state
+// (no AST access at runtime).
+static Function* dynamic_method_lookup(Class* cls, std::string_view name) {
+    if (!cls) return nullptr;
+    for (Function* m : cls->methods) {
+        if (m && m->owning_class == cls && m->name == name) return m;
+    }
+    for (Function* m : cls->methods) {
+        if (m && m->name == name) return m;
+    }
+    return nullptr;
+}
+
+Value Interpreter::eval_virtual_call(const IrNode& n) {
+    if (!n.callee) fail(n, "virtual-call with null static callee");
+    if (n.children.empty()) fail(n, "virtual-call missing this");
+    // Receiver dispatch: the first arg is `AddrOf(receiver)`. Read
+    // through it to find the receiver's dynamic class, then look up
+    // the most-derived method that matches the static name.
+    Value this_val = rvalue(*n.children[0]);
+    Value* recv = std::get_if<Value*>(&this_val.payload)
+                   ? *std::get_if<Value*>(&this_val.payload)
+                   : nullptr;
+    if (!recv) fail(n, "virtual-call: null receiver pointer");
+    if (!recv->type || recv->type->kind != TypeKind::Struct) {
+        fail(n, "virtual-call: receiver value isn't a struct");
+    }
+    Function* actual = dynamic_method_lookup(recv->type->class_def,
+                                              n.callee->name);
+    if (!actual) {
+        fail(n, "virtual-call: method '"
+                  + std::string(n.callee->name)
+                  + "' not found in dynamic class");
+    }
+    if (!actual->body) {
+        // Pure-virtual (declaration only) hit at runtime — match
+        // C++'s "pure virtual called" behaviour as a hard error.
+        fail(n, "pure virtual function '"
+                  + std::string(actual->name) + "' called");
+    }
+
+    std::vector<Value> args;
+    args.reserve(n.children.size());
+    args.push_back(std::move(this_val));   // `this` first
+    for (std::size_t i = 1; i < n.children.size(); ++i) {
+        if (n.children[i]) args.push_back(rvalue(*n.children[i]));
+    }
+    return call(*actual, args);
 }
 
 FlowResult Interpreter::run_stmt(const IrNode& n) {

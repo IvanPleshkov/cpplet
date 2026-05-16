@@ -1,0 +1,14 @@
+// `noexcept(expr)` operator — cpplet doesn't track throwing, so the
+// conservative answer is always `true`. The fold runs early enough
+// that `if (noexcept(call()))` reduces to `if (true)` before any
+// downstream pass sees it.
+
+int compute() { return 5; }
+int divide(int n) { return 100 / n; }
+
+int main() {
+    int total = 0;
+    if (noexcept(compute())) total = total + 10;
+    if (noexcept(divide(0))) total = total + 1;   // also true (no analysis)
+    return total;
+}

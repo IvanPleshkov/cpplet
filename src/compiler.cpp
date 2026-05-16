@@ -560,6 +560,7 @@ int Compiler::dump_symbols() {
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
+    semantics::fold_noexcept_operator(*root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -595,6 +596,7 @@ int Compiler::dump_resolved_ast() {
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
+    semantics::fold_noexcept_operator(*root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -641,6 +643,7 @@ int Compiler::dump_instantiations() {
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
+    semantics::fold_noexcept_operator(*root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -690,6 +693,7 @@ int Compiler::dump_instance_symbols() {
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
+    semantics::fold_noexcept_operator(*root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -736,6 +740,7 @@ int Compiler::dump_tree_ir() {
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
+    semantics::fold_noexcept_operator(*root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -751,14 +756,29 @@ int Compiler::dump_tree_ir() {
     resolve_auto_types(st, *root);
 
     auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
-    // Static-asserts are part of the IR contract — evaluate here too
-    // so `--dump-tree-ir` surfaces compile-time failures before
-    // printing.
-    {
-        ir::TreeInterpBackend backend;
+    ir::TreeInterpBackend backend;
+    backend.compile_module(*module);
+
+    // Second wave: backend-aware NTTP fold (CallExpr in template
+    // args) AND consteval call enforcement (anywhere). Either may
+    // rewrite the AST; if so, re-instantiate + re-lower.
+    bool any_folded = semantics::fold_template_arg_constants_with_backend(
+        *root, *module, backend, diagnostics_);
+    any_folded = semantics::enforce_consteval_calls(
+        *root, *module, backend, diagnostics_) || any_folded;
+    if (any_folded) {
+        instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+        semantics::evaluate_if_constexpr(*root);
+        resolve_auto_types(st, *root);
+        resolve_overloads(st, registry, diagnostics_, *root);
+        resolve_auto_types(st, *root);
+        module = ir::lower_to_ir(*root, st, diagnostics_, registry);
         backend.compile_module(*module);
-        ir::evaluate_static_asserts(*module, backend, diagnostics_);
     }
+
+    // Static-asserts are part of the IR contract — evaluate here too
+    // so `--dump-tree-ir` surfaces compile-time failures before printing.
+    ir::evaluate_static_asserts(*module, backend, diagnostics_);
     ir::dump_module(std::cout, *module);
 
     diagnostics_.emit_to(std::cerr);
@@ -792,6 +812,7 @@ int Compiler::execute() {
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
+    semantics::fold_noexcept_operator(*root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
@@ -807,16 +828,34 @@ int Compiler::execute() {
     resolve_auto_types(st, *root);
 
     auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
+    ir::TreeInterpBackend backend;
+    backend.compile_module(*module);
+
+    // Second wave: NTTP CallExpr fold (templates with computed args)
+    // AND consteval enforcement (every consteval call must fold at
+    // compile time). Both rewrite the AST; if anything changed,
+    // re-instantiate + re-lower so the freshly canonicalisable
+    // specialisations + folded bodies land in the Module.
+    bool any_folded = semantics::fold_template_arg_constants_with_backend(
+        *root, *module, backend, diagnostics_);
+    any_folded = semantics::enforce_consteval_calls(
+        *root, *module, backend, diagnostics_) || any_folded;
+    if (any_folded) {
+        instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+        semantics::evaluate_if_constexpr(*root);
+        resolve_auto_types(st, *root);
+        resolve_overloads(st, registry, diagnostics_, *root);
+        resolve_auto_types(st, *root);
+        module = ir::lower_to_ir(*root, st, diagnostics_, registry);
+        backend.compile_module(*module);
+    }
+
     if (!module->entry) {
         std::fprintf(stderr, "cpplet: no main() entry point to execute\n");
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
-
-    ir::TreeInterpBackend backend;
-    backend.compile_module(*module);
-    // Compile-time checks first — abort the run if any static_assert
-    // fails so we don't pretend the program compiled cleanly.
+    // Compile-time checks — abort the run if any static_assert fails.
     ir::evaluate_static_asserts(*module, backend, diagnostics_);
     if (diagnostics_.has_errors()) {
         diagnostics_.emit_to(std::cerr);
