@@ -1,0 +1,20 @@
+// Compound-requirement result-type check: `{ expr } -> Concept;`
+// runs the substituted expression's inferred type through `Concept`.
+// HasAny<int> = true (IsAny accepts everything) -> second overload
+// is admissible; HasNever<int> = false (Never rejects everything) ->
+// first overload is filtered. Returns 9 (admissible overload).
+template<typename T> concept IsAny = true;
+template<typename T> concept Never = false;
+
+template<typename T>
+concept HasAny = requires(T x) { { x } -> IsAny; };
+
+template<typename T>
+concept HasNever = requires(T x) { { x } -> Never; };
+
+template<typename T> requires HasNever<T> T probe(T)   { return 1; }
+template<typename T> requires HasAny<T>   T probe(T x) { return x; }
+
+int main() {
+    return probe(9);
+}

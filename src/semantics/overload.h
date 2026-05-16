@@ -1,9 +1,12 @@
 #pragma once
 
+#include <vector>
+
 class SymbolTable;
 class InstanceRegistry;
 class Diagnostics;
 struct Node;
+struct Scope;
 
 // Slice-5 overload-resolution pass.
 //
@@ -32,3 +35,45 @@ void resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
                        Node& root);
+
+// SFINAE-style constructibility probe: `bool` answer to "is the
+// expression `T(declval<Args>()...)` well-formed?". Used by the
+// `__is_constructible(T, Args...)` family of intrinsics and their
+// `_trivially` / `_nothrow` variants.
+//
+// Semantics:
+//   * Built-in `T`: empty args → `true` (default-init). Single arg →
+//     true iff `conversion_rank(arg, T)` is not `kRankIncompat`. Two
+//     or more args → `false`.
+//   * Class `T`: walks the class's introduced scope for ctors and
+//     reports `true` if any one ctor's parameter list ranks
+//     compatibly against `arg_types`. Aggregates with no user-written
+//     ctor and an empty arg list also report `true` (aggregate-init).
+//   * Pointer `T`: empty args → `true` (zero-init); single arg →
+//     conversion-rank check.
+//
+// `require_trivial` constrains the matched ctor to one with no
+// user-written body / no member-init list (a stand-in for "trivial"
+// since cpplet doesn't yet track triviality precisely).
+// `require_nothrow` constrains the matched ctor to one with
+// `Node::is_noexcept` set.
+bool can_construct_type(const Node& target_type,
+                        const std::vector<const Node*>& arg_types,
+                        SymbolTable& st,
+                        const Scope* scope,
+                        bool require_trivial = false,
+                        bool require_nothrow = false);
+
+// SFINAE-style assignability probe: `bool` answer to
+// "is `declval<T>() = declval<U>()` well-formed?". Used by the
+// `__is_assignable(T, U)` family.
+//
+// Built-in `T`: convertible-from-`U` via `conversion_rank`.
+// Class `T`: walks for a member `operator=` whose param accepts `U`.
+// References / pointers: source-to-target conversion-rank.
+bool can_assign_type(const Node& target_type,
+                     const Node& source_type,
+                     SymbolTable& st,
+                     const Scope* scope,
+                     bool require_trivial = false,
+                     bool require_nothrow = false);

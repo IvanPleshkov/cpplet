@@ -1,0 +1,43 @@
+// SFINAE-grade `__is_constructible(T, Args...)` / `__is_assignable`
+// implemented in overload.cpp's `can_construct_type` /
+// `can_assign_type`. Probes walk the candidate ctor / operator=
+// set, rank each via `conversion_rank`, and report `true` iff at
+// least one candidate ranks compatibly with the arg pack.
+//
+// Wrapped in a class template so the args parse as NameRefs (built-in
+// types like `int` need a template-param substitution to reach the
+// fold pass with a BuiltinType in the CallExpr's arg list).
+
+template<class T>
+struct ctor0 { static constexpr bool value = __is_constructible(T); };
+template<class T, class U>
+struct ctor1 { static constexpr bool value = __is_constructible(T, U); };
+template<class T, class U>
+struct assign { static constexpr bool value = __is_assignable(T, U); };
+
+struct Defaulted {};
+struct NoDefault { NoDefault(int) {} };
+struct TwoArg { TwoArg(int, int) {} };
+struct DerivedND : NoDefault { using NoDefault::NoDefault; };
+
+// Built-ins.
+static_assert(ctor0<int>::value);
+static_assert(ctor1<int, int>::value);
+static_assert(!ctor1<int, void*>::value);
+static_assert(assign<int, int>::value);
+static_assert(!assign<int, void*>::value);
+
+// User class with a default ctor (implicit on aggregate).
+static_assert(ctor0<Defaulted>::value);
+static_assert(ctor1<Defaulted, Defaulted>::value);   // implicit copy
+
+// User class without a default ctor.
+static_assert(!ctor0<NoDefault>::value);
+static_assert(ctor1<NoDefault, int>::value);
+static_assert(!ctor1<NoDefault, void*>::value);
+
+// Two-arg ctor: only the matching arity reports constructible.
+static_assert(!ctor0<TwoArg>::value);
+static_assert(!ctor1<TwoArg, int>::value);
+
+int main() { return 0; }

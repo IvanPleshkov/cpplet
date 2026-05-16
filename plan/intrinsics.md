@@ -44,12 +44,12 @@ are compile-time boolean predicates over types.
 | ✅ | `__is_scoped_enum(T)` | `is_scoped_enum` | `enum class` / `enum struct` |
 | ✅ | `__is_layout_compatible(T, U)` | `is_layout_compatible` | same Declaration / same BuiltinType keyword |
 | ✅ | `__is_pointer_interconvertible_base_of(Base, Derived)` | `is_pointer_interconvertible_base_of` | same is-base-of as `__is_base_of` |
-| 🟡 | `__is_constructible(T, Args...)` | `is_constructible` | conservatively `true`; full SFINAE engine deferred |
-| 🟡 | `__is_trivially_constructible(T, Args...)` | `is_trivially_constructible` | conservatively `true` |
-| 🟡 | `__is_nothrow_constructible(T, Args...)` | `is_nothrow_constructible` | conservatively `true` |
-| 🟡 | `__is_assignable(T, U)` | `is_assignable` | conservatively `true` |
-| 🟡 | `__is_trivially_assignable(T, U)` | `is_trivially_assignable` | conservatively `true` |
-| 🟡 | `__is_nothrow_assignable(T, U)` | `is_nothrow_assignable` | conservatively `true` |
+| ✅ | `__is_constructible(T, Args...)` | `is_constructible` | SFINAE probe — walks candidate ctors / operator=, ranks each via `conversion_rank`, accepts implicit copy/move ctor + default ctor + aggregate-init |
+| ✅ | `__is_trivially_constructible(T, Args...)` | `is_trivially_constructible` | same probe + matched ctor must be `= default` or declaration-only (no user-written body) |
+| ✅ | `__is_nothrow_constructible(T, Args...)` | `is_nothrow_constructible` | same probe + matched ctor must carry `noexcept` spec |
+| ✅ | `__is_assignable(T, U)` | `is_assignable` | SFINAE probe — walks `operator=` overloads; same-class fast-path covers implicit copy/move-assign |
+| ✅ | `__is_trivially_assignable(T, U)` | `is_trivially_assignable` | same probe + operator= must be declaration-only / built-in |
+| ✅ | `__is_nothrow_assignable(T, U)` | `is_nothrow_assignable` | same probe + operator= must be `noexcept` |
 | 🟡 | `__is_trivially_destructible(T)` | `is_trivially_destructible` | same conservative path as `__is_trivial` |
 | ✅ | `__has_virtual_destructor(T)` | `has_virtual_destructor` | scans ClassBody for `virtual` modifier on a DtorDecl/DtorDef |
 | 🟡 | `__has_unique_object_representations(T)` | `has_unique_object_representations` | conservatively `true` |

@@ -2,7 +2,9 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/scope.h"
+#include "semantics/symbol_table.h"
 
 #include <algorithm>
 #include <utility>
@@ -280,6 +282,91 @@ bool is_type_shaped(NodeKind k) {
         || k == NodeKind::DecltypeExpr;
 }
 
+// Build a synthetic scope that exposes the requires-expr's parameters
+// (`requires(T x, U y) { … }`) as ordinary Variable Declarations so
+// the same `infer_type` / `lookup_name_decl` path used by the rest of
+// the compiler can answer "what's the type of `x`?" when evaluating
+// a compound requirement's trailing concept-check. Each param's type
+// is substituted against the outer mapping (so `T → int` lands
+// concretely) and stashed on the synthetic Decl's `synthesized_type`
+// slot. Returns null when the requires-expr has no parameters — the
+// caller then evaluates against the outer scope directly.
+Scope* synthesise_req_param_scope(const Node& re,
+                                    const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& pack_mapping,
+                                    SymbolTable& st,
+                                    const Scope* outer) {
+    if (re.children.size() < 2) return nullptr;  // no params
+    const Node& first = *re.children[0];
+    if (first.kind != NodeKind::ParenGroup) return nullptr;
+    if (first.children.empty()) return nullptr;
+    const Node& pl = *first.children[0];
+    if (pl.kind != NodeKind::ParamList || pl.children.empty()) return nullptr;
+    Scope* synth = st.make_scope(ScopeKind::Function,
+                                   const_cast<Scope*>(outer), &re);
+    for (const NodePtr& pp : pl.children) {
+        if (!pp || pp->kind != NodeKind::ParamDecl) continue;
+        if (pp->children.size() < 2) continue;
+        const Node& tn = *pp->children[0];
+        const Node& nn = *pp->children[1];
+        if (nn.kind != NodeKind::NameRef) continue;
+        SubstitutionResult sub = substitute(tn, mapping, pack_mapping);
+        if (!sub.ok || !sub.tree) continue;
+        Declaration* pd = st.make_declaration(nn.text, DeclKind::Variable,
+                                                synth, pp.get());
+        pd->synthesized_type = std::move(sub.tree);
+    }
+    return synth;
+}
+
+// `{ expr } -> Concept[<args...>];` — verify the expression's
+// inferred type satisfies the trailing concept. The expression is
+// substituted against the outer mapping, then inferred against the
+// requires-expr's parameter scope (`scope`); the inferred type slots
+// in as the concept's FIRST argument, with any explicit `<args…>`
+// trailing. Falls back to "satisfied" (no extra check) when the type
+// can't be inferred — keeps the compound requirement's well-formedness
+// gate as the conservative fallback.
+bool check_compound_result_type(const Node& expr,
+                                  const Node& concept_ref,
+                                  const SubstitutionMap& mapping,
+                                  const SubstitutionPackMap& pack_mapping,
+                                  SymbolTable& st, const Scope* scope) {
+    SubstitutionResult sub_expr = substitute(expr, mapping, pack_mapping);
+    if (!sub_expr.ok || !sub_expr.tree) return true;
+    NodePtr ty = infer_type(*sub_expr.tree, st, scope);
+    if (!ty) return true;
+    // Synthesise `Concept<ty, args...>` and evaluate as a concept-id.
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->start_loc = concept_ref.start_loc;
+    tid->end_loc = concept_ref.end_loc;
+    NodePtr name_copy;
+    if (concept_ref.kind == NodeKind::TemplateId
+        && !concept_ref.children.empty()) {
+        name_copy = deep_copy(*concept_ref.children[0]);
+    } else {
+        name_copy = deep_copy(concept_ref);
+    }
+    tid->children.push_back(std::move(name_copy));
+    auto args = std::make_unique<Node>();
+    args->kind = NodeKind::TemplateArgList;
+    args->start_loc = concept_ref.start_loc;
+    args->end_loc = concept_ref.end_loc;
+    args->children.push_back(std::move(ty));
+    if (concept_ref.kind == NodeKind::TemplateId
+        && concept_ref.children.size() >= 2) {
+        for (const NodePtr& a : concept_ref.children[1]->children) {
+            if (a) args->children.push_back(deep_copy(*a));
+        }
+    }
+    tid->children.push_back(std::move(args));
+    SubstitutionMap empty_m;
+    SubstitutionPackMap empty_p;
+    ConstraintResult cr = eval_concept_id(*tid, empty_m, empty_p, st, scope);
+    return cr.satisfied;
+}
+
 // Walk a RequiresExpr's body. The body is a flat Block of sibling
 // nodes; each requirement spans 1-3 consecutive siblings:
 //
@@ -292,10 +379,9 @@ bool is_type_shaped(NodeKind k) {
 // The walker recognises each shape, substitutes its load-bearing
 // sub-expressions via `substitute(..., mapping, pack_mapping)`, and
 // uses the slice-6 `ok` flag as the well-formedness oracle. The
-// trailing concept-check of compound requirements (verifying the
-// expression's result type satisfies the concept) needs `infer_type`
-// against the requires-expr's own parameter scope — deferred until
-// the parameter-binding piece lands, see Tier 4 plan notes.
+// compound requirement's trailing `-> Concept` clause runs the
+// expression's inferred type through that concept — see
+// `check_compound_result_type` and `synthesise_req_param_scope`.
 ConstraintResult eval_requires_expr(const Node& re,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
@@ -303,6 +389,14 @@ ConstraintResult eval_requires_expr(const Node& re,
     if (re.children.empty()) return {true, nullptr};
     const Node& body = *re.children.back();
     if (body.kind != NodeKind::Block) return {true, nullptr};
+
+    // Synthesise a scope binding the requires-expr's parameters to
+    // their substituted types. `infer_type` runs against this scope
+    // when evaluating compound-requirement result-type checks. Null
+    // when the requires-expr has no parameter list.
+    Scope* inner_scope = synthesise_req_param_scope(re, mapping, pack_mapping,
+                                                      st, scope);
+    const Scope* eval_scope = inner_scope ? inner_scope : scope;
 
     auto check_substitute_ok = [&](const Node& expr) -> bool {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
@@ -356,26 +450,37 @@ ConstraintResult eval_requires_expr(const Node& re,
         // `{ … }` parses as a bare Block-of-Expr (not classified as
         // an InitList because no enclosing Type context fires the
         // init-list rule). Substitute the expression for well-
-        // formedness. Result-type-satisfies-Concept check is deferred
-        // (needs a synthesised scope for the requires-expr's
-        // parameters before `infer_type` can answer meaningfully).
+        // formedness, then — if there's a trailing `-> Concept` —
+        // infer the substituted expression's type and check that
+        // `Concept<inferred_type, …>` is satisfied.
         if (c->kind == NodeKind::Block) {
-            if (!c->children.empty()) {
-                if (!check_substitute_ok(*c->children[0])) {
-                    return {false, c};
-                }
+            const Node* expr_inner = (!c->children.empty())
+                                        ? c->children[0].get() : nullptr;
+            if (expr_inner && !check_substitute_ok(*expr_inner)) {
+                return {false, c};
             }
             ++i;
-            // Skip the trailing `->` and `ExprStmt(Concept-id)` if
-            // present. A bare `{ expr };` without an arrow falls
-            // through here as a one-sibling compound-degenerate form.
+            // Trailing `->` and `ExprStmt(Concept-id)` if present.
+            // A bare `{ expr };` without an arrow falls through here
+            // as a one-sibling compound-degenerate form.
             if (i < body.children.size()) {
                 const Node* arrow = body.children[i].get();
                 if (arrow->kind == NodeKind::TokenPunct
                     && arrow->punct_id == PunctuatorId::Arrow) {
                     ++i;
                     if (i < body.children.size()
-                        && body.children[i]->kind == NodeKind::ExprStmt) {
+                        && body.children[i]->kind == NodeKind::ExprStmt
+                        && !body.children[i]->children.empty()) {
+                        const Node& concept_ref =
+                            *body.children[i]->children[0];
+                        if (expr_inner
+                            && !check_compound_result_type(*expr_inner,
+                                                             concept_ref,
+                                                             mapping,
+                                                             pack_mapping,
+                                                             st, eval_scope)) {
+                            return {false, body.children[i].get()};
+                        }
                         ++i;
                     }
                 }

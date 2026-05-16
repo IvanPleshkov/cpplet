@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -501,18 +502,47 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (bd == dd) return make_bool_lit(true, call);
         return make_bool_lit(is_derived_from(dd, bd), call);
     }
-    // Constructibility / assignability ([meta.unary.prop]). v1 takes
-    // the optimistic path: report `true` so std code that conditions
-    // on these traits exercises the happy path. Refining requires
-    // building a full "is this expression valid?" SFINAE engine,
-    // which is its own slice.
+    // Constructibility / assignability ([meta.unary.prop]) use the
+    // SFINAE-style probe in overload.cpp: walk the candidate ctor /
+    // operator= set, rank each via `conversion_rank`, and report
+    // `true` iff at least one ranks compatibly with the arg pack.
+    // `_trivially_*` and `_nothrow_*` variants narrow the candidate
+    // set further. Probe runs without scope context here (the
+    // intrinsic's args carry their own `resolved_decl` from
+    // `mark_dependent_names`, which the probe consults via
+    // `probe_resolve_class_decl`).
     if (name == "__is_constructible"
         || name == "__is_trivially_constructible"
-        || name == "__is_nothrow_constructible"
-        || name == "__is_assignable"
+        || name == "__is_nothrow_constructible") {
+        const bool trivial = (name == "__is_trivially_constructible");
+        const bool nothrow = (name == "__is_nothrow_constructible");
+        if (args.children.empty()) return make_bool_lit(false, call);
+        std::vector<const Node*> ctor_args;
+        for (std::size_t k = 1; k < args.children.size(); ++k) {
+            if (args.children[k]) ctor_args.push_back(args.children[k].get());
+        }
+        return make_bool_lit(
+            can_construct_type(*args.children[0], ctor_args, st,
+                                nullptr, trivial, nothrow),
+            call);
+    }
+    if (name == "__is_assignable"
         || name == "__is_trivially_assignable"
-        || name == "__is_nothrow_assignable"
-        || name == "__has_unique_object_representations"
+        || name == "__is_nothrow_assignable") {
+        if (args.children.size() < 2 || !args.children[0]
+            || !args.children[1]) {
+            return make_bool_lit(false, call);
+        }
+        const bool trivial = (name == "__is_trivially_assignable");
+        const bool nothrow = (name == "__is_nothrow_assignable");
+        return make_bool_lit(
+            can_assign_type(*args.children[0], *args.children[1], st,
+                             nullptr, trivial, nothrow),
+            call);
+    }
+    // C++23 reference-binding traits — not yet probed; conservative
+    // `true` keeps std headers compiling.
+    if (name == "__has_unique_object_representations"
         || name == "__reference_constructs_from_temporary"
         || name == "__reference_converts_from_temporary") {
         return make_bool_lit(true, call);

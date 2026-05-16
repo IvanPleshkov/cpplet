@@ -267,26 +267,37 @@ constraints.
 ## What we deliberately defer
 
 - **Compound requirement's result-type-satisfies-Concept check**
-  (`{ expr } -> Concept;`): the well-formedness half of the
-  expression is checked via slice-6 SFINAE today, but verifying that
-  the expression's result type satisfies the trailing concept needs
-  `infer_type` operating against a synthesised scope where the
-  requires-expr's parameters are bound to substituted types.
-  **Blocked by B6** (constexpr / type-inference infrastructure).
+  (`{ expr } -> Concept;`): **closed.** `synthesise_req_param_scope`
+  registers the requires-expr's parameters as Variable Declarations
+  on a synthetic `Function` scope (param's substituted type lives in
+  `Declaration::synthesized_type`); `check_compound_result_type`
+  substitutes the expression against the outer mapping, infers its
+  type against that synthetic scope, synthesises
+  `Concept<inferred_type, …>`, and routes the result through
+  `eval_concept_id`. Test: `concepts_compound_result_type.in`.
 - **Abbreviated function templates** (`void f(Concept auto x)` /
-  plain `void f(auto x)`): parser accepts bare `auto` today; the
-  `Concept auto` shape isn't recognised yet, and neither form is
-  desugared into a synthesised template (so the picker can't match
-  the function as a template candidate). **Blocked by M5** —
-  parameter-position `auto` deduction is shared infrastructure;
-  abbreviated templates fold in once that lands.
+  plain `void f(auto x)`): **closed under M5** via
+  `abbreviate_function_templates` — `auto` params synthesize fresh
+  template parameters, concept-prefixed `auto` injects an implicit
+  `C<__auto_N>` atom into the wrapping `TemplateDecl`'s constraint.
 - **Strict standard subsumption with concept-id mapping-tagged
-  identity** (the "Tier 5.5" extension). Tier 5 ships CNF/DNF
-  normalisation over top-level `&&` / `||`, treating each concept-id
-  as an opaque atom keyed by `(name, args)`. The standard rule
-  additionally inlines concept bodies and identifies atoms by their
-  parameter mapping — heavy machinery for marginal benefit until a
-  real std-lib header forces our hand.
+  identity** (the "Tier 5.5" extension). **Still deferred** — Tier 5
+  ships CNF/DNF normalisation over top-level `&&` / `||`, treating
+  each concept-id as an opaque atom keyed by `(name, args)`. The
+  standard rule additionally inlines concept bodies and identifies
+  atoms by their parameter mapping; the comment in `normalize` spells
+  out why naïve inlining alone is insufficient (two distinct
+  bool-literal concepts collapse). Park until a real std-lib header
+  forces the discrimination.
+- **Variable-template trait evaluation in concept bodies**
+  (`concept Foo = is_X_v<T>;`): the trait reference is a TemplateId
+  that lookup_concept doesn't recognise, so `eval_concept_id` returns
+  conservatively `satisfied=true`. Truly-discriminating evaluation
+  would need constexpr instantiation + `::value` fold on the
+  substituted trait. Practical impact: bodies that delegate
+  exclusively to `is_*_v` traits gate as conservatively-satisfied.
+  The compound result-type check is unaffected — that path runs the
+  concept-id through eval_concept_id directly on a known concept.
 - **Concept refinement / requires-clause on partial specialisations**
   beyond what falls out for free. M1's specialisation machinery
   doesn't need constraints to work today; adding them is a fold-in

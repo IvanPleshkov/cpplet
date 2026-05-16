@@ -1277,7 +1277,357 @@ void walk(SymbolTable& st,
     }
 }
 
+// Yield the param-type slot at position `i` from a ctor/method
+// Declaration. CtorDef/CtorDecl shape is `(NameRef, ParamList)` —
+// ParamList sits at children[1], not children[2] like FuncDef.
+// Returns null when the shape doesn't match or position is OOB.
+const Node* ctor_param_type_at(const Declaration& decl, std::size_t i) {
+    if (!decl.ast_node) return nullptr;
+    const Node& d = *decl.ast_node;
+    std::size_t pl_idx = SIZE_MAX;
+    if (d.kind == NodeKind::CtorDef || d.kind == NodeKind::CtorDecl) {
+        if (d.children.size() >= 2) pl_idx = 1;
+    } else if (d.kind == NodeKind::FuncDef
+                || d.kind == NodeKind::FuncDecl) {
+        if (d.children.size() >= 3) pl_idx = 2;
+    }
+    if (pl_idx == SIZE_MAX) return nullptr;
+    const Node& pl = *d.children[pl_idx];
+    if (pl.kind != NodeKind::ParamList) return nullptr;
+    std::size_t cur = 0;
+    for (const auto& c : pl.children) {
+        if (!c || c->kind != NodeKind::ParamDecl) continue;
+        if (cur == i) {
+            if (c->children.empty()) return nullptr;
+            return c->children[0].get();
+        }
+        ++cur;
+    }
+    return nullptr;
+}
+
+// Count user-declared ParamDecls on a ctor/method. Used to compare
+// against the intrinsic's arg count without dragging in pack-expansion
+// logic (constructibility probes don't pass parameter packs).
+std::size_t ctor_param_count(const Declaration& decl) {
+    if (!decl.ast_node) return 0;
+    const Node& d = *decl.ast_node;
+    std::size_t pl_idx = SIZE_MAX;
+    if (d.kind == NodeKind::CtorDef || d.kind == NodeKind::CtorDecl) {
+        if (d.children.size() >= 2) pl_idx = 1;
+    } else if (d.kind == NodeKind::FuncDef
+                || d.kind == NodeKind::FuncDecl) {
+        if (d.children.size() >= 3) pl_idx = 2;
+    }
+    if (pl_idx == SIZE_MAX) return 0;
+    const Node& pl = *d.children[pl_idx];
+    std::size_t n = 0;
+    for (const auto& c : pl.children) {
+        if (c && c->kind == NodeKind::ParamDecl) ++n;
+    }
+    return n;
+}
+
+// Strip top-level reference wrappers (`T&` / `T&&`) and qualified
+// (`const T`) — the constructibility / assignability probes work on
+// the underlying type. Standard `is_constructible<T&, U>` etc. has
+// subtler reference-bind rules that we approximate by treating `T&`
+// as `T` here.
+const Node* unwrap_type_for_probe(const Node* t) {
+    while (t) {
+        if (t->kind == NodeKind::ReferenceType
+            && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        if (t->kind == NodeKind::QualifiedType
+            && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        break;
+    }
+    return t;
+}
+
+// Resolve a type-name shape (NameRef / QualifiedName / TemplateId) to
+// the Declaration of the class it names. Prefers the cached
+// `Node::resolved_decl` from `mark_dependent_names` so we don't need
+// a scope cursor here — the intrinsic-fold caller often invokes us
+// with `scope == nullptr`. Falls back to ordinary lookup when the
+// cache isn't populated.
+const Declaration* probe_resolve_class_decl(const Node& name_node,
+                                             SymbolTable& st,
+                                             const Scope* scope) {
+    const Node* target = &name_node;
+    if (target->kind == NodeKind::TemplateId
+        && !target->children.empty()) {
+        target = target->children[0].get();
+    }
+    if (!target) return nullptr;
+    // Phase-1 cache fast path.
+    if (target->resolved_decl
+        && target->resolved_decl->kind == DeclKind::Type) {
+        return target->resolved_decl;
+    }
+    std::vector<std::string_view> path;
+    if (target->kind == NodeKind::NameRef) {
+        path.push_back(target->text);
+    } else if (target->kind == NodeKind::QualifiedName) {
+        for (const auto& c : target->children) {
+            if (!c || c->kind != NodeKind::NameRef) return nullptr;
+            path.push_back(c->text);
+        }
+    } else {
+        return nullptr;
+    }
+    if (!scope) return nullptr;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return nullptr;
+    if (res.candidates.size() != 1) return nullptr;
+    const Declaration* d = res.candidates.front();
+    if (d->kind != DeclKind::Type) return nullptr;
+    return d;
+}
+
+// True if `ctor` is "trivial enough" for the trivially-constructible
+// answer: compiler-generated (defaulted) or empty user-written body.
+// cpplet doesn't model "trivial" precisely; this gives a reasonable
+// approximation that's monotone (a hand-written ctor body always
+// reports non-trivial).
+bool ctor_looks_trivial(const Declaration& decl) {
+    if (!decl.ast_node) return true;
+    const Node& d = *decl.ast_node;
+    if (d.kind == NodeKind::CtorDef) {
+        // Trivial only when defaulted (e.g. `T() = default;` — wraps
+        // through CtorDecl path) or body Block has no children.
+        // Plain `CtorDef` always carries a body block, so report
+        // non-trivial.
+        return false;
+    }
+    if (d.kind == NodeKind::CtorDecl) {
+        // CtorDecl can be `T() = default;` (`is_defaulted = true`)
+        // which is trivial, or `T();` declaration-only which we treat
+        // as trivial too (no observed body).
+        return true;
+    }
+    if (d.kind == NodeKind::FuncDef) return false;
+    return true;
+}
+
+// Try `T(args...)` constructibility. Built-in / pointer / reference
+// `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
+// classes (no user-written ctors) accept empty args (default-init).
+bool probe_construct(const Node& target_type,
+                      const std::vector<const Node*>& arg_types,
+                      SymbolTable& st,
+                      const Scope* scope,
+                      bool require_trivial,
+                      bool require_nothrow) {
+    const Node* t = unwrap_type_for_probe(&target_type);
+    if (!t) return false;
+
+    // Non-class targets: built-in / pointer (after unwrap, references
+    // already peeled). Single-arg conversion-rank check; empty args
+    // accepted as default-init (built-ins are trivially default-
+    // constructible, as are pointers — zero-init).
+    if (t->kind == NodeKind::BuiltinType
+        || t->kind == NodeKind::PointerType
+        || t->kind == NodeKind::ArrayType) {
+        if (arg_types.empty()) {
+            // Trivial-construction of non-class types always holds;
+            // built-ins / pointers are nothrow.
+            return true;
+        }
+        if (arg_types.size() != 1) return false;
+        const Node* src = unwrap_type_for_probe(arg_types[0]);
+        if (!src) return false;
+        int r = conversion_rank(*src, *t, st, scope, scope,
+                                  /*allow_udc=*/false);
+        if (r == kRankIncompat) return false;
+        // Built-in conversions are trivial and nothrow.
+        return true;
+    }
+
+    if (t->kind != NodeKind::NameRef
+        && t->kind != NodeKind::QualifiedName
+        && t->kind != NodeKind::TemplateId) {
+        return false;
+    }
+
+    // Class target: enumerate ctors.
+    const Declaration* cls_decl = probe_resolve_class_decl(*t, st, scope);
+    if (!cls_decl || !cls_decl->introduced_scope) {
+        // Type alias to a built-in or unresolved — empty args
+        // succeed under default-init.
+        return arg_types.empty();
+    }
+    if (cls_decl->ast_node
+        && cls_decl->ast_node->kind != NodeKind::ClassDecl) {
+        // Type alias (UsingAliasDecl / TypedefDecl) — we can't see
+        // through to the aliased type from here. Accept empty args.
+        return arg_types.empty();
+    }
+    Scope* cls_scope = cls_decl->introduced_scope;
+    const auto* ctors = cls_scope->find_direct(cls_decl->name);
+
+    // Implicit copy / move ctor: a single argument of the same class
+    // type always constructs (the implicit copy is suppressed only
+    // when explicitly deleted, which cpplet doesn't yet track). We
+    // accept it before walking user-declared ctors so structs with
+    // a user-written non-copy ctor still report constructible from
+    // their own type.
+    if (arg_types.size() == 1) {
+        const Declaration* src_cls = probe_resolve_class_decl(
+            *arg_types[0], st, scope);
+        if (src_cls == cls_decl) return true;
+    }
+
+    // No user-written ctors → aggregate-init / default-init.
+    if (!ctors || ctors->empty()) {
+        if (arg_types.empty()) return true;
+        // Aggregate-init with N args: cpplet doesn't enumerate field
+        // types from this layer, so we report `true` conservatively.
+        // Ordinary lowering catches the real wrong-arg case.
+        return true;
+    }
+
+    for (Declaration* ctor : *ctors) {
+        if (!ctor) continue;
+        if (ctor->is_compiler_builtin) continue;
+        if (ctor->ast_node
+            && ctor->ast_node->kind != NodeKind::CtorDecl
+            && ctor->ast_node->kind != NodeKind::CtorDef) continue;
+        if (require_trivial && !ctor_looks_trivial(*ctor)) continue;
+        if (require_nothrow && ctor->ast_node
+            && !ctor->ast_node->is_noexcept) continue;
+        const std::size_t pc = ctor_param_count(*ctor);
+        // Match arity exactly. Default-arg handling would need a
+        // walk over the trailing ParamDecls' init slots; deferred.
+        // Without it, `T(int = 0)` doesn't probe-constructible-from
+        // zero args, but the ordinary picker path still resolves
+        // such calls at runtime.
+        if (pc != arg_types.size()) continue;
+        bool all_ok = true;
+        for (std::size_t i = 0; i < arg_types.size(); ++i) {
+            const Node* pt = ctor_param_type_at(*ctor, i);
+            if (!pt) { all_ok = false; break; }
+            const Node* src = unwrap_type_for_probe(arg_types[i]);
+            const Node* dst = unwrap_type_for_probe(pt);
+            if (!src || !dst) { all_ok = false; break; }
+            int r = conversion_rank(*src, *dst, st, scope,
+                                     ctor->owning_scope,
+                                     /*allow_udc=*/false);
+            if (r == kRankIncompat) { all_ok = false; break; }
+        }
+        if (all_ok) return true;
+    }
+    return false;
+}
+
+bool probe_assign(const Node& target_type,
+                   const Node& source_type,
+                   SymbolTable& st,
+                   const Scope* scope,
+                   bool require_trivial,
+                   bool require_nothrow) {
+    const Node* t = unwrap_type_for_probe(&target_type);
+    const Node* u = unwrap_type_for_probe(&source_type);
+    if (!t || !u) return false;
+
+    if (t->kind == NodeKind::BuiltinType
+        || t->kind == NodeKind::PointerType
+        || t->kind == NodeKind::ArrayType) {
+        int r = conversion_rank(*u, *t, st, scope, scope,
+                                  /*allow_udc=*/false);
+        if (r == kRankIncompat) return false;
+        // Built-in assignment is trivial + nothrow.
+        return true;
+    }
+
+    if (t->kind != NodeKind::NameRef
+        && t->kind != NodeKind::QualifiedName
+        && t->kind != NodeKind::TemplateId) {
+        return false;
+    }
+
+    const Declaration* cls_decl = probe_resolve_class_decl(*t, st, scope);
+    if (!cls_decl || !cls_decl->introduced_scope) return false;
+    if (cls_decl->ast_node
+        && cls_decl->ast_node->kind != NodeKind::ClassDecl) {
+        return false;
+    }
+    Scope* cls_scope = cls_decl->introduced_scope;
+
+    // Implicit copy-assign / move-assign: same-class source is
+    // assignable unless explicitly deleted. cpplet doesn't model
+    // the `= delete` case for operator= yet, so we report `true`
+    // monotonically.
+    {
+        const Declaration* src_cls = probe_resolve_class_decl(*u, st, scope);
+        if (src_cls == cls_decl) return true;
+    }
+
+    // Find `operator=` overloads in class scope. Their NameRef name
+    // is an OperatorName, not a NameRef text. cpplet's scope_builder
+    // registers them under a synthetic spelling — find by walking
+    // the class scope's direct members and matching ast_node shape.
+    for (auto& [_, decls] : cls_scope->by_name) {
+        for (Declaration* op : decls) {
+            if (!op || !op->ast_node) continue;
+            if (op->kind != DeclKind::Function) continue;
+            const Node& a = *op->ast_node;
+            if (a.kind != NodeKind::FuncDef
+                && a.kind != NodeKind::FuncDecl) continue;
+            if (a.children.size() < 2) continue;
+            const Node& name = *a.children[1];
+            if (name.kind != NodeKind::OperatorName) continue;
+            if (name.punct_id != PunctuatorId::Assign) continue;
+            if (require_trivial && a.kind == NodeKind::FuncDef) continue;
+            if (require_nothrow && !a.is_noexcept) continue;
+            // operator= takes one user-visible param (`this` is implicit).
+            if (ctor_param_count(*op) != 1) continue;
+            const Node* pt = ctor_param_type_at(*op, 0);
+            if (!pt) continue;
+            const Node* dst = unwrap_type_for_probe(pt);
+            if (!dst) continue;
+            int r = conversion_rank(*u, *dst, st, scope, op->owning_scope,
+                                      /*allow_udc=*/false);
+            if (r != kRankIncompat) return true;
+        }
+    }
+    // No user-written operator=: implicit copy/move-assign exists for
+    // classes whose members are all assignable. Approximate via
+    // conversion_rank from source to target.
+    int r = conversion_rank(*u, *t, st, scope, scope, /*allow_udc=*/false);
+    return r != kRankIncompat;
+}
+
 }  // namespace
+
+bool can_construct_type(const Node& target_type,
+                        const std::vector<const Node*>& arg_types,
+                        SymbolTable& st,
+                        const Scope* scope,
+                        bool require_trivial,
+                        bool require_nothrow) {
+    return probe_construct(target_type, arg_types, st, scope,
+                            require_trivial, require_nothrow);
+}
+
+bool can_assign_type(const Node& target_type,
+                     const Node& source_type,
+                     SymbolTable& st,
+                     const Scope* scope,
+                     bool require_trivial,
+                     bool require_nothrow) {
+    return probe_assign(target_type, source_type, st, scope,
+                         require_trivial, require_nothrow);
+}
 
 void resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
