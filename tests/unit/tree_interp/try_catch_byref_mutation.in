@@ -1,0 +1,23 @@
+// `catch (Err& e)` binds a reference to the exception object's
+// stable storage. Mutation through the reference is observable by
+// subsequent code in the handler. Tests two things at once:
+//   1. Parser-side: `catch (Err& caught)` (without `const`) parses
+//      correctly. The catch-clause rule rescues the shape that the
+//      generic binary-op rule would otherwise claim as `Err & caught`.
+//   2. Runtime-side: the new exception_storage_ machinery aims the
+//      reference at a stable Value cell, so mutation followed by
+//      re-read returns the new value.
+
+struct Err { int code; };
+
+int main() {
+    Err e;
+    e.code = 1;
+    try {
+        throw e;
+    } catch (Err& caught) {
+        caught.code = caught.code + 41;
+        return caught.code;       // 42
+    }
+    return 0;
+}

@@ -574,13 +574,25 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
     `CtorDef` at all today, so user-defined ctor bodies aren't
     lowered. That's a separate slice (`collect_one_ctor` +
     MemInitList lowering + this-init) that gates not just
-    function-try-block but every user-written ctor. Catch-by-
-    reference **without** `const` (`catch (T& e)`) is also blocked
-    by a parser ambiguity — `T& name` inside the ParenGroup folds
-    as `BinaryOp(& T name)` before catch-clause can claim it.
-    The const-ref form works because `const` disambiguates;
-    fixing the non-const case needs a parser-side rule reorder
-    that's not exception-runtime-specific.
+    function-try-block but every user-written ctor.
+
+  **Parser disambiguation rescue (B5 follow-up).** The generic
+  binary-op rule used to claim `catch (T& name)` as `BinaryOp(& T
+  name)` before catch-clause could examine it (the reference_type
+  rule intentionally bails on single-param `(NameRef & NameRef)`
+  shapes to avoid mis-claiming `(a & b)` as a declarator). Inside
+  a catch's `(...)` that ambiguity is null — catch never holds an
+  expression — so [`CatchClauseRule`](../src/parser/rules/try_catch.cpp)
+  now also accepts ParenExpr at the bracket slot and synthesizes
+  a `ParamDecl(ReferenceType(T), Name)` directly when it sees the
+  raw `[NameRef T, &/&&, NameRef N]` shape or the folded
+  `BinaryOp(& NameRef NameRef)` shape. Both lvalue-ref (`Err&`) and
+  rvalue-ref (`Err&&`) handler params now parse without needing
+  `const`. Tested in
+  [`try_catch_byref_mutation`](../tests/unit/tree_interp/try_catch_byref_mutation.in),
+  which mutates `caught.code` through the non-const reference and
+  reads back the updated value — exercising both the parser fix
+  and the stable-storage binding from step 8.
 - Strings (needs storage model)
 - Templates — already concrete after instantiate; lower each instance
 - Coroutines (way later)

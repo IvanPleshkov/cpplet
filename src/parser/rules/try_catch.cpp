@@ -28,7 +28,14 @@ public:
         const Node* pg = peek(p, i, 1);
         const Node* body = peek(p, i, 2);
         if (!is_kw(k, KeywordId::Catch)) return {};
-        if (!pg || pg->kind != NodeKind::ParenGroup) return {};
+        // The argument-bracket is normally a ParenGroup, but the generic
+        // expression-rule machinery may have already collapsed it into a
+        // ParenExpr (most often when its contents look like a binary-op,
+        // e.g. `(Err & caught)` reads as `(Err bit-and caught)` before
+        // catch-clause fires). We accept both and reach into the
+        // ParenExpr's wrapped expression below.
+        if (!pg || (pg->kind != NodeKind::ParenGroup
+                     && pg->kind != NodeKind::ParenExpr)) return {};
         if (!body || body->kind != NodeKind::Block) return {};
 
         // catch-all `(...)`: the ParenGroup wraps the lone Ellipsis
@@ -36,7 +43,7 @@ public:
         // folded `(...)` into ParamList{VariadicEllipsis}, so we
         // accept both raw and folded forms.
         bool catch_all = false;
-        if (pg->children.size() == 1) {
+        if (pg->kind == NodeKind::ParenGroup && pg->children.size() == 1) {
             const Node* only = pg->children[0].get();
             if (is_punct(only, PunctuatorId::Ellipsis)) {
                 catch_all = true;
@@ -46,14 +53,85 @@ public:
                 catch_all = true;
             }
         }
+
+        // Disambiguation rescue: catch's `(...)` is *never* an
+        // expression context, but the generic binary-op rule doesn't
+        // know that — `(Err & caught)` ends up as a BinaryOp(&) or
+        // raw `[NameRef, &, NameRef]` shape that `is_func_param_paren`
+        // rejects. Synthesize the ParamDecl(ReferenceType(T), N)
+        // manually here so non-const reference handlers parse.
+        NodePtr rescued_param;
+        if (!catch_all) {
+            // Helper: build ParamDecl(ReferenceType(t_node), name_node).
+            auto build_ref_param = [&](NodePtr t_owned, NodePtr name_owned) {
+                const Node& tn = *t_owned;
+                const Node& nn = *name_owned;
+                auto ref_t = fresh(NodeKind::ReferenceType, tn, nn);
+                ref_t->children.push_back(std::move(t_owned));
+                auto pd = fresh(NodeKind::ParamDecl, *ref_t, nn);
+                pd->children.push_back(std::move(ref_t));
+                pd->children.push_back(std::move(name_owned));
+                return pd;
+            };
+
+            // Case A: pre-binary-op-fold raw 3-child shape.
+            //   `(NameRef T, & or &&, NameRef N)` → ParamDecl(Ref(T), N).
+            if (pg->kind == NodeKind::ParenGroup
+                && pg->children.size() == 3) {
+                const Node* t_n = pg->children[0].get();
+                const Node* op = pg->children[1].get();
+                const Node* nm_n = pg->children[2].get();
+                if (t_n && t_n->kind == NodeKind::NameRef
+                    && (is_punct(op, PunctuatorId::Amp)
+                         || is_punct(op, PunctuatorId::LogicalAnd))
+                    && nm_n && nm_n->kind == NodeKind::NameRef) {
+                    auto& pg_mut = *p.children[index_alive_offset(p, i, 1)];
+                    rescued_param = build_ref_param(
+                        std::move(pg_mut.children[0]),
+                        std::move(pg_mut.children[2]));
+                }
+            }
+            // Case B: post-binary-op-fold shape — either the ParenGroup
+            // wraps a single BinaryOp(&) child, or the whole thing
+            // collapsed into a ParenExpr around it.
+            if (!rescued_param) {
+                const Node* probe = nullptr;
+                if (pg->kind == NodeKind::ParenGroup
+                    && pg->children.size() == 1) {
+                    probe = pg->children[0].get();
+                } else if (pg->kind == NodeKind::ParenExpr
+                           && pg->children.size() == 1) {
+                    probe = pg->children[0].get();
+                }
+                if (probe && probe->kind == NodeKind::BinaryOp
+                    && probe->children.size() == 2
+                    && (probe->punct_id == PunctuatorId::Amp
+                         || probe->punct_id == PunctuatorId::LogicalAnd)
+                    && probe->children[0]
+                    && probe->children[0]->kind == NodeKind::NameRef
+                    && probe->children[1]
+                    && probe->children[1]->kind == NodeKind::NameRef) {
+                    auto& outer = *p.children[index_alive_offset(p, i, 1)];
+                    auto& bin = *outer.children[0];
+                    rescued_param = build_ref_param(
+                        std::move(bin.children[0]),
+                        std::move(bin.children[1]));
+                }
+            }
+        }
+
         // Typed handler: ParenGroup must be a function-param-shape, i.e.
         // a single Type / ParamList / empty. Empty `catch()` is not
         // legal C++ but harmless to accept syntactically.
-        if (!catch_all && !is_func_param_paren(pg)) return {};
+        const bool standard_typed_form =
+            (pg->kind == NodeKind::ParenGroup && is_func_param_paren(pg));
+        if (!catch_all && !rescued_param && !standard_typed_form) return {};
 
         auto rep = fresh(NodeKind::CatchClause, *k, *body);
         if (catch_all) {
             rep->punct_id = PunctuatorId::Ellipsis;
+        } else if (rescued_param) {
+            rep->children.push_back(std::move(rescued_param));
         } else {
             auto pl = take_param_list_from(*p.children[index_alive_offset(p, i, 1)]);
             // The handler always has exactly one param (or zero — degenerate
