@@ -142,15 +142,16 @@ public:
             return false;
         };
         while (eat_specifier()) {}
-        // Optional `noexcept` / `noexcept(expr)` — same role on a
-        // lambda as on a regular function. Absorbed.
-        if (is_kw(peek(p, body_idx), KeywordId::Noexcept)) {
-            ++body_idx;
-            const Node* maybe_paren = peek(p, body_idx);
-            if (maybe_paren && (maybe_paren->kind == NodeKind::ParenGroup
-                                 || maybe_paren->kind == NodeKind::ParenExpr)) {
-                ++body_idx;
-            }
+        // Optional exception specification — `noexcept`,
+        // `noexcept(expr)` (as a pre-folded `NoexceptExpr` or as
+        // keyword + paren), or legacy `throw(...)`. Same role on a
+        // lambda as on a regular function. The `absorb_*` helper
+        // also steps over a NoexceptExpr that the noexcept-operator
+        // rule may have already folded ahead of us.
+        {
+            std::size_t adv = absorb_exception_spec(p, body_idx);
+            if (adv == static_cast<std::size_t>(-1)) return {};
+            body_idx = adv;
         }
         // Specifiers may follow `noexcept` too (some orderings exist).
         while (eat_specifier()) {}

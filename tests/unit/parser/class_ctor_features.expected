@@ -44,14 +44,12 @@
             (ReferenceType
               (QualifiedType const
                 (NameRef Foo))))))
-      (NameRef Foo)
-      (ParenGroup
-        (ReferenceType
-          (NameRef Foo)))
-      (TokenKw noexcept)
-      (TokenPunct =)
-      (TokenKw default)
-      (TokenPunct ;)
+      (CtorDecl
+        (NameRef Foo)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (NameRef Foo)))))
       (FuncDecl
         (ReferenceType
           (NameRef Foo))

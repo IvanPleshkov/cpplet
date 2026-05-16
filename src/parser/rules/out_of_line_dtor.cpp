@@ -25,20 +25,27 @@ public:
         const Node* tilde = peek(p, i, 2);
         const Node* n = peek(p, i, 3);
         const Node* pg = peek(p, i, 4);
-        const Node* b = peek(p, i, 5);
         if (!q || (q->kind != NodeKind::NameRef
                    && q->kind != NodeKind::QualifiedName)) return {};
         if (!is_punct(colon, PunctuatorId::ScopeResolution)) return {};
         if (!is_punct(tilde, PunctuatorId::Tilde)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_func_param_paren(pg)) return {};
-        if (!b || b->kind != NodeKind::Block) return {};
+        // Optional `noexcept` / `throw(...)` exception spec between
+        // `)` and the body. Function-try-blocks are legal here too.
+        std::size_t body_idx = index_alive_offset(p, i, 5);
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
+        body_idx = absorb_exception_spec(p, body_idx);
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
+        const Node* b = p.children[body_idx].get();
+        if (!b || (b->kind != NodeKind::Block
+                    && b->kind != NodeKind::TryStmt)) return {};
 
         auto rep = fresh(NodeKind::OutOfLineDtorDef, *q, *b);
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 5)]));
-        return {index_alive_offset(p, i, 5) + 1 - i, std::move(rep)};
+        rep->children.push_back(std::move(p.children[body_idx]));
+        return {body_idx + 1 - i, std::move(rep)};
     }
 };
 

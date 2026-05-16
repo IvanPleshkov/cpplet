@@ -1,0 +1,82 @@
+(Root
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f1)
+    (ParamList))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f2)
+    (ParamList))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f3)
+    (ParamList))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f4)
+    (ParamList))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f5)
+    (ParamList))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f6)
+    (ParamList))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (FuncDecl
+        (BuiltinType void)
+        (NameRef m)
+        (ParamList))
+      (FuncDecl
+        (BuiltinType void)
+        (NameRef mt)
+        (ParamList))
+      (CtorDecl
+        (NameRef S)
+        (ParamList))
+      (CtorDecl
+        (NameRef S)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (DtorDecl
+        (NameRef S))
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator int)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator bool)
+        (ParamList))))
+  (OutOfLineDtorDef
+    (NameRef S)
+    (NameRef S)
+    (Block))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef g)
+    (ParamList)
+    (TryStmt
+      (Block)
+      (CatchClause ...
+        (Block))))
+  (VarDecl
+    (BuiltinType auto)
+    (NameRef lam)
+    (LambdaExpr
+      (CaptureList)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 0)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (IntegerLit 0)))))

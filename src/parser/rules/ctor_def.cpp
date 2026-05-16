@@ -42,6 +42,10 @@ public:
 
         std::size_t body_idx = index_alive_offset(p, i, 2);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
+        // Optional `noexcept` / `throw(...)` exception spec sits
+        // between `)` and the MemInitList / body.
+        body_idx = absorb_exception_spec(p, body_idx);
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
         std::size_t mil_idx = static_cast<std::size_t>(-1);
         const Node* maybe_mil = p.children[body_idx].get();
         if (maybe_mil && maybe_mil->kind == NodeKind::MemInitList) {

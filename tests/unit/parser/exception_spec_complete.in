@@ -1,0 +1,36 @@
+// Coverage for trailing exception specifications across every
+// function-like shape — `noexcept`, `noexcept(expr)` (both as bare
+// keyword + paren and as a pre-folded NoexceptExpr operator), and
+// the legacy C++03 dynamic spec `throw()` / `throw(T1, T2, …)`.
+// Removed in C++17 but still appears in legacy headers; cpplet
+// accepts it syntactically and absorbs the paren.
+
+// Free functions.
+void f1() noexcept;
+void f2() noexcept(true);
+void f3() noexcept(false);
+void f4() throw();
+void f5() throw(int);
+void f6() throw(int, double);
+
+// Method, ctor, dtor, conversion operator inside a class.
+struct S {
+    void m() noexcept;
+    void mt() throw();
+    S() noexcept;
+    S(int) throw(int);
+    ~S() throw();
+    operator int() const throw();
+    operator bool() const noexcept(true);
+};
+
+// Out-of-line dtor definition with exception spec.
+S::~S() throw() { }
+
+// Function-try-blocks survive the spec absorption.
+void g() throw() try { } catch (...) { }
+
+// Lambda with noexcept(expr) folds to LambdaExpr cleanly now.
+auto lam = []() noexcept(false) { return 0; };
+
+int main() { return 0; }

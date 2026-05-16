@@ -44,20 +44,8 @@ public:
             after_pg = advance(after_pg);
             if (after_pg == static_cast<std::size_t>(-1)) return {};
         }
-        if (is_kw(p.children[after_pg].get(), KeywordId::Noexcept)) {
-            after_pg = advance(after_pg);
-            if (after_pg == static_cast<std::size_t>(-1)) return {};
-            const Node* maybe_paren = p.children[after_pg].get();
-            if (maybe_paren && (maybe_paren->kind == NodeKind::ParenGroup
-                                 || maybe_paren->kind == NodeKind::ParenExpr)) {
-                after_pg = advance(after_pg);
-                if (after_pg == static_cast<std::size_t>(-1)) return {};
-            }
-        } else if (p.children[after_pg]
-                    && p.children[after_pg]->kind == NodeKind::NoexceptExpr) {
-            after_pg = advance(after_pg);
-            if (after_pg == static_cast<std::size_t>(-1)) return {};
-        }
+        after_pg = absorb_exception_spec(p, after_pg);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
         while (true) {
             const Node* t2 = p.children[after_pg].get();
             if (t2 && t2->kind == NodeKind::NameRef

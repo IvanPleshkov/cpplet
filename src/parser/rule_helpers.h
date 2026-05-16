@@ -319,6 +319,53 @@ inline bool is_kw(const Node* n, KeywordId id) {
     return n && n->kind == NodeKind::TokenKw && n->keyword_id == id;
 }
 
+// Step past an optional trailing exception specification on a
+// function-shape declarator (after `(params)`, after any `const`).
+// Accepts: `noexcept`, `noexcept(expr)` (as bare keyword + paren, or
+// as a pre-folded `NoexceptExpr` node), and the legacy C++03
+// dynamic spec `throw()` / `throw(T1, T2, …)`. Returns the index
+// after the spec, or `idx` unchanged if none present. Returns
+// `static_cast<std::size_t>(-1)` on a malformed shape that runs off
+// the end of `parent.children`.
+inline std::size_t absorb_exception_spec(const Node& parent,
+                                          std::size_t idx) {
+    const auto advance = [&](std::size_t cur) {
+        return index_alive_offset(parent, cur, 1);
+    };
+    if (idx >= parent.children.size()) return idx;
+    const Node* tok = parent.children[idx].get();
+    if (!tok) return idx;
+    if (tok->kind == NodeKind::NoexceptExpr) {
+        return advance(idx);
+    }
+    if (is_kw(tok, KeywordId::Noexcept)) {
+        std::size_t next = advance(idx);
+        if (next == static_cast<std::size_t>(-1)) return next;
+        const Node* maybe_paren = parent.children[next].get();
+        if (maybe_paren
+            && (maybe_paren->kind == NodeKind::ParenGroup
+                 || maybe_paren->kind == NodeKind::ParenExpr)) {
+            return advance(next);
+        }
+        return next;
+    }
+    if (is_kw(tok, KeywordId::Throw)) {
+        std::size_t next = advance(idx);
+        if (next == static_cast<std::size_t>(-1)) return next;
+        const Node* maybe_paren = parent.children[next].get();
+        if (!maybe_paren
+            || (maybe_paren->kind != NodeKind::ParenGroup
+                 && maybe_paren->kind != NodeKind::ParenExpr)) {
+            // `throw expr;` inside a function body — not a spec; bail
+            // out by returning the original idx so the rule sees the
+            // throw token in place.
+            return idx;
+        }
+        return advance(next);
+    }
+    return idx;
+}
+
 inline bool is_punct(const Node* n, PunctuatorId id) {
     return n && n->kind == NodeKind::TokenPunct && n->punct_id == id;
 }

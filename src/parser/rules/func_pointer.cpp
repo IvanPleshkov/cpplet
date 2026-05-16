@@ -65,9 +65,11 @@ public:
         const Node* params_pg = peek(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
-        // Optional `= Init`. Then `;` (or `,` — multi-declarator decls
-        // aren't supported in this minimal slice).
+        // Optional `noexcept` / `throw(...)` exception spec between
+        // the params paren and the `= Init` / `;` terminator.
         std::size_t k = index_alive_offset(p, i, 3);
+        if (k == static_cast<std::size_t>(-1)) return {};
+        k = absorb_exception_spec(p, k);
         if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
@@ -118,7 +120,20 @@ public:
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
         auto ptr = wrap_in_pointer(std::move(fn_type));
-        return {index_alive_offset(p, i, 2) + 1 - i, std::move(ptr)};
+        std::size_t consumed = index_alive_offset(p, i, 2) + 1 - i;
+        // Step past an optional trailing exception specification
+        // (`int(*)(int) noexcept` / `… throw()`). Absorbed without
+        // recording — cpplet doesn't track exception-spec qualified
+        // function-pointer types at the IR level today.
+        std::size_t after_params = index_alive_offset(p, i, 3);
+        if (after_params != static_cast<std::size_t>(-1)) {
+            std::size_t after_spec = absorb_exception_spec(p, after_params);
+            if (after_spec != static_cast<std::size_t>(-1)
+                && after_spec > after_params) {
+                consumed = after_spec - i;
+            }
+        }
+        return {consumed, std::move(ptr)};
     }
 };
 

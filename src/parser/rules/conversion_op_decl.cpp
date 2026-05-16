@@ -56,6 +56,9 @@ public:
             after_pg = index_alive_offset(p, after_pg, 1);
             if (after_pg == static_cast<std::size_t>(-1)) return {};
         }
+        // Optional `noexcept` / `throw(...)` exception spec.
+        after_pg = absorb_exception_spec(p, after_pg);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
         while (true) {
             const Node* t2 = p.children[after_pg].get();
             if (t2 && t2->kind == NodeKind::NameRef

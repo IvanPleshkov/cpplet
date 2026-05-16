@@ -30,6 +30,9 @@ public:
         // destructors (C++11+).
         std::size_t after_pg = index_alive_offset(p, i, 3);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
+        // Optional `noexcept` / `throw(...)` exception spec.
+        after_pg = absorb_exception_spec(p, after_pg);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
             const Node* rhs = peek(p, after_pg, 1);
             if (is_kw(rhs, KeywordId::Default)
