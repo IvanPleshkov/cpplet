@@ -708,6 +708,15 @@ int instantiate_all(SymbolTable& st,
         // Rescan the substituted subtree for nested explicit TemplateIds.
         // Implicit-deduction calls inside the body are handled by the
         // C3 picker when resolve_overloads walks this instance.
+        //
+        // Guard against re-scanning a cached instance: when an instance's
+        // body still contains a TemplateId that canonicalises to the
+        // same instance (e.g. `pair<T1,T2>` has a member-template ctor
+        // mentioning `pair<U1,U2>` where U1/U2 aren't seen as dependent),
+        // every cache hit would otherwise re-queue the same children and
+        // grow the worklist by a constant forever.
+        if (inst->scan_done) continue;
+        inst->scan_done = true;
         scan_for_requests(*inst->tree, templates, req.depth + 1, queue);
     }
 

@@ -40,6 +40,14 @@ struct Instance {
     // stays in the registry for visibility but doesn't participate in
     // lookup or further instantiation.
     bool pruned = false;
+    // True once `instantiate_all` has scanned this instance's body for
+    // nested TemplateId requests. Guards against re-scanning the same
+    // tree on every cache hit — instances whose body still contains
+    // unresolved references to the same template (e.g. a member-template
+    // ctor inside `pair<T1,T2>` mentions `pair<U1,U2>`) would otherwise
+    // queue the same nested requests forever, growing the queue by a
+    // constant per iteration.
+    bool scan_done = false;
 };
 
 // Append-only store of all instantiated templates, keyed by canonical
