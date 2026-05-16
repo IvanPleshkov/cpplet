@@ -65,15 +65,20 @@ void add_unique(Scope* s, std::vector<Scope*>& out) {
 // M8 extensions:
 //   * Base-class propagation — once a class Declaration is found, its
 //     transitive bases (via Declaration::bases) contribute their own
-//     enclosing namespaces. Recursion guarded by `seen_decls`.
+//     enclosing namespaces and their own classes (for hidden-friend
+//     ADL). Recursion guarded by `seen_decls`.
 //   * Template type-arg propagation — for a TemplateId leaf, after
 //     handling the template's own namespace, walk the TemplateArgList
 //     children and treat each type argument as another leaf type
 //     (recursion goes through collect_from_type itself).
+//   * Hidden-friend collection — each visited class Declaration is
+//     added to `out_classes`. `adl_lookup_functions` later walks the
+//     class's `hidden_friends` list when matching by name.
 void collect_from_type(const Node& t,
                        SymbolTable& st,
                        const Scope* call_scope,
                        std::vector<Scope*>& out,
+                       std::vector<const Declaration*>& out_classes,
                        std::unordered_set<const Declaration*>& seen_decls) {
     // Wrapper kinds: peel and recurse.
     switch (t.kind) {
@@ -82,7 +87,7 @@ void collect_from_type(const Node& t,
         case NodeKind::ArrayType:
         case NodeKind::QualifiedType:
             for (const auto& c : t.children) {
-                collect_from_type(*c, st, call_scope, out, seen_decls);
+                collect_from_type(*c, st, call_scope, out, out_classes, seen_decls);
             }
             return;
         case NodeKind::BuiltinType:
@@ -106,11 +111,25 @@ void collect_from_type(const Node& t,
     LookupResult res = lookup(st, req);
     if (!res.found_any() || res.is_ambiguous) return;
 
+    // Helper: add class Declaration to out_classes (dedup'd).
+    const auto add_class_unique = [&](const Declaration* d) {
+        for (const Declaration* e : out_classes) {
+            if (e == d) return;
+        }
+        out_classes.push_back(d);
+    };
+
     for (const Declaration* d : res.candidates) {
         if (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias) continue;
         if (!seen_decls.insert(d).second) continue;
         if (d->owning_scope) {
             add_unique(enclosing_namespace(d->owning_scope), out);
+        }
+        // Hidden-friend ADL — record the class itself as an
+        // associated entity so `adl_lookup_functions` can walk its
+        // `hidden_friends` list.
+        if (!d->hidden_friends.empty()) {
+            add_class_unique(d);
         }
         // Base-class propagation.
         for (Declaration* base : d->bases) {
@@ -118,6 +137,9 @@ void collect_from_type(const Node& t,
             if (!seen_decls.insert(base).second) continue;
             if (base->owning_scope) {
                 add_unique(enclosing_namespace(base->owning_scope), out);
+            }
+            if (!base->hidden_friends.empty()) {
+                add_class_unique(base);
             }
             // Indirect bases: BFS-walk via the same path. Push them
             // through a synthetic "name" path is unnecessary — we
@@ -129,6 +151,9 @@ void collect_from_type(const Node& t,
                 if (!b2 || !seen_decls.insert(b2).second) continue;
                 if (b2->owning_scope) {
                     add_unique(enclosing_namespace(b2->owning_scope), out);
+                }
+                if (!b2->hidden_friends.empty()) {
+                    add_class_unique(b2);
                 }
                 for (Declaration* bb : b2->bases) queue.push_back(bb);
             }
@@ -143,7 +168,7 @@ void collect_from_type(const Node& t,
         const Node& args = *t.children[1];
         if (args.kind == NodeKind::TemplateArgList) {
             for (const auto& a : args.children) {
-                if (a) collect_from_type(*a, st, call_scope, out, seen_decls);
+                if (a) collect_from_type(*a, st, call_scope, out, out_classes, seen_decls);
             }
         }
     }
@@ -151,37 +176,56 @@ void collect_from_type(const Node& t,
 
 }  // namespace
 
-std::vector<Scope*> associated_namespaces(
+AdlAssociated associated_entities(
     const std::vector<const Node*>& args,
     SymbolTable& st,
     const Scope* call_scope) {
-    std::vector<Scope*> out;
+    AdlAssociated out;
     std::unordered_set<const Declaration*> seen_decls;
     for (const Node* arg : args) {
         if (!arg) continue;
         NodePtr ty = infer_type(*arg, st, call_scope);
         if (!ty) continue;
-        collect_from_type(*ty, st, call_scope, out, seen_decls);
+        collect_from_type(*ty, st, call_scope,
+                           out.namespaces, out.classes, seen_decls);
     }
     return out;
 }
 
+std::vector<Scope*> associated_namespaces(
+    const std::vector<const Node*>& args,
+    SymbolTable& st,
+    const Scope* call_scope) {
+    return associated_entities(args, st, call_scope).namespaces;
+}
+
 std::vector<const Declaration*> adl_lookup_functions(
     std::string_view name,
-    const std::vector<Scope*>& namespaces) {
+    const std::vector<Scope*>& namespaces,
+    const std::vector<const Declaration*>& associated_classes) {
     std::vector<const Declaration*> out;
     std::unordered_set<const Node*> seen;
+    const auto add_one = [&](Declaration* d) {
+        if (!d || d->kind != DeclKind::Function) return;
+        // Dedupe by ast_node: ordinary lookup and ADL may surface
+        // the same Declaration when the call site is itself inside
+        // the namespace that owns the argument's type, and an
+        // associated class's hidden_friend may also be reachable
+        // via a base class's contribution.
+        if (d->ast_node && !seen.insert(d->ast_node).second) return;
+        out.push_back(d);
+    };
     for (Scope* ns : namespaces) {
         if (!ns) continue;
         const auto* hit = ns->find_direct(name);
         if (!hit) continue;
-        for (Declaration* d : *hit) {
-            if (d->kind != DeclKind::Function) continue;
-            // Dedupe by ast_node: ordinary lookup and ADL may surface
-            // the same Declaration when the call site is itself inside
-            // the namespace that owns the argument's type.
-            if (d->ast_node && !seen.insert(d->ast_node).second) continue;
-            out.push_back(d);
+        for (Declaration* d : *hit) add_one(d);
+    }
+    for (const Declaration* cls : associated_classes) {
+        if (!cls) continue;
+        for (Declaration* friend_d : cls->hidden_friends) {
+            if (!friend_d) continue;
+            if (friend_d->name == name) add_one(friend_d);
         }
     }
     return out;

@@ -1945,21 +1945,16 @@ private:
             }
         }
 
-        // Fallback: ordinary lookup miss inside a method body — the
-        // name may be an INHERITED member that the base-class scope
-        // doesn't surface through find_direct. Walk the enclosing
-        // class's flattened field list with diamond detection.
-        if (current_class_ && this_var_) {
-            std::vector<std::size_t> path;
-            bool ambiguous = false;
-            if (find_field(current_class_, n.text, path, ambiguous)) {
-                return synthesize_this_field_access(n, path);
-            }
-            if (ambiguous) {
-                emit_ambiguous_member(n, *current_class_, n.text);
-                return placeholder(n, "ambiguous inherited field");
-            }
-        }
+        // No ad-hoc inherited-member fallback here: `walk_chain` in
+        // [`lookup.cpp`](../semantics/lookup.cpp) now walks the
+        // transitive `Declaration::bases` chain when entering a Class
+        // scope, so the first-pass `find_field` block above already
+        // handles inherited names — the resolved Declaration is a
+        // base-class member, `find_field` returns its nested-subobject
+        // path, and we synthesise the `this->base.field` access. The
+        // ambiguity branch surfaces through `LookupResult::is_ambiguous`
+        // (set by walk_chain) plus `find_field`'s own diamond detection
+        // at the IR level.
         return placeholder(n, "ambiguous or unresolved name");
     }
 

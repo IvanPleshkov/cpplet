@@ -264,9 +264,12 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
 
     Declaration* decl = st.make_declaration(nm, DeclKind::Type, parent, &sd);
     decl->location = sd.start_loc;
-    // Create an empty Class scope as the introduced scope. Fields land in
-    // it in a future step; today nothing queries it.
+    // Create the Class scope. `owning_decl` makes the round-trip
+    // Scope ↔ Declaration O(1) so `walk_chain` can reach the class's
+    // `bases` when extending an unqualified lookup with inherited
+    // members.
     Scope* class_scope = st.make_scope(ScopeKind::Class, parent, &sd);
+    class_scope->owning_decl = decl;
     decl->introduced_scope = class_scope;
     st.bind_node_scope(&sd, class_scope);
     // Resolve direct base classes via ordinary lookup in the class's
@@ -1148,17 +1151,23 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             }
             // Hidden-friend detection: when one of the modifier
             // keywords is `friend` and we're inside a class body, the
-            // wrapped function/declaration should *not* land in the
-            // class scope (friends aren't class members). Per
-            // [namespace.memdef]/3 + [basic.lookup.argdep]/4 the
-            // declaration is at the enclosing namespace BUT — for the
-            // inline-defined "hidden friend" idiom — is only
-            // findable through ADL on the class. We pragmatically
-            // register it in the enclosing namespace so ordinary
-            // lookup finds it too (slightly more permissive than the
-            // strict standard, useful for the common operator-friend
-            // shape); ADL routing piggy-backs on the
-            // `Declaration::hidden_friends` list on the class.
+            // wrapped function/declaration is *not* a class member.
+            // C++ [class.friend] / [basic.lookup.argdep]/4 splits two
+            // cases:
+            //   * forward declaration  `friend void f(X);` — declares
+            //     a name in the enclosing namespace, findable by
+            //     ordinary lookup AND ADL. We reroute the visit target
+            //     to the enclosing scope and leave the Declaration in
+            //     `by_name` as usual.
+            //   * inline definition    `friend void f(X) { … }` —
+            //     "hidden friend": the declaration belongs to the
+            //     enclosing namespace but is **only** findable through
+            //     ADL on the class. We register normally, then
+            //     immediately pull the Decl out of `by_name` so the
+            //     generic `walk_chain` can't reach it. The Decl still
+            //     lives in `decls_` for IR collection (lower.cpp
+            //     walks ClassBody directly) and on the class's
+            //     `hidden_friends` list for ADL routing.
             bool has_friend = false;
             for (std::size_t k = 0; k + 1 < node.children.size(); ++k) {
                 const Node& c = *node.children[k];
@@ -1175,6 +1184,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 && current->parent
                 && (inner.kind == NodeKind::FuncDef
                     || inner.kind == NodeKind::FuncDecl);
+            const bool inline_friend = reroute_friend
+                && inner.kind == NodeKind::FuncDef;
             if (reroute_friend) {
                 // Skip the class scope: register at the enclosing
                 // namespace / global scope instead.
@@ -1200,12 +1211,31 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         if (class_decl) break;
                     }
                 }
-                if (class_decl) {
+                Declaration* friend_decl = nullptr;
+                for (auto& [_, decls] : visit_target->by_name) {
+                    for (Declaration* d : decls) {
+                        if (d->ast_node == &inner) {
+                            friend_decl = d;
+                            break;
+                        }
+                    }
+                    if (friend_decl) break;
+                }
+                if (class_decl && friend_decl) {
+                    class_decl->hidden_friends.push_back(friend_decl);
+                }
+                if (inline_friend && friend_decl) {
+                    // Strict hidden-friend invisibility: pull the
+                    // Declaration out of `by_name` so ordinary
+                    // lookup can't reach it. We walk `visit_target`'s
+                    // by_name buckets and erase the entry matching
+                    // the friend's `ast_node`.
                     for (auto& [_, decls] : visit_target->by_name) {
-                        for (Declaration* d : decls) {
-                            if (d->ast_node == &inner) {
-                                class_decl->hidden_friends.push_back(d);
-                                break;
+                        for (auto it = decls.begin(); it != decls.end(); ) {
+                            if (*it == friend_decl) {
+                                it = decls.erase(it);
+                            } else {
+                                ++it;
                             }
                         }
                     }

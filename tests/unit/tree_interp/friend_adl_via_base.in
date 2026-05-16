@@ -1,0 +1,17 @@
+// A hidden friend declared in a base class is reachable via ADL on a
+// derived-class argument. `collect_from_type` walks the inheritance
+// graph and accumulates each base's `hidden_friends`, so the call
+// site needs no qualification or using-directive.
+
+struct Base {
+    int v;
+    friend int probe(Base& b) { return b.v + 100; }
+};
+
+struct Derived : Base {};
+
+int main() {
+    Derived d;
+    d.v = 5;
+    return probe(d);   // ADL → Base.hidden_friends → probe; 5 + 100 = 105
+}

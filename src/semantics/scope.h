@@ -34,6 +34,14 @@ struct Scope {
     const Node* ast_node = nullptr;        // back-pointer (NamespaceDecl, FuncDef, ...)
     std::vector<Scope*> children;          // sub-scopes
 
+    // For `ScopeKind::Class` scopes, the Declaration that introduces
+    // this class. Used by `walk_chain` to reach the class's `bases`
+    // when extending an unqualified lookup with inherited members
+    // ([class.member.lookup] / [class.derived]). Populated by
+    // scope_builder at the same time as `introduced_scope` on the
+    // class's Declaration. Null for non-class scopes.
+    Declaration* owning_decl = nullptr;
+
     // Names declared *directly* in this scope. A name may have multiple
     // declarations (overload set or — for namespaces — re-opens). Lookup
     // returns the whole vector; overload resolution narrows later.

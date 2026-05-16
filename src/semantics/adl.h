@@ -28,24 +28,42 @@ struct Scope;
 //   - For `Container<T>` style TemplateId leaves, recurses through
 //     each type argument so `vector<MyT>` pulls in MyT's namespace.
 //
-// What it intentionally does NOT do (yet):
-//   - Associated CLASSES proper (the "hidden friend" idiom — friend
-//     functions declared inside a class are found only via ADL on
-//     that class). Needs friend-declaration modelling, which today
-//     just stores the `friend` keyword as a decl modifier.
+// Hidden-friend ADL: associated classes contribute the inline-defined
+// friend functions on their `Declaration::hidden_friends` list. These
+// friends are intentionally unreachable from ordinary lookup (they
+// don't appear in any Scope's `by_name`) and only the ADL walk finds
+// them.
 
-// Compute the associated-namespace set for a list of argument
-// expressions. Returns a (deduplicated) vector of Namespace / Global
-// scopes. Order is stable but not semantically meaningful.
+// Result of the associated-set computation: namespaces walk via
+// `by_name`, classes contribute their `hidden_friends` via the second
+// vector. Order in either vector is stable but not semantically
+// meaningful — the caller flattens both lists into the ADL candidate
+// set.
+struct AdlAssociated {
+    std::vector<Scope*> namespaces;
+    std::vector<const Declaration*> classes;
+};
+
+// Compute the associated-namespace + associated-class set for a list
+// of argument expressions.
+AdlAssociated associated_entities(
+    const std::vector<const Node*>& args,
+    SymbolTable& st,
+    const Scope* call_scope);
+
+// Legacy entry point — returns only the namespace half. Kept for
+// callers that don't (yet) consume the class half.
 std::vector<Scope*> associated_namespaces(
     const std::vector<const Node*>& args,
     SymbolTable& st,
     const Scope* call_scope);
 
-// Look up `name` directly in each of `namespaces`. Returns a flat
+// Look up `name` directly in each of `namespaces`, plus each
+// associated class's `hidden_friends` list. Returns a flat
 // (deduplicated by `ast_node`) vector of Declarations. Only
 // `DeclKind::Function` results are returned — ADL never finds types,
 // variables, or namespaces.
 std::vector<const Declaration*> adl_lookup_functions(
     std::string_view name,
-    const std::vector<Scope*>& namespaces);
+    const std::vector<Scope*>& namespaces,
+    const std::vector<const Declaration*>& associated_classes = {});

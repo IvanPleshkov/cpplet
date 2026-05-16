@@ -956,9 +956,11 @@ void resolve_callee(SymbolTable& st,
     // only when ordinary lookup didn't surface a hiding local. We
     // extend (never replace) the candidate set, so passing through
     // both sources and deduping by ast_node is the safe merge.
+    // The associated set includes both namespaces (for non-friend
+    // free functions) and classes (for inline-defined hidden friends).
     if (path.size() == 1 && adl_allowed(res)) {
-        auto ns = associated_namespaces(args_v, st, scope);
-        auto adl = adl_lookup_functions(path[0], ns);
+        auto assoc = associated_entities(args_v, st, scope);
+        auto adl = adl_lookup_functions(path[0], assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
         }
@@ -1154,12 +1156,15 @@ void resolve_operator(SymbolTable& st,
 
     // ADL for free operators: `a + b` may find `operator+` in the
     // namespace of `a` or `b`. Same merge-and-dedupe approach as the
-    // call-site path. Operators are always unqualified at the call
-    // site (no `ns::operator+` syntax), so the qualification-suppression
-    // check used by resolve_callee doesn't apply here.
+    // call-site path, including hidden-friend ADL via associated
+    // classes (`friend bool operator==(X, X) { … }` declared inline
+    // inside `X` is reachable here even though ordinary lookup
+    // doesn't surface it). Operators are always unqualified at the
+    // call site (no `ns::operator+` syntax), so the qualification-
+    // suppression check used by resolve_callee doesn't apply here.
     if (adl_allowed(res)) {
-        auto ns = associated_namespaces(args, st, scope);
-        auto adl = adl_lookup_functions(name, ns);
+        auto assoc = associated_entities(args, st, scope);
+        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
         }
