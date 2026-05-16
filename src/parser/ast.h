@@ -546,6 +546,15 @@ struct Node {
     // when a `PendingException` escapes the function body and
     // calls terminate per [except.spec]/9.
     bool is_noexcept = false;
+    // Set on `ClassDecl` (and `FuncDecl`/`FuncDef` for member
+    // functions) when the source spelled the contextual `final`
+    // keyword. cpplet doesn't enforce final-ness for inheritance
+    // yet — the flag is consumed by the `__is_final(T)` intrinsic.
+    bool is_final = false;
+    // Set on `FuncDecl` when the source spelled `= 0` (pure virtual
+    // member). Used by the `__is_abstract(T)` intrinsic to identify
+    // classes that contain at least one pure-virtual member.
+    bool is_pure_virtual = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

@@ -366,6 +366,11 @@ const std::unordered_map<std::string_view, KeywordId>& keyword_table() {
         {"unsigned",    KeywordId::Unsigned},
         {"float",       KeywordId::Float},
         {"double",      KeywordId::Double},
+        {"_Float16",    KeywordId::Float16},
+        {"_Float32",    KeywordId::Float32},
+        {"_Float64",    KeywordId::Float64},
+        {"_Float128",   KeywordId::Float128},
+        {"__bf16",      KeywordId::BFloat16},
 
         // Type modifiers
         {"const",        KeywordId::Const},

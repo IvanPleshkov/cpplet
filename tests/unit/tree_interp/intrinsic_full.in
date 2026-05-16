@@ -1,0 +1,67 @@
+// Exercise the full set of compiler intrinsics implemented in
+// [`fold_intrinsics`](../src/semantics/intrinsics.cpp): type
+// classifiers, relationships, constructibility predicates, and the
+// `__builtin_*` family. Each row is a compile-time check; the runtime
+// just returns 0 to confirm we got here.
+
+struct Plain {};
+union U {};
+enum E { A };
+enum class SE { X };
+struct WithCtor { WithCtor() {} };
+struct WithField { int x; };
+struct WithVirt { virtual void f() {} };
+struct WithVirtDtor { virtual ~WithVirtDtor() {} };
+struct Sealed final {};
+struct Abst { virtual void pure() = 0; };
+struct Base {};
+struct Derived : Base {};
+
+// Type classifiers.
+static_assert(__is_class(Plain));
+static_assert(!__is_class(U));
+static_assert(!__is_class(E));
+static_assert(__is_union(U));
+static_assert(__is_enum(E));
+static_assert(__is_enum(SE));
+static_assert(__is_scoped_enum(SE));
+static_assert(!__is_scoped_enum(E));
+
+// Property predicates.
+static_assert(__is_empty(Plain));
+static_assert(!__is_empty(WithField));
+static_assert(!__is_polymorphic(Plain));
+static_assert(__is_polymorphic(WithVirt));
+static_assert(__is_aggregate(Plain));
+static_assert(!__is_aggregate(WithCtor));
+static_assert(!__is_aggregate(WithVirt));
+static_assert(__is_trivial(Plain));
+static_assert(!__is_trivial(WithCtor));
+static_assert(__has_virtual_destructor(WithVirtDtor));
+static_assert(!__has_virtual_destructor(Plain));
+
+// Final + abstract markers — captured at parse time on ClassDecl /
+// FuncDecl and consumed by __is_final / __is_abstract.
+static_assert(__is_final(Sealed));
+static_assert(!__is_final(Plain));
+static_assert(__is_abstract(Abst));
+static_assert(!__is_abstract(WithVirt));   // virtual but not pure
+static_assert(!__is_abstract(Plain));
+
+// Relationships.
+static_assert(__is_base_of(Base, Derived));
+static_assert(!__is_base_of(Derived, Base));
+static_assert(!__is_base_of(Plain, Derived));
+
+// Conservative-true predicates.
+static_assert(__is_constructible(Plain));
+static_assert(__is_assignable(Plain, Plain));
+
+// Runtime builtins.
+static_assert(__builtin_LINE() > 0);
+
+int main() {
+    int x = 42;
+    int* p = __builtin_addressof(x);
+    return *p - 42;     // 0 when addressof yielded the right pointer
+}

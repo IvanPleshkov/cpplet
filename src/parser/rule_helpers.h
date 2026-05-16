@@ -157,6 +157,11 @@ inline bool is_type_kw(KeywordId k) {
         case KeywordId::Auto:
         case KeywordId::Float:
         case KeywordId::Double:
+        case KeywordId::Float16:
+        case KeywordId::Float32:
+        case KeywordId::Float64:
+        case KeywordId::Float128:
+        case KeywordId::BFloat16:
         case KeywordId::Short:
         case KeywordId::Long:
         case KeywordId::Signed:
@@ -194,6 +199,11 @@ inline bool is_primary_type_kw(KeywordId k) {
         case KeywordId::Auto:
         case KeywordId::Float:
         case KeywordId::Double:
+        case KeywordId::Float16:
+        case KeywordId::Float32:
+        case KeywordId::Float64:
+        case KeywordId::Float128:
+        case KeywordId::BFloat16:
             return true;
         default:
             return false;

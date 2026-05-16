@@ -30,6 +30,11 @@ enum class KeywordId {
     // Fundamental types
     Void, Bool, Char, Char8T, Char16T, Char32T, WCharT,
     Short, Int, Long, Signed, Unsigned, Float, Double,
+    // C++23 extended floating-point types ([basic.fundamental]/12).
+    // Treated as primary type-keywords; the parser folds them into
+    // a `BuiltinType` with one of these keyword_ids so lowering can
+    // map them to the appropriate IR `Float` width.
+    Float16, Float32, Float64, Float128, BFloat16,
 
     // Type modifiers
     Const, Volatile, Constexpr, Consteval, Constinit, Mutable,

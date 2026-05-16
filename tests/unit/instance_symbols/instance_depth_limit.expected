@@ -1,4 +1,12 @@
 (Scope Global
+  (Decl Type Inf template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)
+      (Scope Class
+        (Decl Variable next))))
+  (Decl Type Inf specialization)
+  (Decl Type Inf specialization)
+  (Decl Type Inf specialization)
   (Decl Type Inf<int**> specialization
     (Scope Class
       (Decl Variable next)))
@@ -8,14 +16,6 @@
   (Decl Type Inf<int> specialization
     (Scope Class
       (Decl Variable next)))
-  (Decl Type Inf template
-    (Scope TemplateParams
-      (Decl TemplateParam T dependent)
-      (Scope Class
-        (Decl Variable next))))
-  (Decl Type Inf specialization)
-  (Decl Type Inf specialization)
-  (Decl Type Inf specialization)
   (Decl Function main
     (Scope Function
       (Scope Block

@@ -1091,13 +1091,21 @@ private:
         switch (t.kind) {
             case NodeKind::BuiltinType:
                 switch (t.keyword_id) {
-                    case KeywordId::Void:   return a.void_t();
-                    case KeywordId::Bool:   return a.bool_t();
-                    case KeywordId::Int:    return a.int_t(32, true);
-                    case KeywordId::Char:   return a.int_t(8, true);
-                    case KeywordId::Float:  return a.float_t(32);
-                    case KeywordId::Double: return a.float_t(64);
-                    default:                return nullptr;
+                    case KeywordId::Void:    return a.void_t();
+                    case KeywordId::Bool:    return a.bool_t();
+                    case KeywordId::Int:     return a.int_t(32, true);
+                    case KeywordId::Char:    return a.int_t(8, true);
+                    case KeywordId::Float:   return a.float_t(32);
+                    case KeywordId::Double:  return a.float_t(64);
+                    // C++23 extended FP types — map to the natural bit
+                    // width. `__bf16` is 16 bits like _Float16 (different
+                    // layout but same IR carrier here).
+                    case KeywordId::Float16:  return a.float_t(16);
+                    case KeywordId::Float32:  return a.float_t(32);
+                    case KeywordId::Float64:  return a.float_t(64);
+                    case KeywordId::Float128: return a.float_t(128);
+                    case KeywordId::BFloat16: return a.float_t(16);
+                    default:                 return nullptr;
                 }
             case NodeKind::PointerType:
                 return t.children.empty()

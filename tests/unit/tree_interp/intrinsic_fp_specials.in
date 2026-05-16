@@ -1,0 +1,14 @@
+// FP special-value intrinsics fold to `FloatLit` carrying the host's
+// double representation of inf. NaN-vs-NaN inequality is a separate
+// interpreter-side refinement (the current `==` on FloatConst leans
+// on cpplet's variant equality rather than IEEE 754 semantics), so
+// we exercise only the inf path here.
+
+int main() {
+    double inf = __builtin_huge_val();
+    double inf2 = __builtin_inf();
+    // Inf compares greater than any finite double and equals itself.
+    if (inf < 1.0e300) return 1;
+    if (inf != inf2) return 2;
+    return 0;
+}

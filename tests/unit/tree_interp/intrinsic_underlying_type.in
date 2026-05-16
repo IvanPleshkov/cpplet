@@ -1,0 +1,13 @@
+// `__underlying_type(E)` folds to `BuiltinType int` at parser time
+// (cpplet treats every enum as int-backed for now; explicit
+// `enum E : long {}` underlying refinement is deferred).
+// `using T = __underlying_type(E);` then flows through the standard
+// using-alias machinery — so `T x = 0` declares an `int`.
+
+enum E { A, B, C };
+using T = __underlying_type(E);
+
+int main() {
+    T x = 7;
+    return x;
+}

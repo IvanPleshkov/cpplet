@@ -10,6 +10,7 @@
 #include "semantics/derive_comparison_ops.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
+#include "semantics/intrinsics.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
@@ -604,6 +605,7 @@ int Compiler::dump_resolved_ast() {
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    semantics::fold_intrinsics(*root, st, input_path_);
     InstanceRegistry registry;
     // On-demand instantiation from the picker may add entries to
     // `registry`; we don't run the batch `instantiate_all` here
@@ -651,6 +653,7 @@ int Compiler::dump_instantiations() {
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
     semantics::fold_template_arg_constants(*root);
@@ -701,6 +704,7 @@ int Compiler::dump_instance_symbols() {
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
     semantics::fold_template_arg_constants(*root);
@@ -764,6 +768,7 @@ int Compiler::dump_tree_ir() {
     t("validate_designated_inits", [&] { validate_designated_inits(st, diagnostics_, *root); });
     t("resolve_ambiguous", [&] { resolve_ambiguous(st, *root); });
     t("mark_dependent_names", [&] { mark_dependent_names(st, *root); });
+    t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_); });
 
     InstanceRegistry registry;
     t("fold_template_arg_constants", [&] { semantics::fold_template_arg_constants(*root); });
@@ -840,6 +845,7 @@ int Compiler::execute() {
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
     semantics::fold_template_arg_constants(*root);

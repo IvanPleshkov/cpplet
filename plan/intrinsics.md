@@ -28,36 +28,36 @@ are compile-time boolean predicates over types.
 
 | Status | Intrinsic | Used in | Semantics |
 |--------|-----------|---------|-----------|
-| ❌ | `__is_enum(T)` | `is_enum` | `true` if `T` is an enum |
-| ❌ | `__is_union(T)` | `is_union` | `true` if `T` is a union |
-| ❌ | `__is_class(T)` | `is_class` | `true` if `T` is a class/struct (not a union) |
-| ❌ | `__is_trivial(T)` | `is_trivial` | trivially-constructible and trivially-copyable |
-| ❌ | `__is_trivially_copyable(T)` | `is_trivially_copyable` | trivially copyable |
-| ❌ | `__is_standard_layout(T)` | `is_standard_layout` | standard layout |
-| ❌ | `__is_empty(T)` | `is_empty` | empty class |
-| ❌ | `__is_polymorphic(T)` | `is_polymorphic` | has virtual functions |
-| ❌ | `__is_abstract(T)` | `is_abstract` | has a pure virtual member |
-| ❌ | `__is_final(T)` | `is_final` | declared `final` |
-| ❌ | `__is_aggregate(T)` | `is_aggregate` | aggregate type |
-| ❌ | `__is_base_of(Base, Derived)` | `is_base_of` | `Base` is a base of `Derived` |
-| ❌ | `__is_convertible_to(From, To)` | `is_convertible` | `From` is convertible to `To` |
-| ❌ | `__is_scoped_enum(T)` | `is_scoped_enum` | `enum class` |
-| ❌ | `__is_layout_compatible(T, U)` | `is_layout_compatible` | layout-compatible |
-| ❌ | `__is_pointer_interconvertible_base_of(Base, Derived)` | `is_pointer_interconvertible_base_of` | pointer-interconvertible base |
-| ❌ | `__is_constructible(T, Args...)` | `is_constructible` | `T(Args...)` is valid |
-| ❌ | `__is_trivially_constructible(T, Args...)` | `is_trivially_constructible` | trivially constructible |
-| ❌ | `__is_nothrow_constructible(T, Args...)` | `is_nothrow_constructible` | nothrow constructible |
-| ❌ | `__is_assignable(T, U)` | `is_assignable` | `T = U` is valid |
-| ❌ | `__is_trivially_assignable(T, U)` | `is_trivially_assignable` | trivially assignable |
-| ❌ | `__is_nothrow_assignable(T, U)` | `is_nothrow_assignable` | nothrow assignable |
-| ❌ | `__is_trivially_destructible(T)` | `is_trivially_destructible` | trivially destructible |
-| ❌ | `__has_virtual_destructor(T)` | `has_virtual_destructor` | has a virtual destructor |
-| ❌ | `__has_unique_object_representations(T)` | `has_unique_object_representations` | trivially copyable + one representation |
-| ❌ | `__reference_constructs_from_temporary(T, U)` | `reference_constructs_from_temporary` | C++23 |
-| ❌ | `__reference_converts_from_temporary(T, U)` | `reference_converts_from_temporary` | C++23 |
-| ❌ | `__underlying_type(T)` | `underlying_type` | underlying type of `enum` |
-| ❌ | `__make_integer_seq<Tmpl, T, N>` | `make_integer_sequence` | expands `0..N-1` into a pack |
-| ❌ | `__alignof(T)` | `aligned_union` | alignment of `T` (usually equivalent to `alignof`) |
+| ✅ | `__is_enum(T)` | `is_enum` | `true` if `T` is an enum |
+| ✅ | `__is_union(T)` | `is_union` | `true` if `T` is a union |
+| ✅ | `__is_class(T)` | `is_class` | `true` if `T` is a class/struct (not a union) |
+| 🟡 | `__is_trivial(T)` | `is_trivial` | conservative: true for built-ins / structs without user-declared ctor/dtor |
+| 🟡 | `__is_trivially_copyable(T)` | `is_trivially_copyable` | same conservative path as `__is_trivial` |
+| 🟡 | `__is_standard_layout(T)` | `is_standard_layout` | same conservative path |
+| ✅ | `__is_empty(T)` | `is_empty` | no own fields + no virtual members |
+| ✅ | `__is_polymorphic(T)` | `is_polymorphic` | has virtual members |
+| ✅ | `__is_abstract(T)` | `is_abstract` | walks ClassBody for a FuncDecl whose `is_pure_virtual` flag is set (`= 0`) |
+| ✅ | `__is_final(T)` | `is_final` | reads ClassDecl's `is_final` (captured when the source spells the contextual `final` keyword) |
+| ✅ | `__is_aggregate(T)` | `is_aggregate` | no user-declared ctor + no virtual members |
+| ✅ | `__is_base_of(Base, Derived)` | `is_base_of` | walks `Declaration::bases` recursively |
+| 🟡 | `__is_convertible_to(From, To)` | `is_convertible` | same-type or derived→base; full conversion ranks deferred |
+| ✅ | `__is_scoped_enum(T)` | `is_scoped_enum` | `enum class` / `enum struct` |
+| ✅ | `__is_layout_compatible(T, U)` | `is_layout_compatible` | same Declaration / same BuiltinType keyword |
+| ✅ | `__is_pointer_interconvertible_base_of(Base, Derived)` | `is_pointer_interconvertible_base_of` | same is-base-of as `__is_base_of` |
+| 🟡 | `__is_constructible(T, Args...)` | `is_constructible` | conservatively `true`; full SFINAE engine deferred |
+| 🟡 | `__is_trivially_constructible(T, Args...)` | `is_trivially_constructible` | conservatively `true` |
+| 🟡 | `__is_nothrow_constructible(T, Args...)` | `is_nothrow_constructible` | conservatively `true` |
+| 🟡 | `__is_assignable(T, U)` | `is_assignable` | conservatively `true` |
+| 🟡 | `__is_trivially_assignable(T, U)` | `is_trivially_assignable` | conservatively `true` |
+| 🟡 | `__is_nothrow_assignable(T, U)` | `is_nothrow_assignable` | conservatively `true` |
+| 🟡 | `__is_trivially_destructible(T)` | `is_trivially_destructible` | same conservative path as `__is_trivial` |
+| ✅ | `__has_virtual_destructor(T)` | `has_virtual_destructor` | scans ClassBody for `virtual` modifier on a DtorDecl/DtorDef |
+| 🟡 | `__has_unique_object_representations(T)` | `has_unique_object_representations` | conservatively `true` |
+| 🟡 | `__reference_constructs_from_temporary(T, U)` | `reference_constructs_from_temporary` | conservatively `true` (C++23) |
+| 🟡 | `__reference_converts_from_temporary(T, U)` | `reference_converts_from_temporary` | conservatively `true` (C++23) |
+| 🟡 | `__underlying_type(T)` | `underlying_type` | parser-side intrinsic that folds the CallExpr into `BuiltinType int`. Refinement: honour `enum E : long {}` explicit underlying type — currently every enum is reported as int-backed |
+| 🟡 | `__make_integer_seq<Tmpl, T, N>` | `make_integer_sequence` | fold-pass rewrites `__make_integer_seq<Tmpl, T, N>` with literal `N` to `Tmpl<T, 0, 1, …, N-1>`. Direct root-scope use works; the std/utility pattern (`make_integer_sequence` alias instantiated then used through `::value`) needs follow-up — the substituted body is the magic TemplateId but downstream resolution of the alias's RHS isn't yet wired |
+| ❌ | `__alignof(T)` | `aligned_union` | not yet routed; covered by the existing `alignof` operator most cases |
 
 ---
 
@@ -65,10 +65,10 @@ are compile-time boolean predicates over types.
 
 | Status | Intrinsic | Used in | Semantics |
 |--------|-----------|---------|-----------|
-| ❌ | `__builtin_FILE()` | `<source_location>` | string literal with the file name |
-| ❌ | `__builtin_FUNCTION()` | `<source_location>` | string literal with the function name |
-| ❌ | `__builtin_LINE()` | `<source_location>` | line number |
-| ❌ | `__builtin_unreachable()` | `<utility>` (`std::unreachable`) | UB if reached |
+| ✅ | `__builtin_FILE()` | `<source_location>` | folds to a StringLit carrying the input file path interned via `SymbolTable::intern` |
+| ✅ | `__builtin_FUNCTION()` | `<source_location>` | folds to a StringLit carrying the enclosing FuncDef's name (the intrinsics walker tracks the cursor) |
+| ✅ | `__builtin_LINE()` | `<source_location>` | folds to an `IntegerLit` carrying the call site's line |
+| ✅ | `__builtin_unreachable()` | `<utility>` (`std::unreachable`) | folds to an empty Block (no-op at runtime); refinement: route to a host-side terminate |
 
 ---
 
@@ -76,7 +76,7 @@ are compile-time boolean predicates over types.
 
 | Status | Intrinsic | Used in | Semantics |
 |--------|-----------|---------|-----------|
-| ❌ | `__builtin_addressof(x)` | `<memory>`, `<utility>`, `<functional>` | `&x` bypassing `operator&` |
+| ✅ | `__builtin_addressof(x)` | `<memory>`, `<utility>`, `<functional>` | rewritten at fold-time to `UnaryOp(Amp, x)` — emits a plain IR `AddrOf` without going through any user-defined `operator&` |
 
 ---
 
@@ -84,11 +84,11 @@ are compile-time boolean predicates over types.
 
 | Status | Intrinsic / type | Used in | Semantics |
 |--------|------------------|---------|-----------|
-| ❌ | `__builtin_va_list` | `<cstdarg>` | the `va_list` type |
-| ❌ | `__builtin_va_start(ap, last)` | `<cstdarg>` | start of variadic arguments |
-| ❌ | `__builtin_va_end(ap)` | `<cstdarg>` | end |
-| ❌ | `__builtin_va_arg(ap, T)` | `<cstdarg>` | fetch the next argument of type `T` |
-| ❌ | `__builtin_va_copy(dst, src)` | `<cstdarg>` | copy a va_list |
+| 🟡 | `__builtin_va_list` | `<cstdarg>` | injected at root scope as a synthetic `Type` Declaration so `using va_list = __builtin_va_list;` resolves; runtime side is a stub (cpplet doesn't model variadic function bodies) |
+| 🟡 | `__builtin_va_start(ap, last)` | `<cstdarg>` | injected stub function Declaration; no runtime model |
+| 🟡 | `__builtin_va_end(ap)` | `<cstdarg>` | injected stub |
+| 🟡 | `__builtin_va_arg(ap, T)` | `<cstdarg>` | injected stub |
+| 🟡 | `__builtin_va_copy(dst, src)` | `<cstdarg>` | injected stub |
 
 ---
 
@@ -98,16 +98,10 @@ Required for `<limits>` and `<cmath>`:
 
 | Status | Intrinsic | Type | Used by |
 |--------|-----------|------|---------|
-| ❌ | `__builtin_huge_val()` | `double` | `numeric_limits<double>::infinity()`, `HUGE_VAL` |
-| ❌ | `__builtin_huge_valf()` | `float` | `numeric_limits<float>::infinity()`, `HUGE_VALF` |
-| ❌ | `__builtin_huge_vall()` | `long double` | `numeric_limits<long double>::infinity()`, `HUGE_VALL` |
-| ❌ | `__builtin_inff()` | `float` | `INFINITY` macro |
-| ❌ | `__builtin_nan(s)` | `double` | `numeric_limits<double>::quiet_NaN()`, `NAN` |
-| ❌ | `__builtin_nanf(s)` | `float` | `numeric_limits<float>::quiet_NaN()` |
-| ❌ | `__builtin_nanl(s)` | `long double` | `numeric_limits<long double>::quiet_NaN()` |
-| ❌ | `__builtin_nans(s)` | `double` | `numeric_limits<double>::signaling_NaN()` |
-| ❌ | `__builtin_nansf(s)` | `float` | `numeric_limits<float>::signaling_NaN()` |
-| ❌ | `__builtin_nansl(s)` | `long double` | `numeric_limits<long double>::signaling_NaN()` |
+| ✅ | `__builtin_huge_val()` / `_valf` / `_vall` | infinity (per width) | folds to `FloatLit` carrying host's `infinity()` |
+| ✅ | `__builtin_inf` / `_inff` / `_infl` | infinity | folds to `FloatLit` carrying host's `infinity()` |
+| ✅ | `__builtin_nan(s)` / `_nanf` / `_nanl` | quiet NaN | folds to `FloatLit` carrying host's `quiet_NaN()` |
+| ✅ | `__builtin_nans(s)` / `_nansf` / `_nansl` | signaling NaN | folds to `FloatLit` carrying host's `signaling_NaN()` |
 
 ---
 
@@ -115,7 +109,7 @@ Required for `<limits>` and `<cmath>`:
 
 | Status | Intrinsic | Used in | Semantics |
 |--------|-----------|---------|-----------|
-| ❌ | `__builtin_coro_promise(addr, align, from_promise)` | `<coroutine>` (`coroutine_handle::from_promise`) | bridge between promise and frame |
+| 🟡 | `__builtin_coro_promise(addr, align, from_promise)` | `<coroutine>` (`coroutine_handle::from_promise`) | injected stub function Declaration; lands at full B3 coroutine slice |
 
 Full keyword support is also required:
 - ❌ `co_await`, `co_yield`, `co_return`
@@ -130,11 +124,11 @@ them:
 
 | Status | Type | Used as |
 |--------|------|---------|
-| ❌ | `_Float16` | `std::float16_t` |
-| ❌ | `_Float32` | `std::float32_t` |
-| ❌ | `_Float64` | `std::float64_t` |
-| ❌ | `_Float128` | `std::float128_t` |
-| ❌ | `__bf16` | `std::bfloat16_t` |
+| ✅ | `_Float16` | `std::float16_t` | recognised as a type keyword by the lexer, lowers to IR `Float(16)` |
+| ✅ | `_Float32` | `std::float32_t` | → IR `Float(32)` |
+| ✅ | `_Float64` | `std::float64_t` | → IR `Float(64)` |
+| ✅ | `_Float128` | `std::float128_t` | → IR `Float(128)` |
+| ✅ | `__bf16` | `std::bfloat16_t` | → IR `Float(16)` (same carrier as `_Float16` for v1) |
 
 ---
 

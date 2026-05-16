@@ -46,6 +46,12 @@ public:
     // user-defined literal operators, future mangled-name aliases.
     std::string_view intern(std::string_view s);
 
+    // Park an AST `Node` whose ownership we can't bury inside the
+    // user's parse tree — typically scope_builder's compiler-builtin
+    // injections (`__builtin_va_list`, etc.). The Node lives for the
+    // SymbolTable's lifetime; callers receive a stable raw pointer.
+    Node* adopt_synth_node(NodePtr node);
+
     // Make a Declaration for a template specialisation. Like
     // `make_declaration` but does NOT add the Decl to the owning
     // scope's name map — specialisations are looked up only through
@@ -81,6 +87,15 @@ private:
     std::vector<std::unique_ptr<Declaration>> decls_;
     Scope* root_ = nullptr;
     std::unordered_map<const Node*, Scope*> node_to_scope_;
+    // Owns synthesised AST nodes registered through
+    // `adopt_synth_node` — compiler-builtin declarations
+    // (`__builtin_va_list`, etc.) that don't live in the parsed AST.
+    std::vector<NodePtr> synth_nodes_;
+    // Monotonic counter for `Declaration::creation_order`. Provides a
+    // deterministic tie-break for dump output when two decls share
+    // the same source location (instances synthesised at the same
+    // call site, etc.).
+    std::uint32_t next_creation_order_ = 0;
     // Each interned string lives in its own heap allocation so the
     // string_view returned from `intern` stays valid even as the pool
     // grows. The set keys reference the same storage.

@@ -47,10 +47,12 @@ public:
         bool spec_noexcept = false;
         after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
+        bool fn_is_final = false;
         while (true) {
             const Node* t2 = p.children[after_pg].get();
             if (t2 && t2->kind == NodeKind::NameRef
                 && (t2->text == "override" || t2->text == "final")) {
+                if (t2->text == "final") fn_is_final = true;
                 after_pg = advance(after_pg);
                 if (after_pg == static_cast<std::size_t>(-1)) return {};
                 continue;
@@ -67,9 +69,11 @@ public:
             }
         }
         bool is_defaulted = false;
+        bool is_pure_virtual = false;
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
             const Node* rhs = peek(p, after_pg, 1);
             if (rhs && rhs->kind == NodeKind::IntegerLit && rhs->int_value == 0) {
+                is_pure_virtual = true;
                 after_pg = index_alive_offset(p, after_pg, 2);
                 if (after_pg == static_cast<std::size_t>(-1)) return {};
             } else if (is_kw(rhs, KeywordId::Default)
@@ -96,6 +100,8 @@ public:
         if (is_const) rep->keyword_id = KeywordId::Const;
         if (is_defaulted) rep->is_defaulted = true;
         rep->is_noexcept = spec_noexcept;
+        rep->is_final = fn_is_final;
+        rep->is_pure_virtual = is_pure_virtual;
         if (trailing_ret_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[trailing_ret_idx]));
         } else {

@@ -171,6 +171,9 @@ std::vector<RulePtr> spike_rules() {
     // sizeof-type and runs alongside it so trailing-return contexts
     // (`auto f() -> decltype(x)`) see a typed result.
     rules.push_back(make_decltype_expr_rule());
+    // `__underlying_type(E)` — type-position intrinsic that folds to
+    // a BuiltinType. Same priority band as decltype.
+    rules.push_back(make_underlying_type_rule());
 
     // `concept-decl` precedes binary-op so the `=` in
     // `concept Name = expr` isn't claimed as a BinaryOp(=) before

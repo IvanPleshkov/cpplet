@@ -58,6 +58,7 @@ RulePtr make_sizeof_rule();
 RulePtr make_noexcept_expr_rule();
 RulePtr make_typeid_expr_rule();
 RulePtr make_decltype_expr_rule();
+RulePtr make_underlying_type_rule();
 RulePtr make_ternary_expr_rule();
 
 RulePtr make_param_list_rule();

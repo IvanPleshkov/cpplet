@@ -1,8 +1,4 @@
 (Scope Global
-  (Decl Type Pair<int, int> specialization
-    (Scope Class
-      (Decl Variable first)
-      (Decl Variable second)))
   (Decl Type Pair template
     (Scope TemplateParams
       (Decl TemplateParam K dependent)
@@ -11,4 +7,8 @@
         (Decl Variable first)
         (Decl Variable second))))
   (Decl Type Pair specialization)
+  (Decl Type Pair<int, int> specialization
+    (Scope Class
+      (Decl Variable first)
+      (Decl Variable second)))
   (Decl Variable p))

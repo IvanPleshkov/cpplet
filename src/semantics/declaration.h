@@ -73,6 +73,18 @@ struct Declaration {
     // tree interpreter can call terminate when a `PendingException`
     // escapes a function marked `noexcept`.
     bool is_noexcept = false;
+    // Set on Declarations that scope_builder synthesised for the
+    // compiler-builtin prelude (`__builtin_va_list`,
+    // `__builtin_va_start`, `__builtin_coro_promise`, etc.). Hidden
+    // from `dump_symbols` output so injected names don't bloat
+    // golden files; ordinary lookup still finds them.
+    bool is_compiler_builtin = false;
+    // Monotonic creation index set by `SymbolTable::make_declaration`
+    // / `make_specialization`. Used as a deterministic tie-break in
+    // dump output when two declarations share the same source
+    // location — heap-pointer tie-breaks drift between runs as the
+    // allocator's addresses shift.
+    std::uint32_t creation_order = 0;
     // When `is_template == true`, back-pointer to the wrapping
     // `TemplateDecl` AST node. The overload picker reads this to
     // run argument deduction without re-traversing the AST. Null

@@ -34,6 +34,7 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
     d->kind = kind;
     d->owning_scope = owning_scope;
     d->ast_node = ast_node;
+    d->creation_order = next_creation_order_++;
     if (owning_scope) {
         d->module = owning_scope->module;
     }
@@ -47,6 +48,12 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
 
 void SymbolTable::bind_node_scope(const Node* ast_node, Scope* scope) {
     node_to_scope_[ast_node] = scope;
+}
+
+Node* SymbolTable::adopt_synth_node(NodePtr node) {
+    Node* raw = node.get();
+    synth_nodes_.push_back(std::move(node));
+    return raw;
 }
 
 Scope* SymbolTable::scope_for(const Node* ast_node) const {
@@ -66,6 +73,7 @@ Declaration* SymbolTable::make_specialization(std::string_view name,
     d->ast_node = ast_node;
     d->is_specialization = true;
     d->specialization_of = primary;
+    d->creation_order = next_creation_order_++;
     if (owning_scope) d->module = owning_scope->module;
     Declaration* raw = d.get();
     decls_.push_back(std::move(d));
@@ -131,13 +139,24 @@ void print_scope(std::ostream& out, const Scope& scope, int indent) {
     // unordered map.
     std::vector<const Declaration*> direct_decls;
     for (const auto& [name, vec] : scope.by_name) {
-        for (const Declaration* d : vec) direct_decls.push_back(d);
+        for (const Declaration* d : vec) {
+            if (d->is_compiler_builtin) continue;
+            direct_decls.push_back(d);
+        }
     }
+    // Stable sort so multiple Decls sharing one source location keep
+    // a deterministic order based on `name` (and `Declaration*` as
+    // final tie-break) regardless of the unordered_map iteration
+    // order, which can shift when the scope's bucket count changes
+    // (e.g. the compiler-builtin injection grows `by_name`).
     std::sort(direct_decls.begin(), direct_decls.end(),
               [](const Declaration* a, const Declaration* b) {
                   if (a->location.line != b->location.line)
                       return a->location.line < b->location.line;
-                  return a->location.column < b->location.column;
+                  if (a->location.column != b->location.column)
+                      return a->location.column < b->location.column;
+                  if (a->name != b->name) return a->name < b->name;
+                  return a->creation_order < b->creation_order;
               });
 
     // Anonymous sub-scopes — Block scopes inside a function body, for

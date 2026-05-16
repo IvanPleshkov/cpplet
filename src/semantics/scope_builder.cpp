@@ -1435,7 +1435,48 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
 
 }  // namespace
 
+// Inject compiler-provided declarations into the global scope before
+// walking the user AST. Currently:
+//   * `__builtin_va_list` as a Type — `<cstdarg>` aliases it to
+//     `std::va_list`. Bound to a synthetic ast_node so subsequent
+//     lookups don't dereference null.
+//   * `__builtin_va_start` / `va_end` / `va_arg` / `va_copy` as
+//     Function decls so the macro-expanded calls in `<cstdarg>`
+//     resolve at compile time. cpplet doesn't model variadic
+//     function bodies, so the runtime side is a stub.
+// Synthesized nodes live in `SymbolTable::synth_nodes_` and outlive
+// every Declaration that points at them.
+void inject_compiler_builtins(SymbolTable& st) {
+    Scope& root_scope = st.root();
+    auto make_synth_node = [&](NodeKind k, std::string_view name) -> Node* {
+        Node* n = st.adopt_synth_node(std::make_unique<Node>());
+        n->kind = k;
+        n->text = name;
+        return n;
+    };
+    {
+        Node* va_list_node = make_synth_node(NodeKind::TypedefDecl,
+                                              "__builtin_va_list");
+        Declaration* d = st.make_declaration(
+            "__builtin_va_list", DeclKind::Type, &root_scope, va_list_node);
+        d->location = {};
+        d->is_compiler_builtin = true;
+    }
+    auto inject_fn = [&](std::string_view fn_name) {
+        Node* fn_node = make_synth_node(NodeKind::FuncDecl, fn_name);
+        Declaration* d = st.make_declaration(
+            fn_name, DeclKind::Function, &root_scope, fn_node);
+        d->is_compiler_builtin = true;
+    };
+    inject_fn("__builtin_va_start");
+    inject_fn("__builtin_va_end");
+    inject_fn("__builtin_va_arg");
+    inject_fn("__builtin_va_copy");
+    inject_fn("__builtin_coro_promise");
+}
+
 void build_scopes(SymbolTable& st, const Node& root) {
+    inject_compiler_builtins(st);
     st.bind_node_scope(&root, &st.root());
     visit_children(st, root, &st.root());
 }

@@ -57,10 +57,12 @@ public:
             }
         }
 
+        bool class_is_final = false;
         if (name_idx != SIZE_MAX) {
             const Node* maybe_final = p.children[body_idx].get();
             if (maybe_final && maybe_final->kind == NodeKind::NameRef
                 && maybe_final->text == "final") {
+                class_is_final = true;
                 body_idx = index_alive_offset(p, body_idx, 1);
                 if (body_idx == static_cast<std::size_t>(-1)) return {};
             }
@@ -82,6 +84,7 @@ public:
 
         auto rep = fresh(NodeKind::ClassDecl, *k, *s);
         rep->keyword_id = k->keyword_id;
+        rep->is_final = class_is_final;
         if (name_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[name_idx]));
         }
