@@ -13,22 +13,16 @@
       (VarDecl
         (BuiltinType int)
         (NameRef m))))
-  (TokenKw struct)
-  (NameRef VB)
-  (TokenPunct :)
-  (TokenKw virtual)
-  (TokenKw public)
-  (NameRef Base)
-  (Block)
-  (TokenPunct ;)
-  (TokenKw struct)
-  (NameRef VB2)
-  (TokenPunct :)
-  (TokenKw virtual)
-  (TokenKw public)
-  (NameRef Base)
-  (Block)
-  (TokenPunct ;)
+  (ClassDecl struct
+    (NameRef VB)
+    (BaseSpec virtual public
+      (NameRef Base))
+    (ClassBody struct))
+  (ClassDecl struct
+    (NameRef VB2)
+    (BaseSpec virtual public
+      (NameRef Base))
+    (ClassBody struct))
   (ClassDecl struct
     (NameRef Diamond)
     (BaseSpecList

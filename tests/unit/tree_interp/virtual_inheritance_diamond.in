@@ -1,0 +1,16 @@
+// Virtual inheritance resolves the diamond: D has a single shared A
+// subobject rather than two physical copies, so `d.x` is unambiguous.
+
+struct A { int x; };
+struct B : virtual A { int b; };
+struct C : virtual A { int c; };
+struct D : B, C { int d; };
+
+int main() {
+    D obj;
+    obj.x = 5;
+    obj.b = 7;
+    obj.c = 11;
+    obj.d = 13;
+    return obj.x + obj.b + obj.c + obj.d;
+}

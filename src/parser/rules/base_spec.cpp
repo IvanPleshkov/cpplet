@@ -36,21 +36,34 @@ public:
             && head_kw->keyword_id != KeywordId::Struct) return {};
         if (!head_name || head_name->kind != NodeKind::NameRef) return {};
 
-        // Walk forward parsing comma-separated `[access]? base-name`
-        // entries. Stop at the first child that doesn't fit (typically
-        // the `{` opening the ClassBody, which by this point has
-        // already folded into a ClassBody node).
+        // Walk forward parsing comma-separated `[virtual]? [access]? base-name`
+        // entries (either ordering of virtual/access is accepted per C++).
+        // Stop at the first child that doesn't fit (typically the `{`
+        // opening the ClassBody, which by this point has already folded
+        // into a ClassBody node).
         std::vector<NodePtr> bases;
         std::size_t cur = i + 1;
         while (true) {
             KeywordId access = KeywordId::Invalid;
-            const Node* maybe_access = peek(p, cur);
-            if (maybe_access && maybe_access->kind == NodeKind::TokenKw
-                && (maybe_access->keyword_id == KeywordId::Public
-                    || maybe_access->keyword_id == KeywordId::Private
-                    || maybe_access->keyword_id == KeywordId::Protected)) {
-                access = maybe_access->keyword_id;
-                ++cur;
+            bool is_virtual = false;
+            // Accept up to two qualifier keywords in either order.
+            for (int slot = 0; slot < 2; ++slot) {
+                const Node* kw = peek(p, cur);
+                if (!kw || kw->kind != NodeKind::TokenKw) break;
+                if (kw->keyword_id == KeywordId::Virtual && !is_virtual) {
+                    is_virtual = true;
+                    ++cur;
+                    continue;
+                }
+                if (access == KeywordId::Invalid
+                    && (kw->keyword_id == KeywordId::Public
+                        || kw->keyword_id == KeywordId::Private
+                        || kw->keyword_id == KeywordId::Protected)) {
+                    access = kw->keyword_id;
+                    ++cur;
+                    continue;
+                }
+                break;
             }
             const Node* base = peek(p, cur);
             if (!base || (base->kind != NodeKind::NameRef
@@ -61,6 +74,7 @@ public:
             }
             auto entry = fresh(NodeKind::BaseSpec, *colon, *base);
             entry->keyword_id = access;
+            entry->int_value = is_virtual ? 1 : 0;
             entry->children.push_back(std::move(p.children[cur]));
             bases.push_back(std::move(entry));
             ++cur;

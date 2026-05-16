@@ -78,6 +78,8 @@ public:
                            || x->keyword_id == KeywordId::Private
                            || x->keyword_id == KeywordId::Protected) {
                     continue;  // base-spec access keyword
+                } else if (x->keyword_id == KeywordId::Virtual) {
+                    continue;  // virtual-base keyword in raw base-spec
                 } else if (x->keyword_id == KeywordId::Alignas) {
                     continue;  // `class alignas(N) Foo { … }`
                 }

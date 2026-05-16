@@ -420,6 +420,7 @@ void dump(const Node& n, std::ostream& out, int indent) {
         case NodeKind::BaseSpec:
             // Access keyword may be Invalid (omitted in source) — only
             // emit when present so the dump stays clean.
+            if (n.int_value) out << " virtual";
             if (n.keyword_id != KeywordId::Invalid) {
                 out << ' ' << keyword_spelling(n.keyword_id);
             }

@@ -1,0 +1,20 @@
+(Module
+  (Class A
+    (Methods ~A)
+    (Vtable A::~A))
+  (Class B
+    (Methods ~A ~B)
+    (Vtable B::~B))
+  (Function A::~A virtual
+    (Returns (Void))
+    (Param this (Pointer (Struct A))))
+  (Function B::~B virtual
+    (Returns (Void))
+    (Param this (Pointer (Struct B))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Entry main))

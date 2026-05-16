@@ -205,7 +205,38 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   inheritance (Phase 5e), `override` / `final` keyword checks.
 
 ### Phase 5e — Virtual inheritance
-❌ deferred — rare in real code; revisit if a std-lib header forces it.
+✅ done (v1: diamond dedupe; no this-pointer adjustment).
+
+- Parser: [src/parser/rules/base_spec.cpp](../src/parser/rules/base_spec.cpp)
+  accepts optional `virtual` keyword in either order relative to
+  the access-specifier (`virtual public A` / `public virtual A`).
+  The flag rides on `BaseSpec.int_value`.
+  [src/parser/rules/block.cpp](../src/parser/rules/block.cpp) treats
+  `virtual` as transparent when scanning back for class-head
+  context so the body still folds to `ClassBody`.
+- IR: [src/ir/ir.h](../src/ir/ir.h) — `Class` gains
+  `base_is_virtual` (parallel to `bases`), `virtual_subobjects`
+  (transitive shared-base set, deterministic DFS order), and
+  `nv_fields` / `nv_field_origin` (non-virtual portion, used when
+  this class is embedded as a non-virtual base of some derived).
+- Lowering: [src/ir/lower.cpp](../src/ir/lower.cpp)
+  `flatten_class_fields` now builds the non-virtual portion (skip
+  direct virtual bases; only their `nv_fields` flow up via
+  derived's non-virtual chain) and assembles `fields` =
+  (virtual subobjects' nv_fields) ++ (own nv_fields). `flatten_
+  class_methods` and `build_vtables` dedupe `Function*` reached
+  through multiple paths so a shared virtual base contributes its
+  methods exactly once.
+- Tests: `tests/unit/tree_interp/virtual_inheritance_single.in`
+  (single-chain), `virtual_inheritance_diamond.in` (diamond field
+  dedup), `virtual_inheritance_method.in` (diamond method dedup),
+  `tests/unit/parser/class_inheritance.in` covers the parser
+  permutations. 536/536.
+- **Deferred**: this-pointer adjustment for casts through
+  non-leading virtual bases (`D*` → `C*` when D has multiple
+  virtual bases) — needs runtime offset table + IR support for
+  base-conversion expressions. Field/method access through the
+  most-derived class works correctly today.
 
 ### Phase 5+ — Other incremental coverage
 ❌ not started

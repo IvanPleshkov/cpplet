@@ -1,0 +1,16 @@
+// A's method reached via two virtual paths is shared, so calling it on
+// the diamond is unambiguous and reads the single shared x subobject.
+
+struct A {
+    int x;
+    int get() const { return x; }
+};
+struct B : virtual A { };
+struct C : virtual A { };
+struct D : B, C { };
+
+int main() {
+    D obj;
+    obj.x = 19;
+    return obj.get();
+}

@@ -174,9 +174,13 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             }
             break;
         case IrKind::Call:
+            if (n.callee) out << ' ' << n.callee->name;
+            else          out << " ?";
+            break;
         case IrKind::VirtualCall:
             if (n.callee) out << ' ' << n.callee->name;
             else          out << " ?";
+            out << " @slot=" << n.field_index;
             break;
         case IrKind::Construct:
             if (n.class_ref) out << ' ' << n.class_ref->name;
@@ -245,13 +249,26 @@ void dump_field(std::ostream& out, const Field& f, int indent) {
 void dump_class(std::ostream& out, const Class& c, int indent) {
     indent_to(out, indent);
     out << "(Class " << c.name;
-    const bool has_body = !c.fields.empty() || !c.methods.empty();
+    const bool has_body = !c.fields.empty() || !c.methods.empty()
+                       || !c.virtual_subobjects.empty();
     if (!has_body) {
         out << ')';
         return;
     }
     out << '\n';
     bool first = true;
+    // Virtual base subobjects, when present. Listed in the order they
+    // appear at the front of `fields` so the layout is reconstructable
+    // from the dump.
+    if (!c.virtual_subobjects.empty()) {
+        first = false;
+        indent_to(out, indent + 2);
+        out << "(VBases";
+        for (const Class* v : c.virtual_subobjects) {
+            if (v) out << ' ' << v->name;
+        }
+        out << ')';
+    }
     for (const Field& f : c.fields) {
         if (!first) out << '\n';
         first = false;
@@ -266,6 +283,21 @@ void dump_class(std::ostream& out, const Class& c, int indent) {
         out << "(Methods";
         for (const Function* m : c.methods) {
             if (m) out << ' ' << m->name;
+        }
+        out << ')';
+    }
+    // Vtable, if any virtual methods. `OwningClass::method` shows
+    // the per-slot binding so override paths are visible at a glance.
+    if (!c.vtable.empty()) {
+        if (!first) out << '\n';
+        first = false;
+        indent_to(out, indent + 2);
+        out << "(Vtable";
+        for (const Function* m : c.vtable) {
+            out << ' ';
+            if (!m) { out << '?'; continue; }
+            if (m->owning_class) out << m->owning_class->name << "::";
+            out << m->name;
         }
         out << ')';
     }

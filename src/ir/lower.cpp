@@ -79,6 +79,9 @@ public:
         }
         flatten_class_methods();   // inherits methods from bases — must
                                    // run AFTER collect_functions
+        build_vtables();           // depends on every class's methods
+                                   // being known and on `is_virtual`
+                                   // already propagated to Function
         lower_bodies();
         // Static asserts last: their conditions may reference
         // functions / classes the earlier phases just populated.
@@ -154,39 +157,81 @@ private:
     void resolve_one_base(Class& cls, const Node& base_spec) {
         if (base_spec.children.empty()) return;
         const Node& name = *base_spec.children[0];
+        const bool is_virtual = base_spec.int_value != 0;
         const Declaration* d = resolve_class_decl(name);
         if (!d || !d->ast_node) {
             cls.bases.push_back(nullptr);
+            cls.base_is_virtual.push_back(is_virtual);
             return;
         }
         auto it = class_ast_to_ir_.find(d->ast_node);
         cls.bases.push_back(it != class_ast_to_ir_.end() ? it->second : nullptr);
+        cls.base_is_virtual.push_back(is_virtual);
     }
 
     void flatten_class_fields(const Node& /*root*/) {
         for (const auto& cls : module_->classes) {
             if (!cls) continue;
-            // First inherited (in base declaration order), then own.
-            for (Class* base : cls->bases) {
+            // Step 1: compute the transitive virtual-subobject set.
+            // Declaration-order DFS over the base graph; each Class*
+            // recorded once (the most-derived class controls layout of
+            // shared virtual bases — see [class.mi]).
+            std::vector<Class*> vbases;
+            auto add_vbase = [&](Class* v) {
+                for (Class* existing : vbases) {
+                    if (existing == v) return;
+                }
+                vbases.push_back(v);
+            };
+            for (std::size_t i = 0; i < cls->bases.size(); ++i) {
+                Class* base = cls->bases[i];
                 if (!base) continue;
-                for (std::size_t i = 0; i < base->fields.size(); ++i) {
-                    cls->fields.push_back(base->fields[i]);
-                    cls->field_origin.push_back(base->field_origin[i]);
+                for (Class* v : base->virtual_subobjects) add_vbase(v);
+                if (cls->base_is_virtual[i]) add_vbase(base);
+            }
+            cls->virtual_subobjects = std::move(vbases);
+
+            // Step 2: build the non-virtual portion. Direct virtual
+            // bases contribute nothing here — their fields live in the
+            // shared portion below. Direct non-virtual bases contribute
+            // their own non-virtual portion.
+            for (std::size_t i = 0; i < cls->bases.size(); ++i) {
+                Class* base = cls->bases[i];
+                if (!base) continue;
+                if (cls->base_is_virtual[i]) continue;
+                for (std::size_t k = 0; k < base->nv_fields.size(); ++k) {
+                    cls->nv_fields.push_back(base->nv_fields[k]);
+                    cls->nv_field_origin.push_back(base->nv_field_origin[k]);
                 }
             }
             const Node* body = find_classbody(*cls->ast_back);
-            if (!body) continue;
-            for (const auto& c : body->children) {
-                if (!c) continue;
-                if (is_data_member_decl(*c)) {
-                    if (c->children.size() < 2) continue;
-                    Field f;
-                    f.name = c->children[1]->text;
-                    f.type = lower_type(*c->children[0]);
-                    f.start_loc = c->start_loc;
-                    cls->fields.push_back(std::move(f));
-                    cls->field_origin.push_back(cls.get());
+            if (body) {
+                for (const auto& c : body->children) {
+                    if (!c) continue;
+                    if (is_data_member_decl(*c)) {
+                        if (c->children.size() < 2) continue;
+                        Field f;
+                        f.name = c->children[1]->text;
+                        f.type = lower_type(*c->children[0]);
+                        f.start_loc = c->start_loc;
+                        cls->nv_fields.push_back(std::move(f));
+                        cls->nv_field_origin.push_back(cls.get());
+                    }
                 }
+            }
+
+            // Step 3: assemble the most-derived layout — shared virtual
+            // subobjects first (each contributes its OWN non-virtual
+            // portion exactly once), then this class's nv portion.
+            for (Class* v : cls->virtual_subobjects) {
+                for (std::size_t k = 0; k < v->nv_fields.size(); ++k) {
+                    cls->fields.push_back(v->nv_fields[k]);
+                    cls->field_origin.push_back(v->nv_field_origin[k]);
+                }
+            }
+            for (std::size_t k = 0; k < cls->nv_fields.size(); ++k) {
+                cls->fields.push_back(cls->nv_fields[k]);
+                cls->field_origin.push_back(cls->nv_field_origin[k]);
             }
         }
     }
@@ -196,16 +241,108 @@ private:
         // order). Own methods were already appended by collect_functions
         // during Phase B — we insert at the front so the order remains
         // bases-first / own-last, matching the field layout convention.
+        // Methods reached through a virtual base appear only once even
+        // if multiple paths inherit them (Function* identity dedup),
+        // mirroring the field-flattening rule for virtual subobjects.
         for (const auto& cls : module_->classes) {
             if (!cls) continue;
             std::vector<Function*> inherited;
+            auto add_unique = [&](Function* f) {
+                if (!f) return;
+                for (Function* existing : inherited) {
+                    if (existing == f) return;
+                }
+                inherited.push_back(f);
+            };
             for (Class* base : cls->bases) {
                 if (!base) continue;
-                for (Function* m : base->methods) inherited.push_back(m);
+                for (Function* m : base->methods) add_unique(m);
             }
             if (inherited.empty()) continue;
             cls->methods.insert(cls->methods.begin(),
                                 inherited.begin(), inherited.end());
+        }
+    }
+
+    // Two virtuals match for "override" purposes if they share a
+    // name, take the same param-type sequence (excluding the
+    // implicit `this`, which is `Base*` vs `Derived*`), and have the
+    // same return type. Covariant returns and `const` qualifiers are
+    // ignored for V1 — extend when a real program needs them.
+    static bool matches_override(Function* base, Function* derived) {
+        if (!base || !derived) return false;
+        // Destructors override across differing names — `~Base` and
+        // `~Derived` are spelled per the owning class but represent
+        // the same override slot per [class.virtual].
+        if (base->is_destructor || derived->is_destructor) {
+            if (base->is_destructor != derived->is_destructor) return false;
+        } else {
+            if (base->name != derived->name) return false;
+        }
+        if (base->params.size() != derived->params.size()) return false;
+        for (std::size_t i = 1; i < base->params.size(); ++i) {
+            if (base->params[i]->type != derived->params[i]->type) {
+                return false;
+            }
+        }
+        if (base->return_type != derived->return_type) return false;
+        return true;
+    }
+
+    // Build each class's vtable. Classes are iterated in module order;
+    // bases appear before derived (collect_classes preserves source
+    // order, and C++ forbids inheriting from a not-yet-defined class),
+    // so a class's bases are guaranteed to have their vtables ready
+    // when we get to it. For multi-inheritance with virtuals we
+    // append every base's vtable in BaseSpec order — slot dispatch
+    // through the first base stays correct; dispatch through later
+    // bases would need multi-vtable + this-pointer adjustment and
+    // sits with Phase 5e.
+    void build_vtables() {
+        for (const auto& cls : module_->classes) {
+            if (!cls) continue;
+            // Append each direct base's vtable, deduping by Function*
+            // identity so a virtual base reached through multiple
+            // inheritance paths contributes its entries exactly once.
+            auto already_in_vtable = [&](Function* m) {
+                for (Function* existing : cls->vtable) {
+                    if (existing == m) return true;
+                }
+                return false;
+            };
+            for (Class* base : cls->bases) {
+                if (!base) continue;
+                for (Function* m : base->vtable) {
+                    if (!already_in_vtable(m)) cls->vtable.push_back(m);
+                }
+            }
+            for (Function* m : cls->methods) {
+                if (!m || m->owning_class != cls.get()) continue;
+                // Check inherited vtable for an override target FIRST
+                // — C++ overrides are implicitly virtual when the base
+                // method is, even without the `virtual` keyword on the
+                // derived declaration.
+                int slot = -1;
+                for (std::size_t i = 0; i < cls->vtable.size(); ++i) {
+                    if (matches_override(cls->vtable[i], m)) {
+                        slot = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (slot >= 0) {
+                    m->is_virtual = true;          // implicit override
+                    cls->vtable[slot] = m;
+                    if (m->vtable_slot < 0) m->vtable_slot = slot;
+                    continue;
+                }
+                // Brand new virtual — only if the user wrote `virtual`.
+                if (!m->is_virtual) continue;
+                cls->vtable.push_back(m);
+                if (m->vtable_slot < 0) {
+                    m->vtable_slot =
+                        static_cast<int>(cls->vtable.size() - 1);
+                }
+            }
         }
     }
 
@@ -264,11 +401,17 @@ private:
                             if (w->kind == NodeKind::FuncDef
                                 || w->kind == NodeKind::FuncDecl) {
                                 collect_one_function(*w, cls, mods);
+                            } else if (w->kind == NodeKind::DtorDef
+                                       || w->kind == NodeKind::DtorDecl) {
+                                collect_one_destructor(*w, cls, mods);
                             }
                         }
                     } else if (c->kind == NodeKind::FuncDef
                                || c->kind == NodeKind::FuncDecl) {
                         collect_one_function(*c, cls, {});
+                    } else if (c->kind == NodeKind::DtorDef
+                               || c->kind == NodeKind::DtorDecl) {
+                        collect_one_destructor(*c, cls, {});
                     }
                 }
                 return;
@@ -371,6 +514,51 @@ private:
         fn_ast_to_ir_.emplace(&fn_ast, fn.get());
         pending_bodies_.push_back({fn.get(), &fn_ast, owning});
         if (owning) owning->methods.push_back(fn.get());
+        module_->functions.push_back(std::move(fn));
+    }
+
+    // Destructors don't go through ParamList — `DtorDef` is
+    // `(NameRef, Block)`, `DtorDecl` is `(NameRef)`. We synthesise a
+    // void-returning Function with the implicit `this` parameter and
+    // mark `is_destructor` so override matching can pair `~Base` with
+    // `~Derived` despite their differing names. No invocation site
+    // exists yet (RAII is Phase 5+); this purely wires the vtable
+    // annotation for `virtual ~T()`.
+    void collect_one_destructor(const Node& dtor_ast, Class* owning,
+                                DeclMods mods) {
+        if (!owning) return;
+        if (dtor_ast.children.empty()) return;
+
+        auto fn = std::make_unique<Function>();
+        // Use `~ClassName` as the synthetic name so dumps stay
+        // readable and inherited-method lists distinguish base vs
+        // derived dtors before the override-match step folds them.
+        std::string buf = "~";
+        buf.append(owning->name);
+        fn->name = st_.intern(buf);
+        fn->return_type = module_->types.void_t();
+        fn->is_constexpr = mods.is_constexpr;
+        fn->is_consteval = mods.is_consteval;
+        fn->is_inline    = mods.is_inline;
+        fn->is_virtual   = mods.is_virtual;
+        fn->is_destructor = true;
+        fn->start_loc = dtor_ast.start_loc;
+        fn->ast_back = &dtor_ast;
+        fn->owning_class = owning;
+
+        auto this_var = std::make_unique<Variable>();
+        this_var->name = st_.intern("this");
+        this_var->type = module_->types.pointer_to(
+            module_->types.struct_of(owning));
+        this_var->start_loc = dtor_ast.start_loc;
+        this_var->ast_back = &dtor_ast;
+        fn->params.push_back(std::move(this_var));
+
+        fn_ast_to_ir_.emplace(&dtor_ast, fn.get());
+        // No body lowering scheduled: even when DtorDef carries a
+        // Block, the interpreter has no destructor-call sites today.
+        // Once RAII lands, push to `pending_bodies_` like methods do.
+        owning->methods.push_back(fn.get());
         module_->functions.push_back(std::move(fn));
     }
 
@@ -1096,13 +1284,33 @@ private:
             // Virtual methods dispatch at runtime: emit VirtualCall.
             // The static `method` ride-alongs only for return-type +
             // method-name; the interpreter walks the receiver's
-            // dynamic class to pick the actual override.
+            // dynamic class to pick the actual override. We also stash
+            // the vtable slot (computed against the static receiver
+            // class) so single-inheritance dispatches O(1) instead of
+            // walking the method list by name.
             const IrKind call_kind = method->is_virtual
                 ? IrKind::VirtualCall
                 : IrKind::Call;
             auto out = make_node(call_kind, n);
             out->callee = method;
             out->type = method->return_type;
+            if (call_kind == IrKind::VirtualCall) {
+                // Find the slot occupied by `method` in the receiver's
+                // static-class vtable. Fall back to method's owning-
+                // class slot if the receiver's vtable doesn't carry
+                // it (shouldn't happen for well-formed code).
+                int slot = -1;
+                for (std::size_t i = 0; i < cls->vtable.size(); ++i) {
+                    if (matches_override(cls->vtable[i], method)) {
+                        slot = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (slot < 0) slot = method->vtable_slot;
+                if (slot >= 0) {
+                    out->field_index = static_cast<std::uint32_t>(slot);
+                }
+            }
             out->children.push_back(std::move(addr));
             lower_call_args(n, *out, /*this_arg already added*/ nullptr);
             return out;

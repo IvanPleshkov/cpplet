@@ -342,9 +342,6 @@ static Function* dynamic_method_lookup(Class* cls, std::string_view name) {
 Value Interpreter::eval_virtual_call(const IrNode& n) {
     if (!n.callee) fail(n, "virtual-call with null static callee");
     if (n.children.empty()) fail(n, "virtual-call missing this");
-    // Receiver dispatch: the first arg is `AddrOf(receiver)`. Read
-    // through it to find the receiver's dynamic class, then look up
-    // the most-derived method that matches the static name.
     Value this_val = rvalue(*n.children[0]);
     Value* recv = std::get_if<Value*>(&this_val.payload)
                    ? *std::get_if<Value*>(&this_val.payload)
@@ -353,8 +350,26 @@ Value Interpreter::eval_virtual_call(const IrNode& n) {
     if (!recv->type || recv->type->kind != TypeKind::Struct) {
         fail(n, "virtual-call: receiver value isn't a struct");
     }
-    Function* actual = dynamic_method_lookup(recv->type->class_def,
-                                              n.callee->name);
+    Class* dyn_class = recv->type->class_def;
+
+    // Slot-based dispatch — lowering stored the vtable slot in
+    // `field_index` against the receiver's static class. Single-
+    // inheritance chains preserve slot positions base ↔ derived, so
+    // the dynamic class's vtable[slot] is the most-derived override.
+    // The sanity guard against the slot's entry name catches the
+    // multi-inheritance edge case where slot positions diverge — we
+    // then fall back to a per-class name lookup. Phase 5e (virtual
+    // inheritance) will fold these into a single uniform path.
+    Function* actual = nullptr;
+    const std::uint32_t slot = n.field_index;
+    if (dyn_class && slot < dyn_class->vtable.size()
+        && dyn_class->vtable[slot]) {
+        Function* via_slot = dyn_class->vtable[slot];
+        if (via_slot->name == n.callee->name) actual = via_slot;
+    }
+    if (!actual) {
+        actual = dynamic_method_lookup(dyn_class, n.callee->name);
+    }
     if (!actual) {
         fail(n, "virtual-call: method '"
                   + std::string(n.callee->name)

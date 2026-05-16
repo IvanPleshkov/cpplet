@@ -1,0 +1,17 @@
+// `virtual ~A()` enters A's vtable; B's `~B()` implicitly overrides
+// it (destructor-vs-destructor matching ignores the differing names),
+// so B's vtable swaps in B::~B at the inherited slot.
+//
+// No invocation site exists yet — RAII / scope-exit dtor calls live
+// with the Phase 5+ work. This test locks the IR wiring so future
+// RAII work can route through it without rebuilding the annotation.
+
+struct A {
+    virtual ~A() { }
+};
+
+struct B : A {
+    ~B() { }
+};
+
+int main() { return 0; }

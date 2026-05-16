@@ -153,7 +153,8 @@ enum class NodeKind {
                    // Children = (Type, BracketGroup(NameRefs), Init).
     ClassDecl,     // `(class|struct) <NameRef> [BaseSpec] ClassBody ;`. keyword_id records class vs struct.
     AccessSpec,    // `public:` / `private:` / `protected:` inside ClassBody. keyword_id is the access keyword.
-    BaseSpec,      // `: [access] Name` after a class head. keyword_id holds the access (Invalid = unspecified).
+    BaseSpec,      // `: [virtual]? [access]? Name` after a class head. keyword_id holds the
+                   // access (Invalid = unspecified). int_value = 1 marks `virtual` base.
     BaseSpecList,  // `: B, C, D` multi-base. Children are BaseSpec nodes (one per base).
     DeclModifierList, // `static/virtual/inline/extern/explicit/friend …` prefix wrapping a decl.
                       // Children: [TokenKw, …, inner-decl]. Inner-decl is the last child.

@@ -1,0 +1,13 @@
+// Single virtual-inheritance chain: D : virtual A. With no diamond,
+// behaviour matches plain inheritance — A's field is reachable at the
+// usual layout offset.
+
+struct A { int a; };
+struct D : virtual A { int d; };
+
+int main() {
+    D obj;
+    obj.a = 21;
+    obj.d = 21;
+    return obj.a + obj.d;
+}

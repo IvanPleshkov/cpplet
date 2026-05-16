@@ -147,9 +147,12 @@ enum class IrKind {
     FieldAccess,     // children: [object], payload: field_index (lvalue)
     Call,            // children: [args...], payload: callee
     VirtualCall,     // children: [this_ptr, args...], payload: callee
-                     // (used only for static return-type + method name;
-                     // the actual function comes from the receiver's
-                     // dynamic class at evaluation time).
+                     // (used only for static return-type + method
+                     // name; the actual function comes from the
+                     // receiver's dynamic class at evaluation time).
+                     // `field_index` doubles as the vtable slot
+                     // computed at lowering time from the static
+                     // class — runtime indexes dyn->vtable[slot].
     Construct,       // children: [args...], payload: class_ref
     Convert,         // children: [expr]; `type` = target type
     LValueToRValue,  // children: [lvalue]; `type` = decayed value type
@@ -252,6 +255,32 @@ struct Class {
     // during class-collection phase; null entries indicate an
     // unresolvable base (forward-decl, dependent type, …).
     std::vector<Class*> bases;
+    // Parallel to `bases`. True when the base was declared with the
+    // `virtual` keyword. Used during field flattening / vtable
+    // construction to dedupe a virtual base that is reached through
+    // multiple paths so its members appear exactly once in the most-
+    // derived layout.
+    std::vector<bool> base_is_virtual;
+    // Transitive set of virtual base subobjects, in deterministic
+    // (declaration-order DFS) order. Each Class* appears at most once;
+    // its `nv_fields` get inlined at the front of `fields` so the
+    // most-derived layout carries one shared copy regardless of how
+    // many paths reach it. Empty for classes with no virtual bases
+    // anywhere in their ancestry.
+    std::vector<Class*> virtual_subobjects;
+    // "Non-virtual portion" of this class — what gets embedded when
+    // this class appears as a non-virtual base of some derived. Equals
+    // (for each direct non-virtual base B: B's nv_fields), followed by
+    // this class's own fields. For classes without virtual ancestors
+    // anywhere, `nv_fields` == `fields`.
+    std::vector<Field> nv_fields;
+    std::vector<Class*> nv_field_origin;
+    // Virtual-method dispatch table. Built by `build_vtables` after
+    // `flatten_class_methods`. Indexed by slot; each entry holds the
+    // most-derived override visible to this class. Single-inheritance
+    // chains preserve slot positions base ↔ derived, so backends can
+    // index by slot directly. Empty for classes without virtuals.
+    std::vector<Function*> vtable;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
 };
@@ -282,6 +311,19 @@ struct Function {
     // instead of a static `Call`. Derived overrides retain the slot
     // — virtual-call lookup walks the receiver's actual class.
     bool is_virtual = false;
+    // True when this Function represents a destructor (`~T`). Naming
+    // a destructor differs from naming an ordinary method (the name
+    // tracks the owning class, so `~A` and `~B` never collide), so
+    // override matching uses the flag instead of the name. No runtime
+    // semantics are attached yet — destructors aren't invoked on
+    // scope exit / `delete` until Phase 5+ wires RAII.
+    bool is_destructor = false;
+    // Slot in `owning_class->vtable`. -1 when the method is not in
+    // any vtable (non-virtual, or pre-`build_vtables`). For an
+    // overriding method, `vtable_slot` equals the base method's slot
+    // (same position in the inherited vtable). Backends index
+    // `dyn_class->vtable[slot]` for O(1) virtual dispatch.
+    int vtable_slot = -1;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
 };
