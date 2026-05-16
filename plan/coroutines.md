@@ -307,10 +307,140 @@ back-derive into a frame pointer.
   `*t.current_ptr` reads `42` (would dangle on Tier 1's stack
   promise).
 
-### Tier 2b — State-machine body rewrite (deferred)
+**Groundwork for Tier 2c done semantic**: the epilogue sets
+`__frame->state = -1;` right before `final_suspend()` runs. This
+matches the standard `done()` answer (`true` once the coroutine
+has reached final-suspend), and Tier 2c's `coroutine_handle::done()`
+will read that field once handle wiring lands. Not user-observable
+today because no API exposes the frame pointer.
 
-**Goal**: real suspend / resume. A coroutine with N suspend points
-yields a frame with state ∈ {0…N, -1}; resume() dispatches.
+### Tier 2b — Ramp / resume function split (✅ shipped)
+
+The original FuncDef becomes a **ramp**; a separate synthesised
+`void __<fn>_resume(__CoroFrame_<fn>* __frame)` holds the user's
+body (with `co_*` rewrites). The synth pass that emitted the frame
+class now also splices an empty `__<fn>_resume(...)` stub
+declaration next to it so scope-builder registers both uniformly.
+`lower_coroutines`:
+
+1. Locates the synth resume function via name in the parent scope,
+   finds its `__frame` parameter Declaration.
+2. Rewrites `co_*` constructs in the user body, threading
+   `__frame` through every promise reference.
+3. Reroutes NameRef → ramp-param accesses to
+   `__frame->arg_<name>` (the frame class grows one such field per
+   parameter, so the resume function — which only knows
+   `__frame` — can still read them).
+4. Replaces the resume function's empty body with the rewritten
+   prologue + body + epilogue.
+5. Replaces the ramp's body with: allocate frame, set `state=0`,
+   copy each parameter into `__frame->arg_<name>`, call
+   `__cpplet_set_current_frame(__frame)`, evaluate
+   `__frame->promise.get_return_object()` into `__ret`, call
+   `__<fn>_resume(__frame)`, `return __ret`.
+
+A small cleanup hygiene: `st.bind_node_scope(...)` is called for
+both new bodies so stale `node_to_scope_` entries from the
+destroyed empty body blocks (whose memory the allocator may reuse)
+can't leak in via `scope_for`.
+
+### Tier 2c — `coroutine_handle::resume()` / `done()` (✅ shipped)
+
+Wired via cpplet-specific intrinsics rather than IR-level indirect
+calls, to keep the IR + interp surface small:
+
+| Intrinsic | Caller | Interp behaviour |
+|-----------|--------|------------------|
+| `__cpplet_set_current_frame(p)` | ramp before `get_return_object` | pushes `p` on a side-channel stack |
+| `__cpplet_current_frame()` | `from_promise` body | returns the top of that stack |
+| `__cpplet_coro_resume(p)` | `handle::resume()` | derives `__<fn>_resume` name from `p`'s frame class, calls it |
+| `__cpplet_coro_done(p)` | `handle::done()` | reads `((Frame*)p)->state == -1` |
+
+Each is injected by `inject_compiler_builtins` (synth FuncDecl at
+root scope). `lower.cpp::register_cpplet_intrinsic_stubs` synth's
+a matching `ir::Function*` for each so call resolution succeeds.
+The interp's `Interpreter::call` checks `fn.name` against the four
+intrinsic names BEFORE the no-body error, dispatching the
+side-channel behaviour. `lower_call_expr` got a lookup-by-name
+fallback so synth call sites without `resolved_decl` resolve too.
+
+`std/coroutine` was updated: `resume()` / `done()` /
+`from_promise()` for both `coroutine_handle<void>` and
+`coroutine_handle<Promise>` call these intrinsics. `from_promise`
+uses `__cpplet_current_frame()` instead of `__builtin_coro_promise`
+— exact `&promise → frame` offset arithmetic is out of scope for
+this tier (Place-model doesn't track field-to-frame back-pointers
+yet); the pragma is "call `from_promise` from inside
+`get_return_object` and you get a valid handle."
+
+### Tier 2d — State machine (✅ shipped)
+
+Real suspend / resume. A coroutine with N suspend points yields a
+frame with state ∈ {0…N, -1}; the resume function's first
+statements are an if-chain dispatcher that `goto`s into the right
+post-suspend label on re-entry.
+
+**Per-suspend-point expansion** (`build_suspend_protocol` in
+[`lower_coroutines.cpp`](../src/semantics/lower_coroutines.cpp)):
+
+```
+// Before:                       // After:
+co_await E;                      if (!E.await_ready()) {
+                                     __frame->state = K;
+                                     E.await_suspend();
+                                     return;          // exit resume
+                                 }
+                                 __coro_resume_K: {}
+                                 E.await_resume();
+```
+
+The 3-statement protocol is spliced as siblings at the parent
+block's level, **not** wrapped in a new Block — cpplet's `Goto`
+searches the current block's direct children for a matching
+`Label` and propagates up if not found, but never descends into
+nested blocks. So the dispatcher's `goto __coro_resume_K` must
+find the label in the same scope; flat splicing makes that work.
+The user body's children are spliced flat too: `build_resume_body`
+unwraps `user_body->children` into the resume function's outer
+block. (Suspends inside nested `if`/`for` blocks then work for
+the run-through direction but won't re-enter cleanly — Tier 3
+work.)
+
+**State numbering**: `co_await_counter` starts at 0 per coroutine.
+`++` to claim each state: 1 → initial_suspend, 2..M → user-body
+suspends (assigned by the splicing walker), M+1 → final_suspend.
+State -1 is set in the epilogue between `__coro_final:` and
+`final_suspend`'s protocol — `handle.done()` returns true once
+the epilogue is reached.
+
+**Dispatcher** generated at the top of the resume body:
+
+```
+if (__frame->state == 1) goto __coro_resume_1;
+if (__frame->state == 2) goto __coro_resume_2;
+…
+if (__frame->state == M+1) goto __coro_resume_{M+1};
+// state == 0 falls through into initial_suspend
+```
+
+**Cleanup tolerance**: the suspend-point `return` may skip past a
+materialise-temp's VarDecl on a particular call. The Block
+evaluator's scope-exit cleanup loop now inspects each cleanup
+statement's primary `VarRef`; if the target isn't in `env`, the
+dtor call is skipped. Without this, the function-exit cleanup
+crashes on uninitialised temps the suspend bypassed.
+
+**Awaiter re-evaluation** (limitation): `E` is evaluated up to 3
+times — once for `await_ready`, once for `await_suspend`, once
+for `await_resume`. For stateless awaiters (`suspend_never`,
+`suspend_always`, fresh `yield_value(N)`-prvalue) the three
+evaluations are observationally identical. Spilling the awaiter
+to a frame field for single-evaluation semantics is Tier 3 work.
+
+### Tier 3+ — what remains (deferred)
+
+**Goal**: full standards conformance and `std::generator`
+end-to-end.
 
 ### Body transformation
 

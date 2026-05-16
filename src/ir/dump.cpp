@@ -426,6 +426,12 @@ void dump_module(std::ostream& out, const Module& m) {
     }
     for (const auto& f : m.functions) {
         if (!f) continue;
+        // Hide synth coroutine intrinsic stubs (`__cpplet_coro_*`,
+        // `__cpplet_current_frame`, `__cpplet_set_current_frame`)
+        // — they're scaffolding the interp intercepts by name, not
+        // user-observable IR.
+        if (f->name.size() >= 9
+            && f->name.substr(0, 9) == "__cpplet_") continue;
         if (!first) out << '\n';
         first = false;
         dump_function(out, *f, 2);

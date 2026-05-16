@@ -1,0 +1,44 @@
+// B3 Tier 2 — `#include <coroutine>` integration end-to-end.
+//
+// Uses cpplet's std::suspend_never / std::suspend_always directly
+// (rather than user-defined awaiters) to verify std/coroutine's
+// `void*`-arg `await_suspend` overload + handle.resume() / done()
+// route through the same intrinsics as user-local awaiters.
+
+#include <coroutine>
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() { return {}; }
+        std::suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen gen() {
+    co_yield 7;
+    co_yield 11;
+    co_return;
+}
+
+int main() {
+    Gen g = gen();
+    int a = *g.current_ptr;          // 7
+    __cpplet_coro_resume(g.frame);
+    int b = *g.current_ptr;          // 11
+    return a + b;                     // 18
+}

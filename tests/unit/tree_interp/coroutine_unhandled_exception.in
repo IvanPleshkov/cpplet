@@ -1,0 +1,59 @@
+// B3 Tier 3 — implicit `try { body } catch (...) { promise.unhandled_exception(); }`
+// wrapper around the coroutine body. The standard says any uncaught
+// exception in a coroutine routes to `promise.unhandled_exception()`,
+// after which the coroutine is suspended at final_suspend.
+//
+// cpplet wires this at the interp's `__cpplet_coro_resume` boundary
+// (sidesteps the goto-into-block restriction that prevents wrapping
+// the flattened body in an IR-level `try`). When the resume function
+// escapes via `PendingException`, the interp finds the frame's
+// `promise.unhandled_exception` method, invokes it, and forces
+// state=-1 — `done()` returns true thereafter.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+bool __cpplet_coro_done(void* p);
+
+struct Task {
+    void* frame;
+    int* err_ptr;
+    struct promise_type {
+        int err;
+        Task get_return_object() {
+            Task t;
+            t.frame = __cpplet_current_frame();
+            t.err_ptr = &err;
+            return t;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() { err = 99; }
+    };
+};
+
+Task gen() {
+    co_yield 0;     // suspend at first yield
+    throw 7;        // uncaught — routed to unhandled_exception
+    co_yield 0;     // never reached
+}
+
+int main() {
+    Task t = gen();
+    if (*t.err_ptr != 0) return 100;        // before resume: err untouched
+    __cpplet_coro_resume(t.frame);          // body throws → unhandled_exception
+    if (!__cpplet_coro_done(t.frame)) return 200;   // marked done post-exception
+    return *t.err_ptr;                      // 99 — set by unhandled_exception
+}

@@ -1,0 +1,58 @@
+// B3 Tier 2c — `coroutine_handle::resume()` drives a suspended
+// coroutine forward. With state-machine `co_yield` (suspend_always),
+// each resume advances to the next suspend point. Two `co_yields`
+// bumping a shared counter give us 1 (ramp → first yield) + 1
+// (resume → second yield) + 1 (resume → fall-through co_return) = 3.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Task {
+    void* frame;
+    int* counter_ptr;
+    struct promise_type {
+        int counter;
+        Task get_return_object() {
+            Task t;
+            t.counter_ptr = &counter;
+            t.frame = __cpplet_current_frame();
+            return t;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+void bump(int* p) { *p = *p + 1; }
+
+Task gen(int* p) {
+    bump(p);
+    co_yield 0;
+    bump(p);
+    co_yield 0;
+    bump(p);
+    co_return;
+}
+
+int main() {
+    int n = 0;
+    Task t = gen(&n);
+    // Ramp ran body up to first co_yield → n=1.
+    __cpplet_coro_resume(t.frame);     // advances to 2nd yield → n=2
+    __cpplet_coro_resume(t.frame);     // advances to co_return → n=3
+    return n;                          // 3
+}

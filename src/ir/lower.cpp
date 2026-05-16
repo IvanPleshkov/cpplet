@@ -79,6 +79,11 @@ public:
                 collect_functions(*inst->tree);
             }
         }
+        register_cpplet_intrinsic_stubs();   // B3 Tier 2c — synth stub
+                                              // Function* for each
+                                              // __cpplet_coro_* builtin
+                                              // so the tree-interp can
+                                              // intercept by Function name.
         synthesize_implicit_destructors();  // every class gets one;
                                             // must run AFTER user dtors
                                             // are collected and BEFORE
@@ -556,6 +561,14 @@ private:
                 case PunctuatorId::Equal:        buf += "==";  break;
                 case PunctuatorId::NotEqual:     buf += "!=";  break;
                 case PunctuatorId::Spaceship:    buf += "<=>"; break;
+                case PunctuatorId::Star:         buf += "*";   break;
+                case PunctuatorId::PlusPlus:     buf += "++";  break;
+                case PunctuatorId::MinusMinus:   buf += "--";  break;
+                case PunctuatorId::Plus:         buf += "+";   break;
+                case PunctuatorId::Minus:        buf += "-";   break;
+                case PunctuatorId::Arrow:        buf += "->";  break;
+                case PunctuatorId::LogicalNot:   buf += "!";   break;
+                case PunctuatorId::Tilde:        buf += "~";   break;
                 default: return;
             }
             fn_name = st_.intern(buf);
@@ -682,6 +695,33 @@ private:
     // body lowering, so both user-written and synthetic dtors share
     // the same per-field-dtor tail.
     // =========================================================================
+
+    // B3 Tier 2c — for each `__cpplet_coro_*` compiler-builtin
+    // Declaration that scope-builder injected, synth a stub
+    // `ir::Function` and register it in `fn_ast_to_ir_`. The stub's
+    // body stays empty — the tree-interp's `Call` evaluator looks
+    // at the callee's name and dispatches the intrinsic behaviour
+    // before falling through to the body. Without this, lower_call
+    // can't resolve a callee for the AST's `__cpplet_coro_*(...)`
+    // expressions and emits a "call target unresolved" placeholder.
+    void register_cpplet_intrinsic_stubs() {
+        for (auto& kv : st_.root().by_name) {
+            for (const Declaration* d : kv.second) {
+                if (!d || !d->is_compiler_builtin) continue;
+                if (d->kind != DeclKind::Function) continue;
+                if (d->name.size() < 9
+                    || d->name.substr(0, 9) != "__cpplet_") continue;
+                if (!d->ast_node) continue;
+                if (fn_ast_to_ir_.count(d->ast_node)) continue;
+                auto fn = std::make_unique<Function>();
+                fn->name = d->name;
+                fn->return_type = module_->types.void_t();
+                fn->ast_back = d->ast_node;
+                fn_ast_to_ir_[d->ast_node] = fn.get();
+                module_->functions.push_back(std::move(fn));
+            }
+        }
+    }
 
     void synthesize_implicit_destructors() {
         // `module_->functions` and `cls->methods` get mutated below, so
@@ -2145,6 +2185,41 @@ private:
 
     IrNodePtr lower_unary_op(const Node& n) {
         if (n.children.empty()) return placeholder(n, "unary-op missing operand");
+        // Overload-resolved class operator (e.g. iterator's
+        // `operator*` / `operator++` / `operator++(int)`): route
+        // through a regular `Call` to the picked function. For a
+        // member operator: take `this` from the operand. For a free
+        // operator: pass the operand as the call's first arg.
+        if (n.resolved_decl && n.resolved_decl->ast_node) {
+            auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
+            if (it != fn_ast_to_ir_.end()) {
+                Function* target = it->second;
+                if (target->owning_class) {
+                    // Member call: `this` is &operand.
+                    IrNodePtr obj_ir = lower_expr(*n.children[0]);
+                    obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+                    auto addr = make_node(IrKind::UnaryOp, n);
+                    addr->un_op = UnOp::AddrOf;
+                    addr->type = module_->types.pointer_to(
+                        module_->types.struct_of(target->owning_class));
+                    addr->children.push_back(std::move(obj_ir));
+                    auto call = make_node(IrKind::Call, n);
+                    call->callee = target;
+                    call->type = target->return_type;
+                    call->children.push_back(std::move(addr));
+                    // PostfixUnaryOp's dummy `int` param doesn't get
+                    // emitted — the call site supplies just `this`.
+                    return call;
+                }
+                // Free operator: pass operand as the first arg.
+                auto call = make_node(IrKind::Call, n);
+                call->callee = target;
+                call->type = target->return_type;
+                call->children.push_back(
+                    to_rvalue(lower_expr(*n.children[0])));
+                return call;
+            }
+        }
         UnOp op;
         if (!map_un_op(n.punct_id, n.kind == NodeKind::PostfixUnaryOp, op)) {
             return placeholder(n, "unary-op operator not yet lowered");
@@ -2489,6 +2564,28 @@ private:
             if (callee.resolved_decl && callee.resolved_decl->ast_node) {
                 auto it = fn_ast_to_ir_.find(callee.resolved_decl->ast_node);
                 if (it != fn_ast_to_ir_.end()) target = it->second;
+            }
+            // Fallback for synth call sites that don't pre-populate
+            // `resolved_decl` (e.g. `lower_coroutines` emitting
+            // `__cpplet_set_current_frame(__frame)`): walk the scope
+            // chain by name.
+            if (!target && current_scope_) {
+                LookupRequest req;
+                req.path = {callee.text};
+                req.from_scope = current_scope_;
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st_, req);
+                if (res.found_any() && !res.is_ambiguous) {
+                    for (const Declaration* d : res.candidates) {
+                        if (d && d->ast_node) {
+                            auto it = fn_ast_to_ir_.find(d->ast_node);
+                            if (it != fn_ast_to_ir_.end()) {
+                                target = it->second;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             if (!target) return placeholder(n, "call target unresolved");
             auto out = make_node(IrKind::Call, n);

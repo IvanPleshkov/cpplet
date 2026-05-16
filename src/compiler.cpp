@@ -13,6 +13,7 @@
 #include "semantics/intrinsics.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
+#include "semantics/desugar_range_for.h"
 #include "semantics/lower_coroutines.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/resolve_coroutines.h"
@@ -566,6 +567,7 @@ int Compiler::dump_symbols() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    desugar_range_for_loops(st, *root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -604,6 +606,7 @@ int Compiler::dump_resolved_ast() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    desugar_range_for_loops(st, *root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -617,6 +620,17 @@ int Compiler::dump_resolved_ast() {
     // because dump-resolved-ast historically left explicit
     // TemplateIds raw. Tests that need full instantiation use
     // --dump-instantiations.
+    resolve_auto_types(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
+    // Auto-chain settling: each extra (resolve_overloads,
+    // resolve_auto_types) pair lets one more `auto = obj.method()`
+    // hop along the chain. Two extra cycles cover the common
+    // range-based-for shape:
+    //   1.  auto __range = expr;                    // cycle 1
+    //   2.  auto __it    = __range.begin();          // cycle 2
+    //   3.  operator!= dispatch on __it / __end      // cycle 3
+    resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
@@ -656,6 +670,7 @@ int Compiler::dump_instantiations() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    desugar_range_for_loops(st, *root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -668,6 +683,17 @@ int Compiler::dump_instantiations() {
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
+    resolve_auto_types(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
+    // Auto-chain settling: each extra (resolve_overloads,
+    // resolve_auto_types) pair lets one more `auto = obj.method()`
+    // hop along the chain. Two extra cycles cover the common
+    // range-based-for shape:
+    //   1.  auto __range = expr;                    // cycle 1
+    //   2.  auto __it    = __range.begin();          // cycle 2
+    //   3.  operator!= dispatch on __it / __end      // cycle 3
+    resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
@@ -711,6 +737,7 @@ int Compiler::dump_instance_symbols() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    desugar_range_for_loops(st, *root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -723,6 +750,17 @@ int Compiler::dump_instance_symbols() {
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
+    resolve_auto_types(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
+    // Auto-chain settling: each extra (resolve_overloads,
+    // resolve_auto_types) pair lets one more `auto = obj.method()`
+    // hop along the chain. Two extra cycles cover the common
+    // range-based-for shape:
+    //   1.  auto __range = expr;                    // cycle 1
+    //   2.  auto __it    = __range.begin();          // cycle 2
+    //   3.  operator!= dispatch on __it / __end      // cycle 3
+    resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
@@ -779,6 +817,7 @@ int Compiler::dump_tree_ir() {
     t("derive_comparison_ops", [&] { derive_comparison_ops(*root); });
     t("abbreviate_function_templates", [&] { abbreviate_function_templates(st, *root); });
     t("fold_noexcept_operator", [&] { semantics::fold_noexcept_operator(*root); });
+    t("desugar_range_for_loops", [&] { desugar_range_for_loops(st, *root); });
     t("synth_coroutine_frames", [&] { synth_coroutine_frames(st, *root); });
     t("build_scopes", [&] { build_scopes(st, *root); });
     t("bind_capture_types", [&] { bind_capture_types(st, *root); });
@@ -794,6 +833,10 @@ int Compiler::dump_tree_ir() {
     t("resolve_auto_types#1", [&] { resolve_auto_types(st, *root); });
     t("resolve_overloads", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
     t("resolve_auto_types#2", [&] { resolve_auto_types(st, *root); });
+    t("resolve_overloads#chain", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
+    t("resolve_auto_types#chain", [&] { resolve_auto_types(st, *root); });
+    t("resolve_overloads#chain2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
+    t("resolve_auto_types#chain2", [&] { resolve_auto_types(st, *root); });
     t("resolve_coroutine_promise_types", [&] { resolve_coroutine_promise_types(st, *root, diagnostics_); });
     t("lower_coroutines", [&] { lower_coroutines(st, *root, diagnostics_); });
     t("resolve_auto_types#coro", [&] { resolve_auto_types(st, *root); });
@@ -860,6 +903,7 @@ int Compiler::execute() {
     derive_comparison_ops(*root);
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
+    desugar_range_for_loops(st, *root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -872,6 +916,17 @@ int Compiler::execute() {
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
+    resolve_auto_types(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
+    // Auto-chain settling: each extra (resolve_overloads,
+    // resolve_auto_types) pair lets one more `auto = obj.method()`
+    // hop along the chain. Two extra cycles cover the common
+    // range-based-for shape:
+    //   1.  auto __range = expr;                    // cycle 1
+    //   2.  auto __it    = __range.begin();          // cycle 2
+    //   3.  operator!= dispatch on __it / __end      // cycle 3
+    resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);

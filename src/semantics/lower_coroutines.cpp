@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -146,6 +147,17 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                              std::string_view final_label,
                              SymbolTable& /*st*/);
 
+// Fwd-declared: splices `<type> <name>;` onto a ClassBody. Defined
+// further down (between the rewrite helpers and process_funcdef);
+// the walker uses it on demand when user `co_await E` spilling
+// fires.
+bool add_awaiter_field(SymbolTable& st, Node* body, const Node* awaiter_type,
+                         std::string_view field_name, const Node& src);
+
+// Forward — same body_has_co predicate the synth pass uses, but
+// available in the body of the file's flattening helpers.
+bool body_has_co(const Node& body);
+
 // Helper — build `__frame->promise` expression. The frame pointer
 // local is referenced via NameRef-with-resolved_decl, then arrow-
 // accessed to its `promise` field. Tier 2 routes every promise
@@ -180,18 +192,178 @@ NodePtr rewrite_co_yield_stmt(Node& cy, Declaration* frame_decl) {
     return make_expr_stmt(std::move(co_await), cy);
 }
 
-// Replace `co_await E` (a CoAwaitExpr child of an ExprStmt) with
-// `E.await_resume();`. Tier 1 elides `await_ready()` since we assume
-// the awaiter always reports ready — `suspend_never` is the only
-// shape this path supports until Tier 2 lands the state machine.
-// E's prvalue gets materialised by the standard `lower_member_access`
-// path on the resulting CallExpr, so a single evaluation is
-// guaranteed (yield_value side effects fire exactly once).
-NodePtr rewrite_co_await_stmt(Node& cw, SymbolTable& /*st*/,
-                                int /*unique_id*/) {
-    if (cw.children.empty()) return nullptr;
-    return make_method_call_stmt(std::move(cw.children[0]),
-                                   "await_resume", {}, cw);
+// Build the suspend-protocol sibling statements for a single
+// `co_await E` (at statement context). Tier 2 state-machine
+// expansion:
+//
+//   if (!E.await_ready()) {
+//       __frame->state = K;
+//       E.await_suspend();          // (no handle-arg yet — Tier 3)
+//       return;                     // exit resume function
+//   }
+// __coro_resume_K: {}
+//   E.await_resume();
+//
+// The walker that fires this splices the returned vector into the
+// parent block at the original statement's position. The label is
+// a sibling of the if-stmt (not nested inside), so the resume
+// function's top-level dispatcher (`if (state == K) goto
+// __coro_resume_K;`) can target it via cpplet's Goto-walk-up
+// semantics.
+//
+// Awaiter `E` is evaluated up to 3 times — once for `await_ready`,
+// once for `await_suspend`, once for `await_resume`. For the
+// stateless awaiters cpplet currently exercises (`suspend_never`,
+// `suspend_always`, `yield_value` returning a fresh prvalue)
+// this is observationally correct. Spilling the awaiter to a
+// frame field for single-evaluation semantics is a Tier 3+ task.
+// Tier 3 — spilled-awaiter protocol. Stores `E` into a heap frame
+// field (`__frame->field_name = E`) before any await_ready /
+// await_suspend / await_resume call, so the awaiter is evaluated
+// exactly once and its state survives across the suspend's return.
+// Needed for stateful awaiters; for stateless ones the
+// observational behaviour matches `build_suspend_protocol`.
+//
+// The field must already exist on the frame class with a matching
+// type; `lower_coroutines` extends the frame class with
+// `__awaiter_init` / `__awaiter_final` / `__awaiter_yield` fields
+// whose types are looked up from the promise's `initial_suspend` /
+// `final_suspend` / `yield_value` method return types.
+std::vector<NodePtr> build_spilled_protocol(
+        SymbolTable& st, NodePtr e, Declaration* frame_decl,
+        int state_K, std::string_view field_name, const Node& src) {
+    std::vector<NodePtr> out;
+    if (!e) return out;
+
+    // __frame->field = E;
+    {
+        auto spill = make_node(NodeKind::BinaryOp, src);
+        spill->punct_id = PunctuatorId::Assign;
+        spill->children.push_back(
+            make_arrow_access(frame_ref(frame_decl, src), field_name, src));
+        spill->children.push_back(std::move(e));
+        out.push_back(make_expr_stmt(std::move(spill), src));
+    }
+
+    auto access = [&]() {
+        return make_arrow_access(frame_ref(frame_decl, src), field_name, src);
+    };
+
+    // !__frame->field.await_ready()
+    auto ready_call = make_call(
+        make_member_access(access(), "await_ready", src),
+        {}, src);
+    auto not_ready = make_node(NodeKind::UnaryOp, src);
+    not_ready->punct_id = PunctuatorId::LogicalNot;
+    not_ready->children.push_back(std::move(ready_call));
+
+    // { __frame->state = K; __frame->field.await_suspend(__frame); return; }
+    auto if_body = make_block(src);
+    {
+        auto assign = make_node(NodeKind::BinaryOp, src);
+        assign->punct_id = PunctuatorId::Assign;
+        assign->children.push_back(
+            make_arrow_access(frame_ref(frame_decl, src), "state", src));
+        auto k = make_node(NodeKind::IntegerLit, src);
+        k->int_value = state_K;
+        assign->children.push_back(std::move(k));
+        if_body->children.push_back(make_expr_stmt(std::move(assign), src));
+    }
+    {
+        std::vector<NodePtr> sargs;
+        sargs.push_back(frame_ref(frame_decl, src));
+        auto call = make_call(
+            make_member_access(access(), "await_suspend", src),
+            std::move(sargs), src);
+        if_body->children.push_back(make_expr_stmt(std::move(call), src));
+    }
+    if_body->children.push_back(make_return_stmt(nullptr, src));
+
+    auto if_stmt = make_node(NodeKind::IfStmt, src);
+    if_stmt->children.push_back(std::move(not_ready));
+    if_stmt->children.push_back(std::move(if_body));
+    out.push_back(std::move(if_stmt));
+
+    // __coro_resume_K: {}
+    std::string lbl_raw = "__coro_resume_" + std::to_string(state_K);
+    std::string_view lbl = st.intern(lbl_raw);
+    out.push_back(make_label_stmt(lbl, nullptr, src));
+
+    // __frame->field.await_resume();
+    out.push_back(make_method_call_stmt(
+        access(), "await_resume", {}, src));
+
+    return out;
+}
+
+// Build the protocol for an arbitrary awaiter expression `e`.
+// Emits the 3-statement sequence at the parent block's level so
+// the resume function's top dispatcher can target the label.
+std::vector<NodePtr> build_suspend_protocol(
+        SymbolTable& st, NodePtr e, Declaration* frame_decl,
+        int state_K, const Node& src) {
+    std::vector<NodePtr> out;
+    if (!e) return out;
+
+    // !E.await_ready()
+    auto ready_call = make_call(
+        make_member_access(deep_copy(*e), "await_ready", src),
+        {}, src);
+    auto not_ready = make_node(NodeKind::UnaryOp, src);
+    not_ready->punct_id = PunctuatorId::LogicalNot;
+    not_ready->children.push_back(std::move(ready_call));
+
+    // { __frame->state = K; E.await_suspend(); return; }
+    auto if_body = make_block(src);
+    {
+        auto assign = make_node(NodeKind::BinaryOp, src);
+        assign->punct_id = PunctuatorId::Assign;
+        assign->children.push_back(
+            make_arrow_access(frame_ref(frame_decl, src), "state", src));
+        auto k = make_node(NodeKind::IntegerLit, src);
+        k->int_value = state_K;
+        assign->children.push_back(std::move(k));
+        if_body->children.push_back(make_expr_stmt(std::move(assign), src));
+    }
+    // E.await_suspend(__frame) — passing the void*-equivalent frame
+    // pointer. Standard C++ wants `coroutine_handle<>::from_address(p)`
+    // here; cpplet's std/coroutine awaiters accept a `void*` overload
+    // alongside the standard `coroutine_handle<>` one. Synthesising
+    // a real `coroutine_handle<>::from_address` call would need
+    // TemplateId-static-method dispatch from a synth call site —
+    // Tier 3+ work.
+    {
+        std::vector<NodePtr> sargs;
+        sargs.push_back(frame_ref(frame_decl, src));
+        auto call = make_call(
+            make_member_access(deep_copy(*e), "await_suspend", src),
+            std::move(sargs), src);
+        if_body->children.push_back(make_expr_stmt(std::move(call), src));
+    }
+    if_body->children.push_back(make_return_stmt(nullptr, src));
+
+    auto if_stmt = make_node(NodeKind::IfStmt, src);
+    if_stmt->children.push_back(std::move(not_ready));
+    if_stmt->children.push_back(std::move(if_body));
+    out.push_back(std::move(if_stmt));
+
+    // __coro_resume_K: {}
+    std::string lbl_raw = "__coro_resume_" + std::to_string(state_K);
+    std::string_view lbl = st.intern(lbl_raw);
+    out.push_back(make_label_stmt(lbl, nullptr, src));
+
+    // E.await_resume();
+    out.push_back(make_method_call_stmt(std::move(e), "await_resume", {}, src));
+    return out;
+}
+
+std::vector<NodePtr> build_co_await_protocol(
+        SymbolTable& st, Node& cw, Declaration* frame_decl,
+        int state_K) {
+    std::vector<NodePtr> out;
+    if (cw.children.empty()) return out;
+    return build_suspend_protocol(st, std::move(cw.children[0]),
+                                     frame_decl, state_K, cw);
 }
 
 // Replace `co_return [E];` (CoReturnStmt) with a Block:
@@ -221,6 +393,22 @@ NodePtr rewrite_co_return(Node& cr, Declaration* frame_decl,
 // independently number their `__co_a_*` temps.
 int co_await_counter = 0;
 
+// Tier 3 — awaiter spilling. When non-empty, the rewrite walker
+// emits a spilled-protocol for `co_yield` (single evaluation of
+// `promise.yield_value(V)` stored in `__frame->__awaiter_yield`).
+// Set by `process_funcdef` after looking up the promise's
+// `yield_value` return type; cleared to "" if the type can't be
+// resolved (the walker then falls back to 3-eval).
+std::string_view yield_spill_field;
+
+// For user-level `co_await E` spilling: the frame's ClassBody (so
+// the walker can splice a `__awaiter_K` field on demand) plus the
+// user-body scope (for `infer_type` lookups on E's NameRefs). Set
+// by `process_funcdef`; cleared after the walk so non-coroutine
+// FuncDefs walked next don't accidentally inherit them.
+Node* coro_frame_body_for_spill = nullptr;
+const Scope* coro_user_body_scope = nullptr;
+
 void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                              std::string_view final_label,
                              SymbolTable& st) {
@@ -242,23 +430,78 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
         if (c.kind == NodeKind::ExprStmt
             && !c.children.empty()
             && c.children[0]->kind == NodeKind::CoYieldExpr) {
-            NodePtr rep = rewrite_co_yield_stmt(*c.children[0], frame_decl);
-            if (rep) {
-                node.children[i] = std::move(rep);
-                // Re-process the new node — its CoAwaitExpr inside an
-                // ExprStmt needs its own rewrite next iteration.
-                --i;
-                continue;
+            // Build the `promise.yield_value(V)` awaiter expression.
+            Node& cy = *c.children[0];
+            if (!cy.children.empty()) {
+                NodePtr arg = std::move(cy.children[0]);
+                std::vector<NodePtr> args;
+                args.push_back(std::move(arg));
+                auto yield_call = make_call(
+                    make_member_access(promise_ref(frame_decl, cy),
+                                        "yield_value", cy),
+                    std::move(args), cy);
+                int state_K = ++co_await_counter;
+                std::vector<NodePtr> rep;
+                if (!yield_spill_field.empty()) {
+                    rep = build_spilled_protocol(st, std::move(yield_call),
+                                                    frame_decl, state_K,
+                                                    yield_spill_field, cy);
+                } else {
+                    rep = build_suspend_protocol(st, std::move(yield_call),
+                                                    frame_decl, state_K, cy);
+                }
+                if (!rep.empty()) {
+                    node.children.erase(node.children.begin() + i);
+                    for (std::size_t j = 0; j < rep.size(); ++j) {
+                        node.children.insert(node.children.begin() + i + j,
+                                                std::move(rep[j]));
+                    }
+                    i += rep.size() - 1;
+                    continue;
+                }
             }
         }
 
         if (c.kind == NodeKind::ExprStmt
             && !c.children.empty()
             && c.children[0]->kind == NodeKind::CoAwaitExpr) {
-            NodePtr rep = rewrite_co_await_stmt(
-                *c.children[0], st, co_await_counter++);
-            if (rep) {
-                node.children[i] = std::move(rep);
+            Node& cw = *c.children[0];
+            int state_K = ++co_await_counter;
+            std::vector<NodePtr> rep;
+
+            // Try awaiter spilling: infer E's type, splice a fresh
+            // `__awaiter_K` field of that type onto the frame, and
+            // emit the single-evaluation protocol. Falls back to
+            // 3-eval if infer_type can't determine the type (typical
+            // for receivers whose member-call return type the
+            // current infer_type doesn't walk through).
+            if (coro_frame_body_for_spill && !cw.children.empty()) {
+                NodePtr inferred = infer_type(*cw.children[0], st,
+                                                 coro_user_body_scope);
+                if (inferred) {
+                    std::string fld_raw = "__awaiter_"
+                        + std::to_string(state_K);
+                    std::string_view fld = st.intern(fld_raw);
+                    if (add_awaiter_field(st, coro_frame_body_for_spill,
+                                            inferred.get(), fld, cw)) {
+                        NodePtr e = std::move(cw.children[0]);
+                        rep = build_spilled_protocol(
+                            st, std::move(e), frame_decl,
+                            state_K, fld, cw);
+                    }
+                }
+            }
+            if (rep.empty()) {
+                rep = build_co_await_protocol(st, cw, frame_decl, state_K);
+            }
+
+            if (!rep.empty()) {
+                node.children.erase(node.children.begin() + i);
+                for (std::size_t j = 0; j < rep.size(); ++j) {
+                    node.children.insert(node.children.begin() + i + j,
+                                            std::move(rep[j]));
+                }
+                i += rep.size() - 1;
                 continue;
             }
         }
@@ -275,44 +518,822 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
     }
 }
 
-// Build the prologue + (rewritten user body) + epilogue Block that
-// replaces the FuncDef's original body Block. Tier 2: the promise
-// lives on a heap-allocated `__CoroFrame_<fn>` frame so its lifetime
-// extends past the ramp's return — necessary for `from_promise` and
-// for the future state-machine suspension.
+// Counter used by the flatten passes — bumped each time a fresh
+// label name is needed. Reset at the start of each `process_funcdef`.
+int flatten_label_counter = 0;
+
+// Convert
+//   if (cond) { ... co_yield ... }                     // co_* in then
+//   if (cond) { ... co_yield ... } else { ... }
+// into the flat form
+//   if (!cond) goto __endif_K;
+//   <then-body children, spliced>
+// __endif_K: {}
+// (with else: insert `goto __endif_K; __else_K: {}; <else body>` before
+//  the end label).
 //
-//   __CoroFrame_<fn>* __frame = new __CoroFrame_<fn>;
-//   __frame->state = 0;
-//   R __ret = __frame->promise.get_return_object();
-//   __frame->promise.initial_suspend().await_resume();
-//   <user body, rewritten — co_yield / co_await / co_return route
-//    through __frame->promise>
-// __coro_final: {}
-//   __frame->promise.final_suspend().await_resume();
-//   return __ret;
-NodePtr build_coroutine_body(Node& fd, NodePtr user_body,
-                                SymbolTable& st, Scope* func_scope,
-                                Declaration*& frame_out,
-                                Declaration*& ret_out) {
-    const Node& src = fd;
-    const Node& return_type_ast = *fd.children[0];
-    Declaration* fn_decl = nullptr;
-    if (auto* hits = func_scope && func_scope->parent
-            ? func_scope->parent->find_direct(fd.children[1]->text)
-            : nullptr) {
-        for (Declaration* d : *hits) {
-            if (d->ast_node == &fd) { fn_decl = d; break; }
+// After flattening, the suspend protocols inside the (former) branches
+// live at the SAME block level as the dispatcher's gotos — the
+// dispatcher can target their labels via cpplet's Goto walk-up.
+//
+// Returns the splice replacement; caller's walker erases the original
+// IfStmt and inserts these in-place.
+std::vector<NodePtr> flatten_if_with_co(SymbolTable& st, Node& ifs);
+
+// Convert
+//   while (cond) { ... co_yield ... }
+// into
+//   __while_top_K: {}
+//   if (!cond) goto __while_end_K;
+//   <body children, spliced>
+//   goto __while_top_K;
+// __while_end_K: {}
+//
+// `break` / `continue` inside the body are rewritten to
+// `goto __while_end_K` / `goto __while_top_K` respectively (only
+// for the OUTERMOST enclosing flattened loop; deeper original
+// loops keep their natural cpplet `IrKind::Break` semantics until
+// they themselves get flattened).
+std::vector<NodePtr> flatten_while_with_co(SymbolTable& st, Node& ws);
+
+// Convert
+//   for (init; cond; step) { ... co_yield ... }
+// into
+//   init;
+//   __for_top_K: {}
+//   if (!cond) goto __for_end_K;
+//   <body children, spliced>
+//   __for_step_K: {}        // (continue target)
+//   step;
+//   goto __for_top_K;
+//   __for_end_K: {}
+//
+// `break` → `goto __for_end_K`, `continue` → `goto __for_step_K`.
+// The init clause's VarDecl is left in place — a follow-up
+// `spill_locals` pass moves it to the heap frame so its value
+// survives across suspends.
+std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs);
+
+// Walk `node` recursively, replacing any IfStmt that contains a
+// `co_*` construct in its then/else branches with the flat form.
+// Stops at nested function-shaped boundaries.
+void flatten_co_control_flow(SymbolTable& st, Node& node) {
+    switch (node.kind) {
+        case NodeKind::LambdaExpr:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+            return;
+        default:
+            break;
+    }
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (!node.children[i]) continue;
+        Node& c = *node.children[i];
+        if (c.kind == NodeKind::IfStmt && body_has_co(c)) {
+            std::vector<NodePtr> rep = flatten_if_with_co(st, c);
+            if (!rep.empty()) {
+                node.children.erase(node.children.begin() + i);
+                for (std::size_t j = 0; j < rep.size(); ++j) {
+                    node.children.insert(node.children.begin() + i + j,
+                                            std::move(rep[j]));
+                }
+                // Re-process the spliced statements — they may contain
+                // their own nested if-with-co that need flattening too.
+                --i;
+                continue;
+            }
+        }
+        if (c.kind == NodeKind::WhileStmt && body_has_co(c)) {
+            std::vector<NodePtr> rep = flatten_while_with_co(st, c);
+            if (!rep.empty()) {
+                node.children.erase(node.children.begin() + i);
+                for (std::size_t j = 0; j < rep.size(); ++j) {
+                    node.children.insert(node.children.begin() + i + j,
+                                            std::move(rep[j]));
+                }
+                --i;
+                continue;
+            }
+        }
+        if (c.kind == NodeKind::ForStmt && body_has_co(c)) {
+            std::vector<NodePtr> rep = flatten_for_with_co(st, c);
+            if (!rep.empty()) {
+                node.children.erase(node.children.begin() + i);
+                for (std::size_t j = 0; j < rep.size(); ++j) {
+                    node.children.insert(node.children.begin() + i + j,
+                                            std::move(rep[j]));
+                }
+                --i;
+                continue;
+            }
+        }
+        flatten_co_control_flow(st, c);
+    }
+}
+
+// Rewrite `break;` → `goto end_label;` and `continue;` →
+// `goto continue_label;` inside `node`, stopping at nested
+// loop/switch boundaries (where break/continue would target a
+// different loop). `continue_label` typically aliases the loop's
+// "top" (while) or "step" (for) so the right behaviour fires.
+void rewrite_break_continue(Node& node, std::string_view continue_label,
+                              std::string_view end_label, SymbolTable& st) {
+    switch (node.kind) {
+        case NodeKind::LambdaExpr:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+        case NodeKind::WhileStmt:
+        case NodeKind::ForStmt:
+        case NodeKind::DoStmt:
+        case NodeKind::SwitchStmt:
+            return;
+        default:
+            break;
+    }
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (!node.children[i]) continue;
+        Node& c = *node.children[i];
+        if (c.kind == NodeKind::BreakStmt) {
+            node.children[i] = make_goto_stmt(end_label, c);
+            (void)st;
+            continue;
+        }
+        if (c.kind == NodeKind::ContinueStmt) {
+            node.children[i] = make_goto_stmt(continue_label, c);
+            continue;
+        }
+        rewrite_break_continue(c, continue_label, end_label, st);
+    }
+}
+
+std::vector<NodePtr> flatten_while_with_co(SymbolTable& st, Node& ws) {
+    std::vector<NodePtr> out;
+    if (ws.children.size() < 2) return out;
+    int k = ++flatten_label_counter;
+    std::string_view top_lbl = st.intern("__while_top_" + std::to_string(k));
+    std::string_view end_lbl = st.intern("__while_end_" + std::to_string(k));
+
+    // __while_top_K: {}
+    out.push_back(make_label_stmt(top_lbl, nullptr, ws));
+
+    // if (!cond) goto __while_end_K;
+    auto not_cond = make_node(NodeKind::UnaryOp, ws);
+    not_cond->punct_id = PunctuatorId::LogicalNot;
+    not_cond->children.push_back(std::move(ws.children[0]));
+    auto if_goto = make_node(NodeKind::IfStmt, ws);
+    if_goto->children.push_back(std::move(not_cond));
+    if_goto->children.push_back(make_goto_stmt(end_lbl, ws));
+    out.push_back(std::move(if_goto));
+
+    // Splice body children, rewriting break/continue to gotos.
+    NodePtr body = std::move(ws.children[1]);
+    if (body) {
+        rewrite_break_continue(*body, top_lbl, end_lbl, st);
+        if (body->kind == NodeKind::Block) {
+            for (auto& bc : body->children) {
+                if (bc) out.push_back(std::move(bc));
+            }
+        } else {
+            out.push_back(std::move(body));
         }
     }
-    if (!fn_decl || !fn_decl->promise_type_node) return user_body;
-    if (fd.children[1]->kind != NodeKind::NameRef) return user_body;
 
-    // Frame class name from the synth-frames pre-scope pass.
-    std::string frame_class_raw =
-        "__CoroFrame_" + std::string(fd.children[1]->text);
-    std::string_view frame_class_name = st.intern(frame_class_raw);
+    // goto __while_top_K; __while_end_K: {}
+    out.push_back(make_goto_stmt(top_lbl, ws));
+    out.push_back(make_label_stmt(end_lbl, nullptr, ws));
 
-    auto return_type_clone = deep_copy(return_type_ast);
+    // Recurse for further nested control flow inside the splice.
+    for (NodePtr& p : out) {
+        if (p) flatten_co_control_flow(st, *p);
+    }
+    return out;
+}
+
+std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs) {
+    // ForStmt children: (init, cond, step, body).
+    std::vector<NodePtr> out;
+    if (fs.children.size() < 4) return out;
+    int k = ++flatten_label_counter;
+    std::string_view top_lbl  = st.intern("__for_top_"  + std::to_string(k));
+    std::string_view step_lbl = st.intern("__for_step_" + std::to_string(k));
+    std::string_view end_lbl  = st.intern("__for_end_"  + std::to_string(k));
+
+    // init; (typically a VarDecl). The variable's Declaration was
+    // registered by scope-builder in the for-loop's OWN scope; we
+    // re-expose it in the enclosing scope so post-flatten lookup
+    // (lower_var_decl's `current_scope_->find_direct`) finds it.
+    Scope* for_scope = st.scope_for(&fs);
+    NodePtr init = std::move(fs.children[0]);
+    if (init && init->kind != NodeKind::EmptyStmt) {
+        if (init->kind == NodeKind::VarDecl
+            && init->children.size() >= 2
+            && init->children[1]->kind == NodeKind::NameRef
+            && for_scope && for_scope->parent) {
+            const std::string_view nm = init->children[1]->text;
+            if (auto* hits = for_scope->find_direct(nm)) {
+                Scope* outer = for_scope->parent;
+                auto& bucket = outer->by_name[nm];
+                for (Declaration* d : *hits) {
+                    if (!d || d->ast_node != init.get()) continue;
+                    bool already = false;
+                    for (Declaration* e : bucket) if (e == d) {
+                        already = true;
+                        break;
+                    }
+                    if (!already) bucket.push_back(d);
+                }
+            }
+        }
+        out.push_back(std::move(init));
+    }
+
+    // __for_top_K: {}
+    out.push_back(make_label_stmt(top_lbl, nullptr, fs));
+
+    // if (!cond) goto __for_end_K;
+    // The ForStmt's cond child may arrive as a raw expression OR
+    // wrapped in `ExprStmt` (parser variance); unwrap if needed.
+    NodePtr cond = std::move(fs.children[1]);
+    if (cond && cond->kind == NodeKind::ExprStmt
+        && !cond->children.empty()) {
+        cond = std::move(cond->children[0]);
+    }
+    if (cond && cond->kind != NodeKind::EmptyStmt) {
+        auto not_cond = make_node(NodeKind::UnaryOp, fs);
+        not_cond->punct_id = PunctuatorId::LogicalNot;
+        not_cond->children.push_back(std::move(cond));
+        auto if_goto = make_node(NodeKind::IfStmt, fs);
+        if_goto->children.push_back(std::move(not_cond));
+        if_goto->children.push_back(make_goto_stmt(end_lbl, fs));
+        out.push_back(std::move(if_goto));
+    }
+
+    // Body — splice children, rewriting break/continue to gotos.
+    NodePtr body = std::move(fs.children[3]);
+    if (body) {
+        // continue → step label, break → end label.
+        rewrite_break_continue(*body, step_lbl, end_lbl, st);
+        if (body->kind == NodeKind::Block) {
+            for (auto& bc : body->children) {
+                if (bc) out.push_back(std::move(bc));
+            }
+        } else {
+            out.push_back(std::move(body));
+        }
+    }
+
+    // __for_step_K: {}; step; goto __for_top_K; __for_end_K: {}
+    out.push_back(make_label_stmt(step_lbl, nullptr, fs));
+    NodePtr step = std::move(fs.children[2]);
+    if (step && step->kind == NodeKind::ExprStmt
+        && !step->children.empty()) {
+        step = std::move(step->children[0]);
+    }
+    if (step && step->kind != NodeKind::EmptyStmt) {
+        out.push_back(make_expr_stmt(std::move(step), fs));
+    }
+    out.push_back(make_goto_stmt(top_lbl, fs));
+    out.push_back(make_label_stmt(end_lbl, nullptr, fs));
+
+    for (NodePtr& p : out) {
+        if (p) flatten_co_control_flow(st, *p);
+    }
+    return out;
+}
+
+std::vector<NodePtr> flatten_if_with_co(SymbolTable& st, Node& ifs) {
+    std::vector<NodePtr> out;
+    if (ifs.children.size() < 2) return out;
+    int k = ++flatten_label_counter;
+    std::string_view endif_lbl = st.intern("__endif_" + std::to_string(k));
+    std::string_view else_lbl  = st.intern("__else_"  + std::to_string(k));
+    bool has_else = ifs.children.size() >= 3 && ifs.children[2];
+
+    // Synthesise `if (!cond) goto __endif_K;` (or else `__else_K`).
+    auto not_cond = make_node(NodeKind::UnaryOp, ifs);
+    not_cond->punct_id = PunctuatorId::LogicalNot;
+    not_cond->children.push_back(std::move(ifs.children[0]));
+    auto gt = make_goto_stmt(has_else ? else_lbl : endif_lbl, ifs);
+    auto if_goto = make_node(NodeKind::IfStmt, ifs);
+    if_goto->children.push_back(std::move(not_cond));
+    if_goto->children.push_back(std::move(gt));
+    out.push_back(std::move(if_goto));
+
+    // Splice the then-branch's children at this level. If the branch
+    // is a Block, unwrap; if it's a single stmt, append.
+    auto splice_branch = [&](NodePtr branch) {
+        if (!branch) return;
+        if (branch->kind == NodeKind::Block) {
+            for (auto& bc : branch->children) {
+                if (bc) out.push_back(std::move(bc));
+            }
+        } else {
+            out.push_back(std::move(branch));
+        }
+    };
+    splice_branch(std::move(ifs.children[1]));
+
+    if (has_else) {
+        // goto __endif_K (so the then-fallthrough doesn't run the else)
+        out.push_back(make_goto_stmt(endif_lbl, ifs));
+        out.push_back(make_label_stmt(else_lbl, nullptr, ifs));
+        splice_branch(std::move(ifs.children[2]));
+    }
+    out.push_back(make_label_stmt(endif_lbl, nullptr, ifs));
+
+    // The freshly-emitted children may themselves contain further
+    // co-bearing if-stmts (nested `if (a) if (b) co_yield;` etc).
+    // The caller's walker re-processes the splice region — but the
+    // emitted statements may not all be direct children of a Block,
+    // so we also recurse here on each piece to flatten in-place.
+    for (NodePtr& p : out) {
+        if (p) flatten_co_control_flow(st, *p);
+    }
+    return out;
+}
+
+// Tier 4 — generic local spilling. Records for each spilled
+// VarDecl which Declaration the body's NameRefs are pointing at
+// and which heap-frame field they should redirect to.
+struct SpilledLocal {
+    Declaration* decl;
+    std::string_view field_name;
+};
+
+// Find a Declaration whose `ast_node` is the given VarDecl by
+// walking `root` and its descendants. Used to recover the
+// scope-builder's Declaration for a body VarDecl when the
+// flatten pass has moved it out of its original scope.
+Declaration* find_decl_for_vardecl(Scope* root, Node* vd) {
+    if (!root || !vd) return nullptr;
+    std::vector<Scope*> stack = {root};
+    while (!stack.empty()) {
+        Scope* s = stack.back();
+        stack.pop_back();
+        for (Scope* c : s->children) stack.push_back(c);
+        for (auto& kv : s->by_name) {
+            for (Declaration* d : kv.second) {
+                if (d && d->ast_node == vd) return d;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Walk top-level user-body statements. For each VarDecl found,
+// add a matching heap-frame field, replace the VarDecl with an
+// assignment to the field (or drop if no init), and record the
+// (Declaration, field_name) so a follow-up NameRef rewrite can
+// route references through the frame. With spilling, the local's
+// value survives across suspends.
+void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
+                    Node* frame_body, Declaration* frame_decl,
+                    std::vector<SpilledLocal>& spilled,
+                    int& local_counter) {
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        if (!body.children[i]) continue;
+        Node& c = *body.children[i];
+        if (c.kind != NodeKind::VarDecl) continue;
+        if (c.children.size() < 2) continue;
+        if (c.children[1]->kind != NodeKind::NameRef) continue;
+        const std::string_view orig_name = c.children[1]->text;
+        Declaration* d = find_decl_for_vardecl(search_root, &c);
+        if (!d) continue;
+        // Skip if we've already spilled this Declaration (e.g.,
+        // the same VarDecl came through multiple flatten levels).
+        bool dup = false;
+        for (const SpilledLocal& s : spilled) {
+            if (s.decl == d) { dup = true; break; }
+        }
+        if (dup) continue;
+
+        std::string fld_raw = "__local_" + std::string(orig_name)
+            + "_" + std::to_string(local_counter++);
+        std::string_view fld = st.intern(fld_raw);
+        if (!add_awaiter_field(st, frame_body, c.children[0].get(),
+                                 fld, c)) {
+            continue;
+        }
+        spilled.push_back({d, fld});
+
+        if (c.children.size() >= 3 && c.children[2]) {
+            // Replace `T name = init;` with `__frame->field = init;`.
+            auto init = std::move(c.children[2]);
+            auto assign = make_node(NodeKind::BinaryOp, c);
+            assign->punct_id = PunctuatorId::Assign;
+            assign->children.push_back(
+                make_arrow_access(frame_ref(frame_decl, c), fld, c));
+            assign->children.push_back(std::move(init));
+            body.children[i] = make_expr_stmt(std::move(assign), c);
+        } else {
+            // Drop the bare declaration — the heap field gets
+            // default-initialised when the frame is allocated.
+            body.children.erase(body.children.begin() + i);
+            --i;
+        }
+    }
+}
+
+// Walk `node`, replacing NameRefs whose resolved_decl is in
+// `spilled` with `__frame->field`.
+void rewrite_local_refs(Node& node,
+                          const std::vector<SpilledLocal>& spilled,
+                          Declaration* frame_decl) {
+    switch (node.kind) {
+        case NodeKind::LambdaExpr:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+            return;
+        default:
+            break;
+    }
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (!node.children[i]) continue;
+        Node& c = *node.children[i];
+        if (c.kind == NodeKind::NameRef && c.resolved_decl) {
+            for (const SpilledLocal& s : spilled) {
+                if (c.resolved_decl == s.decl) {
+                    node.children[i] = make_arrow_access(
+                        frame_ref(frame_decl, c), s.field_name, c);
+                    break;
+                }
+            }
+            continue;
+        }
+        rewrite_local_refs(c, spilled, frame_decl);
+    }
+}
+
+// Walk `node` collecting every VarDecl AST node. The post-flatten
+// resume function's body holds these, but their Declarations were
+// registered by scope-builder in the ORIGINAL function's scope
+// hierarchy — `lower_var_decl`'s `current_scope_->find_direct`
+// won't see them once the body has been moved to the resume scope.
+// `expose_user_locals` registers a mirror entry in `resume_scope`
+// for each so the lookup succeeds and `var_map_[d] = ir_var` fires.
+void collect_var_decls(Node& n, std::vector<Node*>& out) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+            return;
+        default:
+            break;
+    }
+    if (n.kind == NodeKind::VarDecl) out.push_back(&n);
+    for (auto& c : n.children) {
+        if (c) collect_var_decls(*c, out);
+    }
+}
+
+void expose_user_locals(SymbolTable& /*st*/, Node& user_body,
+                          Scope* func_scope_orig, Scope* resume_scope) {
+    if (!func_scope_orig || !resume_scope) return;
+    std::vector<Node*> var_decls;
+    collect_var_decls(user_body, var_decls);
+    // Walk every scope reachable from the original function's scope
+    // (the function scope itself plus every descendant Block / for /
+    // etc. scope) and look for a Declaration whose ast_node matches
+    // any of the user-body VarDecls. Add a mirror entry to
+    // resume_scope so post-flatten lookup finds the same Declaration.
+    std::vector<Scope*> stack = {func_scope_orig};
+    while (!stack.empty()) {
+        Scope* s = stack.back();
+        stack.pop_back();
+        for (Scope* c : s->children) stack.push_back(c);
+        for (auto& kv : s->by_name) {
+            for (Declaration* d : kv.second) {
+                if (!d || !d->ast_node) continue;
+                for (Node* vd : var_decls) {
+                    if (d->ast_node != vd) continue;
+                    auto& bucket = resume_scope->by_name[d->name];
+                    bool already = false;
+                    for (Declaration* e : bucket) if (e == d) {
+                        already = true;
+                        break;
+                    }
+                    if (!already) bucket.push_back(d);
+                }
+            }
+        }
+    }
+}
+
+// Walk `node` in place; whenever a NameRef's `resolved_decl` is
+// one of the ramp params, replace it with `__frame->arg_<name>`.
+// The frame field name mirrors the synth'd field added by
+// `build_frame_class`. Stops at nested function-shaped boundaries.
+void rewrite_param_refs(SymbolTable& st, Node& node,
+                          const std::vector<Declaration*>& ramp_params,
+                          Declaration* frame_param) {
+    switch (node.kind) {
+        case NodeKind::LambdaExpr:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+            return;
+        default:
+            break;
+    }
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (!node.children[i]) continue;
+        Node& c = *node.children[i];
+        if (c.kind == NodeKind::NameRef && c.resolved_decl) {
+            for (Declaration* p : ramp_params) {
+                if (c.resolved_decl == p) {
+                    std::string fld_raw = "arg_" + std::string(p->name);
+                    std::string_view fld = st.intern(fld_raw);
+                    auto access = make_arrow_access(
+                        frame_ref(frame_param, c), fld, c);
+                    node.children[i] = std::move(access);
+                    break;
+                }
+            }
+            continue;
+        }
+        rewrite_param_refs(st, c, ramp_params, frame_param);
+    }
+}
+
+// Resolve the promise class's Declaration from the function's
+// promise_type_node (a QualifiedName(R, promise_type)). Used to
+// look up promise methods' return types for awaiter spilling.
+const Declaration* resolve_promise_class(SymbolTable& /*st*/,
+                                            Scope* search_scope,
+                                            const Node& promise_type_node) {
+    if (promise_type_node.kind != NodeKind::QualifiedName) return nullptr;
+    if (promise_type_node.children.size() < 2) return nullptr;
+    const Node& head = *promise_type_node.children[0];
+    const Node& tail = *promise_type_node.children[1];
+    if (head.kind != NodeKind::NameRef
+        || tail.kind != NodeKind::NameRef) return nullptr;
+    // Walk up to find the return type's class.
+    const Declaration* r_decl = nullptr;
+    for (Scope* s = search_scope; s; s = s->parent) {
+        if (auto* hits = s->find_direct(head.text)) {
+            for (Declaration* d : *hits) {
+                if (d && d->kind == DeclKind::Type) {
+                    r_decl = d;
+                    break;
+                }
+            }
+            if (r_decl) break;
+        }
+    }
+    if (!r_decl || !r_decl->introduced_scope) return nullptr;
+    // Find `promise_type` inside R's scope.
+    if (auto* hits = r_decl->introduced_scope->find_direct(tail.text)) {
+        for (const Declaration* d : *hits) {
+            if (d && d->kind == DeclKind::Type) return d;
+        }
+    }
+    return nullptr;
+}
+
+// Look up the return-type AST node of a promise class's method
+// named `name`. Returns nullptr if there's no such method (or
+// multiple overloads — single overload assumed for the awaiter
+// spilling fast-path; multi-overload yield_value falls back).
+const Node* promise_method_return_type(const Declaration* promise_cls,
+                                          std::string_view name) {
+    if (!promise_cls || !promise_cls->introduced_scope) return nullptr;
+    const auto* hits = promise_cls->introduced_scope->find_direct(name);
+    if (!hits || hits->empty()) return nullptr;
+    const Declaration* hit = nullptr;
+    for (const Declaration* d : *hits) {
+        if (!d || d->kind != DeclKind::Function) continue;
+        if (hit) return nullptr;            // multiple overloads
+        hit = d;
+    }
+    if (!hit || !hit->ast_node) return nullptr;
+    const Node& fn = *hit->ast_node;
+    if (fn.kind != NodeKind::FuncDef
+        && fn.kind != NodeKind::FuncDecl) return nullptr;
+    if (fn.children.empty()) return nullptr;
+    return fn.children[0].get();
+}
+
+// Find the frame ClassBody (so we can extend it with awaiter fields).
+// The frame class lives in the same parent scope as the FuncDef;
+// build_frame_class named it `__CoroFrame_<fn>`.
+Node* frame_classbody(Scope* parent_scope, std::string_view class_name) {
+    if (!parent_scope) return nullptr;
+    const auto* hits = parent_scope->find_direct(class_name);
+    if (!hits) return nullptr;
+    for (const Declaration* d : *hits) {
+        if (!d || d->kind != DeclKind::Type) continue;
+        if (!d->ast_node || d->ast_node->kind != NodeKind::ClassDecl) continue;
+        Node& cls = const_cast<Node&>(*d->ast_node);
+        for (auto& c : cls.children) {
+            if (c && c->kind == NodeKind::ClassBody) return c.get();
+        }
+    }
+    return nullptr;
+}
+
+// Add an `<awaiter_type> <field_name>;` VarDecl to the frame
+// class's ClassBody. Returns true on success. The field's name is
+// stored interned so the synth NameRef's string_view stays valid.
+bool add_awaiter_field(SymbolTable& st, Node* body, const Node* awaiter_type,
+                         std::string_view field_name, const Node& src) {
+    if (!body || !awaiter_type) return false;
+    auto vd = std::make_unique<Node>();
+    vd->kind = NodeKind::VarDecl;
+    vd->start_loc = src.start_loc;
+    vd->end_loc = src.end_loc;
+    vd->children.push_back(deep_copy(*awaiter_type));
+    auto nm = std::make_unique<Node>();
+    nm->kind = NodeKind::NameRef;
+    nm->text = st.intern(field_name);
+    nm->start_loc = src.start_loc;
+    nm->end_loc = src.end_loc;
+    vd->children.push_back(std::move(nm));
+    body->children.push_back(std::move(vd));
+    return true;
+}
+
+// Look up the synth'd resume function declaration in `parent_scope`.
+// The synth pass produced `void __<fn>_resume(__CoroFrame_<fn>*)`
+// right before the FuncDef; scope-builder registered both.
+Declaration* find_resume_decl(Scope* parent_scope,
+                                std::string_view resume_name) {
+    if (!parent_scope) return nullptr;
+    const auto* hits = parent_scope->find_direct(resume_name);
+    if (!hits) return nullptr;
+    for (Declaration* d : *hits) {
+        if (d && d->kind == DeclKind::Function && d->ast_node) {
+            return d;
+        }
+    }
+    return nullptr;
+}
+
+// Look up the `__frame` parameter in the resume function's scope.
+Declaration* find_frame_param(Scope* resume_scope) {
+    if (!resume_scope) return nullptr;
+    const auto* hits = resume_scope->find_direct("__frame");
+    if (!hits || hits->empty()) return nullptr;
+    return hits->front();
+}
+
+// Build the rewritten body for the resume function with full
+// state-machine dispatch:
+//
+//   // dispatcher
+//   if (__frame->state == 1) goto __coro_resume_1;
+//   if (__frame->state == 2) goto __coro_resume_2;
+//   ...
+//   if (__frame->state == M) goto __coro_resume_M;
+//   // (state == 0 falls through to initial_suspend's pre-check)
+//
+//   // initial_suspend (state initial_state):
+//   if (!__frame->promise.initial_suspend().await_ready()) {
+//       __frame->state = initial_state;
+//       __frame->promise.initial_suspend().await_suspend();
+//       return;
+//   }
+//   __coro_resume_<initial_state>: {}
+//   __frame->promise.initial_suspend().await_resume();
+//
+//   // user body (children spliced in; each `co_await E;` produces
+//   //  another 3-stmt protocol with a fresh state K)
+//   ...
+//
+// __coro_final:
+//   __frame->state = -1;
+//   if (!__frame->promise.final_suspend().await_ready()) {
+//       __frame->state = final_state;
+//       __frame->promise.final_suspend().await_suspend();
+//       return;
+//   }
+//   __coro_resume_<final_state>: {}
+//   __frame->promise.final_suspend().await_resume();
+//
+// The user body's children are spliced flat into the outer block —
+// suspend-point labels must live at the same Block level as the
+// dispatcher's gotos (cpplet's `Goto` searches the current block's
+// direct children only and then propagates UP; it never descends
+// into nested blocks to find a label). Suspends inside nested
+// blocks (`if (cond) co_yield x;`) work for the run-through
+// direction but won't re-enter cleanly via `handle.resume()` —
+// documented limitation, lifted when Tier 3 spilling lands.
+NodePtr build_resume_body(SymbolTable& st, const Node& src,
+                            Declaration* frame_param,
+                            NodePtr user_body,
+                            std::string_view final_label,
+                            int initial_state, int final_state,
+                            int max_state,
+                            std::string_view init_spill_field,
+                            std::string_view final_spill_field) {
+    auto out = make_block(src);
+
+    // Dispatcher: `if (__frame->state == k) goto __coro_resume_k;`
+    // for each assigned suspend state.
+    for (int k = 1; k <= max_state; ++k) {
+        auto cmp = make_node(NodeKind::BinaryOp, src);
+        cmp->punct_id = PunctuatorId::Equal;
+        cmp->children.push_back(
+            make_arrow_access(frame_ref(frame_param, src), "state", src));
+        auto k_lit = make_node(NodeKind::IntegerLit, src);
+        k_lit->int_value = k;
+        cmp->children.push_back(std::move(k_lit));
+
+        std::string lbl_raw = "__coro_resume_" + std::to_string(k);
+        std::string_view lbl = st.intern(lbl_raw);
+        auto gt = make_goto_stmt(lbl, src);
+
+        auto if_stmt = make_node(NodeKind::IfStmt, src);
+        if_stmt->children.push_back(std::move(cmp));
+        if_stmt->children.push_back(std::move(gt));
+        out->children.push_back(std::move(if_stmt));
+    }
+
+    // Initial-suspend protocol — spilled when the field's type is
+    // known (i.e. promise's `initial_suspend` return type resolved).
+    {
+        auto init_call = make_call(
+            make_member_access(promise_ref(frame_param, src),
+                                "initial_suspend", src),
+            {}, src);
+        std::vector<NodePtr> init_proto;
+        if (!init_spill_field.empty()) {
+            init_proto = build_spilled_protocol(st, std::move(init_call),
+                                                   frame_param, initial_state,
+                                                   init_spill_field, src);
+        } else {
+            init_proto = build_suspend_protocol(st, std::move(init_call),
+                                                   frame_param,
+                                                   initial_state, src);
+        }
+        for (auto& s : init_proto) out->children.push_back(std::move(s));
+    }
+
+    // Splice the user body's children flat into the resume body so
+    // suspend-point labels created by `rewrite_co_constructs` are
+    // direct siblings of the dispatcher's gotos.
+    if (user_body && user_body->kind == NodeKind::Block) {
+        for (auto& c : user_body->children) {
+            if (c) out->children.push_back(std::move(c));
+        }
+    } else if (user_body) {
+        out->children.push_back(std::move(user_body));
+    }
+
+    // __coro_final: {}
+    out->children.push_back(make_label_stmt(final_label, nullptr, src));
+
+    // __frame->state = -1;  (handle.done() == true henceforth)
+    {
+        auto assign = make_node(NodeKind::BinaryOp, src);
+        assign->punct_id = PunctuatorId::Assign;
+        assign->children.push_back(
+            make_arrow_access(frame_ref(frame_param, src), "state", src));
+        auto neg = make_node(NodeKind::UnaryOp, src);
+        neg->punct_id = PunctuatorId::Minus;
+        auto one = make_node(NodeKind::IntegerLit, src);
+        one->int_value = 1;
+        neg->children.push_back(std::move(one));
+        assign->children.push_back(std::move(neg));
+        out->children.push_back(make_expr_stmt(std::move(assign), src));
+    }
+
+    // Final-suspend protocol — spilled when available.
+    {
+        auto fin_call = make_call(
+            make_member_access(promise_ref(frame_param, src),
+                                "final_suspend", src),
+            {}, src);
+        std::vector<NodePtr> fin_proto;
+        if (!final_spill_field.empty()) {
+            fin_proto = build_spilled_protocol(st, std::move(fin_call),
+                                                  frame_param, final_state,
+                                                  final_spill_field, src);
+        } else {
+            fin_proto = build_suspend_protocol(st, std::move(fin_call),
+                                                  frame_param,
+                                                  final_state, src);
+        }
+        for (auto& s : fin_proto) out->children.push_back(std::move(s));
+    }
+
+    return out;
+}
+
+// Build the ramp body for the original FuncDef. The ramp:
+//   __CoroFrame_<fn>* __frame = new __CoroFrame_<fn>;
+//   __frame->state = 0;
+//   __cpplet_set_current_frame(__frame);
+//   R __ret = __frame->promise.get_return_object();
+//   __<fn>_resume(__frame);
+//   return __ret;
+NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
+                          std::string_view frame_class_name,
+                          std::string_view resume_fn_name) {
+    const Node& src = fd;
     auto out = make_block(src);
 
     // 1. __CoroFrame_<fn>* __frame = new __CoroFrame_<fn>;
@@ -334,24 +1355,68 @@ NodePtr build_coroutine_body(Node& fd, NodePtr user_body,
                                      std::move(new_expr), src);
     Node& frame_var_ref = *frame_var;
     out->children.push_back(std::move(frame_var));
-    frame_out = register_local(st, func_scope,
-                                  st.intern("__frame"), frame_var_ref);
+    Declaration* ramp_frame =
+        register_local(st, func_scope, st.intern("__frame"), frame_var_ref);
 
     // 2. __frame->state = 0;
     {
         auto assign = make_node(NodeKind::BinaryOp, src);
-        assign->punct_id = PunctuatorId::Equal;
+        assign->punct_id = PunctuatorId::Assign;
         assign->children.push_back(
-            make_arrow_access(frame_ref(frame_out, src), "state", src));
+            make_arrow_access(frame_ref(ramp_frame, src), "state", src));
         auto zero = make_node(NodeKind::IntegerLit, src);
         zero->int_value = 0;
         assign->children.push_back(std::move(zero));
         out->children.push_back(make_expr_stmt(std::move(assign), src));
     }
 
-    // 3. R __ret = __frame->promise.get_return_object();
+    // 2b. Copy each ramp parameter into its `__frame->arg_<name>`
+    //     slot so the resume function (which only sees `__frame`)
+    //     can still read them.
+    if (fd.children.size() >= 3
+        && fd.children[2]->kind == NodeKind::ParamList) {
+        for (const NodePtr& p : fd.children[2]->children) {
+            if (!p || p->kind != NodeKind::ParamDecl) continue;
+            if (p->children.size() < 2) continue;
+            const Node& pname = *p->children[1];
+            if (pname.kind != NodeKind::NameRef) continue;
+            // Find the ramp param's Declaration so the NameRef we
+            // emit binds to the same `var_map_` entry as the
+            // param-list seed at lower time.
+            Declaration* pdecl = nullptr;
+            if (auto* hits = func_scope->find_direct(pname.text)) {
+                for (Declaration* d : *hits) {
+                    if (d && d->ast_node == p.get()) { pdecl = d; break; }
+                }
+            }
+            if (!pdecl) continue;
+            std::string fld_raw = "arg_" + std::string(pname.text);
+            std::string_view fld = st.intern(fld_raw);
+            auto assign = make_node(NodeKind::BinaryOp, src);
+            assign->punct_id = PunctuatorId::Assign;
+            assign->children.push_back(make_arrow_access(
+                frame_ref(ramp_frame, src), fld, src));
+            auto rhs = make_name_ref(pname.text, src);
+            rhs->resolved_decl = pdecl;
+            assign->children.push_back(std::move(rhs));
+            out->children.push_back(make_expr_stmt(std::move(assign), src));
+        }
+    }
+
+    // 3. __cpplet_set_current_frame(__frame);
+    {
+        std::vector<NodePtr> args;
+        args.push_back(frame_ref(ramp_frame, src));
+        auto call = make_call(
+            make_name_ref(st.intern("__cpplet_set_current_frame"), src),
+            std::move(args), src);
+        out->children.push_back(make_expr_stmt(std::move(call), src));
+    }
+
+    // 4. R __ret = __frame->promise.get_return_object();
+    auto return_type_clone = deep_copy(*fd.children[0]);
     auto ret_init = make_call(
-        make_member_access(promise_ref(frame_out, src),
+        make_member_access(promise_ref(ramp_frame, src),
                             "get_return_object", src),
         {}, src);
     auto ret_var = make_var_decl(std::move(return_type_clone),
@@ -359,33 +1424,27 @@ NodePtr build_coroutine_body(Node& fd, NodePtr user_body,
                                    std::move(ret_init), src);
     Node& ret_var_ref = *ret_var;
     out->children.push_back(std::move(ret_var));
-    ret_out = register_local(st, func_scope, st.intern("__ret"),
-                                ret_var_ref);
+    Declaration* ramp_ret =
+        register_local(st, func_scope, st.intern("__ret"), ret_var_ref);
 
-    // 4. __frame->promise.initial_suspend().await_resume();
-    out->children.push_back(make_method_call_stmt(
-        make_call(make_member_access(promise_ref(frame_out, src),
-                                       "initial_suspend", src),
-                   {}, src),
-        "await_resume", {}, src));
+    // 5. __cpplet_coro_resume(__frame);
+    //    Routes the initial resume through the same intrinsic
+    //    `handle.resume()` uses, so the interp's implicit
+    //    `try { body } catch (...) { promise.unhandled_exception(); }`
+    //    wrapper covers the initial entry too.
+    (void)resume_fn_name;  // resume function is found by interp via name pattern
+    {
+        std::vector<NodePtr> args;
+        args.push_back(frame_ref(ramp_frame, src));
+        auto call = make_call(
+            make_name_ref(st.intern("__cpplet_coro_resume"), src),
+            std::move(args), src);
+        out->children.push_back(make_expr_stmt(std::move(call), src));
+    }
 
-    // 5. user body (rewritten in-place by the caller).
-    out->children.push_back(std::move(user_body));
-
-    // 6. __coro_final: {}
-    std::string_view final_label = st.intern("__coro_final");
-    out->children.push_back(make_label_stmt(final_label, nullptr, src));
-
-    // 7. __frame->promise.final_suspend().await_resume();
-    out->children.push_back(make_method_call_stmt(
-        make_call(make_member_access(promise_ref(frame_out, src),
-                                       "final_suspend", src),
-                   {}, src),
-        "await_resume", {}, src));
-
-    // 8. return __ret;
-    auto ret_ref = make_name_ref(ret_out->name, src);
-    ret_ref->resolved_decl = ret_out;
+    // 6. return __ret;
+    auto ret_ref = make_name_ref(ramp_ret->name, src);
+    ret_ref->resolved_decl = ramp_ret;
     out->children.push_back(make_return_stmt(std::move(ret_ref), src));
 
     return out;
@@ -413,30 +1472,160 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
                           "(needed to lower the body)");
         return;
     }
+    if (fd.children[1]->kind != NodeKind::NameRef) return;
 
-    // Rewrite co_* in the original body first, then wrap with the
-    // prologue/epilogue scaffolding.
-    NodePtr user_body = std::move(fd.children[3]);
+    // Names from the synth-frames pre-scope pass.
+    std::string fn_text = std::string(fd.children[1]->text);
+    std::string_view frame_class_name = st.intern("__CoroFrame_" + fn_text);
+    std::string_view resume_fn_name = st.intern("__" + fn_text + "_resume");
     std::string_view final_label = st.intern("__coro_final");
+
+    // Locate the synth'd resume function + its __frame param.
+    Declaration* resume_decl =
+        find_resume_decl(func_scope->parent, resume_fn_name);
+    if (!resume_decl) {
+        DiagnosticLocation loc;
+        loc.line = fd.start_loc.line;
+        loc.column = fd.start_loc.column;
+        diag.error(loc, "internal: synthesised coroutine resume function not "
+                          "registered");
+        return;
+    }
+    Node& resume_fd = const_cast<Node&>(*resume_decl->ast_node);
+    Scope* resume_scope = st.scope_for(&resume_fd);
+    Declaration* frame_param = find_frame_param(resume_scope);
+    if (!frame_param) {
+        DiagnosticLocation loc;
+        loc.line = fd.start_loc.line;
+        loc.column = fd.start_loc.column;
+        diag.error(loc, "internal: synthesised resume function lacks "
+                          "'__frame' parameter");
+        return;
+    }
+
+    // Tier 3 — awaiter spilling: look up the promise's
+    // initial_suspend / final_suspend / yield_value method return
+    // types from its class scope; if a single overload's return
+    // type resolves, add a matching field to the frame class so
+    // the protocol can spill the awaiter into it (single eval).
+    const Declaration* promise_cls = resolve_promise_class(
+        st, func_scope, *fn_decl->promise_type_node);
+    Node* frame_body = frame_classbody(func_scope->parent, frame_class_name);
+    std::string_view init_spill_field;
+    std::string_view final_spill_field;
+    std::string_view yield_spill_field_local;
+    if (promise_cls && frame_body) {
+        if (const Node* rt = promise_method_return_type(promise_cls,
+                                                          "initial_suspend")) {
+            std::string_view fld = st.intern("__awaiter_init");
+            if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
+                init_spill_field = fld;
+            }
+        }
+        if (const Node* rt = promise_method_return_type(promise_cls,
+                                                          "final_suspend")) {
+            std::string_view fld = st.intern("__awaiter_final");
+            if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
+                final_spill_field = fld;
+            }
+        }
+        if (const Node* rt = promise_method_return_type(promise_cls,
+                                                          "yield_value")) {
+            std::string_view fld = st.intern("__awaiter_yield");
+            if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
+                yield_spill_field_local = fld;
+            }
+        }
+    }
+    yield_spill_field = yield_spill_field_local;
+    // Expose the frame's ClassBody so the walker can splice new
+    // `__awaiter_K` fields for user-level `co_await E` spilling.
+    coro_frame_body_for_spill = frame_body;
+    coro_user_body_scope = func_scope;
+
+    // Rewrite co_* in the user body, with frame_param as the frame.
+    // State numbering: 1 reserved for initial_suspend, 2..M for
+    // user-body co_awaits, M+1 for final_suspend. Reset the counter
+    // first, claim 1 for initial_suspend, walk the body so it claims
+    // 2..M, then claim M+1 for final_suspend.
+    NodePtr user_body = std::move(fd.children[3]);
     co_await_counter = 0;
+    int initial_state = ++co_await_counter;   // 1
+    // Tier 4 — flatten control-flow that carries suspends. Each
+    // `if (cond) { … co_yield … }` becomes `if (!cond) goto
+    // __endif_K; … __endif_K: {}` so the co_* protocol's resume
+    // labels live at the same Block level as the dispatcher's
+    // gotos (cpplet's Goto search is direct-children only, then
+    // walks UP — it never descends into nested blocks).
+    flatten_label_counter = 0;
+    flatten_co_control_flow(st, *user_body);
+    // Generic local spilling: any VarDecl now at user_body's top
+    // level (including ones lifted from for-loop init clauses)
+    // moves to a heap-frame field so its value survives across
+    // suspends. NameRefs then route through the field.
+    std::vector<SpilledLocal> spilled;
+    int local_counter = 0;
+    if (frame_body) {
+        spill_locals(st, *user_body, func_scope, frame_body,
+                       frame_param, spilled, local_counter);
+        rewrite_local_refs(*user_body, spilled, frame_param);
+    }
+    rewrite_co_constructs(*user_body, frame_param, final_label, st);
+    int final_state = ++co_await_counter;
+    int max_state = co_await_counter;
+    yield_spill_field = {};
+    coro_frame_body_for_spill = nullptr;
+    coro_user_body_scope = nullptr;
 
-    // Frame decl is registered inside `build_coroutine_body`. We
-    // need it for the rewrites — do a two-pass: scaffold first
-    // (registers __frame), then rewrite the inner block.
-    Declaration* frame_decl = nullptr;
-    Declaration* ret_decl = nullptr;
-    NodePtr wrapped = build_coroutine_body(fd, std::move(user_body),
-                                            st, func_scope,
-                                            frame_decl, ret_decl);
-    if (!frame_decl) return;
+    // Collect the ramp's parameter Declarations. Body references
+    // through these get rerouted to `__frame->arg_<name>` so the
+    // resume function — which only knows `__frame` — can still see
+    // them.
+    std::vector<Declaration*> ramp_params;
+    if (fd.children.size() >= 3
+        && fd.children[2]->kind == NodeKind::ParamList) {
+        for (const NodePtr& p : fd.children[2]->children) {
+            if (!p || p->kind != NodeKind::ParamDecl) continue;
+            if (p->children.size() < 2) continue;
+            const Node& nm = *p->children[1];
+            if (nm.kind != NodeKind::NameRef) continue;
+            if (auto* hits = func_scope->find_direct(nm.text)) {
+                for (Declaration* d : *hits) {
+                    if (d && d->ast_node == p.get()) {
+                        ramp_params.push_back(d);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    rewrite_param_refs(st, *user_body, ramp_params, frame_param);
 
-    // The user body is now at wrapped->children[4] (after frame
-    // alloc, state init, ret-var init, initial_suspend). Rewrite
-    // co_* in place inside that subtree.
-    rewrite_co_constructs(*wrapped->children[4], frame_decl,
-                           final_label, st);
+    // The user body's VarDecls have Declarations in the ORIGINAL
+    // function's scope hierarchy. Mirror them into resume_scope
+    // so the lowerer's `lower_var_decl` find_direct call succeeds.
+    expose_user_locals(st, *user_body, func_scope, resume_scope);
 
-    fd.children[3] = std::move(wrapped);
+    // Resume function gets the wrapped body. Explicitly bind the
+    // synth'd block to the resume function's scope — without this,
+    // stale `node_to_scope_` entries from the destroyed empty body
+    // (whose memory the allocator may reuse for our new block) can
+    // bleed in via `scope_for`.
+    resume_fd.children[3] = build_resume_body(st, fd, frame_param,
+                                                 std::move(user_body),
+                                                 final_label,
+                                                 initial_state, final_state,
+                                                 max_state,
+                                                 init_spill_field,
+                                                 final_spill_field);
+    st.bind_node_scope(resume_fd.children[3].get(), resume_scope);
+
+    // Original FuncDef body becomes the ramp; same scope-binding
+    // hygiene as above.
+    fd.children[3] = build_ramp_body(st, fd, func_scope,
+                                       frame_class_name, resume_fn_name);
+    st.bind_node_scope(fd.children[3].get(), func_scope);
+
     fn_decl->is_coroutine = false;  // rewrite consumed it
 }
 
@@ -516,12 +1705,16 @@ NodePtr make_promise_type_ref(const Node& return_type) {
 //   struct __CoroFrame_<fn> {
 //       int state;
 //       R::promise_type promise;
+//       <Pi> arg_<param_i>;     // one field per by-value/by-ref param
 //   };
 //
-// The fields are plain `VarDecl(Type, NameRef)` shapes — the
-// scope-builder's ClassBody walker registers them as members
-// uniformly with user-written fields.
-NodePtr build_frame_class(const Node& fd, std::string_view class_name,
+// Each function parameter gets a same-type field — the ramp copies
+// the argument into the field, and the user body's references to
+// the parameter route through `__frame->arg_<name>` so the resume
+// function (which only knows `__frame`, not the original args) can
+// still read them.
+NodePtr build_frame_class(SymbolTable& st, const Node& fd,
+                            std::string_view class_name,
                             const Node& return_type) {
     const Node& src = fd;
     auto body = std::make_unique<Node>();
@@ -557,6 +1750,25 @@ NodePtr build_frame_class(const Node& fd, std::string_view class_name,
     body->children.push_back(
         make_field(make_promise_type_ref(return_type), "promise"));
 
+    // One field per function parameter — same type, prefixed `arg_`
+    // so users' identifier choices don't collide with synth slots.
+    if (fd.children.size() >= 3
+        && fd.children[2]->kind == NodeKind::ParamList) {
+        for (const NodePtr& p : fd.children[2]->children) {
+            if (!p || p->kind != NodeKind::ParamDecl) continue;
+            if (p->children.size() < 2) continue;
+            const Node& ptype = *p->children[0];
+            const Node& pname = *p->children[1];
+            if (pname.kind != NodeKind::NameRef) continue;
+            // arg_<name> field — interned so the synth NameRef's
+            // string_view stays valid past this stack frame.
+            std::string fld_raw = "arg_" + std::string(pname.text);
+            std::string_view fld = st.intern(fld_raw);
+            body->children.push_back(
+                make_field(deep_copy(ptype), fld));
+        }
+    }
+
     auto cd = std::make_unique<Node>();
     cd->kind = NodeKind::ClassDecl;
     cd->keyword_id = KeywordId::Struct;
@@ -573,9 +1785,82 @@ NodePtr build_frame_class(const Node& fd, std::string_view class_name,
     return cd;
 }
 
-// Walk root children, splicing a frame class right before any
-// coroutine FuncDef. Returns the in-order modifications. Member
-// functions / lambdas / templates are skipped per Tier 2 scope.
+// Build a placeholder resume function:
+//   void __<fn>_resume(__CoroFrame_<fn>* __frame) { }
+//
+// The body stays empty until `lower_coroutines` (post-instantiate)
+// moves the rewritten user body in. Synthesising the function shell
+// here means scope-builder registers `__frame` as a parameter
+// uniformly with user-written params, and `lower_coroutines` can
+// look it up the same way for member-access resolution.
+NodePtr build_resume_fn(const Node& fd, std::string_view fn_name,
+                          std::string_view frame_class_name) {
+    const Node& src = fd;
+
+    // Return type: void
+    auto void_t = std::make_unique<Node>();
+    void_t->kind = NodeKind::BuiltinType;
+    void_t->keyword_id = KeywordId::Void;
+    void_t->start_loc = src.start_loc;
+    void_t->end_loc = src.end_loc;
+
+    // Param: __CoroFrame_<fn>* __frame
+    auto frame_class_ref = std::make_unique<Node>();
+    frame_class_ref->kind = NodeKind::NameRef;
+    frame_class_ref->text = frame_class_name;
+    frame_class_ref->start_loc = src.start_loc;
+    frame_class_ref->end_loc = src.end_loc;
+
+    auto ptr_t = std::make_unique<Node>();
+    ptr_t->kind = NodeKind::PointerType;
+    ptr_t->start_loc = src.start_loc;
+    ptr_t->end_loc = src.end_loc;
+    ptr_t->children.push_back(std::move(frame_class_ref));
+
+    auto frame_name = std::make_unique<Node>();
+    frame_name->kind = NodeKind::NameRef;
+    frame_name->text = "__frame";
+    frame_name->start_loc = src.start_loc;
+    frame_name->end_loc = src.end_loc;
+
+    auto param = std::make_unique<Node>();
+    param->kind = NodeKind::ParamDecl;
+    param->start_loc = src.start_loc;
+    param->end_loc = src.end_loc;
+    param->children.push_back(std::move(ptr_t));
+    param->children.push_back(std::move(frame_name));
+
+    auto plist = std::make_unique<Node>();
+    plist->kind = NodeKind::ParamList;
+    plist->start_loc = src.start_loc;
+    plist->end_loc = src.end_loc;
+    plist->children.push_back(std::move(param));
+
+    auto fn_name_node = std::make_unique<Node>();
+    fn_name_node->kind = NodeKind::NameRef;
+    fn_name_node->text = fn_name;
+    fn_name_node->start_loc = src.start_loc;
+    fn_name_node->end_loc = src.end_loc;
+
+    auto body = std::make_unique<Node>();
+    body->kind = NodeKind::Block;
+    body->start_loc = src.start_loc;
+    body->end_loc = src.end_loc;
+
+    auto out = std::make_unique<Node>();
+    out->kind = NodeKind::FuncDef;
+    out->start_loc = src.start_loc;
+    out->end_loc = src.end_loc;
+    out->children.push_back(std::move(void_t));
+    out->children.push_back(std::move(fn_name_node));
+    out->children.push_back(std::move(plist));
+    out->children.push_back(std::move(body));
+    return out;
+}
+
+// Walk root children, splicing a frame class + resume-fn pair right
+// before any coroutine FuncDef. Member functions / lambdas /
+// templates are skipped per Tier 2 scope.
 void synth_walk(SymbolTable& st, Node& parent) {
     for (std::size_t i = 0; i < parent.children.size(); ++i) {
         NodePtr& c = parent.children[i];
@@ -598,15 +1883,22 @@ void synth_walk(SymbolTable& st, Node& parent) {
         // Skip if the function name isn't a plain NameRef — member
         // function out-of-line definitions etc. are Tier 2b.
         if (c->children[1]->kind != NodeKind::NameRef) continue;
-        std::string class_raw =
-            "__CoroFrame_" + std::string(c->children[1]->text);
-        std::string_view class_name = st.intern(class_raw);
-        NodePtr frame = build_frame_class(*c, class_name,
+        std::string fn_text = std::string(c->children[1]->text);
+        std::string_view class_name = st.intern("__CoroFrame_" + fn_text);
+        std::string_view resume_fn_name = st.intern("__" + fn_text + "_resume");
+        NodePtr frame = build_frame_class(st, *c, class_name,
                                             *c->children[0]);
-        // Splice `frame` into `parent.children` BEFORE the FuncDef.
+        NodePtr resume_fn = build_resume_fn(*c, resume_fn_name, class_name);
+        // Splice `frame` then `resume_fn` into `parent.children`
+        // BEFORE the FuncDef. Order matters: the frame class must be
+        // visible to the resume function's parameter type, and the
+        // resume function must precede the original FuncDef so the
+        // ramp's call to it resolves cleanly.
+        parent.children.insert(parent.children.begin() + i,
+                                 std::move(resume_fn));
         parent.children.insert(parent.children.begin() + i,
                                  std::move(frame));
-        ++i;  // skip the freshly inserted frame
+        i += 2;  // skip the freshly inserted frame + resume-fn
     }
 }
 

@@ -1,0 +1,74 @@
+// B3 Tier 4 — `for` loop with `co_yield` inside body.
+//
+// `lower_coroutines` does three things to make this work:
+//   1. `flatten_for_with_co` converts the ForStmt into flat
+//      goto/label form:
+//          init;
+//          __for_top_K: {}
+//          if (!cond) goto __for_end_K;
+//          <body>
+//          __for_step_K: {}     (continue target)
+//          step;
+//          goto __for_top_K;
+//          __for_end_K: {}
+//   2. `spill_locals` moves the `int i = 0` declaration from the
+//      lifted init clause to a heap-frame field `__local_i_0`
+//      so its value survives across `co_yield`'s suspend/resume
+//      cycle. NameRefs to `i` (in `cond`, `step`, body) are
+//      rewritten to `__frame->__local_i_0`.
+//   3. `rewrite_co_constructs` then emits the regular suspend
+//      protocol for the co_yield at the user-body's top level
+//      — the dispatcher's `goto __coro_resume_K` finds the label
+//      via Goto walk-up.
+//
+// Without spilling, `i` would reset to 0 each `resume()` call (it
+// lived as a stack local in the per-call interpreter Frame). With
+// spilling, it persists.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+bool __cpplet_coro_done(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g; g.frame = __cpplet_current_frame();
+            g.current_ptr = &current; return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts() {
+    for (int i = 0; i < 5; ++i) {
+        co_yield i;
+    }
+    co_return;
+}
+
+int main() {
+    Gen g = counts();
+    int sum = 0;
+    while (!__cpplet_coro_done(g.frame)) {
+        sum = sum + *g.current_ptr;
+        __cpplet_coro_resume(g.frame);
+    }
+    return sum;        // 0+1+2+3+4 = 10
+}

@@ -1,0 +1,18 @@
+// Nested class with methods — `Outer::Inner` is now collected
+// recursively by `collect_classes` / `collect_functions` in the
+// lowerer (a side-fix enabling B3 Tier 2a's heap-allocated
+// `__CoroFrame_<fn>` with `R::promise_type promise` field).
+
+struct Outer {
+    struct Inner {
+        int val;
+        int get() { return val; }
+        int doubled() { return val + val; }
+    };
+};
+
+int main() {
+    Outer::Inner i;
+    i.val = 7;
+    return i.get() + i.doubled();  // 7 + 14 = 21
+}

@@ -1,0 +1,69 @@
+// B3 Tier 4 — `while` loop with `co_yield` inside body.
+//
+// `lower_coroutines`'s pre-flatten pass converts
+//
+//   while (cond) { … co_yield … }
+//
+// into
+//
+//   __while_top_K: {}
+//   if (!cond) goto __while_end_K;
+//   <body's children, spliced; break/continue rewritten to goto>
+//   goto __while_top_K;
+//   __while_end_K: {}
+//
+// After flattening, the co_yield's resume label is at the parent
+// Block level so the dispatcher's `goto __coro_resume_K` finds
+// it. (For-loops with locals declared in init are deferred —
+// they need generic local spilling which Tier 4 doesn't yet
+// implement; this test passes the counter via an external pointer.)
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+bool __cpplet_coro_done(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g; g.frame = __cpplet_current_frame();
+            g.current_ptr = &current; return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts(int* state_ptr, int limit) {
+    while (*state_ptr < limit) {
+        co_yield *state_ptr;
+        *state_ptr = *state_ptr + 1;
+    }
+    co_return;
+}
+
+int main() {
+    int i = 0;
+    Gen g = counts(&i, 5);
+    int sum = 0;
+    while (!__cpplet_coro_done(g.frame)) {
+        sum = sum + *g.current_ptr;
+        __cpplet_coro_resume(g.frame);
+    }
+    return sum;            // 0+1+2+3+4 = 10
+}

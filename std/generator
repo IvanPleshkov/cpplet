@@ -1,65 +1,99 @@
 #pragma once
 
 // https://en.cppreference.com/w/cpp/header/generator
+//
+// cpplet implementation: a simplified `std::generator` that drives
+// a state-machine coroutine via cpplet-specific intrinsics rather
+// than the standard's `coroutine_handle<P>::promise()` path (which
+// would require offsetof-style frame-pointer arithmetic the
+// interp's Place model doesn't yet model). The promise stores the
+// yielded value in a `current` field; the generator captures
+// `&promise.current` at `get_return_object` time and the iterator
+// hands that pointer back out via `operator*`. Resumption uses the
+// same `__cpplet_coro_resume` intrinsic that backs
+// `coroutine_handle::resume()`.
 
 #include "coroutine"
-#include "ranges"
-#include "iterator"
-#include "memory"
 
 namespace std {
 
-// https://en.cppreference.com/w/cpp/coroutine/generator
+// Forward — we don't pull in `<ranges>`'s `view_interface`,
+// `<iterator>`'s tag types, or `<memory>` to keep the template
+// instantiation surface small.
 template<class Ref, class V = void, class Allocator = void>
-class generator : public ranges::view_interface<generator<Ref, V, Allocator>> {
+class generator {
 public:
     using yielded = Ref;
 
     // https://en.cppreference.com/w/cpp/coroutine/generator/promise_type
     class promise_type {
     public:
-        generator get_return_object() noexcept { throw 0; }
+        yielded current;
+        void* frame_ptr;
+        generator get_return_object() noexcept {
+            generator g;
+            g.coro_ = __cpplet_current_frame();
+            g.current_ptr_ = &current;
+            return g;
+        }
         suspend_always initial_suspend() const noexcept { return {}; }
-        auto final_suspend() noexcept { return suspend_always{}; }
-        suspend_always yield_value(yielded val) noexcept { throw 0; }
-        auto yield_value(const remove_reference_t<yielded>& lval) { throw 0; }
-        template<class R2, class V2, class Alloc2, class Unused>
-        auto yield_value(generator<R2, V2, Alloc2>&& g) noexcept { throw 0; }
-        template<class R2, class V2, class Alloc2, class Unused>
-        auto yield_value(ranges::elements_of<generator<R2, V2, Alloc2>&&, Unused>) noexcept { throw 0; }
-        template<class R2, class Alloc2>
-        auto yield_value(ranges::elements_of<R2, Alloc2>) { throw 0; }
-        void await_transform() = delete;
+        suspend_always final_suspend() noexcept { return {}; }
+        suspend_always yield_value(yielded val) noexcept {
+            current = val;
+            return {};
+        }
         void return_void() const noexcept {}
-        void unhandled_exception() { throw 0; }
+        void unhandled_exception() {}
     };
 
     // https://en.cppreference.com/w/cpp/coroutine/generator/iterator
     class iterator {
-        coroutine_handle<promise_type> coro_;
     public:
-        using value_type = V;
-        using difference_type = ptrdiff_t;
-        iterator(iterator&&) noexcept = default;
-        iterator& operator=(iterator&&) noexcept = default;
-        Ref operator*() const noexcept(is_nothrow_copy_constructible_v<Ref>) { throw 0; }
-        iterator& operator++() { throw 0; }
-        void operator++(int) { ++*this; }
-        friend bool operator==(const iterator&, default_sentinel_t) { throw 0; }
+        void* coro_;
+        yielded* current_ptr_;
+        Ref operator*() const { return *current_ptr_; }
+        iterator& operator++() {
+            __cpplet_coro_resume(coro_);
+            return *this;
+        }
+        // Both iterator==iterator and iterator==end() share the
+        // same done-check shape; cpplet's range-for desugar emits
+        // `__it != __end` and both iterators reference the same
+        // coroutine, so either side answers correctly.
+        bool operator!=(const iterator& o) const {
+            return !__cpplet_coro_done(coro_);
+        }
     };
 
+    generator() = default;
     generator(const generator&) = delete;
-    generator(generator&& other) noexcept { throw 0; }
-    ~generator() { throw 0; }
-    generator& operator=(generator other) noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/coroutine/generator/begin
-    iterator begin() { throw 0; }
-    // https://en.cppreference.com/w/cpp/coroutine/generator/end
-    default_sentinel_t end() const noexcept { return default_sentinel; }
+    generator(generator&& other) noexcept {
+        coro_ = other.coro_;
+        current_ptr_ = other.current_ptr_;
+    }
+    ~generator() {
+        // Heap-frame deallocation isn't wired in the tree-interp
+        // yet — frames live for the run. Future work: route through
+        // `__cpplet_coro_destroy(coro_)` and an actual heap free.
+    }
 
-private:
-    generator(coroutine_handle<promise_type>) noexcept { throw 0; }
-    coroutine_handle<promise_type> coro_;
+    iterator begin() {
+        // Initial resume drives initial_suspend → first co_yield.
+        if (coro_) __cpplet_coro_resume(coro_);
+        iterator it;
+        it.coro_ = coro_;
+        it.current_ptr_ = current_ptr_;
+        return it;
+    }
+    iterator end() {
+        iterator it;
+        it.coro_ = coro_;
+        it.current_ptr_ = current_ptr_;
+        return it;
+    }
+
+    void* coro_ = nullptr;
+    yielded* current_ptr_ = nullptr;
 };
 
 }  // namespace std

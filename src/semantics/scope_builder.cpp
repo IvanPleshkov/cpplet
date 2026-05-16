@@ -1511,6 +1511,17 @@ void inject_compiler_builtins(SymbolTable& st) {
     inject_fn("__builtin_va_arg");
     inject_fn("__builtin_va_copy");
     inject_fn("__builtin_coro_promise");
+    // B3 Tier 2b/c cpplet-specific coroutine intrinsics. Each is
+    // intercepted by the tree-interp's Call evaluator (matched by
+    // Function name); the AST/lowering side just needs declarations
+    // so user-side `<coroutine>` references resolve. Standard
+    // `coroutine_handle::resume()` / `done()` / `from_promise()` /
+    // `address()` route through these.
+    inject_fn("__cpplet_set_current_frame");  // ramp → interp side-table
+    inject_fn("__cpplet_current_frame");      // get_return_object → frame ptr
+    inject_fn("__cpplet_coro_resume");        // handle.resume() dispatcher
+    inject_fn("__cpplet_coro_done");          // handle.done() reader
+    inject_fn("__cpplet_coro_destroy");       // handle.destroy(): force state=-1
 }
 
 void build_scopes(SymbolTable& st, const Node& root) {

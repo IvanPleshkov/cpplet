@@ -1,0 +1,56 @@
+// B3 Tier 2 state machine — `suspend_always initial_suspend`.
+//
+// With initial_suspend = suspend_always, calling the coroutine
+// returns IMMEDIATELY after get_return_object (body never runs).
+// The first handle.resume() carries through initial_suspend's
+// await_resume into the first co_yield, which itself suspends.
+// Each subsequent handle.resume() drives the next yield.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_always initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts() {
+    co_yield 1;
+    co_yield 2;
+    co_return;
+}
+
+int main() {
+    Gen g = counts();
+    int t = *g.current_ptr;        // 0 — body hasn't run (initial-suspended)
+    __cpplet_coro_resume(g.frame);
+    int a = *g.current_ptr;        // 1 — body advanced to 1st yield
+    __cpplet_coro_resume(g.frame);
+    int b = *g.current_ptr;        // 2
+    return t + a + b;              // 3
+}

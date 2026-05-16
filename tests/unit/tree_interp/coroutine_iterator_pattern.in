@@ -1,0 +1,77 @@
+// B3 — generator coroutine driven by an iterator-style user type.
+// Exercises end-to-end:
+//   - state-machine suspend/resume for co_yield (suspend_always)
+//   - heap-frame survival for the promise pointer captured by Gen
+//   - handle.done() / handle.resume() via cpplet intrinsics
+//   - method-style iteration loop (value() / advance() / done())
+//
+// Range-based-for with proper begin/end + iterator operator* /
+// operator++ / operator== is a Tier 3+ task — uses overloaded
+// operators on a custom iterator. The method-style loop here gives
+// the same observable behaviour.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+bool __cpplet_coro_done(void* p);
+
+struct GenIter {
+    void* frame;
+    int* current_ptr;
+    int value() { return *current_ptr; }
+    void advance() { __cpplet_coro_resume(frame); }
+    bool done() { return __cpplet_coro_done(frame); }
+};
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    GenIter begin() {
+        GenIter it;
+        it.frame = frame;
+        it.current_ptr = current_ptr;
+        return it;
+    }
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen seq() {
+    co_yield 10;
+    co_yield 20;
+    co_yield 30;
+    co_return;
+}
+
+int main() {
+    Gen g = seq();
+    int sum = 0;
+    GenIter it = g.begin();
+    while (!it.done()) {
+        sum = sum + it.value();
+        it.advance();
+    }
+    return sum;       // 60
+}

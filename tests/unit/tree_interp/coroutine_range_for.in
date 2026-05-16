@@ -1,0 +1,81 @@
+// B3 Tier 5 — range-based-for over a generator coroutine.
+//
+// Combines four substantial pieces:
+//   1. The coroutine itself with `for (int i = 1; i <= 4; ++i)
+//      co_yield i;` — exercises the for-loop flatten +
+//      local-spill paths.
+//   2. Custom iterator class with `operator*` / `operator++` /
+//      `operator!=` — exercises the unary-op and binary-op
+//      overload dispatch in the lowerer.
+//   3. `Gen::begin()` / `Gen::end()` so range-based-for has a
+//      proper iterator pair.
+//   4. The range-based-for itself: `for (int x : counts())` is
+//      desugared at AST time to a Block holding
+//      `auto __range = counts(); auto __it = __range.begin();
+//       auto __end = __range.end(); while (__it != __end) {
+//       int x = *__it; <body>; ++__it; }`. The three auto chains
+//      (range → its method's return type → operator!=) are
+//      resolved by three (resolve_overloads, resolve_auto_types)
+//      passes.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+bool __cpplet_coro_done(void* p);
+
+struct GenIter {
+    void* frame;
+    int* current_ptr;
+    int operator*() { return *current_ptr; }
+    void operator++() { __cpplet_coro_resume(frame); }
+    bool operator!=(const GenIter& other) const { return !__cpplet_coro_done(frame); }
+};
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    GenIter begin() {
+        GenIter it; it.frame = frame; it.current_ptr = current_ptr;
+        return it;
+    }
+    GenIter end() {
+        GenIter it; it.frame = frame; it.current_ptr = current_ptr;
+        return it;
+    }
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g; g.frame = __cpplet_current_frame();
+            g.current_ptr = &current; return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts() {
+    for (int i = 1; i <= 4; ++i) {
+        co_yield i;
+    }
+    co_return;
+}
+
+int main() {
+    int sum = 0;
+    for (int x : counts()) {
+        sum = sum + x;
+    }
+    return sum;         // 1+2+3+4 = 10
+}

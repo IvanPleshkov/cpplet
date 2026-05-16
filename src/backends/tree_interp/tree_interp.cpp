@@ -368,6 +368,14 @@ private:
     // both normal completion and uncaught re-throw).
     std::vector<std::unique_ptr<Value>> exception_storage_;
 
+    // B3 Tier 2c — current-coroutine-frame side channel. The ramp's
+    // synth'd `__cpplet_set_current_frame(__frame)` call pushes a
+    // Value* (frame heap cell); the user's `get_return_object` /
+    // `from_promise` then consults `__cpplet_current_frame()` to
+    // build a `coroutine_handle` over the same cell. Stack so
+    // nested-ramp scenarios (rare today, anticipated) compose.
+    std::vector<Value*> coro_current_frame_;
+
     Frame& cur() { return frames_.back(); }
 
     // Place — a stable pointer to a Value storage cell. Returned by
@@ -408,6 +416,165 @@ void Interpreter::fail(const IrNode& n, const std::string& msg) {
 }
 
 Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
+    // B3 Tier 2c — coroutine intrinsics intercept by name. Each is
+    // a stub Function* registered by lower.cpp's
+    // `register_cpplet_intrinsic_stubs`; the IR's `Call` dispatches
+    // here, and we route to the side-channel behaviour instead of
+    // running an empty body.
+    if (fn.name == "__cpplet_set_current_frame") {
+        Value* frame_ptr = nullptr;
+        if (!args.empty() && std::holds_alternative<Value*>(args[0].payload)) {
+            frame_ptr = std::get<Value*>(args[0].payload);
+        }
+        coro_current_frame_.push_back(frame_ptr);
+        return Value{};
+    }
+    if (fn.name == "__cpplet_current_frame") {
+        // Returned Value's `type` is left null — the type carries no
+        // semantic load downstream for these synth pointer values
+        // (the payload's `Value*` is what matters).
+        Value out;
+        Value* frame_ptr = coro_current_frame_.empty()
+                              ? nullptr : coro_current_frame_.back();
+        out.payload = frame_ptr;
+        return out;
+    }
+    if (fn.name == "__cpplet_coro_done") {
+        // Reads the frame's `state` field. State == -1 → done.
+        bool done = false;
+        if (!args.empty() && std::holds_alternative<Value*>(args[0].payload)) {
+            Value* frame_ptr = std::get<Value*>(args[0].payload);
+            if (frame_ptr
+                && std::holds_alternative<ValueList>(frame_ptr->payload)) {
+                const auto& fields = std::get<ValueList>(frame_ptr->payload);
+                if (!fields.empty()
+                    && std::holds_alternative<std::int64_t>(fields[0].payload)) {
+                    done = std::get<std::int64_t>(fields[0].payload) == -1;
+                }
+            }
+        }
+        Value out;
+        out.payload = done;
+        return out;
+    }
+    if (fn.name == "__cpplet_coro_destroy") {
+        // Force `state = -1` on the frame so `done()` returns true
+        // and subsequent `resume()` calls are no-ops. cpplet's interp
+        // doesn't free heap allocations today (no GC, no scoped
+        // deletes for `new`), so this is the strongest "destroyed"
+        // signal we can offer without leaking — the user can still
+        // observe the frame's promise but resume/yield is silenced.
+        if (!args.empty()
+            && std::holds_alternative<Value*>(args[0].payload)) {
+            Value* frame_ptr = std::get<Value*>(args[0].payload);
+            if (frame_ptr
+                && std::holds_alternative<ValueList>(frame_ptr->payload)) {
+                auto& fields = std::get<ValueList>(frame_ptr->payload);
+                if (!fields.empty()) {
+                    fields[0].payload = static_cast<std::int64_t>(-1);
+                }
+            }
+        }
+        return Value{};
+    }
+    if (fn.name == "__cpplet_coro_resume") {
+        if (args.empty()
+            || !std::holds_alternative<Value*>(args[0].payload)) {
+            return Value{};
+        }
+        Value* frame_ptr = std::get<Value*>(args[0].payload);
+        if (!frame_ptr || !frame_ptr->type
+            || frame_ptr->type->kind != TypeKind::Struct
+            || !frame_ptr->type->class_def) {
+            return Value{};
+        }
+        // Skip if the coroutine has already completed (or been
+        // destroyed). The dispatcher's if-chain doesn't match
+        // state == -1, so without this guard we'd accidentally
+        // re-run the body's pre-suspend code.
+        if (std::holds_alternative<ValueList>(frame_ptr->payload)) {
+            const auto& fields = std::get<ValueList>(frame_ptr->payload);
+            if (!fields.empty()
+                && std::holds_alternative<std::int64_t>(fields[0].payload)
+                && std::get<std::int64_t>(fields[0].payload) == -1) {
+                return Value{};
+            }
+        }
+        // Derive resume function name from frame class:
+        // `__CoroFrame_<fn>` → `__<fn>_resume`.
+        std::string_view cls_name = frame_ptr->type->class_def->name;
+        const std::string_view prefix = "__CoroFrame_";
+        if (cls_name.size() < prefix.size()
+            || cls_name.substr(0, prefix.size()) != prefix) {
+            return Value{};
+        }
+        std::string resume_name = "__";
+        resume_name.append(cls_name.substr(prefix.size()));
+        resume_name.append("_resume");
+        // Look up the resume function on the module.
+        Function* resume_fn = nullptr;
+        for (auto& f : module_.functions) {
+            if (f && f->name == resume_name) { resume_fn = f.get(); break; }
+        }
+        if (!resume_fn || !resume_fn->body) return Value{};
+        // Call with frame_ptr as the single argument. Type left null
+        // — the resume function reads it as Pointer<frame_class> from
+        // its parameter. Wrap in `try` so an uncaught exception
+        // inside the body routes through `promise.unhandled_exception()`
+        // and marks the coroutine done — matching the standard's
+        // implicit `try { body } catch (...) { promise.unhandled_exception(); }`
+        // wrapper around the user body. Doing it at the interp's call
+        // boundary (rather than as IR around the body) sidesteps the
+        // goto-into-block restriction the state machine relies on.
+        Value arg;
+        arg.payload = frame_ptr;
+        try {
+            return call(*resume_fn, {std::move(arg)});
+        } catch (PendingException& e) {
+            // Find the promise field on the frame.
+            Class* frame_cls = frame_ptr->type->class_def;
+            std::size_t promise_field = static_cast<std::size_t>(-1);
+            for (std::size_t i = 0; i < frame_cls->fields.size(); ++i) {
+                if (frame_cls->fields[i].name == "promise") {
+                    promise_field = i;
+                    break;
+                }
+            }
+            if (promise_field == static_cast<std::size_t>(-1)) throw;
+            const auto& promise_field_t = frame_cls->fields[promise_field].type;
+            if (!promise_field_t
+                || promise_field_t->kind != TypeKind::Struct
+                || !promise_field_t->class_def) throw;
+            Class* promise_cls = promise_field_t->class_def;
+            Function* ueh = nullptr;
+            for (Function* m : promise_cls->methods) {
+                if (m && m->name == "unhandled_exception"
+                    && m->owning_class == promise_cls) {
+                    ueh = m;
+                    break;
+                }
+            }
+            if (!ueh || !ueh->body) throw;  // no handler — propagate
+            // Compose the promise's address: &(frame->promise).
+            auto& fields = std::get<ValueList>(frame_ptr->payload);
+            Value* promise_ptr = &fields[promise_field];
+            Value this_arg;
+            this_arg.payload = promise_ptr;
+            (void)e;  // exception object swallowed — promise.unhandled_exception
+                      // decides whether to rethrow or absorb.
+            call(*ueh, {std::move(this_arg)});
+            // Mark the frame done so subsequent resume()/done() agree
+            // with the standard's "after unhandled_exception, the
+            // coroutine is suspended at final_suspend" semantic.
+            // Simplification: set state=-1 directly (we don't run
+            // final_suspend here — Tier 3+ refinement).
+            if (!fields.empty()) {
+                fields[0].payload = static_cast<std::int64_t>(-1);
+            }
+            return Value{};
+        }
+    }
+
     if (!fn.body) {
         throw std::runtime_error("tree-interp: function '"
                                  + std::string(fn.name) + "' has no body");
@@ -1032,8 +1199,34 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             // host-side PendingException path. Dtor calls in v1 are
             // status-neutral; we ignore their flow result and let
             // the original `r` (or the caught exception) propagate.
+            // Cleanup runs dtors for each block-local. In coroutine
+            // resume functions, suspend-points can `return` past
+            // local VarDecls that never ran (the goto from the
+            // dispatcher jumps over the materialize-init for some
+            // temps). Their env slots are missing. Standard C++
+            // handles this via per-state destruction tables; cpplet
+            // defers that, so we skip a cleanup whose primary
+            // VarRef target isn't in the current env.
             for (const auto& c : n.cleanup) {
-                if (c) run_stmt(*c);
+                if (!c) continue;
+                Variable* skip_var = nullptr;
+                {
+                    // Inspect the first VarRef the cleanup stmt
+                    // references; if it isn't initialised, skip.
+                    const IrNode* cur = c.get();
+                    while (cur && cur->kind != IrKind::VarRef
+                            && !cur->children.empty()) {
+                        cur = cur->children[0].get();
+                    }
+                    if (cur && cur->kind == IrKind::VarRef) {
+                        skip_var = cur->var_ref;
+                    }
+                }
+                if (skip_var
+                    && cur().env.find(skip_var) == cur().env.end()) {
+                    continue;
+                }
+                run_stmt(*c);
             }
             if (pending) throw caught_exc;
             return r;

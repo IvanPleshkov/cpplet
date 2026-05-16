@@ -1,0 +1,68 @@
+// B3 Tier 3 — user-level `co_await E` spilling.
+//
+// `lower_coroutines` runs `infer_type` on the awaiter expression
+// at walk time; if the type resolves, it splices a per-suspend
+// `__awaiter_K` field onto the frame's ClassBody (whose type
+// matches the inferred awaiter type) and emits a single-evaluation
+// protocol. Falls back to 3-eval when infer_type can't determine
+// the type.
+//
+// To prove single-evaluation, we use a stateful awaiter whose
+// `await_ready` increments a counter the user holds. Without
+// spilling, await_ready would be called once for the if-check and
+// the same expression re-evaluated for await_suspend / await_resume
+// (3 fresh awaiters, side effects fire 3×). With spilling, only
+// 1 increment per `co_await`.
+
+struct StatefulAwaiter {
+    int* counter_ptr;
+    bool await_ready() { *counter_ptr = *counter_ptr + 1; return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+bool __cpplet_coro_done(void* p);
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+
+StatefulAwaiter make_aw(int* p) {
+    StatefulAwaiter a;
+    a.counter_ptr = p;
+    return a;
+}
+
+struct Task {
+    void* frame;
+    int* counter_ptr;
+    struct promise_type {
+        int counter;
+        Task get_return_object() {
+            Task t;
+            t.frame = __cpplet_current_frame();
+            t.counter_ptr = &counter;
+            return t;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Task gen(int* p) {
+    co_await make_aw(p);
+    co_return;
+}
+
+int main() {
+    int n = 0;
+    Task t = gen(&n);
+    __cpplet_coro_resume(t.frame);
+    return n;            // 1 with spill, 3 without
+}

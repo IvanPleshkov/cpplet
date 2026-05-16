@@ -1,0 +1,102 @@
+// B3 Tier 4 — suspends inside nested control-flow.
+//
+// Before flattening, `co_yield N;` inside an `if (cond) { … }`
+// landed the suspend's resume label INSIDE the if-body Block.
+// cpplet's `Goto` only searches the current Block's direct
+// children (and propagates UP, never DOWN), so the resume
+// function's top-level dispatcher could not reach the label.
+//
+// The flatten pass converts each `if (cond) { … co_* … }` into
+//
+//   if (!cond) goto __endif_K;
+//   <then-body's children, spliced at the parent's level>
+// __endif_K: {}
+//
+// (and with else: `goto __endif_K; __else_K: {}; <else-body>` before
+// the end label). After flattening, the co_* protocols live at the
+// same Block level as the dispatcher's gotos.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g; g.frame = __cpplet_current_frame();
+            g.current_ptr = &current; return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+// Plain if-with-co.
+Gen one(int n) {
+    if (n > 0) {
+        co_yield 10;
+    }
+    co_return;
+}
+
+// if-else with co in both branches.
+Gen branch(int n) {
+    if (n > 0) {
+        co_yield 100;
+        co_yield 200;
+    } else {
+        co_yield 300;
+    }
+    co_return;
+}
+
+// Nested if-in-if.
+Gen nested(int a, int b) {
+    if (a > 0) {
+        if (b > 0) {
+            co_yield 11;
+        } else {
+            co_yield 12;
+        }
+    } else {
+        co_yield 99;
+    }
+    co_return;
+}
+
+int main() {
+    Gen g1 = one(1);
+    int v1 = *g1.current_ptr;                 // 10
+
+    Gen gb_then = branch(1);
+    int v_b_a = *gb_then.current_ptr;         // 100
+    __cpplet_coro_resume(gb_then.frame);
+    int v_b_b = *gb_then.current_ptr;         // 200
+    Gen gb_else = branch(0);
+    int v_b_c = *gb_else.current_ptr;         // 300
+
+    Gen g_nn = nested(1, 1);
+    int v_nn = *g_nn.current_ptr;             // 11
+    Gen g_ne = nested(1, 0);
+    int v_ne = *g_ne.current_ptr;             // 12
+    Gen g_ee = nested(0, 0);
+    int v_ee = *g_ee.current_ptr;             // 99
+
+    // 10 + 100 + 200 + 300 + 11 + 12 + 99 = 732
+    return v1 + v_b_a + v_b_b + v_b_c + v_nn + v_ne + v_ee;
+}

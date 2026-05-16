@@ -16,6 +16,10 @@
     (Scope Class
       (Decl Variable promise)
       (Decl Variable state)))
+  (Decl Function __uses_co_return_resume
+    (Scope Function
+      (Decl Variable __frame)
+      (Scope Block)))
   (Decl Function uses_co_return coroutine promise=Task::promise_type
     (Scope Function
       (Scope Block)))
@@ -23,6 +27,10 @@
     (Scope Class
       (Decl Variable promise)
       (Decl Variable state)))
+  (Decl Function __uses_co_yield_resume
+    (Scope Function
+      (Decl Variable __frame)
+      (Scope Block)))
   (Decl Function uses_co_yield coroutine promise=Task::promise_type
     (Scope Function
       (Scope Block)))

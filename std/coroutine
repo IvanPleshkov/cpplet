@@ -22,6 +22,12 @@ template<>
 struct coroutine_handle<void> {
     constexpr coroutine_handle() noexcept = default;
     constexpr coroutine_handle(nullptr_t) noexcept {}
+    // cpplet extension: implicit construction from a raw frame
+    // pointer. The synth state machine passes the frame as
+    // `__frame` (a typed pointer that decays to `void*`); this
+    // ctor lets `await_suspend(coroutine_handle<>)` overloads
+    // accept it directly without an explicit `from_address` call.
+    coroutine_handle(void* p) noexcept : ptr_(p) {}
     coroutine_handle& operator=(nullptr_t) noexcept { ptr_ = nullptr; return *this; }
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/address
     constexpr void* address() const noexcept { return ptr_; }
@@ -30,13 +36,13 @@ struct coroutine_handle<void> {
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/operator_bool
     constexpr explicit operator bool() const noexcept { return ptr_ != nullptr; }
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/done
-    bool done() const { throw 0; }
+    bool done() const { return __cpplet_coro_done(ptr_); }
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/operator()
-    void operator()() const { throw 0; }
+    void operator()() const { __cpplet_coro_resume(ptr_); }
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/resume
-    void resume() const { throw 0; }
+    void resume() const { __cpplet_coro_resume(ptr_); }
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/destroy
-    void destroy() const { throw 0; }
+    void destroy() const { __cpplet_coro_destroy(ptr_); }
 protected:
     void* ptr_ = nullptr;
 };
@@ -46,16 +52,22 @@ struct coroutine_handle {
     constexpr coroutine_handle() noexcept = default;
     constexpr coroutine_handle(nullptr_t) noexcept {}
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/from_promise
-    static coroutine_handle from_promise(Promise& p) { coroutine_handle h; h.ptr_ = __builtin_coro_promise(&p, alignof(Promise), true); return h; }
+    // cpplet shortcut: the ramp's `__cpplet_set_current_frame` runs
+    // before `get_return_object`, so when from_promise is called
+    // from inside get_return_object, __cpplet_current_frame() returns
+    // the just-allocated frame. Strict-standard `&p` arithmetic
+    // (where p is the promise lvalue) is deferred — needs
+    // offsetof/Place-back-pointer support in the interp.
+    static coroutine_handle from_promise(Promise& p) { coroutine_handle h; h.ptr_ = __cpplet_current_frame(); return h; }
     coroutine_handle& operator=(nullptr_t) noexcept { ptr_ = nullptr; return *this; }
     constexpr void* address() const noexcept { return ptr_; }
     constexpr static coroutine_handle from_address(void* a) noexcept { coroutine_handle h; h.ptr_ = a; return h; }
     constexpr operator coroutine_handle<>() const noexcept { return coroutine_handle<>::from_address(ptr_); }
     constexpr explicit operator bool() const noexcept { return ptr_ != nullptr; }
-    bool done() const { throw 0; }
-    void operator()() const { throw 0; }
-    void resume() const { throw 0; }
-    void destroy() const { throw 0; }
+    bool done() const { return __cpplet_coro_done(ptr_); }
+    void operator()() const { __cpplet_coro_resume(ptr_); }
+    void resume() const { __cpplet_coro_resume(ptr_); }
+    void destroy() const { __cpplet_coro_destroy(ptr_); }
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/promise
     Promise& promise() const { throw 0; }
 protected:
@@ -84,15 +96,19 @@ using noop_coroutine_handle = coroutine_handle<noop_coroutine_promise>;
 noop_coroutine_handle noop_coroutine() noexcept { throw 0; }
 
 // https://en.cppreference.com/w/cpp/coroutine/suspend_never
+// Standard `await_suspend(coroutine_handle<>)` signature — cpplet
+// passes the raw frame pointer as the argument, which is implicitly
+// converted to `coroutine_handle<>` via the `coroutine_handle(void*)`
+// ctor above.
 struct suspend_never {
     constexpr bool await_ready() const noexcept { return true; }
-    constexpr void await_suspend(coroutine_handle<>) const noexcept {}
+    constexpr void await_suspend(coroutine_handle<> h) const noexcept {}
     constexpr void await_resume() const noexcept {}
 };
 // https://en.cppreference.com/w/cpp/coroutine/suspend_always
 struct suspend_always {
     constexpr bool await_ready() const noexcept { return false; }
-    constexpr void await_suspend(coroutine_handle<>) const noexcept {}
+    constexpr void await_suspend(coroutine_handle<> h) const noexcept {}
     constexpr void await_resume() const noexcept {}
 };
 

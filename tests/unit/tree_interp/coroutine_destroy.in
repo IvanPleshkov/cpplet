@@ -1,0 +1,58 @@
+// B3 Tier 2 — `coroutine_handle::destroy()` marks the coroutine done.
+//
+// After ramp + first yield, the coroutine is suspended (not done).
+// destroy() forces state=-1; done() returns true thereafter, and
+// further resume() calls are no-ops. cpplet doesn't actually free
+// the heap frame (no GC, no scoped delete for `new`) — the user
+// can still observe the frame's promise fields, but the coroutine
+// is silenced.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+void __cpplet_coro_destroy(void* p);
+bool __cpplet_coro_done(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen gen() {
+    co_yield 1;
+    co_yield 2;
+    co_yield 3;
+}
+
+int main() {
+    Gen g = gen();
+    if (__cpplet_coro_done(g.frame)) return 100;     // ramp → suspended, not done
+    __cpplet_coro_destroy(g.frame);
+    if (!__cpplet_coro_done(g.frame)) return 200;    // destroyed → done
+    __cpplet_coro_resume(g.frame);                    // no-op after destroy
+    return *g.current_ptr;                            // 1 — frozen at destroy point
+}

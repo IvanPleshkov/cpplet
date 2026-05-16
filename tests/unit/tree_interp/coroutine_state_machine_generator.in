@@ -1,0 +1,62 @@
+// B3 Tier 2 state machine — real suspend/resume.
+//
+// `suspend_always::await_ready()` returns false, so each `co_yield`
+// genuinely suspends: state set to K, await_suspend called, return
+// from resume. The next `handle.resume()` walks the dispatcher's
+// if-chain (`if (state == K) goto __coro_resume_K;`), lands at the
+// label, calls await_resume on the awaiter, and continues until the
+// next suspend.
+//
+// Three co_yields = three real suspensions. Caller drives forward
+// via __cpplet_coro_resume; each yield_value(N) writes N into the
+// promise's `current` (heap-allocated, observable from main).
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts() {
+    co_yield 10;
+    co_yield 20;
+    co_yield 30;
+    co_return;
+}
+
+int main() {
+    Gen g = counts();
+    int a = *g.current_ptr;           // 10 — body suspended after 1st yield
+    __cpplet_coro_resume(g.frame);
+    int b = *g.current_ptr;           // 20
+    __cpplet_coro_resume(g.frame);
+    int c = *g.current_ptr;           // 30
+    return a + b + c;                 // 60
+}

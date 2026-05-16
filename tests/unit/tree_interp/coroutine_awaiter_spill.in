@@ -1,0 +1,64 @@
+// B3 Tier 3 — awaiter spilling: each `co_yield` evaluates
+// `promise.yield_value(V)` exactly once.
+//
+// Without spilling, cpplet's protocol re-evaluates the awaiter
+// expression 3× (once each for `await_ready`, `await_suspend`,
+// `await_resume`). For stateless awaiters that's observationally
+// identical, but for `promise.yield_value(V)` with a side effect
+// (incrementing a counter in the promise) the difference is
+// visible: 2 yields × 3 evals = 6 calls vs 2 yields × 1 eval = 2.
+//
+// With Tier 3 spilling enabled (when `yield_value`'s return type
+// can be looked up on the promise class), the protocol stores the
+// awaiter into `__frame->__awaiter_yield` once and routes every
+// subsequent `await_*` call through that field.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+bool __cpplet_coro_done(void* p);
+
+struct Task {
+    void* frame;
+    int* yield_count_ptr;
+    struct promise_type {
+        int yield_count;
+        Task get_return_object() {
+            Task t;
+            t.frame = __cpplet_current_frame();
+            t.yield_count_ptr = &yield_count;
+            return t;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int) {
+            yield_count = yield_count + 1;
+            return {};
+        }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Task gen() {
+    co_yield 0;
+    co_yield 0;
+    co_return;
+}
+
+int main() {
+    Task t = gen();
+    __cpplet_coro_resume(t.frame);
+    __cpplet_coro_resume(t.frame);
+    return *t.yield_count_ptr;     // 2 — one yield_value per co_yield
+}
