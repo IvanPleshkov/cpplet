@@ -9,7 +9,7 @@
     (Block
       (ReturnStmt
         (BinaryOp *
-          (NameRef x)
+          (NameRef x -> x@1:12)
           (IntegerLit 2)))))
   (FuncDef
     (BuiltinType double)
@@ -30,7 +30,7 @@
         (NameRef b)))
     (Block
       (ReturnStmt
-        (NameRef a))))
+        (NameRef a -> a@3:12))))
   (FuncDef
     (BuiltinType int)
     (NameRef chain)
@@ -53,4 +53,4 @@
           (NameRef chain -> chain@4:1)
           (ArgList)))
       (ReturnStmt
-        (NameRef y)))))
+        (NameRef y -> y@7:5)))))

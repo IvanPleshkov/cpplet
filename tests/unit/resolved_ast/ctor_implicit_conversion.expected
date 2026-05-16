@@ -38,21 +38,21 @@
     (NameRef eat_wrap)
     (ParamList
       (ParamDecl
-        (NameRef Wrapper)
+        (NameRef Wrapper -> Wrapper@1:1)
         (NameRef w))))
   (FuncDecl
     (BuiltinType int)
     (NameRef eat_expl)
     (ParamList
       (ParamDecl
-        (NameRef ExplWrapper)
+        (NameRef ExplWrapper -> ExplWrapper@6:1)
         (NameRef w))))
   (FuncDecl
     (BuiltinType int)
     (NameRef eat_default)
     (ParamList
       (ParamDecl
-        (NameRef WithDefault)
+        (NameRef WithDefault -> WithDefault@11:1)
         (NameRef w))))
   (FuncDef
     (BuiltinType int)
@@ -69,8 +69,8 @@
       (VarDecl
         (BuiltinType int)
         (NameRef r2)
-        (CallExpr
-          (NameRef eat_expl)
+        (CallExpr -> eat_expl@17:1
+          (NameRef eat_expl -> eat_expl@17:1)
           (ArgList
             (IntegerLit 5))))
       (VarDecl
@@ -90,12 +90,12 @@
         (CallExpr -> eat_wrap@16:1
           (NameRef eat_wrap -> eat_wrap@16:1)
           (ArgList
-            (NameRef c))))
+            (NameRef c -> c@24:5))))
       (ReturnStmt
         (BinaryOp +
           (BinaryOp +
             (BinaryOp +
-              (NameRef r1)
-              (NameRef r2))
-            (NameRef r3))
-          (NameRef r4))))))
+              (NameRef r1 -> r1@21:5)
+              (NameRef r2 -> r2@22:5))
+            (NameRef r3 -> r3@23:5))
+          (NameRef r4 -> r4@25:5))))))

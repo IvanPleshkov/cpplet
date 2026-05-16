@@ -14,7 +14,7 @@
       (Block
         (ReturnStmt
           (BinaryOp *
-            (NameRef x)
+            (NameRef x -> x@2:13)
             (NameRef N dependent))))))
   (FuncDef
     (BuiltinType int)
@@ -24,7 +24,7 @@
       (ReturnStmt
         (CallExpr
           (TemplateId
-            (NameRef times_n)
+            (NameRef times_n -> times_n@2:1)
             (TemplateArgList
               (IntegerLit 5)))
           (ArgList
@@ -41,6 +41,6 @@
   (Block
     (ReturnStmt
       (BinaryOp *
-        (NameRef x)
+        (NameRef x -> x@2:13)
         (IntegerLit 5)))))
 

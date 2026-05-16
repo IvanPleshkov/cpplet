@@ -5,12 +5,12 @@
   (ClassDecl struct
     (NameRef B)
     (BaseSpec
-      (NameRef A))
+      (NameRef A -> A@5:1))
     (ClassBody struct))
   (ClassDecl struct
     (NameRef C)
     (BaseSpec
-      (NameRef B))
+      (NameRef B -> B@6:1))
     (ClassBody struct))
   (FuncDecl
     (BuiltinType void)
@@ -19,7 +19,7 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef A)))
+            (NameRef A -> A@5:1)))
         (NameRef a))))
   (FuncDecl
     (BuiltinType void)
@@ -28,7 +28,7 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef B)))
+            (NameRef B -> B@6:1)))
         (NameRef b))))
   (FuncDef
     (BuiltinType int)
@@ -36,25 +36,25 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef C)
+        (NameRef C -> C@7:1)
         (NameRef c))
       (VarDecl
-        (NameRef B)
+        (NameRef B -> B@6:1)
         (NameRef b))
       (ExprStmt
         (CallExpr -> takes_a@9:1
           (NameRef takes_a -> takes_a@9:1)
           (ArgList
-            (NameRef c))))
+            (NameRef c -> c@13:5))))
       (ExprStmt
         (CallExpr -> takes_a@9:1
           (NameRef takes_a -> takes_a@9:1)
           (ArgList
-            (NameRef b))))
+            (NameRef b -> b@14:5))))
       (ExprStmt
         (CallExpr -> takes_b@10:1
           (NameRef takes_b -> takes_b@10:1)
           (ArgList
-            (NameRef c))))
+            (NameRef c -> c@13:5))))
       (ReturnStmt
         (IntegerLit 0)))))

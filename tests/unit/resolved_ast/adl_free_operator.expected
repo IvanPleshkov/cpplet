@@ -10,42 +10,42 @@
             (BuiltinType int)
             (NameRef x))))
       (FuncDef
-        (NameRef Vec)
+        (NameRef Vec -> Vec@2:5)
         (OperatorName operator+)
         (ParamList
           (ParamDecl
-            (NameRef Vec)
+            (NameRef Vec -> Vec@2:5)
             (NameRef a))
           (ParamDecl
-            (NameRef Vec)
+            (NameRef Vec -> Vec@2:5)
             (NameRef b)))
         (Block
           (ReturnStmt
-            (NameRef a))))))
+            (NameRef a -> a@6:19))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
     (ParamList)
     (Block
       (VarDecl
-        (QualifiedName
-          (NameRef ns)
+        (QualifiedName -> Vec@2:5
+          (NameRef ns -> ns@1:1)
           (NameRef Vec))
         (NameRef u))
       (VarDecl
-        (QualifiedName
-          (NameRef ns)
+        (QualifiedName -> Vec@2:5
+          (NameRef ns -> ns@1:1)
           (NameRef Vec))
         (NameRef v))
       (VarDecl
-        (QualifiedName
-          (NameRef ns)
+        (QualifiedName -> Vec@2:5
+          (NameRef ns -> ns@1:1)
           (NameRef Vec))
         (NameRef w)
         (BinaryOp + -> operator+@6:5
-          (NameRef u)
-          (NameRef v)))
+          (NameRef u -> u@10:5)
+          (NameRef v -> v@11:5)))
       (ReturnStmt
         (MemberAccess .
-          (NameRef w)
+          (NameRef w -> w@12:5)
           (NameRef x))))))

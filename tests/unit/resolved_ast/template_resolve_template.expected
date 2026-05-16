@@ -27,8 +27,8 @@
       (ReturnStmt
         (CallExpr
           (TemplateId
-            (NameRef g)
+            (NameRef g -> g@2:1)
             (TemplateArgList
-              (NameRef var_a)))
+              (NameRef var_a -> var_a@6:1)))
           (ArgList
-            (NameRef var_z)))))))
+            (NameRef var_z -> var_z@7:1)))))))

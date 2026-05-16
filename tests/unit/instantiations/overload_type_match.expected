@@ -16,8 +16,8 @@
       (Block
         (ReturnStmt
           (BinaryOp +
-            (NameRef x)
-            (NameRef y))))))
+            (NameRef x -> x@10:7)
+            (NameRef y -> y@10:12))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -50,9 +50,9 @@
       (ReturnStmt
         (BinaryOp +
           (BinaryOp +
-            (NameRef a)
-            (NameRef b))
-          (NameRef c))))))
+            (NameRef a -> a@13:5)
+            (NameRef b -> b@14:5))
+          (NameRef c -> c@15:5))))))
 
 == Instance: sum<int> ==
 (FuncDef
@@ -68,8 +68,8 @@
   (Block
     (ReturnStmt
       (BinaryOp +
-        (NameRef x)
-        (NameRef y)))))
+        (NameRef x -> x@10:7)
+        (NameRef y -> y@10:12)))))
 
 == Instance: sum<bool> ==
 (FuncDef
@@ -85,6 +85,6 @@
   (Block
     (ReturnStmt
       (BinaryOp +
-        (NameRef x)
-        (NameRef y)))))
+        (NameRef x -> x@10:7)
+        (NameRef y -> y@10:12)))))
 

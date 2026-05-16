@@ -1,0 +1,15 @@
+// `using namespace X::Y;` with a qualified target also works —
+// the using-directive's NameRef can be a multi-component
+// QualifiedName.
+
+namespace outer {
+    namespace deep {
+        int answer() { return 17; }
+    }
+}
+
+using namespace outer::deep;
+
+int main() {
+    return answer();
+}

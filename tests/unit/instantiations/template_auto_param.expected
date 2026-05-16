@@ -21,13 +21,13 @@
     (Block
       (VarDecl
         (TemplateId
-          (NameRef Wrap)
+          (NameRef Wrap -> Wrap@1:18)
           (TemplateArgList
             (IntegerLit 7)))
         (NameRef a))
       (VarDecl
         (TemplateId
-          (NameRef Wrap)
+          (NameRef Wrap -> Wrap@1:18)
           (TemplateArgList
             (IntegerLit 42)))
         (NameRef b))

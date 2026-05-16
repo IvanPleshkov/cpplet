@@ -7,130 +7,130 @@
         (BuiltinType int)
         (NameRef x))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator+)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator-)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator*)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator/)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator%)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (ReferenceType
-      (NameRef Vec))
+      (NameRef Vec -> Vec@1:1))
     (OperatorName operator+=)
     (ParamList
       (ParamDecl
         (ReferenceType
-          (NameRef Vec))
+          (NameRef Vec -> Vec@1:1))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (ReferenceType
-      (NameRef Vec))
+      (NameRef Vec -> Vec@1:1))
     (OperatorName operator-=)
     (ParamList
       (ParamDecl
         (ReferenceType
-          (NameRef Vec))
+          (NameRef Vec -> Vec@1:1))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (ReferenceType
-      (NameRef Vec))
+      (NameRef Vec -> Vec@1:1))
     (OperatorName operator*=)
     (ParamList
       (ParamDecl
         (ReferenceType
-          (NameRef Vec))
+          (NameRef Vec -> Vec@1:1))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (ReferenceType
-      (NameRef Vec))
+      (NameRef Vec -> Vec@1:1))
     (OperatorName operator=)
     (ParamList
       (ParamDecl
         (ReferenceType
-          (NameRef Vec))
+          (NameRef Vec -> Vec@1:1))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (BuiltinType bool)
@@ -139,12 +139,12 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (BuiltinType bool)
@@ -153,12 +153,12 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (BuiltinType bool)
@@ -167,12 +167,12 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (BuiltinType int)
@@ -181,12 +181,12 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (BuiltinType bool)
@@ -195,12 +195,12 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (BuiltinType bool)
@@ -209,112 +209,112 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator&)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator|)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator^)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef b))))
   (FuncDecl
     (ReferenceType
-      (NameRef Vec))
+      (NameRef Vec -> Vec@1:1))
     (OperatorName operator++)
     (ParamList
       (ParamDecl
         (ReferenceType
-          (NameRef Vec))
+          (NameRef Vec -> Vec@1:1))
         (NameRef a))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator++)
     (ParamList
       (ParamDecl
         (ReferenceType
-          (NameRef Vec))
+          (NameRef Vec -> Vec@1:1))
         (NameRef a))
       (ParamDecl
         (BuiltinType int)
         (NameRef d))))
   (FuncDecl
     (ReferenceType
-      (NameRef Vec))
+      (NameRef Vec -> Vec@1:1))
     (OperatorName operator--)
     (ParamList
       (ParamDecl
         (ReferenceType
-          (NameRef Vec))
+          (NameRef Vec -> Vec@1:1))
         (NameRef a))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator--)
     (ParamList
       (ParamDecl
         (ReferenceType
-          (NameRef Vec))
+          (NameRef Vec -> Vec@1:1))
         (NameRef a))
       (ParamDecl
         (BuiltinType int)
         (NameRef d))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator-)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))))
   (FuncDecl
-    (NameRef Vec)
+    (NameRef Vec -> Vec@1:1)
     (OperatorName operator~)
     (ParamList
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))))
   (FuncDecl
     (BuiltinType bool)
@@ -323,7 +323,7 @@
       (ParamDecl
         (ReferenceType
           (QualifiedType const
-            (NameRef Vec)))
+            (NameRef Vec -> Vec@1:1)))
         (NameRef a))))
   (FuncDef
     (BuiltinType int)
@@ -331,136 +331,136 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef Vec)
+        (NameRef Vec -> Vec@1:1)
         (NameRef a))
       (VarDecl
-        (NameRef Vec)
+        (NameRef Vec -> Vec@1:1)
         (NameRef b))
       (VarDecl
-        (NameRef Vec)
+        (NameRef Vec -> Vec@1:1)
         (NameRef c))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (BinaryOp + -> operator+@6:1
-            (NameRef a)
-            (NameRef b))))
+            (NameRef a -> a@40:5)
+            (NameRef b -> b@41:5))))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (BinaryOp - -> operator-@7:1
-            (NameRef a)
-            (NameRef b))))
+            (NameRef a -> a@40:5)
+            (NameRef b -> b@41:5))))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (BinaryOp * -> operator*@8:1
-            (NameRef a)
-            (NameRef b))))
+            (NameRef a -> a@40:5)
+            (NameRef b -> b@41:5))))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (BinaryOp / -> operator/@9:1
-            (NameRef a)
-            (NameRef b))))
+            (NameRef a -> a@40:5)
+            (NameRef b -> b@41:5))))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (BinaryOp % -> operator%@10:1
-            (NameRef a)
-            (NameRef b))))
+            (NameRef a -> a@40:5)
+            (NameRef b -> b@41:5))))
       (ExprStmt
         (BinaryOp += -> operator+=@12:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (ExprStmt
         (BinaryOp -= -> operator-=@13:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (ExprStmt
         (BinaryOp *= -> operator*=@14:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (VarDecl
         (BuiltinType bool)
         (NameRef t1)
         (BinaryOp < -> operator<@18:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (VarDecl
         (BuiltinType bool)
         (NameRef t2)
         (BinaryOp <= -> operator<=@19:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (VarDecl
         (BuiltinType bool)
         (NameRef t3)
         (BinaryOp != -> operator!=@20:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (VarDecl
         (BuiltinType int)
         (NameRef cm)
         (BinaryOp <=> -> operator<=>@21:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (VarDecl
         (BuiltinType bool)
         (NameRef l1)
         (BinaryOp && -> operator&&@23:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (VarDecl
         (BuiltinType bool)
         (NameRef l2)
         (BinaryOp || -> operator||@24:1
-          (NameRef a)
-          (NameRef b)))
+          (NameRef a -> a@40:5)
+          (NameRef b -> b@41:5)))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (BinaryOp & -> operator&@26:1
-            (NameRef a)
-            (NameRef b))))
+            (NameRef a -> a@40:5)
+            (NameRef b -> b@41:5))))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (BinaryOp | -> operator|@27:1
-            (NameRef a)
-            (NameRef b))))
+            (NameRef a -> a@40:5)
+            (NameRef b -> b@41:5))))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (BinaryOp ^ -> operator^@28:1
-            (NameRef a)
-            (NameRef b))))
+            (NameRef a -> a@40:5)
+            (NameRef b -> b@41:5))))
       (ExprStmt
         (UnaryOp ++ -> operator++@30:1
-          (NameRef a)))
+          (NameRef a -> a@40:5)))
       (ExprStmt
         (PostfixUnaryOp ++ -> operator++@31:1
-          (NameRef a)))
+          (NameRef a -> a@40:5)))
       (ExprStmt
         (UnaryOp -- -> operator--@32:1
-          (NameRef a)))
+          (NameRef a -> a@40:5)))
       (ExprStmt
         (PostfixUnaryOp -- -> operator--@33:1
-          (NameRef a)))
+          (NameRef a -> a@40:5)))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (UnaryOp - -> operator-@35:1
-            (NameRef a))))
+            (NameRef a -> a@40:5))))
       (ExprStmt
         (BinaryOp = -> operator=@16:1
-          (NameRef c)
+          (NameRef c -> c@42:5)
           (UnaryOp ~ -> operator~@36:1
-            (NameRef a))))
+            (NameRef a -> a@40:5))))
       (VarDecl
         (BuiltinType bool)
         (NameRef n)
         (UnaryOp ! -> operator!@37:1
-          (NameRef a)))
+          (NameRef a -> a@40:5)))
       (ReturnStmt
         (IntegerLit 0)))))

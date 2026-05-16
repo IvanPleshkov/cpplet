@@ -12,7 +12,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@8:12)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -52,7 +52,7 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@8:12))))
 
 == Instance: identity<float> ==
 (FuncDef
@@ -64,7 +64,7 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@8:12))))
 
 == Instance: identity<long double> ==
 (FuncDef
@@ -76,5 +76,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@8:12))))
 

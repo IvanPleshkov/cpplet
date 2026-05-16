@@ -13,7 +13,7 @@
     (TemplateParamList)
     (ClassDecl struct
       (TemplateId
-        (NameRef Box)
+        (NameRef Box -> Box@1:22)
         (TemplateArgList
           (BuiltinType int)))
       (ClassBody struct
@@ -30,13 +30,13 @@
     (Block
       (VarDecl
         (TemplateId
-          (NameRef Box)
+          (NameRef Box -> Box@1:22)
           (TemplateArgList
             (BuiltinType int)))
         (NameRef b))
       (VarDecl
         (TemplateId
-          (NameRef Box)
+          (NameRef Box -> Box@1:22)
           (TemplateArgList
             (BuiltinType float)))
         (NameRef f))

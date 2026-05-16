@@ -14,12 +14,12 @@
             (ParamList)
             (Block
               (ReturnStmt
-                (NameRef x))))))
+                (NameRef x -> x@4:9))))))
       (VarDecl
         (BuiltinType int)
         (NameRef y)
-        (QualifiedName
-          (NameRef B)
+        (QualifiedName -> x@4:9
+          (NameRef B -> B@3:5)
           (NameRef x)))))
   (ClassDecl struct
     (NameRef C)
@@ -40,11 +40,11 @@
           (ParamList)
           (Block
             (ReturnStmt
-              (NameRef s)))))))
+              (NameRef s -> s@12:12)))))))
   (BuiltinType int)
   (BinaryOp =
-    (QualifiedName
-      (NameRef C)
+    (QualifiedName -> s@12:12
+      (NameRef C -> C@10:1)
       (NameRef s))
     (IntegerLit 0))
   (TokenPunct ;)
@@ -56,8 +56,8 @@
       (VarDecl
         (BuiltinType int)
         (NameRef r1)
-        (QualifiedName
-          (NameRef A)
+        (QualifiedName -> x@4:9
+          (NameRef A -> A@2:1)
           (NameRef B)
           (NameRef x)))
       (VarDecl
@@ -65,37 +65,37 @@
         (NameRef r2)
         (CallExpr -> f@5:9
           (QualifiedName -> f@5:9
-            (NameRef A)
+            (NameRef A -> A@2:1)
             (NameRef B)
             (NameRef f))
           (ArgList)))
       (VarDecl
         (BuiltinType int)
         (NameRef r3)
-        (QualifiedName
-          (NameRef C)
+        (QualifiedName -> s@12:12
+          (NameRef C -> C@10:1)
           (NameRef s)))
       (VarDecl
         (BuiltinType int)
         (NameRef r4)
         (CallExpr -> get@13:12
           (QualifiedName -> get@13:12
-            (NameRef C)
+            (NameRef C -> C@10:1)
             (NameRef get))
           (ArgList)))
       (VarDecl
         (BuiltinType int)
         (NameRef r5)
-        (QualifiedName
-          (NameRef A)
+        (QualifiedName -> y@7:5
+          (NameRef A -> A@2:1)
           (NameRef y)))
       (ReturnStmt
         (BinaryOp +
           (BinaryOp +
             (BinaryOp +
               (BinaryOp +
-                (NameRef r1)
-                (NameRef r2))
-              (NameRef r3))
-            (NameRef r4))
-          (NameRef r5))))))
+                (NameRef r1 -> r1@18:5)
+                (NameRef r2 -> r2@19:5))
+              (NameRef r3 -> r3@20:5))
+            (NameRef r4 -> r4@21:5))
+          (NameRef r5 -> r5@22:5))))))

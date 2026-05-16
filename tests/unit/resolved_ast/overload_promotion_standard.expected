@@ -54,7 +54,7 @@
         (CallExpr -> f@6:1
           (NameRef f -> f@6:1)
           (ArgList
-            (NameRef b))))
+            (NameRef b -> b@13:5))))
       (VarDecl
         (BuiltinType int)
         (NameRef n)
@@ -65,7 +65,7 @@
         (CallExpr -> f@6:1
           (NameRef f -> f@6:1)
           (ArgList
-            (NameRef n))))
+            (NameRef n -> n@16:5))))
       (VarDecl
         (BuiltinType float)
         (NameRef fl)
@@ -76,7 +76,7 @@
         (CallExpr -> g@9:1
           (NameRef g -> g@9:1)
           (ArgList
-            (NameRef fl))))
+            (NameRef fl -> fl@19:5))))
       (VarDecl
         (BuiltinType double)
         (NameRef dd)
@@ -87,12 +87,12 @@
         (CallExpr -> g@9:1
           (NameRef g -> g@9:1)
           (ArgList
-            (NameRef dd))))
+            (NameRef dd -> dd@23:5))))
       (ReturnStmt
         (BinaryOp +
           (BinaryOp +
             (BinaryOp +
-              (NameRef a)
-              (NameRef c))
-            (NameRef d))
-          (NameRef e))))))
+              (NameRef a -> a@14:5)
+              (NameRef c -> c@17:5))
+            (NameRef d -> d@20:5))
+          (NameRef e -> e@24:5))))))

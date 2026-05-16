@@ -153,6 +153,14 @@ NodePtr deep_copy(const Node& node) {
     out->type_modifiers = node.type_modifiers;
     out->is_dependent = node.is_dependent;
     out->is_pack = node.is_pack;
+    out->is_noexcept = node.is_noexcept;
+    // C++ [temp.dep.candidate] / [temp.res]: non-dependent names in a
+    // template are looked up at template definition time (phase-1) and
+    // that binding is stable across instantiation. Preserve the
+    // captured Declaration* so substituted clones inherit the
+    // phase-1 binding instead of re-resolving in the (potentially
+    // different) instance scope.
+    out->resolved_decl = node.resolved_decl;
     out->children.reserve(node.children.size());
     for (const auto& c : node.children) {
         out->children.push_back(deep_copy(*c));

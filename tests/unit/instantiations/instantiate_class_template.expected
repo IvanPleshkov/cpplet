@@ -18,7 +18,7 @@
   (VarDecl
     (PointerType
       (TemplateId
-        (NameRef Pair)
+        (NameRef Pair -> Pair@2:1)
         (TemplateArgList
           (BuiltinType int)
           (BuiltinType int))))

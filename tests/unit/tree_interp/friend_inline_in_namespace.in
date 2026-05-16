@@ -1,0 +1,17 @@
+// Friend functions inside a namespaced class land in that namespace.
+// The call site here finds `unwrap` even though it's never declared at
+// namespace scope explicitly — ordinary lookup walks the chain and
+// hits `lib::unwrap` (the rerouted friend) plus ADL via the Box arg.
+
+namespace lib {
+    struct Box {
+        int v;
+        friend int unwrap(Box b) { return b.v; }
+    };
+}
+
+int main() {
+    lib::Box b;
+    b.v = 7;
+    return unwrap(b);
+}

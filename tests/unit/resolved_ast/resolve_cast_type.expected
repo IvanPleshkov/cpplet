@@ -12,6 +12,6 @@
     (Block
       (ReturnStmt
         (CastExpr
-          (NameRef T)
+          (NameRef T -> T@1:1)
           (UnaryOp *
-            (NameRef x)))))))
+            (NameRef x -> x@3:7)))))))

@@ -12,14 +12,14 @@
         (Block
           (VarDecl
             (ReferenceType
-              (NameRef __lambda_0))
+              (NameRef __lambda_0 -> __lambda_0@18:15))
             (NameRef self))
           (ReturnStmt
             (BinaryOp +
               (CallExpr -> operator()@18:15
                 (NameRef self -> operator()@18:15)
                 (ArgList
-                  (NameRef n)))
+                  (NameRef n -> n@18:36)))
               (IntegerLit 1)))))))
   (FuncDef
     (BuiltinType int)
@@ -43,10 +43,10 @@
           (Block
             (ReturnStmt
               (BinaryOp +
-                (CallExpr
-                  (NameRef self)
+                (CallExpr -> self@18:23
+                  (NameRef self -> self@18:23)
                   (ArgList
-                    (NameRef n)))
+                    (NameRef n -> n@18:36)))
                 (IntegerLit 1))))))
       (ReturnStmt
         (CallExpr -> operator()@18:15

@@ -22,13 +22,13 @@
         (NameRef v)
         (CallExpr
           (TemplateId
-            (NameRef get_value)
+            (NameRef get_value -> get_value@2:1)
             (TemplateArgList
               (BuiltinType int)))
           (ArgList
             (IntegerLit 5))))
       (ReturnStmt
-        (NameRef v)))))
+        (NameRef v -> v@5:5)))))
 
 == Pruned: get_value<int> ==
 (FuncDecl

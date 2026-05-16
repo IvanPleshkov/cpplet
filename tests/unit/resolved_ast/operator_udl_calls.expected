@@ -27,4 +27,4 @@
         (NameRef s)
         (FloatLit 60.5 -> operator""_kph@5:1))
       (ReturnStmt
-        (NameRef w)))))
+        (NameRef w -> w@8:5)))))

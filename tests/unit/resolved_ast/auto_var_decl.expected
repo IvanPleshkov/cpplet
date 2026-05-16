@@ -9,7 +9,7 @@
     (Block
       (ReturnStmt
         (BinaryOp *
-          (NameRef x)
+          (NameRef x -> x@1:11)
           (IntegerLit 2)))))
   (FuncDef
     (BuiltinType double)
@@ -62,18 +62,18 @@
         (BuiltinType int)
         (NameRef h)
         (BinaryOp +
-          (NameRef a)
+          (NameRef a -> a@5:5)
           (IntegerLit 1)))
       (VarDecl
         (BuiltinType double)
         (NameRef i)
         (BinaryOp *
-          (NameRef a)
+          (NameRef a -> a@5:5)
           (FloatLit 2)))
       (VarDecl
         (BuiltinType int)
         (NameRef j)
         (UnaryOp -
-          (NameRef a)))
+          (NameRef a -> a@5:5)))
       (ReturnStmt
-        (NameRef f)))))
+        (NameRef f -> f@10:5)))))

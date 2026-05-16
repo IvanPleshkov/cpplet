@@ -37,7 +37,7 @@
       (AccessSpec public)
       (FuncDecl
         (ReferenceType
-          (NameRef Builder))
+          (NameRef Builder -> Builder@16:1))
         (NameRef with_x)
         (ParamList
           (ParamDecl
@@ -45,7 +45,7 @@
             (NameRef x))))
       (FuncDecl
         (ReferenceType
-          (NameRef Builder))
+          (NameRef Builder -> Builder@16:1))
         (NameRef with_y)
         (ParamList
           (ParamDecl
@@ -61,20 +61,20 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef Counter)
+        (NameRef Counter -> Counter@7:1)
         (NameRef c))
       (VarDecl
         (BuiltinType int)
         (NameRef v)
         (CallExpr -> get@10:5
           (MemberAccess .
-            (NameRef c)
+            (NameRef c -> c@24:5)
             (NameRef get -> get@10:5))
           (ArgList)))
       (ExprStmt
         (CallExpr -> inc@11:5
           (MemberAccess .
-            (NameRef c)
+            (NameRef c -> c@24:5)
             (NameRef inc -> inc@11:5))
           (ArgList)))
       (VarDecl
@@ -82,7 +82,7 @@
         (NameRef x)
         (CallExpr -> add@12:5
           (MemberAccess .
-            (NameRef c)
+            (NameRef c -> c@24:5)
             (NameRef add -> add@12:5))
           (ArgList
             (IntegerLit 5))))
@@ -91,27 +91,27 @@
         (NameRef y)
         (CallExpr -> add@13:5
           (MemberAccess .
-            (NameRef c)
+            (NameRef c -> c@24:5)
             (NameRef add -> add@13:5))
           (ArgList
             (IntegerLit 2)
             (IntegerLit 3))))
       (VarDecl
         (PointerType
-          (NameRef Counter))
+          (NameRef Counter -> Counter@7:1))
         (NameRef p)
         (UnaryOp &
-          (NameRef c)))
+          (NameRef c -> c@24:5)))
       (VarDecl
         (BuiltinType int)
         (NameRef v2)
         (CallExpr -> get@10:5
           (MemberAccess ->
-            (NameRef p)
+            (NameRef p -> p@30:5)
             (NameRef get -> get@10:5))
           (ArgList)))
       (VarDecl
-        (NameRef Builder)
+        (NameRef Builder -> Builder@16:1)
         (NameRef b))
       (VarDecl
         (BuiltinType int)
@@ -122,7 +122,7 @@
               (MemberAccess .
                 (CallExpr -> with_x@18:5
                   (MemberAccess .
-                    (NameRef b)
+                    (NameRef b -> b@33:5)
                     (NameRef with_x -> with_x@18:5))
                   (ArgList
                     (IntegerLit 5)))
@@ -136,8 +136,8 @@
           (BinaryOp +
             (BinaryOp +
               (BinaryOp +
-                (NameRef v)
-                (NameRef x))
-              (NameRef y))
-            (NameRef v2))
-          (NameRef r))))))
+                (NameRef v -> v@25:5)
+                (NameRef x -> x@27:5))
+              (NameRef y -> y@28:5))
+            (NameRef v2 -> v2@31:5))
+          (NameRef r -> r@34:5))))))

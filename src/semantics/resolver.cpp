@@ -152,34 +152,132 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     }
 }
 
+// Returns true when `(parent, idx)` is the slot that *introduces* the
+// declaration's name (and isn't a use of an already-declared name).
+// We skip phase-1 binding on those NameRefs because the binding would
+// just point the name back at its own Declaration, which adds no
+// information and only pollutes diagnostic dumps with `-> self`
+// annotations.
+bool is_defining_name_slot(NodeKind parent_kind, std::size_t idx) {
+    switch (parent_kind) {
+        case NodeKind::FuncDef:
+        case NodeKind::FuncDecl:
+            return idx == 1;
+        case NodeKind::ClassDecl:
+        case NodeKind::CtorDef:
+        case NodeKind::CtorDecl:
+        case NodeKind::DtorDef:
+        case NodeKind::DtorDecl:
+        case NodeKind::ConceptDecl:
+        case NodeKind::EnumDecl:
+        case NodeKind::Enumerator:
+        case NodeKind::NamespaceDecl:
+        case NodeKind::TemplateTypeParam:
+            return idx == 0;
+        case NodeKind::VarDecl:
+        case NodeKind::ParamDecl:
+        case NodeKind::TemplateNonTypeParam:
+            return idx == 1;
+        // LabelStmt's first child is a label-name, never a use.
+        case NodeKind::LabelStmt:
+        case NodeKind::GotoStmt:
+            // GotoStmt's target is also a label, looked up via a label
+            // table — not the ordinary name lookup.
+            return idx == 0;
+        default:
+            return false;
+    }
+}
+
 // Walk the AST setting `is_dependent` on NameRefs whose lookup
-// finds a TemplateParam Declaration. Tracks the scope cursor the
-// same way `walk` does. Operates after `resolve_ambiguous` so the
-// tree shape is stable.
-void mark_walk(SymbolTable& st, Node& node, Scope* current) {
+// finds a TemplateParam Declaration. Also captures **phase-1
+// bindings** on the NameRef itself: when ordinary lookup at the
+// definition's scope yields a single non-dependent Declaration,
+// store it on `Node::resolved_decl`. That binding is the C++
+// standard's "name was looked up at template definition" and stays
+// stable across substitution (deep_copy preserves it).
+//
+// `parent_kind` / `index_in_parent` carry the AST context so the
+// walker can skip NameRefs that introduce a declaration (FuncDef's
+// name slot, etc.) — those are not name uses and binding them
+// just produces self-references.
+//
+// Tracks the scope cursor the same way `walk` does. Operates after
+// `resolve_ambiguous` so the tree shape is stable.
+void mark_walk(SymbolTable& st, Node& node, Scope* current,
+               NodeKind parent_kind, std::size_t index_in_parent) {
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
 
-    if (node.kind == NodeKind::NameRef) {
+    const bool defining = is_defining_name_slot(parent_kind, index_in_parent);
+    if (node.kind == NodeKind::NameRef && !node.resolved_decl) {
         LookupRequest req;
         req.path = {node.text};
         req.from_scope = here;
         req.kind = LookupKind::Ordinary;
         LookupResult res = lookup(st, req);
         if (res.found_any() && !res.is_ambiguous) {
-            // All-or-nothing: mark only when every candidate is
-            // dependent. A mixed set means the call site picks via
-            // other context and the dependent half doesn't dictate.
+            // Dependent flag: every candidate must be dependent for
+            // the NameRef to be classified dependent. A mixed set
+            // means the call site picks via other context and the
+            // dependent half doesn't dictate. We set this even for
+            // declaration-name positions (e.g. the `T` in
+            // `template<typename T>`) — `T` IS dependent there.
             bool all_dep = true;
             for (const Declaration* d : res.candidates) {
                 if (!d->is_dependent) { all_dep = false; break; }
             }
-            if (all_dep) node.is_dependent = true;
+            if (all_dep) {
+                node.is_dependent = true;
+            } else if (res.candidates.size() == 1 && !defining) {
+                // Phase-1 binding: a single, non-dependent candidate
+                // is stable — record it. Overload sets are left
+                // unbound so the picker can narrow at the call site
+                // (and ADL can extend the candidate list with
+                // argument-dependent finds). Defining-name positions
+                // (FuncDef's name slot etc.) are skipped — they
+                // introduce the Declaration rather than refer to it.
+                const Declaration* d = res.candidates.front();
+                if (!d->is_dependent) {
+                    node.resolved_decl = d;
+                }
+            }
+        }
+    } else if (node.kind == NodeKind::QualifiedName && !node.resolved_decl
+               && node.children.size() >= 2) {
+        // Multi-component lookup for `A::B::…` when the leading
+        // component is concrete. Post-substitute this also handles
+        // `T::value_type` after the template-param T was replaced by
+        // a concrete class — the alias / member resolves to a stable
+        // Declaration that lower_type / the picker can consume.
+        // Skip when any component is dependent (the whole name is
+        // dependent and only phase-2 / instance-time substitution
+        // can pin it down) or non-NameRef-shaped (template-id
+        // components live under a richer rule and the multi-step
+        // walk_chain doesn't model them).
+        LookupRequest req;
+        req.path.reserve(node.children.size());
+        bool ok = true;
+        for (const auto& c : node.children) {
+            if (!c || c->kind != NodeKind::NameRef
+                || c->is_dependent) { ok = false; break; }
+            req.path.push_back(c->text);
+        }
+        if (ok) {
+            req.from_scope = here;
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (res.found_any() && !res.is_ambiguous
+                && res.candidates.size() == 1) {
+                node.resolved_decl = res.candidates.front();
+            }
         }
     }
 
-    for (auto& c : node.children) {
-        mark_walk(st, *c, here);
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (node.children[i]) {
+            mark_walk(st, *node.children[i], here, node.kind, i);
+        }
     }
 }
 
@@ -190,5 +288,5 @@ void resolve_ambiguous(SymbolTable& st, Node& root) {
 }
 
 void mark_dependent_names(SymbolTable& st, Node& root) {
-    mark_walk(st, root, &st.root());
+    mark_walk(st, root, &st.root(), NodeKind::Root, 0);
 }

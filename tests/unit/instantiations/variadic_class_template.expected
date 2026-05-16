@@ -16,7 +16,7 @@
     (Block
       (VarDecl
         (TemplateId
-          (NameRef TypeList)
+          (NameRef TypeList -> TypeList@2:1)
           (TemplateArgList
             (BuiltinType int)
             (BuiltinType double)
@@ -24,7 +24,7 @@
         (NameRef tl))
       (VarDecl
         (TemplateId
-          (NameRef TypeList)
+          (NameRef TypeList -> TypeList@2:1)
           (TemplateArgList
             (BuiltinType int)))
         (NameRef singleton))

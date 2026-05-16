@@ -4,7 +4,7 @@
     (ClassBody struct
       (VarDecl
         (PointerType
-          (NameRef Counter))
+          (NameRef Counter -> Counter@5:1))
         (NameRef __this))
       (FuncDef
         (BuiltinType int)

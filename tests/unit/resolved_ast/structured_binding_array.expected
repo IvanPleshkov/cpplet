@@ -18,26 +18,26 @@
       (StructuredBindingDecl
         (BuiltinType auto)
         (BracketGroup
-          (NameRef x)
+          (NameRef x -> x@5:11)
           (TokenPunct ,)
-          (NameRef y)
+          (NameRef y -> y@5:14)
           (TokenPunct ,)
-          (NameRef z))
-        (NameRef arr))
+          (NameRef z -> z@5:17))
+        (NameRef arr -> arr@4:5))
       (ExprStmt
         (CallExpr -> eat_int@1:1
           (NameRef eat_int -> eat_int@1:1)
           (ArgList
-            (NameRef x))))
+            (NameRef x -> x@5:11))))
       (ExprStmt
         (CallExpr -> eat_int@1:1
           (NameRef eat_int -> eat_int@1:1)
           (ArgList
-            (NameRef y))))
+            (NameRef y -> y@5:14))))
       (ExprStmt
         (CallExpr -> eat_int@1:1
           (NameRef eat_int -> eat_int@1:1)
           (ArgList
-            (NameRef z))))
+            (NameRef z -> z@5:17))))
       (ReturnStmt
         (IntegerLit 0)))))

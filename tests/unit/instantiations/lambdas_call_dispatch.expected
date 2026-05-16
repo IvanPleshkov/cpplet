@@ -12,7 +12,7 @@
         (Block
           (ReturnStmt
             (BinaryOp +
-              (NameRef x)
+              (NameRef x -> x@4:17)
               (IntegerLit 1)))))))
   (ClassDecl struct
     (NameRef __lambda_1)
@@ -31,7 +31,7 @@
           (Block
             (ReturnStmt
               (BinaryOp *
-                (NameRef y)
+                (NameRef y -> y@11:17)
                 (IntegerLit 2))))))))
   (FuncDef
     (BuiltinType int)
@@ -50,7 +50,7 @@
           (Block
             (ReturnStmt
               (BinaryOp +
-                (NameRef x)
+                (NameRef x -> x@4:17)
                 (IntegerLit 1))))))
       (VarDecl
         (BuiltinType int)
@@ -71,7 +71,7 @@
           (Block
             (ReturnStmt
               (BinaryOp *
-                (NameRef y)
+                (NameRef y -> y@11:17)
                 (IntegerLit 2))))))
       (VarDecl
         (BuiltinType int)
@@ -82,8 +82,8 @@
             (IntegerLit 3))))
       (ReturnStmt
         (BinaryOp +
-          (NameRef a)
-          (NameRef b))))))
+          (NameRef a -> a@5:5)
+          (NameRef b -> b@12:5))))))
 
 == Instance: operator()<int> ==
 (FuncDef
@@ -96,6 +96,6 @@
   (Block
     (ReturnStmt
       (BinaryOp *
-        (NameRef y)
+        (NameRef y -> y@11:17)
         (IntegerLit 2)))))
 

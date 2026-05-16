@@ -15,7 +15,7 @@
         (NameRef T dependent)))
     (ClassDecl struct
       (TemplateId
-        (NameRef Box)
+        (NameRef Box -> Box@2:1)
         (TemplateArgList
           (PointerType
             (NameRef T dependent))))
@@ -34,20 +34,20 @@
     (Block
       (VarDecl
         (TemplateId
-          (NameRef Box)
+          (NameRef Box -> Box@2:1)
           (TemplateArgList
             (BuiltinType int)))
         (NameRef a))
       (VarDecl
         (TemplateId
-          (NameRef Box)
+          (NameRef Box -> Box@2:1)
           (TemplateArgList
             (PointerType
               (BuiltinType int))))
         (NameRef b))
       (VarDecl
         (TemplateId
-          (NameRef Box)
+          (NameRef Box -> Box@2:1)
           (TemplateArgList
             (PointerType
               (BuiltinType float))))

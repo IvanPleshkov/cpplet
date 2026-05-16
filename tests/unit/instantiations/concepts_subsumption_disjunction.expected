@@ -20,11 +20,11 @@
     (RequiresClause
       (BinaryOp ||
         (TemplateId
-          (NameRef A)
+          (NameRef A -> A@1:22)
           (TemplateArgList
             (NameRef T dependent)))
         (TemplateId
-          (NameRef B)
+          (NameRef B -> B@2:22)
           (TemplateArgList
             (NameRef T dependent)))))
     (FuncDef
@@ -36,14 +36,14 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@9:48)))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
         (NameRef T dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef A)
+        (NameRef A -> A@1:22)
         (TemplateArgList
           (NameRef T dependent))))
     (FuncDef
@@ -55,7 +55,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@10:48)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -77,5 +77,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@10:48))))
 

@@ -128,6 +128,16 @@ struct Declaration {
     // `is_derived_from` for B5 catch matching and for
     // derived-to-base argument conversion in overload resolution.
     std::vector<Declaration*> bases;
+
+    // Hidden-friend functions declared inline inside the class body.
+    // [class.friend]/9: these are invisible to ordinary lookup and
+    // findable only through ADL on a class for which the friend was
+    // declared. Populated for `DeclKind::Type` class declarations by
+    // scope_builder when it sees `friend <function-decl-or-def>`
+    // inside the ClassBody. `adl_lookup_functions` consults this list
+    // when an argument's type names this class as an associated
+    // class.
+    std::vector<Declaration*> hidden_friends;
 };
 
 const char* decl_kind_name(DeclKind kind);

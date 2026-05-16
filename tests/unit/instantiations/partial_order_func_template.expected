@@ -58,19 +58,19 @@
           (BuiltinType int))
         (NameRef p)
         (UnaryOp &
-          (NameRef n)))
+          (NameRef n -> n@6:5)))
       (VarDecl
         (PointerType
           (PointerType
             (BuiltinType int)))
         (NameRef pp)
         (UnaryOp &
-          (NameRef p)))
+          (NameRef p -> p@7:5)))
       (ReturnStmt
         (CallExpr -> f@3:22
           (NameRef f -> f@3:22)
           (ArgList
-            (NameRef pp)))))))
+            (NameRef pp -> pp@8:5)))))))
 
 == Instance: f<int> ==
 (FuncDef

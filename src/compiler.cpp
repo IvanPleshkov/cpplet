@@ -25,7 +25,9 @@
 #include "ir/ir.h"
 #include "ir/lower.h"
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <string>
@@ -735,51 +737,71 @@ int Compiler::dump_tree_ir() {
     TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
-    NodePtr root = parse_tokens_spike(tokens);
+    // Optional per-phase timing, enabled by `CPPLET_PHASE_TIMING=1`.
+    // Lives directly in this entry point so the cost when disabled is
+    // a single env-var probe per phase; we measure by walking the
+    // pipeline rather than instrumenting every callee.
+    const bool dbg_timing = std::getenv("CPPLET_PHASE_TIMING") != nullptr;
+    using Clock = std::chrono::steady_clock;
+    auto t = [&](const char* name, auto&& fn) {
+        if (!dbg_timing) { fn(); return; }
+        auto t0 = Clock::now();
+        fn();
+        auto t1 = Clock::now();
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+        std::fprintf(stderr, "[phase] %-46s %5lld ms\n", name, (long long)ms);
+    };
+
+    NodePtr root;
+    t("parse_tokens_spike", [&] { root = parse_tokens_spike(tokens); });
     SymbolTable st;
-    lower_lambdas(st, *root);
-    derive_comparison_ops(*root);
-    abbreviate_function_templates(st, *root);
-    semantics::fold_noexcept_operator(*root);
-    build_scopes(st, *root);
-    bind_capture_types(st, *root);
-    validate_designated_inits(st, diagnostics_, *root);
-    resolve_ambiguous(st, *root);
-    mark_dependent_names(st, *root);
+    t("lower_lambdas", [&] { lower_lambdas(st, *root); });
+    t("derive_comparison_ops", [&] { derive_comparison_ops(*root); });
+    t("abbreviate_function_templates", [&] { abbreviate_function_templates(st, *root); });
+    t("fold_noexcept_operator", [&] { semantics::fold_noexcept_operator(*root); });
+    t("build_scopes", [&] { build_scopes(st, *root); });
+    t("bind_capture_types", [&] { bind_capture_types(st, *root); });
+    t("validate_designated_inits", [&] { validate_designated_inits(st, diagnostics_, *root); });
+    t("resolve_ambiguous", [&] { resolve_ambiguous(st, *root); });
+    t("mark_dependent_names", [&] { mark_dependent_names(st, *root); });
 
     InstanceRegistry registry;
-    semantics::fold_template_arg_constants(*root);
-    instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
-    semantics::evaluate_if_constexpr(*root);
-    resolve_auto_types(st, *root);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    t("fold_template_arg_constants", [&] { semantics::fold_template_arg_constants(*root); });
+    t("instantiate_all", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+    t("evaluate_if_constexpr", [&] { semantics::evaluate_if_constexpr(*root); });
+    t("resolve_auto_types#1", [&] { resolve_auto_types(st, *root); });
+    t("resolve_overloads", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
+    t("resolve_auto_types#2", [&] { resolve_auto_types(st, *root); });
 
-    auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
+    std::unique_ptr<ir::Module> module;
+    t("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
     ir::TreeInterpBackend backend;
-    backend.compile_module(*module);
+    t("compile_module", [&] { backend.compile_module(*module); });
 
     // Second wave: backend-aware NTTP fold (CallExpr in template
     // args) AND consteval call enforcement (anywhere). Either may
     // rewrite the AST; if so, re-instantiate + re-lower.
-    bool any_folded = semantics::fold_template_arg_constants_with_backend(
-        *root, *module, backend, diagnostics_);
-    any_folded = semantics::enforce_consteval_calls(
-        *root, *module, backend, diagnostics_) || any_folded;
+    bool any_folded = false;
+    t("fold_template_arg_constants_with_backend", [&] {
+        any_folded = semantics::fold_template_arg_constants_with_backend(
+            *root, *module, backend, diagnostics_);
+    });
+    t("enforce_consteval_calls", [&] {
+        any_folded = semantics::enforce_consteval_calls(
+            *root, *module, backend, diagnostics_) || any_folded;
+    });
     if (any_folded) {
-        instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
-        semantics::evaluate_if_constexpr(*root);
-        resolve_auto_types(st, *root);
-        resolve_overloads(st, registry, diagnostics_, *root);
-        resolve_auto_types(st, *root);
-        module = ir::lower_to_ir(*root, st, diagnostics_, registry);
-        backend.compile_module(*module);
+        t("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+        t("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr(*root); });
+        t("resolve_auto_types#3", [&] { resolve_auto_types(st, *root); });
+        t("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
+        t("resolve_auto_types#4", [&] { resolve_auto_types(st, *root); });
+        t("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
+        t("compile_module#2", [&] { backend.compile_module(*module); });
     }
 
-    // Static-asserts are part of the IR contract — evaluate here too
-    // so `--dump-tree-ir` surfaces compile-time failures before printing.
-    ir::evaluate_static_asserts(*module, backend, diagnostics_);
-    ir::dump_module(std::cout, *module);
+    t("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, backend, diagnostics_); });
+    t("dump_module", [&] { ir::dump_module(std::cout, *module); });
 
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;

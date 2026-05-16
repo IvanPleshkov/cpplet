@@ -19,7 +19,7 @@
         (NameRef Last dependent)))
     (ClassDecl struct
       (TemplateId
-        (NameRef X)
+        (NameRef X -> X@2:1)
         (TemplateArgList
           (NameRef First dependent)
           (PackExpansion
@@ -42,7 +42,7 @@
     (Block
       (VarDecl
         (TemplateId
-          (NameRef X)
+          (NameRef X -> X@2:1)
           (TemplateArgList
             (BuiltinType int)
             (BuiltinType double)
@@ -51,13 +51,13 @@
         (NameRef a))
       (VarDecl
         (TemplateId
-          (NameRef X)
+          (NameRef X -> X@2:1)
           (TemplateArgList
             (BuiltinType int)))
         (NameRef b))
       (VarDecl
         (TemplateId
-          (NameRef X)
+          (NameRef X -> X@2:1)
           (TemplateArgList
             (BuiltinType int)
             (BuiltinType long int)))

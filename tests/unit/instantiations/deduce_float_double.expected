@@ -9,8 +9,8 @@
     (Block
       (ReturnStmt
         (BinaryOp *
-          (NameRef r)
-          (NameRef r)))))
+          (NameRef r -> r@5:13)
+          (NameRef r -> r@5:13)))))
   (FuncDef
     (BuiltinType int)
     (NameRef area)
@@ -21,8 +21,8 @@
     (Block
       (ReturnStmt
         (BinaryOp *
-          (NameRef side)
-          (NameRef side)))))
+          (NameRef side -> side@6:10)
+          (NameRef side -> side@6:10)))))
   (FuncDef
     (BuiltinType float)
     (NameRef scale)
@@ -32,7 +32,7 @@
         (NameRef x)))
     (Block
       (ReturnStmt
-        (NameRef x))))
+        (NameRef x -> x@8:13))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
@@ -46,7 +46,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@11:12)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -89,8 +89,8 @@
             (FloatLit 2))))
       (ReturnStmt
         (BinaryOp +
-          (NameRef b)
-          (NameRef d))))))
+          (NameRef b -> b@15:5)
+          (NameRef d -> d@17:5))))))
 
 == Instance: identity<int> ==
 (FuncDef
@@ -102,7 +102,7 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@11:12))))
 
 == Instance: identity<double> ==
 (FuncDef
@@ -114,5 +114,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@11:12))))
 

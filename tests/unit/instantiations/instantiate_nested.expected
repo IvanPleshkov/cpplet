@@ -17,10 +17,10 @@
     (Block
       (VarDecl
         (TemplateId
-          (NameRef Box)
+          (NameRef Box -> Box@2:1)
           (TemplateArgList
             (TemplateId
-              (NameRef Box)
+              (NameRef Box -> Box@2:1)
               (TemplateArgList
                 (BuiltinType int)))))
         (NameRef bb))
@@ -34,7 +34,7 @@
     (AccessSpec public)
     (VarDecl
       (TemplateId
-        (NameRef Box)
+        (NameRef Box -> Box@2:1)
         (TemplateArgList
           (BuiltinType int)))
       (NameRef value))))

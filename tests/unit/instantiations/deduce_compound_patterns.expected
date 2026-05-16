@@ -17,7 +17,7 @@
       (Block
         (ReturnStmt
           (UnaryOp *
-            (NameRef p))))))
+            (NameRef p -> p@6:9))))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
@@ -48,7 +48,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@12:8)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -63,20 +63,20 @@
           (BuiltinType int))
         (NameRef p)
         (UnaryOp &
-          (NameRef x)))
+          (NameRef x -> x@15:5)))
       (VarDecl
         (BuiltinType int)
         (NameRef a)
         (CallExpr -> deref@6:1
           (NameRef deref -> deref@6:1)
           (ArgList
-            (NameRef p)
+            (NameRef p -> p@16:5)
             (IntegerLit 0))))
       (ExprStmt
         (CallExpr -> modify@9:1
           (NameRef modify -> modify@9:1)
           (ArgList
-            (NameRef x)
+            (NameRef x -> x@15:5)
             (IntegerLit 0))))
       (VarDecl
         (BuiltinType int)
@@ -87,8 +87,8 @@
             (IntegerLit 5))))
       (ReturnStmt
         (BinaryOp +
-          (NameRef a)
-          (NameRef b))))))
+          (NameRef a -> a@17:5)
+          (NameRef b -> b@19:5))))))
 
 == Instance: deref<int> ==
 (FuncDef
@@ -105,7 +105,7 @@
   (Block
     (ReturnStmt
       (UnaryOp *
-        (NameRef p)))))
+        (NameRef p -> p@6:9)))))
 
 == Instance: modify<int> ==
 (FuncDef
@@ -132,5 +132,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@12:8))))
 

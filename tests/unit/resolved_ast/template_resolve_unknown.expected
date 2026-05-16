@@ -15,10 +15,10 @@
               (TemplateArgList
                 (NameRef a)))
             (ArgList
-              (NameRef z)))
+              (NameRef z -> z@1:18)))
           (BinaryOp >
             (BinaryOp <
               (NameRef undeclared)
               (NameRef a))
             (ParenExpr
-              (NameRef z))))))))
+              (NameRef z -> z@1:18))))))))

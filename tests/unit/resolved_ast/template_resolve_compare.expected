@@ -16,7 +16,7 @@
       (ReturnStmt
         (BinaryOp >
           (BinaryOp <
-            (NameRef a)
-            (NameRef b))
+            (NameRef a -> a@1:18)
+            (NameRef b -> b@1:25))
           (ParenExpr
-            (NameRef c)))))))
+            (NameRef c -> c@1:32)))))))

@@ -8,7 +8,7 @@
         (NameRef x)))
     (Block
       (ReturnStmt
-        (NameRef x))))
+        (NameRef x -> x@1:7))))
   (FuncDef
     (BuiltinType int)
     (NameRef f)
@@ -22,8 +22,8 @@
     (Block
       (ReturnStmt
         (BinaryOp +
-          (NameRef x)
-          (NameRef y)))))
+          (NameRef x -> x@2:7)
+          (NameRef y -> y@2:14)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -46,5 +46,5 @@
             (IntegerLit 7))))
       (ReturnStmt
         (BinaryOp +
-          (NameRef a)
-          (NameRef b))))))
+          (NameRef a -> a@5:5)
+          (NameRef b -> b@6:5))))))

@@ -11,6 +11,6 @@
     (ParamList)
     (Block
       (ReturnStmt
-        (QualifiedName
-          (NameRef n)
+        (QualifiedName -> x@2:5
+          (NameRef n -> n@1:1)
           (NameRef x))))))

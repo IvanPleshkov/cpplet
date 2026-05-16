@@ -16,7 +16,7 @@
           (BuiltinType int)
           (NameRef y)
           (BinaryOp +
-            (NameRef x)
+            (NameRef x -> x@2:7)
             (NameRef N dependent)))
         (ReturnStmt
-          (NameRef y))))))
+          (NameRef y -> y@3:5))))))

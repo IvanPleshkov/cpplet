@@ -4,11 +4,11 @@
     (ClassBody struct
       (BitFieldDecl
         (BuiltinType unsigned int)
-        (NameRef kind)
+        (NameRef kind -> kind@2:5)
         (IntegerLit 4))
       (BitFieldDecl
         (BuiltinType unsigned int)
-        (NameRef level)
+        (NameRef level -> level@3:5)
         (IntegerLit 4))
       (VarDecl
         (BuiltinType int)
@@ -31,31 +31,31 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef Flags)
+        (NameRef Flags -> Flags@1:1)
         (NameRef f))
       (StructuredBindingDecl
         (BuiltinType auto)
         (BracketGroup
-          (NameRef k)
+          (NameRef k -> k@12:11)
           (TokenPunct ,)
-          (NameRef l)
+          (NameRef l -> l@12:14)
           (TokenPunct ,)
-          (NameRef p))
-        (NameRef f))
+          (NameRef p -> p@12:17))
+        (NameRef f -> f@11:5))
       (ExprStmt
         (CallExpr -> eat_uint@7:1
           (NameRef eat_uint -> eat_uint@7:1)
           (ArgList
-            (NameRef k))))
+            (NameRef k -> k@12:11))))
       (ExprStmt
         (CallExpr -> eat_uint@7:1
           (NameRef eat_uint -> eat_uint@7:1)
           (ArgList
-            (NameRef l))))
+            (NameRef l -> l@12:14))))
       (ExprStmt
         (CallExpr -> eat_int@8:1
           (NameRef eat_int -> eat_int@8:1)
           (ArgList
-            (NameRef p))))
+            (NameRef p -> p@12:17))))
       (ReturnStmt
         (IntegerLit 0)))))

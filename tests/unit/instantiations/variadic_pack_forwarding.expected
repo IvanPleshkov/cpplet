@@ -26,11 +26,11 @@
           (NameRef args)))
       (Block
         (ReturnStmt
-          (CallExpr
-            (NameRef take)
+          (CallExpr -> take@2:1
+            (NameRef take -> take@2:1)
             (ArgList
               (PackExpansion
-                (NameRef args))))))))
+                (NameRef args -> args@5:13))))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -63,9 +63,9 @@
       (CallExpr -> take@2:1
         (NameRef take -> take@2:1)
         (ArgList
-          (NameRef args_0)
-          (NameRef args_1)
-          (NameRef args_2))))))
+          (NameRef args_0 -> args_0@5:13)
+          (NameRef args_1 -> args_1@5:13)
+          (NameRef args_2 -> args_2@5:13))))))
 
 == Instance: take<int, double, char> ==
 (FuncDef

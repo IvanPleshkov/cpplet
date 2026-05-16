@@ -35,21 +35,21 @@
           (TokenKw requires)
           (ExprStmt
             (TemplateId
-              (NameRef Yes)
+              (NameRef Yes -> Yes@3:22)
               (TemplateArgList
                 (NameRef T dependent))))
           (Block
             (NameRef x))
           (TokenPunct ->)
           (ExprStmt
-            (NameRef Yes))))))
+            (NameRef Yes -> Yes@3:22))))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
         (NameRef T dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef Everything)
+        (NameRef Everything -> Everything@11:22)
         (TemplateArgList
           (NameRef T dependent))))
     (FuncDef
@@ -61,33 +61,33 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@18:52)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
     (ParamList)
     (Block
       (VarDecl
-        (NameRef Box)
+        (NameRef Box -> Box@1:1)
         (NameRef b))
       (TokenKw return)
       (CallExpr -> pass<Box>@18:45
         (NameRef pass -> pass<Box>@18:45)
         (ArgList
-          (NameRef b)))
+          (NameRef b -> b@21:5)))
       (TokenPunct ,)
       (ExprStmt
         (IntegerLit 0)))))
 
 == Instance: pass<Box> ==
 (FuncDef
-  (NameRef Box)
+  (NameRef Box -> Box@1:1)
   (NameRef pass<Box>)
   (ParamList
     (ParamDecl
-      (NameRef Box)
+      (NameRef Box -> Box@1:1)
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@18:52))))
 

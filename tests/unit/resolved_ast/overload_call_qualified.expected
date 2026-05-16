@@ -11,7 +11,7 @@
             (NameRef x)))
         (Block
           (ReturnStmt
-            (NameRef x))))))
+            (NameRef x -> x@2:11))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -20,7 +20,7 @@
       (ReturnStmt
         (CallExpr -> f@2:5
           (QualifiedName -> f@2:5
-            (NameRef ns)
+            (NameRef ns -> ns@1:1)
             (NameRef f))
           (ArgList
             (IntegerLit 5)))))))

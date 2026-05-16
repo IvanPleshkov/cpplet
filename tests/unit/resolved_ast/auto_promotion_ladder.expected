@@ -32,42 +32,42 @@
         (BuiltinType long int)
         (NameRef a)
         (BinaryOp +
-          (NameRef i)
-          (NameRef l)))
+          (NameRef i -> i@9:5)
+          (NameRef l -> l@10:5)))
       (VarDecl
         (BuiltinType long long int)
         (NameRef b)
         (BinaryOp +
-          (NameRef i)
-          (NameRef ll)))
+          (NameRef i -> i@9:5)
+          (NameRef ll -> ll@11:5)))
       (VarDecl
         (BuiltinType float)
         (NameRef e)
         (BinaryOp +
-          (NameRef i)
-          (NameRef f)))
+          (NameRef i -> i@9:5)
+          (NameRef f -> f@12:5)))
       (VarDecl
         (BuiltinType double)
         (NameRef g)
         (BinaryOp +
-          (NameRef f)
-          (NameRef d)))
+          (NameRef f -> f@12:5)
+          (NameRef d -> d@13:5)))
       (VarDecl
         (BuiltinType double)
         (NameRef h)
         (BinaryOp +
-          (NameRef i)
-          (NameRef d)))
+          (NameRef i -> i@9:5)
+          (NameRef d -> d@13:5)))
       (VarDecl
         (BuiltinType int)
         (NameRef k)
         (BinaryOp +
-          (NameRef c)
-          (NameRef c)))
+          (NameRef c -> c@14:5)
+          (NameRef c -> c@14:5)))
       (VarDecl
         (BuiltinType int)
         (NameRef m)
         (UnaryOp -
-          (NameRef c)))
+          (NameRef c -> c@14:5)))
       (ReturnStmt
         (IntegerLit 0)))))

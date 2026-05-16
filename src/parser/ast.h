@@ -546,11 +546,19 @@ struct Node {
     // when a `PendingException` escapes the function body and
     // calls terminate per [except.spec]/9.
     bool is_noexcept = false;
-    // Slice-5 annotation: back-pointer to the `Declaration` this node
-    // resolved to. Set by `resolve_overloads()` on `CallExpr` callee
-    // nodes (NameRef or QualifiedName); other nodes leave it null.
-    // Not preserved by `deep_copy` — substituted / cloned subtrees
-    // re-resolve from scratch.
+    // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
+    // Populated by two paths:
+    //  * `mark_dependent_names` — captures the **phase-1 binding** on
+    //    a NameRef when ordinary lookup at template-definition scope
+    //    yields a single non-dependent candidate ([temp.res]). The
+    //    binding is then stable across instantiation: `deep_copy`
+    //    preserves it, so substituted clones inherit the same
+    //    Declaration without re-running lookup in the (different)
+    //    instance scope. Dependent NameRefs are not bound here —
+    //    they get replaced wholesale by `substitute` instead.
+    //  * `resolve_overloads` — sets it on `CallExpr` / call-callee
+    //    `NameRef` / `QualifiedName` after argument-dependent
+    //    overload resolution narrows to a winner.
     const Declaration* resolved_decl = nullptr;
 };
 

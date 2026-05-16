@@ -26,7 +26,7 @@
     (NameRef eat_either)
     (ParamList
       (ParamDecl
-        (NameRef Foo)
+        (NameRef Foo -> Foo@8:1)
         (NameRef f))))
   (FuncDef
     (BuiltinType int)
@@ -34,7 +34,7 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef Foo)
+        (NameRef Foo -> Foo@8:1)
         (NameRef f))
       (VarDecl
         (BuiltinType int)
@@ -42,15 +42,15 @@
         (CallExpr -> eat_int@13:1
           (NameRef eat_int -> eat_int@13:1)
           (ArgList
-            (NameRef f))))
+            (NameRef f -> f@19:5))))
       (VarDecl
         (BuiltinType int)
         (NameRef b)
         (CallExpr -> eat_either@16:1
           (NameRef eat_either -> eat_either@16:1)
           (ArgList
-            (NameRef f))))
+            (NameRef f -> f@19:5))))
       (ReturnStmt
         (BinaryOp +
-          (NameRef a)
-          (NameRef b))))))
+          (NameRef a -> a@20:5)
+          (NameRef b -> b@21:5))))))

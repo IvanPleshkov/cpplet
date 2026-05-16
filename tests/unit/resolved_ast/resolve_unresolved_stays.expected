@@ -12,8 +12,8 @@
           (CastExpr
             (NameRef undeclared_thing)
             (UnaryOp *
-              (NameRef b)))
+              (NameRef b -> b@1:7)))
           (BinaryOp *
             (ParenExpr
               (NameRef undeclared_thing))
-            (NameRef b)))))))
+            (NameRef b -> b@1:7)))))))

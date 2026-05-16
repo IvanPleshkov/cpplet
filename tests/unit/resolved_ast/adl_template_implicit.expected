@@ -25,12 +25,12 @@
     (ParamList)
     (Block
       (VarDecl
-        (QualifiedName
-          (NameRef ns)
+        (QualifiedName -> Foo@2:5
+          (NameRef ns -> ns@1:1)
           (NameRef Foo))
         (NameRef f))
       (ReturnStmt
         (CallExpr -> describe@4:5
           (NameRef describe -> describe@4:5)
           (ArgList
-            (NameRef f)))))))
+            (NameRef f -> f@8:5)))))))

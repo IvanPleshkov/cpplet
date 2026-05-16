@@ -11,28 +11,28 @@
       (VarDecl
         (BuiltinType int)
         (NameRef a)
-        (NameRef x))
+        (NameRef x -> x@2:5))
       (VarDecl
         (ReferenceType
           (BuiltinType int))
         (NameRef b)
-        (NameRef x))
+        (NameRef x -> x@2:5))
       (VarDecl
         (QualifiedType const
           (BuiltinType int))
         (NameRef c)
-        (NameRef x))
+        (NameRef x -> x@2:5))
       (VarDecl
         (ReferenceType
           (QualifiedType const
             (BuiltinType int)))
         (NameRef d)
-        (NameRef x))
+        (NameRef x -> x@2:5))
       (VarDecl
         (ReferenceType
           (BuiltinType int))
         (NameRef e)
-        (NameRef x))
+        (NameRef x -> x@2:5))
       (VarDecl
         (BuiltinType int)
         (NameRef f)

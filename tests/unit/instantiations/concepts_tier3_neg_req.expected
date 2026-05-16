@@ -20,7 +20,7 @@
       (ParenExpr
         (UnaryOp !
           (TemplateId
-            (NameRef HasInner)
+            (NameRef HasInner -> HasInner@1:22)
             (TemplateArgList
               (NameRef T dependent))))))
     (FuncDef
@@ -32,7 +32,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@8:54)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -54,5 +54,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@8:54))))
 

@@ -19,14 +19,14 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@3:43)))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
         (NameRef T dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef Yes)
+        (NameRef Yes -> Yes@1:22)
         (TemplateArgList
           (NameRef T dependent))))
     (FuncDef
@@ -38,7 +38,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@4:43)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -60,5 +60,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@4:43))))
 

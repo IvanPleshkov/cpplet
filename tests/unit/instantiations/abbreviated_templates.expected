@@ -31,7 +31,7 @@
         (NameRef __auto_1 dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef Yes)
+        (NameRef Yes -> Yes@1:22)
         (TemplateArgList
           (NameRef __auto_1 dependent))))
     (FuncDef
@@ -48,7 +48,7 @@
         (NameRef __auto_2 dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef No)
+        (NameRef No -> No@2:22)
         (TemplateArgList
           (NameRef __auto_2 dependent))))
     (FuncDef
@@ -77,7 +77,7 @@
           (NameRef second)))
       (Block
         (ReturnStmt
-          (NameRef first)))))
+          (NameRef first -> first@16:30)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -94,8 +94,8 @@
           (ArgList
             (IntegerLit 7))))
       (ExprStmt
-        (CallExpr
-          (NameRef only_no)
+        (CallExpr -> only_no@11:1
+          (NameRef only_no -> only_no@11:1)
           (ArgList
             (IntegerLit 7))))
       (ExprStmt
@@ -140,5 +140,5 @@
       (NameRef second)))
   (Block
     (ReturnStmt
-      (NameRef first))))
+      (NameRef first -> first@16:30))))
 

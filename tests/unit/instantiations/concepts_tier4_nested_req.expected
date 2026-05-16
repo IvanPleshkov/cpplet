@@ -24,7 +24,7 @@
           (TokenKw requires)
           (ExprStmt
             (TemplateId
-              (NameRef Yes)
+              (NameRef Yes -> Yes@1:22)
               (TemplateArgList
                 (NameRef T dependent))))))))
   (TemplateDecl
@@ -38,7 +38,7 @@
           (TokenKw requires)
           (ExprStmt
             (TemplateId
-              (NameRef No)
+              (NameRef No -> No@2:22)
               (TemplateArgList
                 (NameRef T dependent))))))))
   (TemplateDecl
@@ -47,7 +47,7 @@
         (NameRef T dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef OkBox)
+        (NameRef OkBox -> OkBox@6:22)
         (TemplateArgList
           (NameRef T dependent))))
     (FuncDef
@@ -59,14 +59,14 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@9:48)))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
         (NameRef T dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef BadBox)
+        (NameRef BadBox -> BadBox@7:22)
         (TemplateArgList
           (NameRef T dependent))))
     (FuncDef
@@ -78,7 +78,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@10:47)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -94,14 +94,14 @@
       (VarDecl
         (BuiltinType int)
         (NameRef b)
-        (CallExpr
-          (NameRef bad)
+        (CallExpr -> bad@10:41
+          (NameRef bad -> bad@10:41)
           (ArgList
             (IntegerLit 1))))
       (ReturnStmt
         (BinaryOp +
-          (NameRef a)
-          (NameRef b))))))
+          (NameRef a -> a@13:5)
+          (NameRef b -> b@14:5))))))
 
 == Instance: good<int> ==
 (FuncDef
@@ -113,5 +113,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@9:48))))
 

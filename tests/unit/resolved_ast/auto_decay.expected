@@ -21,7 +21,7 @@
         (ReferenceType
           (BuiltinType int))
         (NameRef rx)
-        (NameRef x))
+        (NameRef x -> x@11:5))
       (VarDecl
         (ArrayType
           (BuiltinType int)
@@ -30,47 +30,47 @@
       (VarDecl
         (BuiltinType int)
         (NameRef a)
-        (NameRef x))
+        (NameRef x -> x@11:5))
       (VarDecl
         (BuiltinType int)
         (NameRef b)
-        (NameRef cx))
+        (NameRef cx -> cx@12:5))
       (VarDecl
         (BuiltinType int)
         (NameRef c)
-        (NameRef rx))
+        (NameRef rx -> rx@13:5))
       (VarDecl
         (PointerType
           (BuiltinType int))
         (NameRef d)
-        (NameRef arr))
+        (NameRef arr -> arr@14:5))
       (VarDecl
         (PointerType
           (FunctionType
             (BuiltinType void)
             (ParamList)))
         (NameRef e)
-        (NameRef freefunc))
+        (NameRef freefunc -> freefunc@8:1))
       (VarDecl
         (ReferenceType
           (BuiltinType int))
         (NameRef ra)
-        (NameRef x))
+        (NameRef x -> x@11:5))
       (VarDecl
         (ReferenceType
           (BuiltinType int))
         (NameRef rb)
-        (NameRef rx))
+        (NameRef rx -> rx@13:5))
       (VarDecl
         (QualifiedType const
           (BuiltinType int))
         (NameRef kc)
-        (NameRef rx))
+        (NameRef rx -> rx@13:5))
       (VarDecl
         (ReferenceType
           (QualifiedType const
             (BuiltinType int)))
         (NameRef kr)
-        (NameRef x))
+        (NameRef x -> x@11:5))
       (ReturnStmt
         (IntegerLit 0)))))

@@ -15,14 +15,51 @@ bool is_value_decl(const Declaration& d) {
         || d.kind == DeclKind::Enumerator;
 }
 
-// Walk the scope chain upward, returning the first non-empty match for
-// `name`. Direct-only for now; using-directives are a placeholder.
+// Walk the scope chain upward, returning a union of direct hits and
+// using-directive hits at the first level that finds anything.
+//
+// C++ [basic.lookup.unqual]/2 + [namespace.udir]/2: an unqualified
+// lookup that enters a scope S with using-directives produces the
+// union of S's direct names and the names directly visible in each
+// of S's using-directive targets. If any of those names exists, the
+// search stops at this level; deeper enclosing scopes are not
+// consulted ([basic.scope.scope]'s "first level with a match" rule).
+//
+// Resulting vector is materialised on demand because most calls hit
+// only direct names and benefit from returning the per-scope storage
+// pointer directly. When using-directives contribute, we allocate a
+// fresh vector and return it via the static thread-local out-param;
+// caller treats both shapes uniformly.
+thread_local std::vector<Declaration*> tls_union;
 const std::vector<Declaration*>* walk_chain(const Scope* from,
                                             std::string_view name) {
     for (const Scope* s = from; s != nullptr; s = s->parent) {
-        if (const auto* hit = s->find_direct(name)) {
-            return hit;
+        const auto* direct = s->find_direct(name);
+        if (s->using_directives.empty()) {
+            if (direct) return direct;
+            continue;
         }
+        // Union: collect direct + each using-directive's direct.
+        tls_union.clear();
+        if (direct) {
+            for (Declaration* d : *direct) tls_union.push_back(d);
+        }
+        for (const Scope* ud : s->using_directives) {
+            if (!ud) continue;
+            const auto* udh = ud->find_direct(name);
+            if (!udh) continue;
+            for (Declaration* d : *udh) {
+                // Dedup against names already in the union — a name
+                // that's both directly declared and pulled in by a
+                // using-directive should appear once.
+                bool dup = false;
+                for (Declaration* e : tls_union) {
+                    if (e == d) { dup = true; break; }
+                }
+                if (!dup) tls_union.push_back(d);
+            }
+        }
+        if (!tls_union.empty()) return &tls_union;
     }
     return nullptr;
 }

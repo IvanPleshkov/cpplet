@@ -18,7 +18,7 @@
     (FuncDef
       (BuiltinType int)
       (TemplateId
-        (NameRef f)
+        (NameRef f -> f@1:22)
         (TemplateArgList
           (BuiltinType int)))
       (ParamList

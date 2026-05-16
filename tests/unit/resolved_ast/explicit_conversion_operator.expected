@@ -30,10 +30,10 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef Implicit)
+        (NameRef Implicit -> Implicit@1:1)
         (NameRef i))
       (VarDecl
-        (NameRef Explicit)
+        (NameRef Explicit -> Explicit@6:1)
         (NameRef e))
       (VarDecl
         (BuiltinType int)
@@ -41,15 +41,15 @@
         (CallExpr -> eat_int@11:1
           (NameRef eat_int -> eat_int@11:1)
           (ArgList
-            (NameRef i))))
+            (NameRef i -> i@14:5))))
       (VarDecl
         (BuiltinType int)
         (NameRef r2)
-        (CallExpr
-          (NameRef eat_int)
+        (CallExpr -> eat_int@11:1
+          (NameRef eat_int -> eat_int@11:1)
           (ArgList
-            (NameRef e))))
+            (NameRef e -> e@15:5))))
       (ReturnStmt
         (BinaryOp +
-          (NameRef r1)
-          (NameRef r2))))))
+          (NameRef r1 -> r1@16:5)
+          (NameRef r2 -> r2@17:5))))))

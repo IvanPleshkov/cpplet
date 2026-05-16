@@ -26,24 +26,24 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef Pair)
+        (NameRef Pair -> Pair@1:1)
         (NameRef p))
       (StructuredBindingDecl
         (BuiltinType auto)
         (BracketGroup
-          (NameRef a)
+          (NameRef a -> a@11:11)
           (TokenPunct ,)
-          (NameRef b))
-        (NameRef p))
+          (NameRef b -> b@11:14))
+        (NameRef p -> p@10:5))
       (ExprStmt
         (CallExpr -> eat_int@6:1
           (NameRef eat_int -> eat_int@6:1)
           (ArgList
-            (NameRef a))))
+            (NameRef a -> a@11:11))))
       (ExprStmt
         (CallExpr -> eat_double@7:1
           (NameRef eat_double -> eat_double@7:1)
           (ArgList
-            (NameRef b))))
+            (NameRef b -> b@11:14))))
       (ReturnStmt
         (IntegerLit 0)))))

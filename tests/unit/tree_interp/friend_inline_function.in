@@ -1,0 +1,15 @@
+// A function declared `friend` inline inside a class body becomes a
+// non-member function of the enclosing namespace. cpplet's lowering
+// strips the implicit `this` (collect_one_function gets cls=nullptr
+// for friends), so calls bind directly.
+
+struct X {
+    int n;
+    friend int twice(X x) { return x.n * 2; }
+};
+
+int main() {
+    X a;
+    a.n = 5;
+    return twice(a);   // friend resolves via the enclosing namespace
+}

@@ -14,9 +14,9 @@
         (VarDecl
           (NameRef T dependent)
           (NameRef y)
-          (NameRef x))
+          (NameRef x -> x@2:12))
         (ReturnStmt
-          (NameRef y)))))
+          (NameRef y -> y@3:5)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -25,7 +25,7 @@
       (ReturnStmt
         (CallExpr
           (TemplateId
-            (NameRef identity)
+            (NameRef identity -> identity@2:1)
             (TemplateArgList
               (BuiltinType int)))
           (ArgList
@@ -43,7 +43,7 @@
     (VarDecl
       (BuiltinType int)
       (NameRef y)
-      (NameRef x))
+      (NameRef x -> x@2:12))
     (ReturnStmt
-      (NameRef y))))
+      (NameRef y -> y@3:5))))
 

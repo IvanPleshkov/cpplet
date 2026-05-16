@@ -444,7 +444,15 @@ private:
                             DeclMods mods = collect_mods(*c);
                             if (w->kind == NodeKind::FuncDef
                                 || w->kind == NodeKind::FuncDecl) {
-                                collect_one_function(*w, cls, mods);
+                                // Hidden friends: declared *inside* a
+                                // class body but semantically non-
+                                // member. Collect as a free function
+                                // (owning_class = nullptr) so no
+                                // implicit `this` parameter sneaks in
+                                // and the friend doesn't show up in
+                                // the class's method list.
+                                collect_one_function(*w,
+                                    mods.is_friend ? nullptr : cls, mods);
                             } else if (w->kind == NodeKind::DtorDef
                                        || w->kind == NodeKind::DtorDecl) {
                                 collect_one_destructor(*w, cls, mods);
@@ -477,6 +485,7 @@ private:
         bool is_consteval = false;
         bool is_inline = false;
         bool is_virtual = false;
+        bool is_friend = false;
     };
 
     DeclMods collect_mods(const Node& dml) {
@@ -489,6 +498,7 @@ private:
                 case KeywordId::Consteval: m.is_consteval = true; break;
                 case KeywordId::Inline:    m.is_inline    = true; break;
                 case KeywordId::Virtual:   m.is_virtual   = true; break;
+                case KeywordId::Friend:    m.is_friend    = true; break;
                 default: break;
             }
         }
@@ -538,6 +548,18 @@ private:
             return;
         }
 
+        // Use the function's enclosing scope for the return- and
+        // param-type lookups. Class methods historically ran through
+        // here with a stale `current_scope_` and got away with it
+        // because lookup walks the chain — but a friend function
+        // rerouted to the enclosing namespace lives outside the
+        // class scope, so without resetting we'd start the lookup
+        // from the wrong place and miss the friend's parameter type.
+        Scope* saved_scope = current_scope_;
+        if (Scope* fn_scope = st_.scope_for(&fn_ast)) {
+            current_scope_ = fn_scope;
+        }
+
         auto fn = std::make_unique<Function>();
         fn->name = fn_name;
         fn->return_type = lower_type(*fn_ast.children[0]);
@@ -584,6 +606,7 @@ private:
         pending_bodies_.push_back({fn.get(), &fn_ast, owning});
         if (owning) owning->methods.push_back(fn.get());
         module_->functions.push_back(std::move(fn));
+        current_scope_ = saved_scope;
     }
 
     // Destructors don't go through ParamList — `DtorDef` is
@@ -1881,11 +1904,21 @@ private:
 
     IrNodePtr lower_name_ref(const Node& n) {
         if (!current_scope_) return placeholder(n, "no enclosing scope");
-        LookupRequest req;
-        req.path = {n.text};
-        req.from_scope = current_scope_;
-        req.kind = LookupKind::Ordinary;
-        LookupResult res = lookup(st_, req);
+        // Phase-1 binding fast path: when `mark_dependent_names` already
+        // captured a non-dependent Declaration on the NameRef, skip
+        // ordinary lookup entirely. This is both a perf win and the
+        // C++ [temp.res] guarantee that non-dependent names bind once
+        // at template definition and don't re-resolve at instance.
+        LookupResult res;
+        if (n.resolved_decl) {
+            res.candidates.push_back(const_cast<Declaration*>(n.resolved_decl));
+        } else {
+            LookupRequest req;
+            req.path = {n.text};
+            req.from_scope = current_scope_;
+            req.kind = LookupKind::Ordinary;
+            res = lookup(st_, req);
+        }
 
         // First-pass: a single ordinary-lookup hit that names a known
         // local / parameter or own class field.

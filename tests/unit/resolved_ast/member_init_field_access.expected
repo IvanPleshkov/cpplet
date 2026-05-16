@@ -23,21 +23,21 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef Point)
+        (NameRef Point -> Point@1:1)
         (NameRef p))
       (ExprStmt
         (CallExpr -> eat_int@6:1
           (NameRef eat_int -> eat_int@6:1)
           (ArgList
             (MemberAccess .
-              (NameRef p)
+              (NameRef p -> p@9:5)
               (NameRef x)))))
       (ExprStmt
         (CallExpr -> eat_int@6:1
           (NameRef eat_int -> eat_int@6:1)
           (ArgList
             (MemberAccess .
-              (NameRef p)
+              (NameRef p -> p@9:5)
               (NameRef y)))))
       (ReturnStmt
         (IntegerLit 0)))))

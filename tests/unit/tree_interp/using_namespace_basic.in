@@ -1,0 +1,12 @@
+// `using namespace X;` makes X's direct names available for
+// unqualified lookup in the enclosing scope.
+
+namespace inner {
+    int magic() { return 42; }
+}
+
+using namespace inner;
+
+int main() {
+    return magic();
+}

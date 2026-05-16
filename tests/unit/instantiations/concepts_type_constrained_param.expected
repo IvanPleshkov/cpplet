@@ -26,7 +26,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@9:24)))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
@@ -40,7 +40,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@10:23)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -56,14 +56,14 @@
       (VarDecl
         (BuiltinType int)
         (NameRef b)
-        (CallExpr
-          (NameRef bad)
+        (CallExpr -> bad@10:17
+          (NameRef bad -> bad@10:17)
           (ArgList
             (IntegerLit 1))))
       (ReturnStmt
         (BinaryOp +
-          (NameRef a)
-          (NameRef b))))))
+          (NameRef a -> a@13:5)
+          (NameRef b -> b@14:5))))))
 
 == Instance: good<int> ==
 (FuncDef
@@ -75,5 +75,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@9:24))))
 

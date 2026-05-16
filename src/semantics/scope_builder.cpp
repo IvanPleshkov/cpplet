@@ -1146,14 +1146,77 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     break;
                 }
             }
+            // Hidden-friend detection: when one of the modifier
+            // keywords is `friend` and we're inside a class body, the
+            // wrapped function/declaration should *not* land in the
+            // class scope (friends aren't class members). Per
+            // [namespace.memdef]/3 + [basic.lookup.argdep]/4 the
+            // declaration is at the enclosing namespace BUT — for the
+            // inline-defined "hidden friend" idiom — is only
+            // findable through ADL on the class. We pragmatically
+            // register it in the enclosing namespace so ordinary
+            // lookup finds it too (slightly more permissive than the
+            // strict standard, useful for the common operator-friend
+            // shape); ADL routing piggy-backs on the
+            // `Declaration::hidden_friends` list on the class.
+            bool has_friend = false;
+            for (std::size_t k = 0; k + 1 < node.children.size(); ++k) {
+                const Node& c = *node.children[k];
+                if (c.kind == NodeKind::TokenKw
+                    && c.keyword_id == KeywordId::Friend) {
+                    has_friend = true;
+                    break;
+                }
+            }
             const Node& inner = *node.children.back();
-            visit(st, inner, current);
+            Scope* visit_target = current;
+            const bool reroute_friend = has_friend
+                && current && current->kind == ScopeKind::Class
+                && current->parent
+                && (inner.kind == NodeKind::FuncDef
+                    || inner.kind == NodeKind::FuncDecl);
+            if (reroute_friend) {
+                // Skip the class scope: register at the enclosing
+                // namespace / global scope instead.
+                visit_target = current->parent;
+            }
+            visit(st, inner, visit_target);
+            if (reroute_friend) {
+                // Locate the class's own Declaration (in current's
+                // parent's by_name) and append the just-registered
+                // friend Declaration to `hidden_friends`. ADL will
+                // walk that list when this class shows up as an
+                // associated class.
+                Declaration* class_decl = nullptr;
+                if (current->ast_node) {
+                    for (auto& [_, decls] : current->parent->by_name) {
+                        for (Declaration* d : decls) {
+                            if (d->ast_node == current->ast_node
+                                && d->kind == DeclKind::Type) {
+                                class_decl = d;
+                                break;
+                            }
+                        }
+                        if (class_decl) break;
+                    }
+                }
+                if (class_decl) {
+                    for (auto& [_, decls] : visit_target->by_name) {
+                        for (Declaration* d : decls) {
+                            if (d->ast_node == &inner) {
+                                class_decl->hidden_friends.push_back(d);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             if (has_explicit && !explicit_disabled) {
                 // Find the Declaration the inner visit registered by
                 // its ast_node back-pointer. We walk the scope's
                 // by_name buckets — small constant-time vs scope
                 // size in practice.
-                for (auto& [_, decls] : current->by_name) {
+                for (auto& [_, decls] : visit_target->by_name) {
                     for (Declaration* d : decls) {
                         if (d->ast_node == &inner) d->is_explicit = true;
                     }
@@ -1180,6 +1243,52 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             Declaration* decl = st.make_declaration(nm, DeclKind::Type,
                                                     current, &node);
             decl->location = node.start_loc;
+            return;
+        }
+        case NodeKind::UsingDirective: {
+            // `using namespace X;` — populate the current scope's
+            // `using_directives` so unqualified lookups can union X's
+            // direct names with the scope's own. The other UsingDirective
+            // flavours (`using foo::bar;`, `using enum E;`) introduce
+            // a single name into the current scope and are handled in
+            // a separate slice; here we only act on the namespace form.
+            if (node.keyword_id != KeywordId::Namespace) return;
+            if (node.children.empty() || !node.children[0]) return;
+            // Resolve the target via ordinary lookup. Target may be a
+            // QualifiedName (`std::ranges`); look up the whole path.
+            std::vector<std::string_view> path;
+            const Node& tgt = *node.children[0];
+            if (tgt.kind == NodeKind::NameRef) {
+                path.push_back(tgt.text);
+            } else if (tgt.kind == NodeKind::QualifiedName) {
+                for (const auto& c : tgt.children) {
+                    if (!c || c->kind != NodeKind::NameRef) return;
+                    path.push_back(c->text);
+                }
+            } else {
+                return;
+            }
+            LookupRequest req;
+            req.path = std::move(path);
+            req.from_scope = current;
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (!res.found_any() || res.is_ambiguous) return;
+            for (const Declaration* d : res.candidates) {
+                if (d->kind == DeclKind::Namespace && d->introduced_scope) {
+                    // Dedup — re-opening `using namespace std;` in the
+                    // same scope shouldn't accumulate copies.
+                    bool dup = false;
+                    for (Scope* s : current->using_directives) {
+                        if (s == d->introduced_scope) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        current->using_directives.push_back(
+                            d->introduced_scope);
+                    }
+                    break;
+                }
+            }
             return;
         }
         case NodeKind::EnumDecl: {

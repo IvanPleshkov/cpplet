@@ -16,18 +16,18 @@
     (Block
       (VarDecl
         (TemplateId
-          (NameRef Set)
+          (NameRef Set -> Set@2:1)
           (TemplateArgList))
         (NameRef empty))
       (VarDecl
         (TemplateId
-          (NameRef Set)
+          (NameRef Set -> Set@2:1)
           (TemplateArgList
             (BuiltinType int)))
         (NameRef single))
       (VarDecl
         (TemplateId
-          (NameRef Set)
+          (NameRef Set -> Set@2:1)
           (TemplateArgList
             (BuiltinType int)
             (BuiltinType double)

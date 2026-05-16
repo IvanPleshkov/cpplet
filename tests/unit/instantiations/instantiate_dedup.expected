@@ -12,7 +12,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@2:12)))))
   (FuncDef
     (BuiltinType int)
     (NameRef call_a)
@@ -21,7 +21,7 @@
       (ReturnStmt
         (CallExpr
           (TemplateId
-            (NameRef identity)
+            (NameRef identity -> identity@2:1)
             (TemplateArgList
               (BuiltinType int)))
           (ArgList
@@ -34,7 +34,7 @@
       (ReturnStmt
         (CallExpr
           (TemplateId
-            (NameRef identity)
+            (NameRef identity -> identity@2:1)
             (TemplateArgList
               (BuiltinType int)))
           (ArgList
@@ -47,7 +47,7 @@
       (ReturnStmt
         (CallExpr
           (TemplateId
-            (NameRef identity)
+            (NameRef identity -> identity@2:1)
             (TemplateArgList
               (BuiltinType int)))
           (ArgList
@@ -63,5 +63,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@2:12))))
 

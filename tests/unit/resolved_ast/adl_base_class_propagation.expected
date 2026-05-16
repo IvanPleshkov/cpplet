@@ -12,7 +12,7 @@
           (ParamDecl
             (ReferenceType
               (QualifiedType const
-                (NameRef Base)))
+                (NameRef Base -> Base@9:5)))
             (NameRef b))))))
   (NamespaceDecl
     (NameRef derived_ns)
@@ -20,8 +20,8 @@
       (ClassDecl struct
         (NameRef Derived)
         (BaseSpec
-          (QualifiedName
-            (NameRef base_ns)
+          (QualifiedName -> Base@9:5
+            (NameRef base_ns -> base_ns@8:1)
             (NameRef Base)))
         (ClassBody struct))))
   (FuncDef
@@ -30,12 +30,12 @@
     (ParamList)
     (Block
       (VarDecl
-        (QualifiedName
-          (NameRef derived_ns)
+        (QualifiedName -> Derived@14:5
+          (NameRef derived_ns -> derived_ns@13:1)
           (NameRef Derived))
         (NameRef d))
       (ReturnStmt
         (CallExpr -> handle@10:5
           (NameRef handle -> handle@10:5)
           (ArgList
-            (NameRef d)))))))
+            (NameRef d -> d@18:5)))))))

@@ -18,7 +18,7 @@
               (NameRef b)))
           (Block
             (ReturnStmt
-              (NameRef a)))))))
+              (NameRef a -> a@9:32)))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -62,5 +62,5 @@
       (NameRef b)))
   (Block
     (ReturnStmt
-      (NameRef a))))
+      (NameRef a -> a@9:32))))
 

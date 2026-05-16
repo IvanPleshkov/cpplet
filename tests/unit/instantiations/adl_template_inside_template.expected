@@ -10,7 +10,7 @@
         (NameRef describe)
         (ParamList
           (ParamDecl
-            (NameRef Foo)
+            (NameRef Foo -> Foo@2:5)
             (NameRef f)))
         (Block
           (ReturnStmt
@@ -31,22 +31,22 @@
           (CallExpr
             (NameRef describe)
             (ArgList
-              (NameRef x)))))))
+              (NameRef x -> x@7:9)))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
     (ParamList)
     (Block
       (VarDecl
-        (QualifiedName
-          (NameRef ns)
+        (QualifiedName -> Foo@2:5
+          (NameRef ns -> ns@1:1)
           (NameRef Foo))
         (NameRef f))
       (ReturnStmt
         (CallExpr -> run@7:1
           (NameRef run -> run@7:1)
           (ArgList
-            (NameRef f)))))))
+            (NameRef f -> f@10:5)))))))
 
 == Instance: run<ns::Foo> ==
 (FuncDef
@@ -54,8 +54,8 @@
   (NameRef run<ns::Foo>)
   (ParamList
     (ParamDecl
-      (QualifiedName
-        (NameRef ns)
+      (QualifiedName -> Foo@2:5
+        (NameRef ns -> ns@1:1)
         (NameRef Foo))
       (NameRef x)))
   (Block
@@ -63,5 +63,5 @@
       (CallExpr -> describe@3:5
         (NameRef describe -> describe@3:5)
         (ArgList
-          (NameRef x))))))
+          (NameRef x -> x@7:9))))))
 

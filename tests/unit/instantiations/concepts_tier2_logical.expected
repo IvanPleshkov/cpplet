@@ -21,11 +21,11 @@
       (NameRef Both)
       (BinaryOp &&
         (TemplateId
-          (NameRef Yes)
+          (NameRef Yes -> Yes@1:22)
           (TemplateArgList
             (NameRef T dependent)))
         (TemplateId
-          (NameRef No)
+          (NameRef No -> No@2:22)
           (TemplateArgList
             (NameRef T dependent))))))
   (TemplateDecl
@@ -36,11 +36,11 @@
       (NameRef Either)
       (BinaryOp ||
         (TemplateId
-          (NameRef Yes)
+          (NameRef Yes -> Yes@1:22)
           (TemplateArgList
             (NameRef T dependent)))
         (TemplateId
-          (NameRef No)
+          (NameRef No -> No@2:22)
           (TemplateArgList
             (NameRef T dependent))))))
   (TemplateDecl
@@ -51,7 +51,7 @@
       (NameRef NotNo)
       (UnaryOp !
         (TemplateId
-          (NameRef No)
+          (NameRef No -> No@2:22)
           (TemplateArgList
             (NameRef T dependent))))))
   (TemplateDecl
@@ -60,7 +60,7 @@
         (NameRef T dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef Both)
+        (NameRef Both -> Both@3:22)
         (TemplateArgList
           (NameRef T dependent))))
     (FuncDef
@@ -72,14 +72,14 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@7:46)))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
         (NameRef T dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef Either)
+        (NameRef Either -> Either@4:22)
         (TemplateArgList
           (NameRef T dependent))))
     (FuncDef
@@ -91,14 +91,14 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@8:46)))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
         (NameRef T dependent)))
     (RequiresClause
       (TemplateId
-        (NameRef NotNo)
+        (NameRef NotNo -> NotNo@5:22)
         (TemplateArgList
           (NameRef T dependent))))
     (FuncDef
@@ -110,7 +110,7 @@
           (NameRef x)))
       (Block
         (ReturnStmt
-          (NameRef x)))))
+          (NameRef x -> x@9:46)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -119,8 +119,8 @@
       (VarDecl
         (BuiltinType int)
         (NameRef a)
-        (CallExpr
-          (NameRef fa)
+        (CallExpr -> fa@7:41
+          (NameRef fa -> fa@7:41)
           (ArgList
             (IntegerLit 1))))
       (VarDecl
@@ -140,9 +140,9 @@
       (ReturnStmt
         (BinaryOp +
           (BinaryOp +
-            (NameRef a)
-            (NameRef b))
-          (NameRef c))))))
+            (NameRef a -> a@12:5)
+            (NameRef b -> b@13:5))
+          (NameRef c -> c@14:5))))))
 
 == Instance: fb<int> ==
 (FuncDef
@@ -154,7 +154,7 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@8:46))))
 
 == Instance: fc<int> ==
 (FuncDef
@@ -166,5 +166,5 @@
       (NameRef x)))
   (Block
     (ReturnStmt
-      (NameRef x))))
+      (NameRef x -> x@9:46))))
 

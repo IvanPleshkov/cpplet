@@ -40,9 +40,11 @@ struct Scope {
     std::unordered_map<std::string_view,
                        std::vector<Declaration*>> by_name;
 
-    // --- Placeholders for future lookup features. ---
-    // `using namespace foo;` adds `foo`'s scope here; lookup unions
-    // declarations found through these references with direct ones.
+    // `using namespace foo;` adds `foo`'s scope here. Unqualified
+    // lookup unions names from the current scope's `by_name` with the
+    // direct names of each scope in `using_directives` — see
+    // `walk_chain` in lookup.cpp. Populated by scope_builder when it
+    // visits a `UsingDirective` whose keyword_id is `Namespace`.
     std::vector<Scope*> using_directives;
     // Module attachment of this scope (typically inherited from parent).
     ModuleId module{};

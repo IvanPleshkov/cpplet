@@ -11,7 +11,7 @@
         (ParamList
           (ParamDecl
             (ReferenceType
-              (NameRef Foo))
+              (NameRef Foo -> Foo@2:5))
             (NameRef f)))
         (Block
           (ReturnStmt
@@ -22,7 +22,7 @@
         (ParamList
           (ParamDecl
             (PointerType
-              (NameRef Foo))
+              (NameRef Foo -> Foo@2:5))
             (NameRef p)))
         (Block
           (ReturnStmt
@@ -33,25 +33,25 @@
     (ParamList)
     (Block
       (VarDecl
-        (QualifiedName
-          (NameRef ns)
+        (QualifiedName -> Foo@2:5
+          (NameRef ns -> ns@1:1)
           (NameRef Foo))
         (NameRef f))
       (VarDecl
         (PointerType
-          (QualifiedName
-            (NameRef ns)
+          (QualifiedName -> Foo@2:5
+            (NameRef ns -> ns@1:1)
             (NameRef Foo)))
         (NameRef p))
       (ExprStmt
         (CallExpr -> by_ref@3:5
           (NameRef by_ref -> by_ref@3:5)
           (ArgList
-            (NameRef f))))
+            (NameRef f -> f@8:5))))
       (ExprStmt
         (CallExpr -> by_ptr@4:5
           (NameRef by_ptr -> by_ptr@4:5)
           (ArgList
-            (NameRef p))))
+            (NameRef p -> p@9:5))))
       (ReturnStmt
         (IntegerLit 0)))))

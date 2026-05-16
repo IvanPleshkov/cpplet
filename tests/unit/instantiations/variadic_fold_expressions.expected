@@ -14,7 +14,7 @@
         (ReturnStmt
           (ParenExpr
             (FoldExpr
-              (NameRef args)
+              (NameRef args -> args@2:15)
               (IntegerLit 0)))))))
   (TemplateDecl
     (TemplateParamList
@@ -32,7 +32,7 @@
           (ParenExpr
             (FoldExpr
               (IntegerLit 0)
-              (NameRef args)))))))
+              (NameRef args -> args@7:14)))))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename pack
@@ -48,7 +48,7 @@
         (ReturnStmt
           (ParenExpr
             (FoldExpr
-              (NameRef args)))))))
+              (NameRef args -> args@12:21)))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -84,9 +84,9 @@
       (ReturnStmt
         (BinaryOp +
           (BinaryOp +
-            (NameRef r)
-            (NameRef l))
-          (NameRef u))))))
+            (NameRef r -> r@17:5)
+            (NameRef l -> l@18:5))
+          (NameRef u -> u@19:5))))))
 
 == Instance: sum_right<int, int, int> ==
 (FuncDef
@@ -106,11 +106,11 @@
     (ReturnStmt
       (ParenExpr
         (BinaryOp +
-          (NameRef args_0)
+          (NameRef args_0 -> args_0@2:15)
           (BinaryOp +
-            (NameRef args_1)
+            (NameRef args_1 -> args_1@2:15)
             (BinaryOp +
-              (NameRef args_2)
+              (NameRef args_2 -> args_2@2:15)
               (IntegerLit 0))))))))
 
 == Instance: sum_left<int, int, int> ==
@@ -134,9 +134,9 @@
           (BinaryOp +
             (BinaryOp +
               (IntegerLit 0)
-              (NameRef args_0))
-            (NameRef args_1))
-          (NameRef args_2))))))
+              (NameRef args_0 -> args_0@7:14))
+            (NameRef args_1 -> args_1@7:14))
+          (NameRef args_2 -> args_2@7:14))))))
 
 == Instance: sum_unary_right<int, int, int> ==
 (FuncDef
@@ -156,8 +156,8 @@
     (ReturnStmt
       (ParenExpr
         (BinaryOp +
-          (NameRef args_0)
+          (NameRef args_0 -> args_0@12:21)
           (BinaryOp +
-            (NameRef args_1)
-            (NameRef args_2)))))))
+            (NameRef args_1 -> args_1@12:21)
+            (NameRef args_2 -> args_2@12:21)))))))
 
