@@ -1,0 +1,18 @@
+// Function-try handler can re-throw; the calling try/catch in main
+// observes the same exception object.
+
+int worker(int code) try {
+    throw code;
+} catch (int e) {
+    if (e == 99) throw;       // rethrow
+    return 0;                 // suppressed otherwise
+}
+
+int main() {
+    try {
+        worker(99);
+    } catch (int e) {
+        return e;             // 99
+    }
+    return -1;
+}

@@ -1,0 +1,14 @@
+// Throw a struct, catch by exact-type reference, read its field.
+
+struct Err { int code; };
+
+int main() {
+    Err e;
+    e.code = 7;
+    try {
+        throw e;
+    } catch (const Err& caught) {
+        return caught.code * 100;
+    }
+    return 0;
+}

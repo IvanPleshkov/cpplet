@@ -80,6 +80,9 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::Continue:       return "Continue";
         case IrKind::Goto:           return "Goto";
         case IrKind::Label:          return "Label";
+        case IrKind::Throw:          return "Throw";
+        case IrKind::Try:            return "Try";
+        case IrKind::Catch:          return "Catch";
         case IrKind::ExprStmt:       return "ExprStmt";
         case IrKind::VarDecl:        return "VarDecl";
         case IrKind::Placeholder:    return "Placeholder";

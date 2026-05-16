@@ -1,0 +1,15 @@
+// Handler order matters: first matching clause wins. Mismatched
+// handlers (here the `bool` handler) are skipped.
+
+int main() {
+    try {
+        throw 5;
+    } catch (bool b) {
+        return -1;   // wrong type, skipped
+    } catch (int e) {
+        return e * 10;   // matches, returns 50
+    } catch (...) {
+        return 999;
+    }
+    return 0;
+}

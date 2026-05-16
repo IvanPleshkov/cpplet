@@ -1,0 +1,18 @@
+// Throw a derived class, catch by base reference. Demonstrates
+// is-public-base-of matching: handler param sees the thrown object
+// via the base subobject layout (the leading bytes of D match B's
+// field layout).
+
+struct B { int tag; };
+struct D : B {};
+
+int main() {
+    D d;
+    d.tag = 42;
+    try {
+        throw d;
+    } catch (const B& b) {
+        return b.tag;
+    }
+    return 0;
+}

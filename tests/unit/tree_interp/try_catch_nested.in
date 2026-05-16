@@ -1,0 +1,15 @@
+// Inner catch doesn't match; the throw propagates to the outer try,
+// which matches it. Tests handler-miss → propagate-up.
+
+int main() {
+    try {
+        try {
+            throw 7;
+        } catch (bool b) {
+            return -1;
+        }
+    } catch (int e) {
+        return e + 100;
+    }
+    return 0;
+}

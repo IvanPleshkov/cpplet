@@ -218,6 +218,32 @@ enum class IrKind {
                      // runs the wrapped statement (the parser wraps
                      // the statement following `Label:` into the
                      // LabelStmt's second child).
+    Throw,           // children: [(operand?)] — operand's type is
+                     // the static exception type (post-decay). Bare
+                     // `throw;` rethrow has no operand and currently
+                     // halts the evaluator (re-throw side-table is a
+                     // step-6 task). Runtime: raises a C++-side
+                     // PendingException so the unwinding rides the
+                     // host stack — every enclosing Block's `try` /
+                     // `catch` runs its `cleanup` and rethrows, and
+                     // `IrKind::Try` peels the throw and binds the
+                     // stored object back into the matching handler.
+    Try,             // children: [body_block, handler_1, handler_2, …].
+                     // Each handler is an IrKind::Catch. Runtime wraps
+                     // the body in a host-side try/catch; on caught
+                     // PendingException it walks handlers in order and
+                     // dispatches to the first whose declared type
+                     // matches the thrown object.
+    Catch,           // children: [body_block]. Payload:
+                     //   - `type` — declared catch-type (post-decay,
+                     //     ref/cv unwrapped to the bare type used for
+                     //     matching). Null for `catch(...)` wildcard.
+                     //   - `class_ref` — resolved Class* when the
+                     //     catch-type is a struct (or Pointer-to-
+                     //     struct); used for is-public-base-of checks.
+                     //   - `var_ref` — handler's bound Variable when
+                     //     the catch declares a name (`catch(T e)`).
+                     //     Null for unnamed handlers and wildcards.
     ExprStmt,        // children: [expr]
     VarDecl,         // children: [(init?)], payload: var_ref
 

@@ -1214,6 +1214,7 @@ private:
             case NodeKind::ContinueStmt: out = lower_continue(n); break;
             case NodeKind::GotoStmt:     out = lower_goto(n); break;
             case NodeKind::LabelStmt:    out = lower_label(n); break;
+            case NodeKind::TryStmt:      out = lower_try(n); break;
             case NodeKind::ExprStmt:     out = lower_expr_stmt(n); break;
             case NodeKind::VarDecl:      out = lower_var_decl(n); break;
             case NodeKind::StructuredBindingDecl:
@@ -1350,6 +1351,121 @@ private:
         return out;
     }
 
+    // Strip top-level Reference from a catch-clause type so the
+    // host-side matcher compares against the bare underlying type.
+    // `catch (const T&)` matches the same set of thrown objects as
+    // `catch (T)`; the cv-qualifier doesn't survive `lower_type`
+    // either (we don't model cv on IR types yet).
+    TypePtr unwrap_for_match(TypePtr t) const {
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t;
+    }
+
+    // Resolve the Class* a catch-type refers to so the runtime can
+    // walk the is-public-base-of relation. For `catch (Base& b)`
+    // the unwrapped type is `Struct(Base)`; for `catch (Base* b)`
+    // it's `Pointer(Struct(Base))` and we still want Base's Class*.
+    Class* class_of_catch_type(const TypePtr& t) const {
+        if (!t) return nullptr;
+        const Type* probe = t;
+        if (probe->kind == TypeKind::Pointer && probe->pointee) {
+            probe = probe->pointee;
+        }
+        if (probe->kind == TypeKind::Struct) return probe->class_def;
+        return nullptr;
+    }
+
+    IrNodePtr lower_try(const Node& n) {
+        // AST shape: TryStmt(MemInitList? body CatchClause+). The
+        // mem-init list only shows up for ctor function-try-blocks;
+        // when present we drop it for now (ctor mem-init semantics
+        // under try is a later refinement). Body is the first
+        // non-MemInitList child; remaining children are catch clauses.
+        auto out = make_node(IrKind::Try, n);
+        std::size_t idx = 0;
+        if (idx < n.children.size() && n.children[idx]
+            && n.children[idx]->kind == NodeKind::MemInitList) {
+            ++idx;
+        }
+        if (idx < n.children.size() && n.children[idx]) {
+            out->children.push_back(lower_stmt(*n.children[idx]));
+            ++idx;
+        } else {
+            out->children.push_back(make_node(IrKind::Block, n));
+        }
+        for (; idx < n.children.size(); ++idx) {
+            const Node* cc = n.children[idx].get();
+            if (!cc || cc->kind != NodeKind::CatchClause) continue;
+            out->children.push_back(lower_catch_clause(*cc));
+        }
+        return out;
+    }
+
+    IrNodePtr lower_catch_clause(const Node& n) {
+        auto out = make_node(IrKind::Catch, n);
+        // Wildcard form `catch(...)`: parser tags the CatchClause node
+        // with `punct_id == Ellipsis` and the only child is the body.
+        const bool wildcard = (n.punct_id == PunctuatorId::Ellipsis);
+        std::size_t body_idx = 0;
+        if (!wildcard && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::ParamDecl) {
+            const Node& pd = *n.children[0];
+            // Param shape: [Type, NameRef?]. Name is optional —
+            // `catch (const E&)` declares the handler param without a
+            // binding name, in which case we still need the type for
+            // matching but no Variable.
+            TypePtr full_t = nullptr;
+            if (!pd.children.empty() && pd.children[0]) {
+                full_t = lower_type(*pd.children[0]);
+            }
+            out->type = unwrap_for_match(full_t);
+            out->class_ref = class_of_catch_type(out->type);
+            if (pd.children.size() >= 2 && pd.children[1]
+                && pd.children[1]->kind == NodeKind::NameRef) {
+                auto v = std::make_unique<Variable>();
+                v->name = pd.children[1]->text;
+                // The binding's env slot *is* the exception object's
+                // storage for the handler's lifetime, so we drop the
+                // top-level Reference wrapper if the user declared
+                // `catch (T&)`. Member access / address-of through the
+                // binding work uniformly; what we lose is the by-ref
+                // mutation propagating back to the throw site, but
+                // the standard already gives the handler a copy.
+                v->type = unwrap_for_match(full_t);
+                v->start_loc = pd.start_loc;
+                v->ast_back = &pd;
+                Variable* v_ptr = v.get();
+                out->var_ref = v_ptr;
+                param_decl_map_.emplace(&pd, v_ptr);
+                current_fn_->locals.push_back(std::move(v));
+                // Register in var_map_ so NameRefs inside the handler
+                // body resolve to this Variable. The scope-builder
+                // already declared the handler param as a Variable
+                // Declaration in the CatchClause's scope; we find it
+                // by walking that scope's direct entries.
+                if (Scope* catch_scope = st_.scope_for(&n)) {
+                    const auto* decls = catch_scope->find_direct(
+                        pd.children[1]->text);
+                    if (decls) {
+                        for (Declaration* d : *decls) {
+                            if (d->ast_node == &pd) {
+                                var_map_[d] = v_ptr;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            body_idx = 1;
+        }
+        if (body_idx < n.children.size() && n.children[body_idx]) {
+            out->children.push_back(lower_stmt(*n.children[body_idx]));
+        } else {
+            out->children.push_back(make_node(IrKind::Block, n));
+        }
+        return out;
+    }
+
     IrNodePtr lower_for_init(const Node& n) {
         if (n.kind == NodeKind::VarDecl) return lower_var_decl(n);
         if (n.kind == NodeKind::ExprStmt) return lower_expr_stmt(n);
@@ -1409,9 +1525,30 @@ private:
     }
 
     IrNodePtr lower_expr_stmt(const Node& n) {
+        // `throw expr;` parses as ExprStmt(ThrowExpr(expr)). At
+        // statement position we lower directly to IrKind::Throw so
+        // the unwinding flows up through the interpreter's host-side
+        // try/catch wrappers instead of being treated as a normal
+        // expression. ThrowExpr inside a sub-expression (e.g. as a
+        // ternary arm) still hits the lower_expr placeholder path —
+        // a rare shape, deferred.
+        if (n.children.size() == 1 && n.children[0]
+            && n.children[0]->kind == NodeKind::ThrowExpr) {
+            return lower_throw(*n.children[0]);
+        }
         auto out = make_node(IrKind::ExprStmt, n);
         if (!n.children.empty() && n.children[0]) {
             out->children.push_back(lower_expr(*n.children[0]));
+        }
+        return out;
+    }
+
+    IrNodePtr lower_throw(const Node& n) {
+        auto out = make_node(IrKind::Throw, n);
+        if (!n.children.empty() && n.children[0]) {
+            auto operand = to_rvalue(lower_expr(*n.children[0]));
+            out->type = operand->type;
+            out->children.push_back(std::move(operand));
         }
         return out;
     }

@@ -168,12 +168,21 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
         }
     }
 
-    // Body block — recurse with a fresh Block scope under the function.
-    if (fd.children.size() >= 4 && fd.children[3]->kind == NodeKind::Block) {
+    // Body — either a Block or a TryStmt for the function-try-block
+    // form `int f() try { ... } catch (...) { ... }`. In the latter
+    // case the TryStmt sits at the function-body slot instead of a
+    // wrapping Block; we still need to recurse so the try-body's
+    // Block and each CatchClause register their own scopes (handler
+    // params end up unresolved otherwise).
+    if (fd.children.size() >= 4) {
         const Node& body = *fd.children[3];
-        Scope* block_scope = st.make_scope(ScopeKind::Block, func_scope, &body);
-        st.bind_node_scope(&body, block_scope);
-        visit_children(st, body, block_scope);
+        if (body.kind == NodeKind::Block) {
+            Scope* block_scope = st.make_scope(ScopeKind::Block, func_scope, &body);
+            st.bind_node_scope(&body, block_scope);
+            visit_children(st, body, block_scope);
+        } else if (body.kind == NodeKind::TryStmt) {
+            visit(st, body, func_scope);
+        }
     }
 }
 

@@ -1,0 +1,10 @@
+// Wildcard `catch (...)` matches any throw and binds no name.
+
+int main() {
+    try {
+        throw 7;
+    } catch (...) {
+        return 99;
+    }
+    return 0;
+}

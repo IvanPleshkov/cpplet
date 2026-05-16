@@ -1,0 +1,17 @@
+// `throw;` inside a catch handler rethrows the active exception
+// with the same object. The outer try catches it and reads the
+// preserved int value.
+
+int main() {
+    try {
+        try {
+            throw 7;
+        } catch (int e) {
+            // Could handle here, but instead defer to the outer try.
+            throw;
+        }
+    } catch (int e) {
+        return e + 100;   // 7 + 100 = 107
+    }
+    return 0;
+}

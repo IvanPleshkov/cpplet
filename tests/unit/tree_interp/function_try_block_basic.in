@@ -1,0 +1,16 @@
+// Function-try-block on a free function: the function body is a
+// `try { ... } catch (...)`. A throw inside the try gets caught
+// by the handler, which returns a sentinel.
+
+int safe_div(int a, int b) try {
+    if (b == 0) throw 1;
+    return a / b;
+} catch (int) {
+    return -1;
+}
+
+int main() {
+    // safe_div(10, 0) → throw 1 → handler returns -1
+    // safe_div(20, 4) → no throw → returns 5
+    return safe_div(10, 0) + safe_div(20, 4);   // 4
+}

@@ -1,0 +1,36 @@
+// Rethrow path also runs RAII cleanup between handlers. Each Tracker
+// dtor bumps `count` by its weight, so the outer handler observes
+// every dtor on the rethrow chain. Layout:
+//   t_outer  (weight 100) lives in main's outer try
+//   t_inner  (weight  10) lives in main's inner try
+//   inside inner catch: `throw;` rethrows the original exception →
+//   the inner Block's cleanup fires (t_inner +10)
+//   then the outer Block's cleanup fires (t_outer +100)
+//   then the outer catch matches → count = 110.
+
+struct Tracker {
+    int* counter;
+    int weight;
+    ~Tracker() { *counter = *counter + weight; }
+};
+
+int main() {
+    int count = 0;
+    int* p = &count;
+    try {
+        Tracker t_outer;
+        t_outer.counter = p;
+        t_outer.weight = 100;
+        try {
+            Tracker t_inner;
+            t_inner.counter = p;
+            t_inner.weight = 10;
+            throw 1;
+        } catch (int e) {
+            throw;     // rethrow → t_inner dtors, then t_outer
+        }
+    } catch (int e) {
+        return count;
+    }
+    return 0;
+}

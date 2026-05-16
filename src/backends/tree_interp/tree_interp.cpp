@@ -1,5 +1,7 @@
 #include "backends/tree_interp/tree_interp.h"
 
+#include "ir/dump.h"
+
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -28,6 +30,64 @@ struct FlowResult {
     // the Goto status propagates up to the next enclosing Block.
     std::string_view label_name;
 };
+
+// Exception unwinding rides a C++-side throw rather than a flow
+// status: `IrKind::Throw` raises this struct so it auto-propagates
+// up the interpreter's recursive eval calls, and every `IrKind::Block`
+// wraps its child-iteration loop in a `try`/`catch` that runs cleanup
+// on caught exceptions and rethrows. The catch-handler matching at
+// `IrKind::Try` (step 5) then peels the C++ throw and binds the
+// stored object back into the IR-level handler param.
+struct PendingException {
+    Value thrown;
+    TypePtr thrown_type;
+};
+
+// True when `base` is `derived` or appears anywhere in its inheritance
+// graph. Used by catch-handler matching; cpplet doesn't model access
+// specifiers yet, so all base classes are treated as public.
+bool is_base_of(const Class* base, const Class* derived) {
+    if (!base || !derived) return false;
+    if (base == derived) return true;
+    for (Class* b : derived->bases) {
+        if (b && is_base_of(base, b)) return true;
+    }
+    return false;
+}
+
+// [except.handle]/3 matching, narrowed to the shapes cpplet's IR
+// produces today:
+//   * wildcard handler (handler.type == null) catches anything.
+//   * exact-type match — TypeArena dedups, so pointer equality works
+//     for every primitive / Struct / Pointer.
+//   * public-base match — Struct(D) is caught by handler `Struct(B)`
+//     when B is anywhere in D's base graph.
+//   * Pointer(Struct(D)) is caught by handler Pointer(Struct(B))
+//     under the same is-base-of relation on the pointee.
+//
+// cv-qualifier matching is implicit: `lower_type` already strips
+// cv at the IR level, and `unwrap_for_match` strips top-level
+// references on the handler side.
+bool catch_matches(const PendingException& exc, const IrNode& handler) {
+    if (!handler.type) return true;
+    if (!exc.thrown_type) return false;
+    if (handler.type == exc.thrown_type) return true;
+    if (handler.class_ref) {
+        if (exc.thrown_type->kind == TypeKind::Struct
+            && is_base_of(handler.class_ref, exc.thrown_type->class_def)) {
+            return true;
+        }
+        if (handler.type->kind == TypeKind::Pointer
+            && exc.thrown_type->kind == TypeKind::Pointer
+            && exc.thrown_type->pointee
+            && exc.thrown_type->pointee->kind == TypeKind::Struct
+            && is_base_of(handler.class_ref,
+                          exc.thrown_type->pointee->class_def)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 bool to_bool(const Value& v) {
     if (auto* b = std::get_if<bool>(&v.payload))         return *b;
@@ -282,6 +342,14 @@ private:
     // leniently rather than diagnosing.
     std::unordered_map<Value*, std::size_t> heap_array_count_;
 
+    // Currently-active exceptions, in nesting order. `IrKind::Try`
+    // pushes when a handler is selected and pops after the handler
+    // body exits (normal completion OR uncaught throw out of the
+    // handler). `IrKind::Throw` with no operand consults the back of
+    // this stack to rethrow the same object — `[except.throw]/8` for
+    // bare `throw;`. Empty stack at a bare throw is a hard fail.
+    std::vector<PendingException> active_exceptions_;
+
     Frame& cur() { return frames_.back(); }
 
     // Place — a stable pointer to a Value storage cell. Returned by
@@ -333,7 +401,16 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
         frame.env[v] = std::move(val);
     }
     frames_.push_back(std::move(frame));
-    FlowResult r = run_stmt(*fn.body);
+    FlowResult r;
+    try {
+        r = run_stmt(*fn.body);
+    } catch (...) {
+        // Frame must be popped before the unwind continues; otherwise
+        // the host-side stack of interpreter frames goes out of sync
+        // with the C++ call stack on every uncaught throw.
+        frames_.pop_back();
+        throw;
+    }
     frames_.pop_back();
     if (r.status == FlowStatus::Returned) return r.value;
     if (r.status == FlowStatus::Goto) {
@@ -883,46 +960,54 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
     switch (n.kind) {
         case IrKind::Block: {
             FlowResult r;
-            std::size_t i = 0;
-            while (i < n.children.size()) {
-                const auto& c = n.children[i];
-                if (!c) { ++i; continue; }
-                r = run_stmt(*c);
-                if (r.status == FlowStatus::Goto) {
-                    // Forward or backward jump WITHIN this block:
-                    // search children for a matching Label and resume
-                    // there. Cleanup does NOT fire on intra-block
-                    // jumps — the locals stay in scope. Cross-block
-                    // jumps fall through to the cleanup-on-bail path
-                    // below.
-                    std::size_t target = static_cast<std::size_t>(-1);
-                    for (std::size_t j = 0; j < n.children.size(); ++j) {
-                        if (n.children[j]
-                            && n.children[j]->kind == IrKind::Label
-                            && n.children[j]->label_name == r.label_name) {
-                            target = j;
-                            break;
+            bool pending = false;
+            PendingException caught_exc;
+            try {
+                std::size_t i = 0;
+                while (i < n.children.size()) {
+                    const auto& c = n.children[i];
+                    if (!c) { ++i; continue; }
+                    r = run_stmt(*c);
+                    if (r.status == FlowStatus::Goto) {
+                        // Forward or backward jump WITHIN this block:
+                        // search children for a matching Label and
+                        // resume there. Cleanup does NOT fire on
+                        // intra-block jumps — the locals stay in
+                        // scope. Cross-block jumps fall through to
+                        // the cleanup-on-bail path below.
+                        std::size_t target = static_cast<std::size_t>(-1);
+                        for (std::size_t j = 0; j < n.children.size(); ++j) {
+                            if (n.children[j]
+                                && n.children[j]->kind == IrKind::Label
+                                && n.children[j]->label_name == r.label_name) {
+                                target = j;
+                                break;
+                            }
                         }
+                        if (target != static_cast<std::size_t>(-1)) {
+                            r = FlowResult{};
+                            i = target;
+                            continue;
+                        }
+                        break;  // propagate up, cleanup below
                     }
-                    if (target != static_cast<std::size_t>(-1)) {
-                        r = FlowResult{};
-                        i = target;
-                        continue;
-                    }
-                    break;  // propagate up, cleanup below
+                    if (r.status != FlowStatus::Normal) break;
+                    ++i;
                 }
-                if (r.status != FlowStatus::Normal) break;
-                ++i;
+            } catch (PendingException& e) {
+                pending = true;
+                caught_exc = std::move(e);
             }
             // Scope-exit cleanup runs on EVERY exit path so RAII
             // unwinding is uniform across flow statuses (Normal,
-            // Returned, Broken, Continued, Goto — and Throw once
-            // it lands). Dtor calls in v1 are flow-status-neutral,
-            // so we ignore whatever their `run_stmt` yields and let
-            // the original `r` propagate unchanged.
+            // Returned, Broken, Continued, Goto) AND across the
+            // host-side PendingException path. Dtor calls in v1 are
+            // status-neutral; we ignore their flow result and let
+            // the original `r` (or the caught exception) propagate.
             for (const auto& c : n.cleanup) {
                 if (c) run_stmt(*c);
             }
+            if (pending) throw caught_exc;
             return r;
         }
         case IrKind::ExprStmt:
@@ -1000,6 +1085,76 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             }
             return {};
         }
+        case IrKind::Throw: {
+            // Evaluate the operand to a Value, then raise a host-side
+            // PendingException so the unwinding rides the C++ stack
+            // up through every interpreter eval call — each enclosing
+            // Block's try/catch catches it, runs scope-exit cleanup,
+            // and rethrows. Bare `throw;` rethrows the currently-
+            // active exception (the one whose handler we're inside).
+            if (n.children.empty() || !n.children[0]) {
+                if (active_exceptions_.empty()) {
+                    fail(n, "`throw;` outside an active exception handler");
+                }
+                throw active_exceptions_.back();
+            }
+            Value v = rvalue(*n.children[0]);
+            TypePtr t = n.children[0]->type;
+            throw PendingException{std::move(v), t};
+        }
+        case IrKind::Try: {
+            // Children: [body, handler_1, handler_2, …]. Wrap the body
+            // eval in a host-side try/catch; on caught throw, walk
+            // handlers in declaration order and dispatch to the first
+            // whose declared type matches the thrown object.
+            if (n.children.empty() || !n.children[0]) return {};
+            FlowResult r;
+            bool caught = false;
+            PendingException exc;
+            try {
+                r = run_stmt(*n.children[0]);
+            } catch (PendingException& e) {
+                caught = true;
+                exc = std::move(e);
+            }
+            if (!caught) return r;
+            for (std::size_t i = 1; i < n.children.size(); ++i) {
+                const IrNode* cc = n.children[i].get();
+                if (!cc || cc->kind != IrKind::Catch) continue;
+                if (!catch_matches(exc, *cc)) continue;
+                // Bind the handler param. v1: always store the thrown
+                // value by-value in the handler's env slot. By-reference
+                // handlers observe the same slot for the duration of
+                // their body — close enough to the standard since the
+                // exception object's lifetime is the handler's anyway.
+                if (cc->var_ref) cur().env[cc->var_ref] = exc.thrown;
+                // Mark this throw as the active exception while the
+                // handler runs so a bare `throw;` inside the body
+                // (or in any function it calls) rethrows the same
+                // object. Pop on every exit path — normal completion
+                // and re-throws both pass through here.
+                active_exceptions_.push_back(exc);
+                FlowResult hr;
+                try {
+                    if (!cc->children.empty() && cc->children[0]) {
+                        hr = run_stmt(*cc->children[0]);
+                    }
+                } catch (...) {
+                    active_exceptions_.pop_back();
+                    throw;
+                }
+                active_exceptions_.pop_back();
+                return hr;
+            }
+            // No handler matched — rethrow the same PendingException
+            // so an outer Try / function frame / top-level terminate
+            // catches it.
+            throw exc;
+        }
+        case IrKind::Catch:
+            // Catch nodes are dispatched from IrKind::Try; reaching
+            // them directly means the IR is malformed.
+            fail(n, "IrKind::Catch evaluated outside enclosing Try");
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit in statement: ")
                       + std::string(n.placeholder_reason));
@@ -1029,7 +1184,23 @@ Value TreeInterpBackend::evaluate(const Function& fn,
         throw std::runtime_error("tree-interp: compile_module not called");
     }
     Interpreter interp(*module_);
-    return interp.call(fn, args);
+    try {
+        return interp.call(fn, args);
+    } catch (const PendingException& e) {
+        // Uncaught throw escaped the entry function. Wrap as a host
+        // diagnostic so the compiler-side `catch (std::exception&)`
+        // surfaces "terminate called after throwing an instance of …"
+        // and the process exits non-zero.
+        std::string what = "terminate called after throwing an instance of ";
+        if (e.thrown_type) {
+            std::ostringstream tos;
+            dump_type(tos, *e.thrown_type);
+            what += tos.str();
+        } else {
+            what += "<unknown>";
+        }
+        throw std::runtime_error("tree-interp: " + what);
+    }
 }
 
 Value TreeInterpBackend::evaluate_expr(const IrNode& expr) {
@@ -1037,7 +1208,12 @@ Value TreeInterpBackend::evaluate_expr(const IrNode& expr) {
         throw std::runtime_error("tree-interp: compile_module not called");
     }
     Interpreter interp(*module_);
-    return interp.eval_standalone(expr);
+    try {
+        return interp.eval_standalone(expr);
+    } catch (const PendingException&) {
+        throw std::runtime_error(
+            "tree-interp: uncaught throw in constexpr evaluation");
+    }
 }
 
 }  // namespace ir
