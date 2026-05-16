@@ -327,15 +327,58 @@ inline bool is_kw(const Node* n, KeywordId id) {
 // after the spec, or `idx` unchanged if none present. Returns
 // `static_cast<std::size_t>(-1)` on a malformed shape that runs off
 // the end of `parent.children`.
+//
+// As a side-effect, sets `parent.is_noexcept = true` when the spec
+// statically implies "this function does not throw":
+//   * bare `noexcept` keyword (implicit `noexcept(true)`),
+//   * `noexcept(true)` with a literal `true` operand,
+//   * legacy empty `throw()` (means "throws nothing").
+// `noexcept(<non-trivial expr>)` is left unmarked — we'd need to
+// const-evaluate the expression and v1 takes the conservative
+// "might throw" stance to keep terminate-on-escape off in those
+// cases. Pre-folded `NoexceptExpr` operator forms reach here through
+// the operator-folding pass with a `BoolLit true` shape, which we
+// also recognise.
 inline std::size_t absorb_exception_spec(const Node& parent,
-                                          std::size_t idx) {
+                                          std::size_t idx,
+                                          bool* out_is_noexcept = nullptr) {
     const auto advance = [&](std::size_t cur) {
         return index_alive_offset(parent, cur, 1);
     };
+    const auto mark_noexcept = [&] {
+        if (out_is_noexcept) *out_is_noexcept = true;
+    };
+    const auto paren_holds_literal_true = [](const Node& paren) {
+        for (const auto& c : paren.children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::BoolLit
+                && c->keyword_id == KeywordId::True) return true;
+            if (c->kind == NodeKind::TokenKw
+                && c->keyword_id == KeywordId::True) return true;
+        }
+        return false;
+    };
+    const auto paren_is_empty = [](const Node& paren) {
+        for (const auto& c : paren.children) {
+            if (c) return false;
+        }
+        return true;
+    };
+
     if (idx >= parent.children.size()) return idx;
     const Node* tok = parent.children[idx].get();
     if (!tok) return idx;
     if (tok->kind == NodeKind::NoexceptExpr) {
+        // The operator-folding pass rewrites `noexcept(expr)` to
+        // `BoolLit true` everywhere; if we get here pre-fold the
+        // safe call is "might throw".
+        if (!tok->children.empty() && tok->children[0]
+            && ((tok->children[0]->kind == NodeKind::BoolLit
+                  && tok->children[0]->keyword_id == KeywordId::True)
+                || (tok->children[0]->kind == NodeKind::IntegerLit
+                  && tok->children[0]->int_value != 0))) {
+            mark_noexcept();
+        }
         return advance(idx);
     }
     if (is_kw(tok, KeywordId::Noexcept)) {
@@ -345,8 +388,11 @@ inline std::size_t absorb_exception_spec(const Node& parent,
         if (maybe_paren
             && (maybe_paren->kind == NodeKind::ParenGroup
                  || maybe_paren->kind == NodeKind::ParenExpr)) {
+            if (paren_holds_literal_true(*maybe_paren)) mark_noexcept();
             return advance(next);
         }
+        // Bare `noexcept` keyword: implicit `noexcept(true)`.
+        mark_noexcept();
         return next;
     }
     if (is_kw(tok, KeywordId::Throw)) {
@@ -361,6 +407,9 @@ inline std::size_t absorb_exception_spec(const Node& parent,
             // throw token in place.
             return idx;
         }
+        // Legacy `throw()` is non-throwing; `throw(T...)` lists
+        // permitted types but doesn't imply nothrow.
+        if (paren_is_empty(*maybe_paren)) mark_noexcept();
         return advance(next);
     }
     return idx;

@@ -419,6 +419,12 @@ struct Function {
     // semantics are attached yet — destructors aren't invoked on
     // scope exit / `delete` until Phase 5+ wires RAII.
     bool is_destructor = false;
+    // B5: non-throwing exception specification (`noexcept`,
+    // `noexcept(true)`, legacy `throw()`). Threaded from
+    // `Declaration::is_noexcept` by lowering. The interpreter's
+    // `run_function` checks this on a `PendingException` escape and
+    // converts it to terminate per [except.spec]/9.
+    bool is_noexcept = false;
     // Slot in `owning_class->vtable`. -1 when the method is not in
     // any vtable (non-virtual, or pre-`build_vtables`). For an
     // overriding method, `vtable_slot` equals the base method's slot

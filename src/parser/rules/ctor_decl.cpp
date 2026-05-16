@@ -40,7 +40,8 @@ public:
         // so we step over tombstones from prior firings.
         std::size_t after_pg = index_alive_offset(p, i, 2);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
-        after_pg = absorb_exception_spec(p, after_pg);
+        bool spec_noexcept = false;
+        after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
             const Node* rhs = peek(p, after_pg, 1);
@@ -54,6 +55,7 @@ public:
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::CtorDecl, *n, *term);
+        rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(p.children[i]));
         if (from_paren_expr) {
             // Synthesise a single-unnamed-ParamDecl from the lifted

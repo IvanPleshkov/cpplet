@@ -150,6 +150,7 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     Declaration* decl = st.make_declaration(nm, DeclKind::Function,
                                             parent, &fd);
     decl->location = fd.start_loc;
+    decl->is_noexcept = fd.is_noexcept;
 
     Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &fd);
     decl->introduced_scope = func_scope;
@@ -196,6 +197,7 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     Declaration* decl = st.make_declaration(nm, DeclKind::Function,
                                             parent, &fd);
     decl->location = fd.start_loc;
+    decl->is_noexcept = fd.is_noexcept;
     // No body scope to bind — but a Function-shaped scope is useful as
     // an anchor for future param-lookup inside the declaration. Skip
     // it for now; the declaration itself is enough.
@@ -216,6 +218,7 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
     Declaration* decl = st.make_declaration(nm, DeclKind::Function,
                                             parent, &cd);
     decl->location = cd.start_loc;
+    decl->is_noexcept = cd.is_noexcept;
     // Function scope (for params, body) — only meaningful for defs.
     if (cd.kind == NodeKind::CtorDef || cd.kind == NodeKind::DtorDef) {
         Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &cd);

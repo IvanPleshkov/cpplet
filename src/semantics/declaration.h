@@ -66,6 +66,13 @@ struct Declaration {
     // skips it). It still participates in explicit-cast contexts
     // like `static_cast<T>(obj)` — those don't reach this flag.
     bool is_explicit = false;
+    // B5 marker: mirrors `Node::is_noexcept` for the function-shape
+    // declaration this Declaration refers to. Set by scope_builder
+    // when a non-throwing exception specification was consumed by
+    // the parser. Threaded into `ir::Function::is_noexcept` so the
+    // tree interpreter can call terminate when a `PendingException`
+    // escapes a function marked `noexcept`.
+    bool is_noexcept = false;
     // When `is_template == true`, back-pointer to the wrapping
     // `TemplateDecl` AST node. The overload picker reads this to
     // run argument deduction without re-traversing the AST. Null

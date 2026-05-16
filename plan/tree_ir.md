@@ -438,9 +438,151 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
     designated array initialisers, reference-to-array params
     (`void f(int (&a)[N])`), `sizeof(arr)` against the
     non-decayed form.
+- ✅ **Unified RAII cleanup + `goto` + Exceptions (`try` / `catch` /
+  `throw`).** Three closely-related slices that share one runtime
+  mechanism — the scope-exit cleanup now fires on *every* exit path
+  out of a Block, not just normal completion.
+
+  **Step 1 — Unified cleanup model.** `IrNode::cleanup` (separate
+  from `children`) on every Block carries that block's reverse-order
+  dtor calls. The interpreter's `IrKind::Block` evaluator runs
+  `cleanup` on Normal completion *and* on any non-Normal flow
+  (Returned / Broken / Continued / Goto) *and* on a caught host-side
+  `PendingException`. `lower_return` / `lower_break` / `lower_continue`
+  stopped emitting inline cleanup before each jump — the path-walking
+  cleanup is the unified Block-on-exit cleanup that propagates
+  status-unchanged. Also unblocks **standard-correct return order**:
+  dtors fire after the return value is evaluated, not before. The
+  `raii_break` test was restructured around this — its outer Tracker
+  needs an inner block to make the +100 observable before `return`
+  captures `count`.
+
+  **Step 2 — `goto` / labels.** New `IrKind::Goto` + `IrKind::Label`
+  + `label_name` field on IrNode + `FlowStatus::Goto` carrying the
+  target label. The Block evaluator routes: when a child returns
+  `Goto{label}`, it scans its children for a matching `Label` and
+  resumes at that index (intra-block; no cleanup, locals stay in
+  scope). Miss → bail with cleanup, propagate up. Cross-scope goto
+  (label in an outer block) thus runs the inner Block's cleanup on
+  the way out — same plumbing as break/continue cleanup, without
+  needing a new code path. While/For propagate Goto out of their
+  body like Returned. Unresolved-at-function-exit goto raises a
+  host-side runtime_error. Tests:
+  [`goto_forward_basic`](../tests/unit/tree_interp/goto_forward_basic.in),
+  [`goto_backward_loop`](../tests/unit/tree_interp/goto_backward_loop.in)
+  (a hand-rolled loop via `goto loop;`),
+  [`goto_cross_scope_cleanup`](../tests/unit/tree_interp/goto_cross_scope_cleanup.in)
+  (inner Block's dtor fires while Goto-flow propagates past it).
+
+  **Step 3-7 — Exception runtime.** `IrKind::Throw` + `IrKind::Try` +
+  `IrKind::Catch` IR. **C++ exception over the host stack** does the
+  unwinding instead of a FlowStatus::Throwing — the original
+  FlowStatus-throwing plan was scrapped after step 3 in favour of a
+  host-side `struct PendingException { Value thrown; TypePtr
+  thrown_type; }` thrown directly from `IrKind::Throw`. Every Block
+  wraps its child-iteration loop in `try`/`catch (PendingException&)`
+  so cleanup runs on caught throws and the exception is rethrown —
+  reusing the same cleanup loop we already had for non-Normal flow
+  statuses. `IrKind::Try` wraps the body in `try`/`catch
+  (PendingException&)`, on caught walks handlers and dispatches to
+  the first whose declared type matches the thrown object.
+  Type-matching ([`catch_matches`](../src/backends/tree_interp/tree_interp.cpp))
+  covers: wildcard (`catch(...)`); exact-type (TypeArena dedup → pointer
+  equality); public-base-of for `Struct(D) → catch(Struct(B))`; and
+  pointer-to-base. Handler param binding: store thrown value by-value
+  in `env[handler_var]`, dropping the top-level Reference wrapper so
+  member access works uniformly. Function-try-block on free functions
+  works because FuncDef-body=TryStmt is now visited by
+  [`register_func_def`](../src/semantics/scope_builder.cpp) (was
+  skipping when body wasn't a Block).
+  **Rethrow** `throw;` uses an `active_exceptions_` stack on
+  Interpreter: pushed at handler entry, popped at handler exit
+  (including the case where the handler itself throws — guarded by
+  `try`/`catch (...) { pop; throw; }` around the handler body); bare
+  throw outside any handler raises a clear `throw; outside an active
+  exception handler` diagnostic.
+  **Uncaught throw** propagates up out of `run_function` (frame
+  popped via `try`/`catch (...)` guard) and reaches
+  [`TreeInterpBackend::evaluate`](../src/backends/tree_interp/tree_interp.cpp),
+  which wraps it in `std::runtime_error("terminate called after
+  throwing an instance of '<rendered type>'")`. A small
+  source-form `render_type` helper prints types as `int`, `Foo`,
+  `Foo*`, `Foo&` instead of `dump_type`'s S-expression.
+  Tests: [`try_catch_int`](../tests/unit/tree_interp/try_catch_int.in),
+  [`try_catch_wildcard`](../tests/unit/tree_interp/try_catch_wildcard.in),
+  [`try_catch_handler_chain`](../tests/unit/tree_interp/try_catch_handler_chain.in)
+  (first-match-wins),
+  [`try_catch_class_exact`](../tests/unit/tree_interp/try_catch_class_exact.in),
+  [`try_catch_class_base`](../tests/unit/tree_interp/try_catch_class_base.in)
+  (public-base matching through nested subobject layout),
+  [`try_catch_raii_unwind`](../tests/unit/tree_interp/try_catch_raii_unwind.in)
+  (three-level RAII unwinding through block + function + try, 1+10+100
+  = 111),
+  [`try_catch_nested`](../tests/unit/tree_interp/try_catch_nested.in)
+  (inner handler-miss → propagates to outer try),
+  [`try_rethrow_basic`](../tests/unit/tree_interp/try_rethrow_basic.in),
+  [`try_rethrow_with_raii`](../tests/unit/tree_interp/try_rethrow_with_raii.in)
+  (rethrow + RAII between handlers),
+  [`function_try_block_basic`](../tests/unit/tree_interp/function_try_block_basic.in),
+  [`function_try_block_rethrow`](../tests/unit/tree_interp/function_try_block_rethrow.in),
+  [`uncaught_throw_int`](../tests/unit/tree_interp/uncaught_throw_int.in),
+  [`uncaught_throw_class`](../tests/unit/tree_interp/uncaught_throw_class.in)
+  (diagnostic text captured via stderr-merge in the runner).
+
+  **Step 8 — true catch-by-reference + slicing + noexcept
+  enforcement.** Three follow-ups closing the V1 simplifications.
+  *Catch-by-reference*: `IrKind::Catch::var_ref` keeps the declared
+  Reference wrapper now; at handler entry the interpreter allocates
+  a stable `unique_ptr<Value>` cell holding the thrown copy
+  (pushed onto a new `exception_storage_` stack) and binds the env
+  slot as `Value{Reference, .ref = cell.get()}`. Pop on handler
+  exit — normal completion and re-throws both go through the same
+  cleanup. *Slicing*: for by-value catches where the handler's
+  static class is a public base of the thrown object's dynamic
+  class, `find_subobject_path_in` returns the base-subobject path
+  through `Class::fields`; the runtime walks the path on the
+  thrown Value and copies just that subobject into the env slot.
+  Virtual dispatch through the handler binding now resolves to
+  the base's override (verified in
+  [`try_catch_slicing`](../tests/unit/tree_interp/try_catch_slicing.in)).
+  Self-assignment hazard worth flagging: `sliced = *cursor` where
+  `cursor` aims INTO `sliced` corrupts the variant — copy out via
+  a temp first. *`noexcept` enforcement*:
+  [`absorb_exception_spec`](../src/parser/rule_helpers.h) now takes
+  an out-param `bool*` and detects non-throwing forms (`noexcept`,
+  `noexcept(true)`, legacy `throw()`); each function-shape rule
+  threads the flag onto a new `Node::is_noexcept` slot, which
+  scope_builder copies to `Declaration::is_noexcept` and lowering
+  to `ir::Function::is_noexcept`. `run_function` wraps `run_stmt`
+  in a `try`/`catch (PendingException&)` that pops the frame and,
+  when `fn.is_noexcept` is set, raises a `NoexceptViolation` C++
+  struct (separate from `PendingException` so it bypasses any
+  intermediate `try`/`catch` chain). The top-level evaluator turns
+  it into `terminate called: noexcept function 'f' threw an
+  instance of '<type>'`. Tests:
+  [`try_catch_slicing`](../tests/unit/tree_interp/try_catch_slicing.in),
+  [`noexcept_violation`](../tests/unit/tree_interp/noexcept_violation.in),
+  [`noexcept_throw_empty`](../tests/unit/tree_interp/noexcept_throw_empty.in)
+  (legacy `throw()`),
+  [`noexcept_no_throw`](../tests/unit/tree_interp/noexcept_no_throw.in).
+  603/603.
+  - **Deferred**: ctor function-try-block with MemInitList. The
+    parser parses it cleanly and the existing `IrKind::Try`
+    machinery (plus a single marker flag for implicit-rethrow
+    semantics) would be enough at lowering time — but the upstream
+    blocker is that cpplet's `lower_bodies` doesn't process
+    `CtorDef` at all today, so user-defined ctor bodies aren't
+    lowered. That's a separate slice (`collect_one_ctor` +
+    MemInitList lowering + this-init) that gates not just
+    function-try-block but every user-written ctor. Catch-by-
+    reference **without** `const` (`catch (T& e)`) is also blocked
+    by a parser ambiguity — `T& name` inside the ParenGroup folds
+    as `BinaryOp(& T name)` before catch-clause can claim it.
+    The const-ref form works because `const` disambiguates;
+    fixing the non-const case needs a parser-side rule reorder
+    that's not exception-runtime-specific.
 - Strings (needs storage model)
 - Templates — already concrete after instantiate; lower each instance
-- Exceptions (`try` / `catch` / `throw`)
 - Coroutines (way later)
 
 ### Phase N — Constexpr hooks

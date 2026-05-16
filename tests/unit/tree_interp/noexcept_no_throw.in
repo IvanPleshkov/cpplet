@@ -1,0 +1,10 @@
+// A `noexcept` function that doesn't actually throw runs normally;
+// noexcept enforcement only triggers on an escaping throw.
+
+int safe() noexcept {
+    return 7;
+}
+
+int main() {
+    return safe();
+}

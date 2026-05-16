@@ -1,0 +1,11 @@
+// Same as the int case but throwing a user-defined struct — the
+// pretty type renderer prints the class name, not the IR's
+// `(Struct Err)` S-expression.
+
+struct Err { int code; };
+
+int main() {
+    Err e;
+    e.code = 7;
+    throw e;
+}

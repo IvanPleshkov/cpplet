@@ -1,0 +1,16 @@
+// A throw escaping a `noexcept` function calls terminate per
+// [except.spec]/9. The catch in main never sees the exception —
+// the noexcept boundary converts it before propagation.
+
+void g() noexcept {
+    throw 42;
+}
+
+int main() {
+    try {
+        g();
+    } catch (int) {
+        return 0;     // not reached
+    }
+    return 1;
+}

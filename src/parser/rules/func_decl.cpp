@@ -44,7 +44,8 @@ public:
             after_pg = advance(after_pg);
             if (after_pg == static_cast<std::size_t>(-1)) return {};
         }
-        after_pg = absorb_exception_spec(p, after_pg);
+        bool spec_noexcept = false;
+        after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         while (true) {
             const Node* t2 = p.children[after_pg].get();
@@ -94,6 +95,7 @@ public:
         auto rep = fresh(NodeKind::FuncDecl, *t, *term);
         if (is_const) rep->keyword_id = KeywordId::Const;
         if (is_defaulted) rep->is_defaulted = true;
+        rep->is_noexcept = spec_noexcept;
         if (trailing_ret_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[trailing_ret_idx]));
         } else {

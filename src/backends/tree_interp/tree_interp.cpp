@@ -1,7 +1,5 @@
 #include "backends/tree_interp/tree_interp.h"
 
-#include "ir/dump.h"
-
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -40,6 +38,17 @@ struct FlowResult {
 // stored object back into the IR-level handler param.
 struct PendingException {
     Value thrown;
+    TypePtr thrown_type;
+};
+
+// [except.spec]/9: terminate when an exception escapes a function
+// whose declared exception specification was `noexcept` (or the
+// equivalent `throw()`). Carries the type so the top-level reporter
+// can render "terminate called: noexcept function 'f' threw 'int'".
+// The catch chain inside the interpreter does not catch this — it
+// is a one-shot escape signalling the terminate condition.
+struct NoexceptViolation {
+    std::string fn_name;
     TypePtr thrown_type;
 };
 
@@ -350,6 +359,15 @@ private:
     // bare `throw;`. Empty stack at a bare throw is a hard fail.
     std::vector<PendingException> active_exceptions_;
 
+    // Stable storage for catch-by-reference handler params. The
+    // exception object copied into a `unique_ptr<Value>` so the
+    // pointer survives any rehash of `Frame::env` (which a nested
+    // VarDecl might trigger). The handler param's env slot stores
+    // a `Value{Reference, .ref = unique_ptr.get()}` aimed at this
+    // cell. Pushed at handler entry, popped at handler exit (on
+    // both normal completion and uncaught re-throw).
+    std::vector<std::unique_ptr<Value>> exception_storage_;
+
     Frame& cur() { return frames_.back(); }
 
     // Place — a stable pointer to a Value storage cell. Returned by
@@ -404,10 +422,20 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
     FlowResult r;
     try {
         r = run_stmt(*fn.body);
-    } catch (...) {
+    } catch (PendingException& e) {
         // Frame must be popped before the unwind continues; otherwise
         // the host-side stack of interpreter frames goes out of sync
         // with the C++ call stack on every uncaught throw.
+        frames_.pop_back();
+        // [except.spec]/9: an exception escaping a `noexcept`
+        // function calls terminate. We don't propagate the
+        // PendingException further — instead we raise a
+        // NoexceptViolation that the top-level evaluator surfaces.
+        if (fn.is_noexcept) {
+            throw NoexceptViolation{std::string(fn.name), e.thrown_type};
+        }
+        throw;
+    } catch (...) {
         frames_.pop_back();
         throw;
     }
@@ -1122,12 +1150,72 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
                 const IrNode* cc = n.children[i].get();
                 if (!cc || cc->kind != IrKind::Catch) continue;
                 if (!catch_matches(exc, *cc)) continue;
-                // Bind the handler param. v1: always store the thrown
-                // value by-value in the handler's env slot. By-reference
-                // handlers observe the same slot for the duration of
-                // their body — close enough to the standard since the
-                // exception object's lifetime is the handler's anyway.
-                if (cc->var_ref) cur().env[cc->var_ref] = exc.thrown;
+                // Bind the handler param. Reference-typed handlers
+                // (`catch (T& e)` / `catch (const T& e)`) point at a
+                // stable storage cell in `exception_storage_`; non-
+                // reference handlers (`catch (T e)`) get a by-value
+                // copy directly into the env slot. The reference path
+                // makes mutation through `e` observable via the param
+                // for the duration of the handler, matching the
+                // standard's "the handler is entered with the
+                // exception object as the operand".
+                bool by_ref = (cc->var_ref && cc->var_ref->type
+                               && cc->var_ref->type->kind
+                                  == TypeKind::Reference);
+                bool storage_pushed = false;
+                if (cc->var_ref) {
+                    if (by_ref) {
+                        // Reference handlers see the full thrown
+                        // object — runtime FieldAccess translation
+                        // already maps base-class member lookups to
+                        // the right slot in the derived layout.
+                        auto cell = std::make_unique<Value>(exc.thrown);
+                        Value ref_val;
+                        ref_val.type = cc->var_ref->type;
+                        ref_val.payload = cell.get();
+                        cur().env[cc->var_ref] = std::move(ref_val);
+                        exception_storage_.push_back(std::move(cell));
+                        storage_pushed = true;
+                    } else {
+                        // By-value handler: slice the thrown object
+                        // when its dynamic type is a proper descendant
+                        // of the handler's static type. Walk the
+                        // base-subobject path through `find_subobject_
+                        // path_in` and copy that subobject as the
+                        // env entry — [class.derived]/4 + [except.
+                        // handle]/15 semantics.
+                        Value sliced = exc.thrown;
+                        Class* derived = (exc.thrown_type
+                            && exc.thrown_type->kind == TypeKind::Struct)
+                                ? exc.thrown_type->class_def : nullptr;
+                        Class* base = cc->class_ref;
+                        if (derived && base && derived != base) {
+                            std::vector<std::size_t> path;
+                            if (find_subobject_path_in(derived, base, path)) {
+                                Value* cursor = &sliced;
+                                bool ok = true;
+                                for (std::size_t idx : path) {
+                                    auto* fields = std::get_if<ValueList>(
+                                        &cursor->payload);
+                                    if (!fields || idx >= fields->size()) {
+                                        ok = false; break;
+                                    }
+                                    cursor = &(*fields)[idx];
+                                }
+                                // Copy out to a temp first — `cursor`
+                                // points INTO `sliced`, and a direct
+                                // `sliced = *cursor` would self-assign
+                                // the variant while the source still
+                                // lives inside the destination.
+                                if (ok) {
+                                    Value sub_copy = *cursor;
+                                    sliced = std::move(sub_copy);
+                                }
+                            }
+                        }
+                        cur().env[cc->var_ref] = std::move(sliced);
+                    }
+                }
                 // Mark this throw as the active exception while the
                 // handler runs so a bare `throw;` inside the body
                 // (or in any function it calls) rethrows the same
@@ -1141,9 +1229,11 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
                     }
                 } catch (...) {
                     active_exceptions_.pop_back();
+                    if (storage_pushed) exception_storage_.pop_back();
                     throw;
                 }
                 active_exceptions_.pop_back();
+                if (storage_pushed) exception_storage_.pop_back();
                 return hr;
             }
             // No handler matched — rethrow the same PendingException
@@ -1178,6 +1268,46 @@ void TreeInterpBackend::compile_module(const Module& m) {
     module_ = &m;
 }
 
+// Render an IR type for diagnostics in a C++-source-like form:
+// `int`, `unsigned long`, `Foo`, `Foo*`, `const Foo&` (we drop cv
+// since the IR doesn't carry it), etc. Used by the uncaught-throw
+// message so the user sees `throwing an instance of int` rather
+// than the S-expression `(Int 32 signed)` that `dump_type` produces.
+std::string render_type(const Type& t) {
+    switch (t.kind) {
+        case TypeKind::Void:  return "void";
+        case TypeKind::Bool:  return "bool";
+        case TypeKind::Int: {
+            std::string base;
+            switch (t.int_.bits) {
+                case 8:  base = "char"; break;
+                case 16: base = "short"; break;
+                case 32: base = "int"; break;
+                case 64: base = "long long"; break;
+                default: base = "int" + std::to_string(t.int_.bits); break;
+            }
+            if (!t.int_.sgn && t.int_.bits != 8) return "unsigned " + base;
+            return base;
+        }
+        case TypeKind::Float:
+            return t.float_.bits == 64 ? "double" : "float";
+        case TypeKind::Pointer:
+            return (t.pointee ? render_type(*t.pointee) : std::string("?"))
+                   + "*";
+        case TypeKind::Reference:
+            return (t.pointee ? render_type(*t.pointee) : std::string("?"))
+                   + "&";
+        case TypeKind::Array:
+            return (t.array.elem ? render_type(*t.array.elem) : std::string("?"))
+                   + "[" + std::to_string(t.array.size) + "]";
+        case TypeKind::Struct:
+            return t.class_def ? std::string(t.class_def->name) : "<struct>";
+        case TypeKind::Function:
+            return "<function>";
+    }
+    return "?";
+}
+
 Value TreeInterpBackend::evaluate(const Function& fn,
                                    const std::vector<Value>& args) {
     if (!module_) {
@@ -1186,19 +1316,21 @@ Value TreeInterpBackend::evaluate(const Function& fn,
     Interpreter interp(*module_);
     try {
         return interp.call(fn, args);
+    } catch (const NoexceptViolation& e) {
+        std::string what = "terminate called: noexcept function '";
+        what += e.fn_name;
+        what += "' threw an instance of '";
+        what += e.thrown_type ? render_type(*e.thrown_type) : "<unknown>";
+        what += "'";
+        throw std::runtime_error("tree-interp: " + what);
     } catch (const PendingException& e) {
         // Uncaught throw escaped the entry function. Wrap as a host
         // diagnostic so the compiler-side `catch (std::exception&)`
         // surfaces "terminate called after throwing an instance of …"
         // and the process exits non-zero.
-        std::string what = "terminate called after throwing an instance of ";
-        if (e.thrown_type) {
-            std::ostringstream tos;
-            dump_type(tos, *e.thrown_type);
-            what += tos.str();
-        } else {
-            what += "<unknown>";
-        }
+        std::string what = "terminate called after throwing an instance of '";
+        what += e.thrown_type ? render_type(*e.thrown_type) : "<unknown>";
+        what += "'";
         throw std::runtime_error("tree-interp: " + what);
     }
 }

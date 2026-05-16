@@ -44,7 +44,8 @@ public:
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         // Optional `noexcept` / `throw(...)` exception spec sits
         // between `)` and the MemInitList / body.
-        body_idx = absorb_exception_spec(p, body_idx);
+        bool spec_noexcept = false;
+        body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         std::size_t mil_idx = static_cast<std::size_t>(-1);
         const Node* maybe_mil = p.children[body_idx].get();
@@ -61,6 +62,7 @@ public:
         if (!b || (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt)) return {};
 
         auto rep = fresh(NodeKind::CtorDef, *n, *b);
+        rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(take_param_list_from(*p.children[index_alive_offset(p, i, 1)]));
         if (mil_idx != static_cast<std::size_t>(-1)) {

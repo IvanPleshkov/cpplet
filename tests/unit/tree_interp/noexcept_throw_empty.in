@@ -1,0 +1,11 @@
+// Legacy C++03 empty `throw()` is the same as `noexcept` —
+// the parser recognises it and marks the function for enforcement.
+
+void g() throw() {
+    throw 7;
+}
+
+int main() {
+    g();
+    return 0;
+}

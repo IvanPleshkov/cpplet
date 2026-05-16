@@ -25,13 +25,15 @@ public:
         // `)` and the body.
         std::size_t body_idx = index_alive_offset(p, i, 3);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
-        body_idx = absorb_exception_spec(p, body_idx);
+        bool spec_noexcept = false;
+        body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         const Node* b = p.children[body_idx].get();
         // Function-try-block on a destructor.
         if (!b || (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt)) return {};
 
         auto rep = fresh(NodeKind::DtorDef, *tilde, *b);
+        rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};

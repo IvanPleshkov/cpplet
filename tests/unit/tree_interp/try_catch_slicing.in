@@ -1,0 +1,27 @@
+// By-value catch from a derived class slices to the base subobject.
+// The catch-by-value handler binds a Value of static type Base, with
+// its dynamic class equal to Base — virtual dispatch through `caught`
+// then resolves to Base::who, not Derived::who.
+
+struct B {
+    int tag;
+    virtual int who() { return 100 + tag; }
+};
+
+struct D : B {
+    int extra;
+    int who() { return 200 + tag; }
+};
+
+int main() {
+    D d;
+    d.tag = 7;
+    d.extra = 99;
+    try {
+        throw d;
+    } catch (B caught) {
+        // Sliced — virtual dispatch picks B::who, returning 100 + tag.
+        return caught.who();
+    }
+    return 0;
+}

@@ -545,6 +545,7 @@ private:
         fn->is_consteval = mods.is_consteval;
         fn->is_inline    = mods.is_inline;
         fn->is_virtual   = mods.is_virtual;
+        fn->is_noexcept  = fn_ast.is_noexcept;
         fn->start_loc = fn_ast.start_loc;
         fn->ast_back = &fn_ast;
         fn->owning_class = owning;
@@ -609,6 +610,7 @@ private:
         fn->is_consteval = mods.is_consteval;
         fn->is_inline    = mods.is_inline;
         fn->is_virtual   = mods.is_virtual;
+        fn->is_noexcept  = dtor_ast.is_noexcept;
         fn->is_destructor = true;
         fn->start_loc = dtor_ast.start_loc;
         fn->ast_back = &dtor_ast;
@@ -1424,14 +1426,13 @@ private:
                 && pd.children[1]->kind == NodeKind::NameRef) {
                 auto v = std::make_unique<Variable>();
                 v->name = pd.children[1]->text;
-                // The binding's env slot *is* the exception object's
-                // storage for the handler's lifetime, so we drop the
-                // top-level Reference wrapper if the user declared
-                // `catch (T&)`. Member access / address-of through the
-                // binding work uniformly; what we lose is the by-ref
-                // mutation propagating back to the throw site, but
-                // the standard already gives the handler a copy.
-                v->type = unwrap_for_match(full_t);
+                // Keep the declared type (Reference and all) so the
+                // interpreter binds by-ref through the existing
+                // Reference-auto-deref machinery. The handler's stable
+                // storage lives in `Interpreter::exception_storage_`
+                // for the duration of the handler body; the binding's
+                // env slot stores `Value{Reference, Value*=&storage}`.
+                v->type = full_t;
                 v->start_loc = pd.start_loc;
                 v->ast_back = &pd;
                 Variable* v_ptr = v.get();

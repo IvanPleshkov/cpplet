@@ -535,6 +535,17 @@ struct Node {
     // `operator<=>` declarations so `<`, `<=`, `>`, `>=` can be
     // synthesised as siblings in the same ClassBody.
     bool is_defaulted = false;
+    // B5 marker: set on FuncDecl / FuncDef / CtorDef / CtorDecl /
+    // DtorDef / DtorDecl when the source spelled a non-throwing
+    // exception specification — `noexcept`, `noexcept(true)`, or
+    // (legacy) `throw()`. Tokens carrying the spec are consumed by
+    // [`absorb_exception_spec`](rule_helpers.h) before the rule
+    // finishes, so this flag is the surviving record. Threaded into
+    // `Declaration::is_noexcept` by scope_builder and from there into
+    // `ir::Function::is_noexcept`, where the interpreter consults it
+    // when a `PendingException` escapes the function body and
+    // calls terminate per [except.spec]/9.
+    bool is_noexcept = false;
     // Slice-5 annotation: back-pointer to the `Declaration` this node
     // resolved to. Set by `resolve_overloads()` on `CallExpr` callee
     // nodes (NameRef or QualifiedName); other nodes leave it null.

@@ -35,13 +35,15 @@ public:
         // `)` and the body. Function-try-blocks are legal here too.
         std::size_t body_idx = index_alive_offset(p, i, 5);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
-        body_idx = absorb_exception_spec(p, body_idx);
+        bool spec_noexcept = false;
+        body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         const Node* b = p.children[body_idx].get();
         if (!b || (b->kind != NodeKind::Block
                     && b->kind != NodeKind::TryStmt)) return {};
 
         auto rep = fresh(NodeKind::OutOfLineDtorDef, *q, *b);
+        rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
         rep->children.push_back(std::move(p.children[body_idx]));

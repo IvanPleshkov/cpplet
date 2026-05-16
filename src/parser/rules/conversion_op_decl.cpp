@@ -57,7 +57,8 @@ public:
             if (after_pg == static_cast<std::size_t>(-1)) return {};
         }
         // Optional `noexcept` / `throw(...)` exception spec.
-        after_pg = absorb_exception_spec(p, after_pg);
+        bool spec_noexcept = false;
+        after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         while (true) {
             const Node* t2 = p.children[after_pg].get();
@@ -86,6 +87,7 @@ public:
 
         auto rep = fresh(NodeKind::FuncDecl, *op, *term);
         if (is_const) rep->keyword_id = KeywordId::Const;
+        rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(ret));
         rep->children.push_back(std::move(p.children[i]));
         if (pg->children.empty()) {

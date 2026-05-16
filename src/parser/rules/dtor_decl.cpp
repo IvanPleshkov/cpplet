@@ -31,7 +31,8 @@ public:
         std::size_t after_pg = index_alive_offset(p, i, 3);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         // Optional `noexcept` / `throw(...)` exception spec.
-        after_pg = absorb_exception_spec(p, after_pg);
+        bool spec_noexcept = false;
+        after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
             const Node* rhs = peek(p, after_pg, 1);
@@ -45,6 +46,7 @@ public:
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::DtorDecl, *tilde, *term);
+        rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         return {after_pg + 1 - i, std::move(rep)};
     }

@@ -1,0 +1,7 @@
+// An uncaught int throw reaches the top level and triggers a
+// terminate-style diagnostic. The runner captures stderr too, so
+// the diagnostic text is part of the golden output.
+
+int main() {
+    throw 42;
+}
