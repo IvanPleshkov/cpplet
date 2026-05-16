@@ -1,0 +1,11 @@
+// Forward goto: skip a region inside the same block and resume at
+// a label. The skipped statements never execute.
+
+int main() {
+    int x = 1;
+    goto end;
+    x = 999;        // skipped
+    x = x * 100;    // skipped
+end:
+    return x;       // x is still 1
+}

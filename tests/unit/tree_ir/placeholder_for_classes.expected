@@ -22,23 +22,19 @@
       (Block
         (VarDecl p
           (Placeholder "multi-element brace-init not yet supported" @10:15))
-        (Block
+        (Return
+          (Call sum_xy
+            (LValueToRValue
+              (FieldAccess Point.x
+                (VarRef p)))
+            (LValueToRValue
+              (FieldAccess Point.y
+                (VarRef p)))))
+        (Cleanup
           (ExprStmt
             (Call ~Point
               (UnaryOp AddrOf
-                (VarRef p))))
-          (Return
-            (Call sum_xy
-              (LValueToRValue
-                (FieldAccess Point.x
-                  (VarRef p)))
-              (LValueToRValue
-                (FieldAccess Point.y
-                  (VarRef p))))))
-        (ExprStmt
-          (Call ~Point
-            (UnaryOp AddrOf
-              (VarRef p)))))))
+                (VarRef p))))))))
   (Function Point::~Point
     (Returns (Void))
     (Param this (Pointer (Struct Point)))

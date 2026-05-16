@@ -1,7 +1,12 @@
 // `break` dtors every live local declared inside the loop body, but
 // leaves locals from the enclosing scope alive (they get dtor'd at
-// the function's scope exit). `Tracker.weight` lets each instance
-// contribute a distinct amount so we can tell which fired.
+// scope exit). `Tracker.weight` lets each instance contribute a
+// distinct amount so we can tell which fired.
+//
+// `outer` lives in an inner block so its dtor runs at block-exit —
+// before `return count;` reads the counter. Without the wrap, the
+// outer dtor would run after the return value is evaluated (the
+// standard order) and its +100 effect would be invisible.
 
 struct Tracker {
     int* counter;
@@ -12,19 +17,21 @@ struct Tracker {
 int main() {
     int count = 0;
     int* p = &count;
-    Tracker outer;
-    outer.counter = p;
-    outer.weight = 100;
-    int i = 0;
-    while (i < 3) {
-        Tracker inner;
-        inner.counter = p;
-        inner.weight = 1;
-        if (i == 1) break;
-        i = i + 1;
+    {
+        Tracker outer;
+        outer.counter = p;
+        outer.weight = 100;
+        int i = 0;
+        while (i < 3) {
+            Tracker inner;
+            inner.counter = p;
+            inner.weight = 1;
+            if (i == 1) break;
+            i = i + 1;
+        }
+        // i=0: inner dtor'd at end of body (+1), i becomes 1
+        // i=1: break, body Block runs cleanup, inner dtor'd (+1)
+        // scope exits: outer dtor'd (+100)
     }
-    // i=0: inner dtor'd at end of body (+1), i becomes 1
-    // i=1: break, inner dtor'd inline (+1)
-    // function returns: outer dtor'd (+100)
     return count;
 }

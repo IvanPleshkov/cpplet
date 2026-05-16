@@ -19,8 +19,15 @@ struct Frame {
     std::unordered_map<const Variable*, Value> env;
 };
 
-enum class FlowStatus { Normal, Returned, Broken, Continued };
-struct FlowResult { FlowStatus status = FlowStatus::Normal; Value value; };
+enum class FlowStatus { Normal, Returned, Broken, Continued, Goto };
+struct FlowResult {
+    FlowStatus status = FlowStatus::Normal;
+    Value value;
+    // Set when status == Goto. The interpreter's Block evaluator
+    // searches its children for a matching `IrKind::Label`; on miss
+    // the Goto status propagates up to the next enclosing Block.
+    std::string_view label_name;
+};
 
 bool to_bool(const Value& v) {
     if (auto* b = std::get_if<bool>(&v.payload))         return *b;
@@ -329,6 +336,11 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
     FlowResult r = run_stmt(*fn.body);
     frames_.pop_back();
     if (r.status == FlowStatus::Returned) return r.value;
+    if (r.status == FlowStatus::Goto) {
+        throw std::runtime_error("tree-interp: function '"
+            + std::string(fn.name) + "' returned via unresolved goto label '"
+            + std::string(r.label_name) + "'");
+    }
     return default_value(fn.return_type, this);
 }
 
@@ -869,13 +881,50 @@ void Interpreter::run_complete_destruction(Value* cell) {
 
 FlowResult Interpreter::run_stmt(const IrNode& n) {
     switch (n.kind) {
-        case IrKind::Block:
-            for (const auto& c : n.children) {
-                if (!c) continue;
-                FlowResult r = run_stmt(*c);
-                if (r.status != FlowStatus::Normal) return r;
+        case IrKind::Block: {
+            FlowResult r;
+            std::size_t i = 0;
+            while (i < n.children.size()) {
+                const auto& c = n.children[i];
+                if (!c) { ++i; continue; }
+                r = run_stmt(*c);
+                if (r.status == FlowStatus::Goto) {
+                    // Forward or backward jump WITHIN this block:
+                    // search children for a matching Label and resume
+                    // there. Cleanup does NOT fire on intra-block
+                    // jumps — the locals stay in scope. Cross-block
+                    // jumps fall through to the cleanup-on-bail path
+                    // below.
+                    std::size_t target = static_cast<std::size_t>(-1);
+                    for (std::size_t j = 0; j < n.children.size(); ++j) {
+                        if (n.children[j]
+                            && n.children[j]->kind == IrKind::Label
+                            && n.children[j]->label_name == r.label_name) {
+                            target = j;
+                            break;
+                        }
+                    }
+                    if (target != static_cast<std::size_t>(-1)) {
+                        r = FlowResult{};
+                        i = target;
+                        continue;
+                    }
+                    break;  // propagate up, cleanup below
+                }
+                if (r.status != FlowStatus::Normal) break;
+                ++i;
             }
-            return {};
+            // Scope-exit cleanup runs on EVERY exit path so RAII
+            // unwinding is uniform across flow statuses (Normal,
+            // Returned, Broken, Continued, Goto — and Throw once
+            // it lands). Dtor calls in v1 are flow-status-neutral,
+            // so we ignore whatever their `run_stmt` yields and let
+            // the original `r` propagate unchanged.
+            for (const auto& c : n.cleanup) {
+                if (c) run_stmt(*c);
+            }
+            return r;
+        }
         case IrKind::ExprStmt:
             if (!n.children.empty() && n.children[0]) rvalue(*n.children[0]);
             return {};
@@ -909,7 +958,8 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             while (to_bool(rvalue(*n.children[0]))) {
                 FlowResult r = run_stmt(*n.children[1]);
                 if (r.status == FlowStatus::Returned) return r;
-                if (r.status == FlowStatus::Broken) break;
+                if (r.status == FlowStatus::Goto)     return r;
+                if (r.status == FlowStatus::Broken)   break;
                 // Continued (or Normal) — just iterate again.
             }
             return {};
@@ -921,7 +971,8 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             while (to_bool(rvalue(*n.children[1]))) {
                 r = run_stmt(*n.children[3]);
                 if (r.status == FlowStatus::Returned) return r;
-                if (r.status == FlowStatus::Broken) break;
+                if (r.status == FlowStatus::Goto)     return r;
+                if (r.status == FlowStatus::Broken)   break;
                 // Continued falls through to the step — `continue` in
                 // a for-loop still runs the step before re-testing.
                 rvalue(*n.children[2]);
@@ -933,6 +984,21 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
         }
         case IrKind::Continue: {
             FlowResult r; r.status = FlowStatus::Continued; return r;
+        }
+        case IrKind::Goto: {
+            FlowResult r;
+            r.status = FlowStatus::Goto;
+            r.label_name = n.label_name;
+            return r;
+        }
+        case IrKind::Label: {
+            // The label itself is a marker the enclosing Block targets
+            // when routing a Goto. Executing the node just runs the
+            // wrapped statement, if any.
+            if (!n.children.empty() && n.children[0]) {
+                return run_stmt(*n.children[0]);
+            }
+            return {};
         }
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit in statement: ")

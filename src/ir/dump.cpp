@@ -78,6 +78,8 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::Return:         return "Return";
         case IrKind::Break:          return "Break";
         case IrKind::Continue:       return "Continue";
+        case IrKind::Goto:           return "Goto";
+        case IrKind::Label:          return "Label";
         case IrKind::ExprStmt:       return "ExprStmt";
         case IrKind::VarDecl:        return "VarDecl";
         case IrKind::Placeholder:    return "Placeholder";
@@ -202,6 +204,11 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             if (n.var_ref) out << ' ' << n.var_ref->name;
             else           out << " ?";
             break;
+        case IrKind::Goto:
+        case IrKind::Label:
+            if (!n.label_name.empty()) out << ' ' << n.label_name;
+            else                       out << " ?";
+            break;
         case IrKind::Placeholder:
             // Reason quoted to survive whitespace; AST back-pointer's
             // source location appears as `@line:col`.
@@ -214,7 +221,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             break;
     }
 
-    if (n.children.empty()) {
+    if (n.children.empty() && n.cleanup.empty()) {
         out << ')';
         return;
     }
@@ -226,7 +233,21 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             indent_to(out, indent + 2);
             out << "(null)";
         }
-        if (i + 1 < n.children.size()) out << '\n';
+        if (i + 1 < n.children.size() || !n.cleanup.empty()) out << '\n';
+    }
+    if (!n.cleanup.empty()) {
+        indent_to(out, indent + 2);
+        out << "(Cleanup\n";
+        for (std::size_t i = 0; i < n.cleanup.size(); ++i) {
+            if (n.cleanup[i]) {
+                dump_node(out, *n.cleanup[i], indent + 4);
+            } else {
+                indent_to(out, indent + 4);
+                out << "(null)";
+            }
+            if (i + 1 < n.cleanup.size()) out << '\n';
+        }
+        out << ')';
     }
     out << ')';
 }

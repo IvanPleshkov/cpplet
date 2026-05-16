@@ -1020,7 +1020,6 @@ private:
             seed_param_var_map(*job.fn, fn_ast);
             current_scope_ = st_.scope_for(&fn_ast);
             block_locals_.clear();
-            loop_frames_.clear();
             temp_counter_ = 0;
             job.fn->body = lower_stmt(*body_ast);
         }
@@ -1213,6 +1212,8 @@ private:
             case NodeKind::ReturnStmt:   out = lower_return(n); break;
             case NodeKind::BreakStmt:    out = lower_break(n); break;
             case NodeKind::ContinueStmt: out = lower_continue(n); break;
+            case NodeKind::GotoStmt:     out = lower_goto(n); break;
+            case NodeKind::LabelStmt:    out = lower_label(n); break;
             case NodeKind::ExprStmt:     out = lower_expr_stmt(n); break;
             case NodeKind::VarDecl:      out = lower_var_decl(n); break;
             case NodeKind::StructuredBindingDecl:
@@ -1231,15 +1232,16 @@ private:
         for (const auto& c : n.children) {
             if (c) out->children.push_back(lower_stmt(*c));
         }
-        // Scope-exit dtor calls — reverse declaration order. These are
-        // appended as additional Block children: the existing `Block`
-        // interp loop bails on any non-Normal flow, so cleanup tails
-        // run only when the body completed normally. Early exits
-        // (`return`) emit their own cleanup inline before the jump.
+        // Scope-exit dtor calls — reverse declaration order. Lives in
+        // `cleanup`, not in `children`: the interpreter's Block evaluator
+        // runs `cleanup` on every exit path (normal completion, Return,
+        // Break, Continue — and Throw / Goto once those land) so RAII
+        // unwinding is uniform across flow statuses without each jump
+        // needing to inline its own cleanup sequence.
         auto& locals = block_locals_.back();
         for (auto it = locals.rbegin(); it != locals.rend(); ++it) {
             if (auto dtor = emit_local_dtor_call(*it, n)) {
-                out->children.push_back(std::move(dtor));
+                out->cleanup.push_back(std::move(dtor));
             }
         }
         block_locals_.pop_back();
@@ -1261,12 +1263,7 @@ private:
         if (n.children.size() < 2) return placeholder(n, "while missing parts");
         auto out = make_node(IrKind::While, n);
         out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
-        // Boundary is the block_locals_ depth BEFORE the body's Block
-        // pushes its frame. Break/continue inside dtor frames at
-        // `loop_frames_.back()` and above.
-        loop_frames_.push_back(block_locals_.size());
         out->children.push_back(lower_stmt(*n.children[1]));
-        loop_frames_.pop_back();
         return out;
     }
 
@@ -1287,57 +1284,70 @@ private:
         }
         for_node->children.push_back(to_rvalue(lower_expr(*cond_expr)));
         for_node->children.push_back(to_rvalue(lower_expr(*n.children[2])));
-        // Loop boundary sits ABOVE the for-init frame so `break`/
-        // `continue` inside the body don't dtor the init local —
-        // that fires when the For exits.
-        loop_frames_.push_back(block_locals_.size());
         for_node->children.push_back(lower_stmt(*n.children[3]));
-        loop_frames_.pop_back();
 
         auto& init_frame = block_locals_.back();
         if (init_frame.empty()) {
             block_locals_.pop_back();
             return for_node;
         }
+        // Wrap-Block scopes the for-init local to the for-statement.
+        // The dtor goes into the wrap's `cleanup`, so it fires whether
+        // the For exits normally, via break, or propagates Return out.
         auto wrap = make_node(IrKind::Block, n);
         wrap->children.push_back(std::move(for_node));
         for (auto it = init_frame.rbegin(); it != init_frame.rend(); ++it) {
             if (auto dtor = emit_local_dtor_call(*it, n)) {
-                wrap->children.push_back(std::move(dtor));
+                wrap->cleanup.push_back(std::move(dtor));
             }
         }
         block_locals_.pop_back();
         return wrap;
     }
 
-    // Break / continue: dtor every live local inside the current
-    // loop body, then jump. Locals declared OUTSIDE the loop are
-    // left alive — the loop's enclosing scope handles them when it
-    // unwinds in turn (or doesn't, if the function continues past
-    // the loop). `goto`-style cross-scope jumps aren't supported.
+    // Break / continue / return jump nodes are emitted bare. RAII
+    // cleanup for any frames they unwind through is handled at
+    // runtime: each Block on the propagation path runs its own
+    // `cleanup` before passing the flow status up. The lowerer no
+    // longer needs to know which frames a jump traverses.
     IrNodePtr lower_break(const Node& n) {
-        return wrap_with_loop_exit_cleanup(make_node(IrKind::Break, n), n);
+        return make_node(IrKind::Break, n);
     }
 
     IrNodePtr lower_continue(const Node& n) {
-        return wrap_with_loop_exit_cleanup(make_node(IrKind::Continue, n), n);
+        return make_node(IrKind::Continue, n);
     }
 
-    IrNodePtr wrap_with_loop_exit_cleanup(IrNodePtr jump, const Node& src) {
-        if (loop_frames_.empty()) return jump;          // not in a loop
-        const std::size_t boundary = loop_frames_.back();
-        if (block_locals_.size() <= boundary) return jump;
-        auto wrap = make_node(IrKind::Block, src);
-        for (std::size_t f = block_locals_.size(); f > boundary; --f) {
-            auto& frame = block_locals_[f - 1];
-            for (auto it = frame.rbegin(); it != frame.rend(); ++it) {
-                if (auto dtor = emit_local_dtor_call(*it, src)) {
-                    wrap->children.push_back(std::move(dtor));
-                }
-            }
+    // `goto LABEL ;` → IrKind::Goto with `label_name` set. The AST
+    // shape is `GotoStmt(NameRef LABEL)`. If the label child is
+    // missing or shaped wrong we still emit a Goto with an empty
+    // label name — the interpreter never matches it and propagates
+    // out of every Block, terminating evaluation with a clean
+    // "label not found" diagnostic at the top.
+    IrNodePtr lower_goto(const Node& n) {
+        auto out = make_node(IrKind::Goto, n);
+        if (!n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef) {
+            out->label_name = n.children[0]->text;
         }
-        wrap->children.push_back(std::move(jump));
-        return wrap;
+        return out;
+    }
+
+    // `LABEL: stmt` → IrKind::Label with `label_name` set and the
+    // wrapped statement as its child. AST shape is
+    // `LabelStmt(NameRef LABEL, Stmt body)`. Executing the Label at
+    // runtime simply runs `body`; the label itself is a marker the
+    // enclosing Block targets when dispatching a Goto.
+    IrNodePtr lower_label(const Node& n) {
+        auto out = make_node(IrKind::Label, n);
+        if (!n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef) {
+            out->label_name = n.children[0]->text;
+        }
+        if (n.children.size() >= 2 && n.children[1]) {
+            out->children.push_back(lower_stmt(*n.children[1]));
+        }
+        return out;
     }
 
     IrNodePtr lower_for_init(const Node& n) {
@@ -1347,17 +1357,14 @@ private:
     }
 
     IrNodePtr lower_return(const Node& n) {
-        // Snapshot frame sizes BEFORE lowering the return expression.
-        // Materialisation of class prvalues inside the expression
-        // registers their temps with `block_locals_`; those temps
-        // shouldn't appear in this return's cleanup tail (their dtor
-        // would run before the expr that initialises them). They
-        // simply leak past the return — same liberty we took at the
-        // function-scope level, accepted for V1.
-        std::vector<std::size_t> frame_sizes;
-        frame_sizes.reserve(block_locals_.size());
-        for (const auto& f : block_locals_) frame_sizes.push_back(f.size());
-
+        // Bare Return node. Cleanup for every live local on the way
+        // out fires automatically: each enclosing Block runs its
+        // `cleanup` when this Return's Returned-flow propagates past
+        // it. Any temps materialised by the return expression sit in
+        // the immediately-enclosing Block's frame and so destruct
+        // *after* the Return value has been evaluated — the correct
+        // order, since the dtor must observe the temp's constructed
+        // state.
         auto out = make_node(IrKind::Return, n);
         if (!n.children.empty() && n.children[0]) {
             auto expr = lower_expr(*n.children[0]);
@@ -1372,27 +1379,7 @@ private:
                 out->children.push_back(to_rvalue(std::move(expr)));
             }
         }
-        // Early exit: dtor every live local on the way out, innermost
-        // scope first, reverse declaration order within each. We
-        // walk only up to the per-frame snapshot — anything added
-        // since (materialised temps) is outside this return's cleanup.
-        bool any_live = false;
-        for (std::size_t lim : frame_sizes) {
-            if (lim > 0) { any_live = true; break; }
-        }
-        if (!any_live) return out;
-        auto wrap = make_node(IrKind::Block, n);
-        for (std::size_t f = frame_sizes.size(); f > 0; --f) {
-            const std::size_t lim = frame_sizes[f - 1];
-            const auto& frame = block_locals_[f - 1];
-            for (std::size_t i = lim; i > 0; --i) {
-                if (auto dtor = emit_local_dtor_call(frame[i - 1], n)) {
-                    wrap->children.push_back(std::move(dtor));
-                }
-            }
-        }
-        wrap->children.push_back(std::move(out));
-        return wrap;
+        return out;
     }
 
     // Build the complete destruction sequence for a class-typed
@@ -2704,15 +2691,6 @@ private:
     // frame. `lower_return` walks the whole stack innermost-first to
     // emit dtor calls for every live local before the actual return.
     std::vector<std::vector<Variable*>> block_locals_;
-
-    // Parallel stack of "loop boundaries" — `block_locals_.size()`
-    // captured the moment a loop body started lowering. Used by
-    // `lower_break` / `lower_continue` to dtor only the frames sitting
-    // inside the current loop body (everything from `loop_frames_.back()`
-    // up to and including the top), leaving outer scopes untouched —
-    // those get cleaned by the loop's own end-of-block / Return
-    // cleanup once flow propagates that far.
-    std::vector<std::size_t> loop_frames_;
 
     // Bumped each time `make_materialize` synthesises a temp Variable.
     // Per-function counter so temp names like `__tmp_3` are unique

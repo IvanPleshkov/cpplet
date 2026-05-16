@@ -205,6 +205,19 @@ enum class IrKind {
     Continue,        // children: [] — same shape as Break, propagates
                      // `Continued` flow to the loop, which resumes at
                      // the loop-step / re-test.
+    Goto,            // children: []; payload: `label_name`. Returns
+                     // `FlowStatus::Goto` carrying the target label.
+                     // Each enclosing Block scans its children for a
+                     // matching `Label`; on miss the status propagates
+                     // up — every Block on the way out runs its own
+                     // `cleanup` so RAII unwinding is uniform with
+                     // return/break/continue.
+    Label,           // children: [body_stmt?]; payload: `label_name`.
+                     // A marker the Block evaluator targets when
+                     // dispatching a Goto. Executing the node simply
+                     // runs the wrapped statement (the parser wraps
+                     // the statement following `Label:` into the
+                     // LabelStmt's second child).
     ExprStmt,        // children: [expr]
     VarDecl,         // children: [(init?)], payload: var_ref
 
@@ -239,6 +252,16 @@ struct IrNode {
     const ::Node* ast_back = nullptr;
     std::vector<IrNodePtr> children;
 
+    // Scope-exit destructor calls for a `Block` (and for the synthetic
+    // wrap-Block that `lower_for` builds around for-init). Populated by
+    // the lowerer in reverse-construction order: index 0 fires first.
+    // The interpreter runs `cleanup` on *every* exit from the Block —
+    // normal completion, Return, Break, Continue, (and Throw / Goto
+    // once those land) — so RAII unwinding is uniform across all flow
+    // statuses. Empty for Block-like IR that owns no class-typed
+    // locals.
+    std::vector<IrNodePtr> cleanup;
+
     // ----- Per-kind payloads -----
     std::int64_t  int_value = 0;          // IntConst
     double        float_value = 0.0;      // FloatConst
@@ -251,6 +274,7 @@ struct IrNode {
     BinOp         bin_op = BinOp::Add;    // BinaryOp
     UnOp          un_op = UnOp::Neg;      // UnaryOp
     std::string_view placeholder_reason;  // Placeholder
+    std::string_view label_name;          // Goto, Label
 };
 
 // =============================================================================

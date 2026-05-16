@@ -1,0 +1,13 @@
+// Backward goto simulates a hand-rolled loop. Sum 0+1+2 = 3.
+
+int main() {
+    int sum = 0;
+    int i = 0;
+loop:
+    if (i >= 3) goto out;
+    sum = sum + i;
+    i = i + 1;
+    goto loop;
+out:
+    return sum;
+}

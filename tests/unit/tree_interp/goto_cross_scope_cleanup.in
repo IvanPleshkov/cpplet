@@ -1,0 +1,30 @@
+// Goto out of an inner block to a label in the enclosing block must
+// run the inner block's RAII cleanup as the Goto-flow propagates
+// past it — same machinery the unified-cleanup model uses for
+// return/break/continue. Without it, `inner`'s dtor would never
+// fire and `count` would stay 0.
+
+struct Tracker {
+    int* counter;
+    int weight;
+    ~Tracker() { *counter = *counter + weight; }
+};
+
+int main() {
+    int count = 0;
+    int* p = &count;
+    {
+        Tracker outer;
+        outer.counter = p;
+        outer.weight = 10;
+        {
+            Tracker inner;
+            inner.counter = p;
+            inner.weight = 1;
+            goto done;        // jumps out of inner block; inner dtor must fire
+        }
+        // unreachable: outer's dtor fires on inner-block exit (+10)
+    }
+done:
+    return count;             // inner +1, outer +10 → 11
+}
