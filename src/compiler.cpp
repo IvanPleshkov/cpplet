@@ -638,6 +638,12 @@ int Compiler::dump_resolved_ast() {
     // Declaration on the inner ReflectionExpr.
     semantics::fold_reflection_operator(*root, st);
     semantics::fold_splicer(*root, st);
+    // Splicer rewrites can introduce new `QualifiedName(NameRef,
+    // …)` shapes from `[: ^^ns :]::member` and add bare NameRefs
+    // that previously sat behind a `SpliceExpr` shell. Re-run
+    // `mark_dependent_names` so those names get `resolved_decl`
+    // pinned. Idempotent on already-resolved NameRefs.
+    mark_dependent_names(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_);
     InstanceRegistry registry;
     // On-demand instantiation from the picker may add entries to
@@ -713,6 +719,12 @@ int Compiler::dump_instantiations() {
     // Declaration on the inner ReflectionExpr.
     semantics::fold_reflection_operator(*root, st);
     semantics::fold_splicer(*root, st);
+    // Splicer rewrites can introduce new `QualifiedName(NameRef,
+    // …)` shapes from `[: ^^ns :]::member` and add bare NameRefs
+    // that previously sat behind a `SpliceExpr` shell. Re-run
+    // `mark_dependent_names` so those names get `resolved_decl`
+    // pinned. Idempotent on already-resolved NameRefs.
+    mark_dependent_names(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
@@ -791,6 +803,12 @@ int Compiler::dump_instance_symbols() {
     // Declaration on the inner ReflectionExpr.
     semantics::fold_reflection_operator(*root, st);
     semantics::fold_splicer(*root, st);
+    // Splicer rewrites can introduce new `QualifiedName(NameRef,
+    // …)` shapes from `[: ^^ns :]::member` and add bare NameRefs
+    // that previously sat behind a `SpliceExpr` shell. Re-run
+    // `mark_dependent_names` so those names get `resolved_decl`
+    // pinned. Idempotent on already-resolved NameRefs.
+    mark_dependent_names(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
@@ -875,6 +893,7 @@ int Compiler::dump_tree_ir() {
     t("mark_dependent_names", [&] { mark_dependent_names(st, *root); });
     t("fold_reflection_operator", [&] { semantics::fold_reflection_operator(*root, st); });
     t("fold_splicer", [&] { semantics::fold_splicer(*root, st); });
+    t("mark_dependent_names#splice", [&] { mark_dependent_names(st, *root); });
     t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_); });
 
     InstanceRegistry registry;
@@ -972,6 +991,12 @@ int Compiler::execute() {
     // Declaration on the inner ReflectionExpr.
     semantics::fold_reflection_operator(*root, st);
     semantics::fold_splicer(*root, st);
+    // Splicer rewrites can introduce new `QualifiedName(NameRef,
+    // …)` shapes from `[: ^^ns :]::member` and add bare NameRefs
+    // that previously sat behind a `SpliceExpr` shell. Re-run
+    // `mark_dependent_names` so those names get `resolved_decl`
+    // pinned. Idempotent on already-resolved NameRefs.
+    mark_dependent_names(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;

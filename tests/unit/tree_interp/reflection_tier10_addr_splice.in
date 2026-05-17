@@ -1,0 +1,13 @@
+// C1 reflection Tier 10 — address-of splicer.
+//
+// `& [: ^^x :]` reflects an entity and takes its address. cpplet
+// gets this for free: the existing unary-prefix `&` rule accepts
+// `SpliceExpr` operands (via `is_expr_kind`), and after
+// `fold_splicer` rewrites the splicer to a NameRef-of-entity,
+// the lowerer sees a familiar `&NameRef` shape.
+
+int main() {
+    int x = 42;
+    int* p = & [: ^^x :];
+    return *p;
+}

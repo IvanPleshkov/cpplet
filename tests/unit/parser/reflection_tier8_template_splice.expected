@@ -1,0 +1,26 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef value)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef unbox)
+    (ParamList
+      (ParamDecl
+        (TemplateId
+          (NameRef Box)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (MemberAccess .
+          (NameRef b)
+          (NameRef value))))))

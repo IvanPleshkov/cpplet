@@ -27,7 +27,13 @@ class TemplateIdTypedRule : public Rule {
 public:
     std::string_view name() const override { return "template-id-typed"; }
     bool accepts_first_kind(NodeKind k) const override {
-        return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+        return k == NodeKind::NameRef
+            || k == NodeKind::QualifiedName
+            // C++26 reflection: `template [: r :] <args>` — splicer
+            // standing in for the template name. `fold_splicer`
+            // rewrites the inner SpliceExpr to a NameRef-of-template
+            // later, leaving the TemplateId's head looking normal.
+            || k == NodeKind::SpliceExpr;
     }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Less; }
@@ -36,7 +42,8 @@ public:
         const Node* lt = peek(p, i, 1);
         if (!nm) return {};
         if (nm->kind != NodeKind::NameRef
-            && nm->kind != NodeKind::QualifiedName) return {};
+            && nm->kind != NodeKind::QualifiedName
+            && nm->kind != NodeKind::SpliceExpr) return {};
         if (!is_punct(lt, PunctuatorId::Less)) return {};
 
         // Find the matching close. We treat `>>` as TWO `>` tokens
@@ -177,7 +184,30 @@ public:
         }
 
         auto rep = fresh(NodeKind::TemplateId, *nm, *peek(p, gt_idx));
-        rep->children.push_back(std::move(p.children[i]));
+        // C++26 reflection splicer at the template-name head: if the
+        // SpliceExpr wraps `^^X` (a `ReflectionExpr` whose operand
+        // is a NameRef), collapse it to a fresh NameRef carrying
+        // the same text. Keeps the downstream `TemplateId(NameRef,
+        // ArgList)` shape uniform with user-written `X<args>`, so
+        // var-decl / lookup / instantiator don't need a separate
+        // splicer-aware path. The real Declaration binding flows
+        // through `mark_dependent_names` over this NameRef like any
+        // other.
+        NodePtr head = std::move(p.children[i]);
+        if (head && head->kind == NodeKind::SpliceExpr
+            && !head->children.empty()
+            && head->children[0]->kind == NodeKind::ReflectionExpr
+            && !head->children[0]->children.empty()
+            && head->children[0]->children[0]->kind == NodeKind::NameRef) {
+            const Node& inner = *head->children[0]->children[0];
+            auto nr = std::make_unique<Node>();
+            nr->kind = NodeKind::NameRef;
+            nr->text = inner.text;
+            nr->start_loc = head->start_loc;
+            nr->end_loc = head->end_loc;
+            head = std::move(nr);
+        }
+        rep->children.push_back(std::move(head));
         // Find the last alive arg slot for the source-loc end of the
         // TemplateArgList. `gt_idx - 1` may land on a tombstone left
         // behind by a prior firing (e.g. `int *` → PointerType leaves

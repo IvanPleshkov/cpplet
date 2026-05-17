@@ -72,6 +72,32 @@ public:
     }
 };
 
+// `template [: r :] <args>` — template-name splicer per
+// [expr.splice]. The `template` keyword disambiguates the name
+// position; downstream `template-id-typed` doesn't need the
+// hint (it already accepts SpliceExpr as a head). Strip it the
+// same way `typename-splice` does for type position.
+class TemplateSpliceRule : public Rule {
+public:
+    std::string_view name() const override { return "template-splice"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId k) const override {
+        return k == KeywordId::Template;
+    }
+    std::size_t lookforward() const override { return 2; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* kw = peek(p, i);
+        const Node* spl = peek(p, i, 1);
+        if (!is_kw(kw, KeywordId::Template)) return {};
+        if (!spl || spl->kind != NodeKind::SpliceExpr) return {};
+        RuleResult result;
+        result.consumed = 2;
+        result.replacement = std::move(
+            p.children[index_alive_offset(p, i, 1)]);
+        return result;
+    }
+};
+
 }  // namespace
 
 RulePtr make_splice_expr_rule() {
@@ -80,4 +106,8 @@ RulePtr make_splice_expr_rule() {
 
 RulePtr make_typename_splice_rule() {
     return std::make_unique<TypenameSpliceRule>();
+}
+
+RulePtr make_template_splice_rule() {
+    return std::make_unique<TemplateSpliceRule>();
 }

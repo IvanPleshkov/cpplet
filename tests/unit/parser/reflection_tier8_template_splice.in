@@ -1,0 +1,16 @@
+// C1 reflection Tier 8 — parser-level verification of
+// `template [: ^^Tmpl :] <args>`. The splicer at the template
+// name position should produce a `TemplateId` whose head is the
+// reflected template's NameRef (cpplet's `template-id-typed`
+// rule folds the inner `^^Box` to a fresh NameRef during the
+// TemplateId formation; see plan/reflection.md Tier 8).
+//
+// Runtime-side validation defers — `Box<int>` as a runtime
+// variable type hits a pre-existing instantiation gap in cpplet
+// unrelated to reflection.
+
+template<class T> struct Box { T value; };
+
+int unbox(template [: ^^Box :] <int> b) {
+    return b.value;
+}

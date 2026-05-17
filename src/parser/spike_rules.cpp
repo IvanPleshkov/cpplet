@@ -86,6 +86,19 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_cast_unary_ambig_rule());
     rules.push_back(make_cast_builtin_rule());
     rules.push_back(make_named_cast_rule());
+    // C++26 reflection rules — must run BEFORE the template-id
+    // rules so SpliceExpr is in place when `template-id-typed`
+    // checks for valid heads. Without this ordering the parser
+    // fires template-id-typed on raw `[: ^^X :] < args >`
+    // tokens, fails (no NameRef / SpliceExpr head yet), and the
+    // driver's restart logic doesn't re-wake it after deeply-
+    // nested splicer formation. Reflection-expr first (produces
+    // the ReflectionExpr that splice-expr consumes), then the
+    // splicer variants.
+    rules.push_back(make_reflection_expr_rule());
+    rules.push_back(make_splice_expr_rule());
+    rules.push_back(make_typename_splice_rule());
+    rules.push_back(make_template_splice_rule());
     // Template-id rules MUST run before `binary-op`: otherwise
     // `vector < int` is folded into `BinaryOp(<, vector, int)` and
     // `vector<int>` becomes unrecoverable. The typed variant fires
@@ -158,21 +171,9 @@ std::vector<RulePtr> spike_rules() {
     // paren-expr so the inner has already been lifted when it's an
     // expression.
     rules.push_back(make_sizeof_rule());
-    // `^^operand` — C++26 reflection operator. Tier-0 of C1 in
-    // `plan/reflection.md`. Lexer gates `^^` on `-std=c++26`, so
-    // this rule only sees a CatEars punctuator under that mode.
-    // Sits in the unary-prefix tier next to `sizeof` since both
-    // are `keyword-/punct-then-operand` shapes.
-    rules.push_back(make_reflection_expr_rule());
-    // `[: expr :]` — C++26 reflection splicer. Sits next to
-    // `reflection-expr`; the lexer emits `LeftSplice` / `RightSplice`
-    // tokens only under -std=c++26 so this rule never fires in
-    // c++23 mode.
-    rules.push_back(make_splice_expr_rule());
-    // `typename [: r :]` — strip the disambiguation `typename`
-    // keyword in front of an already-formed SpliceExpr. Must fire
-    // AFTER `splice-expr` so the inner pair already collapsed.
-    rules.push_back(make_typename_splice_rule());
+    // `^^operand` is registered at higher priority above (before
+    // `template-id-typed`) so splicer formation reaches
+    // `template-id-typed` before it scans.
     // `noexcept(expr)` / `typeid(expr-or-Type)` follow the same
     // keyword-+-paren-wrapper shape; cluster them with sizeof.
     rules.push_back(make_noexcept_expr_rule());

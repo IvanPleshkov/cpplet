@@ -58,6 +58,7 @@ RulePtr make_sizeof_rule();
 RulePtr make_reflection_expr_rule();
 RulePtr make_splice_expr_rule();
 RulePtr make_typename_splice_rule();
+RulePtr make_template_splice_rule();
 RulePtr make_noexcept_expr_rule();
 RulePtr make_typeid_expr_rule();
 RulePtr make_decltype_expr_rule();

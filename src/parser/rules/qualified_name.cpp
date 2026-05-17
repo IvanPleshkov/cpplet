@@ -14,7 +14,13 @@ class QualifiedNameRule : public Rule {
 public:
     std::string_view name() const override { return "qualified-name"; }
     bool accepts_first_kind(NodeKind k) const override {
-        return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+        return k == NodeKind::NameRef
+            || k == NodeKind::QualifiedName
+            // C++26 reflection: `[: r :]::member` — splicer at the
+            // head of a nested-name-specifier. `fold_splicer`
+            // rewrites the inner SpliceExpr to a NameRef-of-entity
+            // later, leaving the QualifiedName shape intact.
+            || k == NodeKind::SpliceExpr;
     }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::ScopeResolution; }
@@ -25,7 +31,8 @@ public:
         const Node* rhs = peek(p, i, 2);
         if (!lhs) return {};
         if (lhs->kind != NodeKind::NameRef
-            && lhs->kind != NodeKind::QualifiedName) return {};
+            && lhs->kind != NodeKind::QualifiedName
+            && lhs->kind != NodeKind::SpliceExpr) return {};
         if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
         if (!rhs || rhs->kind != NodeKind::NameRef) return {};
 
