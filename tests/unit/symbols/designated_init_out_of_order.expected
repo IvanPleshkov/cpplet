@@ -8,4 +8,3 @@
     (Scope Function
       (Scope Block
         (Decl Variable p)))))
-<unknown>:8:34: error: designated initializer for 'y' is out of declaration order

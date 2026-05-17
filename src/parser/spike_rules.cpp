@@ -222,6 +222,13 @@ std::vector<RulePtr> spike_rules() {
     // var-decl sees the residue (just a `T x [= init] ;` shape) after
     // each split.
     rules.push_back(make_multi_decl_rule());
+    // Elaborated-type-specifier `(struct|class|union) Name` collapses
+    // to just `Name` in type-position contexts. Must run BEFORE
+    // `var-decl` so that `struct Foo a = …;` sees `Foo` as a single
+    // type slot. Class definitions (`struct Foo { … };`) keep
+    // priority via `class-decl` which runs even earlier in the rule
+    // table.
+    rules.push_back(make_elaborated_type_spec_rule());
     rules.push_back(make_var_decl_rule());
     // `structured-binding-decl` recognises `auto [a, b, …] = init ;`.
     // Must run after `var-decl` won't trip on `auto = init ;` shapes

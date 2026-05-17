@@ -120,6 +120,7 @@ RulePtr make_throw_expr_rule();
 RulePtr make_pack_expansion_rule();
 RulePtr make_fold_expr_rule();
 RulePtr make_enum_decl_rule();
+RulePtr make_elaborated_type_spec_rule();
 RulePtr make_namespace_decl_rule();
 RulePtr make_co_await_rule();
 RulePtr make_co_yield_rule();

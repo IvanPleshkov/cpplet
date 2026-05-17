@@ -1,0 +1,38 @@
+// C99 and gcc/clang's `-fpermissive` mode accept designated
+// initializers in any order, and C cppreference examples lean on
+// that — so cpplet drops the strict-order error and re-orders
+// internally by field name. This test mixes:
+//
+//   * Out-of-order designators on a plain aggregate (`Coord`).
+//   * `struct Foo` elaborated-type-specifier in a VarDecl
+//     (C-style spelling — the `struct` keyword is purely redundant
+//     in C++ once the type is in scope).
+//   * A skip pattern: only some designators present; missing ones
+//     get value-init.
+//   * Repeated probes against the same struct so a single buggy
+//     re-order pattern would show up across all three sums.
+
+struct Coord {
+    int x;
+    int y;
+    int z;
+    int w;
+};
+
+int main() {
+    // Out of order: y, w, x, z.
+    Coord a = {.y = 200, .w = 4000, .x = 10, .z = 30};
+
+    // Elaborated-type-specifier + sparse: only x and w.
+    struct Coord b = {.w = 7000, .x = 50};
+
+    // Repeated-prefix style: x and y only, in reverse order. The
+    // value-init for z/w must zero them; otherwise the sum below
+    // would carry garbage.
+    Coord c = {.y = 800, .x = 90};
+
+    int sum_a = a.x + a.y + a.z + a.w;   // 10 + 200 + 30 + 4000 = 4240
+    int sum_b = b.x + b.y + b.z + b.w;   // 50 +  0 +  0 + 7000 = 7050
+    int sum_c = c.x + c.y + c.z + c.w;   // 90 + 800 +  0 +    0 =  890
+    return sum_a + sum_b + sum_c;        // 12180
+}

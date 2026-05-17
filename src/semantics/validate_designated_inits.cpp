@@ -107,27 +107,25 @@ void validate_init_list(const Node& init_list, const Node& target_type,
         return;
     }
 
-    std::size_t prev_index = 0;
-    bool seen_any = false;
+    // Only the "name must exist" check survives here. The standard
+    // ([dcl.init.aggr]/3.5) requires designators to appear in
+    // declaration order in C++, but cpplet's IR lowering pass already
+    // re-orders by name when assembling the `Construct` node, so the
+    // strict-order rule has no semantic effect downstream. Many C
+    // headers and cppreference C-style examples spell designators in
+    // arbitrary order; rejecting them is needless friction. The C
+    // standard ([6.7.10]) and gcc/clang in `-fpermissive` mode accept
+    // arbitrary order, and so do we.
     for (const auto& c : init_list.children) {
         if (!c || c->kind != NodeKind::DesignatedInit) continue;
         if (c->children.empty()) continue;
         const Node& nm = *c->children[0];
         if (nm.kind != NodeKind::NameRef) continue;
-        const std::size_t idx = field_index_of(*class_decl, nm.text);
-        if (idx == SIZE_MAX) {
+        if (field_index_of(*class_decl, nm.text) == SIZE_MAX) {
             diag.error(loc_of(nm),
                 "no member named '" + std::string(nm.text)
                 + "' in '" + std::string(class_decl->name) + "'");
-            continue;
         }
-        if (seen_any && idx < prev_index) {
-            diag.error(loc_of(nm),
-                "designated initializer for '" + std::string(nm.text)
-                + "' is out of declaration order");
-        }
-        prev_index = idx;
-        seen_any = true;
     }
 }
 
