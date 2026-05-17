@@ -1,0 +1,23 @@
+// C1 reflection Tier 7 — type-id splicing.
+//
+// `typename [: ^^Foo :] f;` reflects a class type and splices it
+// back into a type-id slot. cpplet's `typename-splice` parser
+// rule strips the `typename` keyword in front of an already-
+// formed `SpliceExpr`; `fold_splicer` then replaces the splicer
+// with a deep-copy of the reflected operand (a NameRef-of-Foo).
+//
+// Covers two type-id positions: function return type and local
+// variable declaration. Both produce the same value at runtime.
+
+struct Foo { int v; };
+
+typename [: ^^Foo :] make(int v) {
+    Foo f;
+    f.v = v;
+    return f;
+}
+
+int main() {
+    typename [: ^^Foo :] f = make(42);
+    return f.v;
+}

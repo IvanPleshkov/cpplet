@@ -111,6 +111,8 @@ enum class PunctuatorId {
 
     // C++26 reflection
     CatEars,                                // ^^ (reflection operator)
+    LeftSplice,                             // [: (splicer open)
+    RightSplice,                            // :] (splicer close)
 };
 
 enum class LiteralPrefix {

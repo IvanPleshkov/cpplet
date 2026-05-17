@@ -414,6 +414,8 @@ std::string_view punctuator_id_name(PunctuatorId id) {
         case PunctuatorId::LogicalAnd:       return "LogicalAnd";
         case PunctuatorId::LogicalOr:        return "LogicalOr";
         case PunctuatorId::CatEars:          return "CatEars";
+        case PunctuatorId::LeftSplice:       return "LeftSplice";
+        case PunctuatorId::RightSplice:      return "RightSplice";
     }
     return "?";
 }
@@ -635,6 +637,7 @@ int Compiler::dump_resolved_ast() {
     // folded by `fold_intrinsics`, which needs the pinned
     // Declaration on the inner ReflectionExpr.
     semantics::fold_reflection_operator(*root, st);
+    semantics::fold_splicer(*root, st);
     semantics::fold_intrinsics(*root, st, input_path_);
     InstanceRegistry registry;
     // On-demand instantiation from the picker may add entries to
@@ -709,6 +712,7 @@ int Compiler::dump_instantiations() {
     // folded by `fold_intrinsics`, which needs the pinned
     // Declaration on the inner ReflectionExpr.
     semantics::fold_reflection_operator(*root, st);
+    semantics::fold_splicer(*root, st);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
@@ -786,6 +790,7 @@ int Compiler::dump_instance_symbols() {
     // folded by `fold_intrinsics`, which needs the pinned
     // Declaration on the inner ReflectionExpr.
     semantics::fold_reflection_operator(*root, st);
+    semantics::fold_splicer(*root, st);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
@@ -869,6 +874,7 @@ int Compiler::dump_tree_ir() {
     t("resolve_ambiguous", [&] { resolve_ambiguous(st, *root); });
     t("mark_dependent_names", [&] { mark_dependent_names(st, *root); });
     t("fold_reflection_operator", [&] { semantics::fold_reflection_operator(*root, st); });
+    t("fold_splicer", [&] { semantics::fold_splicer(*root, st); });
     t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_); });
 
     InstanceRegistry registry;
@@ -965,6 +971,7 @@ int Compiler::execute() {
     // folded by `fold_intrinsics`, which needs the pinned
     // Declaration on the inner ReflectionExpr.
     semantics::fold_reflection_operator(*root, st);
+    semantics::fold_splicer(*root, st);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;

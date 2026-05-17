@@ -58,6 +58,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::SizeofExpr:   return "SizeofExpr";
         case NodeKind::SizeofType:   return "SizeofType";
         case NodeKind::ReflectionExpr: return "ReflectionExpr";
+        case NodeKind::SpliceExpr:   return "SpliceExpr";
         case NodeKind::DecltypeExpr: return "DecltypeExpr";
         case NodeKind::SubscriptExpr: return "SubscriptExpr";
         case NodeKind::CallExpr:     return "CallExpr";

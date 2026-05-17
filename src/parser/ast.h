@@ -98,6 +98,13 @@ enum class NodeKind {
                     // a namespace-name (NameRef/QualifiedName), a
                     // type-id, or an id-expression. Evaluates to a
                     // `std::meta::info` value at compile time.
+    SpliceExpr,     // `[: expr :]` (C++26 reflection splicer) —
+                    // single child is the inner expression (a
+                    // constant of type `std::meta::info`). At fold
+                    // time the splicer is replaced by the
+                    // grammatical form of the reflected entity:
+                    // an expression / type-id / template-name /
+                    // nested-name-specifier depending on context.
     DecltypeExpr,  // `decltype ( Expr )` — Type-shape node, single Expr child.
     SubscriptExpr, // <Expr> `[` <Expr> `]`; two children (callee, index)
     CallExpr,      // <Expr> ArgList

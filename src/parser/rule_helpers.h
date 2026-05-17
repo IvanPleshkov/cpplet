@@ -36,6 +36,7 @@ inline bool is_expr_kind(NodeKind k) {
         case NodeKind::SizeofExpr:
         case NodeKind::SizeofType:
         case NodeKind::ReflectionExpr:
+        case NodeKind::SpliceExpr:
         case NodeKind::ThisExpr:
         case NodeKind::TemplateId:
         case NodeKind::InitList:
@@ -83,7 +84,11 @@ inline bool is_type_kind(NodeKind k) {
         || k == NodeKind::TemplateId
         || k == NodeKind::DecltypeExpr
         || k == NodeKind::ConstrainedAutoType
-        || k == NodeKind::FunctionType;
+        || k == NodeKind::FunctionType
+        // SpliceExpr appears in both expression and type slots; at
+        // fold time it's replaced by either a NameRef-of-entity
+        // (expression) or a NameRef-of-type (type-id).
+        || k == NodeKind::SpliceExpr;
 }
 
 // Where ordinary top-level-shaped declarations may appear: at file

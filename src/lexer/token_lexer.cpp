@@ -550,6 +550,9 @@ const std::unordered_map<std::string_view, PunctuatorId>& punctuator_table() {
         // c++23 it falls back to two `^` lexemes, each of which maps
         // through this same table to `PunctuatorId::Caret`.
         {"^^",  PunctuatorId::CatEars},
+        // C++26 splicer brackets. Same c++26 gate as `^^`.
+        {"[:",  PunctuatorId::LeftSplice},
+        {":]",  PunctuatorId::RightSplice},
     };
     return kTable;
 }

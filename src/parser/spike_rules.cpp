@@ -164,6 +164,15 @@ std::vector<RulePtr> spike_rules() {
     // Sits in the unary-prefix tier next to `sizeof` since both
     // are `keyword-/punct-then-operand` shapes.
     rules.push_back(make_reflection_expr_rule());
+    // `[: expr :]` — C++26 reflection splicer. Sits next to
+    // `reflection-expr`; the lexer emits `LeftSplice` / `RightSplice`
+    // tokens only under -std=c++26 so this rule never fires in
+    // c++23 mode.
+    rules.push_back(make_splice_expr_rule());
+    // `typename [: r :]` — strip the disambiguation `typename`
+    // keyword in front of an already-formed SpliceExpr. Must fire
+    // AFTER `splice-expr` so the inner pair already collapsed.
+    rules.push_back(make_typename_splice_rule());
     // `noexcept(expr)` / `typeid(expr-or-Type)` follow the same
     // keyword-+-paren-wrapper shape; cluster them with sizeof.
     rules.push_back(make_noexcept_expr_rule());

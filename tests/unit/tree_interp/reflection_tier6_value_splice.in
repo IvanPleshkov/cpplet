@@ -1,0 +1,13 @@
+// C1 reflection Tier 6 — value splicing.
+//
+// `[: ^^x :]` in expression position is replaced by a NameRef
+// resolving to `x` at AST-fold time. The synth NameRef carries
+// `resolved_decl` pinned to `x`'s Declaration so the lowerer
+// emits a normal local-var read.
+
+int main() {
+    int x = 7;
+    int y = 35;
+    int sum = [: ^^x :] + [: ^^y :];  // = x + y = 42
+    return sum;
+}

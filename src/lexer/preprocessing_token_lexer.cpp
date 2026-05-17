@@ -38,6 +38,10 @@ constexpr std::string_view kPunctuators[] = {
     // this entry so existing XOR-style `a^^b` snippets keep their
     // two-`^`-token interpretation.
     "^^",
+    // `[:` and `:]` are the C++26 reflection splicer brackets. Same
+    // c++26 gate — under c++23 the lexer falls back to two-token
+    // interpretations (`[` then `:`, `:` then `]`).
+    "[:", ":]",
     "<:", ":>", "<%", "%>", "%:",
     "{", "}", "[", "]", "(", ")",
     ";", ",", ":", "?", ".",
@@ -456,11 +460,12 @@ PreprocessingTokenLexer::try_scan_punctuator() {
     }
 
     for (std::string_view punct : kPunctuators) {
-        // `^^` is the C++26 reflection operator. Under `-std=c++23`
-        // the lexer falls through to the single-`^` entry so the
-        // source `^^` parses as two XOR tokens, preserving the
-        // pre-c++26 behaviour.
-        if (punct == "^^" && cpp_standard_ != CppStandard::Cpp26) continue;
+        // C++26-only punctuators. Under `-std=c++23` the lexer
+        // falls through to the single-char variants so existing
+        // C++23 snippets that happen to spell these character
+        // sequences keep their pre-c++26 token interpretation.
+        if ((punct == "^^" || punct == "[:" || punct == ":]")
+            && cpp_standard_ != CppStandard::Cpp26) continue;
         if (position_ + punct.size() <= source_.size()
             && source_.substr(position_, punct.size()) == punct) {
             const SourceLocation start_location = current_location();
