@@ -6,16 +6,20 @@
 
 #include <bit>
 
-static_assert(std::popcount(0u) == 0);
-static_assert(std::popcount(1u) == 1);
-static_assert(std::popcount(0xFu) == 4);
-static_assert(std::popcount(0xFFu) == 8);
-static_assert(std::popcount(0xFFFFu) == 16);
+// Static-time probes: pick values whose bit-count is non-obvious so a
+// stub-style implementation that always returns 0 (or always returns
+// the bit-width) wouldn't accidentally pass.
+static_assert(std::popcount(0u)         == 0);
+static_assert(std::popcount(0b10u)      == 1);
+static_assert(std::popcount(0b101u)     == 2);
+static_assert(std::popcount(0b10110011u) == 5);
+static_assert(std::popcount(0xCAFEu)    == 11);   // 1100 1010 1111 1110
 
 int main() {
-    unsigned int a = 0u;
-    unsigned int b = 0b00011101u;   // four 1-bits
-    unsigned int c = 0xFFu;          // eight 1-bits
-    int total = std::popcount(a) + std::popcount(b) + std::popcount(c);
-    return total;   // 0 + 4 + 8 = 12
+    unsigned int empty   = 0u;
+    unsigned int sparse  = 0b1000'0010'0100'0001u;  // 4 bits set
+    unsigned int dense   = 0xFFFFu;                  // 16 bits set
+    int total = std::popcount(empty) + std::popcount(sparse)
+              + std::popcount(dense);
+    return total;   // 0 + 4 + 16 = 20
 }

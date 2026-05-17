@@ -3,4 +3,4 @@
 [step] size=980 kind=102 iters=1724532 passes=4977 local_passes=2 apps=469
 [step] size=2 kind=101 iters=1724532 passes=4979 local_passes=1 apps=469
 [step] size=14 kind=122 iters=1853506 passes=10116 local_passes=1 apps=794
-12
+20
