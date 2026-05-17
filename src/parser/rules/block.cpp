@@ -119,13 +119,17 @@ public:
             // outer scan can keep walking toward the `struct`
             // keyword. Inner content (BuiltinType, NameRef, etc.)
             // is treated as opaque template-arg material.
-            if (is_punct(x, PunctuatorId::Greater)) {
-                int depth = 1;
+            if (is_punct(x, PunctuatorId::Greater)
+                || is_punct(x, PunctuatorId::RightShift)) {
+                // `>>` closes two nested template-id `<`s (`A<B<T>>`)
+                // — count it as 2.
+                int depth = is_punct(x, PunctuatorId::RightShift) ? 2 : 1;
                 std::size_t back = scan;
                 while (back > 0 && depth > 0) {
                     --back;
                     const Node* y = peek(p, back);
                     if (is_punct(y, PunctuatorId::Greater)) ++depth;
+                    else if (is_punct(y, PunctuatorId::RightShift)) depth += 2;
                     else if (is_punct(y, PunctuatorId::Less)) --depth;
                 }
                 if (depth == 0) {
@@ -134,6 +138,9 @@ public:
                     continue;
                 }
             }
+            // `Ts...` inside a template-arg list — transparent for
+            // class-head walkback.
+            if (is_punct(x, PunctuatorId::Ellipsis)) continue;
             break;
         }
 

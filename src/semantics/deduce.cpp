@@ -470,7 +470,15 @@ bool deduce_template_args(const Node& template_decl,
         type_param_names.insert(nm);
         if (p->is_pack) pack_template_names.insert(nm);
     }
-    if (type_param_names.empty()) return false;
+    // No TemplateTypeParam to deduce. Two reasons we still proceed
+    // rather than bail: (1) the template may carry NTTPs that the
+    // caller pre-seeded in `out_mapping` via explicit template args
+    // (`f<0>(x)`); (2) deduction has nothing to find anyway — the
+    // mapping is complete or trivially empty. The caller's rank
+    // loop does the actual type-match work; deduction's job here
+    // is just to ensure every required name has a binding before
+    // substitution runs.
+    if (type_param_names.empty()) return true;
 
     // Head-position deduction: params [0, head_count) vs args
     // [0, head_count).

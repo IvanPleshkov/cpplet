@@ -41,6 +41,12 @@ public:
                 case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
                 case PunctuatorId::Greater:
+                // `>>` closes two nested template-ids at once
+                // (`Outer<Inner<T...>>`); the outer template-id
+                // splits it back into two `>`s. Without this, the
+                // pack rule wouldn't fire when the closing context
+                // is `>>` rather than `>`.
+                case PunctuatorId::RightShift:
                 case PunctuatorId::Semicolon:
                     break;
                 default:

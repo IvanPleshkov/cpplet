@@ -2559,19 +2559,31 @@ private:
         const Node& callee = *n.children[0];
 
         // Free call (or static-resolved member call) via NameRef.
-        if (callee.kind == NodeKind::NameRef) {
+        // TemplateId callees (`f<args>(call_args)`) share the path —
+        // `resolve_callee` has pinned `resolved_decl` on both the
+        // TemplateId itself and its inner NameRef, so the standard
+        // NameRef-style lookup uses the inner one.
+        if (callee.kind == NodeKind::NameRef
+            || callee.kind == NodeKind::TemplateId) {
+            const Node* name_node = (callee.kind == NodeKind::NameRef)
+                ? &callee
+                : (callee.children.empty() ? nullptr
+                                            : callee.children[0].get());
+            const Declaration* resolved = callee.resolved_decl;
+            if (!resolved && name_node) resolved = name_node->resolved_decl;
             Function* target = nullptr;
-            if (callee.resolved_decl && callee.resolved_decl->ast_node) {
-                auto it = fn_ast_to_ir_.find(callee.resolved_decl->ast_node);
+            if (resolved && resolved->ast_node) {
+                auto it = fn_ast_to_ir_.find(resolved->ast_node);
                 if (it != fn_ast_to_ir_.end()) target = it->second;
             }
             // Fallback for synth call sites that don't pre-populate
             // `resolved_decl` (e.g. `lower_coroutines` emitting
             // `__cpplet_set_current_frame(__frame)`): walk the scope
             // chain by name.
-            if (!target && current_scope_) {
+            if (!target && current_scope_ && name_node
+                && name_node->kind == NodeKind::NameRef) {
                 LookupRequest req;
-                req.path = {callee.text};
+                req.path = {name_node->text};
                 req.from_scope = current_scope_;
                 req.kind = LookupKind::Ordinary;
                 LookupResult res = lookup(st_, req);

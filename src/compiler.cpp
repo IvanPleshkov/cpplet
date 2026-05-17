@@ -14,6 +14,7 @@
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
 #include "semantics/desugar_range_for.h"
+#include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/lower_coroutines.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/resolve_coroutines.h"
@@ -571,6 +572,7 @@ int Compiler::dump_symbols() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     st.dump(std::cout);
@@ -610,6 +612,7 @@ int Compiler::dump_resolved_ast() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
@@ -674,6 +677,7 @@ int Compiler::dump_instantiations() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
@@ -741,6 +745,7 @@ int Compiler::dump_instance_symbols() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
@@ -821,6 +826,7 @@ int Compiler::dump_tree_ir() {
     t("synth_coroutine_frames", [&] { synth_coroutine_frames(st, *root); });
     t("build_scopes", [&] { build_scopes(st, *root); });
     t("bind_capture_types", [&] { bind_capture_types(st, *root); });
+    t("desugar_tuple_like_bindings", [&] { desugar_tuple_like_bindings(st, *root); });
     t("validate_designated_inits", [&] { validate_designated_inits(st, diagnostics_, *root); });
     t("resolve_ambiguous", [&] { resolve_ambiguous(st, *root); });
     t("mark_dependent_names", [&] { mark_dependent_names(st, *root); });
@@ -907,6 +913,7 @@ int Compiler::execute() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);

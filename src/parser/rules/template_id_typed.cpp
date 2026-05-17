@@ -92,7 +92,11 @@ public:
                 || x->kind == NodeKind::PointerType
                 || x->kind == NodeKind::ReferenceType
                 || x->kind == NodeKind::QualifiedType
-                || x->kind == NodeKind::TemplateId) {
+                || x->kind == NodeKind::TemplateId
+                // A `Name ...` arg can only mean pack expansion in a
+                // template-arg list — there's no comparison reading
+                // that produces a PackExpansion.
+                || x->kind == NodeKind::PackExpansion) {
                 has_unambig_type = true;
             }
         }
@@ -151,6 +155,18 @@ public:
             // comparison-chain `P < T > foo` either, so the
             // template-id reading is unambiguous.
             if (is_punct(before, PunctuatorId::LogicalNot)) {
+                unambig_leading = true;
+            }
+            // Class-head position: `struct Foo<args>` /
+            // `class Foo<args>` / `union Foo<args>` introduces a
+            // partial or full specialisation. The `<` cannot be a
+            // comparison because the surrounding context expects a
+            // declarator, not a Boolean. This lets std-style
+            // `template<> struct tuple_size<Wrap> { … };` parse
+            // even when args resolve to a bare NameRef.
+            if (is_kw(before, KeywordId::Struct)
+                || is_kw(before, KeywordId::Class)
+                || is_kw(before, KeywordId::Union)) {
                 unambig_leading = true;
             }
         }

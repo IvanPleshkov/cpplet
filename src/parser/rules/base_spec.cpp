@@ -34,7 +34,12 @@ public:
         if (!head_kw || head_kw->kind != NodeKind::TokenKw) return {};
         if (head_kw->keyword_id != KeywordId::Class
             && head_kw->keyword_id != KeywordId::Struct) return {};
-        if (!head_name || head_name->kind != NodeKind::NameRef) return {};
+        // Head name is usually `NameRef Foo`; for class-template
+        // specialisations the head is a `TemplateId(Foo, args)` —
+        // accept both shapes.
+        if (!head_name) return {};
+        if (head_name->kind != NodeKind::NameRef
+            && head_name->kind != NodeKind::TemplateId) return {};
 
         // Walk forward parsing comma-separated `[virtual]? [access]? base-name`
         // entries (either ordering of virtual/access is accepted per C++).
@@ -67,7 +72,10 @@ public:
             }
             const Node* base = peek(p, cur);
             if (!base || (base->kind != NodeKind::NameRef
-                          && base->kind != NodeKind::QualifiedName)) {
+                          && base->kind != NodeKind::QualifiedName
+                          // `: integral_constant<size_t, 2>` — the
+                          // base class is itself a TemplateId.
+                          && base->kind != NodeKind::TemplateId)) {
                 if (bases.empty()) return {};
                 // Trailing comma or malformed shape — bail.
                 return {};

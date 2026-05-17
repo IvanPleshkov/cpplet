@@ -18,8 +18,15 @@
 namespace {
 
 // Pull the lookup-path out of a CallExpr's callee, returning empty if
-// it's a shape we don't (yet) resolve overloads on — TemplateId,
-// MemberAccess, ParenExpr-of-NameRef, etc.
+// it's a shape we don't (yet) resolve overloads on — MemberAccess,
+// ParenExpr-of-NameRef, etc.
+//
+// `TemplateId(NameRef, TemplateArgList)` is treated as a lookup of
+// the inner NameRef plus a side-channel set of explicit template
+// args (extracted separately by `explicit_template_args_of`). The
+// picker seeds those args into the candidate's mapping before
+// deduction so non-deducible NTTPs (`f<0>(x)` where `I` is a NTTP)
+// still resolve.
 std::vector<std::string_view> callee_path(const Node& callee) {
     if (callee.kind == NodeKind::NameRef) {
         return {callee.text};
@@ -33,7 +40,22 @@ std::vector<std::string_view> callee_path(const Node& callee) {
         }
         return parts;
     }
+    if (callee.kind == NodeKind::TemplateId
+        && !callee.children.empty()
+        && callee.children[0]->kind == NodeKind::NameRef) {
+        return {callee.children[0]->text};
+    }
     return {};
+}
+
+// Return the `TemplateArgList` of a TemplateId callee, or nullptr
+// for any other callee shape.
+const Node* explicit_template_args_of(const Node& callee) {
+    if (callee.kind != NodeKind::TemplateId) return nullptr;
+    if (callee.children.size() < 2) return nullptr;
+    const Node& al = *callee.children[1];
+    if (al.kind != NodeKind::TemplateArgList) return nullptr;
+    return &al;
 }
 
 // Count actual `ParamDecl`s in a function declaration. The
@@ -510,6 +532,7 @@ int rank_template_candidate(const Declaration& cand,
                              const std::vector<const Node*>& args,
                              SymbolTable& st,
                              const Scope* scope,
+                             const Node* explicit_template_args,
                              SubstitutionMap& out_mapping,
                              SubstitutionPackMap& out_pack_mapping,
                              std::vector<NodePtr>& out_storage) {
@@ -524,6 +547,38 @@ int rank_template_candidate(const Declaration& cand,
     if (wrapped.children.size() < 3) return kRankIncompat;
     const Node& param_list = *wrapped.children[2];
     if (param_list.kind != NodeKind::ParamList) return kRankIncompat;
+
+    // Pre-seed the mapping from the user's explicit template args
+    // (`f<A, B>(x)`). Args bind to the template's params in declared
+    // order; any positions left unfilled are subsequently deduced
+    // from the call args. Non-deducible NTTPs (`f<0>(x)` where `I`
+    // is a `template<int I>` param) MUST be supplied this way —
+    // deduction can't recover them from the call args.
+    if (explicit_template_args
+        && explicit_template_args->kind == NodeKind::TemplateArgList
+        && template_decl.children.size() >= 1
+        && template_decl.children[0]->kind == NodeKind::TemplateParamList) {
+        const Node& tps = *template_decl.children[0];
+        std::size_t filled = 0;
+        for (const auto& tp : tps.children) {
+            if (filled >= explicit_template_args->children.size()) break;
+            const Node* name_node = nullptr;
+            if (tp->kind == NodeKind::TemplateTypeParam
+                && !tp->children.empty()) {
+                name_node = tp->children[0].get();
+            } else if (tp->kind == NodeKind::TemplateNonTypeParam
+                       && tp->children.size() >= 2) {
+                name_node = tp->children[1].get();
+            }
+            if (!name_node || name_node->kind != NodeKind::NameRef) {
+                ++filled;
+                continue;
+            }
+            out_mapping[name_node->text] =
+                explicit_template_args->children[filled].get();
+            ++filled;
+        }
+    }
 
     Node synth_args;
     synth_args.kind = NodeKind::ArgList;
@@ -644,10 +699,33 @@ std::vector<const Declaration*> drop_templates(
 // Run the slice-8 rank-and-tie-break selection over a candidate set
 // and an arg vector. Returns a PickResult describing the winner. The
 // caller materialises template wins via `instantiate_on_demand`.
+// When the caller supplied `f<args>(call_args)` with explicit
+// template args, previously-instantiated specs whose own
+// `specialization_args` don't structurally match should be
+// dropped — both `get<0>(t)` and `get<1>(t)` rank identically
+// against the call args (each takes a `Wrap&`), so without
+// filtering the spec set becomes ambiguous and pick_best returns
+// nothing.
+bool spec_args_match(const Declaration& spec, const Node& explicit_args) {
+    if (!spec.specialization_args) return false;
+    const Node& spec_args = *spec.specialization_args;
+    if (spec_args.kind != NodeKind::TemplateArgList) return false;
+    if (explicit_args.kind != NodeKind::TemplateArgList) return false;
+    if (spec_args.children.size() != explicit_args.children.size()) return false;
+    for (std::size_t i = 0; i < spec_args.children.size(); ++i) {
+        if (!types_equal(*spec_args.children[i],
+                         *explicit_args.children[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 PickResult pick_best(const std::vector<const Declaration*>& functions,
                       const std::vector<const Node*>& args,
                       SymbolTable& st,
-                      const Scope* scope) {
+                      const Scope* scope,
+                      const Node* explicit_template_args = nullptr) {
     PickResult none;
     if (functions.empty()) return none;
     const int n_args = static_cast<int>(args.size());
@@ -688,6 +766,16 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     };
 
     for (const Declaration* d : functions) {
+        // With explicit template args present, drop pre-existing
+        // specs whose own template args don't match: those specs
+        // were materialised for a different call site, and keeping
+        // them turns the rank tier into a stalemate (every spec
+        // ranks identically against the call args). The matching
+        // spec — if one exists — stays in the running.
+        if (explicit_template_args && d->is_specialization
+            && !spec_args_match(*d, *explicit_template_args)) {
+            continue;
+        }
         const int pc = param_count(*d);
         if (pc < 0) continue;
         const std::size_t pack_pos = pack_position(*d);
@@ -704,6 +792,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             SubstitutionPackMap pack_mapping;
             std::vector<NodePtr> storage;
             int r = rank_template_candidate(*d, args, st, scope,
+                                             explicit_template_args,
                                              mapping, pack_mapping, storage);
             if (r == kRankIncompat) continue;
             Candidate c;
@@ -967,9 +1056,18 @@ void resolve_callee(SymbolTable& st,
     }
 
     if (functions.empty()) return;
-    PickResult pick = pick_best(functions, args_v, st, scope);
+    const Node* tpl_args = explicit_template_args_of(callee);
+    PickResult pick = pick_best(functions, args_v, st, scope, tpl_args);
     if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
         callee.resolved_decl = picked;
+        // For TemplateId callees, also pin `resolved_decl` on the
+        // inner NameRef — `lower_call_expr` reads it from there to
+        // keep the `callee.kind == NameRef` fast path uniform.
+        if (callee.kind == NodeKind::TemplateId
+            && !callee.children.empty()
+            && callee.children[0]->kind == NodeKind::NameRef) {
+            callee.children[0]->resolved_decl = picked;
+        }
     }
 }
 

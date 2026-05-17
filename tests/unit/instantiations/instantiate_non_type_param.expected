@@ -22,8 +22,8 @@
     (ParamList)
     (Block
       (ReturnStmt
-        (CallExpr
-          (TemplateId
+        (CallExpr -> times_n@2:1
+          (TemplateId -> times_n@2:1
             (NameRef times_n -> times_n@2:1)
             (TemplateArgList
               (IntegerLit 5)))

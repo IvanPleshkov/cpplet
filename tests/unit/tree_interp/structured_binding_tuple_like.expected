@@ -1,0 +1,6 @@
+[step] size=2111 kind=19 iters=4999847 passes=7010 local_passes=2 apps=1469
+[step] size=11 kind=119 iters=6702852 passes=30934 local_passes=2 apps=7460
+[step] size=1694 kind=99 iters=1193953 passes=4906 local_passes=2 apps=254
+[step] size=2 kind=98 iters=1193953 passes=4908 local_passes=1 apps=254
+[step] size=10 kind=119 iters=1307964 passes=9951 local_passes=2 apps=470
+1001

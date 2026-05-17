@@ -28,6 +28,27 @@ public:
         if (!is_expr_kind(e->kind)
             && e->kind != NodeKind::AttributeList) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+        // Don't claim a `NameRef ;` whose preceding live sibling is a
+        // class-key keyword — that's a forward class declaration
+        // (`struct Foo;` / `class Bar;` / `union U;` / `enum E;`)
+        // that's about to fire through `class-decl` / `enum-decl`.
+        // Without this guard, expr-stmt steals the `Name ;` and
+        // leaves the class-key orphaned. Common in namespace bodies
+        // before namespace-decl converts Block→NamespaceBody.
+        if (e->kind == NodeKind::NameRef && i > 0) {
+            for (std::size_t j = i; j-- > 0; ) {
+                const Node* prev = p.children[j].get();
+                if (!prev) continue;
+                if (prev->kind == NodeKind::TokenKw
+                    && (prev->keyword_id == KeywordId::Struct
+                         || prev->keyword_id == KeywordId::Class
+                         || prev->keyword_id == KeywordId::Union
+                         || prev->keyword_id == KeywordId::Enum)) {
+                    return {};
+                }
+                break;
+            }
+        }
         auto rep = fresh(NodeKind::ExprStmt, *e, *s);
         rep->children.push_back(std::move(p.children[i]));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};

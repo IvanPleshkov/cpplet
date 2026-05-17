@@ -1,0 +1,38 @@
+// M4 — tuple-like decomposition path. `auto [a, b] = w;` over a
+// type that opts into the standard tuple-like protocol
+// (`std::tuple_size<E>` specialisation + free `get<I>(t)`)
+// decomposes via N calls to `get<I>` rather than reaching for
+// own data members.
+//
+// To distinguish which path ran we make `get<I>` return the
+// *swapped* field. If cpplet chooses the tuple-like path,
+// `a` aliases `w.snd` and `b` aliases `w.fst`. If it (wrongly)
+// chose the aggregate path, `a` would alias `w.fst` and `b` would
+// alias `w.snd`.
+
+#include "cstddef"
+#include "type_traits"
+#include "tuple"
+
+struct Wrap {
+    int fst;
+    int snd;
+};
+
+template<int I>
+int& get(Wrap& w) {
+    if (I == 0) return w.snd;
+    return w.fst;
+}
+
+namespace std {
+    template<> struct tuple_size<Wrap> : integral_constant<size_t, 2> {};
+    template<size_t I> struct tuple_element<I, Wrap> { using type = int; };
+}
+
+int main() {
+    Wrap w; w.fst = 1; w.snd = 100;
+    auto& [a, b] = w;
+    return a * 10 + b;        // tuple-like: 100*10 + 1 = 1001
+                              // aggregate (wrong): 1*10 + 100 = 110
+}

@@ -23,8 +23,8 @@
     (ParamList)
     (Block
       (ReturnStmt
-        (CallExpr
-          (TemplateId
+        (CallExpr -> identity@2:1
+          (TemplateId -> identity@2:1
             (NameRef identity -> identity@2:1)
             (TemplateArgList
               (BuiltinType int)))
