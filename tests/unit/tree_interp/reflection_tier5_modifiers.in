@@ -1,0 +1,44 @@
+// C1 reflection Tier 5 — modifier and access predicates.
+//
+// Blocker E closed: scope-builder hoists `DeclModifierList` flags
+// (`static`, `virtual`, `inline`, `constexpr`, `consteval`,
+// `constinit`, `mutable`) onto `Declaration`, walks `ClassBody`
+// sequentially tracking the current access (`public:` /
+// `private:` / `protected:`), and reads cv-`const`-on-method +
+// `final` from the FuncDef AST flags. Predicates fold to bools
+// at AST time off the hoisted Declaration state.
+
+#include "meta"
+using namespace std::meta;
+
+struct Klass {
+    int pub_field;
+private:
+    int priv_field;
+public:
+    static int static_field;
+    virtual void method_v();
+    void method_const() const;
+    inline int method_inl();
+    constexpr int method_cx();
+};
+
+int free_fn();
+constexpr int cx_fn() { return 7; }
+consteval int ce_fn() { return 9; }
+inline int inl_fn();
+
+int main() {
+    int sum = 0;
+    if (is_public(^^Klass::pub_field))           sum = sum + 1;
+    if (is_private(^^Klass::priv_field))         sum = sum + 2;
+    if (is_static_member(^^Klass::static_field)) sum = sum + 4;
+    if (is_virtual(^^Klass::method_v))           sum = sum + 8;
+    if (is_const(^^Klass::method_const))         sum = sum + 16;
+    if (is_inline(^^Klass::method_inl))          sum = sum + 32;
+    if (is_constexpr(^^Klass::method_cx))        sum = sum + 64;
+    if (is_constexpr(^^cx_fn))                   sum = sum + 128;
+    if (is_consteval(^^ce_fn))                   sum = sum + 256;
+    if (is_inline(^^inl_fn))                     sum = sum + 512;
+    return sum;     // 1+2+4+8+16+32+64+128+256+512 = 1023
+}

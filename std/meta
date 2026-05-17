@@ -131,6 +131,7 @@ consteval bool is_consteval(info r);
 consteval bool is_constexpr(info r);
 consteval bool is_constinit(info r);
 consteval bool is_inline(info r);
+consteval bool is_final(info r);
 
 }  // namespace meta
 

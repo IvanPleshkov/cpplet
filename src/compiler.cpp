@@ -16,6 +16,7 @@
 #include "semantics/desugar_range_for.h"
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/fold_reflection_operator.h"
+#include "semantics/parser_rescue.h"
 #include "semantics/lower_coroutines.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/resolve_coroutines.h"
@@ -575,6 +576,7 @@ int Compiler::dump_symbols() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     NodePtr root = parse_tokens_spike(tokens);
+    semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
@@ -616,6 +618,7 @@ int Compiler::dump_resolved_ast() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     NodePtr root = parse_tokens_spike(tokens);
+    semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
@@ -697,6 +700,7 @@ int Compiler::dump_instantiations() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     NodePtr root = parse_tokens_spike(tokens);
+    semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
@@ -781,6 +785,7 @@ int Compiler::dump_instance_symbols() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     NodePtr root = parse_tokens_spike(tokens);
+    semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);
@@ -879,6 +884,7 @@ int Compiler::dump_tree_ir() {
     NodePtr root;
     t("parse_tokens_spike", [&] { root = parse_tokens_spike(tokens); });
     SymbolTable st;
+    t("parser_rescue", [&] { semantics::parser_rescue(*root); });
     t("lower_lambdas", [&] { lower_lambdas(st, *root); });
     t("derive_comparison_ops", [&] { derive_comparison_ops(*root); });
     t("abbreviate_function_templates", [&] { abbreviate_function_templates(st, *root); });
@@ -969,6 +975,7 @@ int Compiler::execute() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     NodePtr root = parse_tokens_spike(tokens);
+    semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
     derive_comparison_ops(*root);

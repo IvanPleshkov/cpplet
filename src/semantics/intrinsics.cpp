@@ -409,6 +409,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 || name == "is_const" || name == "is_volatile"
                 || name == "is_consteval" || name == "is_constexpr"
                 || name == "is_constinit" || name == "is_inline"
+                || name == "is_final"
                 || name == "nonstatic_data_members_count"
                 || name == "nonstatic_data_member_at"
                 || name == "bases_count" || name == "base_at"
@@ -660,21 +661,64 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (fn == "is_noexcept") {
                 return make_bool_lit(d && d->is_noexcept, call);
             }
-            // Tier 5 modifier predicates (virtual / static_member /
-            // access) ride on AST inspection of the Declaration's
-            // surrounding `DeclModifierList` siblings. cpplet's
-            // scope-builder doesn't yet hoist these into Declaration
-            // flags — until it does, the predicates return a
-            // conservative `false`. Documented gap; revisited
-            // alongside the modifier-flag back-fill in B5 polish.
-            if (fn == "is_virtual" || fn == "is_pure_virtual"
-                || fn == "is_static_member" || fn == "is_mutable_member"
-                || fn == "is_public" || fn == "is_private"
-                || fn == "is_protected"
-                || fn == "is_constructor" || fn == "is_destructor"
-                || fn == "is_const" || fn == "is_volatile"
-                || fn == "is_consteval" || fn == "is_constexpr"
-                || fn == "is_constinit" || fn == "is_inline") {
+            // Tier 5 modifier predicates — scope-builder hoists
+            // `DeclModifierList` siblings + class-body access
+            // markers onto `Declaration` (see declaration.h's
+            // `is_virtual`, `is_static_member`, `access`, etc.).
+            if (fn == "is_virtual") {
+                return make_bool_lit(d && d->is_virtual, call);
+            }
+            if (fn == "is_pure_virtual") {
+                return make_bool_lit(d && d->is_pure_virtual, call);
+            }
+            if (fn == "is_static_member") {
+                return make_bool_lit(d && d->is_static_member, call);
+            }
+            if (fn == "is_mutable_member") {
+                return make_bool_lit(d && d->is_mutable_member, call);
+            }
+            if (fn == "is_inline") {
+                return make_bool_lit(d && d->is_inline, call);
+            }
+            if (fn == "is_constexpr") {
+                return make_bool_lit(d && d->is_constexpr, call);
+            }
+            if (fn == "is_consteval") {
+                return make_bool_lit(d && d->is_consteval, call);
+            }
+            if (fn == "is_constinit") {
+                return make_bool_lit(d && d->is_constinit, call);
+            }
+            if (fn == "is_const") {
+                // Per [meta]: `is_const(^^member-fn)` is true for a
+                // cv-`const`-qualified member function. cpplet
+                // doesn't yet model `const`-qualified variables /
+                // types via Declaration, so other targets return
+                // conservative `false`.
+                return make_bool_lit(d && d->is_const_method, call);
+            }
+            if (fn == "is_final") {
+                return make_bool_lit(d && d->is_final_member, call);
+            }
+            if (fn == "is_public") {
+                return make_bool_lit(
+                    d && d->access == Declaration::Access::Public, call);
+            }
+            if (fn == "is_private") {
+                return make_bool_lit(
+                    d && d->access == Declaration::Access::Private, call);
+            }
+            if (fn == "is_protected") {
+                return make_bool_lit(
+                    d && d->access == Declaration::Access::Protected, call);
+            }
+            // The remaining modifier predicates aren't yet modelled
+            // — cpplet has no separate Ctor/Dtor `DeclKind` (both
+            // ride as Function with a synthetic name), no `volatile`
+            // method qualifier, and no override flag. Conservative
+            // `false` until those land.
+            if (fn == "is_constructor" || fn == "is_destructor"
+                || fn == "is_volatile") {
                 return make_bool_lit(false, call);
             }
             // Anything else (Tier 4 list returns, value reflections,

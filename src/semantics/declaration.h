@@ -79,6 +79,39 @@ struct Declaration {
     // from `dump_symbols` output so injected names don't bloat
     // golden files; ordinary lookup still finds them.
     bool is_compiler_builtin = false;
+
+    // C++26 reflection — Tier 5 modifier predicates and Tier 14
+    // access-context machinery read these. Scope-builder hoists
+    // them from `DeclModifierList` siblings (`static`, `virtual`,
+    // `inline`, `constexpr`, `consteval`, `constinit`, `mutable`)
+    // and from class-body access markers (`public:` / `private:`
+    // / `protected:`).
+    bool is_virtual = false;
+    bool is_pure_virtual = false;           // `= 0` on a virtual method
+    bool is_static_member = false;          // `static` member of a class
+    bool is_mutable_member = false;         // `mutable` data member
+    bool is_inline = false;
+    bool is_constexpr = false;
+    bool is_consteval = false;
+    bool is_constinit = false;
+    bool is_const_method = false;           // cv `const` on a member function
+    bool is_final_member = false;           // `final` on a virtual override
+    bool is_override = false;               // `override` on a virtual method
+    enum class Access {
+        Unspecified,     // Not a class member, or no access keyword applies.
+        Public,
+        Private,
+        Protected,
+    };
+    Access access = Access::Unspecified;
+
+    // Borrowed pointers to `AttributeList` AST nodes attached to
+    // this declaration's modifier prefix (`[[deprecated(...)]] int
+    // f();`). C++26 reflection Tier 15 (`annotations_of`) reads
+    // these to surface attribute / annotation arguments as
+    // reflections. The pointers live inside the source AST owned
+    // by the parser; valid for the SymbolTable's lifetime.
+    std::vector<const Node*> annotations;
     // Monotonic creation index set by `SymbolTable::make_declaration`
     // / `make_specialization`. Used as a deterministic tie-break in
     // dump output when two declarations share the same source

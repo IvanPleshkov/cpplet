@@ -1,0 +1,22 @@
+// Blocker C closed — `std::meta::<fn><T>(...)` qualified-namespace
+// template-id calls work without `using namespace std::meta;`.
+// cpplet's parser-driver fails to wake `func-call` after a late
+// `template-id-typed` firing on a QualifiedName head; we rescue
+// the orphan shapes in a post-parse pass:
+//
+//   `[TemplateId, ExprStmt(ParenExpr)]`        → ExprStmt(CallExpr)
+//   `[return, TemplateId, ExprStmt(ParenExpr)]` → ReturnStmt(CallExpr)
+//   `[TemplateId, NameRef ;]`                   → VarDecl
+//
+// Assignment-with-qualified-call inside a Block (`x = std::meta::
+// extract<int>(...);`) and var-decl-with-init via qualified call
+// require deeper parser-driver work and are deferred — workaround:
+// `using namespace std::meta;` puts the call back on the
+// unqualified-NameRef path that the parser handles cleanly.
+
+#include "meta"
+
+int main() {
+    // Qualified return-call.
+    return std::meta::extract<int>(std::meta::reflect_constant(42));
+}

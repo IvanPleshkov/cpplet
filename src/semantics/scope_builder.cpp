@@ -182,6 +182,16 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
                                             parent, &fd);
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
+    // C++26 reflection — Tier 5 modifier predicates read these:
+    // method cv-qualifier (`void f() const`) is stored on the
+    // FuncDef node's keyword_id slot; `final` rides on `is_final`.
+    // Pure-virtual (`= 0`) is `is_pure_virtual`. `override` was
+    // parsed but not stored — see follow-on if needed.
+    if (fd.keyword_id == KeywordId::Const) {
+        decl->is_const_method = true;
+    }
+    decl->is_final_member = fd.is_final;
+    decl->is_pure_virtual = fd.is_pure_virtual;
     // B3 Tier 0: classify as coroutine when the body holds any
     // `co_*` construct (lambdas excluded). Promise type resolution
     // is a separate pass that runs after instantiation.
@@ -236,6 +246,11 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
                                             parent, &fd);
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
+    if (fd.keyword_id == KeywordId::Const) {
+        decl->is_const_method = true;
+    }
+    decl->is_final_member = fd.is_final;
+    decl->is_pure_virtual = fd.is_pure_virtual;
     // No body scope to bind — but a Function-shaped scope is useful as
     // an anchor for future param-lookup inside the declaration. Skip
     // it for now; the declaration itself is enough.
@@ -364,11 +379,63 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     // class scope. ClassDecl children may be `(Name, ClassBody)` or
     // `(Name, BaseSpec, ClassBody)` — find the ClassBody rather than
     // assuming a fixed index.
+    //
+    // The walk is sequential rather than `visit_children` because we
+    // track the current access level as we encounter `public:` /
+    // `private:` / `protected:` markers (`AccessSpec` siblings) and
+    // pin it on each member Declaration registered during the
+    // member's visit. Default access mirrors the class-key:
+    // `struct` / `union` start at public, `class` at private — per
+    // [class.access.general].
+    Declaration::Access current_access = Declaration::Access::Public;
+    if (sd.keyword_id == KeywordId::Class) {
+        current_access = Declaration::Access::Private;
+    }
     for (const auto& c : sd.children) {
-        if (c->kind == NodeKind::ClassBody) {
-            visit_children(st, *c, class_scope);
-            break;
+        if (c->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : c->children) {
+            if (!member) continue;
+            if (member->kind == NodeKind::AccessSpec) {
+                switch (member->keyword_id) {
+                    case KeywordId::Public:
+                        current_access = Declaration::Access::Public; break;
+                    case KeywordId::Private:
+                        current_access = Declaration::Access::Private; break;
+                    case KeywordId::Protected:
+                        current_access = Declaration::Access::Protected; break;
+                    default: break;
+                }
+                continue;
+            }
+            // Visit the member. Whatever Declaration(s) it registers
+            // land in `class_scope->by_name`; walk back from
+            // ast_node to apply the current access. For chained
+            // DeclModifierList wrappers (`static inline …`) the
+            // inner registers the Declaration; we find it via
+            // member's ast_node by chasing through wrappers.
+            const Node* registration_target = member.get();
+            // Strip DeclModifierList wrappers — the inner declaration
+            // is what carries the Declaration's `ast_node`. Stop at
+            // the inner-most non-modifier-list node.
+            while (registration_target
+                   && registration_target->kind == NodeKind::DeclModifierList
+                   && !registration_target->children.empty()) {
+                registration_target =
+                    registration_target->children.back().get();
+            }
+            visit(st, *member, class_scope);
+            if (current_access != Declaration::Access::Unspecified
+                && registration_target) {
+                for (auto& [_, decls] : class_scope->by_name) {
+                    for (Declaration* d : decls) {
+                        if (d->ast_node == registration_target) {
+                            d->access = current_access;
+                        }
+                    }
+                }
+            }
         }
+        break;
     }
 }
 
@@ -1287,6 +1354,66 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 for (auto& [_, decls] : visit_target->by_name) {
                     for (Declaration* d : decls) {
                         if (d->ast_node == &inner) d->is_explicit = true;
+                    }
+                }
+            }
+
+            // C++26 reflection (Tier 5) — hoist remaining modifier
+            // keywords onto the Declaration. We re-scan the modifier
+            // list collecting flags, then walk the visit_target's
+            // by_name buckets once to apply them to whichever
+            // Declaration just got registered.
+            bool mod_virtual = false;
+            bool mod_static = false;
+            bool mod_inline = false;
+            bool mod_constexpr = false;
+            bool mod_consteval = false;
+            bool mod_constinit = false;
+            bool mod_mutable = false;
+            for (std::size_t k = 0; k + 1 < node.children.size(); ++k) {
+                const Node& c = *node.children[k];
+                if (c.kind != NodeKind::TokenKw) continue;
+                switch (c.keyword_id) {
+                    case KeywordId::Virtual:   mod_virtual   = true; break;
+                    case KeywordId::Static:    mod_static    = true; break;
+                    case KeywordId::Inline:    mod_inline    = true; break;
+                    case KeywordId::Constexpr: mod_constexpr = true; break;
+                    case KeywordId::Consteval: mod_consteval = true; break;
+                    case KeywordId::Constinit: mod_constinit = true; break;
+                    case KeywordId::Mutable:   mod_mutable   = true; break;
+                    default: break;
+                }
+            }
+            const bool any_mod = mod_virtual || mod_static || mod_inline
+                || mod_constexpr || mod_consteval || mod_constinit
+                || mod_mutable;
+            // Collect any AttributeList siblings (`[[nodiscard]]`,
+            // `[[deprecated("reason")]]`, …) — Tier 15 metafunction
+            // `annotations_of` reads these. Borrowed pointers; the
+            // AttributeList nodes live in the source AST.
+            std::vector<const Node*> mod_annotations;
+            for (std::size_t k = 0; k + 1 < node.children.size(); ++k) {
+                const Node& c = *node.children[k];
+                if (c.kind == NodeKind::AttributeList) {
+                    mod_annotations.push_back(&c);
+                }
+            }
+            if (any_mod || !mod_annotations.empty()) {
+                const bool in_class = current
+                    && current->kind == ScopeKind::Class;
+                for (auto& [_, decls] : visit_target->by_name) {
+                    for (Declaration* d : decls) {
+                        if (d->ast_node != &inner) continue;
+                        if (mod_virtual) d->is_virtual = true;
+                        if (mod_static && in_class) d->is_static_member = true;
+                        if (mod_inline) d->is_inline = true;
+                        if (mod_constexpr) d->is_constexpr = true;
+                        if (mod_consteval) d->is_consteval = true;
+                        if (mod_constinit) d->is_constinit = true;
+                        if (mod_mutable) d->is_mutable_member = true;
+                        for (const Node* a : mod_annotations) {
+                            d->annotations.push_back(a);
+                        }
                     }
                 }
             }

@@ -20,13 +20,25 @@ const Declaration* resolve_operand(const Node& operand) {
     }
     if (operand.kind == NodeKind::QualifiedName
         && !operand.children.empty()) {
+        // Prefer the QualifiedName's own resolved_decl (set by the
+        // post-substitute QualifiedName re-lookup in
+        // `mark_dependent_names`); fall back to the leaf NameRef's.
+        if (operand.resolved_decl) return operand.resolved_decl;
         const Node& leaf = *operand.children.back();
         if (leaf.kind == NodeKind::NameRef) return leaf.resolved_decl;
     }
     if (operand.kind == NodeKind::TemplateId
-        && !operand.children.empty()
-        && operand.children[0]->kind == NodeKind::NameRef) {
-        return operand.children[0]->resolved_decl;
+        && !operand.children.empty()) {
+        // For `^^Tmpl<args>` the head NameRef carries the primary
+        // template's resolved_decl.
+        const Node& head = *operand.children[0];
+        if (head.kind == NodeKind::NameRef) return head.resolved_decl;
+        if (head.kind == NodeKind::QualifiedName
+            && !head.children.empty()) {
+            if (head.resolved_decl) return head.resolved_decl;
+            const Node& leaf = *head.children.back();
+            if (leaf.kind == NodeKind::NameRef) return leaf.resolved_decl;
+        }
     }
     // Type-shape operands like `BuiltinType int`, `PointerType *`,
     // `ReferenceType &` don't name an entity directly — the type's
