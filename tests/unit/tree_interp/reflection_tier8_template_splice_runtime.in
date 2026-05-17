@@ -1,0 +1,15 @@
+// C1 reflection Tier 8 — template-name splicer, runtime end-to-end.
+//
+// `template [: ^^Box :] <int> b;` reflects a class template,
+// splices it as a template-name, and uses it as a variable type.
+// Closed by Blockers C (parser-rescue for late-formed TemplateId
+// → VarDecl) and D (lower_type canonicalisation accepts BuiltinType
+// template args).
+
+template<class T> struct Box { T value; };
+
+int main() {
+    template [: ^^Box :] <int> b;
+    b.value = 42;
+    return b.value;     // 42
+}

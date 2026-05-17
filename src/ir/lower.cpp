@@ -1249,6 +1249,38 @@ private:
             case NodeKind::NameRef:
                 out.append(a.text.data(), a.text.size());
                 return true;
+            case NodeKind::QualifiedName: {
+                for (std::size_t i = 0; i < a.children.size(); ++i) {
+                    if (i > 0) out.append("::");
+                    if (!spell_arg(*a.children[i], out)) return false;
+                }
+                return true;
+            }
+            case NodeKind::BuiltinType:
+                // Match the canonical spelling the instantiator uses
+                // for instance names — `Box<int>` not `Box<Int>`.
+                switch (a.keyword_id) {
+                    case KeywordId::Void:    out += "void";   return true;
+                    case KeywordId::Bool:    out += "bool";   return true;
+                    case KeywordId::Int:     out += "int";    return true;
+                    case KeywordId::Char:    out += "char";   return true;
+                    case KeywordId::Float:   out += "float";  return true;
+                    case KeywordId::Double:  out += "double"; return true;
+                    case KeywordId::Long:    out += "long";   return true;
+                    case KeywordId::Short:   out += "short";  return true;
+                    case KeywordId::Auto:    out += "auto";   return true;
+                    default:                 return false;
+                }
+            case NodeKind::PointerType:
+                if (a.children.empty()) return false;
+                if (!spell_arg(*a.children[0], out)) return false;
+                out += "*";
+                return true;
+            case NodeKind::ReferenceType:
+                if (a.children.empty()) return false;
+                if (!spell_arg(*a.children[0], out)) return false;
+                out += "&";
+                return true;
             case NodeKind::TemplateId:
                 return canonicalize_template_id(a, out);
             default:

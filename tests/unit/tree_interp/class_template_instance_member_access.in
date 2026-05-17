@@ -1,0 +1,17 @@
+// Blocker D closed — class-template instances reachable through
+// type-position `Tmpl<args>` lower correctly: `lower_type`'s
+// canonicalisation accepts every builtin-type arg shape
+// (`Box<int>`, `Box<void*>`, `Box<Box<int>>`, …) so the variable
+// declaration binds to the instantiated `ir::Class`.
+
+template<class T> struct Box { T value; };
+
+int main() {
+    Box<int> b;
+    b.value = 42;
+
+    Box<int> c;
+    c.value = b.value;
+
+    return c.value;     // 42
+}
