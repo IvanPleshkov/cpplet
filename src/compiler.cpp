@@ -15,6 +15,7 @@
 #include "semantics/overload.h"
 #include "semantics/desugar_range_for.h"
 #include "semantics/desugar_tuple_like_bindings.h"
+#include "semantics/complete_aggregates.h"
 #include "semantics/fold_reflection_operator.h"
 #include "semantics/parser_rescue.h"
 #include "semantics/lower_coroutines.h"
@@ -647,6 +648,12 @@ int Compiler::dump_resolved_ast() {
     // `mark_dependent_names` so those names get `resolved_decl`
     // pinned. Idempotent on already-resolved NameRefs.
     mark_dependent_names(st, *root);
+    // C++26 reflection Tier 13 — `define_aggregate` recognised
+    // pre-`fold_intrinsics`; if anything fired, re-run dependent-
+    // name resolution so references to synth'd members can bind.
+    if (semantics::complete_aggregates(st, *root)) {
+        mark_dependent_names(st, *root);
+    }
     semantics::fold_intrinsics(*root, st, input_path_);
     InstanceRegistry registry;
     // On-demand instantiation from the picker may add entries to
@@ -729,6 +736,12 @@ int Compiler::dump_instantiations() {
     // `mark_dependent_names` so those names get `resolved_decl`
     // pinned. Idempotent on already-resolved NameRefs.
     mark_dependent_names(st, *root);
+    // C++26 reflection Tier 13 — `define_aggregate` recognised
+    // pre-`fold_intrinsics`; if anything fired, re-run dependent-
+    // name resolution so references to synth'd members can bind.
+    if (semantics::complete_aggregates(st, *root)) {
+        mark_dependent_names(st, *root);
+    }
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
@@ -814,6 +827,12 @@ int Compiler::dump_instance_symbols() {
     // `mark_dependent_names` so those names get `resolved_decl`
     // pinned. Idempotent on already-resolved NameRefs.
     mark_dependent_names(st, *root);
+    // C++26 reflection Tier 13 — `define_aggregate` recognised
+    // pre-`fold_intrinsics`; if anything fired, re-run dependent-
+    // name resolution so references to synth'd members can bind.
+    if (semantics::complete_aggregates(st, *root)) {
+        mark_dependent_names(st, *root);
+    }
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
@@ -900,6 +919,19 @@ int Compiler::dump_tree_ir() {
     t("fold_reflection_operator", [&] { semantics::fold_reflection_operator(*root, st); });
     t("fold_splicer", [&] { semantics::fold_splicer(*root, st); });
     t("mark_dependent_names#splice", [&] { mark_dependent_names(st, *root); });
+    // C++26 reflection Tier 13 — `define_aggregate` is recognised
+    // here, before fold_intrinsics consumes its operands, because
+    // the call's effect (synthesising members onto a target class)
+    // shifts what later name-binding sees. If anything fired we
+    // re-run mark_dependent_names so references to the freshly
+    // synthesised members can resolve.
+    bool any_aggregates_completed = false;
+    t("complete_aggregates", [&] {
+        any_aggregates_completed = semantics::complete_aggregates(st, *root);
+    });
+    if (any_aggregates_completed) {
+        t("mark_dependent_names#aggregates", [&] { mark_dependent_names(st, *root); });
+    }
     t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_); });
 
     InstanceRegistry registry;
@@ -1008,6 +1040,12 @@ int Compiler::execute() {
     // `mark_dependent_names` so those names get `resolved_decl`
     // pinned. Idempotent on already-resolved NameRefs.
     mark_dependent_names(st, *root);
+    // C++26 reflection Tier 13 — `define_aggregate` recognised
+    // pre-`fold_intrinsics`; if anything fired, re-run dependent-
+    // name resolution so references to synth'd members can bind.
+    if (semantics::complete_aggregates(st, *root)) {
+        mark_dependent_names(st, *root);
+    }
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;

@@ -1,0 +1,47 @@
+// C1 reflection Tier 13 — `define_aggregate` completes a
+// forward-declared class with members synthesised from
+// `data_member_spec` reflections. cpplet's `complete_aggregates`
+// pass intercepts the call shape pre-`fold_intrinsics`, builds
+// `VarDecl{Type, Name}` nodes per spec, splices them onto the
+// target ClassBody, and grafts each new Declaration into the
+// class's introduced scope via `register_declaration`. The
+// trailing `mark_dependent_names` re-run makes the freshly visible
+// members reachable from later name lookup.
+//
+// Trigger shape: `int _ = (define_aggregate(...), 0);` — cpplet
+// doesn't ship `consteval { … }` block grammar yet; a namespace-
+// scope expression with side effect fires the pass while keeping
+// the residue (`IntegerLit 0`) a valid initializer.
+
+#include "meta"
+
+struct Pos;
+struct Color;
+
+int _t1 = (std::meta::define_aggregate(^^Pos,
+    {std::meta::data_member_spec(^^int, "x"),
+     std::meta::data_member_spec(^^int, "y")}), 0);
+
+int _t2 = (std::meta::define_aggregate(^^Color,
+    {std::meta::data_member_spec(^^int, "r"),
+     std::meta::data_member_spec(^^int, "g"),
+     std::meta::data_member_spec(^^int, "b")}), 0);
+
+int main() {
+    Pos p;
+    p.x = 10;
+    p.y = 20;
+    Color c;
+    c.r = 1;
+    c.g = 2;
+    c.b = 4;
+    int sum = p.x + p.y + c.r + c.g + c.b;          // 37
+
+    // Meta queries over the now-completed classes — the same
+    // fold-time machinery (`nonstatic_data_members_count`,
+    // `is_class`) reads from the freshly registered members.
+    if (std::meta::nonstatic_data_members_count(^^Pos) == 2)   sum = sum + 100;
+    if (std::meta::nonstatic_data_members_count(^^Color) == 3) sum = sum + 200;
+    if (std::meta::is_class(^^Pos))                            sum = sum + 1000;
+    return sum;     // 37 + 100 + 200 + 1000 = 1337
+}

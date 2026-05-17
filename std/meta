@@ -148,6 +148,26 @@ consteval bool is_constinit(info r);
 consteval bool is_inline(info r);
 consteval bool is_final(info r);
 
+// https://en.cppreference.com/w/cpp/meta/define_aggregate
+//
+// Tier 13 — code-generating metafunctions. `data_member_spec` packs
+// a (type, name) pair into an `info`; `define_aggregate` consumes a
+// list of specs and splices them as members onto a previously-
+// incomplete class. cpplet recognises the call shape pre-lowering
+// in the `complete_aggregates` pass — by the time user code touches
+// the completed class, its `introduced_scope` already holds the
+// new fields and ordinary member access lowers as usual.
+//
+// **cpplet detail — pragmatic trigger.** The standard exposes
+// `consteval { define_aggregate(…); }` blocks for unambiguous
+// fire-at-fold-time semantics; cpplet doesn't ship that grammar yet,
+// so users wrap the call in a namespace-scope expression with side
+// effect: `int _ = (define_aggregate(...), 0);` (the residue evaluates
+// to `0` after the pass rewrites the inner call in place).
+consteval info data_member_spec(info type, const char* name);
+template<class... Specs>
+consteval void define_aggregate(info type_class, Specs... members);
+
 }  // namespace meta
 
 }  // namespace std
