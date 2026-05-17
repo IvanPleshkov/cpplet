@@ -10,6 +10,34 @@
 
 namespace {
 
+// Local copy of `resolve_auto.cpp`'s `is_lvalue_expr` — kept here to
+// avoid exporting an internal helper for one caller. Mirrors the
+// classification used by `decltype(auto)` value-category preservation:
+// any obviously-named source (NameRef, member-access, subscript,
+// `*p`, prefix `++`/`--`, parens around an lvalue) is an lvalue;
+// everything else (literals, BinaryOp, function-call results in
+// fold context, etc.) is a prvalue. Used to feed forwarding-ref
+// deduction the right value category for [temp.deduct.call]/3.
+bool is_lvalue_arg(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::SubscriptExpr:
+        case NodeKind::ThisExpr:
+        case NodeKind::MemberAccess:
+            return true;
+        case NodeKind::UnaryOp:
+            if (e.punct_id == PunctuatorId::Star) return true;
+            if (e.punct_id == PunctuatorId::PlusPlus
+                || e.punct_id == PunctuatorId::MinusMinus) return true;
+            return false;
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && is_lvalue_arg(*e.children[0]);
+        default:
+            return false;
+    }
+}
+
 NodePtr make_builtin(KeywordId kw, const Node& loc_src) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::BuiltinType;
@@ -360,7 +388,8 @@ bool deduce_pattern(const Node& pattern,
                      const Node& arg,
                      const std::unordered_set<std::string_view>& type_param_names,
                      SubstitutionMap& mapping,
-                     std::vector<NodePtr>& owned_storage) {
+                     std::vector<NodePtr>& owned_storage,
+                     bool arg_is_lvalue = false) {
     // Bare-T: pattern is a NameRef whose text names a template type-
     // parameter. Record (or consistency-check) against `arg`.
     if (pattern.kind == NodeKind::NameRef
@@ -434,20 +463,66 @@ bool deduce_pattern(const Node& pattern,
         return true;
     }
 
-    // T& — reference parameter binds to any argument type. Recurse
-    // into the referent against the arg unchanged.
+    // T& / T&& — reference parameter. Two distinct cases:
+    //
+    //   * lvalue ref `T&` (pattern.punct_id == Amp): binds to any
+    //     argument; recurse into the referent against the arg
+    //     unchanged (stripping a leading `const` if present).
+    //
+    //   * rvalue ref `T&&` (pattern.punct_id == LogicalAnd) — this is
+    //     a *forwarding reference* when the inner pattern is a
+    //     deducible template type parameter. Standard
+    //     [temp.deduct.call]/3: if the call arg is an lvalue,
+    //     T deduces to `arg_type &`; the resulting `T& &&` collapses
+    //     to `T&` (per [dcl.ref]). If the arg is an rvalue, T
+    //     deduces to the bare arg type. The collapse is applied here
+    //     directly — we bind `T = arg` for rvalues and
+    //     `T = ReferenceType<arg>` for lvalues, and the substitute
+    //     step naturally produces the right param type via reference-
+    //     collapsing on the resulting `T& &&`.
     if (pattern.kind == NodeKind::ReferenceType) {
         if (pattern.children.empty()) return false;
-        // Strip a leading `const` from the arg if present (we don't
-        // yet distinguish lvalue vs rvalue reference binding).
+        const bool is_forwarding =
+            pattern.punct_id == PunctuatorId::LogicalAnd;
+        const Node& inner = *pattern.children[0];
+        if (is_forwarding
+            && inner.kind == NodeKind::NameRef
+            && type_param_names.count(inner.text)
+            && inner.text.size() > 0) {
+            // Build the bound type. lvalue arg → wrap in
+            // ReferenceType(arg); rvalue arg → just arg.
+            NodePtr bound;
+            if (arg_is_lvalue) {
+                auto rt = std::make_unique<Node>();
+                rt->kind = NodeKind::ReferenceType;
+                rt->punct_id = PunctuatorId::Amp;
+                rt->start_loc = arg.start_loc;
+                rt->end_loc = arg.end_loc;
+                rt->children.push_back(deep_copy(arg));
+                bound = std::move(rt);
+            } else {
+                bound = deep_copy(arg);
+            }
+            auto it = mapping.find(inner.text);
+            if (it == mapping.end()) {
+                owned_storage.push_back(std::move(bound));
+                mapping[inner.text] = owned_storage.back().get();
+                return true;
+            }
+            return types_equal(*it->second, *bound);
+        }
+        // Plain lvalue reference (or non-deducible-T `&&`): strip
+        // a leading `const` from the arg and recurse.
         if (arg.kind == NodeKind::QualifiedType
             && arg.keyword_id == KeywordId::Const
             && !arg.children.empty()) {
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage);
+                                   type_param_names, mapping, owned_storage,
+                                   arg_is_lvalue);
         }
         return deduce_pattern(*pattern.children[0], arg,
-                               type_param_names, mapping, owned_storage);
+                               type_param_names, mapping, owned_storage,
+                               arg_is_lvalue);
     }
 
     // `const T` — strip const from both sides.
@@ -462,6 +537,40 @@ bool deduce_pattern(const Node& pattern,
         }
         return deduce_pattern(*pattern.children[0], arg,
                                type_param_names, mapping, owned_storage);
+    }
+
+    // `Ret(Args)` / pointer-to-function shape — `T(U)` patterns
+    // per [temp.deduct.type]/8: T deduces from the return slot,
+    // each parameter Arg from the corresponding slot. cpplet
+    // typically sees these wrapped in PointerType (`Ret (*fp)(Args)`
+    // parses as `PointerType(FunctionType(...))`) — the PointerType
+    // branch above peels the outer pointer first, so we land here
+    // against the inner FunctionType.
+    if (pattern.kind == NodeKind::FunctionType
+        && arg.kind == NodeKind::FunctionType
+        && pattern.children.size() >= 2 && arg.children.size() >= 2) {
+        if (!deduce_pattern(*pattern.children[0], *arg.children[0],
+                             type_param_names, mapping, owned_storage)) {
+            return false;
+        }
+        const Node& p_params = *pattern.children[1];
+        const Node& a_params = *arg.children[1];
+        if (p_params.kind != NodeKind::ParamList
+            || a_params.kind != NodeKind::ParamList) return false;
+        if (p_params.children.size() != a_params.children.size()) return false;
+        for (std::size_t k = 0; k < p_params.children.size(); ++k) {
+            const Node* pp = p_params.children[k].get();
+            const Node* ap = a_params.children[k].get();
+            if (!pp || !ap) return false;
+            if (pp->kind != NodeKind::ParamDecl
+                || ap->kind != NodeKind::ParamDecl) return false;
+            if (pp->children.empty() || ap->children.empty()) return false;
+            if (!deduce_pattern(*pp->children[0], *ap->children[0],
+                                 type_param_names, mapping, owned_storage)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Pattern is a non-template type — match must be structural.
@@ -582,8 +691,10 @@ bool deduce_template_args(const Node& template_decl,
 
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
+        const bool arg_is_lvalue =
+            is_lvalue_arg(*call_args.children[i]);
         if (!deduce_pattern(param_type, *inferred, type_param_names,
-                             out_mapping, owned_storage)) {
+                             out_mapping, owned_storage, arg_is_lvalue)) {
             return false;
         }
     }

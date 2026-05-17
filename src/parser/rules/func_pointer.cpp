@@ -314,6 +314,85 @@ public:
     }
 };
 
+// `Type (*Name)(Params)` AS A FUNCTION PARAMETER — same declarator
+// shape as the top-level `func-pointer-decl` rule, but no
+// terminating `;` and lives inside a ParenGroup that the outer
+// `param-list` rule is about to fold. Fires only when the parent
+// is a ParenGroup (param-list context) so we don't clash with the
+// top-level rule. Produces `ParamDecl(PointerType(FunctionType(R,
+// inner-params)), NameRef Name)` — the standard parameter shape.
+class FuncPointerParamRule : public Rule {
+public:
+    std::string_view name() const override { return "func-pointer-param"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    std::size_t lookforward() const override { return 3; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        // Only fire inside a parameter ParenGroup — explicit gate
+        // (the dispatcher's parent_kind filter alone isn't enough
+        // because cpplet hits this rule earlier than `paren-group`'s
+        // child-rules can settle a non-param-context paren).
+        if (p.kind != NodeKind::ParenGroup) return {};
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const Node* declarator = peek(p, i, 1);
+        if (!declarator) return {};
+        // Three possible shapes the inner declarator `(*Name)` might
+        // be in, depending on which earlier rules have settled:
+        //   a) raw 2-child ParenGroup: `[TokenPunct(*), NameRef]`
+        //   b) post-unary ParenGroup: `[UnaryOp(*, NameRef)]`
+        //   c) post-paren-expr ParenExpr: `[UnaryOp(*, NameRef)]`
+        const Node* name_node = nullptr;
+        if (declarator->kind == NodeKind::ParenGroup
+            && declarator->children.size() == 2
+            && is_punct(declarator->children[0].get(), PunctuatorId::Star)
+            && declarator->children[1]
+            && declarator->children[1]->kind == NodeKind::NameRef) {
+            name_node = declarator->children[1].get();
+        } else if ((declarator->kind == NodeKind::ParenGroup
+                     || declarator->kind == NodeKind::ParenExpr)
+                    && declarator->children.size() == 1
+                    && declarator->children[0]
+                    && declarator->children[0]->kind == NodeKind::UnaryOp
+                    && declarator->children[0]->punct_id == PunctuatorId::Star
+                    && declarator->children[0]->children.size() == 1
+                    && declarator->children[0]->children[0]->kind == NodeKind::NameRef) {
+            name_node = declarator->children[0]->children[0].get();
+        } else {
+            return {};
+        }
+        const Node* params_pg = peek(p, i, 2);
+        if (!params_pg) return {};
+        // Accept ParenGroup (raw params) or ParenExpr (single-arg
+        // wrapped by paren-expr) for the trailing param list.
+        if (params_pg->kind != NodeKind::ParenGroup
+            && params_pg->kind != NodeKind::ParenExpr) return {};
+
+        // Build a synthetic ParenGroup for build_function_type when
+        // we got a ParenExpr (single-arg) — unwrap.
+        auto fn_type = build_function_type(std::move(p.children[i]),
+                                             *p.children[index_alive_offset(p, i, 2)]);
+        auto ptr = wrap_in_pointer(std::move(fn_type));
+
+        auto pd = fresh(NodeKind::ParamDecl, *ptr, *p.children[index_alive_offset(p, i, 2)]);
+        pd->children.push_back(std::move(ptr));
+        // Extract the NameRef out of whichever inner shape we matched.
+        Node* dec = p.children[index_alive_offset(p, i, 1)].get();
+        NodePtr name_owned;
+        if (dec->kind == NodeKind::ParenGroup && dec->children.size() == 2) {
+            // Raw `[*, NameRef]`.
+            name_owned = std::move(dec->children[1]);
+        } else {
+            // ParenGroup/ParenExpr wrapping UnaryOp(*, NameRef).
+            name_owned = std::move(dec->children[0]->children[0]);
+        }
+        pd->children.push_back(std::move(name_owned));
+
+        std::size_t consumed = index_alive_offset(p, i, 2) + 1 - i;
+        return {consumed, std::move(pd)};
+    }
+};
+
 // Naked function type `R ( params )` used as a template argument —
 // `std::function<R(args)>`, `std::is_invocable<R(args)>`, etc. Fires
 // only when the trailing context is a `>` / `>>` / `,` punctuator,
@@ -373,6 +452,9 @@ RulePtr make_func_pointer_decl_rule() {
 }
 RulePtr make_func_pointer_type_rule() {
     return std::make_unique<FuncPointerTypeRule>();
+}
+RulePtr make_func_pointer_param_rule() {
+    return std::make_unique<FuncPointerParamRule>();
 }
 RulePtr make_member_func_pointer_decl_rule() {
     return std::make_unique<MemberFuncPointerDeclRule>();

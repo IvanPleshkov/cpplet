@@ -133,6 +133,34 @@ NodePtr walk(const Node& subtree,
         out->children.push_back(walk(*c, mapping, pack_mapping, ok));
     }
 
+    // Reference collapsing per [dcl.ref]/6: substituting a reference
+    // type into a reference pattern (forwarding-ref deduction's
+    // canonical path) yields `T& &` / `T& &&` / `T&& &` / `T&& &&`.
+    // Rules:
+    //   T&  &   → T&
+    //   T&  &&  → T&
+    //   T&& &   → T&
+    //   T&& &&  → T&&
+    // (any side being `&` makes the result `&`; only `&& &&` stays
+    // `&&`.) Apply right after the children walk so the post-
+    // substitution tree carries the collapsed shape.
+    if (out->kind == NodeKind::ReferenceType
+        && !out->children.empty()
+        && out->children[0]
+        && out->children[0]->kind == NodeKind::ReferenceType) {
+        const bool outer_lv = out->punct_id == PunctuatorId::Amp;
+        const bool inner_lv =
+            out->children[0]->punct_id == PunctuatorId::Amp;
+        // Promote the inner reference to the outer level — i.e.
+        // drop our wrapping ReferenceType and adopt the inner one's
+        // payload, picking the new punct per the collapse rules.
+        auto inner = std::move(out->children[0]);
+        inner->punct_id = (outer_lv || inner_lv)
+            ? PunctuatorId::Amp
+            : PunctuatorId::LogicalAnd;
+        out = std::move(inner);
+    }
+
     // `sizeof...(pack)` evaluates to the pack's size as a concrete
     // IntegerLit when the pack is bound. Leave unbound forms intact
     // for re-pass.

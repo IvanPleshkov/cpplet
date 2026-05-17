@@ -38,6 +38,11 @@ std::vector<RulePtr> spike_rules() {
 
     rules.push_back(make_paren_group_rule());
     rules.push_back(make_bracket_group_rule());
+    // `func-pointer-param` fires very high priority — must claim
+    // `[Ret, ParenExpr/ParenGroup{*fp}, ParenGroup{params}]` inside
+    // a parameter ParenGroup before func-call gets to interpret
+    // the same shape as a call-of-call.
+    rules.push_back(make_func_pointer_param_rule());
     // `attribute-list` folds `[[ … ]]` (nested BracketGroup with a
     // single BG child) into a single AttributeList decoration node.
     // Runs right after bracket-group so subsequent rules see

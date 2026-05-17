@@ -37,8 +37,15 @@ public:
         // `ThisExpr` (C++23 P0847 explicit object parameter — the
         // leaf `this-expr` rule folded the leading `this` keyword
         // before this rule runs).
+        // A pre-formed `ParamDecl` is acceptable too — happens when
+        // `func-pointer-param` has already folded the
+        // `[Type, ParenExpr(*fp), ParenGroup(args)]` shape inside
+        // the ParenGroup into a single `ParamDecl(PointerType(
+        // FunctionType(...)), Name)`. The loop below carries the
+        // pre-folded ParamDecl through unmodified.
         if (first->kind != NodeKind::AttributeList
             && first->kind != NodeKind::ThisExpr
+            && first->kind != NodeKind::ParamDecl
             && !is_type_kind(first->kind)) return {};
 
         struct ParamSlot { std::size_t type, name, init; bool is_pack; bool is_this; };
@@ -71,6 +78,19 @@ public:
                 ++j;
             }
             const Node* t = peek(p, j);
+            // Pre-folded ParamDecl (from `func-pointer-param` etc.):
+            // treat the existing ParamDecl as a complete slot. The
+            // post-loop ParamList build sees a slot whose `type`
+            // index points at a ParamDecl and copies it through.
+            if (t && t->kind == NodeKind::ParamDecl) {
+                ParamSlot slot{j, kNoName, kNoInit, false, is_this};
+                ++j;
+                slots.push_back(slot);
+                if (j >= p.children.size()) break;
+                if (!is_punct(peek(p, j), PunctuatorId::Comma)) break;
+                ++j;
+                continue;
+            }
             if (!t || !is_type_kind(t->kind)) break;
             ParamSlot slot{j, kNoName, kNoInit, false, is_this};
             j += 1;
@@ -139,7 +159,10 @@ public:
         // interpretation unambiguous. Multi-param shapes
         // (`(int, int)`) and any named param keep the param-list
         // interpretation.
-        if (slots.size() == 1 && slots[0].name == kNoName) return {};
+        if (slots.size() == 1 && slots[0].name == kNoName
+            && p.children[slots[0].type]->kind != NodeKind::ParamDecl) {
+            return {};
+        }
         // Optional trailing variadic `, ...` — after the last named
         // param's comma, the next sibling is the Ellipsis punct.
         bool variadic = false;
@@ -155,6 +178,13 @@ public:
                           *p.children.front(),
                           *p.children[consume - 1]);
         for (const ParamSlot& s : slots) {
+            // Pre-folded ParamDecl (from `func-pointer-param`): pass
+            // through unchanged — its children already match the
+            // `(Type, Name [, Init])` shape this loop would build.
+            if (p.children[s.type]->kind == NodeKind::ParamDecl) {
+                list->children.push_back(std::move(p.children[s.type]));
+                continue;
+            }
             const Node& start_n = *p.children[s.type];
             std::size_t end_idx = s.type;
             if (s.name != kNoName) end_idx = s.name;

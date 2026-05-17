@@ -1,0 +1,12 @@
+// Function-pointer parameter shape: `Ret (*Name)(Args)` inside
+// another function's parameter list. Closes the parser side of the
+// `T(U)` template-argument-deduction tail — the resulting AST
+// carries the proper `ParamDecl(PointerType(FunctionType(R,
+// ParamList(Args))), Name)` shape so deduction's `T(U)` pattern can
+// match against it (runtime lowering of function-pointer
+// expressions like `&helper` is a separate cpplet-side limitation).
+
+template<class Ret, class Arg>
+int kind(Ret (*fp)(Arg));
+
+void register_handler(int (*cb)(int, int));

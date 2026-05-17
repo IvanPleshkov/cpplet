@@ -43,20 +43,32 @@ public:
         if (pe->children.size() != 1) return {};
         const Node& inner = *pe->children[0];
         if (inner.kind != NodeKind::BinaryOp) return {};
+        // `&` / `*` / `&&` (rvalue / forwarding reference). The
+        // `&&` case is rare in non-template params but common in
+        // function templates whose param-type slot starts with a
+        // dependent NameRef — `BinaryOp(&&, T, x)` is the parser's
+        // ambiguous parse of `T&& x`.
         if (inner.punct_id != PunctuatorId::Amp
-            && inner.punct_id != PunctuatorId::Star) return {};
+            && inner.punct_id != PunctuatorId::Star
+            && inner.punct_id != PunctuatorId::LogicalAnd) return {};
         if (inner.children.size() != 2) return {};
         const Node& lhs = *inner.children[0];
         const Node& rhs = *inner.children[1];
         if (!is_type_kind(lhs.kind)) return {};
         if (rhs.kind != NodeKind::NameRef) return {};
 
-        // Synthesise ReferenceType(lhs) / PointerType(lhs).
+        // Synthesise ReferenceType(lhs) / PointerType(lhs). The
+        // `&&` form stamps the rvalue-ref marker (`punct_id =
+        // LogicalAnd`) so template-deduction's forwarding-ref
+        // special case fires on the resulting pattern.
         const NodeKind wrap_kind =
-            (inner.punct_id == PunctuatorId::Amp)
-                ? NodeKind::ReferenceType
-                : NodeKind::PointerType;
+            (inner.punct_id == PunctuatorId::Star)
+                ? NodeKind::PointerType
+                : NodeKind::ReferenceType;
         auto wrap = fresh(wrap_kind, lhs, lhs);
+        wrap->punct_id = (inner.punct_id == PunctuatorId::LogicalAnd)
+            ? PunctuatorId::LogicalAnd
+            : PunctuatorId::Amp;
         wrap->children.push_back(deep_copy(lhs));
 
         auto pd = fresh(NodeKind::ParamDecl, lhs, rhs);

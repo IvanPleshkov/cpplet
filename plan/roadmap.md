@@ -110,17 +110,39 @@ flags; release O2 with no asserts smaller).
   same-class fast-path is always `true`); strict aggregate
   field-type matching on classes without user ctors (we report
   `true` monotonically for matching arities).
-- 🟡 Template-argument deduction — compound patterns `T`, `T*`,
-  `T&`, `const T`, `T[N]` (array element type + array-size NTTP
-  deduction; NTTP names join the deducible set only when at least
-  one TemplateTypeParam is present, so pure-NTTP templates stay on
-  the explicit-args path). Pointer parameters deduce from array
-  arguments too — standard array-to-pointer decay applied during
-  pattern matching (`first(T* p)` accepts `int[3]` and binds
-  `T = int`). Test:
-  [`template_deduce_array`](../tests/unit/tree_interp/template_deduce_array.in).
-  Still deferred: `T(U)` function-pointer patterns, `T&&`
-  forwarding references + reference-collapsing.
+- ✅ Template-argument deduction — compound patterns `T`, `T*`,
+  `T&`, `T&&` (forwarding reference, with `[dcl.ref]/6`
+  reference-collapsing), `const T`, `T[N]` (array element type +
+  array-size NTTP deduction; NTTP names join the deducible set only
+  when at least one TemplateTypeParam is present, so pure-NTTP
+  templates stay on the explicit-args path), `Ret(Args)` /
+  `Ret(*)(Args)` function-pointer patterns. Pointer parameters
+  deduce from array arguments too — standard array-to-pointer
+  decay applied during pattern matching (`first(T* p)` accepts
+  `int[3]` and binds `T = int`). **Forwarding-ref deduction**
+  ([temp.deduct.call]/3): parser stamps the `&&` form on
+  `ReferenceType::punct_id` (and `func-param-rescue` recovers
+  `BinaryOp(&&, T, x)` ambiguous parses); `deduce_pattern` detects
+  `ReferenceType<NameRef T>` with the rvalue-ref marker and binds
+  `T = arg_type` for rvalues / `T = ReferenceType<arg_type>` for
+  lvalues (`is_lvalue_arg` classifies the call arg);
+  `substitute` collapses `T& &` / `T& &&` / `T&& &` to `T&` and
+  leaves `T&& &&` as `T&&` per [dcl.ref]/6. **`T(U)` function-
+  pointer patterns**: new [`func-pointer-param`](../src/parser/rules/func_pointer.cpp)
+  parser rule recognises `Ret (*Name)(Args)` inside a parameter
+  ParenGroup (three declarator shapes — raw `[*, Name]`,
+  `[UnaryOp(*, Name)]`, ParenExpr-wrapped) and emits the proper
+  `ParamDecl(PointerType(FunctionType(R, ParamList(Args))), Name)`;
+  `param-list` and the single-unnamed bail-out both pass-through
+  pre-folded ParamDecls; `deduce_pattern` walks `FunctionType`
+  (return + per-param) for the `T(U)` shape per
+  [temp.deduct.type]/8. Tests:
+  [`template_deduce_array`](../tests/unit/tree_interp/template_deduce_array.in),
+  [`template_deduce_forward_ref`](../tests/unit/tree_interp/template_deduce_forward_ref.in),
+  [`func_pointer_param`](../tests/unit/parser/func_pointer_param.in)
+  (parser golden — runtime e2e for `kind(&helper)` blocked on
+  cpplet's separate "address-of function" / function-pointer
+  expression lowering gap).
 - ✅ Member templates inside class bodies.
 - ✅ Default template args (`template<T = int>`, `template<int N = 0>`).
 

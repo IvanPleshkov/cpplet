@@ -1,0 +1,33 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef Ret))
+      (TemplateTypeParam class
+        (NameRef Arg)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef kind)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (FunctionType
+              (NameRef Ret)
+              (ParamList
+                (ParamDecl
+                  (NameRef Arg)))))
+          (NameRef fp)))))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef register_handler)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef cb)))))

@@ -32,7 +32,7 @@ public:
         // `Vec& operator=` — accept OperatorName in the name slot
         // before falling through to the regular NameRef matching.
         if (name && name->kind == NodeKind::OperatorName) {
-            auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+            auto rep = fresh(NodeKind::ReferenceType, *t, *amp); rep->punct_id = amp->punct_id;
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
@@ -63,7 +63,7 @@ public:
                     if (prev && is_expr_kind(prev->kind)
                         && prev->kind != NodeKind::ThisExpr) return {};
                 }
-                auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+                auto rep = fresh(NodeKind::ReferenceType, *t, *amp); rep->punct_id = amp->punct_id;
                 rep->children.push_back(std::move(p.children[i]));
                 return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
             }
@@ -77,7 +77,7 @@ public:
                 const Node* prev = peek(p, i, -1);
                 if (prev && is_expr_kind(prev->kind)) return {};
             }
-            auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+            auto rep = fresh(NodeKind::ReferenceType, *t, *amp); rep->punct_id = amp->punct_id;
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
@@ -161,7 +161,7 @@ public:
             }
         }
 
-        auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+        auto rep = fresh(NodeKind::ReferenceType, *t, *amp); rep->punct_id = amp->punct_id;
         rep->children.push_back(std::move(p.children[i]));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }

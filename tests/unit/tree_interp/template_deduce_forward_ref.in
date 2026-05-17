@@ -1,0 +1,35 @@
+// Template-argument deduction — forwarding-reference (T&&) form.
+//
+// Per [temp.deduct.call]/3: when the function parameter is `T&&`
+// where T is itself a template type parameter, T deduces to:
+//   * `arg_type` for rvalue arguments → param type is `arg_type&&`.
+//   * `arg_type&` for lvalue arguments → param type is `arg_type& &&`
+//     which collapses (per [dcl.ref]/6) to `arg_type&`.
+//
+// cpplet stamps the `&&` form on `ReferenceType.punct_id` in the
+// parser; `deduce_pattern` detects the forwarding-ref shape and
+// binds T to either the bare arg type (rvalue path) or a wrapped
+// `ReferenceType<arg>` (lvalue path); `substitute` then performs
+// reference-collapsing on any `T& &&` shapes the substitution
+// produces.
+//
+// Func-param-rescue also accepts `BinaryOp(&&, T, x)` — the
+// parser's ambiguous parse of `T&& x` when T is a NameRef — and
+// stamps the resulting ReferenceType with the rvalue-ref marker.
+
+template<class T>
+int forward(T&& x) { return 7; }
+
+int main() {
+    int a = 13;
+    int b = 42;
+    // Rvalue arg: T deduces to int → param int&&.
+    int s = forward(99);
+    // Lvalue arg: T deduces to int& → param int& && collapses to int&.
+    s = s + forward(a);
+    // Another lvalue at a different storage — reuses the same
+    // `forward<int&>` instance (mapping deduplicates by canonical
+    // template-arg list).
+    s = s + forward(b);
+    return s;     // 7 + 7 + 7 = 21
+}
