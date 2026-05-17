@@ -1,0 +1,26 @@
+// SFINAE pruning is normal template overload resolution flow per
+// [temp.deduct]/8 — a candidate failing substitution is silently
+// rejected, and the other viable candidate wins. The compiler must
+// emit no diagnostic note about the prune (so that scripts grep-ing
+// stderr for `error:`/`note:` patterns don't trip on a successful
+// compile).
+//
+// Scenario: `pick<T>` has a primary template whose return type
+// depends on `T::value_type`. Instantiating it with `T = int` fails
+// substitution (int has no `::value_type`) — that candidate is
+// pruned. A non-template fallback `pick(int)` is the only viable
+// candidate and wins.
+//
+// We assert success by:
+//   * exit code reflecting the picked overload's value (1).
+//   * no diagnostic at all on stderr — the harness checks the
+//     expected file byte-for-byte.
+
+template<class T>
+typename T::value_type pick(T x);    // primary; SFINAEd away for T=int
+
+int pick(int x) { return 1; }        // non-template fallback
+
+int main() {
+    return pick(42);
+}

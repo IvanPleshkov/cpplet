@@ -13,4 +13,3 @@
         (Decl Variable h)
         (Decl Variable v1)
         (Decl Variable v2)))))
-<unknown>: note: instantiation pruned: pick<int> (substitution failure in immediate context)

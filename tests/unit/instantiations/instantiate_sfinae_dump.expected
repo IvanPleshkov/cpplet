@@ -41,4 +41,3 @@
       (BuiltinType int)
       (NameRef x))))
 
-<unknown>: note: instantiation pruned: get_value<int> (substitution failure in immediate context)

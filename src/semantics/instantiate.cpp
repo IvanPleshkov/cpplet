@@ -556,14 +556,15 @@ Instance* materialize_one(const Node& template_decl,
                                    std::move(sub_result.tree),
                                    depth);
 
-    // SFINAE-shape failure. Keep the instance entry so the dump can
-    // show the ill-formed tree, but don't register a Declaration,
-    // don't build scopes, don't rescan.
+    // SFINAE-shape failure. Per [temp.deduct]/8, "deduction failure"
+    // makes a candidate non-viable — this is *normal* template overload
+    // resolution flow, not a diagnostic. Keep the instance entry so
+    // `--dump-instantiations` can show the ill-formed tree under
+    // `== Pruned: name ==`, but emit no stderr note: the SFINAE prune
+    // is silent, like the standard requires.
     if (!sub_result.ok) {
         inst->pruned = true;
-        diagnostics.note({},
-            "instantiation pruned: " + inst->name
-            + " (substitution failure in immediate context)");
+        (void)diagnostics;
         return inst;
     }
 
