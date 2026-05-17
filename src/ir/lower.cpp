@@ -1241,6 +1241,27 @@ private:
                 return t.children.empty()
                     ? nullptr
                     : a.pointer_to(lower_type(*t.children[0]));
+            case NodeKind::FunctionType: {
+                // `R(Args...)` — mapped to a Function-kind type. The
+                // typical containing shape is `Pointer(Function(...))`
+                // for a function pointer (`int(*)(int)`) or
+                // `Reference(Function(...))` for a function reference.
+                if (t.children.size() < 2) return nullptr;
+                TypePtr ret = lower_type(*t.children[0]);
+                if (!ret) return nullptr;
+                std::vector<TypePtr> params;
+                const Node& pl = *t.children[1];
+                if (pl.kind == NodeKind::ParamList) {
+                    for (const auto& pd : pl.children) {
+                        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                        if (pd->children.empty()) continue;
+                        TypePtr pt = lower_type(*pd->children[0]);
+                        if (!pt) return nullptr;
+                        params.push_back(pt);
+                    }
+                }
+                return a.function_of(ret, std::move(params));
+            }
             case NodeKind::ReferenceType:
                 return t.children.empty()
                     ? nullptr
@@ -2281,6 +2302,32 @@ private:
                     }
                 }
             }
+            // Function name in expression position — function-to-
+            // pointer decay per [conv.func]. Yields a `FuncAddr`
+            // typed as `Pointer(Function(ret, params))`. Both
+            // ordinary calls (`f(x)` — picker downstream rewrites
+            // to direct `Call`) and indirect uses (`int(*fp)(int) = f;`,
+            // `g(f);` where `g` takes a fn-ptr) flow through this
+            // path; the lower_call_expr layer collapses the direct-
+            // call case back to a known-callee `Call` so the
+            // common path doesn't go indirect.
+            if (d->kind == DeclKind::Function && d->ast_node) {
+                auto it = fn_ast_to_ir_.find(d->ast_node);
+                if (it != fn_ast_to_ir_.end()) {
+                    Function* target = it->second;
+                    auto out = make_node(IrKind::FuncAddr, n);
+                    out->callee = target;
+                    std::vector<TypePtr> param_types;
+                    param_types.reserve(target->params.size());
+                    for (const auto& pv : target->params) {
+                        if (pv) param_types.push_back(pv->type);
+                    }
+                    TypePtr fn_t = module_->types.function_of(
+                        target->return_type, std::move(param_types));
+                    out->type = module_->types.pointer_to(fn_t);
+                    return out;
+                }
+            }
         }
 
         // No ad-hoc inherited-member fallback here: `walk_chain` in
@@ -2532,6 +2579,12 @@ private:
                                     || op == UnOp::PostInc || op == UnOp::PostDec
                                     || op == UnOp::AddrOf);
         IrNodePtr operand = lower_expr(*n.children[0]);
+        // `&f` where `f` is a free function: lower_name_ref already
+        // emitted a FuncAddr (function-to-pointer decay). The
+        // FuncAddr IS the pointer — no real address-of needed.
+        if (op == UnOp::AddrOf && operand && operand->kind == IrKind::FuncAddr) {
+            return operand;
+        }
         if (!needs_lvalue) operand = to_rvalue(std::move(operand));
         if (operand) {
             // AddrOf: result is `pointer-to-operand`. Deref: result
@@ -2907,7 +2960,31 @@ private:
                     }
                 }
             }
-            if (!target) return placeholder(n, "call target unresolved");
+            if (!target) {
+                // Indirect call through a variable of function-pointer
+                // type — `int (*fp)(int) = &f; fp(42);`. Lower the
+                // callee NameRef to a VarRef (pointer rvalue) and
+                // emit a `Call` with `callee == nullptr` and the
+                // callee expr as the first child. Skip TemplateId /
+                // QualifiedName forms — those don't appear in this
+                // shape and the picker has its own error reporting.
+                if (callee.kind == NodeKind::NameRef) {
+                    IrNodePtr fp_expr = lower_expr(callee);
+                    if (fp_expr && fp_expr->type
+                        && fp_expr->type->kind == TypeKind::Pointer
+                        && fp_expr->type->pointee
+                        && fp_expr->type->pointee->kind == TypeKind::Function) {
+                        TypePtr fn_t = fp_expr->type->pointee;
+                        auto out = make_node(IrKind::Call, n);
+                        out->callee = nullptr;
+                        out->type = fn_t->return_type;
+                        out->children.push_back(to_rvalue(std::move(fp_expr)));
+                        lower_call_args(n, *out, /*this_arg=*/nullptr);
+                        return out;
+                    }
+                }
+                return placeholder(n, "call target unresolved");
+            }
             auto out = make_node(IrKind::Call, n);
             out->callee = target;
             out->type = target->return_type;

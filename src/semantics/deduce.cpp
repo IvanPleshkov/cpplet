@@ -93,6 +93,13 @@ NodePtr infer_type(const Node& expr,
             return make_builtin(KeywordId::Int, expr);
         case NodeKind::BoolLit:
             return make_builtin(KeywordId::Bool, expr);
+        case NodeKind::NullPtrLit:
+            // `nullptr` is of type `std::nullptr_t` ([lex.nullptr]).
+            // cpplet uses a `BuiltinType(Nullptr)` sentinel so the
+            // overload picker can spot it without dragging in
+            // <cstddef>. Conversion to any pointer / pointer-to-
+            // member ranks as a standard conversion.
+            return make_builtin(KeywordId::Nullptr, expr);
         case NodeKind::CharLit:
             return make_builtin(KeywordId::Char, expr);
         case NodeKind::FloatLit: {
@@ -165,10 +172,31 @@ NodePtr infer_type(const Node& expr,
                     fnt->kind = NodeKind::FunctionType;
                     fnt->start_loc = expr.start_loc;
                     fnt->end_loc = expr.end_loc;
+                    // Propagate the function's exception spec onto
+                    // its FunctionType — needed for [conv.fctptr]
+                    // ranking in the overload picker.
+                    fnt->is_noexcept = d->ast_node->is_noexcept;
                     fnt->children.push_back(
                         deep_copy(*d->ast_node->children[0]));
-                    fnt->children.push_back(
-                        deep_copy(*d->ast_node->children[2]));
+                    // Strip parameter names from the cloned ParamList:
+                    // names are not part of the function's type and
+                    // including them breaks structural type-identity
+                    // comparisons in the overload picker.
+                    NodePtr pl = deep_copy(*d->ast_node->children[2]);
+                    for (auto& pd : pl->children) {
+                        if (pd && pd->kind == NodeKind::ParamDecl) {
+                            // ParamDecl shape: [Type, NameRef?, Init?].
+                            // Drop the NameRef child so only the type
+                            // (plus any default-init) remains.
+                            for (std::size_t k = pd->children.size(); k > 0; --k) {
+                                if (pd->children[k - 1]
+                                    && pd->children[k - 1]->kind == NodeKind::NameRef) {
+                                    pd->children.erase(pd->children.begin() + (k - 1));
+                                }
+                            }
+                        }
+                    }
+                    fnt->children.push_back(std::move(pl));
                     return fnt;
                 }
             }
@@ -197,6 +225,24 @@ NodePtr infer_type(const Node& expr,
         case NodeKind::UnaryOp:
         case NodeKind::PostfixUnaryOp:
         case NodeKind::SubscriptExpr: {
+            // `&fn` where fn is a free function yields a function
+            // pointer with the function's noexcept spec. We compute
+            // the FunctionType via the operand's NameRef path and
+            // wrap it in PointerType — gives the overload picker
+            // the canonical `R(*)(Args) [noexcept]` arg type.
+            if (expr.kind == NodeKind::UnaryOp
+                && expr.punct_id == PunctuatorId::Amp
+                && expr.children.size() == 1) {
+                NodePtr inner_ty = infer_type(*expr.children[0], st, scope);
+                if (inner_ty && inner_ty->kind == NodeKind::FunctionType) {
+                    auto ptr = std::make_unique<Node>();
+                    ptr->kind = NodeKind::PointerType;
+                    ptr->start_loc = expr.start_loc;
+                    ptr->end_loc = expr.end_loc;
+                    ptr->children.push_back(std::move(inner_ty));
+                    return ptr;
+                }
+            }
             // If overload resolution has already picked a target for
             // this expression, use the picked function's declared
             // return type as the expression's value type. Enables
@@ -756,6 +802,12 @@ bool types_equal(const Node& a, const Node& b) {
     if (a.punct_id != b.punct_id) return false;
     if (a.text != b.text) return false;
     if (a.type_modifiers != b.type_modifiers) return false;
+    // `noexcept` is part of the function type per [dcl.fct]/13.
+    // Without this, an overload picker can't distinguish a fn-ptr to
+    // a noexcept function from one to a non-noexcept function with
+    // the same signature.
+    if (a.kind == NodeKind::FunctionType
+        && a.is_noexcept != b.is_noexcept) return false;
     if (a.children.size() != b.children.size()) return false;
     for (std::size_t i = 0; i < a.children.size(); ++i) {
         if (!types_equal(*a.children[i], *b.children[i])) return false;

@@ -1,0 +1,11 @@
+int pick(void* p) { return 1; }
+int pick(bool b) { return 2; }
+
+int main() {
+    int x = 42;
+    int* p = &x;
+    // T* -> void* : Conversion + PointerToVoid sub-rank (3)
+    // T* -> bool  : Conversion + Boolean sub-rank (4) — worse
+    // void* wins.
+    return pick(p);  // expect 1
+}

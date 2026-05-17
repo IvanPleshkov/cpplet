@@ -128,10 +128,21 @@ constexpr int kRankIncompat       = -1;
 
 // Sub-rank offsets within `kRankConversion`. Per [conv.rank] and
 // the standard's "promotion is better than conversion" + sign-
-// preservation tie-break.
+// preservation tie-break, plus [over.ics.rank]/3.3 boolean-
+// conversion penalty.
 constexpr int kSubConvSignPreserving = 0;  // `int → long`
 constexpr int kSubConvSignChanging   = 1;  // `int → unsigned`
 constexpr int kSubConvCrossFamily    = 2;  // `int → float`
+constexpr int kSubConvPointerToVoid  = 3;  // `T* → void*`
+constexpr int kSubConvBoolean        = 4;  // `T* / numeric → bool`
+
+// Sub-rank offset within `kRankCvAdjust` for the function-pointer
+// noexcept-stripping conversion ([conv.fctptr]/1). A pointer to a
+// noexcept function converts to a pointer to a same-signature
+// non-noexcept function — at the same rank cluster as a qualification
+// adjustment, but slightly worse than exact so an overload taking the
+// noexcept fn-ptr type wins the tie ([over.ics.rank]/3.4.3).
+constexpr int kSubCvFnPtrDropNoexcept = 1;
 
 // Local copy of `resolve_auto.cpp`'s `is_lvalue_expr` — kept here
 // to avoid exporting an internal helper for one caller. Mirrors
@@ -202,6 +213,16 @@ bool is_numeric_builtin(const Node& t) {
         default:
             return false;
     }
+}
+
+bool is_bool_builtin(const Node& t) {
+    return t.kind == NodeKind::BuiltinType
+        && t.keyword_id == KeywordId::Bool;
+}
+
+bool is_void_builtin(const Node& t) {
+    return t.kind == NodeKind::BuiltinType
+        && t.keyword_id == KeywordId::Void;
 }
 
 // True iff (arg → param) is an *integral promotion* under
@@ -494,33 +515,132 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     }
     if (a.kind == NodeKind::PointerType && p.kind == NodeKind::PointerType
         && !a.children.empty() && !p.children.empty()) {
+        // `T* → void*` per [conv.ptr]/2 is a standard pointer
+        // conversion. Ranks at Conversion with a dedicated sub-rank
+        // worse than ordinary derived-to-base pointer conversions
+        // but better than boolean conversion. Stripping const so a
+        // `const T*` arg ranks the same against `void*` (only the
+        // pointee identity matters for this sub-rank decision).
+        const Node& a_pointee = strip_const(*a.children[0]);
+        const Node& p_pointee = strip_const(*p.children[0]);
+        if (is_void_builtin(p_pointee) && !is_void_builtin(a_pointee)) {
+            return kRankConversion + kSubConvPointerToVoid;
+        }
+        // Function-pointer compare: `R(*)(Args) [noexcept]` requires
+        // signature-identical pointee; noexcept asymmetry is the only
+        // [conv.fctptr] allowed conversion.
+        if (a_pointee.kind == NodeKind::FunctionType
+            && p_pointee.kind == NodeKind::FunctionType) {
+            // Signature (return + param list) must match structurally.
+            if (a_pointee.children.size() == p_pointee.children.size()
+                && types_equal(*a_pointee.children[0], *p_pointee.children[0])
+                && types_equal(*a_pointee.children[1], *p_pointee.children[1])) {
+                if (a_pointee.is_noexcept == p_pointee.is_noexcept) {
+                    return kRankExact;
+                }
+                // Allowed direction: noexcept arg → non-noexcept param.
+                if (a_pointee.is_noexcept && !p_pointee.is_noexcept) {
+                    return kRankCvAdjust + kSubCvFnPtrDropNoexcept;
+                }
+                // Reverse (non-noexcept → noexcept) is not a valid
+                // standard conversion per [conv.fctptr]/1.
+                return kRankIncompat;
+            }
+            return kRankIncompat;
+        }
         return conversion_rank(*a.children[0], *p.children[0],
                                 st, scope, param_scope, allow_udc);
+    }
+    // Function-to-pointer decay: bare function arg `f` (typed as
+    // `FunctionType`) matches a `PointerType<FunctionType>` param
+    // per [conv.func]. Standard ranks this as Exact Match.
+    if (a.kind == NodeKind::FunctionType
+        && p.kind == NodeKind::PointerType
+        && !p.children.empty()
+        && p.children[0]->kind == NodeKind::FunctionType) {
+        const Node& a_fn = a;
+        const Node& p_fn = *p.children[0];
+        if (a_fn.children.size() == p_fn.children.size()
+            && types_equal(*a_fn.children[0], *p_fn.children[0])
+            && types_equal(*a_fn.children[1], *p_fn.children[1])) {
+            if (a_fn.is_noexcept == p_fn.is_noexcept) return kRankExact;
+            if (a_fn.is_noexcept && !p_fn.is_noexcept) {
+                return kRankCvAdjust + kSubCvFnPtrDropNoexcept;
+            }
+            return kRankIncompat;
+        }
     }
     // Array-to-pointer decay: `T[N]` argument matches a `T*` param
     // via the lvalue transformation from [conv.array]. Standard
     // ranks this as Exact Match per [over.ics.scs].
     if (a.kind == NodeKind::ArrayType && p.kind == NodeKind::PointerType
         && !a.children.empty() && !p.children.empty()) {
+        const Node& a_pointee = strip_const(*a.children[0]);
+        const Node& p_pointee = strip_const(*p.children[0]);
+        if (is_void_builtin(p_pointee) && !is_void_builtin(a_pointee)) {
+            return kRankConversion + kSubConvPointerToVoid;
+        }
         return conversion_rank(*a.children[0], *p.children[0],
                                 st, scope, param_scope, allow_udc);
     }
+    // `nullptr` → `T*` / `T (C::*)` per [conv.ptr]/1 and [conv.mem]/1
+    // is a standard conversion. `infer_type` synthesises the
+    // `BuiltinType(Nullptr)` sentinel for NullPtrLit args; match
+    // that here and rank at Conversion's best sub-band — null
+    // pointer constants are intentionally cheap so `f(T*)` wins
+    // over `f(int)` etc. on `f(nullptr)` calls.
+    if (a.kind == NodeKind::BuiltinType
+        && a.keyword_id == KeywordId::Nullptr
+        && (p.kind == NodeKind::PointerType
+             || p.kind == NodeKind::MemberPointerType)) {
+        return kRankConversion + kSubConvSignPreserving;
+    }
+    // `T* → bool` and any-numeric → bool per [conv.bool]. Ranked as
+    // the worst sub-band of Conversion — [over.ics.rank]/3.3
+    // explicitly says a sequence ending in boolean conversion is
+    // worse than one that doesn't.
+    if (is_bool_builtin(p)
+        && (a.kind == NodeKind::PointerType
+             || a.kind == NodeKind::MemberPointerType
+             || (is_numeric_builtin(a) && !is_bool_builtin(a)))) {
+        return kRankConversion + kSubConvBoolean;
+    }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
         // Reference-binding tie-break per [over.ics.rank]:
-        //   * `T&` parameter (Amp marker) prefers lvalue args.
-        //   * `T&&` parameter (LogicalAnd marker) prefers rvalues.
-        // Mismatch adds a +1 sub-rank penalty within the peeled
-        // result so the matching-kind overload edges out the
-        // mismatching one on otherwise-tied rank totals. Full
-        // standard rejects non-`const T&` binding an rvalue, but
-        // cpplet's MVP keeps the bind legal — overload resolution
-        // already discriminates via the penalty.
-        int penalty = 0;
+        //   * `T&` (lvalue ref to non-const) prefers lvalue args.
+        //     Binding to an rvalue is *invalid* per [dcl.init.ref] —
+        //     we model it as a steep penalty (`kSubRefBindInvalid`)
+        //     so any other viable candidate (incl. `const T&` or
+        //     `T&&`) wins.
+        //   * `const T&` may bind both lvalues and rvalues; rvalue
+        //     binding incurs no penalty (only the cv-adjust hit at
+        //     the inner type comparison).
+        //   * `T&&` (rvalue ref) prefers rvalues; binding to an
+        //     lvalue rates one tick worse, leaving room for a
+        //     `T&` overload to win the lvalue case.
+        // Recurse with the *un-stripped* arg type — top-level const
+        // on the arg is meaningful when binding to a reference
+        // ([dcl.init.ref]/5 disallows dropping cv-qualifiers), so
+        // the inner conversion_rank call must see it to charge the
+        // cv-adjust hit.
+        constexpr int kSubRefBindMismatch = 1;
+        constexpr int kSubRefBindInvalid  = 100;
+        const Node& pointee = *p.children[0];
         const bool param_is_rvalue_ref =
             p.punct_id == PunctuatorId::LogicalAnd;
-        if (param_is_rvalue_ref && arg_is_lvalue) penalty = 1;
-        else if (!param_is_rvalue_ref && !arg_is_lvalue) penalty = 1;
-        return conversion_rank(a, *p.children[0],
+        const bool param_const_lvalue_ref =
+            !param_is_rvalue_ref
+            && pointee.kind == NodeKind::QualifiedType
+            && pointee.keyword_id == KeywordId::Const;
+        int penalty = 0;
+        if (param_is_rvalue_ref && arg_is_lvalue) {
+            penalty = kSubRefBindMismatch;
+        } else if (!param_is_rvalue_ref && !arg_is_lvalue) {
+            penalty = param_const_lvalue_ref
+                ? 0
+                : kSubRefBindInvalid;
+        }
+        return conversion_rank(arg_type, *p.children[0],
                                 st, scope, param_scope, allow_udc)
                 + penalty;
     }
@@ -531,7 +651,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // adjustment that this peel models. Mirrors the param-side peel
     // above; cv-tracking sub-ranks are deferred.
     if (a.kind == NodeKind::ReferenceType && !a.children.empty()) {
-        return conversion_rank(*a.children[0], p,
+        return conversion_rank(*a.children[0], param_type,
                                 st, scope, param_scope, allow_udc);
     }
     if (is_numeric_builtin(a) && is_numeric_builtin(p)) {

@@ -1,0 +1,16 @@
+// [conv.fctptr] / [over.ics.rank]: a function pointer to a noexcept
+// function prefers an overload taking `R(*)(Args) noexcept`; a
+// pointer to a non-noexcept function picks the non-noexcept
+// overload (no [conv.fctptr] direction back to noexcept exists).
+
+int call(int (*fp)(int)) { return 1; }
+int call(int (*fp)(int) noexcept) { return 2; }
+
+int f1(int x) { return x; }
+int f2(int x) noexcept { return x; }
+
+int main() {
+    int a = call(&f1);  // non-noexcept fn -> non-noexcept overload (1)
+    int b = call(&f2);  // noexcept fn -> noexcept overload wins (2)
+    return a * 10 + b;  // 12
+}

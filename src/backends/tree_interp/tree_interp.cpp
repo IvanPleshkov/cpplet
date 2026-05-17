@@ -268,7 +268,18 @@ Value default_value(TypePtr t, Interpreter* interp) {
         case TypeKind::Bool:      v.payload = false; break;
         case TypeKind::Float:     v.payload = 0.0; break;
         case TypeKind::Pointer:
-        case TypeKind::Reference: v.payload = static_cast<Value*>(nullptr); break;
+        case TypeKind::Reference:
+            // Function pointers (`Pointer(Function(...))`) need a
+            // `Function*` payload — not the default `Value*` — so
+            // a freshly-declared `int(*fp)(int);` zero-inits to
+            // `nullptr` of the right alternative.
+            if (t->kind == TypeKind::Pointer && t->pointee
+                && t->pointee->kind == TypeKind::Function) {
+                v.payload = static_cast<Function*>(nullptr);
+            } else {
+                v.payload = static_cast<Value*>(nullptr);
+            }
+            break;
         case TypeKind::Struct: {
             // Complete-object layout: nested vbase slots + nested
             // non-virtual base slots + own fields. Own fields with a
@@ -1002,6 +1013,16 @@ Value Interpreter::rvalue(const IrNode& n) {
             return eval_call(n);
         case IrKind::VirtualCall:
             return eval_virtual_call(n);
+        case IrKind::FuncAddr: {
+            // `&f` / function-to-pointer decay. Yields a function-
+            // pointer rvalue whose payload carries the `Function*`
+            // directly — no heap cell needed.
+            if (!n.callee) fail(n, "FuncAddr with null callee");
+            Value v;
+            v.type = n.type;
+            v.payload = n.callee;
+            return v;
+        }
         case IrKind::New:
             return eval_new(n);
         case IrKind::Delete:
@@ -1210,7 +1231,21 @@ Value Interpreter::eval_unary_op(const IrNode& n) {
 }
 
 Value Interpreter::eval_call(const IrNode& n) {
-    if (!n.callee) fail(n, "call with null callee");
+    // Indirect call: `callee == nullptr`, children[0] is an
+    // expression producing a function-pointer rvalue (payload
+    // alternative `Function*`). children[1..N] are the args.
+    if (!n.callee) {
+        if (n.children.empty()) fail(n, "indirect call with no callee expr");
+        Value fp = rvalue(*n.children[0]);
+        Function* const* target = std::get_if<Function*>(&fp.payload);
+        if (!target || !*target) fail(n, "indirect call through null fn-ptr");
+        std::vector<Value> args;
+        args.reserve(n.children.size() - 1);
+        for (std::size_t i = 1; i < n.children.size(); ++i) {
+            if (n.children[i]) args.push_back(rvalue(*n.children[i]));
+        }
+        return call(**target, args);
+    }
     std::vector<Value> args;
     args.reserve(n.children.size());
     for (const auto& c : n.children) {

@@ -1,0 +1,21 @@
+// [conv.fctptr] — function pointer to a noexcept function converts
+// to a function pointer to a non-noexcept function of the same
+// signature. The overload picker prefers the noexcept-preserving
+// candidate when both are available, and falls back to the non-
+// noexcept candidate (via the [conv.fctptr] conversion) only when
+// the noexcept one is not viable.
+
+int call(int (*fp)(int));
+int call(int (*fp)(int) noexcept);
+
+int f1(int x);
+int f2(int x) noexcept;
+
+int gen() {
+    // `&f1` is non-noexcept: only the first `call` overload is viable.
+    int a = call(&f1);
+    // `&f2` is noexcept: both overloads are viable, but the noexcept
+    // one wins (Exact rank vs the [conv.fctptr] cv-adjust path).
+    int b = call(&f2);
+    return a + b;
+}

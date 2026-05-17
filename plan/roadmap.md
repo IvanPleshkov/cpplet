@@ -160,13 +160,20 @@ flags; release O2 with no asserts smaller).
   call sites (`42_kg`).
 - ✅ Implicit user-defined conversion via `operator T()` in overload
   picking (rank 4).
-- 🟡 Conversion rank ladder — aligned with C++ standard at the
-  major-step level (`exact / cv / promotion ([conv.prom],
-  [conv.fpprom]) / conversion / user-conversion / incompat`).
-  Sub-ranks scaled (×10) with preserved-sign rule
-  (`int→int` < `int→unsigned`) and reference-binding tie-breaks
-  (`T&` prefers lvalue, `T&&` prefers rvalue) modelled.
-  Function-pointer ranks not yet modelled.
+- ✅ Conversion rank ladder — aligned with C++ standard
+  ([over.ics.rank]) at the major-step level (`exact / cv /
+  promotion / conversion / user-conversion / incompat`) with the
+  full sub-rank ladder layered in: preserved-sign rule
+  ([conv.rank], `int→int` < `int→unsigned`), boolean conversion
+  ([conv.bool], worst sub-band), `T*`→`void*` ([conv.ptr]),
+  `nullptr_t`→pointer ([conv.ptr]/1), reference-binding rules
+  ([over.ics.rank]/3.3 — `T&` prefers lvalue, `T&&` prefers
+  rvalue, `const T&` accepts both, non-const `T&` to rvalue is
+  effectively excluded), and the function-pointer noexcept
+  conversion ([conv.fctptr]/1 — `R(*)(Args) noexcept` →
+  `R(*)(Args)` at a cv-adjust sub-rank, and reverse non-noexcept→
+  noexcept rejected). Function-to-pointer decay ([conv.func])
+  also handled.
 
 #### Semantics
 

@@ -66,10 +66,13 @@ public:
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
         // Optional `noexcept` / `throw(...)` exception spec between
-        // the params paren and the `= Init` / `;` terminator.
+        // the params paren and the `= Init` / `;` terminator. The
+        // spec is part of the function's type per [dcl.fct]/13 and
+        // feeds the overload-rank tie-break for fn-ptr conversions.
         std::size_t k = index_alive_offset(p, i, 3);
         if (k == static_cast<std::size_t>(-1)) return {};
-        k = absorb_exception_spec(p, k);
+        bool spec_noexcept = false;
+        k = absorb_exception_spec(p, k, &spec_noexcept);
         if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
@@ -83,6 +86,7 @@ public:
 
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
+        fn_type->is_noexcept = spec_noexcept;
         auto ptr = wrap_in_pointer(std::move(fn_type));
 
         auto vd = fresh(NodeKind::VarDecl, *ptr, *p.children[k]);
@@ -119,20 +123,24 @@ public:
 
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
-        auto ptr = wrap_in_pointer(std::move(fn_type));
         std::size_t consumed = index_alive_offset(p, i, 2) + 1 - i;
         // Step past an optional trailing exception specification
-        // (`int(*)(int) noexcept` / `… throw()`). Absorbed without
-        // recording — cpplet doesn't track exception-spec qualified
-        // function-pointer types at the IR level today.
+        // (`int(*)(int) noexcept` / `… throw()`). Stamped onto the
+        // FunctionType so [conv.fctptr] noexcept ranks can fire in
+        // overload picking; the tree-interp IR continues to ignore
+        // the bit at call sites — only the type identity is used.
         std::size_t after_params = index_alive_offset(p, i, 3);
         if (after_params != static_cast<std::size_t>(-1)) {
-            std::size_t after_spec = absorb_exception_spec(p, after_params);
+            bool spec_noexcept = false;
+            std::size_t after_spec = absorb_exception_spec(p, after_params,
+                                                            &spec_noexcept);
             if (after_spec != static_cast<std::size_t>(-1)
                 && after_spec > after_params) {
+                fn_type->is_noexcept = spec_noexcept;
                 consumed = after_spec - i;
             }
         }
+        auto ptr = wrap_in_pointer(std::move(fn_type));
         return {consumed, std::move(ptr)};
     }
 };
@@ -326,7 +334,7 @@ public:
     std::string_view name() const override { return "func-pointer-param"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
-    std::size_t lookforward() const override { return 3; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         // Only fire inside a parameter ParenGroup — explicit gate
         // (the dispatcher's parent_kind filter alone isn't enough
@@ -372,6 +380,35 @@ public:
         // we got a ParenExpr (single-arg) — unwrap.
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
+        std::size_t consumed = index_alive_offset(p, i, 2) + 1 - i;
+        // Optional trailing exception spec — `int (*fp)(int) noexcept`
+        // inside a parameter list. Stamped onto the FunctionType per
+        // [dcl.fct]/13 so the overload picker can rank fn-ptr arg
+        // conversions ([conv.fctptr]). Special-case bare `noexcept`
+        // at parent end: `absorb_exception_spec` bails when there's
+        // no token after, so we recognise the token ourselves.
+        std::size_t after_params = index_alive_offset(p, i, 3);
+        if (after_params != static_cast<std::size_t>(-1)) {
+            const Node* tok = p.children[after_params].get();
+            if (tok && tok->kind == NodeKind::TokenKw
+                && tok->keyword_id == KeywordId::Noexcept) {
+                std::size_t past = index_alive_offset(p, after_params, 1);
+                if (past == static_cast<std::size_t>(-1)) {
+                    // Bare `noexcept` at end of parent ParenGroup.
+                    fn_type->is_noexcept = true;
+                    consumed = after_params + 1 - i;
+                } else {
+                    bool spec_noexcept = false;
+                    std::size_t after_spec = absorb_exception_spec(
+                        p, after_params, &spec_noexcept);
+                    if (after_spec != static_cast<std::size_t>(-1)
+                        && after_spec > after_params) {
+                        fn_type->is_noexcept = spec_noexcept;
+                        consumed = after_spec - i;
+                    }
+                }
+            }
+        }
         auto ptr = wrap_in_pointer(std::move(fn_type));
 
         auto pd = fresh(NodeKind::ParamDecl, *ptr, *p.children[index_alive_offset(p, i, 2)]);
@@ -388,7 +425,6 @@ public:
         }
         pd->children.push_back(std::move(name_owned));
 
-        std::size_t consumed = index_alive_offset(p, i, 2) + 1 - i;
         return {consumed, std::move(pd)};
     }
 };

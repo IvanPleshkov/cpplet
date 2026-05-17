@@ -109,6 +109,7 @@ private:
 // =============================================================================
 
 struct Value;
+struct Function;
 using ValueList = std::vector<Value>;
 
 struct Value {
@@ -121,15 +122,21 @@ struct Value {
     //   - bool:      Bool
     //   - ValueList: Struct (fields by declaration index) or Array
     //                (elements by index)
-    //   - Value*:    Pointer / Reference — points to a Value owned
-    //                by the backend's value pool (not by this Value)
+    //   - Value*:    data Pointer / Reference — points to a Value
+    //                owned by the backend's value pool (not by this
+    //                Value)
+    //   - Function*: function pointer. Carried when `type` is
+    //                `Pointer(Function(...))`. Lets `&f` and indirect
+    //                calls through `int(*fp)(int)` round-trip without
+    //                heap-allocating wrapper cells.
     std::variant<
         std::monostate,
         std::int64_t,
         double,
         bool,
         ValueList,
-        Value*
+        Value*,
+        Function*
     > payload;
 };
 
@@ -152,7 +159,16 @@ enum class IrKind {
                      // through the contiguous Value cells the
                      // pointer points into). Element type lives in
                      // `type`.
-    Call,            // children: [args...], payload: callee
+    Call,            // children: [args...], payload: callee.
+                     // Indirect-call form: `callee == nullptr` and
+                     // `children[0]` is an expression producing a
+                     // `Function*` value (function pointer or member-
+                     // pointer decay); `children[1..N]` are the args.
+    FuncAddr,        // payload: `callee` (Function*). Produces an
+                     // rvalue function pointer of type
+                     // `Pointer(Function(ret, params))`. Emitted by
+                     // function-to-pointer decay (`NameRef of fn`) and
+                     // by explicit `&fn`.
     VirtualCall,     // children: [this_ptr, args...], payload: callee
                      // (used only for static return-type + method
                      // name; the actual function comes from the

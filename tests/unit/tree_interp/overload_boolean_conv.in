@@ -1,0 +1,13 @@
+int pick(bool b) { return 1; }
+int pick(long x) { return 2; }
+
+int main() {
+    int n = 7;
+    // int -> bool : Conversion + Boolean sub-rank (worst)
+    // int -> long : Conversion + SignPreserving sub-rank (best)
+    // long wins.
+    int a = pick(n);     // expect 2
+    bool b = true;
+    int c = pick(b);     // bool -> bool exact (1) vs bool -> long promotion (worse)
+    return a * 10 + c;   // 2*10 + 1 = 21
+}

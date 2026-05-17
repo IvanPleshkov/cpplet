@@ -62,6 +62,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::Subscript:      return "Subscript";
         case IrKind::Call:           return "Call";
         case IrKind::VirtualCall:    return "VirtualCall";
+        case IrKind::FuncAddr:       return "FuncAddr";
         case IrKind::Construct:      return "Construct";
         case IrKind::New:            return "New";
         case IrKind::Delete:         return "Delete";

@@ -1,0 +1,11 @@
+int pick(int& x) { return 1; }
+int pick(const int& x) { return 2; }
+
+int main() {
+    int v = 7;
+    int a = pick(v);     // lvalue non-const int -> int& wins
+    const int cv = 9;
+    int b = pick(cv);    // lvalue const int -> const int& wins (drop-const blocked)
+    int c = pick(99);    // rvalue int -> const int& wins (T& can't bind rvalue)
+    return a * 100 + b * 10 + c;  // 1*100 + 2*10 + 2 = 122
+}
