@@ -1,0 +1,25 @@
+// C1 reflection Tier 11 — `reflect_constant(constant-expression)`
+// and `extract<T>(info)` now fold through `try_fold_constant` for
+// arithmetic / comparison / logical / bitwise / unary chains over
+// literal operands. Combined with `try_fold_constant`'s handling
+// of the broader expression set, the standard's
+// `reflect_constant(literal-expr)` → `extract<T>(info)` round-trip
+// works for any compile-time-foldable constant expression.
+
+#include "meta"
+using namespace std::meta;
+
+int main() {
+    int sum = 0;
+    // Direct literals — original pass-through behaviour.
+    sum = sum + extract<int>(reflect_constant(7));               // +7
+    // Arithmetic chains.
+    sum = sum + extract<int>(reflect_constant(2 + 3 * 4));       // +14
+    sum = sum + extract<int>(reflect_constant(100 - 10));        // +90
+    sum = sum + extract<int>(reflect_constant((1 + 2) * 7));     // +21
+    // Unary + comparison fold to int via implicit cast.
+    sum = sum + extract<int>(reflect_constant(-5));              // -5
+    // Bool round-trip.
+    if (extract<bool>(reflect_constant(true))) sum = sum + 1000;
+    return sum;     // 7+14+90+21-5+1000 = 1127
+}

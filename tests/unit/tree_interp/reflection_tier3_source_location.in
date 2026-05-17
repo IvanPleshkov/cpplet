@@ -1,0 +1,31 @@
+// C1 reflection Tier 3 — source-location queries via cpplet's
+// scalar-helper API. The standard's `source_location_of(^^X)`
+// returns a `std::source_location` value, but cpplet's class-
+// prvalue lowering doesn't yet materialise that cleanly. Until
+// it does, `source_location_of(^^X)` folds to identity (the same
+// info) and the four scalar-yielding helpers expose the data:
+//
+//   `line_of(^^X)`     → `int`
+//   `column_of(^^X)`   → `int`
+//   `file_of(^^X)`     → `const char*`  (the TU's path)
+//   `function_of(^^X)` → `const char*`  (the enclosing function)
+//
+// The composing shape `line_of(source_location_of(^^X))` works
+// because `source_location_of` returns the same reflection,
+// which `line_of` then reads.
+
+#include "meta"
+
+struct Foo { int x; };           // line 19
+int free_fn();                    // line 20
+
+int main() {
+    int sum = 0;
+    if (std::meta::line_of(^^Foo) == 19)                  sum = sum + 1;
+    if (std::meta::line_of(^^free_fn) == 20)              sum = sum + 2;
+    // source_location_of(^^X) is identity over the reflection.
+    if (std::meta::line_of(std::meta::source_location_of(^^Foo)) == 19)
+                                                           sum = sum + 4;
+    if (std::meta::column_of(^^Foo) > 0)                  sum = sum + 8;
+    return sum;     // 1+2+4+8 = 15
+}

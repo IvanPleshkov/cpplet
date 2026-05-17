@@ -133,6 +133,8 @@ inline bool is_stmt_kind(NodeKind k) {
         case NodeKind::IfStmt:
         case NodeKind::WhileStmt:
         case NodeKind::ForStmt:
+        case NodeKind::RangeForStmt:
+        case NodeKind::TemplateForStmt:
         case NodeKind::DoStmt:
         case NodeKind::SwitchStmt:
         case NodeKind::CaseLabel:

@@ -110,6 +110,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::AttributeList: return "AttributeList";
         case NodeKind::EmptyStmt:    return "EmptyStmt";
         case NodeKind::RangeForStmt: return "RangeForStmt";
+        case NodeKind::TemplateForStmt: return "TemplateForStmt";
         case NodeKind::NamespaceDecl: return "NamespaceDecl";
         case NodeKind::NamespaceBody: return "NamespaceBody";
         case NodeKind::TypedefDecl:  return "TypedefDecl";

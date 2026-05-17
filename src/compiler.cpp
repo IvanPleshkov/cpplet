@@ -15,6 +15,7 @@
 #include "semantics/overload.h"
 #include "semantics/desugar_range_for.h"
 #include "semantics/desugar_tuple_like_bindings.h"
+#include "semantics/expand_template_for.h"
 #include "semantics/complete_aggregates.h"
 #include "semantics/fold_reflection_operator.h"
 #include "semantics/parser_rescue.h"
@@ -584,6 +585,11 @@ int Compiler::dump_symbols() {
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
     desugar_range_for_loops(st, *root);
+    // C5 / P1306 — expand `template for (T e : { … }) body` into a
+    // Block of N inner Blocks before scope-builder runs so the
+    // per-iteration local decls register normally and the
+    // substituted body sees its literal element value at fold time.
+    semantics::expand_template_for(*root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -626,6 +632,11 @@ int Compiler::dump_resolved_ast() {
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
     desugar_range_for_loops(st, *root);
+    // C5 / P1306 — expand `template for (T e : { … }) body` into a
+    // Block of N inner Blocks before scope-builder runs so the
+    // per-iteration local decls register normally and the
+    // substituted body sees its literal element value at fold time.
+    semantics::expand_template_for(*root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -715,6 +726,11 @@ int Compiler::dump_instantiations() {
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
     desugar_range_for_loops(st, *root);
+    // C5 / P1306 — expand `template for (T e : { … }) body` into a
+    // Block of N inner Blocks before scope-builder runs so the
+    // per-iteration local decls register normally and the
+    // substituted body sees its literal element value at fold time.
+    semantics::expand_template_for(*root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -744,6 +760,11 @@ int Compiler::dump_instantiations() {
         mark_dependent_names(st, *root);
     }
     InstanceRegistry registry;
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
+    // C5 second pass — see compiler.cpp:run() for rationale.
+    semantics::expand_template_for(*root);
+    mark_dependent_names(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     semantics::fold_template_arg_constants(*root);
@@ -806,6 +827,11 @@ int Compiler::dump_instance_symbols() {
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
     desugar_range_for_loops(st, *root);
+    // C5 / P1306 — expand `template for (T e : { … }) body` into a
+    // Block of N inner Blocks before scope-builder runs so the
+    // per-iteration local decls register normally and the
+    // substituted body sees its literal element value at fold time.
+    semantics::expand_template_for(*root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -835,6 +861,11 @@ int Compiler::dump_instance_symbols() {
         mark_dependent_names(st, *root);
     }
     InstanceRegistry registry;
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
+    // C5 second pass — see compiler.cpp:run() for rationale.
+    semantics::expand_template_for(*root);
+    mark_dependent_names(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     semantics::fold_template_arg_constants(*root);
@@ -910,6 +941,7 @@ int Compiler::dump_tree_ir() {
     t("abbreviate_function_templates", [&] { abbreviate_function_templates(st, *root); });
     t("fold_noexcept_operator", [&] { semantics::fold_noexcept_operator(*root); });
     t("desugar_range_for_loops", [&] { desugar_range_for_loops(st, *root); });
+    t("expand_template_for", [&] { semantics::expand_template_for(*root); });
     t("synth_coroutine_frames", [&] { synth_coroutine_frames(st, *root); });
     t("build_scopes", [&] { build_scopes(st, *root); });
     t("bind_capture_types", [&] { bind_capture_types(st, *root); });
@@ -936,6 +968,17 @@ int Compiler::dump_tree_ir() {
     InstanceRegistry registry;
     t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_,
                                                             &registry, &diagnostics_); });
+    // C5 second pass — `template for (auto m : nonstatic_data_members_of(^^Cls))`
+    // shapes only become recognisable after `fold_intrinsics` turns
+    // `nonstatic_data_members_of(^^Cls)` into an `InitList` of synth
+    // reflections. Re-run expand_template_for; the unrolled bodies
+    // need name-binding re-applied (substituted literals carry their
+    // own resolved_decl, but newly-substituted CallExprs need
+    // mark_dependent_names + fold_intrinsics to reduce them).
+    t("expand_template_for#pass2", [&] { semantics::expand_template_for(*root); });
+    t("mark_dependent_names#tfor", [&] { mark_dependent_names(st, *root); });
+    t("fold_intrinsics#tfor", [&] { semantics::fold_intrinsics(*root, st, input_path_,
+                                                                  &registry, &diagnostics_); });
     t("fold_template_arg_constants", [&] { semantics::fold_template_arg_constants(*root); });
     t("instantiate_all", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
     t("evaluate_if_constexpr", [&] { semantics::evaluate_if_constexpr(*root); });
@@ -1019,6 +1062,11 @@ int Compiler::execute() {
     abbreviate_function_templates(st, *root);
     semantics::fold_noexcept_operator(*root);
     desugar_range_for_loops(st, *root);
+    // C5 / P1306 — expand `template for (T e : { … }) body` into a
+    // Block of N inner Blocks before scope-builder runs so the
+    // per-iteration local decls register normally and the
+    // substituted body sees its literal element value at fold time.
+    semantics::expand_template_for(*root);
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
@@ -1048,6 +1096,11 @@ int Compiler::execute() {
         mark_dependent_names(st, *root);
     }
     InstanceRegistry registry;
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
+    // C5 second pass — see compiler.cpp:run() for rationale.
+    semantics::expand_template_for(*root);
+    mark_dependent_names(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     semantics::fold_template_arg_constants(*root);

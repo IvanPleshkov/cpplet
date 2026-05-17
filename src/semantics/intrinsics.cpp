@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
@@ -602,7 +603,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (name == "identifier_of" || name == "has_identifier"
                 || name == "display_string_of"
                 || name == "type_of" || name == "parent_of"
-                || name == "dealias"
+                || name == "dealias" || name == "source_location_of"
+                || name == "line_of" || name == "column_of"
+                || name == "file_of" || name == "function_of"
                 || name == "is_type" || name == "is_variable"
                 || name == "is_function" || name == "is_namespace"
                 || name == "is_enumerator" || name == "is_template"
@@ -632,6 +635,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 || name == "static_data_member_at"
                 || name == "member_functions_count"
                 || name == "member_function_at"
+                || name == "nonstatic_data_members_of"
+                || name == "static_data_members_of"
+                || name == "member_functions_of"
+                || name == "members_of"
+                || name == "enumerators_of"
+                || name == "bases_of"
                 || name == "reflect_constant" || name == "extract"
                 || name == "reflect_object"
                 || name == "object_of" || name == "constant_of"
@@ -691,6 +700,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     || op.kind == NodeKind::StringLit) {
                     return deep_copy(op);
                 }
+                // Constant-expression operand (e.g. from a P3394
+                // `[[=N+1]]` annotation) — fold through the const
+                // engine before bailing.
+                if (auto folded = try_fold_constant(op)) {
+                    return folded;
+                }
+            }
+            // Arg itself is a non-literal expr (constexpr arithmetic
+            // chain that the user wrote directly as `extract`'s arg
+            // bypassing `reflect_constant`). Try folding.
+            if (auto folded = try_fold_constant(a0)) {
+                return folded;
             }
         }
     }
@@ -716,6 +737,21 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 || arg.kind == NodeKind::CharLit
                 || arg.kind == NodeKind::StringLit) {
                 return deep_copy(arg);
+            }
+            // Tier 11 rich-payload — try the constant-expression
+            // folder. Covers arithmetic / comparison / logical /
+            // unary chains over literal operands; with cpplet's
+            // post-instantiation `enforce_consteval_calls` running
+            // later, even constexpr function results that survive
+            // to this point reach `reflect_constant`.
+            if (auto folded = try_fold_constant(arg)) {
+                if (folded->kind == NodeKind::IntegerLit
+                    || folded->kind == NodeKind::BoolLit
+                    || folded->kind == NodeKind::FloatLit
+                    || folded->kind == NodeKind::CharLit
+                    || folded->kind == NodeKind::StringLit) {
+                    return folded;
+                }
             }
         }
 
@@ -854,6 +890,48 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 return make_reflection_of(d, call, st);
             }
 
+            // Tier 3 — source-location queries. cpplet's class-
+            // prvalue path doesn't yet materialise
+            // `std::source_location` values cleanly, so we expose
+            // the same data through scalar-returning helpers:
+            // `line_of(^^X)`, `column_of(^^X)`, `file_of(^^X)`,
+            // `function_of(^^X)`. Each reads from `Declaration::
+            // location` (line/column) or the per-file context that
+            // `__builtin_FILE` / `_FUNCTION` already provide. The
+            // standard `source_location_of(^^X)` returns the same
+            // info as the input (identity) so call sites can chain
+            // `line_of(source_location_of(^^X))` against the
+            // standard signature.
+            if (fn == "source_location_of") {
+                return make_reflection_of(d, call, st);
+            }
+            if (fn == "line_of") {
+                std::int64_t line = 0;
+                if (d) line = static_cast<std::int64_t>(d->location.line);
+                return make_int_lit(line, call);
+            }
+            if (fn == "column_of") {
+                std::int64_t col = 0;
+                if (d) col = static_cast<std::int64_t>(d->location.column);
+                return make_int_lit(col, call);
+            }
+            if (fn == "file_of") {
+                auto n = std::make_unique<Node>();
+                n->kind = NodeKind::StringLit;
+                n->start_loc = call.start_loc;
+                n->end_loc = call.end_loc;
+                n->text = st.intern(file_name);
+                return n;
+            }
+            if (fn == "function_of") {
+                auto n = std::make_unique<Node>();
+                n->kind = NodeKind::StringLit;
+                n->start_loc = call.start_loc;
+                n->end_loc = call.end_loc;
+                n->text = st.intern(enclosing_function_name);
+                return n;
+            }
+
             // Tier 3 — `dealias(^^X)` strips a type-alias layer if
             // present, otherwise returns the same reflection. cpplet
             // doesn't yet thread the alias's underlying-type
@@ -986,6 +1064,57 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 auto members = own_data_members(d, st);
                 return make_int_lit(
                     static_cast<std::int64_t>(members.size()), call);
+            }
+            // Tier 4 — `*_of(^^Cls)` returning a sequence of info
+            // reflections. cpplet folds these into an `InitList`
+            // of synth `ReflectionExpr` nodes (one per member),
+            // which `template for` can iterate over directly:
+            //   `template for (auto m : nonstatic_data_members_of(^^Cls)) { … }`
+            // Standard returns `vector<info>`; the InitList form
+            // is the same shape `template for`'s range slot
+            // accepts, so the surface is interoperable.
+            auto build_member_list = [&](
+                    const std::vector<const Declaration*>& list) -> NodePtr {
+                auto il = std::make_unique<Node>();
+                il->kind = NodeKind::InitList;
+                il->start_loc = call.start_loc;
+                il->end_loc = call.end_loc;
+                for (const Declaration* m : list) {
+                    il->children.push_back(make_reflection_of(m, call, st));
+                }
+                return il;
+            };
+            if (fn == "nonstatic_data_members_of") {
+                return build_member_list(own_data_members(d, st));
+            }
+            if (fn == "static_data_members_of") {
+                return build_member_list(walk_class_members(d,
+                    [](const Declaration& m) {
+                        return m.kind == DeclKind::Variable
+                                && m.is_static_member;
+                    }));
+            }
+            if (fn == "member_functions_of") {
+                return build_member_list(walk_class_members(d,
+                    [](const Declaration& m) {
+                        return m.kind == DeclKind::Function;
+                    }));
+            }
+            if (fn == "members_of") {
+                return build_member_list(walk_class_members(d,
+                    [](const Declaration&) { return true; }));
+            }
+            if (fn == "enumerators_of") {
+                return build_member_list(own_enumerators(d, st));
+            }
+            if (fn == "bases_of") {
+                std::vector<const Declaration*> bases;
+                if (d && d->kind == DeclKind::Type) {
+                    for (Declaration* b : d->bases) {
+                        if (b) bases.push_back(b);
+                    }
+                }
+                return build_member_list(bases);
             }
             if (fn == "nonstatic_data_member_at"
                 && args.children.size() >= 2

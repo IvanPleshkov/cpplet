@@ -72,6 +72,23 @@ consteval info type_of(info r);
 // https://en.cppreference.com/w/cpp/meta/parent_of
 consteval info parent_of(info r);
 
+// https://en.cppreference.com/w/cpp/meta/source_location_of
+//
+// Source-location queries. cpplet's class-prvalue path doesn't
+// yet materialise `std::source_location` values cleanly, so the
+// standard `source_location_of(^^X)` folds to identity (the same
+// info) and the four scalar-yielding helpers below expose the
+// underlying data:
+//   `line_of(^^X)` / `column_of(^^X)` → `int`
+//   `file_of(^^X)` / `function_of(^^X)` → `const char*`
+// Use as `line_of(source_location_of(^^X))` for forward-compat
+// shape, or call the helpers directly.
+consteval info        source_location_of(info r);
+consteval int         line_of(info r);
+consteval int         column_of(info r);
+consteval const char* file_of(info r);
+consteval const char* function_of(info r);
+
 // https://en.cppreference.com/w/cpp/meta/dealias
 //
 // Strips a type-alias layer from a reflection. cpplet's fold
@@ -116,6 +133,18 @@ consteval int  static_data_members_count(info r);
 consteval info static_data_member_at(info r, int k);
 consteval int  member_functions_count(info r);
 consteval info member_function_at(info r, int k);
+
+// Sequence-returning variants — fold to an `InitList` of synth
+// reflections, the same shape `template for` accepts as its
+// range slot. Standard returns `vector<info>`; cpplet's InitList
+// is the constexpr-friendly equivalent for iteration purposes.
+// Use as `template for (auto m : nonstatic_data_members_of(^^Cls)) …`.
+template<class... Synth> consteval Synth nonstatic_data_members_of(info r);
+template<class... Synth> consteval Synth static_data_members_of(info r);
+template<class... Synth> consteval Synth member_functions_of(info r);
+template<class... Synth> consteval Synth members_of(info r);
+template<class... Synth> consteval Synth enumerators_of(info r);
+template<class... Synth> consteval Synth bases_of(info r);
 
 // https://en.cppreference.com/w/cpp/meta/annotations_of
 //

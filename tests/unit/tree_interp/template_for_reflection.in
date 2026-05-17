@@ -1,0 +1,27 @@
+// C5 × C1 — `template for` over a list of reflections.
+//
+// The unrolling pass substitutes the loop variable with each
+// literal `^^X` reflection before `fold_intrinsics` runs, so each
+// iteration's metafunctions see a literal argument and fold at
+// AST time. This is the cpplet path to iteration over reflected
+// entities until `nonstatic_data_members_of(^^Cls) ->
+// vector<info>` materialisation lands; pair `template for` with
+// the indexed-access subset to walk a class's members.
+
+#include "meta"
+
+struct Foo {};
+struct Bar {};
+struct Quux {};
+
+int main() {
+    int sum = 0;
+    // Each iteration's `m` is replaced by the literal reflection
+    // before fold; `is_class(m)` folds to true per iteration.
+    template for (auto m : { ^^Foo, ^^Bar, ^^Quux }) {
+        if (std::meta::is_class(m))       sum = sum + 1;
+        if (std::meta::has_identifier(m)) sum = sum + 10;
+    }
+    // 3 iterations * (1 + 10) = 33
+    return sum;
+}

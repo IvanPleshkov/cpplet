@@ -247,6 +247,9 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_co_return_rule());
     rules.push_back(make_if_stmt_rule());
     rules.push_back(make_while_stmt_rule());
+    // `template for (...)` must fire BEFORE the plain `for` rule
+    // would consume the `for` keyword on its own.
+    rules.push_back(make_template_for_stmt_rule());
     rules.push_back(make_for_stmt_rule());
     rules.push_back(make_do_stmt_rule());
     rules.push_back(make_switch_stmt_rule());

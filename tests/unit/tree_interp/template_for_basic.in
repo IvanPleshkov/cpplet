@@ -1,0 +1,17 @@
+// C5 — `template for (T e : { v0, v1, … })` expansion statement
+// (P1306). Unrolls at fold time into N copies of the body, each
+// with the loop variable substituted by the element's literal.
+// cpplet's `expand_template_for` runs before scope-builder so the
+// per-iteration scope decls register through the normal pipeline.
+
+int main() {
+    int sum = 0;
+    // Integer-element form. Each iteration's `e` is replaced by
+    // the literal (1 / 2 / 3 / 4); the body is unrolled to four
+    // copies.
+    template for (int e : { 1, 2, 3, 4 }) {
+        sum = sum + e;
+    }
+    // 1 + 2 + 3 + 4 = 10.
+    return sum;
+}

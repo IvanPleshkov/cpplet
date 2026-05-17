@@ -145,6 +145,12 @@ enum class NodeKind {
     WhileStmt,     // while (cond) body-stmt
     ForStmt,       // for (init; cond; iter) body — 4 children
     RangeForStmt,  // for (Type Name : range) body — children = (Type, NameRef, range-Expr, body).
+    TemplateForStmt, // template for (Type Name : InitList-or-pack) body —
+                     // P1306 expansion statement. Children = (Type,
+                     // NameRef, range-Expr, body). At fold time the
+                     // body is unrolled once per range element with
+                     // the loop var substituted; the source AST shape
+                     // mirrors `RangeForStmt`'s.
     DoStmt,        // do body while (cond) ; — 2 children
     SwitchStmt,    // switch (cond) body — 2 children
     CaseLabel,     // case <Expr> : — single Expr child
