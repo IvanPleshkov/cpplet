@@ -286,6 +286,12 @@ public:
 
         const Node* dec = peek(p, dec_idx);
         if (!dec) return {};
+        // Variable templates land as VarDecl directly or as
+        // DeclModifierList(VarDecl) when the source prepends modifiers
+        // like `constexpr` / `static`. Both shapes are accepted as the
+        // wrapped declaration; downstream passes locate the VarDecl
+        // through the same `template_wrapped_decl` API used for the
+        // other declaration kinds.
         if (dec->kind != NodeKind::ClassDecl
             && dec->kind != NodeKind::FuncDecl
             && dec->kind != NodeKind::FuncDef
@@ -293,7 +299,9 @@ public:
             && dec->kind != NodeKind::CtorDef
             && dec->kind != NodeKind::TypedefDecl
             && dec->kind != NodeKind::UsingAliasDecl
-            && dec->kind != NodeKind::ConceptDecl) {
+            && dec->kind != NodeKind::ConceptDecl
+            && dec->kind != NodeKind::VarDecl
+            && dec->kind != NodeKind::DeclModifierList) {
             return {};
         }
         auto rep = fresh(NodeKind::TemplateDecl, *pl, *dec);

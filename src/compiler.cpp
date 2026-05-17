@@ -9,6 +9,7 @@
 #include "semantics/bind_capture_types.h"
 #include "semantics/derive_comparison_ops.h"
 #include "semantics/fold_constants.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/lower_lambdas.h"
@@ -760,6 +761,12 @@ int Compiler::dump_instantiations() {
         mark_dependent_names(st, *root);
     }
     InstanceRegistry registry;
+    // Inline-expand variable templates (`is_class_v<T>` → `is_class<T>::value`,
+    // etc.) BEFORE `fold_intrinsics` so any intrinsic calls in the
+    // var-template body (`__is_class(T)`) — and the class-template
+    // references created by the substitution — flow through the same
+    // fold and instantiation passes that handle hand-written code.
+    semantics::fold_variable_templates(*root);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
@@ -861,6 +868,12 @@ int Compiler::dump_instance_symbols() {
         mark_dependent_names(st, *root);
     }
     InstanceRegistry registry;
+    // Inline-expand variable templates (`is_class_v<T>` → `is_class<T>::value`,
+    // etc.) BEFORE `fold_intrinsics` so any intrinsic calls in the
+    // var-template body (`__is_class(T)`) — and the class-template
+    // references created by the substitution — flow through the same
+    // fold and instantiation passes that handle hand-written code.
+    semantics::fold_variable_templates(*root);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
@@ -966,6 +979,11 @@ int Compiler::dump_tree_ir() {
         t("mark_dependent_names#aggregates", [&] { mark_dependent_names(st, *root); });
     }
     InstanceRegistry registry;
+    // Inline-expand variable templates (`is_class_v<T>` →
+    // `is_class<T>::value`, etc.) BEFORE `fold_intrinsics` so any
+    // intrinsic calls created by the substitution (`__is_class(T)`
+    // in the var-template's body) get folded in the same pass.
+    t("fold_variable_templates", [&] { semantics::fold_variable_templates(*root); });
     t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_,
                                                             &registry, &diagnostics_); });
     // C5 second pass — `template for (auto m : nonstatic_data_members_of(^^Cls))`
@@ -1096,6 +1114,12 @@ int Compiler::execute() {
         mark_dependent_names(st, *root);
     }
     InstanceRegistry registry;
+    // Inline-expand variable templates (`is_class_v<T>` → `is_class<T>::value`,
+    // etc.) BEFORE `fold_intrinsics` so any intrinsic calls in the
+    // var-template body (`__is_class(T)`) — and the class-template
+    // references created by the substitution — flow through the same
+    // fold and instantiation passes that handle hand-written code.
+    semantics::fold_variable_templates(*root);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.

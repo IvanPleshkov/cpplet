@@ -1,0 +1,27 @@
+#pragma once
+
+#include "parser/ast.h"
+
+namespace semantics {
+
+// Inline-expand every reference to a variable template into the
+// template's substituted initializer. Variable templates parse as
+// `TemplateDecl(params, [DeclModifierList(] VarDecl(Type, Name, Init) [)])`;
+// references appear as `TemplateId(name-head, TemplateArgList)`. For each
+// reference we substitute the template parameters with the supplied
+// arguments inside the var-template's initializer and replace the
+// TemplateId in its parent slot with the result. The replacement is
+// then walked recursively so chains like
+// `derived_from<…>` → `is_base_of_v<…>` → `is_base_of<…>::value` all
+// collapse before downstream passes (class-template instantiation,
+// constant folding, …) see the expression.
+//
+// Idempotent: a TemplateId that no longer resolves to a known
+// var-template is left alone. Run AFTER scope/name resolution so the
+// var-template's body can carry its own resolved references, and
+// BEFORE `instantiate_all` so class-template references created by
+// the substitution (`is_class<const B>` etc.) are picked up by the
+// instance materialisation pass.
+void fold_variable_templates(Node& root);
+
+}  // namespace semantics

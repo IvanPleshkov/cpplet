@@ -599,5 +599,31 @@ const Node* template_wrapped_decl(const Node& template_decl) {
         idx = 2;
     }
     if (idx >= template_decl.children.size()) return nullptr;
-    return template_decl.children[idx].get();
+    const Node* w = template_decl.children[idx].get();
+    // Variable / function templates with modifier prefixes
+    // (`template<...> constexpr T foo = …;` /
+    // `template<...> constexpr int f(...) { … }`) wrap the actual
+    // declaration in a `DeclModifierList`. Peel that wrapper so
+    // every consumer sees the bare FuncDef / FuncDecl / VarDecl /
+    // ClassDecl — keeps the existing `wrapped.kind == FuncDef` etc.
+    // dispatches in scope_builder, instantiate, etc. unchanged.
+    if (w && w->kind == NodeKind::DeclModifierList
+        && !w->children.empty()) {
+        for (std::size_t i = w->children.size(); i > 0; --i) {
+            const Node* c = w->children[i - 1].get();
+            if (!c) continue;
+            if (c->kind == NodeKind::VarDecl
+                || c->kind == NodeKind::FuncDef
+                || c->kind == NodeKind::FuncDecl
+                || c->kind == NodeKind::ClassDecl
+                || c->kind == NodeKind::CtorDecl
+                || c->kind == NodeKind::CtorDef
+                || c->kind == NodeKind::TypedefDecl
+                || c->kind == NodeKind::UsingAliasDecl
+                || c->kind == NodeKind::ConceptDecl) {
+                return c;
+            }
+        }
+    }
+    return w;
 }

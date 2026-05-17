@@ -983,6 +983,31 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     }
     if (td.children.size() <= wrapped_idx) return;
     const Node& wrapped = *td.children[wrapped_idx];
+    // For name-extraction below: if the wrapped decl is wrapped in a
+    // `DeclModifierList` (`template<...> constexpr T foo = ...;`),
+    // peel through it to find the actual declaration. The visit()
+    // call below still uses the DeclModifierList so modifier-
+    // dispatch (explicit, …) runs as usual.
+    const Node* inner_p = &wrapped;
+    if (inner_p->kind == NodeKind::DeclModifierList) {
+        for (std::size_t i = inner_p->children.size(); i > 0; --i) {
+            const Node* c = inner_p->children[i - 1].get();
+            if (!c) continue;
+            if (c->kind == NodeKind::VarDecl
+                || c->kind == NodeKind::FuncDef
+                || c->kind == NodeKind::FuncDecl
+                || c->kind == NodeKind::ClassDecl
+                || c->kind == NodeKind::CtorDecl
+                || c->kind == NodeKind::CtorDef
+                || c->kind == NodeKind::TypedefDecl
+                || c->kind == NodeKind::UsingAliasDecl
+                || c->kind == NodeKind::ConceptDecl) {
+                inner_p = c;
+                break;
+            }
+        }
+    }
+    const Node& inner_decl = *inner_p;
 
     // Detect explicit specialisation: wrapped decl's name slot is a
     // TemplateId. Side-register against the primary template rather
@@ -1069,16 +1094,20 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     // 3. Find the inner Declaration and splice the TemplateParams
     //    scope between it and the outer scope.
     std::string_view nm;
-    switch (wrapped.kind) {
+    switch (inner_decl.kind) {
         case NodeKind::ClassDecl:
-            if (!wrapped.children.empty()) nm = name_of(*wrapped.children[0], st);
+            if (!inner_decl.children.empty()) nm = name_of(*inner_decl.children[0], st);
             break;
         case NodeKind::FuncDef:
         case NodeKind::FuncDecl:
-            if (wrapped.children.size() >= 2) nm = name_of(*wrapped.children[1], st);
+            if (inner_decl.children.size() >= 2) nm = name_of(*inner_decl.children[1], st);
             break;
         case NodeKind::ConceptDecl:
-            if (!wrapped.children.empty()) nm = name_of(*wrapped.children[0], st);
+            if (!inner_decl.children.empty()) nm = name_of(*inner_decl.children[0], st);
+            break;
+        case NodeKind::VarDecl:
+            // Variable template — name slot is children[1].
+            if (inner_decl.children.size() >= 2) nm = name_of(*inner_decl.children[1], st);
             break;
         default:
             break;

@@ -1,0 +1,42 @@
+// Variable templates and value-alias class templates fold inline at
+// AST-rewrite time. Two patterns covered, chaining together so the
+// final expression reaches `fold_intrinsics` as a plain literal:
+//
+//   * `template<class T> constexpr bool name_v = name<T>::value;`
+//     — the `_v` alias pattern throughout <type_traits>. Substitutes
+//     to `name<T>::value` with concrete args.
+//
+//   * `template<class T> struct name : bool_constant<EXPR> {};`
+//     — the bool_constant-derived primary used by intrinsic-backed
+//     traits (`is_class`, `is_enum`, …). A post-substitution
+//     `name<args>::value` reference collapses to `EXPR(args)`.
+//
+// End-to-end: `name_v<args>` → `name<args>::value` → `EXPR(args)` →
+// `BoolLit`. This path skips class-template instantiation, so
+// cv-qualified args (`name_v<const T>`) — for which the partial-
+// spec picker isn't yet wired up — also fold to a value.
+
+template<bool B>
+struct bool_constant {
+    static constexpr bool value = B;
+};
+
+template<class T>
+struct is_class : bool_constant<__is_class(T)> {};
+
+template<class T>
+constexpr bool is_class_v = is_class<T>::value;
+
+class B {};
+struct S {};
+enum E { e0 };
+
+static_assert(is_class_v<B>);
+static_assert(is_class_v<S>);
+static_assert(is_class_v<const B>);   // cv-qualified arg path
+static_assert(!is_class_v<int>);
+static_assert(!is_class_v<E>);
+
+int main() {
+    return 0;
+}

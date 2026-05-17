@@ -44,42 +44,43 @@
           (BinaryOp *
             (NameRef n)
             (NameRef n))))))
-  (TemplateParamList
-    (TemplateTypeParam typename
-      (NameRef T)))
-  (DeclModifierList
-    (TokenKw constexpr)
-    (FuncDef
-      (NameRef T)
-      (NameRef pow_n)
-      (ParamList
-        (ParamDecl
-          (NameRef T)
-          (NameRef base))
-        (ParamDecl
-          (BuiltinType int)
-          (NameRef n)))
-      (Block
-        (TokenKw return)
-        (BinaryOp ==
-          (NameRef n)
-          (IntegerLit 0))
-        (TokenPunct ?)
-        (CallExpr
-          (NameRef T)
-          (ArgList
-            (IntegerLit 1)))
-        (TokenPunct :)
-        (VarDecl
-          (PointerType
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (FuncDef
+        (NameRef T)
+        (NameRef pow_n)
+        (ParamList
+          (ParamDecl
+            (NameRef T)
             (NameRef base))
-          (NameRef pow_n)
-          (ParenGroup
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef n)))
+        (Block
+          (TokenKw return)
+          (BinaryOp ==
+            (NameRef n)
+            (IntegerLit 0))
+          (TokenPunct ?)
+          (CallExpr
+            (NameRef T)
             (ArgList
-              (NameRef base)
-              (BinaryOp -
-                (NameRef n)
-                (IntegerLit 1))))))))
+              (IntegerLit 1)))
+          (TokenPunct :)
+          (VarDecl
+            (PointerType
+              (NameRef base))
+            (NameRef pow_n)
+            (ParenGroup
+              (ArgList
+                (NameRef base)
+                (BinaryOp -
+                  (NameRef n)
+                  (IntegerLit 1)))))))))
   (ClassDecl struct
     (NameRef Point)
     (ClassBody struct

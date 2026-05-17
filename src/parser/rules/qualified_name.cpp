@@ -16,6 +16,11 @@ public:
     bool accepts_first_kind(NodeKind k) const override {
         return k == NodeKind::NameRef
             || k == NodeKind::QualifiedName
+            // `Tmpl<args>::member` — a template-id appearing as the
+            // nested-name-specifier's left side. Common in variable-
+            // template initializers (`is_class<T>::value`) and
+            // dependent member access (`Container<U>::iterator`).
+            || k == NodeKind::TemplateId
             // C++26 reflection: `[: r :]::member` — splicer at the
             // head of a nested-name-specifier. `fold_splicer`
             // rewrites the inner SpliceExpr to a NameRef-of-entity
@@ -32,6 +37,7 @@ public:
         if (!lhs) return {};
         if (lhs->kind != NodeKind::NameRef
             && lhs->kind != NodeKind::QualifiedName
+            && lhs->kind != NodeKind::TemplateId
             && lhs->kind != NodeKind::SpliceExpr) return {};
         if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
         if (!rhs || rhs->kind != NodeKind::NameRef) return {};

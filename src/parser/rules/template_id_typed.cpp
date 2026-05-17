@@ -176,6 +176,17 @@ public:
                 || is_kw(before, KeywordId::Union)) {
                 unambig_leading = true;
             }
+            // Base-class spec colon: `struct X : Tmpl<args> { … };`.
+            // After the `:` introducing a base-specifier list the
+            // grammar expects a base-class name, never a comparison
+            // chain, so a `<` here unambiguously opens a template-
+            // arg-list. Letting this through lets `std`-style
+            // `: bool_constant<__is_class(T)>` shapes parse without
+            // the `<` getting eaten by the generic less-than binary-
+            // op rule.
+            if (is_punct(before, PunctuatorId::Colon)) {
+                unambig_leading = true;
+            }
         }
 
         if (!has_unambig_type && !multiple_args

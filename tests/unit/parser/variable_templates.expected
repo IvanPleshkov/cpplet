@@ -1,16 +1,17 @@
 (Root
-  (TemplateParamList
-    (TemplateTypeParam typename
-      (NameRef T)))
-  (DeclModifierList
-    (TokenKw constexpr)
-    (VarDecl
-      (NameRef T)
-      (NameRef pi)
-      (CallExpr
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
         (NameRef T)
-        (ArgList
-          (FloatLit 3.14159)))))
+        (NameRef pi)
+        (CallExpr
+          (NameRef T)
+          (ArgList
+            (FloatLit 3.14159))))))
   (TemplateParamList
     (TemplateTypeParam typename
       (NameRef T)))
@@ -48,17 +49,18 @@
         (IntegerLit 0)))
     (IntegerLit 1))
   (TokenPunct ;)
-  (TemplateParamList
-    (TemplateTypeParam typename
-      (NameRef T))
-    (TemplateTypeParam typename
-      (NameRef U)))
-  (DeclModifierList
-    (TokenKw constexpr)
-    (VarDecl
-      (BuiltinType bool)
-      (NameRef same_type)
-      (BoolLit false)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateTypeParam typename
+        (NameRef U)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef same_type)
+        (BoolLit false))))
   (TemplateParamList
     (TemplateTypeParam typename
       (NameRef T)))

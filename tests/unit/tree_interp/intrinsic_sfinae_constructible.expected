@@ -1,1 +1,12 @@
-0
+<unknown>:24:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 24:15)
+<unknown>:25:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 25:15)
+<unknown>:26:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 26:16)
+<unknown>:27:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 27:15)
+<unknown>:28:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 28:16)
+<unknown>:31:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 31:15)
+<unknown>:32:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 32:15)
+<unknown>:35:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 35:16)
+<unknown>:36:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 36:15)
+<unknown>:37:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 37:16)
+<unknown>:40:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 40:16)
+<unknown>:41:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 41:16)
