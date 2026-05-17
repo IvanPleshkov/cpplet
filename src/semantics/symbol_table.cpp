@@ -105,6 +105,21 @@ Declaration* SymbolTable::primary_for_template_decl(
     return it == template_ast_to_primary_.end() ? nullptr : it->second;
 }
 
+std::uint32_t SymbolTable::register_reflection(const Declaration* decl) {
+    if (decl == nullptr) return 0;
+    auto it = reflection_index_.find(decl);
+    if (it != reflection_index_.end()) return it->second;
+    const auto id = static_cast<std::uint32_t>(reflection_registry_.size());
+    reflection_registry_.push_back(decl);
+    reflection_index_[decl] = id;
+    return id;
+}
+
+const Declaration* SymbolTable::reflection_lookup(std::uint32_t id) const {
+    if (id >= reflection_registry_.size()) return nullptr;
+    return reflection_registry_[id];
+}
+
 std::string_view SymbolTable::intern(std::string_view s) {
     if (auto it = interned_set_.find(s); it != interned_set_.end()) {
         return *it;

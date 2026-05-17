@@ -1,9 +1,14 @@
 #include "backends/tree_interp/tree_interp.h"
 
+#include "parser/ast.h"
+#include "semantics/declaration.h"
+#include "semantics/symbol_table.h"
+
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -314,7 +319,9 @@ Value default_value(TypePtr t, Interpreter* interp) {
 
 class Interpreter {
 public:
-    explicit Interpreter(const Module& m) : module_(m) {}
+    explicit Interpreter(const Module& m,
+                          const SymbolTable* symbols = nullptr)
+        : module_(m), symbols_(symbols) {}
 
     Value call(const Function& fn, const std::vector<Value>& args);
 
@@ -335,6 +342,12 @@ public:
 
 private:
     const Module& module_;
+    // C++26 reflection — read-only handle to the SymbolTable so
+    // `Interpreter::call` can resolve `info` ids (the int payload of
+    // a `^^X` reflection) to their underlying `Declaration*` and
+    // satisfy the consteval metafunctions at runtime when the AST
+    // fold pass couldn't handle them (non-literal info args).
+    const SymbolTable* symbols_ = nullptr;
     std::vector<Frame> frames_;
     // Heap pool for `new`-allocated cells. Each entry owns a
     // contiguous block of Values — one cell for scalar `new T`,
@@ -414,6 +427,178 @@ void Interpreter::fail(const IrNode& n, const std::string& msg) {
        << " (at " << n.start_loc.line << ':' << n.start_loc.column << ')';
     throw std::runtime_error(os.str());
 }
+
+namespace {
+
+// C++26 reflection — runtime dispatch for `std::meta` consteval
+// predicates when the AST fold path couldn't reduce the call (the
+// argument is a non-literal info: a variable, a function result,
+// the body of a constexpr-but-not-foldable expression). Returns
+// true and fills `out` if we recognised the metafunction and
+// resolved the id; returns false to fall through to the normal
+// "function has no body" error.
+bool try_dispatch_meta(const Function& fn,
+                        const std::vector<Value>& args,
+                        const SymbolTable& symbols,
+                        Value& out) {
+    if (!fn.is_consteval || args.empty()) return false;
+
+    // `info` lowers as an int64 payload — the var-decl init path
+    // drops the single-field struct wrapper so `info r = ^^X;`
+    // stores the raw id. ValueList branch covers the future
+    // properly-aggregate-initialised case once info-as-prvalue
+    // lowering grows a struct shape.
+    std::int64_t id = -1;
+    bool have_id = false;
+    if (auto* i = std::get_if<std::int64_t>(&args[0].payload)) {
+        id = *i;
+        have_id = true;
+    } else if (auto* vl = std::get_if<ValueList>(&args[0].payload)) {
+        if (!vl->empty()) {
+            if (auto* i2 = std::get_if<std::int64_t>(&(*vl)[0].payload)) {
+                id = *i2;
+                have_id = true;
+            }
+        }
+    }
+    if (!have_id || id < 0) return false;
+
+    const Declaration* d = symbols.reflection_lookup(
+        static_cast<std::uint32_t>(id));
+
+    const std::string_view name = fn.name;
+    auto bool_value = [&](bool v) {
+        Value r;
+        r.payload = v;
+        r.type = fn.return_type;
+        return r;
+    };
+    auto int_value = [&](std::int64_t v) {
+        Value r;
+        r.payload = v;
+        r.type = fn.return_type;
+        return r;
+    };
+
+    // Tier 3 — name predicates (string fns elided here; they need
+    // a stable char-array storage we don't yet model at runtime).
+    if (name == "has_identifier") {
+        out = bool_value(d != nullptr); return true;
+    }
+
+    // Tier 5 — entity classification + property predicates.
+    if (name == "is_type") {
+        bool yes = d && (d->kind == DeclKind::Type
+                         || d->kind == DeclKind::TypeAlias);
+        out = bool_value(yes); return true;
+    }
+    if (name == "is_variable") {
+        out = bool_value(d && d->kind == DeclKind::Variable); return true;
+    }
+    if (name == "is_function") {
+        out = bool_value(d && d->kind == DeclKind::Function); return true;
+    }
+    if (name == "is_namespace") {
+        out = bool_value(d && d->kind == DeclKind::Namespace); return true;
+    }
+    if (name == "is_enumerator") {
+        out = bool_value(d && d->kind == DeclKind::Enumerator); return true;
+    }
+    if (name == "is_template") {
+        out = bool_value(d && d->is_template); return true;
+    }
+    if (name == "is_template_specialization" || name == "is_specialization") {
+        out = bool_value(d && d->is_specialization); return true;
+    }
+    if (name == "is_class") {
+        bool yes = false;
+        if (d && d->kind == DeclKind::Type && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl) {
+            const KeywordId k = d->ast_node->keyword_id;
+            yes = (k == KeywordId::Class || k == KeywordId::Struct);
+        }
+        out = bool_value(yes); return true;
+    }
+    if (name == "is_union") {
+        bool yes = false;
+        if (d && d->kind == DeclKind::Type && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl) {
+            yes = (d->ast_node->keyword_id == KeywordId::Union);
+        }
+        out = bool_value(yes); return true;
+    }
+    if (name == "is_type_alias" || name == "is_alias") {
+        out = bool_value(d && d->kind == DeclKind::TypeAlias); return true;
+    }
+    if (name == "is_concept") {
+        out = bool_value(d && d->kind == DeclKind::Concept); return true;
+    }
+    if (name == "is_explicit") {
+        out = bool_value(d && d->is_explicit); return true;
+    }
+    if (name == "is_noexcept") {
+        out = bool_value(d && d->is_noexcept); return true;
+    }
+    if (name == "is_virtual") {
+        out = bool_value(d && d->is_virtual); return true;
+    }
+    if (name == "is_pure_virtual") {
+        out = bool_value(d && d->is_pure_virtual); return true;
+    }
+    if (name == "is_static_member") {
+        out = bool_value(d && d->is_static_member); return true;
+    }
+    if (name == "is_mutable_member") {
+        out = bool_value(d && d->is_mutable_member); return true;
+    }
+    if (name == "is_inline") {
+        out = bool_value(d && d->is_inline); return true;
+    }
+    if (name == "is_constexpr") {
+        out = bool_value(d && d->is_constexpr); return true;
+    }
+    if (name == "is_consteval") {
+        out = bool_value(d && d->is_consteval); return true;
+    }
+    if (name == "is_constinit") {
+        out = bool_value(d && d->is_constinit); return true;
+    }
+    if (name == "is_const") {
+        out = bool_value(d && d->is_const_method); return true;
+    }
+    if (name == "is_final") {
+        out = bool_value(d && d->is_final_member); return true;
+    }
+    if (name == "is_public") {
+        out = bool_value(d && d->access == Declaration::Access::Public);
+        return true;
+    }
+    if (name == "is_private") {
+        out = bool_value(d && d->access == Declaration::Access::Private);
+        return true;
+    }
+    if (name == "is_protected") {
+        out = bool_value(d && d->access == Declaration::Access::Protected);
+        return true;
+    }
+    if (name == "is_constructor" || name == "is_destructor"
+        || name == "is_volatile") {
+        // Not modelled on Declaration yet — conservative `false`.
+        // Same fallback as the fold path in intrinsics.cpp.
+        out = bool_value(false); return true;
+    }
+
+    // Tier 4 — indexed-access counts (still int-typed).
+    if (name == "bases_count") {
+        std::size_t n =
+            (d && d->kind == DeclKind::Type) ? d->bases.size() : 0;
+        out = int_value(static_cast<std::int64_t>(n)); return true;
+    }
+
+    return false;
+}
+
+}  // namespace
 
 Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
     // B3 Tier 2c — coroutine intrinsics intercept by name. Each is
@@ -576,6 +761,18 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
     }
 
     if (!fn.body) {
+        // C++26 reflection — non-literal info passed to a `std::meta`
+        // metafunction. The AST fold path only handles literal `^^X`
+        // arguments; everything else (info stored in a variable,
+        // returned from a function, …) survives to the IR as a bare
+        // `Call` to a consteval declaration with no body. Route it
+        // through the registry-backed runtime dispatcher.
+        if (symbols_) {
+            Value out;
+            if (try_dispatch_meta(fn, args, *symbols_, out)) {
+                return out;
+            }
+        }
         throw std::runtime_error("tree-interp: function '"
                                  + std::string(fn.name) + "' has no body");
     }
@@ -1506,7 +1703,7 @@ Value TreeInterpBackend::evaluate(const Function& fn,
     if (!module_) {
         throw std::runtime_error("tree-interp: compile_module not called");
     }
-    Interpreter interp(*module_);
+    Interpreter interp(*module_, symbols_);
     try {
         return interp.call(fn, args);
     } catch (const NoexceptViolation& e) {
@@ -1532,7 +1729,7 @@ Value TreeInterpBackend::evaluate_expr(const IrNode& expr) {
     if (!module_) {
         throw std::runtime_error("tree-interp: compile_module not called");
     }
-    Interpreter interp(*module_);
+    Interpreter interp(*module_, symbols_);
     try {
         return interp.eval_standalone(expr);
     } catch (const PendingException&) {

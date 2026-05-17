@@ -10,20 +10,16 @@
 //     `display_string_of` / `type_of` / `parent_of` /
 //     `has_identifier`
 //
-// **cpplet detail — info is currently aliased to `int`.** The
-// standard mandates `info` as an opaque class type whose payload
-// implementations vary. cpplet's tree-interp doesn't yet have a
-// clean way to materialise default-constructed class values from
-// expression position (`^^X` would need to lower as an
-// `info{}` prvalue); aliasing to a primitive keeps the value model
-// simple while the rest of the reflection surface lands. The
-// payload is the index of the reflected entity in a per-TU
-// `Declaration*` registry maintained by the compiler. User code
-// MUST NOT inspect the value — every legitimate use goes through
-// the metafunction surface, which the compiler intercepts via
-// `fold_intrinsics`. A future tier promotes this back to a real
-// class type once the interp's class-prvalue path supports the
-// shape.
+// **cpplet detail — info is an opaque class wrapping a single int
+// id.** Each `^^X` site is assigned a unique id by
+// `SymbolTable::register_reflection`; the id round-trips back to
+// the reflected `Declaration*` through the SymbolTable's
+// `reflection_registry_`. The id is the only observable state, so
+// equality on infos discriminates entities. Metafunction calls
+// over a literal `^^X` are folded at AST time by
+// `fold_intrinsics`; calls over a non-literal info (variable /
+// function result) are intercepted at runtime by the tree
+// interpreter via the same registry.
 
 #ifdef CPPLET26
 
@@ -35,9 +31,28 @@ namespace meta {
 
 // https://en.cppreference.com/w/cpp/meta/info
 //
-// Opaque reflection type. See header notes for the cpplet-specific
-// alias-to-int compromise.
-using info = int;
+// Opaque reflection type. The payload is a single int id —
+// scope_builder + `fold_reflection_operator` register each
+// `^^X` site in a per-module `reflection_registry_` side-table
+// (mapping id → `Declaration*`-or-rich-payload). The cpplet
+// runtime never observes the id directly; every metafunction
+// folds at AST time off the synth `ReflectionExpr.resolved_decl`
+// or routes through the registry when the argument is a non-
+// literal info.
+class info {
+public:
+    info() = default;
+    info(const info&) = default;
+    info& operator=(const info&) = default;
+    bool operator==(const info& other) const { return id_ == other.id_; }
+    bool operator!=(const info& other) const { return !(*this == other); }
+    // cpplet-internal: explicit `int`-payload ctor used by the
+    // `^^X` lowering. NOT user-facing — the standard exposes
+    // `info` only through the `^^` operator + metafunctions.
+    explicit info(int id) : id_(id) {}
+private:
+    int id_;
+};
 
 // https://en.cppreference.com/w/cpp/meta/name_of
 //

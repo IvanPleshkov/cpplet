@@ -920,6 +920,10 @@ int Compiler::dump_tree_ir() {
     std::unique_ptr<ir::Module> module;
     t("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
     ir::TreeInterpBackend backend;
+    // C++26 reflection — let the interpreter route runtime
+    // metafunction calls back through the SymbolTable's reflection
+    // registry. Non-reflection programs ignore the pointer.
+    backend.set_symbol_table(&st);
     t("compile_module", [&] { backend.compile_module(*module); });
 
     // Second wave: backend-aware NTTP fold (CallExpr in template
@@ -1030,6 +1034,7 @@ int Compiler::execute() {
 
     auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
     ir::TreeInterpBackend backend;
+    backend.set_symbol_table(&st);
     backend.compile_module(*module);
 
     // Second wave: NTTP CallExpr fold (templates with computed args)

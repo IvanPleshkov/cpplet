@@ -1950,17 +1950,24 @@ private:
             case NodeKind::NameRef:
                 return lower_name_ref(n);
             case NodeKind::ReflectionExpr: {
-                // C1 Tier 1–2. `^^X` produces a `std::meta::info`
-                // prvalue; cpplet currently aliases `info` to `int`
-                // (see `std/meta` for the rationale). The opaque
-                // payload here is `0` — the meaningful per-entity
-                // identity flows through `Node::resolved_decl`
-                // (set by `fold_reflection_operator`), which
-                // Tier 3 metafunctions read at AST-fold time. A
-                // future tier replaces this with a real per-entity
-                // id once `info` promotes back to a class type.
+                // C1 Tier 1+. `^^X` produces a `std::meta::info`
+                // prvalue. The runtime payload is the
+                // `^^X`-site's id in the SymbolTable's reflection
+                // registry (set by `fold_reflection_operator`,
+                // stashed on `n.int_value`). At AST-fold time,
+                // metafunctions still read identity from
+                // `n.resolved_decl` directly; the id is consulted
+                // only when a metafunction's argument is a non-
+                // literal info (variable / function-result info).
+                //
+                // `info` is a class with a single `int id_` field;
+                // emitting the id as a plain IntConst here works
+                // because the var-decl-from-prvalue path stores the
+                // int into the struct's first slot (single-field
+                // layout). When `info` grows additional fields, we
+                // switch to a struct-shaped IR literal.
                 auto out = make_node(IrKind::IntConst, n);
-                out->int_value = 0;
+                out->int_value = n.int_value;
                 out->type = module_->types.int_t(32, true);
                 return out;
             }
@@ -2608,13 +2615,19 @@ private:
         // TemplateId callees (`f<args>(call_args)`) share the path —
         // `resolve_callee` has pinned `resolved_decl` on both the
         // TemplateId itself and its inner NameRef, so the standard
-        // NameRef-style lookup uses the inner one.
+        // NameRef-style lookup uses the inner one. QualifiedName
+        // callees (`std::meta::identifier_of(r)`) also share the
+        // path — `resolve_callee` pins `resolved_decl` on the
+        // QualifiedName and its leaf NameRef child.
         if (callee.kind == NodeKind::NameRef
-            || callee.kind == NodeKind::TemplateId) {
+            || callee.kind == NodeKind::TemplateId
+            || callee.kind == NodeKind::QualifiedName) {
             const Node* name_node = (callee.kind == NodeKind::NameRef)
                 ? &callee
                 : (callee.children.empty() ? nullptr
-                                            : callee.children[0].get());
+                                            : (callee.kind == NodeKind::QualifiedName
+                                                ? callee.children.back().get()
+                                                : callee.children[0].get()));
             const Declaration* resolved = callee.resolved_decl;
             if (!resolved && name_node) resolved = name_node->resolved_decl;
             Function* target = nullptr;

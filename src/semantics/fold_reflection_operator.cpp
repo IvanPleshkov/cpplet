@@ -47,13 +47,22 @@ const Declaration* resolve_operand(const Node& operand) {
     return nullptr;
 }
 
-void walk(Node& n) {
+void walk(Node& n, SymbolTable& st) {
     if (n.kind == NodeKind::ReflectionExpr
         && !n.children.empty()) {
         const Node& operand = *n.children[0];
         if (const Declaration* d = resolve_operand(operand)) {
             n.resolved_decl = d;
         }
+        // Register the reflected entity in the per-module
+        // reflection registry. The returned id is the runtime
+        // payload that `^^X` lowers to (`info{id}`); future
+        // metafunctions dispatched at runtime resolve back through
+        // `SymbolTable::reflection_lookup(id)`. Builtin-type and
+        // global-namespace reflections get id 0 (null sentinel) —
+        // the operand subtree carries their identity instead.
+        n.int_value = static_cast<std::int64_t>(
+            st.register_reflection(n.resolved_decl));
         // Don't descend into the operand — type-position children
         // (e.g. `^^int`) and id-expressions look like ordinary
         // syntax to mark_dependent_names, but having them re-walked
@@ -62,7 +71,7 @@ void walk(Node& n) {
         return;
     }
     for (auto& c : n.children) {
-        if (c) walk(*c);
+        if (c) walk(*c, st);
     }
 }
 
@@ -146,8 +155,8 @@ void walk_splice(Node& n) {
 
 }  // namespace
 
-void fold_reflection_operator(Node& root, SymbolTable& /*st*/) {
-    walk(root);
+void fold_reflection_operator(Node& root, SymbolTable& st) {
+    walk(root, st);
 }
 
 void fold_splicer(Node& root, SymbolTable& /*st*/) {

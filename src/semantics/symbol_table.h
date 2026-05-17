@@ -78,6 +78,27 @@ public:
                             Declaration* primary);
     Declaration* primary_for_template_decl(const Node* template_decl_ast) const;
 
+    // C++26 reflection — per-module registry of `^^X` sites. Each
+    // ReflectionExpr in the AST is assigned a unique int id; the
+    // id indexes into `reflection_registry_` to recover the
+    // reflected `Declaration*`. Used as the runtime payload of
+    // `std::meta::info` when metafunctions need to dispatch on a
+    // non-literal info (info passed through a variable / function
+    // result). Compile-time folds still read `Node::resolved_decl`
+    // off the source ReflectionExpr directly; the registry is
+    // consulted only when the AST-fold path can't reach the
+    // origin entity.
+    //
+    // `register_reflection(decl)` returns the id (0-based,
+    // monotonic). Repeated registrations of the same Declaration
+    // are deduped — same id returned.
+    //
+    // `reflection_lookup(id)` returns the Declaration* (or
+    // nullptr for the "null reflection" id 0, used by sentinels).
+    std::uint32_t register_reflection(const Declaration* decl);
+    const Declaration* reflection_lookup(std::uint32_t id) const;
+    std::size_t reflection_count() const { return reflection_registry_.size(); }
+
     // Pretty-print the scope tree as an indented S-expression — used by
     // `--dump-symbols` golden tests.
     void dump(std::ostream& out) const;
@@ -110,4 +131,11 @@ private:
     // Populated by `register_template_decl`. Used by the instantiator
     // to recover the primary Declaration from an AST pointer.
     std::unordered_map<const Node*, Declaration*> template_ast_to_primary_;
+
+    // C++26 reflection registry. id 0 is reserved for the "null"
+    // reflection (used by sentinels like out-of-range
+    // `nonstatic_data_member_at`). Real Declarations get ids ≥ 1.
+    std::vector<const Declaration*> reflection_registry_{nullptr};
+    std::unordered_map<const Declaration*, std::uint32_t>
+        reflection_index_;
 };

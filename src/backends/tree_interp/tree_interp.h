@@ -2,6 +2,8 @@
 
 #include "ir/ir.h"
 
+class SymbolTable;
+
 namespace ir {
 
 // Tree-walking interpreter for the Tree IR. First concrete `Backend`
@@ -20,8 +22,17 @@ public:
                    const std::vector<Value>& args) override;
     Value evaluate_expr(const IrNode& expr) override;
 
+    // C++26 reflection — plugs the SymbolTable into the interpreter
+    // so runtime metafunction dispatch (`has_identifier(info)`,
+    // `is_virtual(info)`, …) can resolve the int id stashed in an
+    // `info` Value back to its `Declaration*`. Compile-time fold
+    // paths don't need this; the interpreter falls through to the
+    // normal "function has no body" error when null.
+    void set_symbol_table(const SymbolTable* st) { symbols_ = st; }
+
 private:
     const Module* module_ = nullptr;
+    const SymbolTable* symbols_ = nullptr;
 };
 
 }  // namespace ir

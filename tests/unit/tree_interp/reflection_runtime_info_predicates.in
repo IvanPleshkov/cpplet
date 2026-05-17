@@ -1,0 +1,38 @@
+// C1 reflection — runtime metafunction dispatch over non-literal
+// `std::meta::info`. The same predicates that fold at AST time when
+// the operand is a literal `^^X` (see reflection_tier5_predicates.in)
+// must also work when the info is routed through a variable: the
+// AST fold gives up, the call survives to the IR as a bare
+// `Call` to a consteval declaration with no body, and the tree
+// interpreter resolves the int id through the SymbolTable's
+// reflection registry. Closes Blocker A — runtime info dispatch.
+
+#include "meta"
+
+namespace ns { int g = 0; }
+struct Klass { int x; };
+union Onion { int a; float b; };
+template<class T> struct Tmpl { T x; };
+int free_fn();
+int g_var = 0;
+
+int main() {
+    std::meta::info klass_r = ^^Klass;
+    std::meta::info onion_r = ^^Onion;
+    std::meta::info tmpl_r  = ^^Tmpl;
+    std::meta::info ns_r    = ^^ns;
+    std::meta::info gvar_r  = ^^g_var;
+    std::meta::info func_r  = ^^free_fn;
+
+    int sum = 0;
+    if (std::meta::is_class(klass_r))           sum = sum + 1;
+    if (std::meta::is_union(onion_r))           sum = sum + 2;
+    if (std::meta::is_template(tmpl_r))         sum = sum + 4;
+    if (std::meta::is_namespace(ns_r))          sum = sum + 8;
+    if (std::meta::is_variable(gvar_r))         sum = sum + 16;
+    if (std::meta::is_function(func_r))         sum = sum + 32;
+    if (std::meta::is_type(klass_r))            sum = sum + 64;
+    if (std::meta::has_identifier(klass_r))     sum = sum + 128;
+    if (std::meta::bases_count(klass_r) == 0)   sum = sum + 256;
+    return sum;     // 1+2+4+8+16+32+64+128+256 = 511
+}
