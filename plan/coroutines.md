@@ -16,6 +16,174 @@ shapes will reuse straight when B7 codegen lands. A host-coroutine
 shortcut would solve the interp but punt the real work; we just do
 the work.
 
+## Status (as of last update)
+
+Marked **✅ Shipped** on the roadmap. Generator-shaped coroutines
+(`co_yield`, `co_return`, `co_await` on stateless / stateful
+awaiters, range-based-for iteration) work end-to-end. ~85% of the
+C++20 standard surface is covered; documented gaps in the "Standard
+gaps" section below are the remaining 15%.
+
+**Tier coverage matrix**
+
+| Tier | Topic | Status |
+|------|-------|--------|
+| 0 | Detection + `R::promise_type` resolution + `return`-in-coroutine gate | ✅ |
+| 1 | Synchronous awaitable rewrite (statement-context) | ✅ |
+| 2a | Heap-allocated `__CoroFrame_<fn>` | ✅ |
+| 2b | Ramp / resume function split, param fields | ✅ |
+| 2c | `coroutine_handle::resume / done / destroy / from_promise` via cpplet intrinsics | ✅ |
+| 2d | Full state machine (real suspend on `!await_ready`, goto-dispatched resume) | ✅ |
+| 2e | `<coroutine>` integration, `void*` arg + `coroutine_handle<>(void*)` ctor | ✅ |
+| 3 | Implicit `unhandled_exception` wrapper + awaiter spilling (all forms) | ✅ |
+| 4 | Control-flow flattening (`if` / `while` / `for` with `co_*`) + generic local spilling | ✅ |
+| 5 | Range-based-for desugar + operator-overload dispatch | ✅ |
+
+**17 end-to-end tests** under `tests/unit/tree_interp/coroutine_*`,
+plus the Tier 0 symbol-dump golden.
+
+## Standard gaps (the remaining ~15%)
+
+Documented here because each is a separate piece of work, mostly
+orthogonal to what's already shipped — picking any one off doesn't
+disturb the existing tiers.
+
+1. **`std::coroutine_traits<R, ArgTypes…>` specialization** — we
+   take the direct `R::promise_type` path in
+   `resolve_coroutine_promise_types`. A user specialisation of
+   `coroutine_traits` is silently ignored. Fix scope: ~50 lines
+   in the resolver to instantiate `coroutine_traits<R, Args…>`
+   and follow `::promise_type`.
+
+2. **`promise.await_transform(E)`** — the body's `co_await E` should
+   probe `await_transform` on the promise type; if present, rewrite
+   to `co_await promise.await_transform(E)`. Fix scope: ~30 lines in
+   `lower_coroutines` (probe the promise class's scope, wrap the
+   awaiter expr).
+
+3. **`operator co_await` (member / non-member)** — class-typed
+   awaiters can define `operator co_await()` returning the actual
+   awaiter. We don't probe this. Fix scope: similar to (2).
+
+4. **`await_suspend` return-type variants** — standard allows
+   `void` (always suspend), `bool` (suspend iff true), or
+   `coroutine_handle<>` (symmetric transfer — resume that handle).
+   We treat every shape as `void`. `bool` returns ignored;
+   `coroutine_handle<>` returns not dispatched. Fix scope: ~50 lines
+   in `build_suspend_protocol` to inspect the picked
+   `await_suspend`'s return type and emit the right post-call IR.
+
+5. **`coroutine_handle<P>::promise()` standard offsetof path** — the
+   std header's body is `throw 0`; we sidestep it by capturing
+   `&promise.current` in `get_return_object` directly. Standard
+   `from_promise(p)` / `promise()` interconvert via offsetof. Fix:
+   a `__cpplet_coro_promise_addr(void*)` intrinsic that returns
+   the field's address (we have the frame layout statically).
+
+6. **Member-function coroutines** (`struct S { Task f(); }`) — the
+   synth pass plants the frame class at namespace scope, which
+   breaks for methods (their return type / `this` access is
+   class-scoped). Currently skipped at Tier 0. Fix scope: substantial
+   — synth pass needs to either route through a helper class or
+   inject into the enclosing class's `ClassBody`.
+
+7. **Template coroutines** (`template<class T> Task<T> f()`) — each
+   instantiation needs its own `__CoroFrame_<fn,T>` class. The
+   synth pass runs pre-instantiate, so it only sees the primary.
+   Fix scope: per-instance synthesis after `instantiate_all`, or
+   defer the synth until each template-instance specialisation
+   materializes.
+
+8. **Coroutine lambdas** (`[](){ co_yield 1; }`) — `body_has_co`
+   correctly returns false for the outer function but the lambda's
+   own `operator()` is a method coroutine, which (6) doesn't yet
+   support either. Fix: gated on (6).
+
+9. **`std::generator<T>` end-to-end** — `std/generator` has a
+   real implementation drives via cpplet intrinsics, but using
+   `std::generator<int>` as a coroutine return type requires two
+   separate cpplet improvements:
+   - **Class-template-as-variable-type instantiation**: `Box<int>
+     b;` doesn't trigger on-demand instantiation of `Box<int>` as
+     a struct-lowering target. `Box<int>` member access then fails
+     in the lowerer.
+   - **Using-alias-of-template-id promise lookup**: `using IntGen =
+     std::generator<int>;` followed by `IntGen counts()` — promise
+     resolver doesn't follow through the alias to the underlying
+     class's `promise_type` member.
+
+10. **`std::generator`'s `ranges::elements_of`** — recursive yield
+    (`co_yield ranges::elements_of(other_gen)`) for generator
+    chaining. Out of scope.
+
+11. **`get_return_object_on_allocation_failure`** — the no-throw
+    allocation path: if defined on the promise type, call it
+    instead of throwing on alloc failure. Cpplet's `new` doesn't
+    fail (the interp's `std::vector` grows or aborts), so this is
+    moot until B7 codegen.
+
+12. **Allocator-aware promise** — `operator new(size, args…)` on the
+    promise type for per-coroutine custom allocators. Same: moot
+    pre-B7.
+
+13. **Per-state destruction in `destroy()`** — standard says
+    `destroy()` runs the dtors of locals live at the current
+    suspension state. We set `state=-1` and stop; spilled-local
+    fields stay in their last-written form. Fix: a per-state
+    destructor table on the frame class (a `switch(state)` of
+    `field~_<name>~_K.~T()` for each local live at state K).
+    Today's interp doesn't run dtors on spilled fields at all,
+    so this is a Tier-6 piece coupled with heap-frame free.
+
+14. **Heap-frame deallocation** — cpplet's tree-interp doesn't free
+    `new` allocations *at all* (heap blocks live for the run). So
+    `destroy()` leaks; but every other `new T` in cpplet also leaks
+    in the same way. Fixing this is a tree-interp-wide concern, not
+    a coroutine concern.
+
+15. **Symmetric transfer tail-call** — when `await_suspend` returns
+    a `coroutine_handle<>`, the standard says to "resume that handle"
+    via tail-call. Stacks must not grow. We just call `.resume()`
+    recursively in (4), so the host stack grows linearly with await
+    chain depth. Real fix: emit a loop in the dispatcher that
+    walks the returned handle chain instead of recursing.
+
+16. **`coroutine_handle<MyPromise>` (typed) implicit conversion** —
+    only `coroutine_handle<void>(void*)` ctor is wired. A user
+    awaiter typed `await_suspend(coroutine_handle<MyPromise>)` won't
+    auto-convert from cpplet's raw void* arg. Fix: parallel ctor on
+    the primary template.
+
+17. **`co_await` in non-statement context** — `auto x = co_await E;`
+    is documented as Tier-2 deferred. The protocol returns `void`
+    today (after `await_resume`'s result is discarded). Tier-6
+    polish: thread the `await_resume` result through as the value
+    of the `co_await` expression so it can bind to user variables.
+
+18. **`co_await` inside a ternary or other conditional expr** —
+    statement-context only today. Same root cause as (17).
+
+19. **`co_await` inside an active try-block crossing a suspend** —
+    the catch handlers must re-establish on resume. Likely works
+    because the goto re-enters the same IR Try block, but not
+    tested extensively.
+
+20. **Multiple `await_suspend` overloads per awaiter** — we route
+    through a single match. Multi-overload awaiters (e.g. one
+    accepting `coroutine_handle<>`, another `coroutine_handle<P>`)
+    need richer pick logic.
+
+**Scope assessment**: gaps (1)–(4) are the most impactful — they
+unlock the task/coroutine + scheduler pattern (cppcoro-style
+awaitable libraries). Gaps (6)–(8) cover member-function /
+template / lambda coroutines. Gap (5) + (9) unlock `std::generator`.
+The rest are either polish or coupled with heap-allocator support
+(13–14) or codegen (11–12).
+
+For the generator pattern alone (`for (auto x : g()) ...`),
+coverage is ~95%: it works fully with user-defined generator
+classes today.
+
 ## Scope
 
 In scope:

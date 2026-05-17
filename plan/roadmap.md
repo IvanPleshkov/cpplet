@@ -249,17 +249,21 @@ parentheses. Items marked ✅ are landed; ❌ remain.
    cleanup model. `try`/`catch`/`throw`/`throw;` rethrow / RAII
    unwinding / public-base handler matching / function-try-block
    on free functions / uncaught → terminate diagnostic; `noexcept`
-   enforcement still deferred (spec is consumed by the parser
-   without recording today).
+   enforcement (terminate on `PendingException` escape from a
+   `noexcept` function) shipped end-to-end.
 5. ✅ **M1 specialization**.
-6. ❌ **B7 codegen MVP** — first end-to-end demo (constexpr ints →
-   WASM). The biggest remaining single piece for "real compiler".
-7. ✅ **B4 concepts** — Tier 1-5 landed (synthetic concepts).
-8. ❌ **B4.5 standard concept library** — type-trait intrinsics +
-   `declval` + parse-cleanliness of `<type_traits>` so `<concepts>`
-   finally works end-to-end against the real std layer.
-9. ✅ **M2 variadic templates / packs**.
-10. ❌ **B3 coroutines** — niche but cheap once codegen exists.
+6. ✅ **B4 concepts** — Tier 1-5 landed (synthetic concepts).
+7. ✅ **B4.5 standard concept library** — type-trait intrinsics +
+   `<concepts>`-against-real-std-layer parse-cleanliness landed via
+   [`fold_intrinsics`](../src/semantics/intrinsics.cpp) and
+   scope-builder builtin injection.
+8. ✅ **M2 variadic templates / packs**.
+9. ✅ **B3 coroutines** — variant-A state-machine lowering across
+   Tiers 0-5; generator-shaped coroutines work end-to-end on the
+   tree-interp. See [`coroutines.md`](coroutines.md) for the
+   remaining ~15% gap list.
+10. ❌ **B7 codegen MVP** — first end-to-end demo (constexpr ints →
+    WASM). The biggest remaining single piece for "real compiler".
 11. ❌ **B2 modules** — the heaviest infrastructure piece.
 
 Mid-stream IR-coverage bumps tracked in [`tree_ir.md`](tree_ir.md)
