@@ -45,8 +45,12 @@ template<class R1, class R2> inline constexpr bool ratio_less_equal_v = ratio_le
 template<class R1, class R2> inline constexpr bool ratio_greater_v = ratio_greater<R1, R2>::value;
 template<class R1, class R2> inline constexpr bool ratio_greater_equal_v = ratio_greater_equal<R1, R2>::value;
 
-using yocto = ratio<1, 1000000000000000000000000LL>;
-using zepto = ratio<1, 1000000000000000000000LL>;
+// yocto = ratio<1, 10^24> and zepto = ratio<1, 10^21> are only required by
+// the standard when they fit in intmax_t (typically long long, ~9.2 * 10^18
+// on 64-bit platforms). cpplet does not yet expose __int128, so we omit
+// them here -- this mirrors how libstdc++ guards them behind
+// __SIZEOF_INT128__. The symmetric large-side aliases zetta/yotta were
+// already omitted below for the same reason.
 using atto  = ratio<1, 1000000000000000000LL>;
 using femto = ratio<1, 1000000000000000LL>;
 using pico  = ratio<1, 1000000000000LL>;
