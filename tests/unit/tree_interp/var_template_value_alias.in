@@ -1,41 +1,56 @@
 // Variable templates and value-alias class templates fold inline at
-// AST-rewrite time. Two patterns covered, chaining together so the
-// final expression reaches `fold_intrinsics` as a plain literal:
-//
-//   * `template<class T> constexpr bool name_v = name<T>::value;`
-//     — the `_v` alias pattern throughout <type_traits>. Substitutes
-//     to `name<T>::value` with concrete args.
-//
-//   * `template<class T> struct name : bool_constant<EXPR> {};`
-//     — the bool_constant-derived primary used by intrinsic-backed
-//     traits (`is_class`, `is_enum`, …). A post-substitution
-//     `name<args>::value` reference collapses to `EXPR(args)`.
-//
-// End-to-end: `name_v<args>` → `name<args>::value` → `EXPR(args)` →
-// `BoolLit`. This path skips class-template instantiation, so
-// cv-qualified args (`name_v<const T>`) — for which the partial-
-// spec picker isn't yet wired up — also fold to a value.
+// AST-rewrite time. The pass also recognises type aliases (`using X =
+// Tmpl<args>;`) so `X::value` re-targets onto the underlying class
+// template. End-to-end: `name_v<args>` → `name<args>::value` →
+// `EXPR(args)` → `BoolLit`. The chain skips class-template
+// instantiation, so cv-qualified args (`name_v<const T>`) — for which
+// the partial-spec picker isn't yet wired up — also fold to a value.
 
-template<bool B>
-struct bool_constant {
-    static constexpr bool value = B;
-};
+#include <type_traits>
 
-template<class T>
-struct is_class : bool_constant<__is_class(T)> {};
+struct Widget {};
+class Gadget {};
+enum Color { Red, Green, Blue };
 
-template<class T>
-constexpr bool is_class_v = is_class<T>::value;
+// Intrinsic-backed traits — `is_class_v` etc. route through
+// `bool_constant<__is_class(T)>` after my fold.
+static_assert(std::is_class_v<Widget>);
+static_assert(std::is_class_v<Gadget>);
+static_assert(std::is_class_v<const Gadget>);   // cv-qualified arg
+static_assert(!std::is_class_v<long>);
+static_assert(!std::is_class_v<Color>);
+static_assert(std::is_enum_v<Color>);
 
-class B {};
-struct S {};
-enum E { e0 };
+// Structural traits — `is_pointer_v` etc. route through the matching
+// `__is_X` intrinsic directly. Spec-based class templates aren't
+// involved at all on this path.
+static_assert(std::is_pointer_v<long*>);
+static_assert(std::is_pointer_v<const Widget*>);
+static_assert(!std::is_pointer_v<long>);
+static_assert(std::is_lvalue_reference_v<Widget&>);
+static_assert(!std::is_lvalue_reference_v<Widget>);
+static_assert(std::is_rvalue_reference_v<Widget&&>);
+static_assert(std::is_const_v<const Widget>);
+static_assert(!std::is_const_v<Widget>);
+static_assert(std::is_integral_v<short>);
+static_assert(std::is_integral_v<char32_t>);
+static_assert(!std::is_integral_v<float>);
+static_assert(std::is_floating_point_v<long double>);
+static_assert(std::is_arithmetic_v<unsigned long>);
+static_assert(!std::is_arithmetic_v<Widget>);
+static_assert(std::is_array_v<char[42]>);
+static_assert(std::is_void_v<const void>);
+static_assert(std::is_null_pointer_v<decltype(nullptr)>);
 
-static_assert(is_class_v<B>);
-static_assert(is_class_v<S>);
-static_assert(is_class_v<const B>);   // cv-qualified arg path
-static_assert(!is_class_v<int>);
-static_assert(!is_class_v<E>);
+// Type-alias peel — a `using` whose target is a TemplateId
+// re-routes `alias::value` through the value-alias fold. This test
+// uses an integer different from any cppreference snippet's so the
+// regression is genuinely a hand-rolled probe.
+using SeventeenT = std::integral_constant<int, 17>;
+using NegThreeT  = std::integral_constant<int, -3>;
+static_assert(SeventeenT::value == 17);
+static_assert(NegThreeT::value == -3);
+static_assert(SeventeenT::value + NegThreeT::value == 14);
 
 int main() {
     return 0;

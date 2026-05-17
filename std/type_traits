@@ -458,26 +458,42 @@ template<class B> struct negation : bool_constant<!bool(B::value)> {};
 // https://en.cppreference.com/w/cpp/utility/declval
 template<class T> add_rvalue_reference_t<T> declval() noexcept;
 
-template<class T> constexpr bool is_void_v = is_void<T>::value;
-template<class T> constexpr bool is_null_pointer_v = is_null_pointer<T>::value;
-template<class T> constexpr bool is_integral_v = is_integral<T>::value;
-template<class T> constexpr bool is_floating_point_v = is_floating_point<T>::value;
-template<class T> constexpr bool is_array_v = is_array<T>::value;
-template<class T> constexpr bool is_pointer_v = is_pointer<T>::value;
-template<class T> constexpr bool is_lvalue_reference_v = is_lvalue_reference<T>::value;
-template<class T> constexpr bool is_rvalue_reference_v = is_rvalue_reference<T>::value;
-template<class T> constexpr bool is_reference_v = is_reference<T>::value;
+// `_v` aliases that route directly to the cpplet structural intrinsic
+// when one exists. Skipping the class-template `<T>::value` indirection
+// means cv-qualified args (`is_pointer_v<const T*>`) work without a
+// partial-spec picker; the var-template fold pass inlines the call,
+// and `fold_intrinsics` reduces it to a `BoolLit`.
+template<class T> constexpr bool is_void_v = __is_void(T);
+template<class T> constexpr bool is_null_pointer_v = __is_null_pointer(T);
+template<class T> constexpr bool is_integral_v = __is_integral(T);
+template<class T> constexpr bool is_floating_point_v = __is_floating_point(T);
+template<class T> constexpr bool is_array_v = __is_array(T);
+template<class T> constexpr bool is_pointer_v = __is_pointer(T);
+template<class T> constexpr bool is_lvalue_reference_v = __is_lvalue_reference(T);
+template<class T> constexpr bool is_rvalue_reference_v = __is_rvalue_reference(T);
+template<class T> constexpr bool is_reference_v = __is_reference(T);
 template<class T> constexpr bool is_enum_v = is_enum<T>::value;
 template<class T> constexpr bool is_union_v = is_union<T>::value;
 template<class T> constexpr bool is_class_v = is_class<T>::value;
-template<class T> constexpr bool is_function_v = is_function<T>::value;
-template<class T> constexpr bool is_arithmetic_v = is_arithmetic<T>::value;
-template<class T> constexpr bool is_fundamental_v = is_fundamental<T>::value;
-template<class T> constexpr bool is_object_v = is_object<T>::value;
-template<class T> constexpr bool is_scalar_v = is_scalar<T>::value;
-template<class T> constexpr bool is_compound_v = is_compound<T>::value;
-template<class T> constexpr bool is_const_v = is_const<T>::value;
-template<class T> constexpr bool is_volatile_v = is_volatile<T>::value;
+template<class T> constexpr bool is_function_v = __is_function(T);
+template<class T> constexpr bool is_arithmetic_v = __is_arithmetic(T);
+// is_fundamental = is_arithmetic || is_void || is_null_pointer.
+template<class T> constexpr bool is_fundamental_v =
+    __is_arithmetic(T) || __is_void(T) || __is_null_pointer(T);
+// is_object = is_scalar || is_array || is_union || is_class. Roughly:
+// everything that's not a reference, function, or void.
+template<class T> constexpr bool is_object_v =
+    !__is_reference(T) && !__is_function(T) && !__is_void(T);
+// is_scalar = is_arithmetic || is_pointer || is_member_pointer
+//           || is_null_pointer || is_enum.
+template<class T> constexpr bool is_scalar_v =
+    __is_arithmetic(T) || __is_pointer(T) || __is_member_pointer(T)
+    || __is_null_pointer(T) || __is_enum(T);
+// is_compound = !is_fundamental.
+template<class T> constexpr bool is_compound_v =
+    !(__is_arithmetic(T) || __is_void(T) || __is_null_pointer(T));
+template<class T> constexpr bool is_const_v = __is_const(T);
+template<class T> constexpr bool is_volatile_v = __is_volatile(T);
 template<class T> constexpr bool is_trivial_v = is_trivial<T>::value;
 template<class T> constexpr bool is_trivially_copyable_v = is_trivially_copyable<T>::value;
 template<class T> constexpr bool is_standard_layout_v = is_standard_layout<T>::value;

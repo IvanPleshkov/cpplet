@@ -1567,6 +1567,146 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return classify(*args.children[0], st, nullptr);
     };
 
+    // Structural type-shape predicates ([meta.unary.cat]).
+    // These look at the *top-level* arg shape (peeling cv only where
+    // the standard says so). Used by the `_v` aliases in
+    // <type_traits> so they can fold without going through the
+    // class-template specialisation picker.
+    auto strip_cv = [](const Node* t) -> const Node* {
+        while (t && t->kind == NodeKind::QualifiedType
+                && !t->children.empty()
+                && (t->keyword_id == KeywordId::Const
+                     || t->keyword_id == KeywordId::Volatile)) {
+            t = t->children[0].get();
+        }
+        return t;
+    };
+    auto is_builtin_kw = [](const Node* t, KeywordId k) {
+        return t && t->kind == NodeKind::BuiltinType && t->keyword_id == k;
+    };
+    if (name == "__is_const") {
+        // [meta.unary.cat] / [meta.unary.prop]: const at top level
+        // (after stripping a leading reference per the standard's
+        // `is_const<T&>` is false rule — top-level `const` only).
+        const Node* a0 = args.children[0].get();
+        if (a0 && a0->kind == NodeKind::ReferenceType) {
+            return make_bool_lit(false, call);
+        }
+        bool is_c = a0 && a0->kind == NodeKind::QualifiedType
+                    && a0->keyword_id == KeywordId::Const;
+        return make_bool_lit(is_c, call);
+    }
+    if (name == "__is_volatile") {
+        const Node* a0 = args.children[0].get();
+        if (a0 && a0->kind == NodeKind::ReferenceType) {
+            return make_bool_lit(false, call);
+        }
+        bool is_v = a0 && a0->kind == NodeKind::QualifiedType
+                    && a0->keyword_id == KeywordId::Volatile;
+        return make_bool_lit(is_v, call);
+    }
+    if (name == "__is_pointer") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool is_p = t && t->kind == NodeKind::PointerType;
+        return make_bool_lit(is_p, call);
+    }
+    if (name == "__is_lvalue_reference") {
+        const Node* a0 = args.children[0].get();
+        bool is_lref = a0 && a0->kind == NodeKind::ReferenceType
+                        && a0->punct_id == PunctuatorId::Amp;
+        return make_bool_lit(is_lref, call);
+    }
+    if (name == "__is_rvalue_reference") {
+        const Node* a0 = args.children[0].get();
+        bool is_rref = a0 && a0->kind == NodeKind::ReferenceType
+                        && a0->punct_id == PunctuatorId::LogicalAnd;
+        return make_bool_lit(is_rref, call);
+    }
+    if (name == "__is_reference") {
+        const Node* a0 = args.children[0].get();
+        bool is_ref = a0 && a0->kind == NodeKind::ReferenceType;
+        return make_bool_lit(is_ref, call);
+    }
+    if (name == "__is_array") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool is_a = t && t->kind == NodeKind::ArrayType;
+        return make_bool_lit(is_a, call);
+    }
+    if (name == "__is_function") {
+        // Function-type (not pointer-to-function). After cv-strip,
+        // expect a bare FunctionType node.
+        const Node* t = strip_cv(args.children[0].get());
+        bool is_f = t && t->kind == NodeKind::FunctionType;
+        return make_bool_lit(is_f, call);
+    }
+    if (name == "__is_void") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool is_v = is_builtin_kw(t, KeywordId::Void);
+        return make_bool_lit(is_v, call);
+    }
+    if (name == "__is_null_pointer") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool is_np = is_builtin_kw(t, KeywordId::Nullptr);
+        return make_bool_lit(is_np, call);
+    }
+    if (name == "__is_integral") {
+        // [basic.fundamental] integer types: bool, char family, short,
+        // int, long, long long (signed + unsigned variants — all
+        // share BuiltinType + keyword + signedness modifier).
+        const Node* t = strip_cv(args.children[0].get());
+        bool ok = false;
+        if (t && t->kind == NodeKind::BuiltinType) {
+            switch (t->keyword_id) {
+                case KeywordId::Bool:
+                case KeywordId::Char:
+                case KeywordId::Char8T:
+                case KeywordId::Char16T:
+                case KeywordId::Char32T:
+                case KeywordId::WCharT:
+                case KeywordId::Short:
+                case KeywordId::Int:
+                case KeywordId::Long:
+                    ok = true; break;
+                default: break;
+            }
+        }
+        return make_bool_lit(ok, call);
+    }
+    if (name == "__is_floating_point") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool ok = t && t->kind == NodeKind::BuiltinType
+                  && (t->keyword_id == KeywordId::Float
+                       || t->keyword_id == KeywordId::Double);
+        return make_bool_lit(ok, call);
+    }
+    if (name == "__is_arithmetic") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool ok = false;
+        if (t && t->kind == NodeKind::BuiltinType) {
+            switch (t->keyword_id) {
+                case KeywordId::Bool:
+                case KeywordId::Char:
+                case KeywordId::Char8T:
+                case KeywordId::Char16T:
+                case KeywordId::Char32T:
+                case KeywordId::WCharT:
+                case KeywordId::Short:
+                case KeywordId::Int:
+                case KeywordId::Long:
+                case KeywordId::Float:
+                case KeywordId::Double:
+                    ok = true; break;
+                default: break;
+            }
+        }
+        return make_bool_lit(ok, call);
+    }
+    if (name == "__is_member_pointer") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool ok = t && t->kind == NodeKind::MemberPointerType;
+        return make_bool_lit(ok, call);
+    }
+
     // Type-classification predicates ([meta.unary.cat] / [meta.unary.prop]).
     if (name == "__is_class") {
         return make_bool_lit(
