@@ -32,12 +32,30 @@ public:
     bool accepts_first_punct_id(PunctuatorId pid) const override {
         return pid == PunctuatorId::CatEars;
     }
-    std::size_t lookforward() const override { return 2; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* op = peek(p, i);
         const Node* operand = peek(p, i, 1);
+        const Node* after_operand = peek(p, i, 2);
         if (!is_punct(op, PunctuatorId::CatEars)) return {};
         if (!operand) return {};
+
+        // Defer when the operand looks like the start of a
+        // template-id (`^^Tmpl<args>`). `template-id-typed`
+        // hasn't run yet on this raw `NameRef <` sequence, so
+        // firing now would consume just the bare NameRef and
+        // leave `<args>` orphaned. Waiting lets template-id-typed
+        // form the TemplateId first; on the next pass we fire
+        // with the full `^^TemplateId` operand.
+        if (operand->kind == NodeKind::NameRef
+            && is_punct(after_operand, PunctuatorId::Less)) {
+            return {};
+        }
+        // Same shape for qualified names — `^^ns::Tmpl<args>`.
+        if (operand->kind == NodeKind::QualifiedName
+            && is_punct(after_operand, PunctuatorId::Less)) {
+            return {};
+        }
 
         // `^^::` — reflect the global namespace.
         if (is_punct(operand, PunctuatorId::ScopeResolution)) {

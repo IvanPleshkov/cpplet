@@ -1,0 +1,26 @@
+// C1 reflection Tier 11 — value reflections.
+//
+// `reflect_constant(literal)` wraps a constant value as an
+// `info`; `extract<T>(info)` recovers it. cpplet aliases `info`
+// to `int`, so for integer-like values the round-trip is a
+// no-op at fold time:
+//
+//   reflect_constant(42)   →  IntegerLit 42
+//   extract<int>(42)       →  IntegerLit 42
+//
+// The dispatch matcher accepts both qualified (`std::meta::extract`)
+// and unqualified (`using namespace std::meta;`) call shapes. We
+// use the unqualified form here because cpplet's parser doesn't
+// yet handle a QualifiedName-rooted TemplateId callee followed
+// by `(args)` — a pre-existing driver gap documented in
+// plan/reflection.md.
+
+#include "meta"
+using namespace std::meta;
+
+int main() {
+    int sum = 0;
+    sum = sum + extract<int>(reflect_constant(42));     // +42
+    sum = sum + extract<int>(reflect_constant(1000));   // +1000
+    return sum;     // 1042
+}

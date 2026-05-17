@@ -1,0 +1,26 @@
+// C1 reflection Tier 12 — template queries.
+//
+// `has_template_arguments(^^X)` probes whether the operand was
+// written as `Tmpl<args>` (a TemplateId) vs bare `Tmpl` (a
+// NameRef). `template_of(^^X)` returns a reflection of the
+// primary template — same Declaration as `^^Tmpl`.
+//
+// `^^Tmpl<args>` requires reflection-expr to defer when the
+// operand looks like the start of a template-id; otherwise
+// `^^Box` would parse as `ReflectionExpr(NameRef Box)` and
+// leave `<int>` orphaned. The deferral lets `template-id-typed`
+// form the TemplateId first.
+
+#include "meta"
+using namespace std::meta;
+
+template<class T> struct Box { T x; };
+
+int main() {
+    int sum = 0;
+    if (has_template_arguments(^^Box<int>))     sum = sum + 1;
+    if (!has_template_arguments(^^Box))         sum = sum + 2;
+    if (is_template(template_of(^^Box<int>)))   sum = sum + 4;
+    if (is_template(template_of(^^Box)))        sum = sum + 8;
+    return sum;     // 1+2+4+8 = 15
+}

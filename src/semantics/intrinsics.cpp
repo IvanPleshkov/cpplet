@@ -376,17 +376,109 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // to be a `ReflectionExpr` whose `resolved_decl` was pinned by
     // `fold_reflection_operator`. We fold the call at AST time so
     // the metafunction's `consteval` body never runs.
-    if (callee.kind == NodeKind::QualifiedName
-        && callee.children.size() == 3
-        && callee.children[0]->kind == NodeKind::NameRef
-        && callee.children[0]->text == "std"
-        && callee.children[1]->kind == NodeKind::NameRef
-        && callee.children[1]->text == "meta"
-        && callee.children[2]->kind == NodeKind::NameRef
-        && args.kind == NodeKind::ArgList
-        && !args.children.empty()) {
-        const std::string_view fn = callee.children[2]->text;
+    // Helper: detect a `std::meta::<fn>` qualified callee. Returns
+    // the metafunction's local name on success (empty otherwise).
+    // Accepts the bare NameRef shape too — `using namespace
+    // std::meta;` flattens the callee to an unqualified name and
+    // ordinary lookup resolves it; we only need to recognise the
+    // known metafunction names to fold.
+    auto match_std_meta = [&](const Node& cn) -> std::string_view {
+        if (cn.kind == NodeKind::NameRef) {
+            const std::string_view name = cn.text;
+            // Allow-list. Keeps the matcher tight — random user
+            // functions named `extract` etc. don't accidentally
+            // fold. The list mirrors the metafunctions cpplet
+            // currently folds; extend together with new tiers.
+            if (name == "identifier_of" || name == "has_identifier"
+                || name == "display_string_of"
+                || name == "type_of" || name == "parent_of"
+                || name == "is_type" || name == "is_variable"
+                || name == "is_function" || name == "is_namespace"
+                || name == "is_enumerator" || name == "is_template"
+                || name == "is_template_specialization"
+                || name == "is_specialization"
+                || name == "is_class" || name == "is_union"
+                || name == "is_type_alias" || name == "is_alias"
+                || name == "is_concept" || name == "is_explicit"
+                || name == "is_noexcept"
+                || name == "is_virtual" || name == "is_pure_virtual"
+                || name == "is_static_member" || name == "is_mutable_member"
+                || name == "is_public" || name == "is_private"
+                || name == "is_protected"
+                || name == "is_constructor" || name == "is_destructor"
+                || name == "is_const" || name == "is_volatile"
+                || name == "is_consteval" || name == "is_constexpr"
+                || name == "is_constinit" || name == "is_inline"
+                || name == "nonstatic_data_members_count"
+                || name == "nonstatic_data_member_at"
+                || name == "bases_count" || name == "base_at"
+                || name == "reflect_constant" || name == "extract"
+                || name == "template_of"
+                || name == "has_template_arguments") {
+                return name;
+            }
+            return {};
+        }
+        if (cn.kind != NodeKind::QualifiedName) return {};
+        if (cn.children.size() != 3) return {};
+        if (cn.children[0]->kind != NodeKind::NameRef
+            || cn.children[0]->text != "std") return {};
+        if (cn.children[1]->kind != NodeKind::NameRef
+            || cn.children[1]->text != "meta") return {};
+        if (cn.children[2]->kind != NodeKind::NameRef) return {};
+        return cn.children[2]->text;
+    };
+
+    // Tier 11 — `std::meta::extract<T>(info)` is a TemplateId
+    // callee, not a plain QualifiedName. The head of the
+    // TemplateId is the metafunction's qualified name; the
+    // template arg holds the target type T. cpplet's info is
+    // aliased to `int`, so for the MVP `extract` is a no-op on
+    // the argument's IntegerLit (the int IS the recovered
+    // value). Later tiers will narrow / cast as needed.
+    if (callee.kind == NodeKind::TemplateId
+        && callee.children.size() >= 1) {
+        const Node& head = *callee.children[0];
+        const std::string_view fn = match_std_meta(head);
+        if (fn == "extract"
+            && args.kind == NodeKind::ArgList
+            && !args.children.empty()
+            && args.children[0]) {
+            const Node& a0 = *args.children[0];
+            if (a0.kind == NodeKind::IntegerLit
+                || a0.kind == NodeKind::BoolLit
+                || a0.kind == NodeKind::FloatLit
+                || a0.kind == NodeKind::CharLit
+                || a0.kind == NodeKind::StringLit) {
+                return deep_copy(a0);
+            }
+        }
+    }
+
+    {
+        const std::string_view fn_check = match_std_meta(callee);
+        if (!fn_check.empty()
+            && args.kind == NodeKind::ArgList
+            && !args.children.empty()) {
+        const std::string_view fn = fn_check;
         const Node& arg = *args.children[0];
+
+        // Tier 11 — `reflect_constant(<literal>)` returns the
+        // literal unchanged. cpplet's `info` is an alias for
+        // `int`, so the literal IS its own reflection payload;
+        // any user code that later runs `extract<T>` recovers
+        // the same value. Supports the constant literal kinds
+        // the constexpr machinery already folds elsewhere.
+        if (fn == "reflect_constant") {
+            if (arg.kind == NodeKind::IntegerLit
+                || arg.kind == NodeKind::BoolLit
+                || arg.kind == NodeKind::FloatLit
+                || arg.kind == NodeKind::CharLit
+                || arg.kind == NodeKind::StringLit) {
+                return deep_copy(arg);
+            }
+        }
+
         if (arg.kind == NodeKind::ReflectionExpr) {
             const Declaration* d = arg.resolved_decl;
 
@@ -412,6 +504,34 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 // alongside Tier 5 predicates.
                 n->text = d ? st.intern(d->name) : std::string_view{};
                 return n;
+            }
+
+            // Tier 12 — template_of / has_template_arguments.
+            // `^^X` whose operand is a `TemplateId(NameRef Tmpl,
+            // ArgList<...>)` carries the "Tmpl with explicit args"
+            // shape on the operand subtree. We inspect that subtree
+            // (resolved_decl already points at the primary template
+            // Declaration in either case — Tmpl<args> or bare Tmpl).
+            const Node* op_subtree = arg.children.empty()
+                ? nullptr : arg.children[0].get();
+            const bool operand_is_templateid =
+                op_subtree && op_subtree->kind == NodeKind::TemplateId;
+            if (fn == "has_template_arguments") {
+                return make_bool_lit(operand_is_templateid, call);
+            }
+            if (fn == "template_of") {
+                // Build `^^Tmpl` — same Declaration, but operand
+                // collapsed to the bare NameRef of the primary
+                // template. For inputs that aren't already
+                // TemplateId-shaped, return the reflection
+                // unchanged (the entity IS the template, e.g.
+                // `template_of(^^Box)` → `^^Box`).
+                if (operand_is_templateid
+                    && !op_subtree->children.empty()
+                    && op_subtree->children[0]->kind == NodeKind::NameRef) {
+                    return make_reflection_of(d, call);
+                }
+                return make_reflection_of(d, call);
             }
 
             // Tier 4 — member iteration (indexed-access subset).
@@ -561,6 +681,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // accessibility queries) is left untouched here and
             // surfaces later as a real call — which currently fails
             // to lower until the corresponding tier lands.
+        }
         }
     }
 

@@ -70,6 +70,27 @@ consteval info nonstatic_data_member_at(info r, int k);
 consteval int  bases_count(info r);
 consteval info base_at(info r, int k);
 
+// https://en.cppreference.com/w/cpp/meta/reflect_constant
+//
+// Tier 11 — value reflections. `reflect_constant(literal)`
+// returns an `info` wrapping the literal's value; `extract<T>`
+// recovers it. cpplet's `info` is aliased to `int` so for the
+// MVP both pass the literal through unchanged when the value's
+// representation already fits the alias (int / bool / char-as-int
+// / pointer-as-int). Future work narrows to typed payloads when
+// `info` becomes a proper opaque class.
+template<class T> consteval info reflect_constant(T value);
+template<class T> consteval T    extract(info r);
+
+// https://en.cppreference.com/w/cpp/meta/template_of
+//
+// Tier 12 — template queries. `template_of(^^X<args>)` returns
+// a reflection of the primary template `X`. `has_template_arguments`
+// returns whether the reflection's operand was written as
+// `Tmpl<args>` (a TemplateId) rather than a bare NameRef.
+consteval info template_of(info r);
+consteval bool has_template_arguments(info r);
+
 // https://en.cppreference.com/w/cpp/meta/is_class
 //
 // Tier 5 — entity classification + property predicates. Each call
