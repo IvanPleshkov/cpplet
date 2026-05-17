@@ -1799,6 +1799,17 @@ Value TreeInterpBackend::evaluate_expr(const IrNode& expr) {
     Interpreter interp(*module_, symbols_);
     try {
         return interp.eval_standalone(expr);
+    } catch (const NoexceptViolation& e) {
+        // Same surfacing as the entry-call path — a NoexceptViolation
+        // raised during constexpr eval (`static_assert(noexcept_fn())`)
+        // must not escape into the host runtime as an uncaught
+        // exception (which terminates the cpplet driver itself).
+        std::string what = "terminate called: noexcept function '";
+        what += e.fn_name;
+        what += "' threw an instance of '";
+        what += e.thrown_type ? render_type(*e.thrown_type) : "<unknown>";
+        what += "' during constexpr evaluation";
+        throw std::runtime_error("tree-interp: " + what);
     } catch (const PendingException&) {
         throw std::runtime_error(
             "tree-interp: uncaught throw in constexpr evaluation");

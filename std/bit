@@ -42,6 +42,19 @@ template<class T> constexpr int countr_zero(T x) noexcept { throw 0; }
 // https://en.cppreference.com/w/cpp/numeric/countr_one
 template<class T> constexpr int countr_one(T x) noexcept { throw 0; }
 // https://en.cppreference.com/w/cpp/numeric/popcount
-template<class T> constexpr int popcount(T x) noexcept { throw 0; }
+// Count the number of 1-bits in `x`. Loop walks the value lsb-first
+// until it's drained; cpplet's tree-interp doesn't yet support the
+// `__builtin_popcount`-family intrinsics, so we do it by hand.
+// Plain integer literals (`0`/`1`) implicitly convert to `T` on the
+// comparison/bitand — using `T{0}`/`T{1}` here trips the lowerer's
+// missing value-init support.
+template<class T> constexpr int popcount(T x) noexcept {
+    int n = 0;
+    while (x) {
+        if (x & 1u) n = n + 1;
+        x = x >> 1;
+    }
+    return n;
+}
 
 }  // namespace std

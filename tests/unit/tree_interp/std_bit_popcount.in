@@ -1,0 +1,21 @@
+// Exercises std::popcount in <bit>. The original implementation was a
+// `throw 0` stub inside a `noexcept` function — calling it raised a
+// NoexceptViolation that escaped constexpr evaluation and crashed the
+// host driver. This test covers both compile-time (static_assert) and
+// runtime call paths.
+
+#include <bit>
+
+static_assert(std::popcount(0u) == 0);
+static_assert(std::popcount(1u) == 1);
+static_assert(std::popcount(0xFu) == 4);
+static_assert(std::popcount(0xFFu) == 8);
+static_assert(std::popcount(0xFFFFu) == 16);
+
+int main() {
+    unsigned int a = 0u;
+    unsigned int b = 0b00011101u;   // four 1-bits
+    unsigned int c = 0xFFu;          // eight 1-bits
+    int total = std::popcount(a) + std::popcount(b) + std::popcount(c);
+    return total;   // 0 + 4 + 8 = 12
+}
