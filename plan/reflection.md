@@ -151,24 +151,32 @@ lexer addition is the same patch.
 
 ## Tier breakdown
 
-| Tier | Topic | Size | Notes |
-|------|-------|------|-------|
-| 0 | `-std=` flag + lexer / parser: `^^` operator | S | New `-std=c++{23,26}` CLI flag (default `c++26`); recognise `^^` as `CatEars` token under C++26; new `ReflectionExpr` NodeKind. Prereq section above |
-| 1 | `^^X` semantics for entities | M | Resolve operand to `Declaration*`; result type is `std::meta::info`; tree-interp carries the payload as a side-channel |
-| 2 | `std::meta::info` library type + `<meta>` header skeleton | S | Opaque `info` class in the std headers; comparison ops |
-| 3 | First wave of metafunctions: `name_of`, `identifier_of`, `display_string_of`, `type_of`, `parent_of`, `source_location_of` | M | All thin reads off `Declaration*` |
-| 4 | Member-iteration metafunctions: `members_of`, `nonstatic_data_members_of`, `static_data_members_of`, `bases_of`, `enumerators_of`, `template_arguments_of` | M | Return `initializer_list<info>`; integrate with the symbol table's `scope->by_name` and `Declaration::bases` |
-| 5 | Entity classification + property predicates: `is_type`, `is_variable`, `is_function`, `is_namespace`, `is_template`, `is_const`, `is_static`, `is_public`, `is_virtual`, …  | M | One-line predicates over `Declaration` flags |
-| 6 | Splicer `[: r :]` in expression context | M | `__cpplet_splice_value` intrinsic + new SpliceExpr NodeKind; lowerer treats it as a fold-time AST rewrite to a NameRef pointing at the spliced entity |
-| 7 | Splicer in type-id context: `typename[: r :]` and bare `[: r :]` in type position | M | Same shape, type-position parser rule |
-| 8 | Splicer in template-name position: `template[: r :]` | S | Template-name rule additions |
-| 9 | Splicer in nested-name-specifier: `[:r:]::` | S | qualified-name rule additions |
-| 10 | Address-of splicer: `&[: r :]` for member-pointer / pointer-to-function reflection | S | Adds the address-taking variant |
-| 11 | Value reflections: `reflect_constant`, `reflect_object`, `constant_of`, `object_of`, `extract<T>` | M | First metafunctions that **embed** a runtime value into a reflection |
-| 12 | `substitute` and `template_of` | M | Triggers `instantiate_on_demand`; needed for any non-trivial code-gen pattern |
-| 13 | `define_aggregate` + `data_member_spec` + `data_member_options` | L | The big one — synthesises a real `ClassDecl` AST node, registers it, and links it back to a previously-incomplete type. Crosses scope-builder / lowerer / IR |
-| 14 | Access-context machinery: `access_context::current()`, `access_context::unchecked()`, `is_accessible` | M | Track the access scope during `consteval` evaluation |
-| 15 | Annotations (`annotations_of`) — [P3394](https://wg21.link/P3394) follow-on | M | Attributes-with-arguments; parser already absorbs `[[...]]` |
+**Legend**:
+- ✅ implemented per the standard
+- 🟡 partially implemented / simplified (deviation from the standard, but
+  works for common cases)
+- ❌ not implemented
+- ➖ not applicable (e.g. removed from the standard before our target
+  version)
+
+| | Tier | Topic | Size | Notes |
+|--|------|-------|------|-------|
+| ✅ | 0 | `-std=` flag + lexer / parser: `^^` operator | S | `-std=c++{23,26}` CLI flag (default `c++26`); `^^` lexes as `CatEars` under C++26; `ReflectionExpr` NodeKind + parser rule. Tests: `tests/unit/parser/reflection_expr_basic.in` + `..._c23_rejects.in`. |
+| ✅ | 1 | `^^X` semantics for entities | M | [`fold_reflection_operator`](../src/semantics/fold_reflection_operator.cpp) pins `Declaration*` on each `ReflectionExpr` post-`mark_dependent_names`. Builtin types / `^^::` leave null and the operand subtree carries the identity. |
+| 🟡 | 2 | `std::meta::info` library type + `<meta>` header skeleton | S | Header [std/meta](../std/meta) gated on `CPPLET26`. Standard mandates `info` as an opaque class; cpplet aliases `using info = int` because the tree-interp's class-prvalue path doesn't yet materialise default-constructed class values cleanly. Identity flows through `Node::resolved_decl` on synth ReflectionExprs at AST-fold time — runtime payload is opaque (`0`) for now. Promotion to a real class type is gated on the interp's class-prvalue machinery. |
+| 🟡 | 3 | Name / type / parent queries | M | `identifier_of` / `has_identifier` / `display_string_of` fold to a `StringLit` / `BoolLit` at AST time (test: `tests/unit/tree_interp/reflection_tier3_has_identifier.in`). `type_of` / `parent_of` / `source_location_of` / `dealias` declared in the header but the folder doesn't recognise them yet — they'd need a `make_reflection_of(Decl::type-slot Decl)` analogue. |
+| 🟡 | 4 | Member iteration | M | Indexed-access subset shipped: `nonstatic_data_members_count(^^Cls)` / `nonstatic_data_member_at(^^Cls, K)` / `bases_count` / `base_at`. Standard `nonstatic_data_members_of(^^Cls) -> initializer_list<info>` defers — needs a runtime info-id registry + constexpr iteration via `template for` (C5). Test: `tests/unit/tree_interp/reflection_tier4_member_iter.in`. |
+| 🟡 | 5 | Entity classification + property predicates | M | Classification predicates (`is_type`, `is_variable`, `is_function`, `is_namespace`, `is_template`, `is_template_specialization`, `is_class`, `is_union`, `is_type_alias`, `is_concept`, `is_enumerator`, `is_explicit`, `is_noexcept`) fold from `Declaration::kind` / flags. Modifier predicates (`is_virtual` / `is_static_member` / `is_public` / `is_const` / `is_constexpr` / …) declared but fold to `false` conservatively — scope-builder doesn't yet hoist the `DeclModifierList` siblings onto `Declaration`. Test: `tests/unit/tree_interp/reflection_tier5_predicates.in`. |
+| ✅ | 6 | Splicer `[: r :]` in expression context | M | `LeftSplice` / `RightSplice` punctuators + `splice-expr` parser rule + [`fold_splicer`](../src/semantics/fold_reflection_operator.cpp) post-order rewrite of `SpliceExpr(ReflectionExpr(...))` → NameRef-of-entity. Test: `tests/unit/tree_interp/reflection_tier6_value_splice.in`. |
+| ✅ | 7 | Splicer in type-id context | M | `typename [: r :]` strip-keyword rule + SpliceExpr in `is_type_kind`. Covers function return / param / local var type slots. Test: `tests/unit/tree_interp/reflection_tier7_type_splice.in`. |
+| 🟡 | 8 | Splicer in template-name position: `template[: r :]` | S | `template-splice` strip-keyword rule + `template-id-typed` accepts SpliceExpr head; inline-rewrites `SpliceExpr(ReflectionExpr(NameRef X))` → fresh NameRef so downstream sees a plain TemplateId. Parser-side validated by `tests/unit/parser/reflection_tier8_template_splice.in`. Runtime e2e blocked by a pre-existing cpplet gap unrelated to reflection: class-template instances (`Box<int> b;`) don't lower for member access. |
+| 🟡 | 9 | Splicer in nested-name-specifier: `[:r:]::` | S | `qualified-name` accepts SpliceExpr head; `mark_dependent_names` re-runs after `fold_splicer` so post-fold `QualifiedName` gets `resolved_decl` pinned. Type position works end-to-end (test: `tests/unit/tree_interp/reflection_tier9_nested_name_splice.in`). Expression position (`ns::value` as an rvalue) hits a pre-existing cpplet gap — `lower_expr` doesn't dispatch QualifiedName expressions yet. |
+| ✅ | 10 | Address-of splicer | S | Free ride on existing unary-prefix `&` rule; SpliceExpr in `is_expr_kind` and `fold_splicer` does the rest. Test: `tests/unit/tree_interp/reflection_tier10_addr_splice.in`. |
+| 🟡 | 11 | Value reflections | M | `reflect_constant(<lit>)` folds the literal through (info==int identity); `extract<T>(<lit info>)` recovers it. Round-trip works for integer / bool / char / float / string literals. Standard's `reflect_object` / `constant_of` / `object_of` defer pending the info-as-class promotion (need rich payload). Test: `tests/unit/tree_interp/reflection_tier11_value_reflect.in`. |
+| 🟡 | 12 | `template_of` + `has_template_arguments` | M | Both fold at AST time by inspecting `ReflectionExpr.children[0]` for TemplateId shape. Side win: `^^Tmpl<args>` now parses cleanly — reflection-expr defers when its operand is `NameRef <` so `template-id-typed` forms the TemplateId first. Standard's `substitute(template, args) -> info` defers — needs an `InstanceRegistry` integration to trigger `instantiate_on_demand` from a metafunction fold. Test: `tests/unit/tree_interp/reflection_tier12_template_of.in`. |
+| ❌ | 13 | `define_aggregate` + `data_member_spec` + `data_member_options` | L | The big one — synthesises a real `ClassDecl` AST node, registers it, and links back to a previously-incomplete type. Blocked on three cross-cutting cpplet gaps: **(a) info representation** — `data_member_spec(^^int, opts)` needs to carry (type, name, …) which `info = int` can't; needs an info-id side-table. **(b) AST re-registration** — once `build_scopes` has run, adding members to a `ClassDecl` requires re-registering Variable Declarations into the class's `introduced_scope` and re-building `Class::fields`/offsets; cpplet's pipeline is one-shot. **(c) Class-template-instance member access** — even with the synth complete, using the defined type via `Box<int> b; b.x;` hits a pre-existing lowering gap separate from reflection. |
+| ❌ | 14 | Access-context machinery: `access_context::current()`, `access_context::unchecked()`, `is_accessible` | M | Need scope tracking threaded through the consteval evaluator so `members_of(^^Cls, current_access_context)` filters by visibility. Pre-req: scope-builder must first hoist access-specifier modifiers (`public:` / `private:` / `protected:`) onto `Declaration` records — Tier 5 modifier predicates fold conservatively to `false` for the same reason. |
+| ❌ | 15 | Annotations (`annotations_of`) — [P3394](https://wg21.link/P3394) follow-on | M | M7 attribute machinery absorbs `[[…]]` shapes but discards the arg payload. Annotations are attributes-with-arguments; we'd need scope-builder to preserve the arg subtrees on `Declaration` and expose them through `annotations_of` as reflections of constant values (which requires Tier 11's rich payload first). |
 
 ## Tier-by-tier plan
 
