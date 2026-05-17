@@ -25,9 +25,28 @@ public:
             || kid == KeywordId::Struct
             || kid == KeywordId::Union;
     }
-    bool accepts_second_kind(NodeKind k) const override {
-        return k == NodeKind::NameRef
-            || k == NodeKind::QualifiedName;
+    // Allowed parents cover declaration-style contexts where C-style
+    // elaborated-type-specifiers naturally show up:
+    //   * Root / NamespaceBody — `struct Tag *p;` at file scope.
+    //   * Block — `struct Tag var = …;` inside a function body.
+    //   * ClassBody — `struct Tag member;` as a field type.
+    //   * ParamList — `void f(struct Tag p)` after the param list
+    //     has been built.
+    // ParenGroup is intentionally excluded: `sizeof(struct Tag)` /
+    // `alignof(struct Tag)` / cast arguments go through their own
+    // rules with the bare class-key preserved, and folding the
+    // elaborated spec there leaves the surrounding paren in a
+    // tombstone-laden shape that crashes downstream rules. Function-
+    // declaration paths handle the elaborated spec through the
+    // ParamList path instead (the param-list rule's pre-fold sees
+    // the still-raw paren; but the elab rule doesn't fire there —
+    // it fires on the ParamList post-fold).
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Root
+            || k == NodeKind::NamespaceBody
+            || k == NodeKind::Block
+            || k == NodeKind::ClassBody
+            || k == NodeKind::ParamList;
     }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
@@ -81,10 +100,14 @@ public:
         }
         // Take ownership of the name node so it survives the slot
         // removal. Reuse the NameRef directly (start_loc spans the
-        // class-key for IDE-friendly diagnostics later).
-        auto out = std::move(p.children[index_alive_offset(p, i, 1)]);
+        // class-key for IDE-friendly diagnostics later). The
+        // consumed-range is `[i, name_idx]` — compute via
+        // `index_alive_offset` so tombstones between the TokenKw
+        // and the NameRef don't throw off the slot count.
+        const std::size_t name_idx = index_alive_offset(p, i, 1);
+        auto out = std::move(p.children[name_idx]);
         out->start_loc = kw->start_loc;
-        return {2, std::move(out)};
+        return {name_idx + 1 - i, std::move(out)};
     }
 };
 

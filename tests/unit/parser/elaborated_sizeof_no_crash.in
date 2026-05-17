@@ -1,0 +1,17 @@
+// Regression probe: `sizeof(struct Tag)` once SIGSEGV'd cpplet
+// because the elaborated-type-specifier rule fired inside the
+// sizeof's argument paren, leaving the surrounding ParenGroup
+// in a tombstone-laden shape that downstream rules misread. The
+// fix excludes ParenGroup from the rule's `accepts_parent_kind`,
+// so the class-key `struct` stays put inside the paren and the
+// sizeof rule sees the canonical raw shape.
+//
+// We don't try to evaluate sizeof (cpplet's tree-interp doesn't
+// realise sizeof-of-class) — this is a parser-only test. The
+// expected AST shows the `(struct Probe)` paren-group with its
+// TokenKw still present, which is exactly what downstream
+// sizeof / cast rules expect.
+
+struct Probe { int field; };
+
+int probe_size = sizeof(struct Probe);

@@ -1,16 +1,26 @@
 // C99 and gcc/clang's `-fpermissive` mode accept designated
 // initializers in any order, and C cppreference examples lean on
 // that — so cpplet drops the strict-order error and re-orders
-// internally by field name. This test mixes:
+// internally by field name. This test bundles the elaborated-type-
+// specifier rule's covered surface so a regression in either the
+// `consumed`-count math (literal `2` vs tombstone-aware
+// `index_alive_offset`) or the `accepts_parent_kind` filter shows
+// up immediately:
 //
 //   * Out-of-order designators on a plain aggregate (`Coord`).
-//   * `struct Foo` elaborated-type-specifier in a VarDecl
-//     (C-style spelling — the `struct` keyword is purely redundant
-//     in C++ once the type is in scope).
-//   * A skip pattern: only some designators present; missing ones
-//     get value-init.
-//   * Repeated probes against the same struct so a single buggy
-//     re-order pattern would show up across all three sums.
+//   * `struct Tag` elaborated-type-specifier in a VarDecl at
+//     Block scope (the canonical C-style spelling). The rule
+//     fires under a Block parent.
+//   * Same elaborated spelling at Root scope (`struct Coord
+//     g_origin = {…};`). The rule fires under a Root parent.
+//   * A skip pattern: only some designators present; missing
+//     ones get value-init.
+//
+// `sizeof(struct Tag)` was the SIGSEGV trigger that motivated the
+// `accepts_parent_kind` filter; that case is covered by the
+// dedicated parser-only test [parser/elaborated_sizeof_no_crash.in],
+// which only checks AST shape and doesn't require tree-interp to
+// evaluate sizeof of a class type.
 
 struct Coord {
     int x;
@@ -19,11 +29,18 @@ struct Coord {
     int w;
 };
 
+// Root-scope elaborated-type-specifier — exercises the rule's
+// Root parent path before any function body's Block has opened.
+// The parser fold-check is enough; cpplet's tree-interp doesn't
+// fully realise global aggregates yet, so we only reference the
+// declaration's type, never its fields.
+struct Coord g_unused;
+
 int main() {
     // Out of order: y, w, x, z.
     Coord a = {.y = 200, .w = 4000, .x = 10, .z = 30};
 
-    // Elaborated-type-specifier + sparse: only x and w.
+    // Elaborated-type-specifier in Block + sparse: only x and w.
     struct Coord b = {.w = 7000, .x = 50};
 
     // Repeated-prefix style: x and y only, in reverse order. The
@@ -32,7 +49,8 @@ int main() {
     Coord c = {.y = 800, .x = 90};
 
     int sum_a = a.x + a.y + a.z + a.w;   // 10 + 200 + 30 + 4000 = 4240
-    int sum_b = b.x + b.y + b.z + b.w;   // 50 +  0 +  0 + 7000 = 7050
+    int sum_b = b.x + b.y + b.z + b.w;   // 50 +   0 +  0 + 7000 = 7050
     int sum_c = c.x + c.y + c.z + c.w;   // 90 + 800 +  0 +    0 =  890
-    return sum_a + sum_b + sum_c;        // 12180
+    return sum_a + sum_b + sum_c;
+                                          // 4240 + 7050 + 890 = 12180
 }

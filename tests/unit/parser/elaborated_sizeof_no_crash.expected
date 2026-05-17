@@ -1,0 +1,15 @@
+(Root
+  (ClassDecl struct
+    (NameRef Probe)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef field))))
+  (BuiltinType int)
+  (NameRef probe_size)
+  (TokenPunct =)
+  (TokenKw sizeof)
+  (ParenGroup
+    (TokenKw struct)
+    (NameRef Probe))
+  (TokenPunct ;))
