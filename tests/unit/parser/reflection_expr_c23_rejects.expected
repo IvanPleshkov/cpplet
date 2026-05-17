@@ -1,0 +1,15 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (BuiltinType auto)
+      (NameRef r)
+      (TokenPunct =)
+      (TokenPunct ^)
+      (TokenPunct ^)
+      (BuiltinType int)
+      (TokenPunct ;)
+      (ReturnStmt
+        (IntegerLit 0)))))

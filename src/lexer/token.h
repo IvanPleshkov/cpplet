@@ -108,6 +108,9 @@ enum class PunctuatorId {
 
     // Logical
     LogicalNot, LogicalAnd, LogicalOr,      // ! && ||
+
+    // C++26 reflection
+    CatEars,                                // ^^ (reflection operator)
 };
 
 enum class LiteralPrefix {

@@ -158,6 +158,12 @@ std::vector<RulePtr> spike_rules() {
     // paren-expr so the inner has already been lifted when it's an
     // expression.
     rules.push_back(make_sizeof_rule());
+    // `^^operand` — C++26 reflection operator. Tier-0 of C1 in
+    // `plan/reflection.md`. Lexer gates `^^` on `-std=c++26`, so
+    // this rule only sees a CatEars punctuator under that mode.
+    // Sits in the unary-prefix tier next to `sizeof` since both
+    // are `keyword-/punct-then-operand` shapes.
+    rules.push_back(make_reflection_expr_rule());
     // `noexcept(expr)` / `typeid(expr-or-Type)` follow the same
     // keyword-+-paren-wrapper shape; cluster them with sizeof.
     rules.push_back(make_noexcept_expr_rule());

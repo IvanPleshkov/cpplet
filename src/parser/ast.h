@@ -93,6 +93,11 @@ enum class NodeKind {
     TernaryExpr,   // <Expr> `?` <Expr> `:` <Expr>; three children
     SizeofExpr,    // `sizeof ( Expr )`; single Expr child
     SizeofType,    // `sizeof ( Type )`; single Type child
+    ReflectionExpr, // `^^ operand` (C++26 reflection) — single child
+                    // is the operand, which may be `::` (global ns),
+                    // a namespace-name (NameRef/QualifiedName), a
+                    // type-id, or an id-expression. Evaluates to a
+                    // `std::meta::info` value at compile time.
     DecltypeExpr,  // `decltype ( Expr )` — Type-shape node, single Expr child.
     SubscriptExpr, // <Expr> `[` <Expr> `]`; two children (callee, index)
     CallExpr,      // <Expr> ArgList

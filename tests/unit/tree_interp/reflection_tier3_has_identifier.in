@@ -1,0 +1,16 @@
+// C1 reflection Tier 3 — `std::meta::has_identifier(^^X)` folds to
+// a compile-time `bool`. Verifies the full path:
+//   - `-std=c++26` default + `^^` lexer recognition
+//   - `ReflectionExpr` parses and gets `resolved_decl` pinned
+//   - `<meta>`'s `has_identifier` declaration is reachable
+//   - `fold_intrinsics` rewrites `std::meta::has_identifier(^^Foo)`
+//     to `BoolLit true` because Foo's Declaration has a name
+
+#include "meta"
+
+struct Foo { int x; };
+
+int main() {
+    if (std::meta::has_identifier(^^Foo)) return 42;
+    return 1;
+}

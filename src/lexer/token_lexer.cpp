@@ -544,6 +544,12 @@ const std::unordered_map<std::string_view, PunctuatorId>& punctuator_table() {
         {"!",   PunctuatorId::LogicalNot},
         {"&&",  PunctuatorId::LogicalAnd},
         {"||",  PunctuatorId::LogicalOr},
+
+        // C++26 reflection operator (the "cat-ears"). The lexer only
+        // emits `^^` as a single lexeme under `-std=c++26`; under
+        // c++23 it falls back to two `^` lexemes, each of which maps
+        // through this same table to `PunctuatorId::Caret`.
+        {"^^",  PunctuatorId::CatEars},
     };
     return kTable;
 }

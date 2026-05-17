@@ -1,3 +1,4 @@
+#include "compile_options.h"
 #include "compiler.h"
 #include "file_system/disk_file_system.h"
 
@@ -25,6 +26,7 @@ int main(int argc, char** argv) {
     bool dump_tree_ir = false;
     bool execute = false;
     int max_instantiation_depth = 1024;
+    CppStandard cpp_standard = CppStandard::Cpp26;
     std::vector<std::filesystem::path> include_paths;
 
     for (int i = 1; i < argc; ++i) {
@@ -65,6 +67,15 @@ int main(int argc, char** argv) {
             // the original `argv[i]` past the prefix safely.
             max_instantiation_depth = std::atoi(argv[i] + 26);
             if (max_instantiation_depth < 1) max_instantiation_depth = 1;
+        } else if (arg == "-std=c++23") {
+            cpp_standard = CppStandard::Cpp23;
+        } else if (arg == "-std=c++26") {
+            cpp_standard = CppStandard::Cpp26;
+        } else if (arg.size() > 5 && arg.substr(0, 5) == "-std=") {
+            std::fprintf(stderr,
+                         "cpplet: unsupported -std value '%s' (use c++23 or c++26)\n",
+                         std::string(arg.substr(5)).c_str());
+            return 2;
         } else if (!arg.empty() && arg[0] != '-') {
             if (!input.empty()) {
                 std::fputs("cpplet: multiple inputs not supported\n", stderr);
@@ -87,6 +98,7 @@ int main(int argc, char** argv) {
     DiskFileSystem file_system(std::move(include_paths));
     Compiler compiler(std::move(input), std::move(output), file_system);
     compiler.set_max_instantiation_depth(max_instantiation_depth);
+    compiler.set_cpp_standard(cpp_standard);
     if (dump_pp_tokens) return compiler.dump_pp_tokens();
     if (dump_preprocessed_tokens) return compiler.dump_preprocessed_tokens();
     if (dump_escape_resolved_tokens) return compiler.dump_escape_resolved_tokens();

@@ -15,6 +15,7 @@
 #include "semantics/overload.h"
 #include "semantics/desugar_range_for.h"
 #include "semantics/desugar_tuple_like_bindings.h"
+#include "semantics/fold_reflection_operator.h"
 #include "semantics/lower_coroutines.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/resolve_coroutines.h"
@@ -46,12 +47,14 @@ std::vector<PreprocessingToken> tokenize_through_phase_3(
     const std::string& raw_source,
     std::string& spliced_storage,
     Diagnostics& diagnostics,
-    std::string_view file_path) {
+    std::string_view file_path,
+    CppStandard cpp_standard) {
     SourceCharacterMapper mapper(raw_source);
     const std::string mapped_source = mapper.run();
     LineSplicer splicer(mapped_source);
     spliced_storage = splicer.run();
-    PreprocessingTokenLexer lexer(spliced_storage, diagnostics, file_path);
+    PreprocessingTokenLexer lexer(spliced_storage, diagnostics, file_path,
+                                   cpp_standard);
     return lexer.run();
 }
 
@@ -125,7 +128,7 @@ int Compiler::run() {
     std::string spliced_source;
     const std::vector<PreprocessingToken> tokens =
         tokenize_through_phase_3(source_file->contents, spliced_source,
-                                 diagnostics_, input_path_);
+                                 diagnostics_, input_path_, cpp_standard_);
 
     // TODO: phases 4-7 not yet implemented.
     std::fprintf(stderr,
@@ -147,7 +150,7 @@ int Compiler::dump_pp_tokens() {
     std::string spliced_source;
     const std::vector<PreprocessingToken> tokens =
         tokenize_through_phase_3(source_file->contents, spliced_source,
-                                 diagnostics_, input_path_);
+                                 diagnostics_, input_path_, cpp_standard_);
 
     bool any_invalid = false;
     for (const PreprocessingToken& token : tokens) {
@@ -173,7 +176,8 @@ int Compiler::dump_preprocessed_tokens() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> tokens = preprocessor.run();
 
     bool any_invalid = false;
@@ -211,7 +215,8 @@ int Compiler::dump_escape_resolved_tokens() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -233,7 +238,8 @@ int Compiler::dump_concatenated_tokens() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -407,6 +413,7 @@ std::string_view punctuator_id_name(PunctuatorId id) {
         case PunctuatorId::LogicalNot:       return "LogicalNot";
         case PunctuatorId::LogicalAnd:       return "LogicalAnd";
         case PunctuatorId::LogicalOr:        return "LogicalOr";
+        case PunctuatorId::CatEars:          return "CatEars";
     }
     return "?";
 }
@@ -489,7 +496,8 @@ int Compiler::dump_tokens() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -522,7 +530,8 @@ int Compiler::dump_ast() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -550,7 +559,8 @@ int Compiler::dump_symbols() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -590,7 +600,8 @@ int Compiler::dump_resolved_ast() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -616,6 +627,14 @@ int Compiler::dump_resolved_ast() {
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    // `fold_reflection_operator` runs before `fold_intrinsics` so
+    // that `^^X` operand NameRefs (already resolved by
+    // `mark_dependent_names`) propagate to the wrapping
+    // `ReflectionExpr.resolved_decl` BEFORE the metafunction
+    // folder reads it. Order matters: `identifier_of(^^Foo)` is
+    // folded by `fold_intrinsics`, which needs the pinned
+    // Declaration on the inner ReflectionExpr.
+    semantics::fold_reflection_operator(*root, st);
     semantics::fold_intrinsics(*root, st, input_path_);
     InstanceRegistry registry;
     // On-demand instantiation from the picker may add entries to
@@ -655,7 +674,8 @@ int Compiler::dump_instantiations() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -681,6 +701,14 @@ int Compiler::dump_instantiations() {
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    // `fold_reflection_operator` runs before `fold_intrinsics` so
+    // that `^^X` operand NameRefs (already resolved by
+    // `mark_dependent_names`) propagate to the wrapping
+    // `ReflectionExpr.resolved_decl` BEFORE the metafunction
+    // folder reads it. Order matters: `identifier_of(^^Foo)` is
+    // folded by `fold_intrinsics`, which needs the pinned
+    // Declaration on the inner ReflectionExpr.
+    semantics::fold_reflection_operator(*root, st);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
@@ -723,7 +751,8 @@ int Compiler::dump_instance_symbols() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -749,6 +778,14 @@ int Compiler::dump_instance_symbols() {
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    // `fold_reflection_operator` runs before `fold_intrinsics` so
+    // that `^^X` operand NameRefs (already resolved by
+    // `mark_dependent_names`) propagate to the wrapping
+    // `ReflectionExpr.resolved_decl` BEFORE the metafunction
+    // folder reads it. Order matters: `identifier_of(^^Foo)` is
+    // folded by `fold_intrinsics`, which needs the pinned
+    // Declaration on the inner ReflectionExpr.
+    semantics::fold_reflection_operator(*root, st);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;
@@ -788,7 +825,8 @@ int Compiler::dump_tree_ir() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -830,6 +868,7 @@ int Compiler::dump_tree_ir() {
     t("validate_designated_inits", [&] { validate_designated_inits(st, diagnostics_, *root); });
     t("resolve_ambiguous", [&] { resolve_ambiguous(st, *root); });
     t("mark_dependent_names", [&] { mark_dependent_names(st, *root); });
+    t("fold_reflection_operator", [&] { semantics::fold_reflection_operator(*root, st); });
     t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_); });
 
     InstanceRegistry registry;
@@ -891,7 +930,8 @@ int Compiler::execute() {
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
-                              std::move(source_file->contents));
+                              std::move(source_file->contents),
+                              cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
@@ -917,6 +957,14 @@ int Compiler::execute() {
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);
+    // `fold_reflection_operator` runs before `fold_intrinsics` so
+    // that `^^X` operand NameRefs (already resolved by
+    // `mark_dependent_names`) propagate to the wrapping
+    // `ReflectionExpr.resolved_decl` BEFORE the metafunction
+    // folder reads it. Order matters: `identifier_of(^^Foo)` is
+    // folded by `fold_intrinsics`, which needs the pinned
+    // Declaration on the inner ReflectionExpr.
+    semantics::fold_reflection_operator(*root, st);
     semantics::fold_intrinsics(*root, st, input_path_);
 
     InstanceRegistry registry;

@@ -250,11 +250,26 @@ tree-interp can evaluate any of these end-to-end, same as the rest
 of B1–B6. The two genuinely large items (reflection, `std::execution`)
 have natural cpplet hooks (symbol-table-as-data; coroutine integration).
 
+**Shared prerequisite — `-std=` flag**: a new CLI flag
+`-std=c++{23,26}` (default `c++26`) gates every C++26 feature
+uniformly. cpplet only models two standards: `c++23`
+(the previous release — every feature shipped through M-tier and
+C-tier-minus-C1 is c++23-compatible) and `c++26` (the latest,
+adds reflection / pack indexing / `template for` / etc.). Finer
+version gates for older standards (c++17 / c++20) deliberately
+aren't modelled — that'd be re-introducing version distinctions
+for features that landed years ago, with no user upside. Lands
+as part of C1 Tier 0 (the smallest first patch); every subsequent
+C-tier item registers its own gate against the same
+`Compiler::cpp_standard()` accessor with no per-feature CLI
+plumbing. Plan details in [`reflection.md`](reflection.md)
+under "Prerequisite — `-std=` flag".
+
 ### C++26 language additions
 
 | | ID | Feature | Size | cpplet hook / blockers |
 |--|----|---------|------|------------------------|
-| ❌ | C1 | **Static reflection** ([P2996](https://isocpp.org/files/papers/P2996R4.html)) — `^^X` operator producing `std::meta::info`; splicers `[: refl :]`; `consteval` metafunctions (`nonstatic_data_members_of`, `members_of`, `type_of`, `name_of`, …) | L | cpplet's symbol-table-as-data fits this naturally: `^^X` is a NameRef-to-`Declaration*` materialization, splicers are AST-shaping at instantiation time, metafunctions plug into `fold_intrinsics` / scope-builder builtin injection. Needs a new `info` value kind in the tree-interp and a small `std/meta` header. No codegen impact. |
+| ❌ | C1 | **Static reflection** ([P2996](https://isocpp.org/files/papers/P2996R13.html)) — `^^X` operator producing `std::meta::info`; splicers `[: refl :]` / `typename[:r:]` / `template[:r:]` / `[:r:]::` / `&[:r:]`; `consteval` metafunctions (`nonstatic_data_members_of`, `members_of`, `type_of`, `name_of`, `substitute`, `define_aggregate`, …) | L | Full plan in [`reflection.md`](reflection.md) — 16 tiers across ~7 sessions. cpplet's symbol-table-as-data fits this naturally: `^^X` is a NameRef-to-`Declaration*` materialization, splicers are AST-shaping (same pattern as `evaluate_if_constexpr`), metafunctions plug into `fold_intrinsics` / scope-builder builtin injection. Tier 13 `define_aggregate` is the heavy piece (writes new ClassBodies). Needs a new `info` value kind in the tree-interp and a `std/meta` header. No codegen impact. |
 | ❌ | C2 | **Contracts** ([P2900](https://wg21.link/P2900)) — `[[pre: expr]]` / `[[post r: expr]]` on function declarators + `contract_assert(expr)` statement; multiple violation semantics | M | Attribute syntax already absorbed by M7 (silently dropped today); promote `pre`/`post` into `Declaration::contract_clauses` and emit `if (!expr) std::contract_violation(...)` at Block entry / before each `return`. `contract_assert` is a statement variant of `static_assert`'s runtime cousin. |
 | ❌ | C3 | **`std::execution`** ([P2300](https://wg21.link/P2300)) — sender/receiver framework, scheduler concept, `std::execution::task`, structured concurrency | L parse / XL functional | Heavy TMP library — parse-cleanliness is L because the headers compose dozens of concepts. Functional XL because a real scheduler runtime + integration with B3 coroutines (we have them) is its own piece. cpplet's plan: parse first, defer runtime to a later push. |
 | ❌ | C4 | **Pack indexing** ([P2662](https://wg21.link/P2662)) — `T...[N]` to subscript a parameter pack at instantiation | S-M | Localised: parser already produces PackExpansion; add `PackIndex(pack, N)` NodeKind, fold during `substitute` by indexing the M2 `SubstitutionPackMap` entry. NTTP `N` evaluates through the existing constexpr folder. |

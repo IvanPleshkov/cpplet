@@ -1917,8 +1917,22 @@ private:
             }
             case NodeKind::NameRef:
                 return lower_name_ref(n);
-            case NodeKind::ThisExpr: {
-                // `this` inside a method body resolves to the
+            case NodeKind::ReflectionExpr: {
+                // C1 Tier 1–2. `^^X` produces a `std::meta::info`
+                // prvalue; cpplet currently aliases `info` to `int`
+                // (see `std/meta` for the rationale). The opaque
+                // payload here is `0` — the meaningful per-entity
+                // identity flows through `Node::resolved_decl`
+                // (set by `fold_reflection_operator`), which
+                // Tier 3 metafunctions read at AST-fold time. A
+                // future tier replaces this with a real per-entity
+                // id once `info` promotes back to a class type.
+                auto out = make_node(IrKind::IntConst, n);
+                out->int_value = 0;
+                out->type = module_->types.int_t(32, true);
+                return out;
+            }
+            case NodeKind::ThisExpr: {    // `this` inside a method body resolves to the
                 // synthetic `this` parameter (a `Pointer(Struct(C))`
                 // local set up by `collect_one_function`).
                 if (!this_var_) return placeholder(n, "this outside a method");

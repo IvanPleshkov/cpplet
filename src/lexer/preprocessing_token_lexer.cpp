@@ -31,6 +31,13 @@ constexpr std::string_view kPunctuators[] = {
     "++", "--", "+=", "-=", "*=", "/=", "%=",
     "&=", "|=", "^=", "->", "::", ".*",
     "##",
+    // `^^` is the C++26 reflection operator (the "cat-ears"). Listed
+    // among the 2-char punctuators so the longest-match scan returns
+    // `^^` as a single token rather than two `^`s.
+    // Gated on `CppStandard::Cpp26` at scan time — under c++23 we skip
+    // this entry so existing XOR-style `a^^b` snippets keep their
+    // two-`^`-token interpretation.
+    "^^",
     "<:", ":>", "<%", "%>", "%:",
     "{", "}", "[", "]", "(", ")",
     ";", ",", ":", "?", ".",
@@ -55,8 +62,12 @@ constexpr std::string_view canonicalise_punctuator(std::string_view raw) {
 
 PreprocessingTokenLexer::PreprocessingTokenLexer(std::string_view source,
                                                  Diagnostics& diagnostics,
-                                                 std::string_view file_path)
-    : source_(source), diagnostics_(diagnostics), file_path_(file_path) {}
+                                                 std::string_view file_path,
+                                                 CppStandard cpp_standard)
+    : source_(source),
+      diagnostics_(diagnostics),
+      file_path_(file_path),
+      cpp_standard_(cpp_standard) {}
 
 void PreprocessingTokenLexer::emit_diag(DiagnosticSeverity severity,
                                         SourceLocation loc,
@@ -445,6 +456,11 @@ PreprocessingTokenLexer::try_scan_punctuator() {
     }
 
     for (std::string_view punct : kPunctuators) {
+        // `^^` is the C++26 reflection operator. Under `-std=c++23`
+        // the lexer falls through to the single-`^` entry so the
+        // source `^^` parses as two XOR tokens, preserving the
+        // pre-c++26 behaviour.
+        if (punct == "^^" && cpp_standard_ != CppStandard::Cpp26) continue;
         if (position_ + punct.size() <= source_.size()
             && source_.substr(position_, punct.size()) == punct) {
             const SourceLocation start_location = current_location();

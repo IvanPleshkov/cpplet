@@ -1,0 +1,22 @@
+// Tier 0 of C1 reflection: `^^operand` parses as ReflectionExpr.
+// Covers the four operand shapes per [expr.reflect]:
+//   - global namespace `::`
+//   - namespace-name `std`
+//   - type-id `int`, `Foo`, `Foo*`
+//   - id-expression `x`, `Foo::m`
+
+struct Foo {
+    int m;
+};
+
+namespace ns { int g = 0; }
+
+int main() {
+    int x = 0;
+    auto r1 = ^^::;        // global namespace
+    auto r2 = ^^ns;        // namespace-name
+    auto r3 = ^^int;       // builtin type-id
+    auto r4 = ^^Foo;       // class type-id / id-expr
+    auto r5 = ^^x;         // variable id-expr
+    return 0;
+}

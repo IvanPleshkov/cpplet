@@ -1,0 +1,50 @@
+(Root
+  (ClassDecl struct
+    (NameRef Foo)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef m))))
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (VarDecl
+        (BuiltinType int)
+        (NameRef g)
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r1)
+        (ReflectionExpr
+          (NameRef ::)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r2)
+        (ReflectionExpr
+          (NameRef ns)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r3)
+        (ReflectionExpr
+          (BuiltinType int)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r4)
+        (ReflectionExpr
+          (NameRef Foo)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef r5)
+        (ReflectionExpr
+          (NameRef x)))
+      (ReturnStmt
+        (IntegerLit 0)))))

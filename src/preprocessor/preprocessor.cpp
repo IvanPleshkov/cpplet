@@ -28,8 +28,11 @@ std::string canonicalise_for_pragma_once(std::string_view path) {
 Preprocessor::Preprocessor(VirtualFileSystem& file_system,
                            Diagnostics& diagnostics,
                            std::string root_path,
-                           std::string root_raw_source)
-    : file_system_(file_system), diagnostics_(diagnostics) {
+                           std::string root_raw_source,
+                           CppStandard cpp_standard)
+    : file_system_(file_system),
+      diagnostics_(diagnostics),
+      cpp_standard_(cpp_standard) {
     init_predefined_macros();
     push_source(std::move(root_path), root_raw_source);
 }
@@ -56,9 +59,18 @@ void Preprocessor::init_predefined_macros() {
         macros_[stable_name] = std::move(def);
     };
 
-    // C++23 language version. The standard-mandated value once C++23 is
-    // formally published is 202302L; we use that here.
-    add("__cplusplus",      "202302L", PreprocessingTokenKind::PreprocessingNumber);
+    // C++ language version per [cpp.predefined]. cpplet models two
+    // standards: c++23 (202302L) and c++26 (202602L); see
+    // `compile_options.h`.
+    const char* cplusplus_value =
+        (cpp_standard_ == CppStandard::Cpp26) ? "202602L" : "202302L";
+    add("__cplusplus",      cplusplus_value, PreprocessingTokenKind::PreprocessingNumber);
+    // cpplet-internal marker for c++26 features. Std-library headers
+    // gate c++26-only declarations on this (e.g. `<meta>`'s
+    // reflection API surface).
+    if (cpp_standard_ == CppStandard::Cpp26) {
+        add("CPPLET26", "1", PreprocessingTokenKind::PreprocessingNumber);
+    }
     add("__STDC_HOSTED__",  "1",       PreprocessingTokenKind::PreprocessingNumber);
     // Some standard-library headers gate on these; conservative defaults.
     add("__STDC__",         "1",       PreprocessingTokenKind::PreprocessingNumber);
@@ -121,7 +133,8 @@ void Preprocessor::push_source(std::string path, std::string_view raw_source) {
     *source.spliced_source = splicer.run();
     PreprocessingTokenLexer lexer(*source.spliced_source,
                                   diagnostics_,
-                                  source.path);
+                                  source.path,
+                                  cpp_standard_);
     source.tokens = lexer.run();
 
     all_sources_.push_back(std::move(source));

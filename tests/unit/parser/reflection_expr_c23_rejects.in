@@ -1,0 +1,9 @@
+// Under -std=c++23 the `^^` lexes as two `^` (Caret) tokens — the
+// reflection operator is a C++26-only addition. With the source
+// shape `auto r = ^^int;`, the parser produces an Ambiguous /
+// orphaned-tokens AST rather than a ReflectionExpr.
+
+int main() {
+    auto r = ^^int;
+    return 0;
+}

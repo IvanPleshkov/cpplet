@@ -55,6 +55,7 @@ RulePtr make_delete_expr_rule();
 RulePtr make_comma_expr_rule();
 RulePtr make_static_assert_decl_rule();
 RulePtr make_sizeof_rule();
+RulePtr make_reflection_expr_rule();
 RulePtr make_noexcept_expr_rule();
 RulePtr make_typeid_expr_rule();
 RulePtr make_decltype_expr_rule();

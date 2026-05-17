@@ -293,10 +293,54 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return nullptr;
     }
     const Node& callee = *call.children[0];
+    const Node& args = *call.children[1];
+
+    // C1 reflection metafunctions — `std::meta::<fn>(info)` shape.
+    // Callee is a QualifiedName(std, meta, fn); arg[0] is expected
+    // to be a `ReflectionExpr` whose `resolved_decl` was pinned by
+    // `fold_reflection_operator`. We fold the call at AST time so
+    // the metafunction's `consteval` body never runs.
+    if (callee.kind == NodeKind::QualifiedName
+        && callee.children.size() == 3
+        && callee.children[0]->kind == NodeKind::NameRef
+        && callee.children[0]->text == "std"
+        && callee.children[1]->kind == NodeKind::NameRef
+        && callee.children[1]->text == "meta"
+        && callee.children[2]->kind == NodeKind::NameRef
+        && args.kind == NodeKind::ArgList
+        && !args.children.empty()) {
+        const std::string_view fn = callee.children[2]->text;
+        const Node& arg = *args.children[0];
+        if (arg.kind == NodeKind::ReflectionExpr) {
+            const Declaration* d = arg.resolved_decl;
+            if (fn == "identifier_of") {
+                auto n = std::make_unique<Node>();
+                n->kind = NodeKind::StringLit;
+                n->start_loc = call.start_loc;
+                n->end_loc = call.end_loc;
+                n->text = d ? st.intern(d->name) : std::string_view{};
+                return n;
+            }
+            if (fn == "has_identifier") {
+                return make_bool_lit(d != nullptr, call);
+            }
+            if (fn == "display_string_of") {
+                auto n = std::make_unique<Node>();
+                n->kind = NodeKind::StringLit;
+                n->start_loc = call.start_loc;
+                n->end_loc = call.end_loc;
+                // display form mirrors identifier for the Tier 3
+                // MVP — refinement (qualifiers, namespaces) lands
+                // alongside Tier 5 predicates.
+                n->text = d ? st.intern(d->name) : std::string_view{};
+                return n;
+            }
+        }
+    }
+
     if (callee.kind != NodeKind::NameRef) return nullptr;
     const std::string_view name = callee.text;
     if (name.size() < 4 || name.substr(0, 2) != "__") return nullptr;
-    const Node& args = *call.children[1];
 
     // `__builtin_addressof(x)` — bypass any user-defined `operator&`.
     // We rewrite the call to `UnaryOp(AddrOf, deep_copy(x))`; the

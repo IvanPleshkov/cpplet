@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compile_options.h"
 #include "diagnostics/diagnostics.h"
 #include "lexer/preprocessing_token.h"
 
@@ -21,7 +22,8 @@ public:
     // compilation unit's input path).
     PreprocessingTokenLexer(std::string_view source,
                             Diagnostics& diagnostics,
-                            std::string_view file_path);
+                            std::string_view file_path,
+                            CppStandard cpp_standard = CppStandard::Cpp26);
 
     std::vector<PreprocessingToken> run();
 
@@ -67,6 +69,7 @@ private:
     std::string_view source_;
     Diagnostics& diagnostics_;
     std::string_view file_path_;
+    CppStandard cpp_standard_;
     std::size_t position_ = 0;
     std::size_t line_ = 1;
     std::size_t column_ = 1;

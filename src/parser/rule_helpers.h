@@ -35,6 +35,7 @@ inline bool is_expr_kind(NodeKind k) {
         case NodeKind::NamedCast:
         case NodeKind::SizeofExpr:
         case NodeKind::SizeofType:
+        case NodeKind::ReflectionExpr:
         case NodeKind::ThisExpr:
         case NodeKind::TemplateId:
         case NodeKind::InitList:

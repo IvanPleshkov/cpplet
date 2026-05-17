@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compile_options.h"
 #include "diagnostics/diagnostics.h"
 #include "file_system/virtual_file_system.h"
 #include "lexer/preprocessing_token.h"
@@ -35,7 +36,8 @@ public:
     Preprocessor(VirtualFileSystem& file_system,
                  Diagnostics& diagnostics,
                  std::string root_path,
-                 std::string root_raw_source);
+                 std::string root_raw_source,
+                 CppStandard cpp_standard = CppStandard::Cpp26);
 
     std::vector<PreprocessedToken> run();
 
@@ -171,6 +173,7 @@ private:
 
     VirtualFileSystem& file_system_;
     Diagnostics& diagnostics_;
+    CppStandard cpp_standard_;
 
     // `all_sources_` is append-only: every loaded file lives until the
     // Preprocessor is destroyed, so string_views into spliced-source buffers

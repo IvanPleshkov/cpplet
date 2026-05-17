@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compile_options.h"
 #include "diagnostics/diagnostics.h"
 
 #include <string>
@@ -77,6 +78,13 @@ public:
     // that need a small, predictable cutoff.
     void set_max_instantiation_depth(int d) { max_instantiation_depth_ = d; }
 
+    // Select the C++ standard version. Backs the CLI `-std=c++{23,26}`
+    // flag. Default is `c++26` (the latest). Gates `^^` lexing,
+    // reflection / pack-indexing / `template for` / etc. parser rules,
+    // and the `__cplusplus` preprocessor macro value.
+    void set_cpp_standard(CppStandard s) { cpp_standard_ = s; }
+    CppStandard cpp_standard() const { return cpp_standard_; }
+
 private:
     std::string input_path_;
     std::string output_path_;
@@ -86,4 +94,5 @@ private:
     // returning, and the exit code reflects `has_errors()`.
     Diagnostics diagnostics_;
     int max_instantiation_depth_ = 1024;
+    CppStandard cpp_standard_ = CppStandard::Cpp26;
 };

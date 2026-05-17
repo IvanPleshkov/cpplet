@@ -11,7 +11,7 @@ Punctuator ";" 2:17
 Identifier "int" 3:1
 Identifier "c" 3:5
 Punctuator "=" 3:7
-PreprocessingNumber "202302L" 1:1
+PreprocessingNumber "202602L" 1:1
 Punctuator ";" 3:20
 Identifier "int" 4:1
 Identifier "d" 4:5

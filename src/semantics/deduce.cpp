@@ -83,6 +83,28 @@ NodePtr infer_type(const Node& expr,
             // so the caller's `owned_storage` retains lifetime.
             return deep_copy(expr);
         }
+        case NodeKind::ReflectionExpr: {
+            // `^^operand` always evaluates to a `std::meta::info`
+            // prvalue per [expr.reflect]/4. Synthesise the
+            // qualified name `std::meta::info`; the rest of the
+            // pipeline resolves it through ordinary lookup.
+            auto qn = std::make_unique<Node>();
+            qn->kind = NodeKind::QualifiedName;
+            qn->start_loc = expr.start_loc;
+            qn->end_loc = expr.end_loc;
+            auto add_part = [&](std::string_view text) {
+                auto nr = std::make_unique<Node>();
+                nr->kind = NodeKind::NameRef;
+                nr->text = text;
+                nr->start_loc = expr.start_loc;
+                nr->end_loc = expr.end_loc;
+                qn->children.push_back(std::move(nr));
+            };
+            add_part("std");
+            add_part("meta");
+            add_part("info");
+            return qn;
+        }
         case NodeKind::LambdaExpr: {
             // The lower-lambdas pass stashed the synth'd closure
             // class name on `expr.text`. Return it as a NameRef so
