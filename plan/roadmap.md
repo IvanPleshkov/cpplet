@@ -163,8 +163,10 @@ flags; release O2 with no asserts smaller).
 - 🟡 Conversion rank ladder — aligned with C++ standard at the
   major-step level (`exact / cv / promotion ([conv.prom],
   [conv.fpprom]) / conversion / user-conversion / incompat`).
-  Sub-ranks (preserved-sign rule, function-pointer ranks,
-  reference-binding tie-breaks) not modelled.
+  Sub-ranks scaled (×10) with preserved-sign rule
+  (`int→int` < `int→unsigned`) and reference-binding tie-breaks
+  (`T&` prefers lvalue, `T&&` prefers rvalue) modelled.
+  Function-pointer ranks not yet modelled.
 
 #### Semantics
 

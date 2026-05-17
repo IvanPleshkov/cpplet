@@ -113,12 +113,82 @@ const Node* param_type_at(const Declaration& decl, int i) {
 // The ladder is deliberately small. Standard C++ has many more sub-
 // ranks (e.g. integral promotion vs floating-point promotion vs
 // lvalue transformations); we don't need that fidelity yet.
+// Ranks are scaled by 10 so each major step can carry a small
+// 0..9 sub-rank offset used for tie-breaks per [over.ics.rank] —
+// e.g. sign-preserving integer conversion beats sign-changing.
+// The picker sums ranks across arg positions; the scaling keeps
+// cross-band comparisons stable (any sub-rank fits inside one
+// band's width).
 constexpr int kRankExact          = 0;
-constexpr int kRankCvAdjust       = 1;
-constexpr int kRankPromotion      = 2;
-constexpr int kRankConversion     = 3;
-constexpr int kRankUserConversion = 4;
+constexpr int kRankCvAdjust       = 10;
+constexpr int kRankPromotion      = 20;
+constexpr int kRankConversion     = 30;
+constexpr int kRankUserConversion = 40;
 constexpr int kRankIncompat       = -1;
+
+// Sub-rank offsets within `kRankConversion`. Per [conv.rank] and
+// the standard's "promotion is better than conversion" + sign-
+// preservation tie-break.
+constexpr int kSubConvSignPreserving = 0;  // `int → long`
+constexpr int kSubConvSignChanging   = 1;  // `int → unsigned`
+constexpr int kSubConvCrossFamily    = 2;  // `int → float`
+
+// Local copy of `resolve_auto.cpp`'s `is_lvalue_expr` — kept here
+// to avoid exporting an internal helper for one caller. Mirrors
+// the classification used by `decltype(auto)` value-category
+// preservation: any obviously-named source (NameRef, member-
+// access, subscript, `*p`, prefix `++`/`--`, parens around an
+// lvalue) is an lvalue; everything else (literals, BinaryOp,
+// function-call results in fold context, etc.) is a prvalue.
+// Used to feed the reference-binding tie-break the right value
+// category for [over.ics.rank].
+bool is_lvalue_arg(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::SubscriptExpr:
+        case NodeKind::ThisExpr:
+        case NodeKind::MemberAccess:
+            return true;
+        case NodeKind::UnaryOp:
+            if (e.punct_id == PunctuatorId::Star) return true;
+            if (e.punct_id == PunctuatorId::PlusPlus
+                || e.punct_id == PunctuatorId::MinusMinus) return true;
+            return false;
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && is_lvalue_arg(*e.children[0]);
+        default:
+            return false;
+    }
+}
+
+// True iff `t` is an integer-flavoured numeric builtin
+// (Bool / Char / Int / Short / Long / LongLong). Float / Double
+// return false. Used by the preserved-sign rank tie-break.
+bool is_integer_builtin(const Node& t) {
+    if (t.kind != NodeKind::BuiltinType) return false;
+    switch (t.keyword_id) {
+        case KeywordId::Bool:
+        case KeywordId::Char:
+        case KeywordId::Int:
+            return true;
+        case KeywordId::Short:
+        case KeywordId::Long:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// True iff `t` is an unsigned-flavoured integer builtin. `char`
+// alone is implementation-defined; cpplet treats plain `char` as
+// signed (matches the common Linux/macOS x86_64 ABI). `signed`
+// modifier-only declarations register the Signed bit explicitly;
+// `unsigned` registers Unsigned.
+bool is_unsigned_int(const Node& t) {
+    if (!is_integer_builtin(t)) return false;
+    return (t.type_modifiers & kTypeModUnsigned) != 0;
+}
 
 bool is_numeric_builtin(const Node& t) {
     if (t.kind != NodeKind::BuiltinType) return false;
@@ -219,13 +289,17 @@ std::string_view conversion_op_name(const Node& target, SymbolTable& st) {
     return {};
 }
 
-// Forward decl: `conversion_rank` has an optional final argument we
-// use to suppress further user-defined-conversion recursion when
-// matching a constructor's parameter type against an arg type.
+// Forward decl: `conversion_rank` has two trailing flags —
+// `allow_udc` suppresses further user-defined-conversion recursion
+// when matching a constructor's parameter type, and `arg_is_lvalue`
+// drives the reference-binding tie-break (`T&` favours lvalue
+// args, `T&&` favours rvalue args; mismatches get a small penalty
+// within `kRankCvAdjust`'s sub-range).
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
-                     bool allow_udc);
+                     bool allow_udc,
+                     bool arg_is_lvalue = false);
 
 const Declaration* resolve_class_decl(const Node& t,
                                        SymbolTable& st,
@@ -388,7 +462,8 @@ const Declaration* resolve_class_decl(const Node& t,
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
-                     bool allow_udc) {
+                     bool allow_udc,
+                     bool arg_is_lvalue) {
     if (types_equal(arg_type, param_type)) return kRankExact;
     const Node& a = strip_const(arg_type);
     const Node& p = strip_const(param_type);
@@ -431,8 +506,23 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                                 st, scope, param_scope, allow_udc);
     }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
+        // Reference-binding tie-break per [over.ics.rank]:
+        //   * `T&` parameter (Amp marker) prefers lvalue args.
+        //   * `T&&` parameter (LogicalAnd marker) prefers rvalues.
+        // Mismatch adds a +1 sub-rank penalty within the peeled
+        // result so the matching-kind overload edges out the
+        // mismatching one on otherwise-tied rank totals. Full
+        // standard rejects non-`const T&` binding an rvalue, but
+        // cpplet's MVP keeps the bind legal — overload resolution
+        // already discriminates via the penalty.
+        int penalty = 0;
+        const bool param_is_rvalue_ref =
+            p.punct_id == PunctuatorId::LogicalAnd;
+        if (param_is_rvalue_ref && arg_is_lvalue) penalty = 1;
+        else if (!param_is_rvalue_ref && !arg_is_lvalue) penalty = 1;
         return conversion_rank(a, *p.children[0],
-                                st, scope, param_scope, allow_udc);
+                                st, scope, param_scope, allow_udc)
+                + penalty;
     }
     // Peel a single ReferenceType wrapper off the arg side too. With M4
     // structured-binding reference semantics, a `auto& [a, b] = arr;`
@@ -448,7 +538,27 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (is_integral_promotion(a, p) || is_floating_promotion(a, p)) {
             return kRankPromotion;
         }
-        return kRankConversion;
+        // Sub-rank within `kRankConversion`:
+        //  * integer ↔ integer where signedness is preserved →
+        //    `kSubConvSignPreserving` (the "best" sub-band).
+        //  * integer ↔ integer where signedness changes →
+        //    `kSubConvSignChanging` — one tick worse, breaking
+        //    ties against the sign-preserving alternative
+        //    ([conv.rank] preserved-sign rule).
+        //  * crossing the int↔float family → `kSubConvCrossFamily`,
+        //    the worst sub-band — preferred only as a last resort
+        //    over a UDC.
+        const bool a_int = is_integer_builtin(a);
+        const bool p_int = is_integer_builtin(p);
+        if (a_int && p_int) {
+            const bool a_unsigned = is_unsigned_int(a);
+            const bool p_unsigned = is_unsigned_int(p);
+            const int sub = (a_unsigned == p_unsigned)
+                ? kSubConvSignPreserving
+                : kSubConvSignChanging;
+            return kRankConversion + sub;
+        }
+        return kRankConversion + kSubConvCrossFamily;
     }
     // User-defined conversion. Suppressed when we're already inside
     // a UDC computation (no chains of user conversions allowed —
@@ -479,8 +589,9 @@ int rank_args_vec(const Declaration& cand,
         if (!inferred) continue;
         const Node* param_type = param_type_at(cand, static_cast<int>(i));
         if (!param_type) return kRankIncompat;
+        const bool lv = is_lvalue_arg(*args[i]);
         int r = conversion_rank(*inferred, *param_type, st, scope, param_scope,
-                                  /*allow_udc=*/true);
+                                  /*allow_udc=*/true, lv);
         if (r == kRankIncompat) return kRankIncompat;
         total += r;
     }
@@ -638,8 +749,9 @@ int rank_template_candidate(const Declaration& cand,
         NodePtr inferred = infer_type(*args[arg_i], st, scope);
         int r = 0;
         if (inferred) {
+            const bool lv = is_lvalue_arg(*args[arg_i]);
             r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope,
-                                 /*allow_udc=*/true);
+                                 /*allow_udc=*/true, lv);
         }
         out_storage.push_back(std::move(sub.tree));
         return r;
