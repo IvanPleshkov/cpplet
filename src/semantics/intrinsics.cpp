@@ -2,9 +2,11 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
 #include <cmath>
@@ -332,6 +334,204 @@ std::vector<const Declaration*> own_data_members(
     return out;
 }
 
+// Walk a class's ClassBody in source order and resolve each
+// member-shaped child to its `Declaration` via the introduced
+// scope's by-name map. Returns every kind of member: data
+// fields, static data, member functions, type aliases, nested
+// types, ... Used by Tier 4 broadening — `members_count` /
+// `member_at` / their static-only / function-only siblings. The
+// `keep` predicate filters down to the kind the caller wants;
+// pass an always-true predicate for the full `members_of` view.
+template <class Keep>
+std::vector<const Declaration*> walk_class_members(
+        const Declaration* cls, Keep keep) {
+    std::vector<const Declaration*> out;
+    if (!cls || cls->kind != DeclKind::Type || !cls->ast_node) return out;
+    if (cls->ast_node->kind != NodeKind::ClassDecl) return out;
+    if (!cls->introduced_scope) return out;
+    const Node* body = nullptr;
+    for (const auto& c : cls->ast_node->children) {
+        if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
+    }
+    if (!body) return out;
+
+    // Peel a wrapping DeclModifierList to reach the inner member
+    // node (the one that carries the name slot); `static` data
+    // members and modified methods land that way.
+    auto inner_of = [](const Node* n) -> const Node* {
+        if (!n) return nullptr;
+        if (n->kind == NodeKind::DeclModifierList && !n->children.empty()) {
+            return n->children.back().get();
+        }
+        return n;
+    };
+    // Where in the inner shape the member's name slot lives.
+    auto name_node = [](const Node* inner) -> const Node* {
+        if (!inner) return nullptr;
+        switch (inner->kind) {
+            case NodeKind::VarDecl:
+            case NodeKind::ParamDecl:
+            case NodeKind::FieldDecl:
+            case NodeKind::BitFieldDecl:
+                // Children = (Type, Name, [Init])
+                return inner->children.size() >= 2 ? inner->children[1].get()
+                                                    : nullptr;
+            case NodeKind::FuncDef:
+            case NodeKind::FuncDecl:
+                return inner->children.size() >= 2 ? inner->children[1].get()
+                                                    : nullptr;
+            case NodeKind::CtorDef:
+            case NodeKind::CtorDecl:
+            case NodeKind::DtorDef:
+            case NodeKind::DtorDecl:
+                return inner->children.empty() ? nullptr
+                                                : inner->children[0].get();
+            case NodeKind::ClassDecl:
+                return inner->children.empty() ? nullptr
+                                                : inner->children[0].get();
+            case NodeKind::UsingAliasDecl:
+                return inner->children.empty() ? nullptr
+                                                : inner->children[0].get();
+            case NodeKind::EnumDecl:
+                return inner->children.empty() ? nullptr
+                                                : inner->children[0].get();
+            default:
+                return nullptr;
+        }
+    };
+
+    for (const auto& mc : body->children) {
+        if (!mc) continue;
+        if (mc->kind == NodeKind::AccessSpec) continue;
+        if (mc->kind == NodeKind::StaticAssertDecl) continue;
+        const Node* inner = inner_of(mc.get());
+        if (!inner) continue;
+        const Node* nm = name_node(inner);
+        if (!nm || nm->kind != NodeKind::NameRef) continue;
+        const auto* hit = cls->introduced_scope->find_direct(nm->text);
+        if (!hit) continue;
+        for (const Declaration* d : *hit) {
+            if (d && d->ast_node == inner && keep(*d)) {
+                out.push_back(d);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+// Walk an EnumDecl's Enumerator children in source order, mapping
+// each to its Declaration via the enclosing scope (or the enum's
+// `introduced_scope` for `enum class`). Used by `enumerators_count`
+// / `enumerator_at` metafunctions in the C1-Tier-4 fold path.
+std::vector<const Declaration*> own_enumerators(
+    const Declaration* enm, const SymbolTable& /*st*/) {
+    std::vector<const Declaration*> out;
+    if (!enm || enm->kind != DeclKind::Type) return out;
+    if (!enm->ast_node) return out;
+    const Node& ed = *enm->ast_node;
+    if (ed.kind != NodeKind::EnumDecl) return out;
+    // Unscoped enum: enumerators live in the enclosing scope.
+    // `enum class`: in the enum's own `introduced_scope`.
+    const Scope* host_scope = enm->introduced_scope
+                                 ? enm->introduced_scope
+                                 : enm->owning_scope;
+    if (!host_scope) return out;
+    const std::size_t first = (!ed.children.empty()
+                                && ed.children[0]
+                                && ed.children[0]->kind == NodeKind::NameRef)
+                                  ? 1 : 0;
+    for (std::size_t i = first; i < ed.children.size(); ++i) {
+        const Node* e = ed.children[i].get();
+        if (!e || e->kind != NodeKind::Enumerator || e->children.empty()) continue;
+        const Node& name_n = *e->children[0];
+        if (name_n.kind != NodeKind::NameRef) continue;
+        const auto* hit = host_scope->find_direct(name_n.text);
+        if (!hit) continue;
+        for (const Declaration* d : *hit) {
+            if (d && d->kind == DeclKind::Enumerator
+                && d->ast_node == e) {
+                out.push_back(d);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+// Flatten `Declaration::annotations` into a single sequence of
+// attribute payloads in source order. Each entry on
+// `Declaration::annotations` is an `AttributeList` (one `[[…]]`
+// chunk); its children mix two flavours:
+//   * Legacy C++ attributes (`nodiscard`, `deprecated("…")`, …):
+//     each child is one attribute (NameRef / CallExpr / …).
+//   * P3394 annotations (`[[=expr]]`): the `=` sits as a stray
+//     `TokenPunct` followed by the value Expr. We collapse the
+//     pair into a single payload pointing at the value Expr —
+//     that's what user-visible `annotation_at(k)` reflects.
+std::vector<const Node*> own_annotations(const Declaration* d) {
+    std::vector<const Node*> out;
+    if (!d) return out;
+    for (const Node* al : d->annotations) {
+        if (!al || al->kind != NodeKind::AttributeList) continue;
+        for (std::size_t i = 0; i < al->children.size(); ++i) {
+            const Node* c = al->children[i].get();
+            if (!c) continue;
+            // P3394 `[[=expr]]` shape: TokenPunct(=) followed by
+            // the value Expr.
+            if (c->kind == NodeKind::TokenPunct
+                && c->punct_id == PunctuatorId::Equal
+                && i + 1 < al->children.size()
+                && al->children[i + 1]) {
+                out.push_back(al->children[i + 1].get());
+                ++i;   // skip the value we just consumed
+                continue;
+            }
+            if (c->kind == NodeKind::TokenPunct) continue;  // stray
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+// Build a synth `ReflectionExpr` whose operand is a deep-copy of
+// an attribute node (NameRef "nodiscard", CallExpr(deprecated,
+// …), etc.). cpplet has no Declaration for an attribute, so the
+// reflection's `resolved_decl` stays null; the runtime id slot is
+// left at the null-reflection sentinel (id 0). `identifier_of`
+// peels the attribute's spelling off the operand subtree when the
+// reflection has no Declaration, which is the primary user query
+// for Tier 15. Source location is borrowed from `src` so
+// diagnostics point at the user-written metafunction call.
+NodePtr make_annotation_reflection(const Node* attr_node, const Node& src) {
+    auto rx = std::make_unique<Node>();
+    rx->kind = NodeKind::ReflectionExpr;
+    rx->start_loc = src.start_loc;
+    rx->end_loc = src.end_loc;
+    rx->resolved_decl = nullptr;
+    if (attr_node) {
+        rx->children.push_back(deep_copy(*attr_node));
+    }
+    return rx;
+}
+
+// Pull the spelling off an attribute node — the NameRef text
+// directly for bare `[[nodiscard]]`, the callee's NameRef text
+// for argumented `[[deprecated("…")]]`, the QualifiedName leaf
+// for namespaced attributes. Returns empty when the attribute
+// doesn't carry a recognisable identifier.
+std::string_view annotation_identifier(const Node& attr) {
+    if (attr.kind == NodeKind::NameRef) return attr.text;
+    if (attr.kind == NodeKind::CallExpr && !attr.children.empty()) {
+        return annotation_identifier(*attr.children[0]);
+    }
+    if (attr.kind == NodeKind::QualifiedName && !attr.children.empty()) {
+        const Node& leaf = *attr.children.back();
+        if (leaf.kind == NodeKind::NameRef) return leaf.text;
+    }
+    return {};
+}
+
 // Synthesise a `ReflectionExpr` AST node that reflects the
 // Declaration `d`. The operand subtree is a fresh NameRef with
 // `resolved_decl` pinned to `d` (the simplest shape — the
@@ -339,7 +539,8 @@ std::vector<const Declaration*> own_data_members(
 // which we set directly). `src` carries the source location of
 // the call we're replacing so diagnostics keep tracking the
 // user-written site.
-NodePtr make_reflection_of(const Declaration* d, const Node& src) {
+NodePtr make_reflection_of(const Declaration* d, const Node& src,
+                             SymbolTable& st) {
     auto rx = std::make_unique<Node>();
     rx->kind = NodeKind::ReflectionExpr;
     rx->start_loc = src.start_loc;
@@ -356,6 +557,12 @@ NodePtr make_reflection_of(const Declaration* d, const Node& src) {
     op->text = d ? d->name : std::string_view{};
     op->resolved_decl = d;
     rx->children.push_back(std::move(op));
+    // Pin the runtime id so this synth reflection lowers to the
+    // same `IntConst` a literal `^^X` would. Without this, the
+    // synth `int_value` defaults to 0 (the null-reflection
+    // sentinel) and equality / runtime metafunction dispatch
+    // against literal forms breaks.
+    rx->int_value = static_cast<std::int64_t>(st.register_reflection(d));
     return rx;
 }
 
@@ -364,7 +571,10 @@ NodePtr make_reflection_of(const Declaration* d, const Node& src) {
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,
                                   std::string_view file_name,
-                                  std::string_view enclosing_function_name) {
+                                  std::string_view enclosing_function_name,
+                                  InstanceRegistry* registry,
+                                  Diagnostics* diagnostics,
+                                  const Node* enclosing_class) {
     if (call.kind != NodeKind::CallExpr || call.children.size() < 2) {
         return nullptr;
     }
@@ -392,6 +602,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (name == "identifier_of" || name == "has_identifier"
                 || name == "display_string_of"
                 || name == "type_of" || name == "parent_of"
+                || name == "dealias"
                 || name == "is_type" || name == "is_variable"
                 || name == "is_function" || name == "is_namespace"
                 || name == "is_enumerator" || name == "is_template"
@@ -413,9 +624,20 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 || name == "nonstatic_data_members_count"
                 || name == "nonstatic_data_member_at"
                 || name == "bases_count" || name == "base_at"
+                || name == "enumerators_count" || name == "enumerator_at"
+                || name == "annotations_count" || name == "annotation_at"
+                || name == "is_accessible"
+                || name == "members_count" || name == "member_at"
+                || name == "static_data_members_count"
+                || name == "static_data_member_at"
+                || name == "member_functions_count"
+                || name == "member_function_at"
                 || name == "reflect_constant" || name == "extract"
+                || name == "reflect_object"
+                || name == "object_of" || name == "constant_of"
                 || name == "template_of"
-                || name == "has_template_arguments") {
+                || name == "has_template_arguments"
+                || name == "substitute") {
                 return name;
             }
             return {};
@@ -453,6 +675,23 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 || a0.kind == NodeKind::StringLit) {
                 return deep_copy(a0);
             }
+            // Tier 15 P3394 — `extract<T>(annotation_at(^^X, k))`.
+            // The annotation reflection synthesised by
+            // `make_annotation_reflection` carries the `[[=expr]]`
+            // value Expr on its operand subtree. Recover it when
+            // the operand is a literal — same supported set as the
+            // direct literal-arg path above.
+            if (a0.kind == NodeKind::ReflectionExpr
+                && !a0.children.empty() && a0.children[0]) {
+                const Node& op = *a0.children[0];
+                if (op.kind == NodeKind::IntegerLit
+                    || op.kind == NodeKind::BoolLit
+                    || op.kind == NodeKind::FloatLit
+                    || op.kind == NodeKind::CharLit
+                    || op.kind == NodeKind::StringLit) {
+                    return deep_copy(op);
+                }
+            }
         }
     }
 
@@ -480,19 +719,59 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
         }
 
+        // Tier 11 — `reflect_object(x)` wraps an lvalue as an
+        // `info`. cpplet's pragmatic MVP recognises NameRef /
+        // QualifiedName arguments and folds to `^^<entity>` —
+        // sufficient for the `reflect_object(var) == ^^var` use
+        // case. Runtime values (e.g. results of computed
+        // expressions) need a side-table the rich-payload work
+        // hasn't landed yet; the fold defers silently and the
+        // call survives as an unresolved consteval.
+        if (fn == "reflect_object") {
+            const Declaration* target = nullptr;
+            if (arg.kind == NodeKind::NameRef) {
+                target = arg.resolved_decl;
+            } else if (arg.kind == NodeKind::QualifiedName
+                        && !arg.children.empty()) {
+                target = arg.resolved_decl
+                            ? arg.resolved_decl
+                            : arg.children.back()->resolved_decl;
+            }
+            if (target) return make_reflection_of(target, call, st);
+        }
+
         if (arg.kind == NodeKind::ReflectionExpr) {
             const Declaration* d = arg.resolved_decl;
 
             // Tier 3 — names.
             if (fn == "identifier_of") {
+                std::string_view name;
+                if (d) {
+                    name = st.intern(d->name);
+                } else if (!arg.children.empty()) {
+                    // Tier 15 — attribute reflections (`annotation_at`
+                    // returns a Declaration-less ReflectionExpr whose
+                    // operand subtree carries the attribute's spell).
+                    // Peel the spelling off the operand directly.
+                    const std::string_view ann =
+                        annotation_identifier(*arg.children[0]);
+                    if (!ann.empty()) name = st.intern(ann);
+                }
                 auto n = std::make_unique<Node>();
                 n->kind = NodeKind::StringLit;
                 n->start_loc = call.start_loc;
                 n->end_loc = call.end_loc;
-                n->text = d ? st.intern(d->name) : std::string_view{};
+                n->text = name;
                 return n;
             }
             if (fn == "has_identifier") {
+                // Tier 15 — attribute reflections carry their name on
+                // the operand subtree even though no Declaration is
+                // attached. Treat that as "has identifier" too.
+                if (!d && !arg.children.empty()
+                    && !annotation_identifier(*arg.children[0]).empty()) {
+                    return make_bool_lit(true, call);
+                }
                 return make_bool_lit(d != nullptr, call);
             }
             if (fn == "display_string_of") {
@@ -505,6 +784,83 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 // alongside Tier 5 predicates.
                 n->text = d ? st.intern(d->name) : std::string_view{};
                 return n;
+            }
+
+            // Tier 3 — `type_of(^^X)` returns a reflection of X's
+            // declared type. cpplet looks up children[0] of the
+            // decl's `ast_node` (the canonical type slot for
+            // VarDecl / ParamDecl / FieldDecl). When the reflected
+            // entity IS a type (`^^int`, `^^Foo`), the standard
+            // says `type_of` is ill-formed; we conservatively
+            // return the same reflection so call sites don't trip.
+            if (fn == "type_of") {
+                if (d && (d->kind == DeclKind::Variable
+                          || d->kind == DeclKind::Enumerator)
+                    && d->ast_node) {
+                    const Node& an = *d->ast_node;
+                    if ((an.kind == NodeKind::VarDecl
+                         || an.kind == NodeKind::ParamDecl
+                         || an.kind == NodeKind::FieldDecl)
+                        && !an.children.empty()) {
+                        // Build a ReflectionExpr whose operand is
+                        // a deep-copy of the variable's type slot.
+                        auto rx = std::make_unique<Node>();
+                        rx->kind = NodeKind::ReflectionExpr;
+                        rx->start_loc = call.start_loc;
+                        rx->end_loc = call.end_loc;
+                        rx->children.push_back(deep_copy(*an.children[0]));
+                        // resolved_decl stays null — the operand
+                        // subtree carries the type's identity for
+                        // BuiltinType shapes, and downstream
+                        // mark_dependent_names re-pins it for
+                        // class / alias references on the next
+                        // walk through.
+                        return rx;
+                    }
+                }
+                // Entity-as-type (`^^Foo`) — already a type;
+                // return reflection unchanged.
+                if (d && (d->kind == DeclKind::Type
+                          || d->kind == DeclKind::TypeAlias)) {
+                    return make_reflection_of(d, call, st);
+                }
+                return make_reflection_of(nullptr, call, st);
+            }
+
+            // Tier 3 — `parent_of(^^X)` returns a reflection of the
+            // enclosing entity. Class members reach their owning
+            // class via `Scope::owning_decl`; other entities fall
+            // back to a null reflection because cpplet doesn't yet
+            // back-map a Namespace Scope to its `Declaration`
+            // (multiple re-opens share one Scope).
+            if (fn == "parent_of") {
+                const Declaration* parent = nullptr;
+                if (d && d->owning_scope
+                    && d->owning_scope->kind == ScopeKind::Class) {
+                    parent = d->owning_scope->owning_decl;
+                }
+                return make_reflection_of(parent, call, st);
+            }
+
+            // Tier 11 — `object_of(^^var)` / `constant_of(^^var)`
+            // return a reflection of the same entity (the object or
+            // its constant value, depending on which the user
+            // chose). Rich-payload value reflections need the
+            // info-id-to-runtime-Value side-table that hasn't
+            // landed; for now both fold to identity-on-Declaration,
+            // which is correct when the reflected entity IS the
+            // object / constant the user named.
+            if (fn == "object_of" || fn == "constant_of") {
+                return make_reflection_of(d, call, st);
+            }
+
+            // Tier 3 — `dealias(^^X)` strips a type-alias layer if
+            // present, otherwise returns the same reflection. cpplet
+            // doesn't yet thread the alias's underlying-type
+            // Declaration onto `Declaration` records, so for the
+            // MVP we treat every input as already-dealiased.
+            if (fn == "dealias") {
+                return make_reflection_of(d, call, st);
             }
 
             // Tier 12 — template_of / has_template_arguments.
@@ -521,18 +877,97 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 return make_bool_lit(operand_is_templateid, call);
             }
             if (fn == "template_of") {
-                // Build `^^Tmpl` — same Declaration, but operand
-                // collapsed to the bare NameRef of the primary
-                // template. For inputs that aren't already
-                // TemplateId-shaped, return the reflection
-                // unchanged (the entity IS the template, e.g.
-                // `template_of(^^Box)` → `^^Box`).
-                if (operand_is_templateid
-                    && !op_subtree->children.empty()
-                    && op_subtree->children[0]->kind == NodeKind::NameRef) {
-                    return make_reflection_of(d, call);
+                // For a Declaration that's a template specialisation
+                // (`specialization_of` set — e.g. the result of
+                // `substitute(^^Tmpl, {^^A})`), return a reflection
+                // of the primary template. For everything else,
+                // return the same reflection unchanged.
+                const Declaration* primary =
+                    (d && d->specialization_of) ? d->specialization_of : d;
+                return make_reflection_of(primary, call, st);
+            }
+
+            // Tier 12 — `substitute(^^Tmpl, {^^T1, ^^T2, …})` bridges
+            // reflection to `instantiate_on_demand`. Reads the
+            // primary template's `template_decl_node`, pairs its
+            // TemplateParamList children with the args' operand
+            // subtrees, and calls the instantiator. Returns a
+            // reflection of the resulting specialisation
+            // Declaration. Requires `registry` + `diagnostics`
+            // threading (the fold defers silently when they're
+            // null — `dump-symbols` and pre-instantiate pipelines
+            // skip Tier 12 cleanly).
+            if (fn == "substitute") {
+                if (!registry || !diagnostics) return nullptr;
+                if (!d || !d->is_template
+                    || !d->template_decl_node) {
+                    return make_reflection_of(nullptr, call, st);
                 }
-                return make_reflection_of(d, call);
+                if (args.kind != NodeKind::ArgList
+                    || args.children.size() < 2) {
+                    return make_reflection_of(nullptr, call, st);
+                }
+                // The args subtree may be a single InitList
+                // (`substitute(^^T, {^^A, ^^B})`) or a flat sequence
+                // (`substitute(^^T, ^^A, ^^B)` — variadic spelling).
+                // Both reduce to a list of `ReflectionExpr` operands.
+                std::vector<const Node*> arg_types;
+                auto collect_arg = [&](const Node& a) {
+                    if (a.kind == NodeKind::ReflectionExpr
+                        && !a.children.empty()) {
+                        arg_types.push_back(a.children[0].get());
+                    }
+                };
+                if (args.children.size() == 2
+                    && args.children[1]
+                    && args.children[1]->kind == NodeKind::InitList) {
+                    for (const auto& a : args.children[1]->children) {
+                        if (a) collect_arg(*a);
+                    }
+                } else {
+                    for (std::size_t i = 1; i < args.children.size(); ++i) {
+                        if (args.children[i]) collect_arg(*args.children[i]);
+                    }
+                }
+                // Match arg list against the template's
+                // TemplateParamList. We don't yet handle packs
+                // (`template<class… Ts>`) here — single-value
+                // mapping covers the C++26 `substitute` MVP.
+                const Node& tmpl_decl = *d->template_decl_node;
+                if (tmpl_decl.kind != NodeKind::TemplateDecl
+                    || tmpl_decl.children.empty()
+                    || tmpl_decl.children[0]->kind
+                           != NodeKind::TemplateParamList) {
+                    return make_reflection_of(nullptr, call, st);
+                }
+                const Node& params = *tmpl_decl.children[0];
+                if (params.children.size() != arg_types.size()) {
+                    return make_reflection_of(nullptr, call, st);
+                }
+                SubstitutionMap mapping;
+                for (std::size_t i = 0; i < params.children.size(); ++i) {
+                    const Node* p = params.children[i].get();
+                    if (!p) continue;
+                    std::string_view pname;
+                    if (p->kind == NodeKind::TemplateTypeParam
+                        && !p->children.empty()
+                        && p->children[0]->kind == NodeKind::NameRef) {
+                        pname = p->children[0]->text;
+                    } else if (p->kind == NodeKind::TemplateNonTypeParam
+                                && p->children.size() >= 2
+                                && p->children[1]->kind == NodeKind::NameRef) {
+                        pname = p->children[1]->text;
+                    } else if (p->kind == NodeKind::TemplateTemplateParam
+                                && p->children.size() >= 2
+                                && p->children[1]->kind == NodeKind::NameRef) {
+                        pname = p->children[1]->text;
+                    }
+                    if (pname.empty()) continue;
+                    mapping[pname] = arg_types[i];
+                }
+                Declaration* inst = instantiate_on_demand(
+                    tmpl_decl, mapping, st, *registry, *diagnostics);
+                return make_reflection_of(inst, call, st);
             }
 
             // Tier 4 — member iteration (indexed-access subset).
@@ -561,11 +996,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 if (idx >= 0
                     && idx < static_cast<std::int64_t>(members.size())) {
                     return make_reflection_of(
-                        members[static_cast<std::size_t>(idx)], call);
+                        members[static_cast<std::size_t>(idx)], call, st);
                 }
                 // Out-of-range — fall through to a sentinel "null"
                 // reflection so the caller can detect the miss.
-                return make_reflection_of(nullptr, call);
+                return make_reflection_of(nullptr, call, st);
             }
             if (fn == "bases_count") {
                 std::size_t n =
@@ -583,7 +1018,174 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     && idx < static_cast<std::int64_t>(d->bases.size())) {
                     picked = d->bases[static_cast<std::size_t>(idx)];
                 }
-                return make_reflection_of(picked, call);
+                return make_reflection_of(picked, call, st);
+            }
+
+            // Tier 4 — enumerator iteration (indexed-access subset).
+            // Full `enumerators_of(^^Enum) -> initializer_list<info>`
+            // defers alongside `nonstatic_data_members_of`. The
+            // indexed `_count` / `_at` pair folds at AST time when
+            // both args are literal.
+            if (fn == "enumerators_count") {
+                auto enums = own_enumerators(d, st);
+                return make_int_lit(
+                    static_cast<std::int64_t>(enums.size()), call);
+            }
+            if (fn == "enumerator_at"
+                && args.children.size() >= 2
+                && args.children[1]
+                && args.children[1]->kind == NodeKind::IntegerLit) {
+                auto enums = own_enumerators(d, st);
+                const std::int64_t idx = args.children[1]->int_value;
+                const Declaration* picked = nullptr;
+                if (idx >= 0
+                    && idx < static_cast<std::int64_t>(enums.size())) {
+                    picked = enums[static_cast<std::size_t>(idx)];
+                }
+                return make_reflection_of(picked, call, st);
+            }
+
+            // Tier 4 broadening — `members_of` / `static_data_members_of`
+            // / `member_functions_of`. Same indexed-access shape as
+            // the existing `nonstatic_data_members_*` pair; each
+            // siblings differs only in the filter predicate run on
+            // candidate Declarations.
+            {
+                auto always = [](const Declaration&) { return true; };
+                auto is_static = [](const Declaration& m) {
+                    return m.kind == DeclKind::Variable
+                            && m.is_static_member;
+                };
+                auto is_method = [](const Declaration& m) {
+                    return m.kind == DeclKind::Function;
+                };
+
+                auto pick_at = [&](auto pred) -> NodePtr {
+                    auto members = walk_class_members(d, pred);
+                    const std::int64_t idx = args.children[1]->int_value;
+                    const Declaration* picked = nullptr;
+                    if (idx >= 0
+                        && idx < static_cast<std::int64_t>(members.size())) {
+                        picked = members[static_cast<std::size_t>(idx)];
+                    }
+                    return make_reflection_of(picked, call, st);
+                };
+
+                if (fn == "members_count") {
+                    return make_int_lit(
+                        static_cast<std::int64_t>(
+                            walk_class_members(d, always).size()),
+                        call);
+                }
+                if (fn == "static_data_members_count") {
+                    return make_int_lit(
+                        static_cast<std::int64_t>(
+                            walk_class_members(d, is_static).size()),
+                        call);
+                }
+                if (fn == "member_functions_count") {
+                    return make_int_lit(
+                        static_cast<std::int64_t>(
+                            walk_class_members(d, is_method).size()),
+                        call);
+                }
+                if ((fn == "member_at"
+                     || fn == "static_data_member_at"
+                     || fn == "member_function_at")
+                    && args.children.size() >= 2
+                    && args.children[1]
+                    && args.children[1]->kind == NodeKind::IntegerLit) {
+                    if (fn == "member_at")              return pick_at(always);
+                    if (fn == "static_data_member_at")  return pick_at(is_static);
+                    if (fn == "member_function_at")     return pick_at(is_method);
+                }
+            }
+
+            // Tier 15 — annotations. cpplet's pragmatic MVP exposes
+            // attribute iteration via the same `_count` / `_at`
+            // indexed-access shape used elsewhere. Per-attribute
+            // reflections carry the attribute syntax on the operand
+            // subtree (no Declaration); `identifier_of` peels the
+            // name off (`nodiscard`, `deprecated`, …). Full P3394
+            // `[[=value]]` value reflections defer alongside
+            // Tier 11's rich-payload work.
+            if (fn == "annotations_count") {
+                auto ann = own_annotations(d);
+                return make_int_lit(
+                    static_cast<std::int64_t>(ann.size()), call);
+            }
+            if (fn == "annotation_at"
+                && args.children.size() >= 2
+                && args.children[1]
+                && args.children[1]->kind == NodeKind::IntegerLit) {
+                auto ann = own_annotations(d);
+                const std::int64_t idx = args.children[1]->int_value;
+                const Node* picked = nullptr;
+                if (idx >= 0
+                    && idx < static_cast<std::int64_t>(ann.size())) {
+                    picked = ann[static_cast<std::size_t>(idx)];
+                }
+                return make_annotation_reflection(picked, call);
+            }
+
+            // Tier 14 — `is_accessible(^^X, access_context)` is the
+            // gate `members_of(...)` would consult to filter by
+            // visibility. cpplet recognises the second arg's call
+            // shape to decide which semantic to apply:
+            //   * `access_context::unchecked()` → always `true`.
+            //   * `access_context::current()` → conservative
+            //     "public-only" filter (the calling scope's view
+            //     when called from any non-member context).
+            //   * any other ctx expression → fall back to unchecked.
+            //
+            // The "current() means public-only" simplification
+            // matches the standard's view from namespace-scope code;
+            // refining to consider in-class callers needs the
+            // access-tracked consteval engine work that hasn't
+            // landed yet.
+            if (fn == "is_accessible") {
+                enum class CtxKind { Unchecked, Current, Unknown };
+                CtxKind ctx_kind = CtxKind::Unknown;
+                if (args.children.size() >= 2 && args.children[1]) {
+                    const Node& ctx = *args.children[1];
+                    // Match `std::meta::access_context::current()` and
+                    // `…::unchecked()` (and their bare-name flavours
+                    // post `using namespace`).
+                    if (ctx.kind == NodeKind::CallExpr
+                        && !ctx.children.empty()) {
+                        const Node* cc = ctx.children[0].get();
+                        std::string_view leaf;
+                        if (cc && cc->kind == NodeKind::QualifiedName
+                            && !cc->children.empty()
+                            && cc->children.back()->kind == NodeKind::NameRef) {
+                            leaf = cc->children.back()->text;
+                        } else if (cc && cc->kind == NodeKind::NameRef) {
+                            leaf = cc->text;
+                        }
+                        if (leaf == "unchecked") ctx_kind = CtxKind::Unchecked;
+                        else if (leaf == "current") ctx_kind = CtxKind::Current;
+                    }
+                }
+                if (ctx_kind == CtxKind::Current) {
+                    // Members with no recorded access (free entities,
+                    // namespace decls, builtins) are universally
+                    // accessible. Public always passes. Private +
+                    // protected pass when the fold is firing from
+                    // inside the member's owning class (we recognise
+                    // that via `enclosing_class` — the ClassDecl
+                    // node on the active walk path).
+                    bool yes = !d
+                        || d->access == Declaration::Access::Public
+                        || d->access == Declaration::Access::Unspecified;
+                    if (!yes && enclosing_class && d->owning_scope
+                        && d->owning_scope->kind == ScopeKind::Class
+                        && d->owning_scope->ast_node == enclosing_class) {
+                        yes = true;
+                    }
+                    return make_bool_lit(yes, call);
+                }
+                // Unchecked or unrecognised → permissive.
+                return make_bool_lit(true, call);
             }
 
             // Tier 5 — entity classification predicates.
@@ -1052,7 +1654,10 @@ namespace {
 // so `__builtin_FUNCTION()` folds to the right text.
 void walk(Node& node, SymbolTable& st,
           std::string_view file_name,
-          std::string_view enclosing_fn) {
+          std::string_view enclosing_fn,
+          const Node* enclosing_class,
+          InstanceRegistry* registry,
+          Diagnostics* diagnostics) {
     // Update the enclosing-function cursor when entering a FuncDef.
     // The FuncDef's name slot is `children[1]` for free / member
     // functions; ctors/dtors put the name at children[0]. We accept
@@ -1067,6 +1672,15 @@ void walk(Node& node, SymbolTable& st,
                && !node.children.empty() && node.children[0]
                && node.children[0]->kind == NodeKind::NameRef) {
         here_fn = node.children[0]->text;
+    }
+    // Track the enclosing ClassDecl so Tier 14's `is_accessible
+    // (^^X::priv, current())` knows when the fold is firing from
+    // inside X's body — in which case private members ARE
+    // accessible. Outside any class (`enclosing_class` null), the
+    // fold falls back to the public-only filter.
+    const Node* here_class = enclosing_class;
+    if (node.kind == NodeKind::ClassDecl) {
+        here_class = &node;
     }
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         Node* child = node.children[i].get();
@@ -1126,22 +1740,28 @@ void walk(Node& node, SymbolTable& st,
             // 0))`) fold their innermost layer before we try the
             // outer. Pre-order misses this — the outer fold runs
             // with the inner still in raw CallExpr shape and bails.
-            walk(*child, st, file_name, here_fn);
+            walk(*child, st, file_name, here_fn, here_class,
+                  registry, diagnostics);
             if (auto folded = try_fold_intrinsic_call(*child, st,
-                                                      file_name, here_fn)) {
+                                                      file_name, here_fn,
+                                                      registry, diagnostics,
+                                                      here_class)) {
                 node.children[i] = std::move(folded);
             }
             continue;
         }
-        walk(*child, st, file_name, here_fn);
+        walk(*child, st, file_name, here_fn, here_class,
+              registry, diagnostics);
     }
 }
 
 }  // namespace
 
 void fold_intrinsics(Node& root, SymbolTable& st,
-                     std::string_view file_name) {
-    walk(root, st, file_name, {});
+                     std::string_view file_name,
+                     InstanceRegistry* registry,
+                     Diagnostics* diagnostics) {
+    walk(root, st, file_name, {}, nullptr, registry, diagnostics);
 }
 
 }  // namespace semantics

@@ -1,0 +1,42 @@
+// C1 reflection Tier 4 broadening — `members_of` and per-kind
+// siblings (`static_data_members_of`, `member_functions_of`).
+// All ship as `_count` / `_at` indexed-access pairs that walk the
+// class's ClassBody in source order, peel any wrapping
+// `DeclModifierList`, and resolve each inner shape to its
+// Declaration via the introduced scope. The same kind filter
+// powers `nonstatic_data_members_*` (data + non-static),
+// `static_data_members_*` (data + static), and
+// `member_functions_*` (Function-kind).
+
+#include "meta"
+
+struct Box {
+public:
+    int x;
+    int y;
+    static int s_count;
+    void method();
+    using alias_t = int;
+};
+
+int main() {
+    int sum = 0;
+    // 5 entries in source order: x, s_count, y, method, alias_t.
+    if (std::meta::members_count(^^Box) == 5)                  sum = sum + 1;
+    // Non-static data: x, y.
+    if (std::meta::nonstatic_data_members_count(^^Box) == 2)   sum = sum + 2;
+    // Static data: s_count.
+    if (std::meta::static_data_members_count(^^Box) == 1)      sum = sum + 4;
+    // Member functions: method.
+    if (std::meta::member_functions_count(^^Box) == 1)         sum = sum + 8;
+    // First member is `x` — a Variable.
+    if (std::meta::is_variable(std::meta::member_at(^^Box, 0))) sum = sum + 16;
+    // First member function is `method` — a Function.
+    if (std::meta::is_function(
+            std::meta::member_function_at(^^Box, 0)))           sum = sum + 32;
+    // First static data member is `s_count` — a Variable with
+    // `is_static_member` set.
+    if (std::meta::is_static_member(
+            std::meta::static_data_member_at(^^Box, 0)))        sum = sum + 64;
+    return sum;     // 1+2+4+8+16+32+64 = 127
+}

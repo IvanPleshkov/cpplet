@@ -1,0 +1,22 @@
+// C1 reflection Tier 11 — `reflect_object` / `object_of` /
+// `constant_of`. cpplet's pragmatic MVP folds the three to
+// identity-on-Declaration: `reflect_object(named-lvalue)` →
+// `^^entity`; `object_of(^^entity)` / `constant_of(^^entity)`
+// return the same reflection. Sufficient for the common API
+// shape `reflect_object(var) == ^^var` and the inverse
+// projections; rich-payload reflections of computed runtime
+// values defer alongside the value-reflection side-table.
+
+#include "meta"
+
+int g_var = 42;
+
+int main() {
+    int sum = 0;
+    if (std::meta::reflect_object(g_var) == ^^g_var)             sum = sum + 1;
+    if (std::meta::object_of(^^g_var)    == ^^g_var)             sum = sum + 2;
+    if (std::meta::constant_of(^^g_var)  == ^^g_var)             sum = sum + 4;
+    if (std::meta::is_variable(std::meta::reflect_object(g_var))) sum = sum + 8;
+    if (std::meta::has_identifier(std::meta::object_of(^^g_var))) sum = sum + 16;
+    return sum;     // 1+2+4+8+16 = 31
+}

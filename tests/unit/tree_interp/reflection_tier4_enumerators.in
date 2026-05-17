@@ -1,0 +1,35 @@
+// C1 reflection Tier 4 — enumerator iteration. `enumerators_count`
+// + `enumerator_at(k)` mirror the data-member indexed-access subset
+// shipped for class fields: full
+// `enumerators_of(^^Enum) -> initializer_list<info>` defers until
+// constexpr-aware iteration over an info-id span lands.
+//
+// Covers both unscoped (`enum Color`) and scoped (`enum class
+// Weekday`) declarations; scope-builder hosts the enumerator
+// Declarations on the enclosing scope vs. the enum's own
+// `introduced_scope` respectively.
+
+#include "meta"
+
+enum Color { Red, Green, Blue };
+enum class Weekday { Mon, Tue, Wed, Thu, Fri, Sat, Sun };
+
+int main() {
+    int sum = 0;
+    if (std::meta::enumerators_count(^^Color) == 3)    sum = sum + 1;
+    if (std::meta::enumerators_count(^^Weekday) == 7)  sum = sum + 2;
+    if (std::meta::is_enumerator(
+            std::meta::enumerator_at(^^Color, 0)))     sum = sum + 4;
+    if (std::meta::is_enumerator(
+            std::meta::enumerator_at(^^Weekday, 5)))   sum = sum + 8;
+    if (std::meta::has_identifier(
+            std::meta::enumerator_at(^^Color, 0)))     sum = sum + 16;
+    // Out-of-range — sentinel null reflection.
+    // (Parser quirk: `!std::meta::has_identifier(std::meta::enumerator_at(...))`
+    // mis-groups when both calls are QualifiedName-rooted; hop through
+    // a temp.)
+    bool oob_has_id =
+        std::meta::has_identifier(std::meta::enumerator_at(^^Color, 99));
+    if (oob_has_id == false) sum = sum + 32;
+    return sum;     // 1+2+4+8+16+32 = 63
+}

@@ -1,0 +1,43 @@
+// C1 reflection Tier 3 — `type_of` / `parent_of` / `dealias`.
+//
+// `type_of(^^var)` returns a reflection of the variable's declared
+// type slot (deep-copied from `Declaration::ast_node`).
+// `parent_of(^^member)` returns a reflection of the enclosing
+// class via `Scope::owning_decl`; non-class scopes fall back to a
+// null reflection (cpplet doesn't back-map Namespace Scopes yet).
+// `dealias(^^X)` is identity today — alias declarations don't carry
+// an "underlying" Declaration back-pointer; the fold returns the
+// input unchanged so call sites stay well-formed.
+//
+// The test also exercises **synth-reflection equality round-trip**:
+// `parent_of(...)` / `dealias(...)` synthesise a fresh
+// `ReflectionExpr` and must register the same registry id the
+// literal `^^X` would receive, so runtime `==` against the literal
+// holds.
+
+#include "meta"
+
+struct Container {
+    int count;
+    float weight;
+};
+
+int main() {
+    int sum = 0;
+    // type_of fold result is a reflection of `int`, so is_type holds.
+    if (std::meta::is_type(std::meta::type_of(^^Container::count))) sum = sum + 1;
+    // parent_of fold result is a class reflection.
+    if (std::meta::is_class(std::meta::parent_of(^^Container::count))) sum = sum + 2;
+    // Runtime equality round-trip — synth reflection's registry id
+    // matches the literal's.
+    if (std::meta::parent_of(^^Container::count) == ^^Container)    sum = sum + 4;
+    // dealias on a non-alias is identity.
+    if (std::meta::dealias(^^Container) == ^^Container)             sum = sum + 8;
+    if (std::meta::has_identifier(std::meta::dealias(^^Container))) sum = sum + 16;
+    // Builtin-type reflections are distinguished by structural key
+    // (KeywordId + type_modifiers), so `^^int != ^^char` and
+    // `^^int == ^^int` both hold at runtime.
+    if (^^int != ^^char) sum = sum + 32;
+    if (^^int == ^^int) sum = sum + 64;
+    return sum;     // 1+2+4+8+16+32+64 = 127
+}

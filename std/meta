@@ -72,6 +72,15 @@ consteval info type_of(info r);
 // https://en.cppreference.com/w/cpp/meta/parent_of
 consteval info parent_of(info r);
 
+// https://en.cppreference.com/w/cpp/meta/dealias
+//
+// Strips a type-alias layer from a reflection. cpplet's fold
+// returns the input unchanged today — alias declarations don't
+// carry an "underlying" Declaration back-pointer yet, so the only
+// observable behaviour difference is for inputs that already name
+// the dealiased entity (which `dealias` correctly returns as-is).
+consteval info dealias(info r);
+
 // https://en.cppreference.com/w/cpp/meta/members_of
 //
 // Tier 4 — member iteration (indexed-access subset). cpplet's
@@ -85,6 +94,64 @@ consteval info nonstatic_data_member_at(info r, int k);
 consteval int  bases_count(info r);
 consteval info base_at(info r, int k);
 
+// https://en.cppreference.com/w/cpp/meta/enumerators_of
+//
+// Tier 4 — enumerator iteration (indexed-access subset). Same
+// rationale as `nonstatic_data_member_at` — full
+// `enumerators_of(^^Enum) -> initializer_list<info>` defers until
+// constexpr-aware iteration over an info-id span lands.
+consteval int  enumerators_count(info r);
+consteval info enumerator_at(info r, int k);
+
+// https://en.cppreference.com/w/cpp/meta/members_of
+//
+// Broader Tier 4 — all class members (data, static data,
+// methods, nested types, type aliases, …) in source order; plus
+// per-kind siblings for the most common filters. cpplet ships
+// each as an `_count` / `_at` pair, mirroring the existing
+// `nonstatic_data_members_of` shape.
+consteval int  members_count(info r);
+consteval info member_at(info r, int k);
+consteval int  static_data_members_count(info r);
+consteval info static_data_member_at(info r, int k);
+consteval int  member_functions_count(info r);
+consteval info member_function_at(info r, int k);
+
+// https://en.cppreference.com/w/cpp/meta/annotations_of
+//
+// Tier 15 — annotations (P3394 follow-on). Same indexed-access
+// shape: `annotations_count(^^X)` is the total count of
+// individual attributes across every `[[…]]` chunk on X's
+// declaration; `annotation_at(^^X, k)` returns a reflection of
+// the k-th attribute. The reflection has no Declaration, but
+// `identifier_of` peels the spelling off the operand subtree —
+// useful for tagging-style use cases (`identifier_of(...) ==
+// "serialize"` style queries). Full P3394 `[[=value]]` value
+// reflections defer alongside Tier 11's rich payload.
+consteval int  annotations_count(info r);
+consteval info annotation_at(info r, int k);
+
+// https://en.cppreference.com/w/cpp/meta/access_context
+//
+// Tier 14 — access-context machinery. The standard threads the
+// caller's scope through consteval evaluation so `is_accessible`
+// can filter `members_of(...)` views by `public:` / `private:` /
+// `protected:` visibility. cpplet ships the API surface but
+// defers the scope-stack threading: every `access_context` (both
+// `current()` and `unchecked()`) is treated as unchecked at fold
+// time, so `is_accessible(^^X, ctx)` returns `true` for any
+// well-formed call. Code written against the standard API thus
+// compiles and folds; filtering effects land alongside the
+// access-tracked consteval engine work.
+class access_context {
+public:
+    constexpr access_context() = default;
+    static consteval access_context unchecked();
+    static consteval access_context current();
+};
+
+consteval bool is_accessible(info r, access_context ctx);
+
 // https://en.cppreference.com/w/cpp/meta/reflect_constant
 //
 // Tier 11 — value reflections. `reflect_constant(literal)`
@@ -97,6 +164,20 @@ consteval info base_at(info r, int k);
 template<class T> consteval info reflect_constant(T value);
 template<class T> consteval T    extract(info r);
 
+// https://en.cppreference.com/w/cpp/meta/reflect_object
+//
+// Wrap an lvalue as an `info`. cpplet recognises NameRef /
+// QualifiedName arguments and folds the call to a reflection of
+// the underlying entity — `reflect_object(var) == ^^var`.
+// `object_of(info)` / `constant_of(info)` are the inverse
+// projections; both fold to identity-on-Declaration today, which
+// is the right answer when the reflected entity IS the object /
+// constant the user named. Rich-payload reflections of computed
+// runtime values defer alongside the value-reflection side-table.
+template<class T> consteval info reflect_object(T& obj);
+consteval info object_of(info r);
+consteval info constant_of(info r);
+
 // https://en.cppreference.com/w/cpp/meta/template_of
 //
 // Tier 12 — template queries. `template_of(^^X<args>)` returns
@@ -105,6 +186,20 @@ template<class T> consteval T    extract(info r);
 // `Tmpl<args>` (a TemplateId) rather than a bare NameRef.
 consteval info template_of(info r);
 consteval bool has_template_arguments(info r);
+
+// https://en.cppreference.com/w/cpp/meta/substitute
+//
+// Tier 12 — `substitute(^^Tmpl, {^^A, ^^B, …})` returns a
+// reflection of `Tmpl<A, B, …>`. cpplet recognises the call
+// pre-`fold_template_arg_constants`, pairs the args' operand
+// subtrees with `Tmpl`'s `TemplateParamList`, and drives
+// `instantiate_on_demand` so the resulting specialisation joins
+// the same `InstanceRegistry` ordinary explicit instantiations
+// land in. Parameter packs and template-template parameters are
+// out of scope for the MVP — caller's arity must match the
+// template's parameter count.
+template<class... Args>
+consteval info substitute(info tmpl, Args... members);
 
 // https://en.cppreference.com/w/cpp/meta/is_class
 //

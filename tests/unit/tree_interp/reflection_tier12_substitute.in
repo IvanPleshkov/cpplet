@@ -1,0 +1,44 @@
+// C1 reflection Tier 12 — `substitute(^^Tmpl, {^^A, ^^B, …})`
+// bridges reflection to the instantiator. The fold extracts the
+// primary template's `TemplateParamList`, pairs each param name
+// with the matching arg's operand subtree, and drives
+// `instantiate_on_demand`. The result is a reflection of the
+// newly-materialised specialisation Declaration.
+//
+// The instantiator (and its bare-name alias) now thread
+// `specialization_of` back to the primary, so
+// `template_of(substitute(^^Tmpl, …)) == ^^Tmpl` survives runtime
+// info equality (`make_reflection_of` registers the synth
+// reflection with the same id the literal `^^Tmpl` carries).
+
+#include "meta"
+
+template<class T> struct Box { T value; };
+template<class A, class B> struct Pair { A first; B second; };
+
+int main() {
+    int sum = 0;
+    // `substitute(^^Box, {^^int})` is a reflection of Box<int>.
+    if (std::meta::is_class(std::meta::substitute(^^Box, {^^int})))             sum = sum + 1;
+    if (std::meta::is_template_specialization(
+            std::meta::substitute(^^Box, {^^int})))                              sum = sum + 2;
+    // `template_of` of the specialisation collapses back to the
+    // primary template — id must match the literal `^^Box`.
+    if (std::meta::template_of(std::meta::substitute(^^Box, {^^int})) == ^^Box) sum = sum + 4;
+
+    // Two-parameter template substitute.
+    if (std::meta::is_class(std::meta::substitute(^^Pair, {^^int, ^^bool})))    sum = sum + 8;
+    if (std::meta::template_of(
+            std::meta::substitute(^^Pair, {^^int, ^^bool})) == ^^Pair)          sum = sum + 16;
+
+    // Substitutions over the same args dedupe — both calls reflect
+    // the same Box<int> Declaration, so their infos are equal.
+    if (std::meta::substitute(^^Box, {^^int})
+        == std::meta::substitute(^^Box, {^^int}))                                sum = sum + 32;
+
+    // Different arg lists produce different specialisations.
+    if (std::meta::substitute(^^Box, {^^int})
+        != std::meta::substitute(^^Box, {^^bool}))                               sum = sum + 64;
+
+    return sum;     // 1+2+4+8+16+32+64 = 127
+}

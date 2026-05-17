@@ -112,6 +112,16 @@ struct Declaration {
     // reflections. The pointers live inside the source AST owned
     // by the parser; valid for the SymbolTable's lifetime.
     std::vector<const Node*> annotations;
+    // For `DeclKind::Enumerator`, the integer value of the enumerator.
+    // Populated by scope-builder when the EnumDecl is processed:
+    // explicit initialisers are evaluated for IntegerLit-style values
+    // (recognising simple `-N` UnaryOp wrappers too); enumerators
+    // without an explicit value increment from the previous sibling
+    // (or 0 for the first). cpplet doesn't run a full constexpr
+    // evaluator at scope-build time, so non-literal initialisers fall
+    // back to 0 — a known precision gap for complex enums.
+    std::int64_t enumerator_value = 0;
+
     // Monotonic creation index set by `SymbolTable::make_declaration`
     // / `make_specialization`. Used as a deterministic tie-break in
     // dump output when two declarations share the same source

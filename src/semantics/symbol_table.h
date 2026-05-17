@@ -99,6 +99,17 @@ public:
     const Declaration* reflection_lookup(std::uint32_t id) const;
     std::size_t reflection_count() const { return reflection_registry_.size(); }
 
+    // Builtin-type reflections (`^^int`, `^^bool`, …) don't carry a
+    // `Declaration*`, so the registry maps them by a structural key
+    // instead. The key composes the BuiltinType's KeywordId with its
+    // `type_modifiers` bitmask (so `unsigned int` and plain `int` get
+    // distinct ids). Returned ids share the same id space as
+    // Declaration-backed reflections — `reflection_lookup` returns
+    // `nullptr` for builtins, and downstream comparisons rely solely
+    // on id equality.
+    std::uint32_t register_builtin_reflection(std::uint32_t kw_id,
+                                                std::uint32_t modifiers);
+
     // Pretty-print the scope tree as an indented S-expression — used by
     // `--dump-symbols` golden tests.
     void dump(std::ostream& out) const;
@@ -138,4 +149,12 @@ private:
     std::vector<const Declaration*> reflection_registry_{nullptr};
     std::unordered_map<const Declaration*, std::uint32_t>
         reflection_index_;
+    // Side-index for builtin-type reflections — `^^int` / `^^bool` /
+    // `^^unsigned long` etc. have no `Declaration*` so they can't key
+    // into `reflection_index_`. The composite key packs the
+    // BuiltinType's KeywordId in the low 16 bits and its
+    // `type_modifiers` mask in the high bits, so each canonical
+    // builtin shape gets exactly one registry slot.
+    std::unordered_map<std::uint64_t, std::uint32_t>
+        builtin_reflection_index_;
 };

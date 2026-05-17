@@ -1,0 +1,71 @@
+// C1 reflection Tier 14 — access-context filtering.
+//
+// `access_context::unchecked()` always reports accessible.
+// `access_context::current()` is recognised at fold time by call
+// shape and applies a public-only filter — the conservative view
+// from any non-class context. Refining this to know in-class
+// callers (so `is_accessible(^^X::priv, current())` is true when
+// the metafunction is folded from inside class X) needs the
+// access-tracked consteval engine work that hasn't landed yet;
+// today the simplification matches the standard's view from
+// namespace-scope code.
+
+#include "meta"
+
+struct Box {
+public:    int pub;
+private:   int priv;
+protected: int prot;
+
+    // In-class fold context: `current()` here sees the class's
+    // private + protected members. `enclosing_class` tracked
+    // through the fold walker as `intrinsics::walk` recurses into
+    // ClassDecl nodes.
+    int self_priv_visible() {
+        if (std::meta::is_accessible(^^Box::priv,
+                std::meta::access_context::current())) {
+            return 1;
+        }
+        return 0;
+    }
+    int self_prot_visible() {
+        if (std::meta::is_accessible(^^Box::prot,
+                std::meta::access_context::current())) {
+            return 1;
+        }
+        return 0;
+    }
+};
+
+int main() {
+    int sum = 0;
+    // current() — public-only filter. (Parser quirk: nested
+    // QualifiedName calls under unary `!` mis-group, so hop
+    // through a temp.)
+    if (std::meta::is_accessible(^^Box::pub,
+            std::meta::access_context::current()))      sum = sum + 1;
+    bool priv_under_current =
+        std::meta::is_accessible(^^Box::priv,
+            std::meta::access_context::current());
+    if (priv_under_current == false)                    sum = sum + 2;
+    bool prot_under_current =
+        std::meta::is_accessible(^^Box::prot,
+            std::meta::access_context::current());
+    if (prot_under_current == false)                    sum = sum + 4;
+    // unchecked() — always true.
+    if (std::meta::is_accessible(^^Box::priv,
+            std::meta::access_context::unchecked()))    sum = sum + 8;
+    if (std::meta::is_accessible(^^Box::prot,
+            std::meta::access_context::unchecked()))    sum = sum + 16;
+    // Class type itself has no access flag — universally accessible
+    // under both contexts.
+    if (std::meta::is_accessible(^^Box,
+            std::meta::access_context::current()))      sum = sum + 32;
+    if (std::meta::is_accessible(^^Box,
+            std::meta::access_context::unchecked()))    sum = sum + 64;
+    // Inside Box's method body, current() sees private + protected.
+    Box b;
+    if (b.self_priv_visible() == 1)                     sum = sum + 128;
+    if (b.self_prot_visible() == 1)                     sum = sum + 256;
+    return sum;     // 1+2+4+8+16+32+64+128+256 = 511
+}

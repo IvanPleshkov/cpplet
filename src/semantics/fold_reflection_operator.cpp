@@ -58,11 +58,26 @@ void walk(Node& n, SymbolTable& st) {
         // reflection registry. The returned id is the runtime
         // payload that `^^X` lowers to (`info{id}`); future
         // metafunctions dispatched at runtime resolve back through
-        // `SymbolTable::reflection_lookup(id)`. Builtin-type and
-        // global-namespace reflections get id 0 (null sentinel) —
-        // the operand subtree carries their identity instead.
-        n.int_value = static_cast<std::int64_t>(
-            st.register_reflection(n.resolved_decl));
+        // `SymbolTable::reflection_lookup(id)`. Builtin-type
+        // operands (`^^int`, `^^unsigned long`, …) have no
+        // `Declaration*`, so we key them by their structural
+        // identity (KeywordId + type_modifiers) into a parallel
+        // sub-registry so `^^int == ^^int` is true and
+        // `^^int != ^^char` survives runtime comparison.
+        if (n.resolved_decl) {
+            n.int_value = static_cast<std::int64_t>(
+                st.register_reflection(n.resolved_decl));
+        } else if (operand.kind == NodeKind::BuiltinType) {
+            n.int_value = static_cast<std::int64_t>(
+                st.register_builtin_reflection(
+                    static_cast<std::uint32_t>(operand.keyword_id),
+                    static_cast<std::uint32_t>(operand.type_modifiers)));
+        } else {
+            // Other Declaration-less operand shapes (`^^::`,
+            // unresolved names) keep id 0 — the null-reflection
+            // sentinel.
+            n.int_value = 0;
+        }
         // Don't descend into the operand — type-position children
         // (e.g. `^^int`) and id-expressions look like ordinary
         // syntax to mark_dependent_names, but having them re-walked

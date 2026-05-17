@@ -5,6 +5,8 @@
 #include <string_view>
 
 class SymbolTable;
+class InstanceRegistry;
+class Diagnostics;
 
 namespace semantics {
 
@@ -28,14 +30,24 @@ namespace semantics {
 //
 // Intrinsics with dependent arguments are left untouched — they will
 // be re-attempted after substitution via the post-instantiate pass.
+// `registry` + `diagnostics` are optional — pass null when no
+// caller has constructed them yet. The metafunctions that need them
+// (`std::meta::substitute(^^Tmpl, {^^T…})` — bridges to the
+// instantiator) silently defer when either is absent; everything
+// else continues to fold without them.
 void fold_intrinsics(Node& root, SymbolTable& st,
-                     std::string_view file_name = {});
+                     std::string_view file_name = {},
+                     InstanceRegistry* registry = nullptr,
+                     Diagnostics* diagnostics = nullptr);
 
 // Single-call entry point: try to fold a CallExpr if its callee names
 // a known intrinsic. `enclosing_function_name` powers
 // `__builtin_FUNCTION()`; empty when called outside any function.
 NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
                                   std::string_view file_name = {},
-                                  std::string_view enclosing_function_name = {});
+                                  std::string_view enclosing_function_name = {},
+                                  InstanceRegistry* registry = nullptr,
+                                  Diagnostics* diagnostics = nullptr,
+                                  const Node* enclosing_class = nullptr);
 
 }  // namespace semantics

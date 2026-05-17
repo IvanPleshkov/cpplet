@@ -1949,6 +1949,8 @@ private:
             }
             case NodeKind::NameRef:
                 return lower_name_ref(n);
+            case NodeKind::QualifiedName:
+                return lower_qualified_name(n);
             case NodeKind::ReflectionExpr: {
                 // C1 Tier 1+. `^^X` produces a `std::meta::info`
                 // prvalue. The runtime payload is the
@@ -2040,6 +2042,14 @@ private:
         // local / parameter or own class field.
         if (res.candidates.size() == 1) {
             const Declaration* d = res.candidates.front();
+            if (d->kind == DeclKind::Enumerator) {
+                // Enumerator-as-expression: scope-builder folded the
+                // value at registration time.
+                auto out = make_node(IrKind::IntConst, n);
+                out->int_value = d->enumerator_value;
+                out->type = module_->types.int_t(32, true);
+                return out;
+            }
             if (d->kind == DeclKind::Variable) {
                 if (auto it = var_map_.find(d); it != var_map_.end()) {
                     auto out = make_node(IrKind::VarRef, n);
@@ -2072,6 +2082,33 @@ private:
         // (set by walk_chain) plus `find_field`'s own diamond detection
         // at the IR level.
         return placeholder(n, "ambiguous or unresolved name");
+    }
+
+    // QualifiedName in expression position (`ns::value`, `Cls::s_count`,
+    // `E::Red`, `[: ^^ns :]::value` post-splicer-fold). cpplet relies on
+    // `mark_dependent_names` to have pinned `resolved_decl` on the
+    // QualifiedName (or its leaf NameRef); we route through the leaf's
+    // Declaration to dispatch to the right IR shape. Today only the
+    // common scalar-yielding kinds are wired — enumerator, builtin-typed
+    // constexpr variable; broader globals defer alongside cpplet's
+    // GlobalVar IR work.
+    IrNodePtr lower_qualified_name(const Node& n) {
+        const Declaration* d = n.resolved_decl;
+        if (!d && !n.children.empty()) {
+            const Node* leaf = n.children.back().get();
+            if (leaf) d = leaf->resolved_decl;
+        }
+        if (!d) return placeholder(n, "qualified-name: unresolved");
+        if (d->kind == DeclKind::Enumerator) {
+            auto out = make_node(IrKind::IntConst, n);
+            out->int_value = d->enumerator_value;
+            out->type = module_->types.int_t(32, true);
+            return out;
+        }
+        // Future kinds (Variable / Function / Type-via-conversion) plug
+        // in here. For now, fall back to a placeholder so the failure
+        // is loud and obviously not-an-enum.
+        return placeholder(n, "qualified-name expression: unsupported decl kind");
     }
 
     // Build a FieldAccess chain `Deref(this)`.f[path[0]].f[path[1]]…

@@ -619,6 +619,14 @@ Instance* materialize_one(const Node& template_decl,
         // overload picker can prefer user-written concrete decls
         // over auto-generated ones on a tie.
         inst->decl->is_specialization = true;
+        // Back-pointer to the primary template Declaration. C++26
+        // reflection's `template_of(^^Spec)` reads this to recover
+        // the primary — without it, the Tier 12 fold returns the
+        // spec itself and `template_of(substitute(^^Tmpl,…)) ==
+        // ^^Tmpl` fails at runtime. Resolved through the same
+        // `template_ast_to_primary_` map the spec-matcher above uses.
+        inst->decl->specialization_of =
+            st.primary_for_template_decl(&template_decl);
     }
 
     // Expose the instance under the bare template name too so an
@@ -651,6 +659,13 @@ Instance* materialize_one(const Node& template_decl,
         Declaration* alias = st.make_declaration(bare_name, dk,
                                                  outer, inst->tree.get());
         alias->is_specialization = true;
+        // Same back-pointer to the primary template that the
+        // canonical-name spec carries. Reflection's `template_of`
+        // walks `specialization_of` to recover the primary, so the
+        // alias (returned by `instantiate_on_demand` for class
+        // templates) must thread it too.
+        alias->specialization_of =
+            st.primary_for_template_decl(&template_decl);
         alias->location = inst->tree->start_loc;
         inst->bare_name_alias = alias;
     }

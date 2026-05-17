@@ -654,8 +654,9 @@ int Compiler::dump_resolved_ast() {
     if (semantics::complete_aggregates(st, *root)) {
         mark_dependent_names(st, *root);
     }
-    semantics::fold_intrinsics(*root, st, input_path_);
     InstanceRegistry registry;
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
     // On-demand instantiation from the picker may add entries to
     // `registry`; we don't run the batch `instantiate_all` here
     // because dump-resolved-ast historically left explicit
@@ -742,9 +743,9 @@ int Compiler::dump_instantiations() {
     if (semantics::complete_aggregates(st, *root)) {
         mark_dependent_names(st, *root);
     }
-    semantics::fold_intrinsics(*root, st, input_path_);
-
     InstanceRegistry registry;
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
@@ -833,9 +834,9 @@ int Compiler::dump_instance_symbols() {
     if (semantics::complete_aggregates(st, *root)) {
         mark_dependent_names(st, *root);
     }
-    semantics::fold_intrinsics(*root, st, input_path_);
-
     InstanceRegistry registry;
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
@@ -932,9 +933,9 @@ int Compiler::dump_tree_ir() {
     if (any_aggregates_completed) {
         t("mark_dependent_names#aggregates", [&] { mark_dependent_names(st, *root); });
     }
-    t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_); });
-
     InstanceRegistry registry;
+    t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_,
+                                                            &registry, &diagnostics_); });
     t("fold_template_arg_constants", [&] { semantics::fold_template_arg_constants(*root); });
     t("instantiate_all", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
     t("evaluate_if_constexpr", [&] { semantics::evaluate_if_constexpr(*root); });
@@ -1046,9 +1047,9 @@ int Compiler::execute() {
     if (semantics::complete_aggregates(st, *root)) {
         mark_dependent_names(st, *root);
     }
-    semantics::fold_intrinsics(*root, st, input_path_);
-
     InstanceRegistry registry;
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);

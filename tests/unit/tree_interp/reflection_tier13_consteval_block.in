@@ -1,0 +1,29 @@
+// C1 reflection Tier 13 — `consteval { … }` block trigger.
+//
+// The standard's trigger shape for `define_aggregate` is a
+// top-level `consteval { … }` block. cpplet's parser doesn't
+// currently treat the `consteval` keyword followed by a block as
+// a dedicated AST shape — it leaves a stray `TokenKw consteval`
+// followed by a regular `Block` at namespace scope. That's fine
+// for our purposes: the `complete_aggregates` pass walks the
+// entire AST regardless of statement context, so the
+// `define_aggregate(...)` CallExpr inside the block fires the
+// same fold-time machinery that powers the cpplet-pragmatic
+// `int _ = (...)` trigger.
+
+#include "meta"
+
+struct Box;
+
+consteval {
+    std::meta::define_aggregate(^^Box,
+        {std::meta::data_member_spec(^^int, "x"),
+         std::meta::data_member_spec(^^int, "y")});
+}
+
+int main() {
+    Box b;
+    b.x = 13;
+    b.y = 29;
+    return b.x + b.y;     // 42
+}

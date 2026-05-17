@@ -1,0 +1,38 @@
+// C1 reflection Tier 15 — P3394 `[[=value]]` annotations.
+//
+// `[[=expr]]` parses as an AttributeList containing a stray
+// `TokenPunct(=)` followed by the value Expr. `own_annotations`
+// collapses the pair into a single payload pointing at the value;
+// `annotation_at(^^X, k)` returns a `ReflectionExpr` whose operand
+// is the value Expr. `extract<T>(annotation_at(...))` recovers the
+// constant — the extract fold reads through the synth reflection's
+// operand for literal-shaped values.
+//
+// Mixed-style decls (P3394 + legacy `[[nodiscard]]`) round-trip
+// through the same indexed-access shape, with P3394 entries
+// counted once each.
+
+#include "meta"
+using namespace std::meta;
+
+[[=42]] int marked();
+[[=true]] int flagged();
+[[nodiscard]] int legacy();
+int plain();
+
+int main() {
+    int sum = 0;
+    // Counts: each [[=…]] is one annotation, [[nodiscard]] one,
+    // plain zero.
+    if (annotations_count(^^marked)   == 1) sum = sum + 1;
+    if (annotations_count(^^flagged)  == 1) sum = sum + 2;
+    if (annotations_count(^^legacy)   == 1) sum = sum + 4;
+    if (annotations_count(^^plain)    == 0) sum = sum + 8;
+    // Recover the P3394 annotation's value via extract. (Parser
+    // quirk: `std::meta::extract<T>(...)` qualified-templateId
+    // callee doesn't parse as a CallExpr today; using-namespace
+    // flattens the callee to a bare NameRef which the
+    // template-id-typed path handles cleanly.)
+    return sum + extract<int>(annotation_at(^^marked, 0));
+    // 1+2+4+8+42 = 57
+}

@@ -1,0 +1,38 @@
+// C1 reflection Tier 15 — annotations (P3394 follow-on).
+// cpplet exposes the indexed-access subset over the raw
+// `[[…]]` attribute lists scope-builder already preserves on
+// `Declaration::annotations`. Per-attribute reflections carry the
+// attribute syntax on the operand subtree (no Declaration); the
+// fold-time helpers in `intrinsics.cpp` (`annotation_identifier`)
+// peel the name off so `identifier_of` / `has_identifier` work
+// for both `[[nodiscard]]`-style bare names and
+// `[[deprecated("reason")]]`-style argumented attributes.
+//
+// Standard P3394 `[[=value]]` value reflections defer alongside
+// Tier 11's rich payload — cpplet hasn't yet plumbed
+// constant-expression attribute arguments through.
+
+#include "meta"
+
+[[nodiscard]] int produce();
+[[deprecated("use produce()")]] int legacy();
+[[nodiscard]] struct Owner {};
+struct Plain {};
+
+int main() {
+    int sum = 0;
+    if (std::meta::annotations_count(^^produce)  == 1)  sum = sum + 1;
+    if (std::meta::annotations_count(^^legacy)   == 1)  sum = sum + 2;
+    if (std::meta::annotations_count(^^Owner)    == 1)  sum = sum + 4;
+    if (std::meta::annotations_count(^^Plain)    == 0)  sum = sum + 8;
+    // `annotation_at(...)` returns a Declaration-less reflection
+    // whose operand carries the attribute syntax. `has_identifier`
+    // peels the spelling off and reports "has one".
+    if (std::meta::has_identifier(
+            std::meta::annotation_at(^^produce, 0)))    sum = sum + 16;
+    if (std::meta::has_identifier(
+            std::meta::annotation_at(^^legacy, 0)))     sum = sum + 32;
+    if (std::meta::has_identifier(
+            std::meta::annotation_at(^^Owner, 0)))      sum = sum + 64;
+    return sum;     // 1+2+4+8+16+32+64 = 127
+}

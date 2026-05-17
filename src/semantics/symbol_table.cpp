@@ -120,6 +120,18 @@ const Declaration* SymbolTable::reflection_lookup(std::uint32_t id) const {
     return reflection_registry_[id];
 }
 
+std::uint32_t SymbolTable::register_builtin_reflection(std::uint32_t kw_id,
+                                                         std::uint32_t modifiers) {
+    const std::uint64_t key =
+        (static_cast<std::uint64_t>(modifiers) << 32) | kw_id;
+    auto it = builtin_reflection_index_.find(key);
+    if (it != builtin_reflection_index_.end()) return it->second;
+    const auto id = static_cast<std::uint32_t>(reflection_registry_.size());
+    reflection_registry_.push_back(nullptr);
+    builtin_reflection_index_[key] = id;
+    return id;
+}
+
 std::string_view SymbolTable::intern(std::string_view s) {
     if (auto it = interned_set_.find(s); it != interned_set_.end()) {
         return *it;

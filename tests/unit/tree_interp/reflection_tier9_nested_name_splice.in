@@ -2,22 +2,25 @@
 //
 // `[: ^^ns :] :: Name` reflects a namespace (or class) and uses
 // it as the head of a qualified name. cpplet's `qualified-name`
-// rule now accepts `SpliceExpr` at the head; `fold_splicer`
-// rewrites the SpliceExpr to a NameRef-of-entity in place,
-// after which the resulting `QualifiedName(NameRef ns, NameRef
-// Foo)` lowers like any user-written `ns::Foo`.
-//
-// Demo: type-position. (Expression-position `ns::value` hits a
-// pre-existing cpplet gap unrelated to reflection — `lookup`
-// works but `lower_name_ref` doesn't dispatch QualifiedName
-// expressions yet.)
+// rule accepts `SpliceExpr` at the head; `fold_splicer` rewrites
+// the SpliceExpr to a NameRef-of-entity in place, after which the
+// resulting `QualifiedName(NameRef ns, NameRef Foo)` lowers like
+// any user-written `ns::Foo`. Both type-position (`ns::Foo` as a
+// var-decl type) and expression-position (`ns::Red` as an rvalue,
+// powered by [`lower_qualified_name`](../src/ir/lower.cpp))
+// resolve end-to-end.
 
 namespace ns {
     struct Foo { int v; };
+    enum   E { Red = 7, Green };       // Green = 8
 }
 
 int main() {
+    // Type-position splicer.
     [: ^^ns :]::Foo f;
-    f.v = 42;
-    return f.v;
+    f.v = 27;
+    // Expression-position splicer.
+    int a = [: ^^ns :]::Red;             // 7
+    int b = [: ^^ns :]::Green;           // 8
+    return f.v + a + b;                  // 42
 }
