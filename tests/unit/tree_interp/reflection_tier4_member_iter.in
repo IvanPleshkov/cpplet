@@ -1,0 +1,45 @@
+// C1 reflection Tier 4 — member iteration via the cpplet
+// indexed-access subset (`nonstatic_data_members_count` +
+// `nonstatic_data_member_at(N)`). Each call folds at AST time
+// when the args are concrete reflections / integer literals.
+//
+// The full `nonstatic_data_members_of` returning
+// `initializer_list<info>` defers until cpplet has a runtime
+// info-id registry + constexpr-aware iteration; the indexed
+// accessors cover the same compile-time queries via manual
+// unroll, which is what users would write before `template for`
+// (C5) lands.
+
+#include "meta"
+
+struct Base   { int b; };
+struct Point  : Base {
+    int x;
+    int y;
+    int z;
+};
+
+int main() {
+    int sum = 0;
+    // Member count.
+    if (std::meta::nonstatic_data_members_count(^^Point) == 3) sum = sum + 1;
+
+    // Each indexed member is a Variable.
+    if (std::meta::is_variable(
+            std::meta::nonstatic_data_member_at(^^Point, 0))) sum = sum + 2;
+    if (std::meta::is_variable(
+            std::meta::nonstatic_data_member_at(^^Point, 1))) sum = sum + 4;
+    if (std::meta::is_variable(
+            std::meta::nonstatic_data_member_at(^^Point, 2))) sum = sum + 8;
+
+    // Out-of-range index returns a null reflection (no Declaration).
+    if (std::meta::has_identifier(
+            std::meta::nonstatic_data_member_at(^^Point, 99))) sum = sum + 1000;
+
+    // Base count = 1 (the `Base` direct base).
+    if (std::meta::bases_count(^^Point) == 1) sum = sum + 16;
+    if (std::meta::is_class(
+            std::meta::base_at(^^Point, 0))) sum = sum + 32;
+
+    return sum;     // 1+2+4+8+16+32 = 63
+}

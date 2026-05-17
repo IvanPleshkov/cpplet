@@ -57,6 +57,60 @@ consteval info type_of(info r);
 // https://en.cppreference.com/w/cpp/meta/parent_of
 consteval info parent_of(info r);
 
+// https://en.cppreference.com/w/cpp/meta/members_of
+//
+// Tier 4 — member iteration (indexed-access subset). cpplet's
+// scope today doesn't carry a runtime `info`-id registry, so the
+// standard `nonstatic_data_members_of(info) ->
+// initializer_list<info>` form defers until that lands. Two
+// indexed accessors fold at AST time when the args are literal
+// (the count is unconditional; the `at` form needs a constant K):
+consteval int  nonstatic_data_members_count(info r);
+consteval info nonstatic_data_member_at(info r, int k);
+consteval int  bases_count(info r);
+consteval info base_at(info r, int k);
+
+// https://en.cppreference.com/w/cpp/meta/is_class
+//
+// Tier 5 — entity classification + property predicates. Each call
+// of the form `std::meta::is_<fn>(^^X)` is folded to a `BoolLit`
+// by `fold_intrinsics` at AST time. The bodies are
+// declaration-only; they exist purely so user code can spell the
+// call.
+consteval bool is_type(info r);
+consteval bool is_variable(info r);
+consteval bool is_function(info r);
+consteval bool is_namespace(info r);
+consteval bool is_enumerator(info r);
+consteval bool is_template(info r);
+consteval bool is_template_specialization(info r);
+consteval bool is_class(info r);
+consteval bool is_union(info r);
+consteval bool is_type_alias(info r);
+consteval bool is_concept(info r);
+consteval bool is_explicit(info r);
+consteval bool is_noexcept(info r);
+
+// Modifier / access predicates — present for API surface but
+// currently fold to `false` until cpplet's scope-builder hoists
+// the relevant AST `DeclModifierList` siblings onto the
+// `Declaration` record (tracked alongside Tier 5 polish).
+consteval bool is_virtual(info r);
+consteval bool is_pure_virtual(info r);
+consteval bool is_static_member(info r);
+consteval bool is_mutable_member(info r);
+consteval bool is_public(info r);
+consteval bool is_private(info r);
+consteval bool is_protected(info r);
+consteval bool is_constructor(info r);
+consteval bool is_destructor(info r);
+consteval bool is_const(info r);
+consteval bool is_volatile(info r);
+consteval bool is_consteval(info r);
+consteval bool is_constexpr(info r);
+consteval bool is_constinit(info r);
+consteval bool is_inline(info r);
+
 }  // namespace meta
 
 }  // namespace std

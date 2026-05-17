@@ -1,0 +1,37 @@
+// C1 reflection Tier 5 — entity classification predicates.
+// Each `std::meta::is_<fn>(^^X)` folds to a `BoolLit` at AST time
+// based on the reflected entity's Declaration kind / flags.
+//
+// The test exercises:
+//   - is_type   on a builtin type-id (`^^int`) and a user class
+//   - is_class  on a struct (`^^Klass`)
+//   - is_union  on a union
+//   - is_template on a class template
+//   - is_namespace on a namespace name
+//   - is_variable on a variable
+//   - is_function on a function
+//
+// Each predicate contributes a unique bit so the final return
+// value uniquely encodes which folded true.
+
+#include "meta"
+
+namespace ns { int g = 0; }
+struct Klass { int x; };
+union Onion { int a; float b; };
+template<class T> struct Tmpl { T x; };
+int free_fn();
+int g_var = 0;
+
+int main() {
+    int sum = 0;
+    if (std::meta::is_class(^^Klass))          sum = sum + 1;
+    if (std::meta::is_union(^^Onion))          sum = sum + 2;
+    if (std::meta::is_template(^^Tmpl))        sum = sum + 4;
+    if (std::meta::is_namespace(^^ns))         sum = sum + 8;
+    if (std::meta::is_variable(^^g_var))       sum = sum + 16;
+    if (std::meta::is_function(^^free_fn))     sum = sum + 32;
+    if (std::meta::is_type(^^int))             sum = sum + 64;
+    if (std::meta::is_type(^^Klass))           sum = sum + 128;
+    return sum;     // 1+2+4+8+16+32+64+128 = 255
+}
