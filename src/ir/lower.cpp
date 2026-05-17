@@ -798,7 +798,25 @@ private:
                 current_fn_ = nullptr;
                 current_class_ = origin;
                 this_var_ = nullptr;
-                IrNodePtr ir = to_rvalue(lower_expr(*ast));
+                IrNodePtr ir;
+                // Class-typed multi-element brace-init for a member —
+                // `struct C { Point p = {7, 13}; };`. The AST init is
+                // an InitList against the field's class type; build an
+                // `IrKind::Construct` so the interp materialises a
+                // ValueList shape directly (the field's slot in
+                // `default_value`'s ValueList walks into the Construct
+                // op).
+                TypePtr field_t = cls->fields[i].type;
+                Class* field_cls = (field_t && field_t->kind == TypeKind::Struct)
+                                      ? field_t->class_def : nullptr;
+                if (field_cls
+                    && ast->kind == NodeKind::InitList
+                    && ast->children.size() >= 2) {
+                    ir = lower_class_construct(*ast, field_cls, field_t);
+                }
+                if (!ir) {
+                    ir = to_rvalue(lower_expr(*ast));
+                }
                 current_scope_ = saved;
                 current_fn_ = saved_fn;
                 current_class_ = saved_cls;
@@ -807,6 +825,63 @@ private:
                 cls->field_init_ir[i] = std::move(ir);
             }
         }
+    }
+
+    // Lower `{e0, e1, …}` / `{.a = e0, .b = e1, …}` against the class
+    // type `cls` into an `IrKind::Construct` node — children are the
+    // arg values in the class's own-field declaration order; the
+    // interpreter walks `class_ref->fields` and materialises a
+    // ValueList. Returns null if any element doesn't lower or the
+    // designated form references an unknown field.
+    IrNodePtr lower_class_construct(const Node& init_list,
+                                      Class* cls,
+                                      TypePtr cls_type) {
+        if (!cls) return nullptr;
+        // Index args by own-field position.
+        std::size_t own_count = 0;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
+                ++own_count;
+            }
+        }
+        std::vector<IrNodePtr> arg_irs(own_count);
+        auto own_idx_by_name = [&](std::string_view nm) -> std::size_t {
+            std::size_t k = 0;
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
+                    if (cls->fields[i].name == nm) return k;
+                    ++k;
+                }
+            }
+            return SIZE_MAX;
+        };
+        std::size_t positional = 0;
+        for (const auto& elem : init_list.children) {
+            if (!elem) continue;
+            std::size_t slot;
+            const Node* val_ast = elem.get();
+            if (elem->kind == NodeKind::DesignatedInit) {
+                if (elem->children.size() < 2) return nullptr;
+                const Node& fname = *elem->children[0];
+                if (fname.kind != NodeKind::NameRef) return nullptr;
+                slot = own_idx_by_name(fname.text);
+                if (slot == SIZE_MAX) return nullptr;
+                val_ast = elem->children[1].get();
+            } else {
+                slot = positional++;
+            }
+            if (slot >= own_count) return nullptr;
+            if (!val_ast) return nullptr;
+            arg_irs[slot] = to_rvalue(lower_expr(*val_ast));
+            if (!arg_irs[slot]) return nullptr;
+        }
+        auto out = make_node(IrKind::Construct, init_list);
+        out->class_ref = cls;
+        out->type = cls_type;
+        for (auto& a : arg_irs) {
+            out->children.push_back(a ? std::move(a) : nullptr);
+        }
+        return out;
     }
 
     // Walk every dtor body and append `Call(member_dtor, &this->field)`
@@ -1698,6 +1773,27 @@ private:
             }
         }
 
+        // Multi-element brace-init for class types: `Point p = {7, 13};`
+        // and the designated form `{.x = 7, .y = 13}`. Standard says
+        // aggregate-init: each top-level InitList element initialises
+        // the corresponding field. We desugar at the IR level into a
+        // Block of (default-init VarDecl, per-field Assigns).
+        if (v_ptr->type
+            && v_ptr->type->kind == TypeKind::Struct
+            && v_ptr->type->class_def
+            && n.children.size() >= 3
+            && n.children[2]
+            && n.children[2]->kind == NodeKind::InitList
+            && n.children[2]->children.size() >= 2) {
+            if (auto block =
+                    build_class_brace_init_block(n, v_ptr, *n.children[2])) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+        }
+
         auto out = make_node(IrKind::VarDecl, n);
         out->var_ref = v_ptr;
         if (n.children.size() >= 3 && n.children[2]) {
@@ -1718,6 +1814,122 @@ private:
             block_locals_.back().push_back(v_ptr);
         }
         return out;
+    }
+
+    // Build the unrolled IR for `T name = { e0, e1, … };` or the
+    // designated form `{ .a = …, .b = … }` against a class type:
+    //
+    //   Block {
+    //     VarDecl name (Struct T)             ← default-init
+    //     Assign FieldAccess(name, 0) = e0
+    //     Assign FieldAccess(name, 1) = e1
+    //     …
+    //   }
+    //
+    // For designators, the field index comes from the class's own
+    // data members (looked up by name). For positional elements, the
+    // index walks the class's own data members in source order.
+    // Returns null if anything looks unhandled — caller falls back
+    // to the regular var-decl lowering (which emits a placeholder).
+    IrNodePtr build_class_brace_init_block(const Node& var_decl_ast,
+                                             Variable* v_ptr,
+                                             const Node& init_list) {
+        Class* cls = v_ptr->type ? v_ptr->type->class_def : nullptr;
+        if (!cls) return nullptr;
+
+        // Compute the local's own-field index → field type map by
+        // walking `cls->fields` and skipping vbase / base-subobject
+        // slots. cpplet stores virtual bases first, then non-virtual
+        // base subobjects, then own data members; the
+        // `field_origin` parallel-vector says which class
+        // contributes each slot.
+        auto own_field_index = [&](std::string_view name,
+                                    std::size_t& out_index,
+                                    TypePtr& out_type) -> bool {
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                if (i < cls->field_origin.size()
+                    && cls->field_origin[i] != cls) continue;
+                if (cls->fields[i].name == name) {
+                    out_index = i;
+                    out_type = cls->fields[i].type;
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto positional_field_at = [&](std::size_t pos,
+                                        std::size_t& out_index,
+                                        TypePtr& out_type) -> bool {
+            std::size_t cur = 0;
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                if (i < cls->field_origin.size()
+                    && cls->field_origin[i] != cls) continue;
+                if (cur == pos) {
+                    out_index = i;
+                    out_type = cls->fields[i].type;
+                    return true;
+                }
+                ++cur;
+            }
+            return false;
+        };
+
+        auto block = make_node(IrKind::Block, var_decl_ast);
+        block->type = nullptr;
+
+        // 1) Bare VarDecl for the local — interp's default_value will
+        // construct the class instance.
+        auto vd_node = make_node(IrKind::VarDecl, var_decl_ast);
+        vd_node->var_ref = v_ptr;
+        block->children.push_back(std::move(vd_node));
+
+        // 2) Per-element Assigns.
+        for (std::size_t k = 0; k < init_list.children.size(); ++k) {
+            const Node* elem = init_list.children[k].get();
+            if (!elem) continue;
+            std::size_t field_idx = 0;
+            TypePtr field_type;
+            const Node* value_ast = elem;
+            if (elem->kind == NodeKind::DesignatedInit) {
+                if (elem->children.size() < 2) return nullptr;
+                const Node& fname = *elem->children[0];
+                if (fname.kind != NodeKind::NameRef) return nullptr;
+                if (!own_field_index(fname.text, field_idx, field_type)) {
+                    return nullptr;
+                }
+                value_ast = elem->children[1].get();
+            } else {
+                if (!positional_field_at(k, field_idx, field_type)) {
+                    return nullptr;
+                }
+            }
+            if (!value_ast) return nullptr;
+
+            // Build `FieldAccess(VarRef(v), field_idx)` lvalue.
+            auto var_ref = make_node(IrKind::VarRef, *elem);
+            var_ref->var_ref = v_ptr;
+            var_ref->type = v_ptr->type;
+
+            auto fa = make_node(IrKind::FieldAccess, *elem);
+            fa->class_ref = cls;
+            fa->field_index = static_cast<std::uint32_t>(field_idx);
+            fa->type = field_type;
+            fa->children.push_back(std::move(var_ref));
+
+            auto value_ir = to_rvalue(lower_expr(*value_ast));
+            if (!value_ir) return nullptr;
+
+            auto assign = make_node(IrKind::Assign, *elem);
+            assign->type = field_type;
+            assign->children.push_back(std::move(fa));
+            assign->children.push_back(std::move(value_ir));
+
+            auto stmt = make_node(IrKind::ExprStmt, *elem);
+            stmt->children.push_back(std::move(assign));
+            block->children.push_back(std::move(stmt));
+        }
+
+        return block;
     }
 
     // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The

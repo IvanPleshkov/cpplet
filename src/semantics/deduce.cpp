@@ -374,12 +374,64 @@ bool deduce_pattern(const Node& pattern,
         return types_equal(*it->second, arg);
     }
 
-    // T* — arg must also be a PointerType.
+    // T* — arg must also be a PointerType (or an ArrayType that
+    // decays to a pointer in function-call context — standard
+    // [conv.array]). When deducing `T*` against `arg_t[N]`, peel
+    // the array shape and recurse against the element type.
     if (pattern.kind == NodeKind::PointerType) {
-        if (arg.kind != NodeKind::PointerType) return false;
+        if (pattern.children.empty()) return false;
+        if (arg.kind == NodeKind::PointerType) {
+            if (arg.children.empty()) return false;
+            return deduce_pattern(*pattern.children[0], *arg.children[0],
+                                   type_param_names, mapping, owned_storage);
+        }
+        if (arg.kind == NodeKind::ArrayType) {
+            if (arg.children.empty()) return false;
+            return deduce_pattern(*pattern.children[0], *arg.children[0],
+                                   type_param_names, mapping, owned_storage);
+        }
+        return false;
+    }
+
+    // `T[N]` — array pattern. Standard reference-binding rule for
+    // `T (&)[N]` is what makes this work without decay: an array
+    // lvalue binds to an array-reference parameter and the
+    // pattern's size slot deduces `N` (an NTTP). Pattern's size
+    // can be a NameRef-of-NTTP (deduce against the arg's
+    // IntegerLit size) or an IntegerLit (must match the arg's).
+    if (pattern.kind == NodeKind::ArrayType) {
+        if (arg.kind != NodeKind::ArrayType) return false;
         if (pattern.children.empty() || arg.children.empty()) return false;
-        return deduce_pattern(*pattern.children[0], *arg.children[0],
-                               type_param_names, mapping, owned_storage);
+        // Element type.
+        if (!deduce_pattern(*pattern.children[0], *arg.children[0],
+                             type_param_names, mapping, owned_storage)) {
+            return false;
+        }
+        // Size slot (optional in source; required for size deduction).
+        if (pattern.children.size() < 2) return true;
+        const Node& size_pattern = *pattern.children[1];
+        if (size_pattern.kind == NodeKind::NameRef
+            && type_param_names.count(size_pattern.text)) {
+            if (arg.children.size() < 2) return false;
+            const Node& size_arg = *arg.children[1];
+            if (size_arg.kind != NodeKind::IntegerLit) return false;
+            auto it = mapping.find(size_pattern.text);
+            if (it == mapping.end()) {
+                owned_storage.push_back(deep_copy(size_arg));
+                mapping[size_pattern.text] = owned_storage.back().get();
+                return true;
+            }
+            // Consistency check — repeated deduction must match.
+            return it->second->kind == NodeKind::IntegerLit
+                    && it->second->int_value == size_arg.int_value;
+        }
+        if (size_pattern.kind == NodeKind::IntegerLit) {
+            if (arg.children.size() < 2) return false;
+            const Node& size_arg = *arg.children[1];
+            return size_arg.kind == NodeKind::IntegerLit
+                    && size_arg.int_value == size_pattern.int_value;
+        }
+        return true;
     }
 
     // T& — reference parameter binds to any argument type. Recurse
@@ -482,15 +534,34 @@ bool deduce_template_args(const Node& template_decl,
     }
 
     // Collect template-type-param names AND template-pack names.
+    // Non-type template parameters (`template<int N>`) are *only*
+    // added to the deducible-names set if at least one
+    // TemplateTypeParam was already seen — i.e. the template has
+    // type params to deduce. This keeps templates that are
+    // exclusively NTTP-parametrized (`template<int I>` like the
+    // structured-binding `get<I>` desugar) on the explicit-args
+    // path. For mixed templates (`template<class T, int N>`),
+    // array-size deduction picks up N alongside T.
     std::unordered_set<std::string_view> type_param_names;
     std::unordered_set<std::string_view> pack_template_names;
+    std::unordered_set<std::string_view> deducible_nttp_names;
     for (const auto& p : params.children) {
-        if (p->kind != NodeKind::TemplateTypeParam) continue;
-        if (p->children.empty()) continue;
-        if (p->children[0]->kind != NodeKind::NameRef) continue;
-        const std::string_view nm = p->children[0]->text;
-        type_param_names.insert(nm);
-        if (p->is_pack) pack_template_names.insert(nm);
+        if (p->kind == NodeKind::TemplateTypeParam) {
+            if (p->children.empty()) continue;
+            if (p->children[0]->kind != NodeKind::NameRef) continue;
+            const std::string_view nm = p->children[0]->text;
+            type_param_names.insert(nm);
+            if (p->is_pack) pack_template_names.insert(nm);
+        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+            if (p->children.size() < 2) continue;
+            if (p->children[1]->kind != NodeKind::NameRef) continue;
+            deducible_nttp_names.insert(p->children[1]->text);
+        }
+    }
+    if (!type_param_names.empty()) {
+        for (auto nm : deducible_nttp_names) {
+            type_param_names.insert(nm);
+        }
     }
     // No TemplateTypeParam to deduce. Two reasons we still proceed
     // rather than bail: (1) the template may carry NTTPs that the
@@ -611,6 +682,14 @@ bool extract_function_template_shape(
         if (p->children[0]->kind != NodeKind::NameRef) continue;
         out_type_param_names.insert(p->children[0]->text);
     }
+    // NOTE: NTTPs (`template<int N>`) are intentionally NOT added
+    // here. `extract_function_template_shape` feeds the
+    // `is_more_specialized` comparison; including NTTP names there
+    // would make the absorption test treat NameRef-of-NTTP slots as
+    // wild-card-deducible, biasing specialization ordering. The
+    // per-call deduction path (`deduce_template_args` above)
+    // separately collects NTTP names so array-size deduction
+    // (`f(T (&arr)[N])`) works at call time.
     for (const auto& pd : param_list.children) {
         if (pd->kind != NodeKind::ParamDecl) continue;
         if (pd->children.empty()) continue;

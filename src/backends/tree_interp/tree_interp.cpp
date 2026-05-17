@@ -1006,6 +1006,38 @@ Value Interpreter::rvalue(const IrNode& n) {
             return eval_new(n);
         case IrKind::Delete:
             return eval_delete(n);
+        case IrKind::Construct: {
+            // Class-typed brace-init prvalue. Each `n.children[i]` is
+            // the rvalue IR for the i-th own field; the slots are
+            // filled in own-field declaration order and interleaved
+            // with default-init values for any base / vbase
+            // sub-object slots so the final layout matches
+            // `default_value(class)`'s.
+            Value v;
+            v.type = n.type;
+            ValueList fields;
+            Class* cls = n.class_ref;
+            if (!cls) fail(n, "Construct missing class_ref");
+            fields.reserve(cls->fields.size());
+            std::size_t own_pos = 0;
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                const bool is_own = (i < cls->field_origin.size())
+                    && cls->field_origin[i] == cls;
+                if (is_own) {
+                    if (own_pos < n.children.size() && n.children[own_pos]) {
+                        fields.push_back(rvalue(*n.children[own_pos]));
+                    } else {
+                        fields.push_back(default_value(cls->fields[i].type, this));
+                    }
+                    ++own_pos;
+                } else {
+                    fields.push_back(default_subobject_value(
+                        cls->field_origin[i], cls->fields[i].type, this));
+                }
+            }
+            v.payload = std::move(fields);
+            return v;
+        }
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit: ")
                       + std::string(n.placeholder_reason));
