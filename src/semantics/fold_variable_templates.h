@@ -2,6 +2,8 @@
 
 #include "parser/ast.h"
 
+class SymbolTable;
+
 namespace semantics {
 
 // Inline-expand every reference to a variable template into the
@@ -22,6 +24,14 @@ namespace semantics {
 // BEFORE `instantiate_all` so class-template references created by
 // the substitution (`is_class<const B>` etc.) are picked up by the
 // instance materialisation pass.
-void fold_variable_templates(Node& root);
+//
+// `st`: optional SymbolTable. When provided, the value-alias fold
+// (`Cls<args>::value` / `Cls<args>()` shapes) consults
+// `select_specialization` before pulling the body — so partial /
+// explicit specs (`is_const<const T>`, `extent<T[N]>`,
+// `tuple_size<Wrap>`, …) win over the primary's default. Null `st`
+// keeps the legacy primary-only path for dump pipelines that don't
+// construct a SymbolTable.
+void fold_variable_templates(Node& root, const SymbolTable* st = nullptr);
 
 }  // namespace semantics

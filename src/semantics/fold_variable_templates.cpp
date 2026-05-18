@@ -1,7 +1,10 @@
 #include "semantics/fold_variable_templates.h"
 
 #include "parser/ast.h"
+#include "semantics/declaration.h"
+#include "semantics/specialize.h"
 #include "semantics/substitute.h"
+#include "semantics/symbol_table.h"
 
 #include <string_view>
 #include <unordered_map>
@@ -156,6 +159,11 @@ struct TargetMaps {
     std::unordered_map<std::string_view, const Node*> var_templates;
     std::unordered_map<std::string_view, const Node*> value_alias_classes;
     std::unordered_map<std::string_view, const Node*> type_aliases;
+    // Optional SymbolTable handle used by the value-alias fold to
+    // call `select_specialization`. Null disables the spec-picker
+    // step — the fold then collapses through the primary template
+    // directly, as the pre-spec-picker version of this pass did.
+    const SymbolTable* st = nullptr;
 };
 
 // First pass — type_aliases only. The class-template classifier
@@ -303,12 +311,48 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     }
     auto it = maps.value_alias_classes.find(nm);
     if (it == maps.value_alias_classes.end()) return nullptr;
-    const Node* cd = class_decl_from_template(*it->second);
+    const Node* primary_tdecl = it->second;
+    // Default body source = the primary template. With a SymbolTable
+    // in hand, try to find a more-specialised partial / explicit spec
+    // first — this is what makes `is_const<const T>::value` evaluate
+    // to `true` (spec wins) instead of `false` (primary's default).
+    // Lifetime: `spec_match.mapping_storage` owns the NodePtrs that
+    // `spec_mapping` borrows from, so we keep `spec_match` alive
+    // through the `substitute` call below.
+    const Node* body_tdecl = primary_tdecl;
+    SpecMatch spec_match;
+    bool used_spec = false;
+    if (maps.st) {
+        Declaration* primary =
+            maps.st->primary_for_template_decl(primary_tdecl);
+        if (primary && head.children.size() >= 2
+            && head.children[1]
+            && head.children[1]->kind == NodeKind::TemplateArgList) {
+            std::vector<const Node*> requested;
+            for (const auto& c : head.children[1]->children) {
+                requested.push_back(c.get());
+            }
+            spec_match = select_specialization(*maps.st, *primary, requested);
+            if (spec_match.spec && spec_match.spec->ast_node) {
+                body_tdecl = spec_match.spec->ast_node;
+                used_spec = true;
+            }
+        }
+    }
+    const Node* cd = class_decl_from_template(*body_tdecl);
     if (!cd) return nullptr;
     const Node* expr = extract_value_expr(*cd, &maps.type_aliases);
     if (!expr) return nullptr;
     SubstitutionMap mapping;
-    if (!build_mapping(*it->second, head, mapping)) return nullptr;
+    if (used_spec) {
+        // Spec already deduced its own parameter bindings — use those
+        // directly. Pack mapping is ignored here: the value-alias
+        // bodies we recognise (`bool_constant<…>` / `integral_constant<…,V>`)
+        // never reference a parameter pack in the value expression.
+        mapping = std::move(spec_match.spec_mapping);
+    } else {
+        if (!build_mapping(*primary_tdecl, head, mapping)) return nullptr;
+    }
     SubstitutionResult sub = substitute(*expr, mapping);
     if (!sub.ok || !sub.tree) return nullptr;
     sub.tree->start_loc = loc_from.start_loc;
@@ -435,8 +479,9 @@ void rewrite(Node& n, const TargetMaps& maps) {
 
 }  // namespace
 
-void fold_variable_templates(Node& root) {
+void fold_variable_templates(Node& root, const SymbolTable* st) {
     TargetMaps maps;
+    maps.st = st;
     collect_type_aliases(root, maps);
     collect_templates(root, maps);
     if (maps.var_templates.empty() && maps.value_alias_classes.empty()) {

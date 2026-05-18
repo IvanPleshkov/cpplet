@@ -1,0 +1,34 @@
+// Regression test for `select_specialization` integration in
+// `fold_variable_templates`. Each static_assert below evaluates
+// `Trait<T>::value` (or its `_v` alias). Before the fix the value
+// always came from the primary template's body; now the partial /
+// explicit spec wins when its pattern matches the requested args.
+#include <type_traits>
+
+// `is_const` — primary inherits `false_type`, partial spec for
+// `const T` inherits `true_type`.
+static_assert(std::is_const_v<const int>);
+static_assert(std::is_const_v<const char>);
+static_assert(!std::is_const_v<int>);
+
+// `is_volatile` — same shape, `volatile T` partial spec.
+static_assert(std::is_volatile_v<volatile int>);
+static_assert(!std::is_volatile_v<int>);
+
+// `is_array` — primary `false_type`, `T[N]` / `T[]` partial specs
+// return `true_type`. (Also re-routed through `__is_array` intrinsic,
+// so this verifies both paths agree.)
+static_assert(std::is_array_v<int[3]>);
+static_assert(!std::is_array_v<int>);
+
+// `extent` — NTTP-yielding spec picker. Primary returns 0; spec
+// `extent<T[N], 0>` returns `N`. The spec wins because its pattern
+// matches the array shape AND the default `0` dimension argument.
+static_assert(std::extent_v<int[3]> == 3);
+static_assert(std::extent_v<int[7]> == 7);
+// `extent<int>` (the primary, default-arg path) is deferred: trait-
+// fold's `build_mapping` requires arg-count parity with params, so
+// the default `N = 0` isn't yet honoured. Tracked under M1 deferred
+// "default template args in trait-fold".
+
+int main() { return 0; }

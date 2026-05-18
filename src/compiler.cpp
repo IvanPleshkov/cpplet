@@ -787,7 +787,7 @@ int Compiler::dump_instantiations() {
     // var-template body (`__is_class(T)`) — and the class-template
     // references created by the substitution — flow through the same
     // fold and instantiation passes that handle hand-written code.
-    semantics::fold_variable_templates(*root);
+    semantics::fold_variable_templates(*root, &st);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
@@ -895,7 +895,7 @@ int Compiler::dump_instance_symbols() {
     // var-template body (`__is_class(T)`) — and the class-template
     // references created by the substitution — flow through the same
     // fold and instantiation passes that handle hand-written code.
-    semantics::fold_variable_templates(*root);
+    semantics::fold_variable_templates(*root, &st);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
@@ -1006,7 +1006,7 @@ int Compiler::dump_tree_ir() {
     // `is_class<T>::value`, etc.) BEFORE `fold_intrinsics` so any
     // intrinsic calls created by the substitution (`__is_class(T)`
     // in the var-template's body) get folded in the same pass.
-    t("fold_variable_templates", [&] { semantics::fold_variable_templates(*root); });
+    t("fold_variable_templates", [&] { semantics::fold_variable_templates(*root, &st); });
     t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_,
                                                             &registry, &diagnostics_); });
     // C5 second pass — `template for (auto m : nonstatic_data_members_of(^^Cls))`
@@ -1163,7 +1163,7 @@ int Compiler::execute() {
     // var-template body (`__is_class(T)`) — and the class-template
     // references created by the substitution — flow through the same
     // fold and instantiation passes that handle hand-written code.
-    semantics::fold_variable_templates(*root);
+    semantics::fold_variable_templates(*root, &st);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
