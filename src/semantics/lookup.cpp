@@ -182,9 +182,25 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
             for (const Declaration* d : *hit) result.candidates.push_back(d);
             return result;
         }
-        // Step further: must be a single, scope-introducing decl.
-        if (hit->size() != 1 || !(*hit)[0]->introduced_scope) return {};
-        current = (*hit)[0]->introduced_scope;
+        // Step further: pick the next scope-introducing decl.
+        // Re-opened namespaces register one Declaration per re-open
+        // (`namespace std::ranges { … }` appearing twice in a TU
+        // yields two `ranges` Declarations) while sharing a single
+        // `introduced_scope` — the canonical body. Walk all
+        // candidates and accept them as long as every scope-bearer
+        // points at the SAME body; only flag ambiguity when two
+        // distinct bodies appear (a structural conflict).
+        const Scope* next = nullptr;
+        for (const Declaration* d : *hit) {
+            if (!d || !d->introduced_scope) continue;
+            if (next && next != d->introduced_scope) {
+                result.is_ambiguous = true;
+                return result;
+            }
+            next = d->introduced_scope;
+        }
+        if (!next) return {};
+        current = next;
     }
     return result;
 }

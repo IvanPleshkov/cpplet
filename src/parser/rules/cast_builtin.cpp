@@ -23,6 +23,20 @@ public:
         // mis-claimed as a `(auto) operand` cast.
         if (lhs->children[0]->keyword_id == KeywordId::Auto) return {};
         if (!rhs || !is_expr_kind(rhs->kind)) return {};
+        // `sizeof (T) <op> ...` / `alignof (T) <op> ...` — the
+        // ParenGroup belongs to the sizeof/alignof operand, not a
+        // C-style cast. Defer so the sizeof rule claims `(T)` as
+        // its argument first. Without this guard, `sizeof(int) + 1`
+        // got eaten as `sizeof((int)+1)` (cast applied to `+1`),
+        // which then failed in IR with "sizeof: type unresolved"
+        // because the cast result isn't a recognised type.
+        if (i > 0) {
+            const Node* before = peek(p, i, -1);
+            if (is_kw(before, KeywordId::Sizeof)
+                || is_kw(before, KeywordId::Alignof)) {
+                return {};
+            }
+        }
 
         auto rep = fresh(NodeKind::CastExpr, *lhs, *rhs);
         rep->children.push_back(std::move(p.children[i]->children[0]));

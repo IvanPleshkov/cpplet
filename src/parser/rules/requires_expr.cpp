@@ -23,7 +23,33 @@ public:
         std::size_t cur = i + 1;
         const Node* maybe_pg = peek(p, cur);
         bool has_params = false;
-        if (maybe_pg && maybe_pg->kind == NodeKind::ParenGroup) {
+        // `ParenGroup` is the canonical shape for a requires-expr's
+        // optional `(params)`. A `ParenExpr` arises when the
+        // single-param contents `T& t` folded through binary-op
+        // (`T & t`); accept it too — but only in unambiguous
+        // requires-expression position. In a trailing-requires
+        // clause on a function / lambda (`auto f(...) requires
+        // EXPR { body }`), the `requires` keyword is preceded by
+        // the function's parameter list (a `ParamList` / closing
+        // ParenGroup); the EXPR there could also be a ParenExpr
+        // and a `{ body }` would follow, but those Blocks belong
+        // to the function body, not to the requires expression.
+        // Defer in that case so the trailing-requires rule (which
+        // pairs `requires EXPR` with the surrounding func declarator)
+        // gets the first crack.
+        bool trailing_clause_context = false;
+        if (i > 0) {
+            const Node* before = peek(p, i, -1);
+            if (before
+                && (before->kind == NodeKind::ParamList
+                     || before->kind == NodeKind::ParenGroup)) {
+                trailing_clause_context = true;
+            }
+        }
+        if (maybe_pg
+            && (maybe_pg->kind == NodeKind::ParenGroup
+                 || (maybe_pg->kind == NodeKind::ParenExpr
+                      && !trailing_clause_context))) {
             has_params = true;
             ++cur;
         }

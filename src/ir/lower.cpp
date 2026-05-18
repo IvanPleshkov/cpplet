@@ -2474,8 +2474,35 @@ private:
                 if (n.kind == NodeKind::SizeofType) {
                     operand_type = lower_type(*n.children[0]);
                 } else {
-                    IrNodePtr operand_ir = lower_expr(*n.children[0]);
-                    if (operand_ir) operand_type = operand_ir->type;
+                    // Parser ambiguity: `sizeof(Empty)` produces
+                    // SizeofExpr(NameRef Empty) because `(Empty)`
+                    // first folds into a ParenExpr (single expr),
+                    // even when `Empty` resolves to a Type. Detect
+                    // that case here — when the operand is a
+                    // NameRef / QualifiedName whose `resolved_decl`
+                    // names a `DeclKind::Type` / `TypeAlias` — and
+                    // re-route through `lower_type` instead of
+                    // failing the expr lowering on a type name.
+                    const Node& op = *n.children[0];
+                    auto type_decl_of = [](const Node& nm) -> const Declaration* {
+                        const Declaration* d = nm.resolved_decl;
+                        if (!d && nm.kind == NodeKind::QualifiedName
+                            && !nm.children.empty()
+                            && nm.children.back()) {
+                            d = nm.children.back()->resolved_decl;
+                        }
+                        return d;
+                    };
+                    if ((op.kind == NodeKind::NameRef
+                          || op.kind == NodeKind::QualifiedName)
+                        && type_decl_of(op)
+                        && (type_decl_of(op)->kind == DeclKind::Type
+                             || type_decl_of(op)->kind == DeclKind::TypeAlias)) {
+                        operand_type = lower_type(op);
+                    } else {
+                        IrNodePtr operand_ir = lower_expr(op);
+                        if (operand_ir) operand_type = operand_ir->type;
+                    }
                 }
                 if (!operand_type) return placeholder(n, "sizeof: type unresolved");
                 std::int64_t bytes = sizeof_of_type(operand_type);

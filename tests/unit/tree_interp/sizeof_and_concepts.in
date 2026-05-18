@@ -1,0 +1,55 @@
+// Cluster of fixes for the std-header trait + concept pipeline.
+//
+//   * Parser: `(int)+1` after `sizeof` used to fold into
+//     `CastExpr(int, +1)` because `cast-builtin` saw a
+//     ParenGroup{BuiltinType}+UnaryOp pair. `sizeof(int)+1` then
+//     became `sizeof((int)+1)` which IR rejected as a type that
+//     can't be sized. Cast-builtin now defers when the preceding
+//     token is `sizeof` / `alignof`.
+//
+//   * IR: `sizeof(NameOfClass)` parsed as `SizeofExpr(NameRef)` —
+//     the parens already collapsed to a ParenExpr at sizeof-rule
+//     time, so the expr form is what we get. lower_expr now
+//     detects when the operand is a NameRef / QualifiedName naming
+//     a Type / TypeAlias declaration and routes through
+//     `lower_type`.
+//
+//   * Parser: requires-expression's `(params)` slot accepts a
+//     `ParenExpr` (e.g. `(T& t)` whose contents folded through
+//     binary-op to a single expression) in addition to the
+//     canonical `ParenGroup`. A leading-context guard keeps the
+//     extension from claiming the `EXPR` of a trailing-requires
+//     clause on a function / lambda.
+//
+//   * Semantics: multi-component lookup (`std::ranges::range`) used
+//     to bail when an intermediate component had multiple
+//     candidates — re-opened namespaces register one Declaration
+//     per re-open while sharing a single body scope. Lookup now
+//     accepts the case as long as every candidate points at the
+//     same `introduced_scope`.
+
+struct Empty {};
+struct WithInt { int i; Empty e; };
+
+static_assert(sizeof(Empty) >= 1);
+static_assert(sizeof(WithInt) >= sizeof(int) + 1);
+static_assert(sizeof(int) + 1 == 5);
+static_assert(sizeof(int) * 2 == 8);
+
+namespace n::m {
+    template<class T> concept Trivial = requires(T& t) { t; };
+}
+
+// Re-open `n::m` to verify the multi-component lookup tolerates
+// the extra Declaration entry on `m`.
+namespace n::m {
+    template<class T> concept AnotherTrivial = true;
+}
+
+struct A {};
+
+static_assert(n::m::Trivial<A>);
+static_assert(n::m::Trivial<int>);
+static_assert(n::m::AnotherTrivial<A>);
+
+int main() { return 0; }
