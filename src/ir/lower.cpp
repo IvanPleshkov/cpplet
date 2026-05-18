@@ -2948,12 +2948,32 @@ private:
                 if (!n.children.empty()) {
                     const Node& head = *n.children[0];
                     const Declaration* concept_decl = nullptr;
-                    // Build the lookup path from the head's NameRef
-                    // or QualifiedName components.
+                    // Pinned `resolved_decl` on the head wins —
+                    // covers the case where a concept-id was
+                    // substituted into expression position from a
+                    // different namespace (e.g. trait-fold inlines
+                    // `__has<T>` from `std::memory` into a user-scope
+                    // static_assert; an unqualified lookup from the
+                    // use site wouldn't reach the std-internal
+                    // concept).
+                    if (head.resolved_decl
+                        && head.resolved_decl->kind == DeclKind::Concept) {
+                        concept_decl = head.resolved_decl;
+                    } else if (head.kind == NodeKind::QualifiedName
+                               && !head.children.empty()
+                               && head.children.back()
+                               && head.children.back()->resolved_decl
+                               && head.children.back()->resolved_decl->kind
+                                       == DeclKind::Concept) {
+                        concept_decl = head.children.back()->resolved_decl;
+                    }
+                    // Fallback: build the lookup path from the head's
+                    // NameRef or QualifiedName components.
                     std::vector<std::string_view> path;
-                    if (head.kind == NodeKind::NameRef) {
+                    if (!concept_decl && head.kind == NodeKind::NameRef) {
                         path.push_back(head.text);
-                    } else if (head.kind == NodeKind::QualifiedName) {
+                    } else if (!concept_decl
+                               && head.kind == NodeKind::QualifiedName) {
                         for (const auto& c : head.children) {
                             if (!c || c->kind != NodeKind::NameRef) {
                                 path.clear(); break;
@@ -2961,7 +2981,7 @@ private:
                             path.push_back(c->text);
                         }
                     }
-                    if (!path.empty()) {
+                    if (!concept_decl && !path.empty()) {
                         LookupRequest req;
                         req.path = std::move(path);
                         req.from_scope =

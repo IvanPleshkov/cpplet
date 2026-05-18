@@ -114,8 +114,18 @@ struct allocator_arg_t { explicit allocator_arg_t() = default; };
 inline constexpr allocator_arg_t allocator_arg{};
 
 // https://en.cppreference.com/w/cpp/memory/uses_allocator
+// Standard semantics ([allocator.uses.trait]): `uses_allocator<T, A>`
+// derives from `true_type` iff `T::allocator_type` exists and `A`
+// is convertible to it. cpplet evaluates the existence check via
+// a concept (gated by SFINAE so it never instantiates on a type
+// that lacks the member); the convertibility check is left to user-
+// provided partial specialisations for now (the full chain requires
+// constraint-evaluated partial-spec selection which is a larger
+// piece of work).
+template<class T> concept __uses_allocator_has =
+    requires { typename T::allocator_type; };
 template<class T, class Alloc>
-struct uses_allocator : false_type {};
+struct uses_allocator : bool_constant<__uses_allocator_has<T>> {};
 template<class T, class Alloc>
 constexpr bool uses_allocator_v = uses_allocator<T, Alloc>::value;
 

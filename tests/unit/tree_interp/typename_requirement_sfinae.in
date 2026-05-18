@@ -1,0 +1,52 @@
+// Regression test for T10 — SFINAE on `typename T::name` inside a
+// `requires` body. The constraint evaluator now verifies that the
+// trailing name names a member TYPE of the resolved base class.
+// Previously the structural substitute succeeded for any `T::name`
+// (producing a well-shaped QualifiedName), so concepts like
+// `__has_alloc_type<T>` evaluated to `true` for every T.
+#include <memory>
+
+template<class T> concept has_value_type = requires { typename T::value_type; };
+template<class T> concept has_iterator = requires { typename T::iterator; };
+
+struct WithVT { using value_type = int; };
+struct WithIter { using iterator = int*; };
+struct WithBoth { using value_type = char; using iterator = char*; };
+struct WithNeither { int x; };
+
+// Direct typename-requirement concept evaluation.
+static_assert(has_value_type<WithVT>);
+static_assert(has_value_type<WithBoth>);
+static_assert(!has_value_type<WithIter>);   // no value_type
+static_assert(!has_value_type<WithNeither>);
+static_assert(!has_value_type<int>);
+static_assert(!has_value_type<int*>);
+
+static_assert(has_iterator<WithIter>);
+static_assert(has_iterator<WithBoth>);
+static_assert(!has_iterator<WithVT>);
+static_assert(!has_iterator<int>);
+
+// Templated class — `value_type` deduces via the template parameter.
+template<class U>
+struct holder { using value_type = U; };
+
+static_assert(has_value_type<holder<int>>);
+static_assert(has_value_type<holder<double>>);
+
+// `std::uses_allocator_v<T, Alloc>` — exercises the full chain:
+//   var-template `uses_allocator_v` → class template `uses_allocator`
+//   → primary's `bool_constant<__uses_allocator_has<T>>` value-alias
+//   → concept `__uses_allocator_has` evaluated against substituted T.
+// Pinned `resolved_decl` on the concept-id survives substitute (per
+// the Variable/Concept propagation in substitute.cpp); the IR lowerer
+// uses the pin instead of an unqualified text lookup that would miss
+// the std-internal concept from user-scope.
+struct HasAllocType { using allocator_type = int*; };
+struct NoAllocType { int x; };
+
+static_assert(std::uses_allocator_v<HasAllocType, int*>);
+static_assert(!std::uses_allocator_v<NoAllocType, int*>);
+static_assert(!std::uses_allocator_v<int, int*>);
+
+int main() { return 0; }

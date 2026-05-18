@@ -777,10 +777,14 @@ ConstraintResult eval_requires_expr(const Node& re,
         const Node* c = body.children[i].get();
 
         // `typename Type;` — type requirement. Substitute the type
-        // expression; require both `ok` and a Type-shaped result. The
-        // is-type-shape check guards against a template parameter
-        // resolving to a non-type slot (e.g. `T::value_type` where T
-        // is a function template).
+        // expression; require both `ok` and a Type-shaped result, and
+        // — when the type names a qualified member (`T::name`) —
+        // confirm that the resolved base class actually has a member
+        // type of that name. Without the membership check, traits
+        // like `uses_allocator<T, A>` (defined via `requires { typename
+        // T::allocator_type; }`) silently accept any T, since the
+        // structural substitution always produces a well-shaped
+        // QualifiedName regardless of whether the inner name exists.
         if (c->kind == NodeKind::TokenKw
             && c->keyword_id == KeywordId::Typename) {
             ++i;
@@ -793,6 +797,82 @@ ConstraintResult eval_requires_expr(const Node& re,
                 if (!sub.ok || !sub.tree
                     || !is_type_shaped(sub.tree->kind)) {
                     return {false, next};
+                }
+                // Member-type existence check for `T::name` shape.
+                // Peel through cv / ref to land on the base class
+                // type, then look up the trailing name in the
+                // class's `introduced_scope`. Falls through (permissive)
+                // when the base isn't a recognised class — e.g. a
+                // dependent / template-id receiver whose scope we
+                // can't yet introspect.
+                if (sub.tree->kind == NodeKind::QualifiedName
+                    && sub.tree->children.size() >= 2
+                    && sub.tree->children.back()
+                    && sub.tree->children.back()->kind == NodeKind::NameRef) {
+                    const Node* base = sub.tree->children[0].get();
+                    const Node* leaf = sub.tree->children.back().get();
+                    if (base && base->kind == NodeKind::TemplateId
+                        && !base->children.empty()
+                        && base->children[0]) {
+                        base = base->children[0].get();
+                    }
+                    if (base
+                        && (base->kind == NodeKind::NameRef
+                             || base->kind == NodeKind::QualifiedName)
+                        && leaf && !leaf->text.empty()) {
+                        const Declaration* cls = base->resolved_decl;
+                        if (!cls
+                            && base->kind == NodeKind::QualifiedName
+                            && !base->children.empty()
+                            && base->children.back()) {
+                            cls = base->children.back()->resolved_decl;
+                        }
+                        if (!cls && base->kind == NodeKind::NameRef
+                            && eval_scope) {
+                            LookupRequest req;
+                            req.path = {base->text};
+                            req.from_scope = const_cast<Scope*>(eval_scope);
+                            req.kind = LookupKind::Ordinary;
+                            LookupResult res = lookup(st, req);
+                            if (res.found_any() && !res.is_ambiguous
+                                && res.candidates.size() == 1) {
+                                cls = res.candidates.front();
+                            }
+                        }
+                        if (cls && cls->kind == DeclKind::Type
+                            && cls->introduced_scope) {
+                            const Scope* member_scope =
+                                cls->introduced_scope;
+                            if (member_scope->kind
+                                    == ScopeKind::TemplateParams) {
+                                for (Scope* sc : member_scope->children) {
+                                    if (sc && sc->kind == ScopeKind::Class) {
+                                        member_scope = sc;
+                                        break;
+                                    }
+                                }
+                            }
+                            const auto* hit =
+                                member_scope->find_direct(leaf->text);
+                            if (!hit || hit->empty()) {
+                                return {false, next};
+                            }
+                            // Confirm the hit is a type-introducing
+                            // declaration (typedef / using / nested
+                            // class) — a Variable / Function with the
+                            // same name wouldn't satisfy a typename-
+                            // requirement.
+                            bool any_type = false;
+                            for (const Declaration* d : *hit) {
+                                if (d && (d->kind == DeclKind::Type
+                                          || d->kind == DeclKind::TypeAlias)) {
+                                    any_type = true;
+                                    break;
+                                }
+                            }
+                            if (!any_type) return {false, next};
+                        }
+                    }
                 }
             }
             ++i;
