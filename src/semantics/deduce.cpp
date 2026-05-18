@@ -492,7 +492,19 @@ bool deduce_pattern(const Node& pattern,
             mapping[pattern.text] = owned_storage.back().get();
             return true;
         }
-        return types_equal(*it->second, arg);
+        // Strict partial-spec deduction (`select_specialization`) keeps
+        // the literal-equality check because the picker compares spec
+        // arg-shape against spec arg-shape — implicit conversions
+        // don't apply. The regular function-call path (where the
+        // mapping may have been pre-seeded by explicit template args
+        // like `f<long>(7)`) is more permissive: a `long` binding can
+        // legally accept an `int` arg, with the conversion-rank phase
+        // doing the actual compatibility check on the param type. So
+        // we leave the binding in place and return true here.
+        if (strict_partial_spec) {
+            return types_equal(*it->second, arg);
+        }
+        return true;
     }
 
     // T* — arg must also be a PointerType (or an ArrayType that
@@ -798,7 +810,21 @@ bool deduce_template_args(const Node& template_decl,
     const std::size_t tail_count = (pack_param_idx == SIZE_MAX)
         ? 0 : (param_decls.size() - pack_param_idx - 1);
     if (pack_param_idx == SIZE_MAX) {
-        if (param_decls.size() != call_args.children.size()) return false;
+        // Trailing defaulted params (`T f(A, B, C = C{})`) let the
+        // caller pass fewer args than the template declares. Per
+        // [temp.deduct.call]/4 deduction operates only on the supplied
+        // arg/param pairs — the trailing default-init params don't
+        // participate in deduction at all.
+        std::size_t trailing_defaults = 0;
+        for (auto it = param_decls.rbegin(); it != param_decls.rend(); ++it) {
+            if ((*it)->children.size() >= 3) ++trailing_defaults;
+            else break;
+        }
+        const std::size_t min_args = param_decls.size() - trailing_defaults;
+        if (call_args.children.size() < min_args
+            || call_args.children.size() > param_decls.size()) {
+            return false;
+        }
     } else {
         if (call_args.children.size() < head_count + tail_count) return false;
     }
@@ -844,8 +870,13 @@ bool deduce_template_args(const Node& template_decl,
     if (type_param_names.empty()) return true;
 
     // Head-position deduction: params [0, head_count) vs args
-    // [0, head_count).
-    for (std::size_t i = 0; i < head_count; ++i) {
+    // [0, head_count). When the caller supplied fewer args than there
+    // are head params (trailing-defaults path), only deduce on the
+    // overlap; the missing positions don't participate per
+    // [temp.deduct.call]/4.
+    const std::size_t deduce_head =
+        std::min(head_count, call_args.children.size());
+    for (std::size_t i = 0; i < deduce_head; ++i) {
         const Node& pd = *param_decls[i];
         if (pd.children.empty()) continue;
         const Node& param_type = *pd.children[0];
@@ -902,6 +933,32 @@ bool deduce_template_args(const Node& template_decl,
         }
     }
 
+    // Default-template-arg fallback per [temp.param]/14: a template
+    // parameter with a default can be left unbound by both explicit
+    // template args and deduction, in which case the default supplies
+    // the value. Walk the template's parameter list and, for any name
+    // still missing from `out_mapping`, plug in the param's default
+    // child if it has one. Done before the "must be covered" check so
+    // `f(1, 2)` against `template<class A, class B, class C = D>` can
+    // ride a default `C = D` without the caller spelling it out.
+    for (const auto& p : params.children) {
+        if (!p) continue;
+        const Node* name_node = nullptr;
+        const Node* default_node = nullptr;
+        if (p->kind == NodeKind::TemplateTypeParam) {
+            if (p->children.empty()) continue;
+            name_node = p->children[0].get();
+            if (p->children.size() >= 2) default_node = p->children[1].get();
+        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+            if (p->children.size() < 2) continue;
+            name_node = p->children[1].get();
+            if (p->children.size() >= 3) default_node = p->children[2].get();
+        }
+        if (!name_node || name_node->kind != NodeKind::NameRef) continue;
+        if (out_mapping.count(name_node->text)) continue;
+        if (!default_node) continue;
+        out_mapping[name_node->text] = default_node;
+    }
     // All non-pack type params must be covered. Pack params may be
     // empty (zero-arg pack expansion is legal C++).
     for (std::string_view nm : type_param_names) {

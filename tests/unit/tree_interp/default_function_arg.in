@@ -1,0 +1,48 @@
+// Default function argument values: `T f(T x = init)` semantics. Two
+// coupled gaps in cpplet that fall out as soon as a default init is a
+// non-literal expression like `sq(3)` or `T{}`:
+//
+//   * `param-list` requires its slot loop to consume the FULL physical
+//     children width of its ParenGroup parent. After other rules fire
+//     inside the same ParenGroup (`func-call` collapsing the inner
+//     `sq(3)` into a CallExpr, leaving 3-4 tombstones at the tail),
+//     `consume != p.children.size()` was strictly literal — the rule
+//     refused to fold and `binary-op` then claimed `Name = Init` as a
+//     plain assignment. Fix: tolerate trailing tombstones at the tail
+//     position, only refuse on ALIVE leftovers.
+//
+//   * `pick_best` rejected candidates with `pc != n_args` outright,
+//     so the call `sq()` was unresolvable even though the only param
+//     carries a default. Mirroring the standard, we now compute a
+//     `pc_min` (count of non-defaulted params) and accept any
+//     `[pc_min, pc]` arg-count window. `lower_call_args` extends the
+//     IR Call's child list by lowering each missing trailing param's
+//     init expression in declaration order.
+
+constexpr int sq(int x = 7) { return x * x; }
+static_assert(sq() == 49);
+static_assert(sq(3) == 9);
+
+constexpr int sum(int a, int b = 10) { return a + b; }
+static_assert(sum(5) == 15);
+static_assert(sum(5, 6) == 11);
+
+constexpr int sub(int a = 100, int b = 1) { return a - b; }
+static_assert(sub() == 99);
+static_assert(sub(5) == 4);
+static_assert(sub(5, 2) == 3);
+
+// Non-literal default — exercises the `func-call`-leaves-tombstones
+// path that the param-list fix targets.
+constexpr int inc(int x = 1 + 2) { return x + 1; }
+static_assert(inc() == 4);
+
+// Class-typed default — `T x = T{}` style. Requires the parser to
+// recognise the brace-init after `=` AND the param-list rule to
+// tolerate the tombstone tail left by `brace-construct-expr`.
+struct Cfg { int v; };
+constexpr int read_cfg(Cfg c = Cfg{42}) { return c.v; }
+static_assert(read_cfg() == 42);
+static_assert(read_cfg(Cfg{7}) == 7);
+
+int main() { return 0; }

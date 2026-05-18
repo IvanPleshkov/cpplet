@@ -1,0 +1,58 @@
+// Default template argument for function templates: `template<class
+// A, class B = D> f(...)` allows a call that omits the trailing
+// template arg(s) to use the declared default. Two independent paths
+// into `deduce_template_args` needed handling:
+//
+//   * Tail "must be covered" loop: every named template type-param
+//     not bound by explicit args nor by deduction was treated as a
+//     hard failure. We now fall back to the param's default child
+//     (TemplateTypeParam.children[1] for type-params, NTTP layout
+//     for non-type) before declaring incompat. Mirrors the variable-
+//     template `build_mapping` default fallback already in place for
+//     `extent<int>`-style aliases.
+//
+//   * Arity check: deduce previously demanded
+//     `param_decls.size() == call_args.size()`. With a default for
+//     the trailing function param the caller is allowed to pass
+//     fewer args; the missing position doesn't participate in
+//     deduction at all. The picker (`pick_best` /
+//     `rank_template_candidate`) tracks a `pc_min` from defaulted-
+//     tail params and accepts the shorter window.
+
+// Single default-template-param: caller omits `U`, defaulted `int`
+// picks up.
+template<class T, class U = int>
+constexpr int pick_default_u(T t) {
+    U u = 100;
+    return static_cast<int>(t) + u;
+}
+
+static_assert(pick_default_u(5) == 105);
+static_assert(pick_default_u<long>(7) == 107);
+static_assert(pick_default_u<int, int>(3) == 103);
+
+// Default that depends on an earlier template param. The default
+// expression is just plugged into the mapping as a NameRef; substitution
+// resolves it to the already-bound `T`.
+template<class T, class U = T>
+constexpr int add_same(T a, U b) {
+    return static_cast<int>(a) + static_cast<int>(b);
+}
+
+static_assert(add_same(10, 20) == 30);     // U deduced from b
+static_assert(add_same<int>(1, 2) == 3);   // T explicit; U deduced
+static_assert(add_same<int, long>(4, 5) == 9);
+
+// Mixed: default template arg AND default function arg in one decl.
+// Exercises both the deduce.cpp default-arg fill AND the
+// lower_call_args trailing-default fill at the same time.
+template<class T, class U = int>
+constexpr int sum_default(T a, U b = 42) {
+    return static_cast<int>(a) + static_cast<int>(b);
+}
+
+static_assert(sum_default(1) == 43);              // T=int (deduced), U=int (default), b=42
+static_assert(sum_default(1, 9) == 10);           // U=int (deduced), b=9
+static_assert(sum_default<int, int>(2) == 44);    // both explicit, b defaults
+
+int main() { return 0; }

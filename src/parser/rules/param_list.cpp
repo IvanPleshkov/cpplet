@@ -171,8 +171,21 @@ public:
             variadic = true;
             ++j;
         }
+        // Refuse if the parent has trailing alive children we didn't
+        // consume — that means the rule's slot-detection bailed before
+        // covering the full param list, so the result would be a
+        // partial fold. Trailing tombstones (nulls) are fine; they're
+        // erased remnants from a previous firing inside this same
+        // ParenGroup (e.g. `func-call` collapsing the inner `sq(...)`
+        // of a `T x = sq(3)` default-argument leaves nulls past the
+        // freshly-formed CallExpr). Without this loop the rule used
+        // to require `consume == children.size()` literally, which
+        // mis-rejected the common "tombstoned tail" shape and let
+        // `binary-op` claim the `Name = Init` chunk first.
         const std::size_t consume = j;
-        if (consume != p.children.size()) return {};
+        for (std::size_t k = consume; k < p.children.size(); ++k) {
+            if (p.children[k]) return {};
+        }
 
         auto list = fresh(NodeKind::ParamList,
                           *p.children.front(),

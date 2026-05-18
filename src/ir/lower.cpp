@@ -4202,6 +4202,48 @@ private:
             }
             ++i;
         }
+        // Fill in trailing default arguments: the picker has already
+        // accepted this candidate with `n_args < pc` because every
+        // missing param carries a default initializer. Find each
+        // missing param's ParamDecl in the callee's AST and lower its
+        // init slot in place. Without this the IR Call would be
+        // under-arity and bind a stale slot inside the callee frame.
+        if (!callee || !callee->ast_back) return;
+        const Node& fn_ast = *callee->ast_back;
+        if (fn_ast.kind != NodeKind::FuncDef
+            && fn_ast.kind != NodeKind::FuncDecl) return;
+        if (fn_ast.children.size() < 3) return;
+        const Node& pl = *fn_ast.children[2];
+        if (pl.kind != NodeKind::ParamList) return;
+        std::vector<const Node*> param_decls;
+        for (const auto& c : pl.children) {
+            if (c && c->kind == NodeKind::ParamDecl) {
+                param_decls.push_back(c.get());
+            }
+        }
+        const std::size_t supplied = i;
+        for (std::size_t k = supplied; k < param_decls.size(); ++k) {
+            const Node* pd = param_decls[k];
+            if (!pd || pd->children.size() < 3 || !pd->children[2]) return;
+            const Node& init_ast = *pd->children[2];
+            const std::size_t pidx = param_base + k;
+            TypePtr ref_type = nullptr;
+            if (pidx < callee->params.size()) {
+                const Variable* p = callee->params[pidx].get();
+                if (p && p->type
+                    && p->type->kind == TypeKind::Reference) {
+                    ref_type = p->type;
+                }
+            }
+            auto lowered = lower_expr(init_ast);
+            if (!lowered) return;
+            if (ref_type) {
+                call_out.children.push_back(
+                    bind_ref(std::move(lowered), ref_type, init_ast));
+            } else {
+                call_out.children.push_back(to_rvalue(std::move(lowered)));
+            }
+        }
     }
 
     // =========================================================================

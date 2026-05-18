@@ -76,6 +76,35 @@ int param_count(const Declaration& decl) {
     return count;
 }
 
+// Minimum number of arguments a caller must supply: total params minus
+// the count of trailing params that carry a default initializer
+// (`int x = 7` shape, parsed by `param-list` into a 3-child ParamDecl
+// `(Type, Name, Init)`). Per [dcl.fct.default]/4 defaults are
+// well-formed only at the tail of the parameter list, so we walk from
+// the back and count consecutive defaulted params until we hit a non-
+// defaulted one. Returns -1 on shape failure (matches `param_count`).
+int param_count_min(const Declaration& decl) {
+    if (!decl.ast_node) return -1;
+    const Node& d = *decl.ast_node;
+    if (d.kind != NodeKind::FuncDef && d.kind != NodeKind::FuncDecl) return -1;
+    if (d.children.size() < 3) return -1;
+    const Node& pl = *d.children[2];
+    if (pl.kind != NodeKind::ParamList) return -1;
+    std::vector<const Node*> params;
+    for (const auto& c : pl.children) {
+        if (c->kind == NodeKind::ParamDecl) params.push_back(c.get());
+    }
+    int trailing_defaults = 0;
+    for (auto it = params.rbegin(); it != params.rend(); ++it) {
+        if ((*it)->children.size() >= 3) {
+            ++trailing_defaults;
+        } else {
+            break;
+        }
+    }
+    return static_cast<int>(params.size()) - trailing_defaults;
+}
+
 // Yield the i-th ParamDecl's declared type slot. Returns nullptr on
 // shape mismatch.
 const Node* param_type_at(const Declaration& decl, int i) {
@@ -851,7 +880,20 @@ int rank_template_candidate(const Declaration& cand,
     const std::size_t tail_count =
         (pack_idx == SIZE_MAX) ? 0 : (param_decls.size() - pack_idx - 1);
     if (pack_idx == SIZE_MAX) {
-        if (param_decls.size() != args.size()) return kRankIncompat;
+        // Trailing defaulted params let the caller pass fewer args than
+        // the template declares — same rule as for concrete candidates
+        // in `pick_best`. Count contiguous trailing ParamDecls that
+        // carry an `Init` slot (3-child shape) and accept any arg count
+        // in `[size - trailing_defaults, size]`.
+        std::size_t trailing_defaults = 0;
+        for (auto it = param_decls.rbegin(); it != param_decls.rend(); ++it) {
+            if ((*it)->children.size() >= 3) ++trailing_defaults;
+            else break;
+        }
+        const std::size_t min_args = param_decls.size() - trailing_defaults;
+        if (args.size() < min_args || args.size() > param_decls.size()) {
+            return kRankIncompat;
+        }
     } else {
         if (args.size() < head_count + tail_count) return kRankIncompat;
     }
@@ -877,7 +919,12 @@ int rank_template_candidate(const Declaration& cand,
         return r;
     };
 
-    for (std::size_t i = 0; i < head_count; ++i) {
+    // For shorter-than-declared (defaulted-tail) calls, only rank the
+    // supplied positions; the trailing defaults add zero cost.
+    const std::size_t ranked_count = (pack_idx == SIZE_MAX)
+        ? std::min(head_count, args.size())
+        : head_count;
+    for (std::size_t i = 0; i < ranked_count; ++i) {
         int r = rank_pos(i, i);
         if (r == kRankIncompat) return kRankIncompat;
         total += r;
@@ -1010,6 +1057,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         }
         const int pc = param_count(*d);
         if (pc < 0) continue;
+        const int pc_min = param_count_min(*d);
         const std::size_t pack_pos = pack_position(*d);
         const bool variadic = (pack_pos != SIZE_MAX);
         if (variadic) {
@@ -1017,7 +1065,12 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             // pack). The pack absorbs the remaining 0+ args.
             if (n_args < pc - 1) continue;
         } else {
-            if (pc != n_args) continue;
+            // Standard call shape: at least the non-defaulted params
+            // must be provided; the rest fill in from their default
+            // initializers at the call site. `lower_call_args` re-
+            // attaches the defaulted init exprs in declaration order
+            // for any trailing positions the caller omitted.
+            if (n_args < pc_min || n_args > pc) continue;
         }
         if (d->is_template) {
             SubstitutionMap mapping;
