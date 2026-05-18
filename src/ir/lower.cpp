@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
 #include "parser/ast.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
@@ -1216,17 +1217,102 @@ private:
     // Type lowering
     // =========================================================================
 
+    // Compute the byte size of an IR type for `sizeof` / `alignof`
+    // folding. Returns -1 when the type's layout isn't computable
+    // (incomplete struct, function type, void). Sizes:
+    //   * Bool       — 1 byte.
+    //   * Int/Float  — `bits / 8` (rounded up).
+    //   * Pointer/   — cpplet's pointer width is 64-bit on every
+    //     Reference    target the tree-interp emulates.
+    //   * Array      — elem size × elem count.
+    //   * Struct     — sum of (best-effort layout-aware) field
+    //     sizes. cpplet's IR doesn't yet model padding; for
+    //     `sizeof(T) >= N` probes the underestimate is fine. A
+    //     true layout pass can refine this later.
+    std::int64_t sizeof_of_type(TypePtr t) const {
+        if (!t) return -1;
+        switch (t->kind) {
+            case TypeKind::Void:      return -1;
+            case TypeKind::Bool:      return 1;
+            case TypeKind::Int:       return (t->int_.bits + 7) / 8;
+            case TypeKind::Float:     return (t->float_.bits + 7) / 8;
+            case TypeKind::Pointer:
+            case TypeKind::Reference: return 8;
+            case TypeKind::Array: {
+                if (!t->array.elem) return -1;
+                std::int64_t elem = sizeof_of_type(t->array.elem);
+                if (elem < 0) return -1;
+                return elem * static_cast<std::int64_t>(t->array.size);
+            }
+            case TypeKind::Struct: {
+                if (!t->class_def) return -1;
+                std::int64_t total = 0;
+                for (const auto& f : t->class_def->fields) {
+                    std::int64_t fs = sizeof_of_type(f.type);
+                    if (fs < 0) return -1;
+                    total += fs;
+                }
+                return total > 0 ? total : 1;
+            }
+            case TypeKind::Function:  return 8;  // fn-ptr-sized
+        }
+        return -1;
+    }
+
     TypePtr lower_type(const Node& t) {
         auto& a = module_->types;
         switch (t.kind) {
-            case NodeKind::BuiltinType:
+            case NodeKind::BuiltinType: {
+                const bool is_unsigned =
+                    (t.type_modifiers & kTypeModUnsigned) != 0;
+                const bool is_short =
+                    (t.type_modifiers & kTypeModShort) != 0;
+                const bool is_long =
+                    (t.type_modifiers & kTypeModLong) != 0;
+                const bool is_longlong =
+                    (t.type_modifiers & kTypeModLongLong) != 0;
                 switch (t.keyword_id) {
                     case KeywordId::Void:    return a.void_t();
                     case KeywordId::Bool:    return a.bool_t();
-                    case KeywordId::Int:     return a.int_t(32, true);
-                    case KeywordId::Char:    return a.int_t(8, true);
-                    case KeywordId::Float:   return a.float_t(32);
-                    case KeywordId::Double:  return a.float_t(64);
+                    case KeywordId::Int: {
+                        // C++ integer width hierarchy: `short int`/`short`
+                        // is 16-bit, plain `int` is 32-bit, `long int`
+                        // and `long long int` are 64-bit. Plain `signed`/
+                        // `unsigned` defaults to 32-bit. Sign comes from
+                        // the explicit modifier (signed default).
+                        std::uint8_t bits = 32;
+                        if (is_short) bits = 16;
+                        else if (is_longlong || is_long) bits = 64;
+                        return a.int_t(bits, !is_unsigned);
+                    }
+                    case KeywordId::Short:
+                        return a.int_t(16, !is_unsigned);
+                    case KeywordId::Long:
+                        return a.int_t(64, !is_unsigned);
+                    case KeywordId::Char: {
+                        // `char` is implementation-defined signed/unsigned;
+                        // cpplet treats plain `char` as signed (matches the
+                        // common Linux/macOS x86_64 ABI). `unsigned char` /
+                        // `signed char` honor the modifier explicitly.
+                        const bool sgn =
+                            !is_unsigned;
+                        return a.int_t(8, sgn);
+                    }
+                    case KeywordId::Char8T:  return a.int_t(8, false);
+                    case KeywordId::Char16T: return a.int_t(16, false);
+                    case KeywordId::Char32T: return a.int_t(32, false);
+                    case KeywordId::WCharT:  return a.int_t(32, true);
+                    case KeywordId::Float: {
+                        // `long double` carries `KeywordId::Float` plus
+                        // kTypeModLong (cpplet's parser folds it that way),
+                        // mapped to 80-bit (x86) but we use 128 for cpplet.
+                        if (is_long) return a.float_t(128);
+                        return a.float_t(32);
+                    }
+                    case KeywordId::Double: {
+                        if (is_long) return a.float_t(128);
+                        return a.float_t(64);
+                    }
                     // C++23 extended FP types — map to the natural bit
                     // width. `__bf16` is 16 bits like _Float16 (different
                     // layout but same IR carrier here).
@@ -1237,6 +1323,7 @@ private:
                     case KeywordId::BFloat16: return a.float_t(16);
                     default:                 return nullptr;
                 }
+            }
             case NodeKind::PointerType:
                 return t.children.empty()
                     ? nullptr
@@ -1435,6 +1522,30 @@ private:
             case NodeKind::VarDecl:      out = lower_var_decl(n); break;
             case NodeKind::StructuredBindingDecl:
                 out = lower_structured_binding_decl(n); break;
+            case NodeKind::StaticAssertDecl: {
+                // `static_assert` inside a function body. Collect it
+                // into `module_->static_asserts` so the compile-time
+                // check still fires, and emit a no-op IR Block for
+                // the runtime — `static_assert`'s operand is an
+                // unevaluated operand per [dcl.pre]/11, no side
+                // effects to execute. The condition's lookups
+                // resolve through `current_scope_` (the enclosing
+                // Block's scope), matching how top-level
+                // `static_assert`s capture their declaration scope.
+                if (!n.children.empty() && n.children[0]) {
+                    StaticAssert sa;
+                    sa.loc = n.start_loc;
+                    sa.ast_back = &n;
+                    sa.cond = to_rvalue(lower_expr(*n.children[0]));
+                    if (n.children.size() >= 2 && n.children[1]
+                        && n.children[1]->kind == NodeKind::StringLit) {
+                        sa.message = n.children[1]->text;
+                    }
+                    module_->static_asserts.push_back(std::move(sa));
+                }
+                out = make_node(IrKind::Block, n);
+                break;
+            }
             default:
                 out = placeholder(n, "unsupported statement kind");
                 break;
@@ -2235,6 +2346,43 @@ private:
                     return lower_expr(*n.children[0]);
                 }
                 return placeholder(n, "empty paren-expr");
+            case NodeKind::SizeofType:
+            case NodeKind::SizeofExpr: {
+                // `sizeof(T)` / `sizeof expr` — fold to an `IntConst`
+                // carrying the static byte-size of the operand's
+                // type. Tree-interp wouldn't have a value-of-type
+                // operation otherwise, and the result is required at
+                // compile time anyway (per [expr.sizeof]/1 the
+                // operand is an unevaluated operand). Sized using
+                // ir::Type's bit-width — `sizeof_of(TypePtr)`
+                // returns `bits/8` for Int/Float/Bool, the pointer
+                // size for Pointer/Reference, and the array-flat
+                // size for Array. Struct sizes are deferred (the
+                // Class layout pass isn't wired here yet); a
+                // pessimistic 1 keeps the result well-defined for
+                // `sizeof(T) >= N` probes without lying about
+                // larger-than-N (the static_assert that needs an
+                // exact value would fail in real C++ too on
+                // arbitrary cv-qual / packed configurations).
+                if (n.children.empty()) return placeholder(n, "sizeof: empty");
+                TypePtr operand_type = nullptr;
+                if (n.kind == NodeKind::SizeofType) {
+                    operand_type = lower_type(*n.children[0]);
+                } else {
+                    IrNodePtr operand_ir = lower_expr(*n.children[0]);
+                    if (operand_ir) operand_type = operand_ir->type;
+                }
+                if (!operand_type) return placeholder(n, "sizeof: type unresolved");
+                std::int64_t bytes = sizeof_of_type(operand_type);
+                if (bytes < 0) return placeholder(n, "sizeof: type size unknown");
+                auto out = make_node(IrKind::IntConst, n);
+                out->int_value = bytes;
+                // `sizeof` yields `std::size_t` ([expr.sizeof]/6).
+                // cpplet's tree-interp folds size_t as 64-bit
+                // unsigned; we use that for the result.
+                out->type = module_->types.int_t(64, false);
+                return out;
+            }
             case NodeKind::InitList: {
                 // V1 brace-init: only the single-element shape
                 // `T name{expr};` is honoured at the expression
@@ -2247,6 +2395,81 @@ private:
                 }
                 return placeholder(n, "multi-element brace-init"
                                        " not yet supported");
+            }
+            case NodeKind::TemplateId: {
+                // Concept-id used as a bool — `std::integral<T>` in
+                // a static_assert / `if constexpr` / runtime
+                // condition. We resolve the concept via the full
+                // `lookup()` machinery (qualified path supported),
+                // then evaluate the constraint expression to a
+                // BoolConst. Non-concept TemplateIds (class /
+                // variable template references) fall through to the
+                // default placeholder.
+                if (!n.children.empty()) {
+                    const Node& head = *n.children[0];
+                    const Declaration* concept_decl = nullptr;
+                    // Build the lookup path from the head's NameRef
+                    // or QualifiedName components.
+                    std::vector<std::string_view> path;
+                    if (head.kind == NodeKind::NameRef) {
+                        path.push_back(head.text);
+                    } else if (head.kind == NodeKind::QualifiedName) {
+                        for (const auto& c : head.children) {
+                            if (!c || c->kind != NodeKind::NameRef) {
+                                path.clear(); break;
+                            }
+                            path.push_back(c->text);
+                        }
+                    }
+                    if (!path.empty()) {
+                        LookupRequest req;
+                        req.path = std::move(path);
+                        req.from_scope =
+                            current_scope_ ? current_scope_ : &st_.root();
+                        req.kind = LookupKind::Ordinary;
+                        LookupResult res = lookup(st_, req);
+                        if (res.found_any() && !res.is_ambiguous) {
+                            for (const Declaration* d : res.candidates) {
+                                if (d->kind == DeclKind::Concept) {
+                                    concept_decl = d;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (concept_decl) {
+                        // Pin the resolved concept on the head so
+                        // `eval_concept_id` → `lookup_concept`'s
+                        // fast-path picks it up. Restore after the
+                        // eval — the AST isn't ours to mutate
+                        // permanently.
+                        Node* mutable_head =
+                            const_cast<Node*>(n.children[0].get());
+                        const Declaration* saved = mutable_head->resolved_decl;
+                        mutable_head->resolved_decl = concept_decl;
+                        Node* leaf_mut = nullptr;
+                        const Declaration* leaf_saved = nullptr;
+                        if (mutable_head->kind == NodeKind::QualifiedName
+                            && !mutable_head->children.empty()) {
+                            leaf_mut = mutable_head->children.back().get();
+                            if (leaf_mut) {
+                                leaf_saved = leaf_mut->resolved_decl;
+                                leaf_mut->resolved_decl = concept_decl;
+                            }
+                        }
+                        SubstitutionMap empty_m;
+                        SubstitutionPackMap empty_p;
+                        ConstraintResult cr = evaluate_constraint(
+                            n, empty_m, empty_p, st_, current_scope_);
+                        mutable_head->resolved_decl = saved;
+                        if (leaf_mut) leaf_mut->resolved_decl = leaf_saved;
+                        auto out = make_node(IrKind::BoolConst, n);
+                        out->bool_value = cr.satisfied;
+                        out->type = module_->types.bool_t();
+                        return out;
+                    }
+                }
+                return placeholder(n, "unsupported template-id expr");
             }
             default:
                 return placeholder(n, "unsupported expression kind");

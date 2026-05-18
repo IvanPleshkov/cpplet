@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/intrinsics.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -503,6 +504,12 @@ ConstraintResult eval_requires_expr(const Node& re,
 
 }  // namespace
 
+bool is_concept_id_node(const Node& tid, const Scope* scope) {
+    if (tid.kind != NodeKind::TemplateId) return false;
+    if (tid.children.empty()) return false;
+    return lookup_concept(*tid.children[0], scope) != nullptr;
+}
+
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
@@ -544,6 +551,22 @@ ConstraintResult evaluate_constraint(const Node& expr,
     }
     if (expr.kind == NodeKind::RequiresExpr) {
         return eval_requires_expr(expr, mapping, pack_mapping, st, scope);
+    }
+    // Trait-style CallExpr (`__is_integral(T)` and friends) used as a
+    // concept's whole body. Substitute against the mapping so a
+    // dependent argument resolves to a concrete type, then ask the
+    // shared intrinsic folder for a verdict. If it folds to a
+    // BoolLit, that's the answer; otherwise leave the default in
+    // place so unsupported shapes don't accidentally claim "false".
+    if (expr.kind == NodeKind::CallExpr) {
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
+        if (sub.ok && sub.tree && sub.tree->kind == NodeKind::CallExpr) {
+            NodePtr folded = semantics::try_fold_intrinsic_call(*sub.tree, st);
+            if (folded && folded->kind == NodeKind::BoolLit) {
+                const bool v = (folded->keyword_id == KeywordId::True);
+                return {v, v ? nullptr : &expr};
+            }
+        }
     }
     // Unrecognised shape — default to satisfied. Tier 4+ will turn
     // compound / nested requirements and arbitrary trait-call shapes

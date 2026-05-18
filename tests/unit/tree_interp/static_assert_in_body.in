@@ -1,0 +1,55 @@
+// Three placeholder-busting fixes converging in one regression:
+//
+//   * `sizeof(T)` and `sizeof(expr)` lower to an IntConst at IR time
+//     rather than the catch-all "unsupported expression kind"
+//     placeholder.
+//
+//   * Width modifiers on builtin int/float types reach IR
+//     (`short` → 16 bits, `long`/`long long` → 64, `unsigned` flips
+//     the sign flag) so `sizeof` produces the expected byte count.
+//
+//   * `static_assert` inside a function body now lowers — the IR
+//     pass collects it into the module's static-assert list and
+//     emits an empty Block in its slot, instead of bailing with
+//     "unsupported statement kind".
+
+template<class T> constexpr bool MyIntegral = __is_integral(T);
+
+// Concept-id used as a boolean: previously placeholder-hit because
+// the IR lowerer didn't recognise TemplateId in expression
+// position. `evaluate_constraint` now substitutes the concept body
+// and folds the intrinsic so the verdict actually reflects the
+// argument.
+template<class T> concept Numeric =
+    __is_integral(T) || __is_floating_point(T);
+
+int main() {
+    // Body-level static_assert: previously placeholder-hit because
+    // lower_stmt didn't recognise StaticAssertDecl outside namespace
+    // scope.
+    static_assert(sizeof(char) == 1);
+    static_assert(sizeof(short) == 2);
+    static_assert(sizeof(int) == 4);
+    static_assert(sizeof(long long) == 8);
+    static_assert(sizeof(unsigned short) == 2);
+
+    // sizeof on an expression — the operand isn't evaluated, only
+    // its type's size is computed.
+    int v = 0;
+    static_assert(sizeof(v) == 4);
+    static_assert(sizeof(v + 1) == 4);
+
+    // Variable template instantiated at body-static_assert. The
+    // var-template fold inlines the body, the intrinsic folds to
+    // a BoolLit, and the body-level static_assert collects.
+    static_assert(MyIntegral<int>);
+    static_assert(MyIntegral<short>);
+    static_assert(!MyIntegral<float>);
+
+    // Concept-id evaluation against concrete arguments.
+    static_assert(Numeric<int>);
+    static_assert(Numeric<float>);
+    static_assert(!Numeric<int*>);
+
+    return 0;
+}

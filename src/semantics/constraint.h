@@ -41,6 +41,13 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       SymbolTable& st,
                                       const Scope* scope);
 
+// True when `tid` is a TemplateId whose head names a concept
+// reachable from `scope`. Used by the IR lowerer to spot
+// `std::integral<T>` style expressions and fold them to a
+// `BoolLit` before tree-interp evaluation, sidestepping the
+// "unsupported expression kind" placeholder for TemplateId.
+bool is_concept_id_node(const Node& tid, const Scope* scope);
+
 // Standard-conformant subsumption tie-break. Returns true when
 // candidate A is *strictly more constrained* than B per the
 // [temp.constr.order] rules: A subsumes B but B does not subsume A,

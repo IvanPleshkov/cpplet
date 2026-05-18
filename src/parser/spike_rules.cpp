@@ -283,6 +283,12 @@ std::vector<RulePtr> spike_rules() {
     // dribbling into expression position.
     rules.push_back(make_catch_clause_rule());
     rules.push_back(make_try_stmt_rule());
+    // `static-assert-decl` MUST run BEFORE `expr-stmt` so the
+    // `static_assert(cond);` shape isn't pre-folded into
+    // `TokenKw static_assert + ExprStmt(ParenExpr)` — the
+    // static-assert rule expects the un-wrapped `ParenExpr ;`
+    // operand and can't see through an ExprStmt wrapper.
+    rules.push_back(make_static_assert_decl_rule());
     rules.push_back(make_expr_stmt_rule());
 
     // `enum-decl` outranks `class-decl` because `enum class Name { … }`
@@ -324,8 +330,10 @@ std::vector<RulePtr> spike_rules() {
     // using-alias so the alias path takes precedence when `=` is
     // present.
     rules.push_back(make_using_directive_rule());
-    // `static_assert(cond[, msg]);` — top-level decl.
-    rules.push_back(make_static_assert_decl_rule());
+    // `static_assert(cond[, msg]);` — registered earlier in the rule
+    // table (right before `expr-stmt`) so it claims the
+    // `static_assert(...);` shape before expr-stmt wraps the paren
+    // into an ExprStmt.
     // `template-decl` wraps an already-formed ClassDecl / FuncDecl /
     // FuncDef. Sits next to the other top-level declaration rules so
     // the inner decl has been classified by the time we see it.

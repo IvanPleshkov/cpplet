@@ -2,5 +2,5 @@
 [step] size=11 kind=122 iters=6866245 passes=31483 local_passes=2 apps=7787
 [step] size=980 kind=102 iters=1725373 passes=4977 local_passes=2 apps=469
 [step] size=2 kind=101 iters=1725373 passes=4979 local_passes=1 apps=469
-[step] size=10 kind=122 iters=1876930 passes=10029 local_passes=2 apps=775
+[step] size=10 kind=122 iters=1876667 passes=10029 local_passes=2 apps=777
 1001

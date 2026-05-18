@@ -1,18 +1,6 @@
 [step] size=1624 kind=19 iters=5040810 passes=7215 local_passes=2 apps=1657
-[step] size=101 kind=122 iters=5498809 passes=15438 local_passes=2 apps=4144
+[step] size=101 kind=122 iters=5455494 passes=15438 local_passes=2 apps=4144
 [step] size=980 kind=102 iters=1725373 passes=4977 local_passes=2 apps=469
 [step] size=2 kind=101 iters=1725373 passes=4979 local_passes=1 apps=469
-[step] size=60 kind=122 iters=1736232 passes=5541 local_passes=2 apps=537
-<unknown>:19:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 19:15)
-<unknown>:27:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 27:15)
-<unknown>:28:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 28:15)
-<unknown>:30:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 30:15)
-<unknown>:32:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 32:15)
-<unknown>:33:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 33:15)
-<unknown>:35:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 35:15)
-<unknown>:38:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 38:15)
-<unknown>:39:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 39:15)
-<unknown>:42:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: unsupported expression kind (at 42:15)
-<unknown>:51:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 51:15)
-<unknown>:52:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 52:15)
-<unknown>:53:1: error: static_assert could not be evaluated: tree-interp: placeholder hit: qualified-name: unresolved (at 53:15)
+[step] size=60 kind=122 iters=1736307 passes=5541 local_passes=2 apps=537
+0
