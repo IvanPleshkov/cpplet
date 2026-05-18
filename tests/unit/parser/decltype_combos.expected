@@ -72,16 +72,15 @@
       (VarDecl
         (BuiltinType int)
         (NameRef m))))
-  (TokenKw decltype)
-  (ParenGroup
-    (NameRef S)
-    (Block)
-    (TokenPunct .)
-    (NameRef m))
-  (BinaryOp =
+  (VarDecl
+    (DecltypeExpr
+      (MemberAccess .
+        (CallExpr
+          (NameRef S)
+          (InitList))
+        (NameRef m)))
     (NameRef f_val)
     (IntegerLit 0))
-  (TokenPunct ;)
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
@@ -94,9 +93,10 @@
         (TokenPunct =)
         (TokenKw decltype)
         (ParenGroup
-          (NameRef T)
-          (Block)
-          (UnaryOp +
+          (BinaryOp +
+            (CallExpr
+              (NameRef T)
+              (InitList))
             (NameRef T))
           (Block))
         (TokenPunct ;))))

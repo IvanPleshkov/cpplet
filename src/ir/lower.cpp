@@ -3915,6 +3915,29 @@ private:
                         return out;
                     }
                 }
+                // `T{args}` / `T(args)` brace-init or functional-cast
+                // prvalue: the callee names a class type, the args are
+                // either an `InitList` (from the `brace-construct-expr`
+                // parser rule) or an `ArgList`. For aggregate class
+                // types, route through `lower_class_construct` to
+                // materialise an `IrKind::Construct` value. The interp
+                // walks the class's own-field list and zips the args
+                // into a ValueList — same substrate used by class
+                // member default-init and the `Point p = {7, 13};`
+                // VarDecl shape.
+                TypePtr cls_type = lower_type(callee);
+                if (cls_type && cls_type->kind == TypeKind::Struct
+                    && cls_type->class_def
+                    && n.children.size() >= 2 && n.children[1]) {
+                    const Node& args = *n.children[1];
+                    if (args.kind == NodeKind::InitList
+                        || args.kind == NodeKind::ArgList) {
+                        if (auto built = lower_class_construct(
+                                args, cls_type->class_def, cls_type)) {
+                            return built;
+                        }
+                    }
+                }
                 return placeholder(n, "call target unresolved");
             }
             auto out = make_node(IrKind::Call, n);

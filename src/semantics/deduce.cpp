@@ -274,6 +274,32 @@ NodePtr infer_type(const Node& expr,
                     return deep_copy(*fn.children[0]);
                 }
             }
+            // Brace-init / functional-cast prvalue: `CallExpr(Type,
+            // InitList | ArgList)` where the callee is a type-shape
+            // node. The expression's type IS that type — return a
+            // deep copy so deduction (function-template arg matching
+            // a class-typed parameter via this shape) can land on the
+            // canonical TemplateId / NameRef the parser produced.
+            if (expr.kind == NodeKind::CallExpr
+                && expr.children.size() >= 2
+                && expr.children[0]
+                && expr.children[1]) {
+                const Node& callee_n = *expr.children[0];
+                const bool callee_is_type =
+                    callee_n.kind == NodeKind::TemplateId
+                    || callee_n.kind == NodeKind::BuiltinType
+                    || callee_n.kind == NodeKind::QualifiedName
+                    || (callee_n.kind == NodeKind::NameRef
+                        && callee_n.resolved_decl
+                        && (callee_n.resolved_decl->kind == DeclKind::Type
+                            || callee_n.resolved_decl->kind == DeclKind::TypeAlias));
+                const Node& args = *expr.children[1];
+                if (callee_is_type
+                    && (args.kind == NodeKind::InitList
+                        || args.kind == NodeKind::ArgList)) {
+                    return deep_copy(*expr.children[0]);
+                }
+            }
             // Built-in subscript: `arr[i]` / `ptr[i]` yields the
             // element type of the array / pointer's pointee. Used by
             // `decltype(auto)` value-category preservation and
@@ -657,6 +683,51 @@ bool deduce_pattern(const Node& pattern,
             if (pp->children.empty() || ap->children.empty()) return false;
             if (!deduce_pattern(*pp->children[0], *ap->children[0],
                                  type_param_names, mapping, owned_storage)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // `Cls<P1, P2, …>` pattern against `Cls<A1, A2, …>` arg — deduce
+    // each parameter from the corresponding position. Required for
+    // function-template params whose type wraps a class template
+    // (`template<class It> void f(counted_iterator<It> x);`) being
+    // called with a class-typed prvalue (`f(counted_iterator<int*>{p, 5})`).
+    // Heads must match by leaf-name; cpplet's parser uses both the
+    // bare `NameRef` head and the qualified `QualifiedName(..., NameRef)`
+    // head depending on whether the source qualified the type
+    // (`counted_iterator<…>` vs `std::counted_iterator<…>`).
+    if (pattern.kind == NodeKind::TemplateId
+        && arg.kind == NodeKind::TemplateId
+        && pattern.children.size() >= 2
+        && arg.children.size() >= 2) {
+        auto leaf_name = [](const Node& head) -> std::string_view {
+            if (head.kind == NodeKind::NameRef) return head.text;
+            if (head.kind == NodeKind::QualifiedName
+                && !head.children.empty()
+                && head.children.back()
+                && head.children.back()->kind == NodeKind::NameRef) {
+                return head.children.back()->text;
+            }
+            return {};
+        };
+        const std::string_view p_name = leaf_name(*pattern.children[0]);
+        const std::string_view a_name = leaf_name(*arg.children[0]);
+        if (p_name.empty() || p_name != a_name) return false;
+        const Node& p_args = *pattern.children[1];
+        const Node& a_args = *arg.children[1];
+        if (p_args.kind != NodeKind::TemplateArgList
+            || a_args.kind != NodeKind::TemplateArgList) return false;
+        if (p_args.children.size() != a_args.children.size()) return false;
+        for (std::size_t k = 0; k < p_args.children.size(); ++k) {
+            const Node* pp = p_args.children[k].get();
+            const Node* ap = a_args.children[k].get();
+            if (!pp || !ap) return false;
+            if (!deduce_pattern(*pp, *ap, type_param_names,
+                                 mapping, owned_storage,
+                                 /*arg_is_lvalue=*/false,
+                                 strict_partial_spec)) {
                 return false;
             }
         }

@@ -1,0 +1,43 @@
+// Regression test for `T{args}` brace-init as a *prvalue* expression
+// (the M9 / Phase-5 work covered the named `T name{args}` var-decl
+// shape; this completes T6's remaining outstanding piece). Parser
+// rule `brace-construct-expr` recognises `[Type, Block]` in
+// expression position and emits `CallExpr(Type, InitList)`; the IR
+// lowerer routes that through `lower_class_construct` to materialise
+// an `IrKind::Construct` value, identical to the path that handles
+// class member default-init and brace-init var-decls.
+
+struct Point { int x; int y; };
+template<class T> struct Wrap { T x; int y; };
+
+int taking_point(Point p) { return p.x + p.y; }
+int taking_wrap(Wrap<int> w) { return w.x + w.y; }
+
+// Function template with a class-template parameter — exercises
+// `infer_type(CallExpr(Type, InitList)) = Type` and the
+// `deduce_pattern` TemplateId-vs-TemplateId arg-zipping case.
+// Without those two pieces the picker reports "call target
+// unresolved" because `It` can't be deduced from the brace-init
+// prvalue's type.
+template<class It>
+int sum_n(Wrap<It> w) { return static_cast<int>(w.x) + w.y; }
+
+int main() {
+    // Function call argument (non-templated and templated class).
+    int a = taking_point(Point{10, 20});
+    int b = taking_wrap(Wrap<int>{30, 40});
+
+    // VarDecl init from a prvalue.
+    Point p = Point{1, 2};
+    Wrap<int> w = Wrap<int>{3, 4};
+
+    // Designated init in a prvalue.
+    Point d = Point{.x = 100, .y = 200};
+
+    // Function-template deduction off a brace-init prvalue —
+    // `It` deduces to `int` from the `Wrap<int>{…}` arg type.
+    int sn = sum_n(Wrap<int>{500, 50});
+
+    return a + b + p.x + p.y + w.x + w.y + d.x + d.y + sn;
+    // 30 + 70 + 1 + 2 + 3 + 4 + 100 + 200 + 550 = 960
+}

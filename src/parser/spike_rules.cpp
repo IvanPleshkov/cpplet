@@ -53,6 +53,12 @@ std::vector<RulePtr> spike_rules() {
     // as an InitList; must run after `block` (which forms the Block)
     // but before var-decl / return-stmt try to absorb it as an Expr.
     rules.push_back(make_init_list_rule());
+    // `brace-construct-expr` recognises `Type { args }` in expression
+    // position as a brace-init prvalue and folds it into
+    // `CallExpr(Type, InitList)`. Runs after `init-list` so the
+    // var-decl `T t {init}` shape (where init-list fires on the
+    // intervening NameRef) is recognised first.
+    rules.push_back(make_brace_construct_expr_rule());
     // `designated-init` recognises `.name = expr` entries inside a
     // not-yet-classified Block (or an InitList). MUST run before
     // `binary-op` so the `=` between field-name and value isn't

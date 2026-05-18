@@ -28,6 +28,7 @@ RulePtr make_pointer_type_rule();
 RulePtr make_reference_type_rule();
 RulePtr make_array_type_rule();
 RulePtr make_init_list_rule();
+RulePtr make_brace_construct_expr_rule();
 RulePtr make_qualified_name_rule();
 
 RulePtr make_cast_unary_ambig_rule();

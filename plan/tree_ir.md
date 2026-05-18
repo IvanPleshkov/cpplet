@@ -753,7 +753,7 @@ fold-intrinsics histogram across the cppreference test corpus.
 | | ID | Feature | Size | Notes |
 |--|----|---------|------|-------|
 | ✅ | T5 | **Literal init paths: `nullptr` / char / string** in `lower_expr` | S | Shipped: `IrKind::NullPtrConst` (returns `Value*=nullptr`), `CharLit` → `IntConst{int8 code, int}`, `IrKind::StringConst` (per-Interpreter `string_pool_` materialises stable byte-block on first eval). `to_bool` now honours pointer payloads per [conv.bool]. Fix #55. |
-| 🟡 | T6 | **Multi-element brace-init for compound types** | M | Array slice ✅ (fix #62) — `int v[3] = {1, 2, 3};` desugars to a Block of (default-init VarDecl + per-element Assign through `IrKind::Subscript`). Class slice already shipped under Phase M9 (`build_class_brace_init_block`). Outstanding: brace-init for templated class types (e.g. `counted_iterator<It>{v.begin(), 5}` in cppref tests) — needs ctor-via-brace dispatch, which is the constexpr-class-prvalue (T1) shape. |
+| ✅ | T6 | **Multi-element brace-init for compound types** | M | Array slice ✅ (fix #62) — `int v[3] = {1, 2, 3};` desugars to a Block of (default-init VarDecl + per-element Assign through `IrKind::Subscript`). Class slice shipped under Phase M9 (`build_class_brace_init_block`). **Prvalue brace-init** `T{args}` now ships: new parser rule [`brace-construct-expr`](../src/parser/rules/brace_construct_expr.cpp) recognises `[Type, Block]` in expression position and emits `CallExpr(Type, InitList)`; [`lower_call_expr`](../src/ir/lower.cpp) routes a CallExpr whose callee resolves to a class type through `lower_class_construct` to produce an `IrKind::Construct` value (same substrate as class member default-init and brace-init var-decls). Templated class types (`Wrap<int>{40, 2}`) and designated init (`Point{.x = 100, .y = 200}`) both work end-to-end. Function-template deduction off a brace-init prvalue (`sum_n(Wrap<int>{…})`) also ships: [`infer_type`](../src/semantics/deduce.cpp) returns the callee type for `CallExpr(Type, InitList|ArgList)`, and [`deduce_pattern`](../src/semantics/deduce.cpp) gained a `TemplateId`-vs-`TemplateId` arg-zipping case so the picker can deduce `It` from `counted_iterator<int*>` against the param pattern `counted_iterator<It>`. Test: [`brace_construct_prvalue`](../tests/unit/tree_interp/brace_construct_prvalue.in). |
 | ❌ | T7 | **CPO / ADL dispatch in concept bodies** | M | `std::ranges::range<T>` and friends call `ranges::begin(t)` / `ranges::end(t)`. Today we hard-code the CPO allow-list in `constraint.cpp`'s well-formedness check; truly general would be ADL on the substituted arg type with constraint-satisfaction filtering. Affects ~6–8 tests. |
 | ✅ | T8 | **`decltype((expr))` value-category preservation** | S | Resolver in `try_fold_intrinsic_call` now unwraps one `ParenExpr` layer and, when the inner is an lvalue (NameRef / SubscriptExpr / `*p` / MemberAccess / `++/--`), wraps the inferred type in `ReferenceType`. Fix #56. |
 | ❌ | T9 | **Placement new** (`new(this) Derived;`) | M | Used by `std::launder`-style tests. **std-side preferred**: implement as the existing `operator new(size_t, void* p) noexcept { return p; }` overload + lowering recognises the no-alloc placement form and routes `new(p) T(args)` to "evaluate ctor with `this = p`" instead of `IrKind::New`. Falls back to a new IrKind variant if the std-side recognition turns out fragile. |
@@ -782,8 +782,10 @@ Driven by ROI on the cppreference corpus (parse-only currently
 1. **T5** (literal init paths). Tiny, unblocks `int* p = nullptr;`
    shapes that crash before main even starts. Frees up later tests
    that incidentally use the pattern.
-2. **T6** (multi-element brace-init for compound types). Lots of
-   downstream "I just want to write `Point p{1, 2};`" tests.
+2. ✅ **T6** (multi-element brace-init for compound types) — shipped
+   across array (#62), class-named (M9 `build_class_brace_init_block`),
+   and prvalue (`brace-construct-expr` rule + class-callee routing in
+   `lower_call_expr`).
 3. ✅ **T3** value-alias spec picker (shipped in [`fold_variable_templates`](../src/semantics/fold_variable_templates.cpp);
    see [roadmap.md](roadmap.md) M1). Outstanding: `Cls<args>::type`
    sibling path (`remove_reference_t`, `make_signed_t`,
