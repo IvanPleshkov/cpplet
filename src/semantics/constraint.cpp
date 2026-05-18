@@ -535,19 +535,16 @@ ConstraintResult eval_requires_expr(const Node& re,
 
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
-        // CPO-style dispatcher: `ranges::<name>(arg)` is satisfied
-        // when `arg.<name>()` exists. Our simplified std/ranges
-        // CPOs delegate exclusively to the matching member method
-        // (no free ADL `begin(t)` overloads on raw arrays in this
-        // build), so a direct member-existence check matches the
-        // standard "is this CPO call well-formed?" verdict for the
-        // common range/sized_range concepts. The name list mirrors
-        // the CPO struct list in `std/ranges`; ideally this would
-        // be a fully structural lookup of the callee's `operator()`
-        // overloads against the arg type, but the substituted
-        // concept body doesn't yet pin `resolved_decl` on its
-        // QualifiedName leaves so we can't reach the CPO object
-        // declaration in this context.
+        // CPO-style dispatcher: `obj(arg)` where `obj` is a
+        // namespace-scope `inline constexpr` Variable of class type
+        // (the customization-point-object shape) is satisfied when
+        // `arg.<obj_name>()` is a well-formed member call — or
+        // `arg` is a raw array for the CPOs that include a
+        // `T (&)[N]` overload. Recognising the CPO structurally
+        // via the callee's pinned `resolved_decl` (which substitute
+        // now propagates for namespace-scope variables) lets
+        // user-defined CPOs land on the same path as the
+        // std/ranges set without a hard-coded name list.
         if (e.kind == NodeKind::CallExpr
             && e.children.size() == 2
             && e.children[0]
@@ -557,31 +554,26 @@ ConstraintResult eval_requires_expr(const Node& re,
             && e.children[1]->children[0]) {
             const Node& callee = *e.children[0];
             std::string_view nm = trailing_name(callee);
-            static const std::string_view kRangesCpos[] = {
-                "begin", "end", "cbegin", "cend",
-                "rbegin", "rend", "crbegin", "crend",
-                "size", "ssize", "empty", "data", "cdata",
-            };
-            bool is_cpo_name = false;
-            for (auto x : kRangesCpos) {
-                if (nm == x) { is_cpo_name = true; break; }
+            // Resolve callee to its Declaration via the leaf
+            // NameRef's `resolved_decl`. QualifiedName-shape
+            // callees carry the pin on the trailing leaf.
+            const Declaration* callee_decl = callee.resolved_decl;
+            if (!callee_decl
+                && callee.kind == NodeKind::QualifiedName
+                && !callee.children.empty()
+                && callee.children.back()) {
+                callee_decl = callee.children.back()->resolved_decl;
             }
-            // Only treat as a CPO when the callee is qualified
-            // (`ranges::begin` / `std::ranges::begin`) — bare
-            // `begin(t)` could be ADL on a user-provided free
-            // function we don't model. Requiring at least one
-            // `ranges` component keeps the heuristic narrow.
-            bool has_ranges_qual = false;
-            if (callee.kind == NodeKind::QualifiedName) {
-                for (const auto& c : callee.children) {
-                    if (c && c->kind == NodeKind::NameRef
-                        && c->text == "ranges") {
-                        has_ranges_qual = true;
-                        break;
-                    }
-                }
-            }
-            if (is_cpo_name && has_ranges_qual) {
+            const bool is_cpo_object =
+                callee_decl
+                && callee_decl->kind == DeclKind::Variable
+                && callee_decl->owning_scope
+                && (callee_decl->owning_scope->kind
+                        == ScopeKind::Namespace
+                    || callee_decl->owning_scope->kind
+                        == ScopeKind::Global)
+                && !nm.empty();
+            if (is_cpo_object) {
                 NodePtr arg_ty =
                     infer_type(*e.children[1]->children[0], st, eval_scope);
                 if (!arg_ty

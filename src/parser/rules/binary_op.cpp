@@ -105,36 +105,52 @@ public:
                 return {};
             }
         }
-        // Base-spec context: `class/struct X : Tmpl < ...`. The `:`
-        // immediately to the left of `l` belongs to a base-specifier
-        // introducer — it isn't a comparison chain anchor. Defer so
+        // Base-spec context: `class/struct X : [virtual|access]* Tmpl
+        // < ...`. The `:` introducer (possibly followed by `virtual`,
+        // `public` / `private` / `protected`) belongs to a base-
+        // specifier — it isn't a comparison chain anchor. Defer so
         // `template-id-typed` (or further iteration of its arg-walk)
         // can fold the surrounding `<…>` into a TemplateId once the
-        // inner args ripen. We detect the context by walking back
-        // through the optional `final` chip + base-class-name lookup
-        // path: `[class/struct/union, NameRef, (final)?, :, l, <, …]`.
-        if (o->punct_id == PunctuatorId::Less && i >= 2
-            && is_punct(peek(p, i, -1), PunctuatorId::Colon)) {
-            std::size_t back = 2;
-            const Node* before_colon = peek(p, i, -2);
-            if (before_colon && before_colon->kind == NodeKind::NameRef
-                && before_colon->text == "final") {
-                ++back;
-                before_colon = peek(p, i, -3);
+        // inner args ripen. Walk back past optional access / virtual
+        // keywords to find a leading `:` and behind it the
+        // `class/struct/union` head — including the deeply-nested
+        // case `class X : public base<X<T>>` where the outer `<`
+        // would otherwise be greedily consumed as less-than against
+        // the inner `<`.
+        if (o->punct_id == PunctuatorId::Less && i >= 2) {
+            long lookback = 1;
+            // Skip access / virtual keywords directly before `l`.
+            while (true) {
+                const Node* prev = peek(p, i, -lookback);
+                if (!prev || prev->kind != NodeKind::TokenKw) break;
+                if (prev->keyword_id != KeywordId::Public
+                    && prev->keyword_id != KeywordId::Private
+                    && prev->keyword_id != KeywordId::Protected
+                    && prev->keyword_id != KeywordId::Virtual) {
+                    break;
+                }
+                ++lookback;
             }
-            const Node* head_name = before_colon;
-            const Node* head_kw =
-                (static_cast<long>(i) >= static_cast<long>(back) + 1)
-                    ? peek(p, i, -static_cast<long>(back) - 1)
-                    : nullptr;
-            if (head_name
-                && (head_name->kind == NodeKind::NameRef
-                     || head_name->kind == NodeKind::TemplateId)
-                && head_kw && head_kw->kind == NodeKind::TokenKw
-                && (head_kw->keyword_id == KeywordId::Class
-                     || head_kw->keyword_id == KeywordId::Struct
-                     || head_kw->keyword_id == KeywordId::Union)) {
-                return {};
+            const Node* maybe_colon = peek(p, i, -lookback);
+            if (is_punct(maybe_colon, PunctuatorId::Colon)) {
+                ++lookback;
+                const Node* before_colon = peek(p, i, -lookback);
+                if (before_colon && before_colon->kind == NodeKind::NameRef
+                    && before_colon->text == "final") {
+                    ++lookback;
+                    before_colon = peek(p, i, -lookback);
+                }
+                const Node* head_name = before_colon;
+                const Node* head_kw = peek(p, i, -(lookback + 1));
+                if (head_name
+                    && (head_name->kind == NodeKind::NameRef
+                         || head_name->kind == NodeKind::TemplateId)
+                    && head_kw && head_kw->kind == NodeKind::TokenKw
+                    && (head_kw->keyword_id == KeywordId::Class
+                         || head_kw->keyword_id == KeywordId::Struct
+                         || head_kw->keyword_id == KeywordId::Union)) {
+                    return {};
+                }
             }
         }
 

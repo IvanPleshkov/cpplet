@@ -54,6 +54,12 @@ struct Scope {
     // `walk_chain` in lookup.cpp. Populated by scope_builder when it
     // visits a `UsingDirective` whose keyword_id is `Namespace`.
     std::vector<Scope*> using_directives;
+    // `inline namespace Foo { … }` — names declared inside `Foo` are
+    // visible from the enclosing namespace as if they had been
+    // declared there directly ([namespace.def]/8). scope_builder
+    // sets this on the inline body scope; lookup folds an inline
+    // child's `by_name` into its parent's direct-find result.
+    bool is_inline_namespace = false;
     // Module attachment of this scope (typically inherited from parent).
     ModuleId module{};
 

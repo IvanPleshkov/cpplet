@@ -207,6 +207,51 @@ public:
             if (is_punct(before, PunctuatorId::Colon)) {
                 unambig_leading = true;
             }
+            // Access / virtual keyword immediately before a base-
+            // class name: `: public Tmpl<args>`. Same rationale as
+            // the bare-`:` case — the grammar puts a type after the
+            // access specifier, never a comparison chain.
+            if (is_kw(before, KeywordId::Public)
+                || is_kw(before, KeywordId::Private)
+                || is_kw(before, KeywordId::Protected)
+                || is_kw(before, KeywordId::Virtual)) {
+                unambig_leading = true;
+            }
+            // Inside an unfolded outer template-arg list: walk back
+            // to find an unmatched `<` whose left neighbour is a
+            // NameRef / QualifiedName / SpliceExpr. A `<` in that
+            // position can only open a template-arg-list, so any
+            // nested template-id under it is also unambig. Required
+            // for `class X : public base<derived<T>>` style bases
+            // where the inner `derived<T>` sees the outer `<` as
+            // its left neighbour.
+            int lt_depth = 0;
+            for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
+                const Node* prev_t = peek(p, static_cast<std::size_t>(k));
+                if (!prev_t) continue;
+                if (is_punct(prev_t, PunctuatorId::Semicolon)
+                    || is_punct(prev_t, PunctuatorId::LeftBrace)) {
+                    break;
+                }
+                if (is_punct(prev_t, PunctuatorId::Greater)) {
+                    ++lt_depth;
+                    continue;
+                }
+                if (is_punct(prev_t, PunctuatorId::Less)) {
+                    if (lt_depth > 0) { --lt_depth; continue; }
+                    if (k > 0) {
+                        const Node* head =
+                            peek(p, static_cast<std::size_t>(k - 1));
+                        if (head
+                            && (head->kind == NodeKind::NameRef
+                                 || head->kind == NodeKind::QualifiedName
+                                 || head->kind == NodeKind::SpliceExpr)) {
+                            unambig_leading = true;
+                        }
+                    }
+                    break;
+                }
+            }
         }
 
         if (!has_unambig_type && !multiple_args

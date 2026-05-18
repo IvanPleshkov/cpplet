@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/scope.h"
 
 namespace {
 
@@ -139,6 +140,26 @@ NodePtr walk(const Node& subtree,
             case DeclKind::Concept:
             case DeclKind::Enumerator:
                 out->resolved_decl = subtree.resolved_decl;
+                break;
+            case DeclKind::Variable:
+                // Namespace-scope inline-constexpr variables —
+                // customization point objects (`std::ranges::begin`,
+                // `std::ranges::end`, …) live in this category. The
+                // constraint evaluator dispatches CPO calls
+                // structurally via the callee's `resolved_decl`, so
+                // pinning it through substitute lets the substituted
+                // concept body retain that handle. Local variables
+                // and function parameters never reach this code
+                // path with `resolved_decl` set (they're re-bound
+                // at instance scope), so the broader category is
+                // safe to propagate here.
+                if (subtree.resolved_decl->owning_scope
+                    && (subtree.resolved_decl->owning_scope->kind
+                            == ScopeKind::Namespace
+                        || subtree.resolved_decl->owning_scope->kind
+                            == ScopeKind::Global)) {
+                    out->resolved_decl = subtree.resolved_decl;
+                }
                 break;
             default:
                 break;

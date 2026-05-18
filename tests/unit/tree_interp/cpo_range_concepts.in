@@ -66,4 +66,22 @@ static_assert(std::ranges::sized_range<WithSize>);
 static_assert(!std::ranges::sized_range<HasBoth>);  // no size()
 static_assert(!std::ranges::sized_range<int>);
 
+// User-defined CPO — exercises the structural recognition path
+// (Variable Decl at namespace scope) without depending on any
+// hard-coded name list.
+namespace user_ns {
+    struct __my_op_fn {
+        template<class T> constexpr auto operator()(T&& t) const { throw 0; }
+    };
+    inline constexpr __my_op_fn my_op{};
+}
+
+struct HasMyOp { int my_op(); };
+template<class T>
+concept user_has_my_op = requires(T& t) { user_ns::my_op(t); };
+
+static_assert(user_has_my_op<HasMyOp>);
+static_assert(!user_has_my_op<NoMembers>);
+static_assert(!user_has_my_op<int>);
+
 int main() { return 0; }

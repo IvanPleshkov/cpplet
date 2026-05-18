@@ -110,8 +110,6 @@
     (Methods address from_address done operator() resume destroy ~coroutine_handle<void>))
   (Class coroutine_handle<noop_coroutine_promise>
     (Methods done operator() resume destroy promise address ~coroutine_handle<noop_coroutine_promise>))
-  (Class coroutine_handle<Promise>
-    (Methods ~coroutine_handle<Promise>))
   (Class task<int>
     (Methods ~task<int>))
   (Class promise_type
@@ -1109,11 +1107,6 @@
   (Function coroutine_handle<noop_coroutine_promise>::~coroutine_handle<noop_coroutine_promise>
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
-    (Body
-      (Block)))
-  (Function coroutine_handle<Promise>::~coroutine_handle<Promise>
-    (Returns (Void))
-    (Param this (Pointer (Struct coroutine_handle<Promise>)))
     (Body
       (Block)))
   (Function task<int>::~task<int>

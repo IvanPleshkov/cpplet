@@ -466,6 +466,13 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     }
     decl->introduced_scope = body_scope;
     st.bind_node_scope(&nd, body_scope);
+    // Mark inline namespace per [namespace.def]/8 — names declared
+    // inside fold into the enclosing namespace as if declared
+    // there. The parser stamps `keyword_id = Inline` on inline
+    // namespace heads.
+    if (nd.keyword_id == KeywordId::Inline) {
+        body_scope->is_inline_namespace = true;
+    }
 
     // Recurse into the NamespaceBody contents.
     if (nd.children[1]->kind == NodeKind::NamespaceBody) {

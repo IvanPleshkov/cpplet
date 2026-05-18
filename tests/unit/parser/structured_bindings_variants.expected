@@ -4543,20 +4543,21 @@
               (NameRef __is_scoped_enum)
               (ArgList
                 (NameRef T))))))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw struct)
-      (NameRef is_scoped_enum)
-      (TokenPunct :)
-      (NameRef bool_constant)
-      (TokenPunct <)
-      (NameRef is_scoped_enum_v)
-      (TokenPunct <)
-      (NameRef T)
-      (TokenPunct >>)
-      (ClassBody struct)
-      (TokenPunct ;)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (NameRef is_scoped_enum)
+          (BaseSpec
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef is_scoped_enum_v)
+                  (TemplateArgList
+                    (NameRef T))))))
+          (ClassBody struct)))
       (TemplateParamList
         (TemplateTypeParam class
           (NameRef T)))
@@ -7568,29 +7569,28 @@
                   (NameRef T2))
                 (NameRef u)))
             (Block
-              (TokenKw return)
-              (BinaryOp <
-                (NameRef pair)
-                (TemplateId
-                  (NameRef decay_t)
-                  (TemplateArgList
-                    (NameRef T1))))
-              (TokenPunct ,)
-              (ExprStmt
-                (BinaryOp <
-                  (NameRef decay_t)
-                  (BinaryOp >>
-                    (NameRef T2)
-                    (ParenExpr
-                      (CommaExpr
-                        (NamedCast static_cast
-                          (ReferenceType
-                            (NameRef T1))
-                          (NameRef t))
-                        (NamedCast static_cast
-                          (ReferenceType
-                            (NameRef T2))
-                          (NameRef u)))))))))))
+              (ReturnStmt
+                (CallExpr
+                  (TemplateId
+                    (NameRef pair)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef decay_t)
+                        (TemplateArgList
+                          (NameRef T1)))
+                      (TemplateId
+                        (NameRef decay_t)
+                        (TemplateArgList
+                          (NameRef T2)))))
+                  (ArgList
+                    (NamedCast static_cast
+                      (ReferenceType
+                        (NameRef T1))
+                      (NameRef t))
+                    (NamedCast static_cast
+                      (ReferenceType
+                        (NameRef T2))
+                      (NameRef u)))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
