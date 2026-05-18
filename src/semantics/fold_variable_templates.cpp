@@ -42,6 +42,27 @@ const Node* class_decl_from_template(const Node& tdecl) {
     return nullptr;
 }
 
+// Find the UsingAliasDecl inside a TemplateDecl wrapping an alias
+// template: `template<class T> using Name = TARGET;` parses as
+// `TemplateDecl(params, UsingAliasDecl(NameRef Name, TARGET))`.
+const Node* alias_decl_from_template(const Node& tdecl) {
+    const Node* wrapped = template_wrapped_decl(tdecl);
+    if (!wrapped) return nullptr;
+    if (wrapped->kind == NodeKind::UsingAliasDecl) return wrapped;
+    return nullptr;
+}
+
+// `select_specialization` returns a `Declaration*` whose `ast_node`
+// points at the wrapped decl (ClassDecl / FuncDef) rather than the
+// surrounding TemplateDecl — `make_specialization` is wired with
+// `&wrapped` at scope-build time. The fold sites here want the
+// ClassDecl directly, so peel through a TemplateDecl if that's what
+// we were handed and otherwise pass the node through.
+const Node* class_decl_from_spec_or_template(const Node& tdecl_or_class) {
+    if (tdecl_or_class.kind == NodeKind::ClassDecl) return &tdecl_or_class;
+    return class_decl_from_template(tdecl_or_class);
+}
+
 // If `class_decl` is `struct X : bool_constant<EXPR> {}` (or
 // `: integral_constant<T, EXPR>`), or has a `static constexpr T
 // value = EXPR;` member directly, return the EXPR node to inline
@@ -128,6 +149,33 @@ const Node* extract_value_expr(
     return nullptr;
 }
 
+// If `class_decl` has a `using type = X;` (or `typedef T type;`) member
+// directly in its body, return X. Used by the `Cls<args>::type` fold
+// path (sibling of `extract_value_expr`).
+const Node* extract_type_alias_target(const Node& class_decl) {
+    for (const auto& c : class_decl.children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : c->children) {
+            if (!member) continue;
+            const Node* probe = member.get();
+            if (probe->kind == NodeKind::DeclModifierList
+                && !probe->children.empty()) {
+                probe = probe->children.back().get();
+                if (!probe) continue;
+            }
+            if (probe->kind == NodeKind::UsingAliasDecl
+                && probe->children.size() >= 2) {
+                const Node& name = *probe->children[0];
+                if (name.kind == NodeKind::NameRef && name.text == "type") {
+                    return probe->children[1].get();
+                }
+            }
+        }
+        break;
+    }
+    return nullptr;
+}
+
 // Pull the variable's name out of a VarDecl ([Type, NameRef, Init?]).
 std::string_view var_decl_name(const Node& var_decl) {
     if (var_decl.children.size() < 2) return {};
@@ -158,6 +206,13 @@ std::string_view class_decl_name(const Node& class_decl) {
 struct TargetMaps {
     std::unordered_map<std::string_view, const Node*> var_templates;
     std::unordered_map<std::string_view, const Node*> value_alias_classes;
+    // Class templates with a `using type = X;` member — picked up by the
+    // `Cls<args>::type` fold sibling to `value_alias_classes`.
+    std::unordered_map<std::string_view, const Node*> type_alias_classes;
+    // Alias templates: `template<class T> using Name = TARGET;` keyed by
+    // `Name` to the wrapping TemplateDecl. `TemplateId<args>` use sites
+    // get rewritten with TARGET-after-substitution.
+    std::unordered_map<std::string_view, const Node*> alias_templates;
     std::unordered_map<std::string_view, const Node*> type_aliases;
     // Optional SymbolTable handle used by the value-alias fold to
     // call `select_specialization`. Null disables the spec-picker
@@ -197,6 +252,19 @@ void collect_templates(const Node& n, TargetMaps& out) {
                 && out.var_templates.find(nm) == out.var_templates.end()) {
                 out.var_templates[nm] = &n;
             }
+        } else if (const Node* ad = alias_decl_from_template(n)) {
+            // `template<class T> using Foo = …;` — the UsingAliasDecl's
+            // first child is the NameRef. (Bare `using Foo = …;` already
+            // sits in `collect_type_aliases` as a non-templated alias.)
+            if (!ad->children.empty()
+                && ad->children[0]->kind == NodeKind::NameRef) {
+                std::string_view nm = ad->children[0]->text;
+                if (!nm.empty()
+                    && out.alias_templates.find(nm)
+                        == out.alias_templates.end()) {
+                    out.alias_templates[nm] = &n;
+                }
+            }
         } else if (const Node* cd = class_decl_from_template(n)) {
             if (extract_value_expr(*cd, &out.type_aliases)) {
                 std::string_view nm = class_decl_name(*cd);
@@ -204,6 +272,14 @@ void collect_templates(const Node& n, TargetMaps& out) {
                     && out.value_alias_classes.find(nm)
                         == out.value_alias_classes.end()) {
                     out.value_alias_classes[nm] = &n;
+                }
+            }
+            if (extract_type_alias_target(*cd)) {
+                std::string_view nm = class_decl_name(*cd);
+                if (!nm.empty()
+                    && out.type_alias_classes.find(nm)
+                        == out.type_alias_classes.end()) {
+                    out.type_alias_classes[nm] = &n;
                 }
             }
         }
@@ -239,21 +315,35 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out) {
     const Node& args = *tid.children[1];
     if (params.kind != NodeKind::TemplateParamList) return false;
     if (args.kind != NodeKind::TemplateArgList) return false;
-    if (params.children.size() != args.children.size()) return false;
+    // Allow fewer args than params iff each missing trailing param
+    // carries a default. Per [temp.param]/14: a template parameter
+    // with a default can be left off at use sites, in which case the
+    // default supplies the value. Used by traits like
+    // `template<class T, unsigned N = 0> struct extent` so the
+    // single-arg form `extent<int>` resolves with `N` bound to `0`.
+    if (args.children.size() > params.children.size()) return false;
     for (std::size_t i = 0; i < params.children.size(); ++i) {
         const Node& p = *params.children[i];
         const Node* name_node = nullptr;
+        const Node* default_node = nullptr;
         if (p.kind == NodeKind::TemplateTypeParam) {
             if (!p.children.empty()) name_node = p.children[0].get();
+            if (p.children.size() >= 2) default_node = p.children[1].get();
         } else if (p.kind == NodeKind::TemplateNonTypeParam) {
             if (p.children.size() >= 2) name_node = p.children[1].get();
+            if (p.children.size() >= 3) default_node = p.children[2].get();
         }
         // Unnamed template parameter (`template<class>`) — nothing in
         // the body can reference it, so just skip without aborting.
         // build_mapping is for fold-time inlining; an unbound name
         // entry would be ignored by substitute either way.
         if (!name_node || name_node->kind != NodeKind::NameRef) continue;
-        out[name_node->text] = args.children[i].get();
+        if (i < args.children.size()) {
+            out[name_node->text] = args.children[i].get();
+        } else {
+            if (!default_node) return false;
+            out[name_node->text] = default_node;
+        }
     }
     return true;
 }
@@ -339,7 +429,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             }
         }
     }
-    const Node* cd = class_decl_from_template(*body_tdecl);
+    const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
     if (!cd) return nullptr;
     const Node* expr = extract_value_expr(*cd, &maps.type_aliases);
     if (!expr) return nullptr;
@@ -382,6 +472,148 @@ NodePtr try_inline_value_alias(
     return inline_value_alias_expr(*head, qname, maps);
 }
 
+// Resolve a syntactic "head" into the TemplateId of a known type-alias
+// class. Accepts the TemplateId directly, or a NameRef that re-targets
+// onto one via a `using` alias.
+const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps) {
+    if (head && head->kind == NodeKind::NameRef) {
+        auto it = maps.type_aliases.find(head->text);
+        if (it != maps.type_aliases.end()) head = it->second;
+    }
+    if (!head
+        || head->kind != NodeKind::TemplateId
+        || head->children.size() < 2) {
+        return nullptr;
+    }
+    std::string_view nm = template_id_name(*head);
+    if (maps.type_alias_classes.find(nm) == maps.type_alias_classes.end()) {
+        return nullptr;
+    }
+    return head;
+}
+
+// Sibling of `inline_value_alias_expr` for the `Cls<args>::type` shape.
+// Consults `select_specialization` (when a SymbolTable is available)
+// to pick a partial/explicit spec, then substitutes the spec's
+// `using type = X;` target with the deduced mapping. `loc_from` pins
+// locations on the result for diagnostics.
+// Walks `n` reporting whether any subtree references a dependent
+// template parameter (a NameRef with `is_dependent` set). Used by the
+// `::type` and alias-template folds to bail out when the input args
+// are still unbound — folding then would substitute the primary's
+// `using type = T;` body with the dependent NameRef, replacing the
+// outer `Cls<T>::type` shape with a bare `T` and destroying the
+// alias body for any later use-site fold.
+bool any_dependent_name_ref(const Node& n) {
+    if (n.kind == NodeKind::NameRef && n.is_dependent) return true;
+    for (const auto& c : n.children) {
+        if (c && any_dependent_name_ref(*c)) return true;
+    }
+    return false;
+}
+
+NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
+                                  const TargetMaps& maps) {
+    // Bail out if any requested arg still references a dependent
+    // template param — see `any_dependent_name_ref` rationale above.
+    if (head.children.size() >= 2 && head.children[1]) {
+        for (const auto& c : head.children[1]->children) {
+            if (c && any_dependent_name_ref(*c)) return nullptr;
+        }
+    }
+    std::string_view nm = template_id_name(head);
+    auto it = maps.type_alias_classes.find(nm);
+    if (it == maps.type_alias_classes.end()) return nullptr;
+    const Node* primary_tdecl = it->second;
+    const Node* body_tdecl = primary_tdecl;
+    SpecMatch spec_match;
+    bool used_spec = false;
+    if (maps.st) {
+        Declaration* primary =
+            maps.st->primary_for_template_decl(primary_tdecl);
+        if (primary && head.children.size() >= 2
+            && head.children[1]
+            && head.children[1]->kind == NodeKind::TemplateArgList) {
+            std::vector<const Node*> requested;
+            for (const auto& c : head.children[1]->children) {
+                requested.push_back(c.get());
+            }
+            spec_match = select_specialization(*maps.st, *primary, requested);
+            if (spec_match.spec && spec_match.spec->ast_node) {
+                body_tdecl = spec_match.spec->ast_node;
+                used_spec = true;
+            }
+        }
+    }
+    const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
+    if (!cd) return nullptr;
+    const Node* target = extract_type_alias_target(*cd);
+    if (!target) return nullptr;
+    SubstitutionMap mapping;
+    if (used_spec) {
+        mapping = std::move(spec_match.spec_mapping);
+    } else {
+        if (!build_mapping(*primary_tdecl, head, mapping)) return nullptr;
+    }
+    SubstitutionResult sub = substitute(*target, mapping);
+    if (!sub.ok || !sub.tree) return nullptr;
+    sub.tree->start_loc = loc_from.start_loc;
+    sub.tree->end_loc = loc_from.end_loc;
+    return std::move(sub.tree);
+}
+
+// Try to recognise a `TemplateId` whose head names a registered alias
+// template (`template<class T> using Foo = TARGET;`). Returns
+// TARGET-after-substitution. The substituted result may itself be a
+// `Cls<args>::type` shape (e.g. `remove_reference_t<T>` expands to
+// `typename remove_reference<T>::type`) — the fixpoint loop in
+// `rewrite` re-attempts the slot so that fold collapses transitively.
+NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
+    if (tid.kind != NodeKind::TemplateId) return nullptr;
+    if (tid.children.size() < 2) return nullptr;
+    // Bail when args are still dependent — same reasoning as
+    // `inline_type_alias_target`; otherwise we'd rewrite the alias's
+    // own definition site with an identity body.
+    if (tid.children[1]) {
+        for (const auto& c : tid.children[1]->children) {
+            if (c && any_dependent_name_ref(*c)) return nullptr;
+        }
+    }
+    std::string_view nm = template_id_name(tid);
+    auto it = maps.alias_templates.find(nm);
+    if (it == maps.alias_templates.end()) return nullptr;
+    const Node* tdecl = it->second;
+    const Node* ad = alias_decl_from_template(*tdecl);
+    if (!ad || ad->children.size() < 2) return nullptr;
+    const Node* target = ad->children[1].get();
+    SubstitutionMap mapping;
+    if (!build_mapping(*tdecl, tid, mapping)) return nullptr;
+    SubstitutionResult sub = substitute(*target, mapping);
+    if (!sub.ok || !sub.tree) return nullptr;
+    sub.tree->start_loc = tid.start_loc;
+    sub.tree->end_loc = tid.end_loc;
+    return std::move(sub.tree);
+}
+
+// Try to recognise `<head>::type` where head is a TemplateId (or a
+// `using` alias onto one) for a class template that has a `using type
+// = X;` member. On match, returns X with template parameters
+// substituted by the call args (and partial-spec mapping merged in
+// when a more-specialised spec matched).
+NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps) {
+    if (qname.kind != NodeKind::QualifiedName) return nullptr;
+    if (qname.children.size() < 2) return nullptr;
+    const Node& leaf = *qname.children.back();
+    if (leaf.kind != NodeKind::NameRef || leaf.text != "type") {
+        return nullptr;
+    }
+    const Node* head =
+        resolve_type_alias_head(
+            qname.children[qname.children.size() - 2].get(), maps);
+    if (!head) return nullptr;
+    return inline_type_alias_target(*head, qname, maps);
+}
+
 // `T()` where `T` is a value-alias class (or a `using` alias onto
 // one) — value-initialised temporary of `integral_constant<…,V>` is
 // observably `V` once the implicit `operator T() const` runs.
@@ -416,6 +648,15 @@ NodePtr try_inline_value_alias_default_ctor(
 // collapse to the intrinsic in one fold pass.
 void rewrite(Node& n, const TargetMaps& maps) {
     for (std::size_t i = 0; i < n.children.size(); ++i) {
+        // The body of a `UsingAliasDecl` is the alias's *definition* —
+        // `type_aliases` stores it by pointer so use-site folds can
+        // peel through the alias name. Mutating that slot in place
+        // would dangle every `type_aliases` entry pointing at it
+        // (and isn't needed: use-site fold handles the transitive
+        // chain through `resolve_value_alias_head`).
+        if (n.kind == NodeKind::UsingAliasDecl && i == 1) {
+            continue;
+        }
         // Re-attempt at this slot until no rule fires. Variable-
         // template inlining can produce a `QualifiedName(Cls<...>,
         // value)` shape that path (2) folds further; without the
@@ -452,11 +693,34 @@ void rewrite(Node& n, const TargetMaps& maps) {
                     }
                 }
             }
+            // 1b) Alias-template inline expansion: `Foo<args>` where
+            // `template<...> using Foo = TARGET;` rewrites to TARGET
+            // with args substituted. The substituted form may itself
+            // contain `Cls<args>::type` / `::value` shapes that
+            // paths (2) / (2b) then collapse on the next loop pass.
+            if (child->kind == NodeKind::TemplateId
+                && child->children.size() >= 2) {
+                if (auto inlined = try_inline_alias_template(*child, maps)) {
+                    n.children[i] = std::move(inlined);
+                    changed = true;
+                    continue;
+                }
+            }
             // 2) `Cls<args>::value` inlining for bool_constant-shaped
             // class templates, plus alias-peeling for `using
             // name = …<…>;`-headed accesses.
             if (child->kind == NodeKind::QualifiedName) {
                 if (auto inlined = try_inline_value_alias(*child, maps)) {
+                    n.children[i] = std::move(inlined);
+                    changed = true;
+                    continue;
+                }
+            }
+            // 2b) `Cls<args>::type` inlining for class templates with
+            // a `using type = X;` member. Same shape as path (2) but
+            // produces a type tree from the spec body's alias target.
+            if (child->kind == NodeKind::QualifiedName) {
+                if (auto inlined = try_inline_type_alias(*child, maps)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
                     continue;
@@ -484,7 +748,10 @@ void fold_variable_templates(Node& root, const SymbolTable* st) {
     maps.st = st;
     collect_type_aliases(root, maps);
     collect_templates(root, maps);
-    if (maps.var_templates.empty() && maps.value_alias_classes.empty()) {
+    if (maps.var_templates.empty()
+        && maps.value_alias_classes.empty()
+        && maps.type_alias_classes.empty()
+        && maps.alias_templates.empty()) {
         return;
     }
     rewrite(root, maps);

@@ -1,0 +1,20 @@
+// Regression test for alias-template inlining +
+// `Cls<args>::type` chain. `_t` aliases like `remove_reference_t<T>`
+// expand to `typename remove_reference<T>::type`, then the
+// `::type` partial-spec picker collapses the rest.
+#include <type_traits>
+
+// `remove_reference_t` — partial specs `<T&>` and `<T&&>` strip
+// the reference. Primary identity falls through for non-references.
+static_assert(__is_same(std::remove_reference_t<int>, int));
+static_assert(__is_same(std::remove_reference_t<int&>, int));
+static_assert(__is_same(std::remove_reference_t<int&&>, int));
+
+// `remove_const_t` / `remove_volatile_t` / `remove_cv_t` — cv stripping.
+static_assert(__is_same(std::remove_const_t<const int>, int));
+static_assert(__is_same(std::remove_volatile_t<volatile int>, int));
+
+// `type_identity_t` — primary fallthrough (no partial specs).
+static_assert(__is_same(std::type_identity_t<int>, int));
+
+int main() { return 0; }

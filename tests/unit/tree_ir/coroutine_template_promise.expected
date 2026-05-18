@@ -48,22 +48,6 @@
     (Methods operator() ~integral_constant<size_t, 0>))
   (Class integral_constant<size_t, 1>
     (Methods operator() ~integral_constant<size_t, 1>))
-  (Class type_identity<T>
-    (Methods ~type_identity<T>))
-  (Class remove_const<T>
-    (Methods ~remove_const<T>))
-  (Class remove_volatile<T>
-    (Methods ~remove_volatile<T>))
-  (Class remove_cv<T>
-    (Methods ~remove_cv<T>))
-  (Class add_const<T>
-    (Methods ~add_const<T>))
-  (Class add_volatile<T>
-    (Methods ~add_volatile<T>))
-  (Class add_cv<T>
-    (Methods ~add_cv<T>))
-  (Class remove_reference<T>
-    (Methods ~remove_reference<T>))
   (Class add_lvalue_reference<void>
     (Methods ~add_lvalue_reference<void>))
   (Class add_lvalue_reference<const void>
@@ -72,14 +56,10 @@
     (Methods ~add_lvalue_reference<volatile void>))
   (Class add_lvalue_reference<const volatile void>
     (Methods ~add_lvalue_reference<const volatile void>))
-  (Class add_lvalue_reference<T>
-    (Methods ~add_lvalue_reference<T>))
   (Class add_rvalue_reference<void>
     (Methods ~add_rvalue_reference<void>))
   (Class add_rvalue_reference<const void>
     (Methods ~add_rvalue_reference<const void>))
-  (Class add_rvalue_reference<T>
-    (Methods ~add_rvalue_reference<T>))
   (Class make_signed<char>
     (Methods ~make_signed<char>))
   (Class make_signed<signed char>
@@ -102,8 +82,6 @@
     (Methods ~make_signed<long long int>))
   (Class make_signed<unsigned long long int>
     (Methods ~make_signed<unsigned long long int>))
-  (Class make_signed<T>
-    (Methods ~make_signed<T>))
   (Class make_unsigned<char>
     (Methods ~make_unsigned<char>))
   (Class make_unsigned<signed char>
@@ -126,38 +104,8 @@
     (Methods ~make_unsigned<long long int>))
   (Class make_unsigned<unsigned long long int>
     (Methods ~make_unsigned<unsigned long long int>))
-  (Class make_unsigned<T>
-    (Methods ~make_unsigned<T>))
-  (Class remove_extent<T>
-    (Methods ~remove_extent<T>))
   (Class remove_all_extents<T>
     (Methods ~remove_all_extents<T>))
-  (Class remove_pointer<T>
-    (Methods ~remove_pointer<T>))
-  (Class add_pointer<T>
-    (Methods ~add_pointer<T>))
-  (Class remove_cvref<T>
-    (Methods ~remove_cvref<T>))
-  (Class decay<T>
-    (Methods ~decay<T>))
-  (Class enable_if<B, T>
-    (Methods ~enable_if<B, T>))
-  (Class conditional<B, T, F>
-    (Methods ~conditional<B, T, F>))
-  (Class common_reference<<expr>>
-    (Methods ~common_reference<<expr>>))
-  (Class underlying_type<T>
-    (Methods ~underlying_type<T>))
-  (Class invoke_result<Fn, <expr>>
-    (Methods ~invoke_result<Fn, <expr>>))
-  (Class unwrap_reference<T>
-    (Methods ~unwrap_reference<T>))
-  (Class unwrap_ref_decay<T>
-    (Methods ~unwrap_ref_decay<T>))
-  (Class common_comparison_category<<expr>>
-    (Methods ~common_comparison_category<<expr>>))
-  (Class compare_three_way_result<T, U>
-    (Methods ~compare_three_way_result<T, U>))
   (Class coroutine_handle<void>
     (Methods address from_address done operator() resume destroy ~coroutine_handle<void>))
   (Class coroutine_handle<noop_coroutine_promise>
@@ -1008,46 +956,6 @@
     (Param this (Pointer (Struct integral_constant<size_t, 1>)))
     (Body
       (Block)))
-  (Function type_identity<T>::~type_identity<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct type_identity<T>)))
-    (Body
-      (Block)))
-  (Function remove_const<T>::~remove_const<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct remove_const<T>)))
-    (Body
-      (Block)))
-  (Function remove_volatile<T>::~remove_volatile<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct remove_volatile<T>)))
-    (Body
-      (Block)))
-  (Function remove_cv<T>::~remove_cv<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct remove_cv<T>)))
-    (Body
-      (Block)))
-  (Function add_const<T>::~add_const<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct add_const<T>)))
-    (Body
-      (Block)))
-  (Function add_volatile<T>::~add_volatile<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct add_volatile<T>)))
-    (Body
-      (Block)))
-  (Function add_cv<T>::~add_cv<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct add_cv<T>)))
-    (Body
-      (Block)))
-  (Function remove_reference<T>::~remove_reference<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct remove_reference<T>)))
-    (Body
-      (Block)))
   (Function add_lvalue_reference<void>::~add_lvalue_reference<void>
     (Returns (Void))
     (Param this (Pointer (Struct add_lvalue_reference<void>)))
@@ -1068,11 +976,6 @@
     (Param this (Pointer (Struct add_lvalue_reference<const volatile void>)))
     (Body
       (Block)))
-  (Function add_lvalue_reference<T>::~add_lvalue_reference<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct add_lvalue_reference<T>)))
-    (Body
-      (Block)))
   (Function add_rvalue_reference<void>::~add_rvalue_reference<void>
     (Returns (Void))
     (Param this (Pointer (Struct add_rvalue_reference<void>)))
@@ -1081,11 +984,6 @@
   (Function add_rvalue_reference<const void>::~add_rvalue_reference<const void>
     (Returns (Void))
     (Param this (Pointer (Struct add_rvalue_reference<const void>)))
-    (Body
-      (Block)))
-  (Function add_rvalue_reference<T>::~add_rvalue_reference<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct add_rvalue_reference<T>)))
     (Body
       (Block)))
   (Function make_signed<char>::~make_signed<char>
@@ -1143,11 +1041,6 @@
     (Param this (Pointer (Struct make_signed<unsigned long long int>)))
     (Body
       (Block)))
-  (Function make_signed<T>::~make_signed<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct make_signed<T>)))
-    (Body
-      (Block)))
   (Function make_unsigned<char>::~make_unsigned<char>
     (Returns (Void))
     (Param this (Pointer (Struct make_unsigned<char>)))
@@ -1203,84 +1096,9 @@
     (Param this (Pointer (Struct make_unsigned<unsigned long long int>)))
     (Body
       (Block)))
-  (Function make_unsigned<T>::~make_unsigned<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct make_unsigned<T>)))
-    (Body
-      (Block)))
-  (Function remove_extent<T>::~remove_extent<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct remove_extent<T>)))
-    (Body
-      (Block)))
   (Function remove_all_extents<T>::~remove_all_extents<T>
     (Returns (Void))
     (Param this (Pointer (Struct remove_all_extents<T>)))
-    (Body
-      (Block)))
-  (Function remove_pointer<T>::~remove_pointer<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct remove_pointer<T>)))
-    (Body
-      (Block)))
-  (Function add_pointer<T>::~add_pointer<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct add_pointer<T>)))
-    (Body
-      (Block)))
-  (Function remove_cvref<T>::~remove_cvref<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct remove_cvref<T>)))
-    (Body
-      (Block)))
-  (Function decay<T>::~decay<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct decay<T>)))
-    (Body
-      (Block)))
-  (Function enable_if<B, T>::~enable_if<B, T>
-    (Returns (Void))
-    (Param this (Pointer (Struct enable_if<B, T>)))
-    (Body
-      (Block)))
-  (Function conditional<B, T, F>::~conditional<B, T, F>
-    (Returns (Void))
-    (Param this (Pointer (Struct conditional<B, T, F>)))
-    (Body
-      (Block)))
-  (Function common_reference<<expr>>::~common_reference<<expr>>
-    (Returns (Void))
-    (Param this (Pointer (Struct common_reference<<expr>>)))
-    (Body
-      (Block)))
-  (Function underlying_type<T>::~underlying_type<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct underlying_type<T>)))
-    (Body
-      (Block)))
-  (Function invoke_result<Fn, <expr>>::~invoke_result<Fn, <expr>>
-    (Returns (Void))
-    (Param this (Pointer (Struct invoke_result<Fn, <expr>>)))
-    (Body
-      (Block)))
-  (Function unwrap_reference<T>::~unwrap_reference<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct unwrap_reference<T>)))
-    (Body
-      (Block)))
-  (Function unwrap_ref_decay<T>::~unwrap_ref_decay<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct unwrap_ref_decay<T>)))
-    (Body
-      (Block)))
-  (Function common_comparison_category<<expr>>::~common_comparison_category<<expr>>
-    (Returns (Void))
-    (Param this (Pointer (Struct common_comparison_category<<expr>>)))
-    (Body
-      (Block)))
-  (Function compare_three_way_result<T, U>::~compare_three_way_result<T, U>
-    (Returns (Void))
-    (Param this (Pointer (Struct compare_three_way_result<T, U>)))
     (Body
       (Block)))
   (Function coroutine_handle<void>::~coroutine_handle<void>

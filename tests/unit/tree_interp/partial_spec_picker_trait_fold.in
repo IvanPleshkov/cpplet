@@ -26,9 +26,10 @@ static_assert(!std::is_array_v<int>);
 // matches the array shape AND the default `0` dimension argument.
 static_assert(std::extent_v<int[3]> == 3);
 static_assert(std::extent_v<int[7]> == 7);
-// `extent<int>` (the primary, default-arg path) is deferred: trait-
-// fold's `build_mapping` requires arg-count parity with params, so
-// the default `N = 0` isn't yet honoured. Tracked under M1 deferred
-// "default template args in trait-fold".
+// `extent<int>` exercises the default-arg path — primary
+// `template<class T, unsigned N = 0>` lets `<int>` resolve with
+// `N = 0`, then the primary's `value = 0` flows through the fold.
+static_assert(std::extent_v<int> == 0);
+static_assert(std::extent<int>::value == 0);
 
 int main() { return 0; }

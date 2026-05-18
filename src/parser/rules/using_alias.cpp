@@ -24,7 +24,7 @@ public:
             // that consult the in-body alias.
             || k == NodeKind::Block;
     }
-    std::size_t lookforward() const override { return 6; }
+    std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* n = peek(p, i, 1);
@@ -34,6 +34,16 @@ public:
         if (!is_kw(k, KeywordId::Using)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
+        // Dependent-name `typename` keyword: in `using Foo = typename
+        // Cls<T>::type;`, the keyword is a parse-time hint to treat
+        // the QualifiedName as a type. The using-alias rule swallows
+        // it so the target slot still ends up holding the type node.
+        std::size_t target_off = 3;
+        if (is_kw(t, KeywordId::Typename)) {
+            target_off = 4;
+            t = peek(p, i, target_off);
+            s = peek(p, i, target_off + 1);
+        }
         if (!t) return {};
 
         // Post-`expr-stmt` shape — `[using, NameRef, =, ExprStmt(T)]`
@@ -47,19 +57,19 @@ public:
             && t->children[0]
             && is_type_kind(t->children[0]->kind)) {
             Node& es =
-                *p.children[index_alive_offset(p, i, 3)];
+                *p.children[index_alive_offset(p, i, target_off)];
             auto rep = fresh(NodeKind::UsingAliasDecl, *k, es);
             rep->children.push_back(
                 std::move(p.children[index_alive_offset(p, i, 1)]));
             rep->children.push_back(std::move(es.children[0]));
-            return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep)};
+            return {index_alive_offset(p, i, target_off) + 1 - i, std::move(rep)};
         }
 
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
         NodePtr type_owned;
         if (is_type_kind(t->kind)) {
-            type_owned = std::move(p.children[index_alive_offset(p, i, 3)]);
+            type_owned = std::move(p.children[index_alive_offset(p, i, target_off)]);
         } else if (t->kind == NodeKind::SubscriptExpr
                     && t->children.size() == 2
                     && is_type_kind(t->children[0]->kind)
@@ -70,8 +80,8 @@ public:
             // defer (NameRef can be either). Rebuild as ArrayType
             // when we're sure we're in a type-alias slot.
             auto arr = fresh(NodeKind::ArrayType, *t, *t);
-            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]->children[0]));
-            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]->children[1]));
+            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, target_off)]->children[0]));
+            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, target_off)]->children[1]));
             type_owned = std::move(arr);
         } else {
             return {};
@@ -80,7 +90,7 @@ public:
         auto rep = fresh(NodeKind::UsingAliasDecl, *k, *s);
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         rep->children.push_back(std::move(type_owned));
-        return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
+        return {index_alive_offset(p, i, target_off + 1) + 1 - i, std::move(rep)};
     }
 };
 

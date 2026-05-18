@@ -745,7 +745,7 @@ fold-intrinsics histogram across the cppreference test corpus.
 |--|----|---------|------|----------------|
 | 🟡 | T1 | **Class-typed prvalues in constexpr context** (member-call / member-access on a class returned by value at compile time) | L | Top cluster (~22 placeholders `member-call on non-class type`, ~6 `qualified-name expression: unsupported decl kind`). The runtime side handles class values fine (Phase 5+ `Materialize`); the constexpr side needs the same when the prvalue source is itself constexpr-evaluable. Pattern: `constexpr auto md = chrono::July/15; md.month();` — `md`'s declared type is the prvalue of an `operator/`, the call/access lowering can't see it as class-typed. Likely a missing `infer_type` path post-instantiation rather than a runtime/IR gap. |
 | ❌ | T2 | **Constexpr evaluation of user-defined function calls** (beyond NTTP / consteval) | M | `static_assert(same('"') == 042)` style: a `constexpr` function used as an operand of `static_assert`/`if constexpr` should evaluate end-to-end. B6 / B6.5 already cover the NTTP and `consteval` paths via `try_fold_via_backend`; what's missing is the more general "any `constexpr` call appearing in a constant-evaluated context tries the backend." Roughly mirrors what we already have for `consteval`, just without the *hard*-error on failure. |
-| 🟡 | T3 | **Partial-specialisation picker for class templates** | L | **Migrated to [`roadmap.md`](roadmap.md) M1** — this is a semantics / instantiator slice, not an IR concern. ✅ Done for `::value` shape: `fold_variable_templates` now consults `select_specialization` so `std::is_const<const T>::value`, `is_volatile_v<volatile T>`, `extent_v<int[N]>`, … fold to the partial spec's answer. ❌ Still open for `::type` shape: `remove_reference_t<T&>`, `make_signed_t`, `tuple_element_t`. That needs a sibling fold path that extracts `using type = …;` from the matched spec's body. |
+| ✅ | T3 | **Partial-specialisation picker for class templates** | L | **Migrated to [`roadmap.md`](roadmap.md) M1** — this is a semantics / instantiator slice, not an IR concern. Closed end-to-end across both shapes: `::value` (`is_const<const T>::value`, `extent_v<int[3]>`, …) and `::type` (`remove_reference<int&>::type`, `remove_const<const int>::type`, …), with alias-template inlining (`remove_reference_t<int&>`) and default-template-arg parity (`extent<int>` with `N = 0`). See roadmap M1 for the full implementation breakdown. |
 | ✅ | T4 | **Standard I/O — `std::cout` + `std::cin` end-to-end** | M | Shipped. Three host-syscall intrinsics: `__cpplet_write_stdout` / `__cpplet_write_stderr` for output (read `N` cells from a `char*` payload and write to host), `__cpplet_read_stdin_byte` for input (returns next byte 0..255 or -1 on EOF). Everything else lives in [`std/iostream`](../std/iostream) as plain C++: minimal `__ostream` / `__istream` structs with `inline` `cout` / `cerr` / `clog` / `cin` globals, `operator<<` overloads for every scalar / `const char*` / pointer / nullptr_t / manipulator-fn-ptr, `operator>>` overloads for every integral + float + `char` + `char*`, hand-rolled int / float formatters + parsers. `std::endl` works as a manipulator. Surrounding wins that landed alongside: namespace-scope `GlobalVar` lowering (fix #64), `infer_type(QualifiedName)` (fix #65), ADL `resolved_decl` fast-path (fix #66), full `OperatorName` family in `collect_one_function` (fix #67), `CastExpr` / `NamedCast` lowering + `IrKind::Convert` int↔float path (fix #68), compound-assignment lowering (fix #69), FP arithmetic in `eval_bin_op` (fix #70), anon-array-param disambiguation against subscript-on-variable (fix #71). Trade-offs: `ostream& os = cout;` won't bind — V1's `__ostream` doesn't inherit from `basic_ostream`. `if (std::cin >> x)` requires `__good(cin)` / `if (!cin)` — `explicit operator bool` needs an in-class declaration that V1's struct doesn't have. `std::boolalpha` qualified-name resolution clashes with the `boolalpha` flag in `ios_base`, deferred. |
 
 ### Mid-size pieces
@@ -799,10 +799,10 @@ Driven by ROI on the cppreference corpus (parse-only currently
    to fire from any `constexpr`-evaluated context, not just NTTP /
    consteval.
 7. **T9** (placement new). Specifically unblocks the launder cluster.
-8. **T3-`::type`** — sibling trait-fold path for
-   `Cls<args>::type` spec picking. Reuses `select_specialization`;
-   needs an `extract_type_alias` walker analogous to the existing
-   `extract_value_expr`.
+8. ✅ **T3-`::type`** — shipped together with alias-template
+   inlining and default-template-arg parity; `Cls<args>::type` /
+   `_t` aliases / `extent<int>` all fold via
+   [`fold_variable_templates`](../src/semantics/fold_variable_templates.cpp).
 
 ## Audit — intrinsics → std
 

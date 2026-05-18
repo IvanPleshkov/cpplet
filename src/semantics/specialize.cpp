@@ -96,7 +96,8 @@ bool try_match_spec(const Declaration& spec,
         }
         return deduce_pattern_public(pattern, arg, spec_tp,
                                       out.spec_mapping,
-                                      out.mapping_storage);
+                                      out.mapping_storage,
+                                      /*strict_partial_spec=*/true);
     };
 
     // Head positions.
@@ -162,7 +163,8 @@ bool try_match_spec(const Declaration& spec,
                                                 *requested_args[i],
                                                 spec_tp,
                                                 out.spec_mapping,
-                                                out.mapping_storage)) {
+                                                out.mapping_storage,
+                                                /*strict_partial_spec=*/true)) {
                         return false;
                     }
                     pack_elements.push_back(requested_args[i]);

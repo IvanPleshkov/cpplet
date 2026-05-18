@@ -1,0 +1,25 @@
+// Regression test for the `Cls<args>::type` fold (sibling of the
+// `::value` value-alias picker). Each static_assert below resolves
+// a type via the spec body's `using type = X;` member, then checks
+// it against the expected concrete type. Before the fix, the fold
+// fell back to the primary template's body and the assertions saw
+// the original (un-stripped) argument.
+#include <type_traits>
+
+// remove_reference — `T&` / `T&&` partial specs strip the
+// reference. The strict-partial-spec deduction in `deduce_pattern`
+// is what makes the spec match `int&` against the `T&` pattern with
+// `T = int` rather than `T = int&`.
+static_assert(__is_same(std::remove_reference<int>::type, int));
+static_assert(__is_same(std::remove_reference<int&>::type, int));
+static_assert(__is_same(std::remove_reference<int&&>::type, int));
+
+// remove_const — `const T` partial spec.
+static_assert(__is_same(std::remove_const<int>::type, int));
+static_assert(__is_same(std::remove_const<const int>::type, int));
+
+// remove_volatile — `volatile T` partial spec.
+static_assert(__is_same(std::remove_volatile<int>::type, int));
+static_assert(__is_same(std::remove_volatile<volatile int>::type, int));
+
+int main() { return 0; }

@@ -454,7 +454,8 @@ bool deduce_pattern(const Node& pattern,
                      const std::unordered_set<std::string_view>& type_param_names,
                      SubstitutionMap& mapping,
                      std::vector<NodePtr>& owned_storage,
-                     bool arg_is_lvalue = false) {
+                     bool arg_is_lvalue = false,
+                     bool strict_partial_spec = false) {
     // Bare-T: pattern is a NameRef whose text names a template type-
     // parameter. Record (or consistency-check) against `arg`.
     if (pattern.kind == NodeKind::NameRef
@@ -477,9 +478,12 @@ bool deduce_pattern(const Node& pattern,
         if (arg.kind == NodeKind::PointerType) {
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage);
+                                   type_param_names, mapping, owned_storage,
+                                   /*arg_is_lvalue=*/false, strict_partial_spec);
         }
-        if (arg.kind == NodeKind::ArrayType) {
+        // Array-to-pointer decay only applies in function-call
+        // deduction; partial-spec mode requires a literal pointer.
+        if (!strict_partial_spec && arg.kind == NodeKind::ArrayType) {
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage);
@@ -498,7 +502,8 @@ bool deduce_pattern(const Node& pattern,
         if (pattern.children.empty() || arg.children.empty()) return false;
         // Element type.
         if (!deduce_pattern(*pattern.children[0], *arg.children[0],
-                             type_param_names, mapping, owned_storage)) {
+                             type_param_names, mapping, owned_storage,
+                             /*arg_is_lvalue=*/false, strict_partial_spec)) {
             return false;
         }
         // Size slot (optional in source; required for size deduction).
@@ -547,6 +552,20 @@ bool deduce_pattern(const Node& pattern,
     //     collapsing on the resulting `T& &&`.
     if (pattern.kind == NodeKind::ReferenceType) {
         if (pattern.children.empty()) return false;
+        // Partial-specialisation deduction ([temp.deduct.partial]):
+        // the spec arg is a literal template argument that may itself
+        // be a reference type. `T&` against `int&` (or `T&&` against
+        // `int&&`) requires structural match — peel both sides.
+        // Mismatched reference kinds — or pattern wanting a reference
+        // and arg being a value — should fail.
+        if (strict_partial_spec) {
+            if (arg.kind != NodeKind::ReferenceType) return false;
+            if (pattern.punct_id != arg.punct_id) return false;
+            if (arg.children.empty()) return false;
+            return deduce_pattern(*pattern.children[0], *arg.children[0],
+                                   type_param_names, mapping, owned_storage,
+                                   arg_is_lvalue, strict_partial_spec);
+        }
         const bool is_forwarding =
             pattern.punct_id == PunctuatorId::LogicalAnd;
         const Node& inner = *pattern.children[0];
@@ -598,8 +617,14 @@ bool deduce_pattern(const Node& pattern,
             && arg.keyword_id == KeywordId::Const
             && !arg.children.empty()) {
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage);
+                                   type_param_names, mapping, owned_storage,
+                                   /*arg_is_lvalue=*/false, strict_partial_spec);
         }
+        // Partial-spec mode: `const T` pattern requires the arg to be
+        // top-level `const` too. Without this, `is_const<int>` would
+        // match a `<const T>` partial spec via pattern.children[0]
+        // deducing T=int.
+        if (strict_partial_spec) return false;
         return deduce_pattern(*pattern.children[0], arg,
                                type_param_names, mapping, owned_storage);
     }
@@ -944,7 +969,10 @@ bool deduce_pattern_public(
     const Node& arg,
     const std::unordered_set<std::string_view>& type_param_names,
     SubstitutionMap& out_mapping,
-    std::vector<NodePtr>& owned_storage) {
+    std::vector<NodePtr>& owned_storage,
+    bool strict_partial_spec) {
     return deduce_pattern(pattern, arg, type_param_names,
-                           out_mapping, owned_storage);
+                           out_mapping, owned_storage,
+                           /*arg_is_lvalue=*/false,
+                           strict_partial_spec);
 }
