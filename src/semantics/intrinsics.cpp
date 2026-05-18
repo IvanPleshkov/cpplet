@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <string_view>
 #include <vector>
@@ -1746,6 +1747,56 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         bool is_np = is_builtin_kw(t, KeywordId::Nullptr);
         return make_bool_lit(is_np, call);
     }
+    // [meta.unary.comp] — `is_signed_v<T> = is_arithmetic_v<T> &&
+    // T(-1) < T(0)`. For our purposes a BuiltinType is signed when
+    // it's a non-bool integer without the `unsigned` modifier, or a
+    // floating-point type. Everything else returns false. Cpplet
+    // doesn't model implementation-defined `char` signedness; we
+    // pick "signed char" for the plain `char` keyword.
+    auto signedness_of = [&](const Node* t, bool* out_is_arithmetic) -> int {
+        if (out_is_arithmetic) *out_is_arithmetic = false;
+        if (!t || t->kind != NodeKind::BuiltinType) return 0;
+        const bool is_unsigned = (t->type_modifiers & kTypeModUnsigned) != 0;
+        switch (t->keyword_id) {
+            case KeywordId::Char:
+            case KeywordId::Short:
+            case KeywordId::Int:
+            case KeywordId::Long: {
+                if (out_is_arithmetic) *out_is_arithmetic = true;
+                return is_unsigned ? -1 : +1;
+            }
+            case KeywordId::Float:
+            case KeywordId::Double: {
+                if (out_is_arithmetic) *out_is_arithmetic = true;
+                return +1;
+            }
+            case KeywordId::Bool: {
+                if (out_is_arithmetic) *out_is_arithmetic = true;
+                return -1;  // bool counts as unsigned for is_signed
+            }
+            case KeywordId::Char8T:
+            case KeywordId::Char16T:
+            case KeywordId::Char32T:
+            case KeywordId::WCharT: {
+                if (out_is_arithmetic) *out_is_arithmetic = true;
+                return -1;  // wide-char variants are unsigned
+            }
+            default:
+                return 0;
+        }
+    };
+    if (name == "__is_signed") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool is_arith = false;
+        int sg = signedness_of(t, &is_arith);
+        return make_bool_lit(is_arith && sg > 0, call);
+    }
+    if (name == "__is_unsigned") {
+        const Node* t = strip_cv(args.children[0].get());
+        bool is_arith = false;
+        int sg = signedness_of(t, &is_arith);
+        return make_bool_lit(is_arith && sg < 0, call);
+    }
     if (name == "__is_same" && args.children.size() == 2
         && args.children[0] && args.children[1]) {
         // Structural equality — same shape, same payload. Matches
@@ -1760,21 +1811,25 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // differ textually. Fold each side through `infer_type`
         // when it's a `DecltypeExpr`; fall back to the raw subtree
         // when inference can't decide.
-        auto resolve_decltype = [&](const Node& arg) -> NodePtr {
+        // Recurse one or more levels of `decltype(name)` so a
+        // local declared as `decltype(other) j = …` resolves to
+        // the same canonical type as `other`.
+        std::function<NodePtr(const Node&)> resolve_decltype;
+        resolve_decltype = [&](const Node& arg) -> NodePtr {
             if (arg.kind != NodeKind::DecltypeExpr
                 || arg.children.empty()
                 || !arg.children[0]) {
                 return nullptr;
             }
-            // Try `infer_type` (only works when the inner
-            // expression's NameRef has `resolved_decl` already
-            // pinned — `mark_dependent_names` does this for non-
-            // dependent locals). Fall back to reading the
-            // resolved Declaration's type slot directly when the
-            // inner expr is a simple NameRef so the common
-            // `decltype(local_var)` shape always lands.
-            if (NodePtr ty = infer_type(*arg.children[0], st, nullptr)) {
+            auto canonicalise = [&](NodePtr ty) -> NodePtr {
+                if (!ty) return nullptr;
+                if (ty->kind == NodeKind::DecltypeExpr) {
+                    if (NodePtr inner = resolve_decltype(*ty)) return inner;
+                }
                 return ty;
+            };
+            if (NodePtr ty = infer_type(*arg.children[0], st, nullptr)) {
+                return canonicalise(std::move(ty));
             }
             const Node& inner = *arg.children[0];
             if (inner.kind == NodeKind::NameRef && inner.resolved_decl) {
@@ -1785,7 +1840,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                           || an.kind == NodeKind::ParamDecl
                           || an.kind == NodeKind::FieldDecl)
                         && !an.children.empty()) {
-                        return deep_copy(*an.children[0]);
+                        return canonicalise(deep_copy(*an.children[0]));
                     }
                 }
             }

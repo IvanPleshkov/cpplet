@@ -2719,6 +2719,46 @@ private:
             out->type = module_->types.int_t(32, true);
             return out;
         }
+        // Constexpr / const variable with a simple literal
+        // initializer: fold to that literal directly. Covers the
+        // common `static constexpr T value = LITERAL;` case used
+        // by `bool_constant<…>::value` -style chains and by
+        // namespace-scope constexpr ints. We deliberately stay
+        // conservative — only `IntegerLit` / `BoolLit` /
+        // `FloatLit` / `NullPtrLit` initializers fold here, so a
+        // failed fold surfaces a placeholder rather than silently
+        // returning a wrong value.
+        if (d->kind == DeclKind::Variable && d->is_constexpr
+            && d->ast_node) {
+            const Node* vd = d->ast_node;
+            const Node* init = nullptr;
+            if (vd->kind == NodeKind::VarDecl
+                && vd->children.size() >= 3
+                && vd->children[2]) {
+                init = vd->children[2].get();
+            }
+            if (init) {
+                if (init->kind == NodeKind::IntegerLit) {
+                    auto out = make_node(IrKind::IntConst, n);
+                    out->int_value = init->int_value;
+                    out->type = module_->types.int_t(32, true);
+                    return out;
+                }
+                if (init->kind == NodeKind::BoolLit) {
+                    auto out = make_node(IrKind::BoolConst, n);
+                    out->bool_value =
+                        (init->keyword_id == KeywordId::True);
+                    out->type = module_->types.bool_t();
+                    return out;
+                }
+                if (init->kind == NodeKind::FloatLit) {
+                    auto out = make_node(IrKind::FloatConst, n);
+                    out->float_value = init->float_value;
+                    out->type = module_->types.float_t(64);
+                    return out;
+                }
+            }
+        }
         // Future kinds (Variable / Function / Type-via-conversion) plug
         // in here. For now, fall back to a placeholder so the failure
         // is loud and obviously not-an-enum.

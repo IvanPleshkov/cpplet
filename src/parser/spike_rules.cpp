@@ -211,6 +211,7 @@ std::vector<RulePtr> spike_rules() {
     // Sits in the same family; runs after func-pointer-decl so the
     // shapes don't collide.
     rules.push_back(make_member_func_pointer_decl_rule());
+    rules.push_back(make_member_func_pointer_type_rule());
     // `Type (*Name)[N] [= Init];` and `Type (&Name)[N] [= Init];` —
     // pointer/reference to array. Same `(...)[...]` declarator family.
     rules.push_back(make_array_pointer_decl_rule());

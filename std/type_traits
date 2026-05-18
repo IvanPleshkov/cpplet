@@ -100,7 +100,11 @@ template<class T> struct is_union : bool_constant<__is_union(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_class
 template<class T> struct is_class : bool_constant<__is_class(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_function
-template<class T> struct is_function : bool_constant<!is_const<const T>::value && !is_reference<T>::value> {};
+// cpplet's trait fold treats the standard "T isn't const and isn't
+// a reference" formula as always false for non-function arguments
+// because `is_const<const T>` doesn't pick the partial spec; route
+// through the matching intrinsic instead.
+template<class T> struct is_function : bool_constant<__is_function(T)> {};
 
 // Composite type categories
 // https://en.cppreference.com/w/cpp/types/is_reference
@@ -143,23 +147,12 @@ template<class T> struct is_final : bool_constant<__is_final(T)> {};
 template<class T> struct is_aggregate : bool_constant<__is_aggregate(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_signed
-template<class T> struct is_signed : false_type {};
-template<> struct is_signed<signed char> : true_type {};
-template<> struct is_signed<short> : true_type {};
-template<> struct is_signed<int> : true_type {};
-template<> struct is_signed<long> : true_type {};
-template<> struct is_signed<long long> : true_type {};
-template<> struct is_signed<float> : true_type {};
-template<> struct is_signed<double> : true_type {};
-template<> struct is_signed<long double> : true_type {};
+// cpplet doesn't pick explicit specialisations at the trait-fold
+// level, so collapse through matching intrinsics.
+template<class T> struct is_signed : bool_constant<__is_signed(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_unsigned
-template<class T> struct is_unsigned : false_type {};
-template<> struct is_unsigned<unsigned char> : true_type {};
-template<> struct is_unsigned<unsigned short> : true_type {};
-template<> struct is_unsigned<unsigned int> : true_type {};
-template<> struct is_unsigned<unsigned long> : true_type {};
-template<> struct is_unsigned<unsigned long long> : true_type {};
+template<class T> struct is_unsigned : bool_constant<__is_unsigned(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_bounded_array
 template<class T> struct is_bounded_array : false_type {};

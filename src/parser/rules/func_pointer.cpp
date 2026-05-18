@@ -145,6 +145,61 @@ public:
     }
 };
 
+// `Type (Class::*)(Params)` — unnamed function-pointer-to-member
+// type, used in `using A = int (Cls::*)(int);` aliases and
+// trait-intrinsic arguments. Same shape as MemberFuncPointerDecl
+// minus the declarator name slot; the inner `(Cls::*)` keeps four
+// `ParenGroup` children (`[Class, ::, *]`) because no name follows
+// to trigger the variable-decl rule.
+class MemberFuncPointerTypeRule : public Rule {
+public:
+    std::string_view name() const override { return "member-func-pointer-type"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    std::size_t lookforward() const override { return 4; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const Node* declarator = peek(p, i, 1);
+        if (!declarator || declarator->kind != NodeKind::ParenGroup) return {};
+        // `(Cls::*)` has exactly three children: Class, `::`, `*`.
+        if (declarator->children.size() != 3) return {};
+        const Node* cls = declarator->children[0].get();
+        const Node* sep = declarator->children[1].get();
+        const Node* star = declarator->children[2].get();
+        if (!cls || !is_type_kind(cls->kind)) return {};
+        if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
+        if (!is_punct(star, PunctuatorId::Star)) return {};
+        const Node* params_pg = peek(p, i, 2);
+        if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
+
+        auto fn_type = build_function_type(std::move(p.children[i]),
+                                             *p.children[index_alive_offset(p, i, 2)]);
+        std::size_t consumed = index_alive_offset(p, i, 2) + 1 - i;
+        // Optional trailing exception spec, same as the
+        // unnamed-fn-ptr type rule above.
+        std::size_t after_params = index_alive_offset(p, i, 3);
+        if (after_params != static_cast<std::size_t>(-1)) {
+            bool spec_noexcept = false;
+            std::size_t after_spec = absorb_exception_spec(p, after_params,
+                                                            &spec_noexcept);
+            if (after_spec != static_cast<std::size_t>(-1)
+                && after_spec > after_params) {
+                fn_type->is_noexcept = spec_noexcept;
+                consumed = after_spec - i;
+            }
+        }
+        auto mpt = std::make_unique<Node>();
+        mpt->kind = NodeKind::MemberPointerType;
+        mpt->start_loc = fn_type->start_loc;
+        mpt->end_loc = fn_type->end_loc;
+        mpt->children.push_back(std::move(fn_type));
+        mpt->children.push_back(
+            std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        return {consumed, std::move(mpt)};
+    }
+};
+
 // `Type (Class::*Name)(Params) [= Init] ;` → VarDecl of
 // MemberPointerType(FunctionType(R, Params), Class). The inner
 // `(Class::*Name)` stays as a 4-child ParenGroup — paren-expr can't
@@ -494,6 +549,9 @@ RulePtr make_func_pointer_param_rule() {
 }
 RulePtr make_member_func_pointer_decl_rule() {
     return std::make_unique<MemberFuncPointerDeclRule>();
+}
+RulePtr make_member_func_pointer_type_rule() {
+    return std::make_unique<MemberFuncPointerTypeRule>();
 }
 RulePtr make_array_pointer_decl_rule() {
     return std::make_unique<ArrayPointerDeclRule>();

@@ -72,4 +72,25 @@ static_assert(!std::is_volatile_v<int>);
 static_assert(std::is_same_v<int, signed int>);
 static_assert(!std::is_same_v<int, unsigned int>);
 
+// `decltype(x)` resolves to the local's declared type, so two
+// locals of the same type compare equal even when the second was
+// declared via `decltype(other)`.
+static_assert([]{
+    int a = 7;
+    decltype(a) b = a;
+    return std::is_same_v<decltype(a), decltype(b)>;
+}());
+
+// `is_signed_v` / `is_unsigned_v` route through their own
+// intrinsics. `bool` and the wide-char family count as unsigned;
+// floating-point types are signed.
+static_assert(std::is_signed_v<int>);
+static_assert(std::is_signed_v<float>);
+static_assert(!std::is_signed_v<unsigned int>);
+static_assert(!std::is_signed_v<bool>);
+static_assert(std::is_unsigned_v<unsigned int>);
+static_assert(std::is_unsigned_v<bool>);
+static_assert(!std::is_unsigned_v<int>);
+static_assert(!std::is_unsigned_v<float>);
+
 int main() { return 0; }
