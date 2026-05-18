@@ -1,0 +1,32 @@
+// `constexpr auto operator<=>(const T&) const = default;` used to
+// skip the synthesised <,<=,>,>=,==,!= because `derive_comparison_ops`
+// only looked for a bare FuncDecl/FuncDef matching is_spaceship_decl.
+// When the `<=>` carries a `constexpr` modifier, the parser wraps the
+// whole thing in `DeclModifierList(constexpr, FuncDecl(...))` — the
+// outer wrapper hid the spaceship from the scanner and the six derived
+// ops were never generated, so `constexpr` static_asserts that compared
+// such types fell through to the default-init path returning false.
+//
+// Fix: unwrap a leading `DeclModifierList` when looking for the
+// spaceship pivot in `process_class_body`, and propagate the modifier
+// keywords (constexpr / friend) onto each synthesised op so the new
+// member/friend funcs are themselves constexpr-callable.
+
+struct Pair {
+    int a;
+    int b;
+    constexpr auto operator<=>(const Pair&) const = default;
+};
+
+constexpr Pair p1{1, 5};
+constexpr Pair p2{1, 7};
+constexpr Pair p3{1, 5};
+
+static_assert(p1 < p2);
+static_assert(p1 == p3);
+static_assert(p1 != p2);
+static_assert(p1 <= p3);
+static_assert(p2 > p1);
+static_assert(p2 >= p1);
+
+int main() { return 0; }

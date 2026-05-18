@@ -1,0 +1,43 @@
+// Multi-declarator declarations with a leading modifier keyword:
+// `constexpr int a = 1, b = 2;` — the `constexpr` applies to BOTH
+// declarators per the standard. cpplet had two coupled gaps:
+//
+//   * `multi-decl` only ran inside ClassBody / Block / ParenGroup —
+//     namespace-scope and file-scope multi-decls fell through to
+//     bin-op which folded `a = 1` as `BinaryOp(=)` and stranded the
+//     rest. Fix: add Root / NamespaceBody to the accepted parent
+//     list.
+//
+//   * After multi-decl split off the first declarator, the leading
+//     `constexpr` keyword was consumed only by the FIRST resulting
+//     VarDecl via `decl-modifier`. The trailing residue
+//     (`int b = 2 ;`) had no modifier in front, so the second VarDecl
+//     was registered as a runtime variable, not a constexpr one.
+//     Fix: when multi-decl fires it copies each contiguous leading
+//     modifier-keyword and emits the clones as trailing-extras
+//     (the new `RuleResult::trailing_extra` channel) immediately
+//     before the cloned Type, so the next pass wraps the next
+//     VarDecl in an identical `DeclModifierList`.
+
+constexpr int a = 1, b = 2, c = 3;
+
+static_assert(a == 1);
+static_assert(b == 2);
+static_assert(c == 3);
+static_assert(a + b + c == 6);
+
+// Two modifiers in front — both need to propagate.
+namespace ns {
+    static constexpr int e = 10, f = 20;
+}
+
+static_assert(ns::e == 10);
+static_assert(ns::f == 20);
+
+// In-body multi-decl with modifier still needs to fold all
+// declarators as constexpr so the trailing static_assert sees them.
+int main() {
+    constexpr int x = 5, y = 6;
+    static_assert(x + y == 11);
+    return 0;
+}

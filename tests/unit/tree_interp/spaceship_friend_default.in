@@ -1,0 +1,52 @@
+// Non-member friend `<=>` defaulted to memberwise compare. The
+// existing synth path only handled the MEMBER form
+// (`auto operator<=>(const T&) const = default;`) — one source param,
+// body that uses `this->field` vs `__rhs.field`. The non-member friend
+// form has TWO source params (LHS and RHS both spelled out), no
+// implicit `this`, and the body needs `__lhs.field` vs `__rhs.field`.
+//
+// Without the friend branch, the synth emitted a member-shaped op
+// against an unbound `this`, and the placeholder "member-access on
+// non-class type" fired the moment the synth body ran. Fix: detect a
+// two-param source paramlist and:
+//   * emit two named params (`__lhs`, `__rhs`) instead of one,
+//   * route body builders through `lhs_access(friend_form, …)` so the
+//     LHS side reads `__lhs.field` instead of `this->field`,
+//   * wrap the synth in `DeclModifierList(friend, …)` so the
+//     declaration registers as a non-member at the enclosing
+//     namespace via the hidden-friend reroute.
+
+struct Box {
+    int width;
+    int height;
+    friend constexpr auto operator<=>(const Box&, const Box&) noexcept = default;
+};
+
+constexpr Box small{2, 3};
+constexpr Box wide{5, 3};
+constexpr Box twin{2, 3};
+
+static_assert(small < wide);
+static_assert(small == twin);
+static_assert(small != wide);
+static_assert(wide > small);
+
+// Same idea but with three fields — exercises the lex-compare cascade
+// over more than one member.
+struct Triple {
+    int x;
+    int y;
+    int z;
+    friend constexpr auto operator<=>(const Triple&, const Triple&) noexcept = default;
+};
+
+constexpr Triple a{1, 2, 3};
+constexpr Triple b{1, 2, 4};
+constexpr Triple c{1, 3, 0};
+
+static_assert(a < b);   // tie-broken at z
+static_assert(a < c);   // broken at y
+static_assert(a != b);
+static_assert(b < c);   // b's y(2) < c's y(3)
+
+int main() { return 0; }

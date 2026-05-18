@@ -1,0 +1,40 @@
+// Multi-declarator declarations using brace-init for each declarator:
+// `Point a{1,2}, b{3,4};`. Without specific guards the parser folded
+// `b{3,4}` as a `CallExpr(b, InitList(3,4))` via brace-construct-expr
+// the moment the `,` separator was seen, leaving the actual multi-
+// decl with a stranded second name and no chance for var-decl /
+// multi-decl to recover.
+//
+// Three coupled fixes make this case parse correctly:
+//
+//   * `brace-construct-expr`: don't accept a leading `,` when the
+//     parent is a declaration-scope (`Root` / `NamespaceBody`) or
+//     a function-body `Block` — there the `,` is a multi-decl
+//     separator, not an arg/init separator. A brace-init `Block`
+//     parent (no `;` punctuator and no non-Block stmt-kind child)
+//     keeps the prev=`,` introducer so nested `T{...}` inside an
+//     outer brace-init still folds.
+//
+//   * `multi-decl`: also accept the `Type Name { InitList } ,` head
+//     shape (was already supported but worth covering once we
+//     extend it to Root / NamespaceBody parents).
+//
+//   * `lower_var_decl`: route the resulting `VarDecl(Type, Name,
+//     InitList)` into the class-construct path even when the init
+//     list has a single element (covered by its own focused test).
+
+struct Pair { int a; int b; };
+
+// Root-scope multi-decl with brace-init on each declarator.
+constexpr Pair r{1, 2}, s{3, 4};
+
+static_assert(r.a == 1);
+static_assert(r.b == 2);
+static_assert(s.a == 3);
+static_assert(s.b == 4);
+
+// In-body multi-decl with brace-init.
+int main() {
+    Pair x{10, 20}, y{30, 40};
+    return x.a + x.b + y.a + y.b;  // 10 + 20 + 30 + 40 = 100
+}

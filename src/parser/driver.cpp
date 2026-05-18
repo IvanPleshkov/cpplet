@@ -519,6 +519,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             if (res.consumed > 1) {
                 node.children.erase_tomb_range(i + 1, i + res.consumed);
             }
+            const bool had_trailing = static_cast<bool>(res.trailing);
             if (res.trailing) {
                 if (res.consumed >= 2 && i + 1 < node.children.size()
                     && !node.children[i + 1]) {
@@ -527,6 +528,19 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                 } else {
                     node.children.insert(node.children.begin() + i + 1,
                                          std::move(res.trailing));
+                }
+            }
+            // Multi-trailing extension: extra trailing nodes splay in
+            // order after the first `trailing` slot. Used by multi-
+            // declarator-with-modifiers so leading `constexpr` / `static`
+            // tokens copy forward to wrap each split-out VarDecl.
+            if (!res.trailing_extra.empty()) {
+                std::size_t insert_pos = i + (had_trailing ? 2 : 1);
+                for (auto& extra : res.trailing_extra) {
+                    if (!extra) continue;
+                    node.children.insert(node.children.begin() + insert_pos,
+                                         std::move(extra));
+                    ++insert_pos;
                 }
             }
             kinds = node.children.kinds_data();

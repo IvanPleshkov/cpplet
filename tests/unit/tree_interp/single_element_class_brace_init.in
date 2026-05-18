@@ -1,0 +1,40 @@
+// Brace-init of a class type with a single-element `InitList`:
+// `Tag x{42};`. `lower_var_decl` had a `>= 2` guard on the InitList
+// size for routing into the class brace-init block path; with a
+// single element the rule fell through to the generic init lowering,
+// which stored `42` as a scalar `IntConst` against a struct-typed
+// VarDecl. The interpreter later loaded a scalar from a slot expected
+// to be a struct and either hit a placeholder ("member-access on non-
+// class type" / "FieldAccess parent is not a struct value") or
+// silently misbehaved.
+//
+// Fix: drop the lower-bound to `>= 1`, so any non-empty InitList for
+// a class type goes through `build_class_brace_init_block` and emits
+// the default-init + per-field assigns shape uniformly.
+
+struct OneField { int v; };
+struct Outer { OneField inner; };
+struct Pair { int a; int b; };
+
+// Top-level constexpr — uses the global-init path that already
+// handled single-element InitList via `Construct(class_ref, ...)`,
+// kept as a control so we notice if anything in that path regresses.
+constexpr OneField g{7};
+static_assert(g.v == 7);
+
+// Local in a function body — the path my fix targeted. Before the
+// fix this either failed the static_assert or hit a placeholder.
+int main() {
+    OneField x{42};
+    if (x.v != 42) return 1;
+
+    // Single-field aggregate with a class-typed member nested inside,
+    // also via single-element brace.
+    Outer wrap{OneField{99}};
+    if (wrap.inner.v != 99) return 2;
+
+    // Sanity: multi-field brace-init still works (regression guard
+    // against me accidentally widening the wrong path).
+    Pair pp{3, 4};
+    return pp.a * 100 + pp.b;  // 304
+}

@@ -1823,7 +1823,21 @@ private:
             init = vd->children[2].get();
         }
         if (!init) return;
-        NodePtr replacement = deep_copy(*init);
+        NodePtr replacement;
+        // Brace-init shape (`Type name{args}`) — the init slot is a
+        // raw `InitList`, which isn't a stand-alone expression. Wrap
+        // it back into a `CallExpr(Type, InitList)` so downstream
+        // lowering routes through the class-construct path.
+        if (init->kind == NodeKind::InitList) {
+            replacement = std::make_unique<Node>();
+            replacement->kind = NodeKind::CallExpr;
+            replacement->start_loc = init->start_loc;
+            replacement->end_loc = init->end_loc;
+            replacement->children.push_back(deep_copy(*vd->children[0]));
+            replacement->children.push_back(deep_copy(*init));
+        } else {
+            replacement = deep_copy(*init);
+        }
         in_progress.insert(d);
         substitute_constexpr_locals_impl(*replacement, in_progress);
         in_progress.erase(d);
@@ -2281,18 +2295,21 @@ private:
             }
         }
 
-        // Multi-element brace-init for class types: `Point p = {7, 13};`
-        // and the designated form `{.x = 7, .y = 13}`. Standard says
-        // aggregate-init: each top-level InitList element initialises
-        // the corresponding field. We desugar at the IR level into a
-        // Block of (default-init VarDecl, per-field Assigns).
+        // Brace-init for class types: `Point p = {7, 13};` (aggregate)
+        // or `Point p = {.x = 7};` (designated). Standard says aggregate
+        // init: each top-level InitList element initialises the
+        // corresponding field. Desugars at the IR level into a Block of
+        // (default-init VarDecl, per-field Assigns). Fires even for a
+        // single-element InitList (`One x{13}`) — without this the
+        // generic init-path lowers `{13}` as a scalar IntConst and the
+        // VarDecl stores `13` instead of a struct value.
         if (v_ptr->type
             && v_ptr->type->kind == TypeKind::Struct
             && v_ptr->type->class_def
             && n.children.size() >= 3
             && n.children[2]
             && n.children[2]->kind == NodeKind::InitList
-            && n.children[2]->children.size() >= 2) {
+            && !n.children[2]->children.empty()) {
             if (auto block =
                     build_class_brace_init_block(n, v_ptr, *n.children[2])) {
                 if (!block_locals_.empty()) {
@@ -2588,9 +2605,16 @@ private:
 
         // For class sources, locate the own-field slots in the
         // class's complete layout — bindings address each in order.
+        // `field_origin` is meant to be parallel to `fields` but a
+        // partially-materialised template instance can have a
+        // shorter `field_origin` vector; bound the iteration to the
+        // shorter of the two so the indexed access stays safe.
         std::vector<std::size_t> own_slots;
         if (src_class) {
-            for (std::size_t k = 0; k < src_class->fields.size(); ++k) {
+            const std::size_t n_pair =
+                std::min(src_class->fields.size(),
+                          src_class->field_origin.size());
+            for (std::size_t k = 0; k < n_pair; ++k) {
                 if (src_class->field_origin[k] == src_class) {
                     own_slots.push_back(k);
                 }

@@ -23,6 +23,11 @@ struct RuleResult {
     std::size_t consumed = 0;
     NodePtr replacement;
     NodePtr trailing;
+    // Additional trailing nodes inserted after `trailing`. Used by
+    // multi-declarator-with-modifiers (`constexpr int a = 1, b = 2;`)
+    // where the rule must put `constexpr`, Type, etc. back into the
+    // parent for the next declarator to pick up. Empty by default.
+    std::vector<NodePtr> trailing_extra;
 };
 
 // Abstract base for every rewrite rule. Implementations live in

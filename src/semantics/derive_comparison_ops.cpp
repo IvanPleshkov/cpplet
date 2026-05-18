@@ -10,13 +10,60 @@
 
 namespace {
 
-bool is_spaceship_decl(const Node& n) {
+// Unwrap a child slot that may be a bare FuncDecl/FuncDef or one
+// wrapped in `DeclModifierList` (`constexpr auto operator<=>(...) const = default;`).
+// Returns the inner func node so the caller can pattern-match it
+// without juggling the wrapper.
+const Node* unwrap_modifier_list(const Node& n) {
+    if (n.kind != NodeKind::DeclModifierList) return &n;
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::FuncDecl || c->kind == NodeKind::FuncDef) {
+            return c.get();
+        }
+    }
+    return &n;
+}
+
+bool is_spaceship_decl(const Node& outer) {
+    const Node& n = *unwrap_modifier_list(outer);
     if (n.kind != NodeKind::FuncDecl && n.kind != NodeKind::FuncDef) return false;
     if (!n.is_defaulted) return false;
     if (n.children.size() < 2) return false;
     const Node& name = *n.children[1];
     return name.kind == NodeKind::OperatorName
         && name.punct_id == PunctuatorId::Spaceship;
+}
+
+// True if `outer` is a `DeclModifierList` whose modifier set includes
+// `constexpr` (or `consteval`). Used to propagate the constexpr-ness
+// of the source `<=>` onto each synthesised relational/equality op.
+bool source_is_constexpr(const Node& outer) {
+    if (outer.kind != NodeKind::DeclModifierList) return false;
+    for (const auto& c : outer.children) {
+        if (!c) continue;
+        if (c->kind != NodeKind::TokenKw) continue;
+        if (c->keyword_id == KeywordId::Constexpr
+            || c->keyword_id == KeywordId::Consteval) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True if `outer` carries a `friend` modifier — i.e. the source
+// `<=>` is a non-member friend operator (`friend auto operator<=>(C,
+// C) = default`). The synthesised relational/equality ops then need
+// to be friends too so they resolve as free-standing operators with
+// access to private fields.
+bool source_is_friend(const Node& outer) {
+    if (outer.kind != NodeKind::DeclModifierList) return false;
+    for (const auto& c : outer.children) {
+        if (!c) continue;
+        if (c->kind != NodeKind::TokenKw) continue;
+        if (c->keyword_id == KeywordId::Friend) return true;
+    }
+    return false;
 }
 
 // --- Builders for synthesised body AST -----------------------------------
@@ -99,16 +146,28 @@ NodePtr make_if_return(NodePtr cond, bool ret_val, const Node& src) {
     return n;
 }
 
-// `this->field` for the synthesised method body.
+// `this->field` for the synthesised member-method body.
 NodePtr this_dot(std::string_view field, const Node& src) {
     return make_member_access(make_this_expr(src), field,
                               PunctuatorId::Arrow, src);
+}
+
+// `__lhs.field` for the synthesised non-member (friend) body.
+NodePtr lhs_dot(std::string_view field, const Node& src) {
+    return make_member_access(make_name_ref("__lhs", src), field,
+                              PunctuatorId::Dot, src);
 }
 
 // `__rhs.field`.
 NodePtr rhs_dot(std::string_view field, const Node& src) {
     return make_member_access(make_name_ref("__rhs", src), field,
                               PunctuatorId::Dot, src);
+}
+
+// LHS-side access for an op body — `this->field` for member synths,
+// `__lhs.field` for friend (two-param) synths.
+NodePtr lhs_access(bool friend_form, std::string_view field, const Node& src) {
+    return friend_form ? lhs_dot(field, src) : this_dot(field, src);
 }
 
 // Build a `Block` body for the relational operator `op` over the
@@ -118,11 +177,16 @@ NodePtr rhs_dot(std::string_view field, const Node& src) {
 // keep walking; falling off the end means "neither strictly less".
 NodePtr build_relational_body(PunctuatorId op,
                               const std::vector<std::string_view>& fields,
-                              const Node& src) {
+                              const Node& src,
+                              bool friend_form) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
     blk->end_loc = src.end_loc;
+
+    auto lhs_of = [&](std::string_view field) {
+        return lhs_access(friend_form, field, src);
+    };
 
     // Map the requested op onto a "strict-less" comparator pair:
     //   <   : a < b  → true,  b < a → false, else → false.
@@ -133,8 +197,8 @@ NodePtr build_relational_body(PunctuatorId op,
         for (auto field : fields) {
             // First check: a < b (or b < a if swapped) → return true.
             NodePtr lhs = swap_operands ? rhs_dot(field, src)
-                                         : this_dot(field, src);
-            NodePtr rhs = swap_operands ? this_dot(field, src)
+                                         : lhs_of(field);
+            NodePtr rhs = swap_operands ? lhs_of(field)
                                          : rhs_dot(field, src);
             blk->children.push_back(make_if_return(
                 make_binary_op(PunctuatorId::Less,
@@ -142,10 +206,10 @@ NodePtr build_relational_body(PunctuatorId op,
                 true, src));
             // Second: the other direction → return false. If neither
             // strictly-less, fall through to the next field.
-            NodePtr lhs2 = swap_operands ? this_dot(field, src)
+            NodePtr lhs2 = swap_operands ? lhs_of(field)
                                           : rhs_dot(field, src);
             NodePtr rhs2 = swap_operands ? rhs_dot(field, src)
-                                          : this_dot(field, src);
+                                          : lhs_of(field);
             blk->children.push_back(make_if_return(
                 make_binary_op(PunctuatorId::Less,
                                 std::move(lhs2), std::move(rhs2), src),
@@ -171,14 +235,15 @@ NodePtr build_relational_body(PunctuatorId op,
 // custom-typed operands aren't a regression risk this way).
 NodePtr build_equality_body(bool is_eq,
                             const std::vector<std::string_view>& fields,
-                            const Node& src) {
+                            const Node& src,
+                            bool friend_form) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
     blk->end_loc = src.end_loc;
     for (auto field : fields) {
         NodePtr cmp = make_binary_op(PunctuatorId::NotEqual,
-                                      this_dot(field, src),
+                                      lhs_access(friend_form, field, src),
                                       rhs_dot(field, src), src);
         blk->children.push_back(make_if_return(std::move(cmp),
                                                 /*ret_val=*/!is_eq, src));
@@ -188,29 +253,42 @@ NodePtr build_equality_body(bool is_eq,
     return blk;
 }
 
-// Build a `ParamList` that mirrors the source `<=>`'s param shape
-// but injects (or replaces) the parameter name with `__rhs` so the
-// synthesised body can refer to it as a regular NameRef.
-NodePtr build_rhs_param_list(const Node& source_paramlist,
-                             const Node& src) {
+// Build a `ParamList` that mirrors the source `<=>`'s param shape.
+// For member form (single source param), produces one ParamDecl named
+// `__rhs`. For friend form (two source params), produces two
+// ParamDecls named `__lhs` and `__rhs`. The types are copied from the
+// source params verbatim.
+NodePtr build_synth_param_list(const Node& source_paramlist,
+                               bool friend_form, const Node& src) {
     auto pl = std::make_unique<Node>();
     pl->kind = NodeKind::ParamList;
     pl->start_loc = src.start_loc;
     pl->end_loc = src.end_loc;
-    // Use the source's single parameter as a template. Copy its type
-    // and force the trailing name slot to be `__rhs`.
-    if (!source_paramlist.children.empty()
-        && source_paramlist.children[0]
-        && source_paramlist.children[0]->kind == NodeKind::ParamDecl
-        && !source_paramlist.children[0]->children.empty()) {
-        const Node& src_pd = *source_paramlist.children[0];
+    auto emit_param = [&](const Node& src_pd, std::string_view name_text) {
+        if (src_pd.children.empty()) return;
         auto pd = std::make_unique<Node>();
         pd->kind = NodeKind::ParamDecl;
         pd->start_loc = src.start_loc;
         pd->end_loc = src.end_loc;
         pd->children.push_back(deep_copy(*src_pd.children[0]));   // type
-        pd->children.push_back(make_name_ref("__rhs", src));      // name
+        pd->children.push_back(make_name_ref(name_text, src));    // name
         pl->children.push_back(std::move(pd));
+    };
+    if (friend_form) {
+        if (source_paramlist.children.size() >= 2
+            && source_paramlist.children[0]
+            && source_paramlist.children[0]->kind == NodeKind::ParamDecl
+            && source_paramlist.children[1]
+            && source_paramlist.children[1]->kind == NodeKind::ParamDecl) {
+            emit_param(*source_paramlist.children[0], "__lhs");
+            emit_param(*source_paramlist.children[1], "__rhs");
+        }
+    } else {
+        if (!source_paramlist.children.empty()
+            && source_paramlist.children[0]
+            && source_paramlist.children[0]->kind == NodeKind::ParamDecl) {
+            emit_param(*source_paramlist.children[0], "__rhs");
+        }
     }
     return pl;
 }
@@ -218,14 +296,16 @@ NodePtr build_rhs_param_list(const Node& source_paramlist,
 // Generate a `FuncDef` for one synthesised comparison operator. The
 // body comes from the op-specific builders above; the param list is
 // rewritten so the body can address the right-hand side via the
-// stable name `__rhs`.
+// stable name `__rhs` (and `__lhs` for non-member friend synths).
 NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
-                             const std::vector<std::string_view>& fields) {
+                             const std::vector<std::string_view>& fields,
+                             bool friend_form) {
     auto rep = std::make_unique<Node>();
     rep->kind = NodeKind::FuncDef;
     rep->start_loc = source.start_loc;
     rep->end_loc = source.end_loc;
-    rep->keyword_id = source.keyword_id;     // const-qualifier passthrough.
+    rep->keyword_id = friend_form ? KeywordId::Invalid
+                                  : source.keyword_id; // const passthrough only for members.
     rep->is_defaulted = false;
 
     auto ret = std::make_unique<Node>();
@@ -243,8 +323,8 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
     rep->children.push_back(std::move(name));
 
     if (source.children.size() >= 3 && source.children[2]) {
-        rep->children.push_back(build_rhs_param_list(
-            *source.children[2], source));
+        rep->children.push_back(build_synth_param_list(
+            *source.children[2], friend_form, source));
     } else {
         auto pl = std::make_unique<Node>();
         pl->kind = NodeKind::ParamList;
@@ -259,13 +339,13 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
         case PunctuatorId::LessEqual:
         case PunctuatorId::Greater:
         case PunctuatorId::GreaterEqual:
-            body = build_relational_body(op, fields, source);
+            body = build_relational_body(op, fields, source, friend_form);
             break;
         case PunctuatorId::Equal:
-            body = build_equality_body(true, fields, source);
+            body = build_equality_body(true, fields, source, friend_form);
             break;
         case PunctuatorId::NotEqual:
-            body = build_equality_body(false, fields, source);
+            body = build_equality_body(false, fields, source, friend_form);
             break;
         default:
             body = std::make_unique<Node>();
@@ -318,15 +398,45 @@ void process_class_body(Node& body) {
         PunctuatorId::NotEqual,
     };
 
+    auto make_modifier_kw = [](KeywordId kw_id, const Node& src) {
+        auto kw = std::make_unique<Node>();
+        kw->kind = NodeKind::TokenKw;
+        kw->keyword_id = kw_id;
+        kw->start_loc = src.start_loc;
+        kw->end_loc = src.end_loc;
+        return kw;
+    };
+
     for (auto it = spaceship_positions.rbegin();
          it != spaceship_positions.rend(); ++it) {
         const std::size_t pos = *it;
-        const Node& src = *body.children[pos];
+        const Node& outer = *body.children[pos];
+        const Node& src = *unwrap_modifier_list(outer);
+        const bool propagate_constexpr = source_is_constexpr(outer);
+        const bool friend_form = source_is_friend(outer);
         for (std::size_t i = 0; i < kOps.size(); ++i) {
-            NodePtr synth = synth_comparison_def(src, kOps[i], fields);
+            NodePtr synth = synth_comparison_def(src, kOps[i], fields,
+                                                  friend_form);
             synth->start_loc.column += i + 1;
+            NodePtr to_insert = std::move(synth);
+            if (propagate_constexpr || friend_form) {
+                auto wrap = std::make_unique<Node>();
+                wrap->kind = NodeKind::DeclModifierList;
+                wrap->start_loc = to_insert->start_loc;
+                wrap->end_loc = to_insert->end_loc;
+                if (friend_form) {
+                    wrap->children.push_back(
+                        make_modifier_kw(KeywordId::Friend, *to_insert));
+                }
+                if (propagate_constexpr) {
+                    wrap->children.push_back(
+                        make_modifier_kw(KeywordId::Constexpr, *to_insert));
+                }
+                wrap->children.push_back(std::move(to_insert));
+                to_insert = std::move(wrap);
+            }
             body.children.insert(body.children.begin() + pos + 1 + i,
-                                 std::move(synth));
+                                 std::move(to_insert));
         }
     }
 }

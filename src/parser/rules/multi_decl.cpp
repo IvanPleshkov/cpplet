@@ -1,6 +1,8 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
+#include <algorithm>
+
 using namespace rules;
 
 namespace {
@@ -24,7 +26,7 @@ public:
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
     bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::TokenPunct || k == NodeKind::InitList; }
     bool accepts_third_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Comma || pid == PunctuatorId::Assign; }
-    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody || k == NodeKind::Block || k == NodeKind::ParenGroup; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody || k == NodeKind::Block || k == NodeKind::ParenGroup || k == NodeKind::Root || k == NodeKind::NamespaceBody; }
     std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
@@ -90,10 +92,68 @@ public:
         const Node& src_type = *vd->children[0];
         NodePtr cloned = deep_copy(src_type);
 
+        // Modifier propagation across declarators: in
+        //   `constexpr int a = 1, b = 2;`
+        // the `constexpr` is a sibling of the leading `Type Name`,
+        // not yet wrapped in a DeclModifierList (decl-modifier runs
+        // after us in priority order). After we split off the first
+        // declarator, the remaining `Type Name2 = …` chunk would
+        // otherwise lose the modifier — decl-modifier wraps only the
+        // first VarDecl, leaving the second bare. To keep each
+        // declarator's modifier set intact, we clone every contiguous
+        // leading modifier-keyword and replay it as trailing-extras
+        // immediately before the cloned Type. The duplicates re-enter
+        // the parent at the same logical position, so decl-modifier
+        // wraps the next VarDecl identically on the following pass.
+        std::vector<NodePtr> mod_clones;
+        {
+            long lookback = 1;
+            while (i >= static_cast<std::size_t>(lookback)) {
+                const Node* prev = peek(p, i, -lookback);
+                if (!prev || prev->kind != NodeKind::TokenKw) break;
+                bool is_mod = false;
+                switch (prev->keyword_id) {
+                    case KeywordId::Static:
+                    case KeywordId::Virtual:
+                    case KeywordId::Inline:
+                    case KeywordId::Extern:
+                    case KeywordId::Explicit:
+                    case KeywordId::Friend:
+                    case KeywordId::Constexpr:
+                    case KeywordId::Consteval:
+                    case KeywordId::Constinit:
+                    case KeywordId::Mutable:
+                    case KeywordId::ThreadLocal:
+                        is_mod = true;
+                        break;
+                    default:
+                        break;
+                }
+                if (!is_mod) break;
+                mod_clones.push_back(deep_copy(*prev));
+                ++lookback;
+            }
+            // Collected inside-out; the parent stream needs outside-in
+            // order so `static constexpr int …` replays as `static,
+            // constexpr, int` ahead of `b`.
+            std::reverse(mod_clones.begin(), mod_clones.end());
+        }
+
         RuleResult r;
         r.consumed = comma_idx + 1 - i;
         r.replacement = std::move(vd);
-        r.trailing = std::move(cloned);
+        if (mod_clones.empty()) {
+            r.trailing = std::move(cloned);
+        } else {
+            // `trailing` is inserted first, `trailing_extra` splays
+            // after it — so the leading modifier goes into `trailing`,
+            // the rest into `trailing_extra` ending with the Type.
+            r.trailing = std::move(mod_clones.front());
+            for (std::size_t k = 1; k < mod_clones.size(); ++k) {
+                r.trailing_extra.push_back(std::move(mod_clones[k]));
+            }
+            r.trailing_extra.push_back(std::move(cloned));
+        }
         return r;
     }
 };

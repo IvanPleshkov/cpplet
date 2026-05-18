@@ -1,0 +1,44 @@
+// `static_assert` inside a function body that reads a local
+// `constexpr` class variable: a wider extension of the existing
+// `static_assert_local_constexpr` case (which covered scalar locals
+// only). The IR's `substitute_constexpr_locals` clones a NameRef's
+// `resolved_decl->ast_node`'s init slot to fold the local in place.
+// For scalar locals (`constexpr int n = 5;`) the init slot is already
+// an Expr (`IntegerLit 5`) so the deep-copy is a valid expression.
+//
+// For class locals declared with brace-init (`constexpr Pair p{1,2};`)
+// the init slot is a raw `InitList(1, 2)`, which is NOT a stand-alone
+// expression in the cpplet AST — bare `InitList` only appears as the
+// third child of a VarDecl. The substitution dropped the type and
+// produced an expression-shaped IR that hit "ambiguous or unresolved
+// name" or failed type inference downstream.
+//
+// Fix: when the init slot is a bare `InitList`, wrap the substitution
+// in a synthetic `CallExpr(Type, InitList)` — the same shape that
+// `brace-construct-expr` produces for `T{args}` in expression position
+// — so the existing class-construct lowering path picks it up.
+
+struct Pair {
+    int a;
+    int b;
+    constexpr auto operator<=>(const Pair&) const = default;
+};
+
+int main() {
+    constexpr Pair p{1, 5};
+    constexpr Pair q{1, 7};
+    constexpr Pair r{1, 5};
+
+    static_assert(p == r);
+    static_assert(p != q);
+    static_assert(p < q);
+    static_assert(q > p);
+
+    // Member access on a constexpr local class — same substitution
+    // path, the fold needs to leave a struct-typed expression that
+    // FieldAccess can resolve.
+    static_assert(p.a == 1);
+    static_assert(p.b == 5);
+
+    return 0;
+}

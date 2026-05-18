@@ -62,10 +62,45 @@ public:
         if (i > 0) {
             const Node* prev = peek(p, i, -1);
             if (!prev) return {};
+            // At declaration scope (`Root` / `NamespaceBody`) a `,`
+            // is a multi-declarator separator, not an arg separator.
+            // `Type a {…}, b {…};` must let `multi-decl` fold the
+            // second declarator instead of brace-construct-expr eating
+            // `b {…}` as a prvalue. Inside a function `Block` the same
+            // applies, BUT only when the block looks like a function
+            // body — a brace-init block (`{m, Day{d}}` as the inner
+            // operand of `MD{...}`) also has `Block` kind and would
+            // otherwise be misclassified, killing inner brace-inits.
+            // Discriminator: a function-body Block has at least one
+            // `;` punctuator or a non-Block statement-kind child; a
+            // brace-init Block is exclusively comma-separated Expr-
+            // shape entries plus optional nested `Block` siblings for
+            // recursive brace-init. (Block itself is a stmt-kind, so
+            // we'd misclassify a brace-init that contains a nested
+            // brace-init if we accepted Block as the signal.)
+            bool block_is_function_body = false;
+            if (p.kind == NodeKind::Block) {
+                for (const auto& c : p.children) {
+                    if (!c) continue;
+                    if (is_punct(c.get(), PunctuatorId::Semicolon)) {
+                        block_is_function_body = true;
+                        break;
+                    }
+                    if (c->kind != NodeKind::Block
+                        && is_stmt_kind(c->kind)) {
+                        block_is_function_body = true;
+                        break;
+                    }
+                }
+            }
+            const bool comma_is_decl_sep =
+                (p.kind == NodeKind::Root
+                 || p.kind == NodeKind::NamespaceBody
+                 || block_is_function_body);
             bool ok_prev =
                 is_punct(prev, PunctuatorId::Semicolon)
                 || is_punct(prev, PunctuatorId::Assign)
-                || is_punct(prev, PunctuatorId::Comma)
+                || (is_punct(prev, PunctuatorId::Comma) && !comma_is_decl_sep)
                 || is_punct(prev, PunctuatorId::LeftBrace)
                 || is_punct(prev, PunctuatorId::LeftParen)
                 || is_kw(prev, KeywordId::Return)

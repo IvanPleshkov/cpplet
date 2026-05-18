@@ -335,6 +335,7 @@ public:
     constexpr day& operator-=(const days&) noexcept { throw 0; }
     constexpr explicit operator unsigned() const noexcept { return d_; }
     constexpr bool ok() const noexcept { return d_ >= 1 && d_ <= 31; }
+    friend constexpr auto operator<=>(const day&, const day&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/month
@@ -349,6 +350,7 @@ public:
     constexpr month& operator-=(const months&) noexcept { throw 0; }
     constexpr explicit operator unsigned() const noexcept { return m_; }
     constexpr bool ok() const noexcept { return m_ >= 1 && m_ <= 12; }
+    friend constexpr auto operator<=>(const month&, const month&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/year
@@ -368,6 +370,7 @@ public:
     static constexpr year min() noexcept { return year(-32767); }
     static constexpr year max() noexcept { return year(32767); }
     constexpr bool ok() const noexcept { return y_ >= -32767 && y_ <= 32767; }
+    friend constexpr auto operator<=>(const year&, const year&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/weekday
@@ -383,6 +386,7 @@ public:
     constexpr unsigned c_encoding() const noexcept { return wd_; }
     constexpr unsigned iso_encoding() const noexcept { return wd_ == 0 ? 7 : wd_; }
     constexpr bool ok() const noexcept { return wd_ <= 6; }
+    friend constexpr bool operator==(const weekday&, const weekday&) noexcept = default;
 };
 
 inline constexpr month January{1}, February{2}, March{3}, April{4}, May{5}, June{6}, July{7}, August{8}, September{9}, October{10}, November{11}, December{12};
