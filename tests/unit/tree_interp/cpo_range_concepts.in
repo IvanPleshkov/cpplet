@@ -1,0 +1,69 @@
+// Regression test for T7 — `std::ranges::range` / `sized_range` /
+// `__member_begin` etc. evaluate to the standard verdict for the
+// type families they're applied to. Two related fixes:
+//   1. The constraint evaluator's MemberAccess well_formed check
+//      now rejects non-class bases (`int.begin()`, `int*.x`, …)
+//      rather than returning the permissive "can't infer → true"
+//      default. Otherwise `__member_begin<int>` would pass.
+//   2. The CPO dispatcher (`ranges::begin(t)` shape inside a
+//      concept body) rejects non-class non-array args so
+//      `range<int>` evaluates to `false`. Previously a BuiltinType
+//      arg silently fell through the heuristic and got the
+//      permissive default verdict.
+#include <ranges>
+
+struct HasBegin {
+    int* begin();
+};
+
+struct HasBoth {
+    int* begin();
+    int* end();
+};
+
+struct WithSize {
+    int* begin();
+    int* end();
+    unsigned size();
+};
+
+struct NoMembers { int x; };
+
+template<class T>
+struct Container {
+    T* data;
+    int n;
+    T* begin();
+    T* end();
+};
+
+// `__member_begin<T>` — direct member-access SFINAE concept.
+namespace cpplet_test {
+template<class T> concept HasMemberBegin = requires(T&& t) { t.begin(); };
+}
+static_assert(cpplet_test::HasMemberBegin<HasBegin>);
+static_assert(!cpplet_test::HasMemberBegin<NoMembers>);
+static_assert(!cpplet_test::HasMemberBegin<int>);
+static_assert(!cpplet_test::HasMemberBegin<int*>);
+
+// `std::ranges::range` over various types.
+static_assert(std::ranges::range<HasBoth>);
+static_assert(std::ranges::range<WithSize>);
+static_assert(std::ranges::range<Container<int>>);
+static_assert(std::ranges::range<Container<double>>);
+static_assert(!std::ranges::range<HasBegin>);       // missing end
+static_assert(!std::ranges::range<NoMembers>);
+static_assert(!std::ranges::range<int>);
+static_assert(!std::ranges::range<int*>);
+
+// Array overload — the std/ranges CPO has a `T (&)[N]` overload
+// that always succeeds.
+static_assert(std::ranges::range<int[3]>);
+static_assert(std::ranges::range<char[10]>);
+
+// `sized_range` — `range<T>` AND `ranges::size(t)` works.
+static_assert(std::ranges::sized_range<WithSize>);
+static_assert(!std::ranges::sized_range<HasBoth>);  // no size()
+static_assert(!std::ranges::sized_range<int>);
+
+int main() { return 0; }

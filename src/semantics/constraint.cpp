@@ -541,8 +541,13 @@ ConstraintResult eval_requires_expr(const Node& re,
         // (no free ADL `begin(t)` overloads on raw arrays in this
         // build), so a direct member-existence check matches the
         // standard "is this CPO call well-formed?" verdict for the
-        // common range/sized_range concepts. Names lifted from the
-        // CPO struct list in `std/ranges`.
+        // common range/sized_range concepts. The name list mirrors
+        // the CPO struct list in `std/ranges`; ideally this would
+        // be a fully structural lookup of the callee's `operator()`
+        // overloads against the arg type, but the substituted
+        // concept body doesn't yet pin `resolved_decl` on its
+        // QualifiedName leaves so we can't reach the CPO object
+        // declaration in this context.
         if (e.kind == NodeKind::CallExpr
             && e.children.size() == 2
             && e.children[0]
@@ -586,14 +591,34 @@ ConstraintResult eval_requires_expr(const Node& re,
                 }
                 if (arg_ty) {
                     const Node* base = peel_ref_cv(arg_ty.get());
+                    // CPO call on a raw array — `ranges::begin(arr)`
+                    // returns the decayed pointer per the std/ranges
+                    // `T (&)[N]` overload. Well-formed for any
+                    // element type, no member lookup needed.
+                    if (base && base->kind == NodeKind::ArrayType) {
+                        // OK — fall through to recurse children below.
+                    }
                     // For a TemplateId base (`forward_list<int>`)
                     // peek at the template's primary class. The
                     // primary's `introduced_scope` has the same
                     // member names we want to check.
-                    if (base && base->kind == NodeKind::TemplateId
+                    else if (base && base->kind == NodeKind::TemplateId
                         && !base->children.empty()
                         && base->children[0]) {
                         base = base->children[0].get();
+                    }
+                    // CPO call on a non-class non-array type (`int`,
+                    // `int*`, function type, …) is ill-formed: the
+                    // std/ranges CPO has no overload matching it.
+                    // Reject so `range<int>` evaluates to `false`
+                    // rather than getting the previous permissive
+                    // pass.
+                    if (base
+                        && base->kind != NodeKind::NameRef
+                        && base->kind != NodeKind::QualifiedName
+                        && base->kind != NodeKind::ArrayType
+                        && base->kind != NodeKind::TemplateId) {
+                        return false;
                     }
                     if (base
                         && (base->kind == NodeKind::NameRef
@@ -685,9 +710,24 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && base->children[0]) {
                 base = base->children[0].get();
             }
-            if (!base
-                || (base->kind != NodeKind::NameRef
-                     && base->kind != NodeKind::QualifiedName)) {
+            if (!base) return true;  // couldn't infer — permissive
+            // Reject member access on a non-class base — `int.begin()`,
+            // `int*.x`, `(int[3]).begin()` (without `.` going through
+            // array decay) are all ill-formed. The well_formed verdict
+            // here drives concept SFINAE so a false here is what makes
+            // `__member_begin<int>` (and therefore `range<int>`)
+            // evaluate to `false` rather than getting the permissive
+            // pass that the previous early-return granted.
+            if (base->kind == NodeKind::BuiltinType
+                || base->kind == NodeKind::PointerType
+                || base->kind == NodeKind::ArrayType
+                || base->kind == NodeKind::ReferenceType
+                || base->kind == NodeKind::FunctionType
+                || base->kind == NodeKind::MemberPointerType) {
+                return false;
+            }
+            if (base->kind != NodeKind::NameRef
+                && base->kind != NodeKind::QualifiedName) {
                 return true;
             }
             // Resolve the type name to its class Declaration via
