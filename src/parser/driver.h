@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 // Per-position dispatch filter (offsets 0 / 1 / 2 of the rule's window).
@@ -69,6 +70,12 @@ class TreeRewriter {
 public:
     explicit TreeRewriter(std::vector<RulePtr> rules);
 
+    // Optional sink for per-node `[step]` diagnostics — set by the
+    // compiler driver to `<input>.trace` so the noise stays out of
+    // stderr and golden tests can compare clean output. Caller owns
+    // the FILE*; null disables tracing.
+    void set_step_trace(std::FILE* f) { step_trace_ = f; }
+
     // Run one pass over the subtree rooted at `node`. Returns true iff
     // some rule fired anywhere in the subtree.
     bool step(Node& node);
@@ -100,6 +107,8 @@ private:
     bool scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri);
 
     std::vector<RulePtr> rules_;
+    // Optional per-node trace sink. Null = no tracing.
+    std::FILE* step_trace_ = nullptr;
     std::size_t kind_count_ = 0;
     // One RuleDispatch per rule — bundles every precomputed filter,
     // mask, anchor, parent-kind table and the rule's lookforward.

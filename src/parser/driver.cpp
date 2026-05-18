@@ -791,8 +791,9 @@ bool TreeRewriter::step(Node& node) {
     const std::size_t step_iters = inner_iters - inner_iters_at_entry;
     const std::size_t step_passes = outer_passes - outer_passes_at_entry;
     const std::size_t step_apps = total_applications - apps_at_entry;
-    if (step_iters > 1000000) {
-        std::fprintf(stderr, "[step] size=%zu kind=%u iters=%zu passes=%zu local_passes=%zu apps=%zu\n",
+    if (step_iters > 1000000 && step_trace_) {
+        std::fprintf(step_trace_,
+                     "[step] size=%zu kind=%u iters=%zu passes=%zu local_passes=%zu apps=%zu\n",
                      node.children.size(), (unsigned)node.kind,
                      step_iters, step_passes, local_passes, step_apps);
     }

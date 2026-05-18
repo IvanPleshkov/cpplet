@@ -113,6 +113,23 @@ void write_escaped(std::ostream& out, std::string_view s) {
     out.put('"');
 }
 
+// RAII wrapper around the per-input `<path>.trace` sink. Each parse
+// run gets a fresh file (the trace is overwritten, not appended) so
+// the artefact reflects the most-recent invocation. `*.trace` is in
+// `.gitignore` — the file is local debugging exhaust, not source.
+struct StepTraceFile {
+    std::FILE* f = nullptr;
+    StepTraceFile() = default;
+    explicit StepTraceFile(const std::string& input_path) {
+        const std::string p = input_path + ".trace";
+        f = std::fopen(p.c_str(), "w");
+    }
+    StepTraceFile(const StepTraceFile&) = delete;
+    StepTraceFile& operator=(const StepTraceFile&) = delete;
+    ~StepTraceFile() { if (f) std::fclose(f); }
+    std::FILE* get() const { return f; }
+};
+
 }  // namespace
 
 Compiler::Compiler(std::string input_path,
@@ -549,7 +566,8 @@ int Compiler::dump_ast() {
     TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
-    NodePtr root = parse_tokens_spike(tokens);
+    StepTraceFile step_trace(input_path_);
+    NodePtr root = parse_tokens_spike(tokens, step_trace.get());
     print_ast(*root, std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -578,7 +596,8 @@ int Compiler::dump_symbols() {
     TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
-    NodePtr root = parse_tokens_spike(tokens);
+    StepTraceFile step_trace(input_path_);
+    NodePtr root = parse_tokens_spike(tokens, step_trace.get());
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
@@ -625,7 +644,8 @@ int Compiler::dump_resolved_ast() {
     TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
-    NodePtr root = parse_tokens_spike(tokens);
+    StepTraceFile step_trace(input_path_);
+    NodePtr root = parse_tokens_spike(tokens, step_trace.get());
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
@@ -719,7 +739,8 @@ int Compiler::dump_instantiations() {
     TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
-    NodePtr root = parse_tokens_spike(tokens);
+    StepTraceFile step_trace(input_path_);
+    NodePtr root = parse_tokens_spike(tokens, step_trace.get());
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
@@ -826,7 +847,8 @@ int Compiler::dump_instance_symbols() {
     TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
-    NodePtr root = parse_tokens_spike(tokens);
+    StepTraceFile step_trace(input_path_);
+    NodePtr root = parse_tokens_spike(tokens, step_trace.get());
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
@@ -946,7 +968,8 @@ int Compiler::dump_tree_ir() {
     };
 
     NodePtr root;
-    t("parse_tokens_spike", [&] { root = parse_tokens_spike(tokens); });
+    StepTraceFile step_trace(input_path_);
+    t("parse_tokens_spike", [&] { root = parse_tokens_spike(tokens, step_trace.get()); });
     SymbolTable st;
     t("parser_rescue", [&] { semantics::parser_rescue(*root); });
     t("lower_lambdas", [&] { lower_lambdas(st, *root); });
@@ -1092,7 +1115,8 @@ int Compiler::execute() {
     TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
-    NodePtr root = parse_tokens_spike(tokens);
+    StepTraceFile step_trace(input_path_);
+    NodePtr root = parse_tokens_spike(tokens, step_trace.get());
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);

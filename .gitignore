@@ -8,6 +8,11 @@ cpplet-stage1
 cpplet-stage2
 .DS_Store
 
+# Per-input parser hotspot trace, written by `Compiler::dump_*` /
+# `execute` via `StepTraceFile`. Local debugging exhaust — never
+# committed. Path is `<input>.trace` next to the source file.
+*.trace
+
 # Vendored upstream test inputs, populated by scripts/import-tests.sh.
 # Pin lives in the script (DEFAULT_REF).
 /tests/clang/

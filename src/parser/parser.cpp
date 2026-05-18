@@ -9,7 +9,8 @@
 #include <utility>
 #include <vector>
 
-NodePtr parse_tokens_spike(const std::vector<Token>& tokens) {
+NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
+                            std::FILE* step_trace) {
     auto root = std::make_unique<Node>();
     root->kind = NodeKind::Root;
     if (!tokens.empty()) {
@@ -21,6 +22,7 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens) {
         root->children.push_back(wrap_token_as_node(tok));
     }
     TreeRewriter rewriter(spike_rules());
+    rewriter.set_step_trace(step_trace);
     rewriter.run(*root);
     if (const char* s = std::getenv("CPPLET_PARSER_STATS"); s && s[0] == '1') {
         std::fprintf(stderr,
