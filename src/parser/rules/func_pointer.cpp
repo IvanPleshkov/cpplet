@@ -377,6 +377,98 @@ public:
     }
 };
 
+// `Type (&Name)[N1][N2]...` / `Type (*Name)[N1]...` AS A FUNCTION
+// PARAMETER. Same declarator shape as `ArrayPointerDeclRule` above,
+// but lives inside the function's ParenGroup (no `;` terminator) and
+// emits a `ParamDecl(ReferenceType/PointerType(ArrayType(...)),
+// NameRef Name)` instead of a `VarDecl`. Terminator is `,`, `=`
+// (default arg), or end-of-ParenGroup. Without this rule, signatures
+// like `void f(int (&a)[3])` and `void g(int (*a)[3])` leave the
+// `int`, `ParenExpr(UnaryOp(&/*, Name))`, `BracketGroup` siblings
+// raw inside the surrounding ParenGroup and `param-list` bails.
+class ArrayPointerParamRule : public Rule {
+public:
+    std::string_view name() const override { return "array-pointer-param"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenExpr; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    std::size_t lookforward() const override { return 4; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::ParenGroup) return {};
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const Node* declarator = peek(p, i, 1);
+        if (!declarator || declarator->kind != NodeKind::ParenExpr
+            || declarator->children.size() != 1) return {};
+        const Node& inner = *declarator->children[0];
+        if (inner.kind != NodeKind::UnaryOp
+            || (inner.punct_id != PunctuatorId::Star
+                 && inner.punct_id != PunctuatorId::Amp)
+            || inner.children.size() != 1) return {};
+        if (inner.children[0]->kind != NodeKind::NameRef) return {};
+        const Node* first_bg = peek(p, i, 2);
+        if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};
+
+        // Collect consecutive trailing BracketGroups, tombstone-safe.
+        std::vector<std::size_t> bg_pos;
+        for (int off = 2; ; ++off) {
+            const std::size_t p_at = index_alive_offset(p, i, off);
+            if (p_at == static_cast<std::size_t>(-1)) break;
+            if (p.children[p_at]->kind != NodeKind::BracketGroup) break;
+            bg_pos.push_back(p_at);
+        }
+        if (bg_pos.empty()) return {};
+        // Bracket contents: empty (incomplete) or single Expr (size).
+        for (auto pos : bg_pos) {
+            const Node& bg = *p.children[pos];
+            if (bg.children.empty()) continue;
+            if (bg.children.size() == 1
+                && is_expr_kind(bg.children[0]->kind)) continue;
+            return {};
+        }
+
+        // After the last bracket, accept end-of-ParenGroup, `,` (next
+        // param), or `=` (default-arg). Default-arg payload is left
+        // for the surrounding `param-list` to attach.
+        std::size_t k = index_alive_offset(p, bg_pos.back(), 1);
+        std::size_t consume_until = bg_pos.back();
+        if (k != static_cast<std::size_t>(-1)) {
+            const Node* term = p.children[k].get();
+            if (!is_punct(term, PunctuatorId::Comma)
+                && !is_punct(term, PunctuatorId::Assign)) {
+                return {};
+            }
+        }
+
+        // Build ArrayType chain (rightmost-bracket innermost).
+        NodePtr elem = std::move(p.children[i]);
+        for (auto it = bg_pos.rbegin(); it != bg_pos.rend(); ++it) {
+            auto& bg = *p.children[*it];
+            auto wrap = fresh(NodeKind::ArrayType, *elem, bg);
+            wrap->children.push_back(std::move(elem));
+            if (!bg.children.empty()) {
+                wrap->children.push_back(std::move(bg.children[0]));
+            }
+            elem = std::move(wrap);
+        }
+        // Wrap in PointerType / ReferenceType per the inner declarator.
+        auto wrap = std::make_unique<Node>();
+        wrap->kind = (inner.punct_id == PunctuatorId::Star)
+            ? NodeKind::PointerType : NodeKind::ReferenceType;
+        wrap->start_loc = elem->start_loc;
+        wrap->end_loc = elem->end_loc;
+        wrap->children.push_back(std::move(elem));
+
+        auto pd = fresh(NodeKind::ParamDecl, *wrap, *p.children[consume_until]);
+        pd->children.push_back(std::move(wrap));
+        // Extract NameRef from `ParenExpr(UnaryOp(_, NameRef))`.
+        auto name_owned = std::move(
+            p.children[index_alive_offset(p, i, 1)]->children[0]->children[0]);
+        pd->children.push_back(std::move(name_owned));
+        return {consume_until + 1 - i, std::move(pd)};
+    }
+};
+
 // `Type (*Name)(Params)` AS A FUNCTION PARAMETER — same declarator
 // shape as the top-level `func-pointer-decl` rule, but no
 // terminating `;` and lives inside a ParenGroup that the outer
@@ -555,6 +647,9 @@ RulePtr make_member_func_pointer_type_rule() {
 }
 RulePtr make_array_pointer_decl_rule() {
     return std::make_unique<ArrayPointerDeclRule>();
+}
+RulePtr make_array_pointer_param_rule() {
+    return std::make_unique<ArrayPointerParamRule>();
 }
 RulePtr make_func_type_template_arg_rule() {
     return std::make_unique<FuncTypeInTemplateArgRule>();

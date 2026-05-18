@@ -107,6 +107,10 @@ bool to_bool(const Value& v) {
     if (auto* b = std::get_if<bool>(&v.payload))         return *b;
     if (auto* i = std::get_if<std::int64_t>(&v.payload)) return *i != 0;
     if (auto* f = std::get_if<double>(&v.payload))       return *f != 0.0;
+    // Pointer / reference payloads convert to bool per [conv.bool] —
+    // null pointer is false, non-null is true.
+    if (auto* p = std::get_if<Value*>(&v.payload))       return *p != nullptr;
+    if (auto* fp = std::get_if<Function*>(&v.payload))   return *fp != nullptr;
     return false;
 }
 
@@ -368,6 +372,14 @@ private:
     // `delete` runs dtors but leaves the entry alive for V1 — the
     // tests check return values, not memory accounting.
     std::vector<std::unique_ptr<std::vector<Value>>> heap_;
+    // Materialised storage for string literals — one block per unique
+    // `IrKind::StringConst` node. Same `unique_ptr<vector<Value>>`
+    // shape as the heap so `data()` stays stable; `string_pool_index_`
+    // maps the IR node to the block's first element so repeated
+    // evaluations return the same pointer (every `"hello"` site shares
+    // its bytes within one program run, not across them).
+    std::vector<std::unique_ptr<std::vector<Value>>> string_pool_;
+    std::unordered_map<const ir::IrNode*, Value*> string_pool_index_;
     // Element count for array allocations, keyed by the block's
     // base pointer. Absent for scalar `new`. `delete[]` consults
     // this; using `delete` on an array key (or `delete[]` on a
@@ -913,8 +925,17 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
             // Array base: the base is an lvalue with payload = ValueList.
             // Pointer base: the base evaluates to a `Value*` and we
             // step by `idx` cells through the contiguous storage.
-            if (base_n.type
-                && base_n.type->kind == TypeKind::Array) {
+            // Reference-to-array (`int (&a)[N]` params, alias-bound
+            // refs) flows through the same array branch — `place_of`
+            // on the VarRef auto-derefs to the underlying array.
+            TypePtr base_probe = base_n.type;
+            if (base_probe
+                && base_probe->kind == TypeKind::Reference
+                && base_probe->pointee) {
+                base_probe = base_probe->pointee;
+            }
+            if (base_probe
+                && base_probe->kind == TypeKind::Array) {
                 Place base = place_of(base_n);
                 if (!base.slot) fail(n, "Subscript on null place");
                 auto* elems = std::get_if<ValueList>(&base.slot->payload);
@@ -987,6 +1008,45 @@ Value Interpreter::rvalue(const IrNode& n) {
         }
         case IrKind::FloatConst: {
             Value v; v.type = n.type; v.payload = n.float_value; return v;
+        }
+        case IrKind::NullPtrConst: {
+            Value v;
+            v.type = n.type;
+            v.payload = static_cast<Value*>(nullptr);
+            return v;
+        }
+        case IrKind::StringConst: {
+            // Materialise on first eval, cache thereafter. The bytes
+            // live in `string_pool_` (block-shaped heap), one cell per
+            // byte plus a null terminator. Subsequent evals of the
+            // same node return the cached `Value*` to element 0.
+            auto it = string_pool_index_.find(&n);
+            Value* base = nullptr;
+            if (it != string_pool_index_.end()) {
+                base = it->second;
+            } else {
+                auto cells = std::make_unique<std::vector<Value>>();
+                TypePtr char_t = n.type && n.type->pointee
+                                  ? n.type->pointee : nullptr;
+                cells->reserve(n.text.size() + 1);
+                for (unsigned char c : n.text) {
+                    Value cell;
+                    cell.type = char_t;
+                    cell.payload = static_cast<std::int64_t>(c);
+                    cells->push_back(std::move(cell));
+                }
+                Value term;
+                term.type = char_t;
+                term.payload = std::int64_t{0};
+                cells->push_back(std::move(term));
+                base = cells->data();
+                string_pool_.push_back(std::move(cells));
+                string_pool_index_.emplace(&n, base);
+            }
+            Value v;
+            v.type = n.type;
+            v.payload = base;
+            return v;
         }
         case IrKind::VarRef:
         case IrKind::FieldAccess:

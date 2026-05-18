@@ -2098,6 +2098,62 @@ private:
                 return block;
             }
         }
+        // Multi-element brace-init for arrays: `int v[3] = {1, 2, 3};`.
+        // Same desugar pattern as the class case — emit a Block with a
+        // default-init VarDecl followed by per-element Assigns through
+        // `IrKind::Subscript`. Single-element InitList already
+        // collapses via `lower_expr(InitList)`; the multi-element
+        // shape is the gap.
+        if (v_ptr->type
+            && v_ptr->type->kind == TypeKind::Array
+            && n.children.size() >= 3
+            && n.children[2]
+            && n.children[2]->kind == NodeKind::InitList
+            && n.children[2]->children.size() >= 2) {
+            const Node& init_list = *n.children[2];
+            auto block = make_node(IrKind::Block, n);
+            // 1. Default-init VarDecl — gives us the array's storage.
+            auto vd = make_node(IrKind::VarDecl, n);
+            vd->var_ref = v_ptr;
+            block->children.push_back(std::move(vd));
+            // 2. Per-element Assigns: subscript[i] = init_list[i].
+            //    Standard rule [dcl.init.aggr]/4: missing trailing
+            //    elements value-initialise — `default_value` already
+            //    zero-inits all slots, so we only emit assigns for
+            //    elements actually present.
+            TypePtr elem_type = v_ptr->type->array.elem;
+            for (std::size_t k = 0;
+                 k < init_list.children.size()
+                  && k < v_ptr->type->array.size;
+                 ++k) {
+                const Node* elem_ast = init_list.children[k].get();
+                if (!elem_ast) continue;
+                auto rhs = to_rvalue(lower_expr(*elem_ast));
+                if (!rhs) continue;
+                auto subscript = make_node(IrKind::Subscript, n);
+                subscript->type = elem_type;
+                {
+                    auto vr = make_node(IrKind::VarRef, n);
+                    vr->var_ref = v_ptr;
+                    vr->type = v_ptr->type;
+                    subscript->children.push_back(std::move(vr));
+                }
+                {
+                    auto idx_const = make_node(IrKind::IntConst, n);
+                    idx_const->int_value = static_cast<std::int64_t>(k);
+                    idx_const->type = module_->types.int_t(32, true);
+                    subscript->children.push_back(std::move(idx_const));
+                }
+                auto assign = make_node(IrKind::Assign, n);
+                assign->type = elem_type;
+                assign->children.push_back(std::move(subscript));
+                assign->children.push_back(std::move(rhs));
+                auto stmt = make_node(IrKind::ExprStmt, n);
+                stmt->children.push_back(std::move(assign));
+                block->children.push_back(std::move(stmt));
+            }
+            return block;
+        }
 
         auto out = make_node(IrKind::VarDecl, n);
         out->var_ref = v_ptr;
@@ -2462,6 +2518,45 @@ private:
                 auto out = make_node(IrKind::FloatConst, n);
                 out->float_value = n.float_value;
                 out->type = module_->types.float_t(64);
+                return out;
+            }
+            case NodeKind::CharLit: {
+                // Character literal — `text` holds the decoded UTF-8
+                // bytes (single code unit for ASCII, multi-byte for
+                // higher Unicode that we treat as the byte sequence's
+                // first cell). Plain `'a'` is `int` per [lex.ccon]/3
+                // but cpplet's tree-interp doesn't distinguish int8 vs
+                // int32 at the Value level — we keep the canonical
+                // `int` type so arithmetic with char operands matches
+                // the standard's integer promotion.
+                auto out = make_node(IrKind::IntConst, n);
+                out->int_value = n.text.empty()
+                                  ? 0
+                                  : static_cast<std::int64_t>(
+                                        static_cast<std::uint8_t>(n.text[0]));
+                out->type = module_->types.int_t(32, true);
+                return out;
+            }
+            case NodeKind::NullPtrLit: {
+                // `nullptr` literal. Static type is `std::nullptr_t`,
+                // implicitly converts to any pointer type via [conv.ptr].
+                // We synthesise a `Pointer(Void)` type here; the
+                // surrounding context (var-decl / call / return) wraps
+                // with `Convert` to the target pointer type when needed.
+                auto out = make_node(IrKind::NullPtrConst, n);
+                out->type = module_->types.pointer_to(
+                    module_->types.void_t());
+                return out;
+            }
+            case NodeKind::StringLit: {
+                // `"hello"` — `text` is already lex-decoded (escapes
+                // resolved, adjacent literals concatenated). Type is
+                // `Pointer(QualifiedType(const, char))`; the interp
+                // materialises a heap block of byte cells on first eval.
+                auto out = make_node(IrKind::StringConst, n);
+                out->text = n.text;
+                TypePtr char_t = module_->types.int_t(8, true);
+                out->type = module_->types.pointer_to(char_t);
                 return out;
             }
             case NodeKind::NameRef:
@@ -3352,10 +3447,20 @@ private:
         if (!base || !idx) return placeholder(n, "subscript: child didn't lower");
         if (!base->type) return placeholder(n, "subscript: base has no type");
         TypePtr elem_type;
-        if (base->type->kind == TypeKind::Array) {
-            elem_type = base->type->array.elem;
-        } else if (base->type->kind == TypeKind::Pointer) {
-            elem_type = base->type->pointee;
+        // Auto-deref a Reference-to-array. `int (&a)[N]` parameters,
+        // alias-bound references etc. — the receiver Value is the
+        // underlying array, just reached through a Reference cell.
+        // The interpreter's `place_of(VarRef)` for Reference type
+        // already returns the referenced cell, so we just unwrap the
+        // type slot before checking Array/Pointer shape.
+        TypePtr probe = base->type;
+        if (probe->kind == TypeKind::Reference && probe->pointee) {
+            probe = probe->pointee;
+        }
+        if (probe->kind == TypeKind::Array) {
+            elem_type = probe->array.elem;
+        } else if (probe->kind == TypeKind::Pointer) {
+            elem_type = probe->pointee;
             // Pointer indexing needs the pointer's rvalue (the
             // address) — the FieldAccess-like array form keeps the
             // base as an lvalue.

@@ -51,6 +51,7 @@ RulePtr make_func_pointer_param_rule();
 RulePtr make_member_func_pointer_decl_rule();
 RulePtr make_member_func_pointer_type_rule();
 RulePtr make_array_pointer_decl_rule();
+RulePtr make_array_pointer_param_rule();
 RulePtr make_func_type_template_arg_rule();
 RulePtr make_multi_decl_rule();
 RulePtr make_new_expr_rule();

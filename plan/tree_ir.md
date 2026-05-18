@@ -3,12 +3,25 @@
 Living document tracking the IR layer and backend infrastructure.
 Started 2026-05-16.
 
+**Legend**:
+- ✅ implemented per the standard
+- 🟡 partially implemented / simplified (deviation from the standard, but
+  works for common cases)
+- ❌ not implemented
+- ➖ not applicable (e.g. removed from the standard before our target
+  version)
+
+Sizes used in the "What's left" tables: **S** = under one session,
+**M** = one session, **L** = multi-session slice, **XL** = month-scale.
+
 ## Goal
 
-Build a Tree IR between the resolved AST and any execution backend
-(constexpr eval, future WASM / LLVM codegen). One IR, multiple
-backends. Constexpr eval is just a usage mode of a `Backend`'s
-JIT-execution capability — no separate evaluator.
+Build a Tree IR between the resolved AST and an execution backend
+([`TreeInterpBackend`](../src/backends/tree_interp/tree_interp.cpp)).
+Constexpr eval is the same backend invoked at compile time — no
+separate evaluator. The tree-interp is permanent infrastructure (zero
+native deps, runs everywhere, double-duty for `--execute` and every
+compile-time eval site).
 
 ## Architecture decisions (frozen)
 
@@ -31,10 +44,11 @@ JIT-execution capability — no separate evaluator.
 - **Target-independent IR.** Layout (alignment, byte offsets, packing)
   is a backend concern. IR uses field indices for struct access.
 - **`ir::Backend` abstract interface** with `compile_module()` +
-  `evaluate(fn, args) → Value`. Concrete backends:
-  `TreeInterpBackend` is the first and remains permanent (zero native
-  deps, great for debugging, runs everywhere).
-- **Constexpr-first**: TreeInterpBackend is V1. WASM/LLVM later.
+  `evaluate(fn, args) → Value`. The interface is kept intentionally
+  small so swapping in an additional backend later is mechanical —
+  but no second backend is planned, and `TreeInterpBackend` is the
+  permanent home for both runtime execution and every compile-time
+  eval site.
 - **No optimisations** at any backend level. Keeps complexity low.
 - **No templates in IR.** Template instantiation already produces
   concrete declarations; lowering walks those instances directly.
@@ -715,10 +729,145 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   → 129), `consteval_runtime_arg` (diagnostic surfaces).
   528/528 (release + debug-with-asserts).
 
-### Phase ∞ — WASM backend
-❌ not started
+## What's left — execution gaps
 
-After TreeInterp is mature.
+After the Phase 5+ landings the lowerer covers most of the structural
+surface (classes, inheritance, virtual dispatch, RAII, references,
+heap, arrays, exceptions). The dominant blockers between cpplet and
+"runs a typical cppreference snippet end-to-end" are now narrow holes
+in lowering / interp, plus the wider unsolved spots in compile-time
+evaluation. Source of failure-shape data: [bugs.md](bugs.md) and the
+fold-intrinsics histogram across the cppreference test corpus.
+
+### Big chunks
+
+| | ID | Feature | Size | Why it matters |
+|--|----|---------|------|----------------|
+| 🟡 | T1 | **Class-typed prvalues in constexpr context** (member-call / member-access on a class returned by value at compile time) | L | Top cluster (~22 placeholders `member-call on non-class type`, ~6 `qualified-name expression: unsupported decl kind`). The runtime side handles class values fine (Phase 5+ `Materialize`); the constexpr side needs the same when the prvalue source is itself constexpr-evaluable. Pattern: `constexpr auto md = chrono::July/15; md.month();` — `md`'s declared type is the prvalue of an `operator/`, the call/access lowering can't see it as class-typed. Likely a missing `infer_type` path post-instantiation rather than a runtime/IR gap. |
+| ❌ | T2 | **Constexpr evaluation of user-defined function calls** (beyond NTTP / consteval) | M | `static_assert(same('"') == 042)` style: a `constexpr` function used as an operand of `static_assert`/`if constexpr` should evaluate end-to-end. B6 / B6.5 already cover the NTTP and `consteval` paths via `try_fold_via_backend`; what's missing is the more general "any `constexpr` call appearing in a constant-evaluated context tries the backend." Roughly mirrors what we already have for `consteval`, just without the *hard*-error on failure. |
+| ❌ | T3 | **Partial-specialisation picker for class templates** | L | Standard `is_const<T>`-style traits, `tuple_element`, `remove_reference`, `make_signed`, etc. all rely on partial / explicit specs. Today the trait fold always selects the primary template, so `is_const<int* const>` returns `false` (from the unspecialised primary). Two routes: (a) reroute every "category trait" with an existing `__is_*` intrinsic — covers ~80% of cases at almost zero cost; (b) teach the trait-fold pass to pick partial specs via `is_more_specialized` over substituted args — covers the rest (`remove_reference_t`, `make_signed_t`, `tuple_element_t`). |
+| ❌ | T4 | **Standard I/O — `std::cout` end-to-end** | M | Most "run-with-stdout" cppreference snippets terminate in `std::cout << x << '\n';`. **std-side implementation, not native runtime**: introduce a single byte-write intrinsic (`__cpplet_write_stdout(const char*, size_t)` / `__cpplet_write_stderr(...)`) recognised by the tree-interp by Function name; the rest lives in `std/iostream` — minimal internal type for the singleton `cout` / `cerr`, `operator<<` overloads for each scalar / `const char*` / `void*` / `nullptr_t`, plus hand-rolled `int → char[]` and `double → char[]` formatters. `std::endl` / `std::flush` recognise their function-pointer signature. Trade-off: `ostream& os = cout;` won't work until the singleton's static type is widened to `basic_ostream`; that path costs one more iteration and isn't needed for most cppref snippets. |
+
+### Mid-size pieces
+
+| | ID | Feature | Size | Notes |
+|--|----|---------|------|-------|
+| ✅ | T5 | **Literal init paths: `nullptr` / char / string** in `lower_expr` | S | Shipped: `IrKind::NullPtrConst` (returns `Value*=nullptr`), `CharLit` → `IntConst{int8 code, int}`, `IrKind::StringConst` (per-Interpreter `string_pool_` materialises stable byte-block on first eval). `to_bool` now honours pointer payloads per [conv.bool]. Fix #55. |
+| 🟡 | T6 | **Multi-element brace-init for compound types** | M | Array slice ✅ (fix #62) — `int v[3] = {1, 2, 3};` desugars to a Block of (default-init VarDecl + per-element Assign through `IrKind::Subscript`). Class slice already shipped under Phase M9 (`build_class_brace_init_block`). Outstanding: brace-init for templated class types (e.g. `counted_iterator<It>{v.begin(), 5}` in cppref tests) — needs ctor-via-brace dispatch, which is the constexpr-class-prvalue (T1) shape. |
+| ❌ | T7 | **CPO / ADL dispatch in concept bodies** | M | `std::ranges::range<T>` and friends call `ranges::begin(t)` / `ranges::end(t)`. Today we hard-code the CPO allow-list in `constraint.cpp`'s well-formedness check; truly general would be ADL on the substituted arg type with constraint-satisfaction filtering. Affects ~6–8 tests. |
+| ✅ | T8 | **`decltype((expr))` value-category preservation** | S | Resolver in `try_fold_intrinsic_call` now unwraps one `ParenExpr` layer and, when the inner is an lvalue (NameRef / SubscriptExpr / `*p` / MemberAccess / `++/--`), wraps the inferred type in `ReferenceType`. Fix #56. |
+| ❌ | T9 | **Placement new** (`new(this) Derived;`) | M | Used by `std::launder`-style tests. **std-side preferred**: implement as the existing `operator new(size_t, void* p) noexcept { return p; }` overload + lowering recognises the no-alloc placement form and routes `new(p) T(args)` to "evaluate ctor with `this = p`" instead of `IrKind::New`. Falls back to a new IrKind variant if the std-side recognition turns out fragile. |
+| ❌ | T10 | **SFINAE member-existence check for `uses_allocator`-style traits** | S | `uses_allocator<T, A>` is canonically defined via "does `T::allocator_type` exist?". **Std-side first**: express as `requires { typename T::allocator_type; }` inside a concept-driven `bool_constant` body. Only fall back to a `__has_typename_member<T, name>` intrinsic if our existing concept/requires SFINAE pipeline can't fold the typename-requirement reliably. |
+
+### Small chunks (low-hanging fruits)
+
+| | ID | Feature | Size | Notes |
+|--|----|---------|------|-------|
+| 🟡 | T11 | **`__has_unique_object_representations` refinement** | S | Floats now correctly return `false` (fix #52); class-type answer is still optimistic. The standard says implementation-defined for classes — proper answer needs the same padding analysis we'd do for layout queries. |
+| ❌ | T12 | **Temporary lifetime exactly at full-expression end** | M | Current Phase 5+ note: temps tie to the enclosing block (longer than the standard). Observable only when a reference-binding extends the temp's life — the standard already extends to match the reference. Re-tightening this needs the full-expression boundary marker through lowering. |
+| ❌ | T13 | **NRVO / copy elision for value-returning functions** | M | Today the callee's local and the caller's temp are two distinct Values; copies are observable in user-visible copy-ctor counts. Targeted RVO covers the common case. |
+| ❌ | T14 | **`goto` past a class-typed VarDecl** | S | Forward goto past a class local hits the cleanup-of-unconstructed-local trap; the standard forbids this anyway, but cpplet should diagnose rather than crash. Backward goto rerunning class VarDecls would leak the prior instance (also non-portable in standard C++). |
+| ❌ | T15 | **Mismatched `delete` vs `delete[]` diagnostics** | S | The runtime currently accepts either form on either allocation shape (cells leak either way; element-dtor only fires for the matching form). Per [expr.delete]/3 the mismatch is UB — we can opportunistically diagnose since the side table tracks each array allocation's extent. |
+| ❌ | T16 | **Double-free / use-after-free diagnostics** | S | Same side table as T15. After `delete p`, flip a "freed" bit on the cell; later access / re-delete raises a clear diagnostic. |
+| ✅ | T17 | **`sizeof(arr)` against the non-decayed array form** | S | Already worked: `sizeof(int[5])` returns 20, `sizeof` on the array lvalue keeps the array type. Verified during the audit, no change needed. |
+| ✅ | T18 | **Multi-dim arrays** (`int m[3][4]`) | S | Already worked via the existing `ArrayType` nesting + subscript chain. `m[1][2] = 42; return m[1][2];` returns 42 end-to-end. Verified during the audit. |
+| ✅ | T19 | **Reference-to-array / pointer-to-array params** (`void f(int (&a)[N])`, `int (*a)[N]`) | S | New `array-pointer-param` parser rule fires inside the function's ParenGroup, emits `ParamDecl(Reference/Pointer(ArrayType…))`. `lower_subscript_expr` and the interp's `Subscript` now peel a top-level `Reference` so `a[i]` works through the reference. Fixes #60-61. |
+| ✅ | T20 | **Function-try-block on ctor with MemInitList** | S | Already worked: ctor with `try : x(0) {…} catch(...) { x = -1; }` runs and the constructed object reads `x == 0`. Verified during the audit. |
+
+### Suggested order of attack
+
+Driven by ROI on the cppreference corpus (parse-only currently
+≈87% / 2050 tests; remaining failures cluster on these items):
+
+1. **T5** (literal init paths). Tiny, unblocks `int* p = nullptr;`
+   shapes that crash before main even starts. Frees up later tests
+   that incidentally use the pattern.
+2. **T6** (multi-element brace-init for compound types). Lots of
+   downstream "I just want to write `Point p{1, 2};`" tests.
+3. **T3a** (intrinsic reroute for the remaining category traits).
+   Fix #50 already covered `is_integral` / `is_void` /
+   `is_floating_point` / `is_null_pointer`; the same recipe applies
+   to `is_const` / `is_volatile` / `is_signed` / `is_unsigned` /
+   `is_enum` (where the explicit-spec form ships in std/type_traits).
+4. **T4** (basic `std::cout` lowering, std-side). One byte-write
+   intrinsic; the rest is hand-rolled std/iostream. Crosses from
+   "compiles" to "produces expected stdout" for run-with-stdout
+   tests — biggest visible win.
+5. **T1** (class-typed prvalues in constexpr context). The biggest
+   single placeholder cluster; unlocks chrono / array-get tests.
+6. **T2** (constexpr eval of arbitrary `constexpr` functions). Sits
+   on top of the existing `try_fold_via_backend` path — extend it
+   to fire from any `constexpr`-evaluated context, not just NTTP /
+   consteval.
+7. **T9** (placement new). Specifically unblocks the launder cluster.
+8. **T3b** (partial-spec picker proper). The deepest of the bunch
+   — needs `is_more_specialized` extended to substituted args and a
+   new trait-fold dispatch. Pulls in `remove_reference_t`,
+   `make_signed_t`, `tuple_element_t`, etc. that the intrinsic
+   shortcut doesn't reach.
+
+## Audit — intrinsics → std
+
+Governing principle: **the IR is an interpreter instruction set;
+intrinsics are escape hatches**. Anything reachable from a
+well-formed C++ surface (concepts, requires, operator overloads,
+inline globals, function pointers) should live in
+[`std/`](../std/), not on the cpplet side. Intrinsics are reserved
+for two cases:
+
+1. **Compile-time type-info access** that no amount of std-side C++
+   can express — every `__is_*` trait, `__builtin_LINE` /
+   `__builtin_FILE` / `__builtin_FUNCTION`, `__underlying_type`.
+2. **Host syscall escape hatches** — writing bytes to stdout,
+   reading time, accessing the file system. Currently we have none;
+   T4 will add the first.
+
+Everything else that today crosses the cpplet/std boundary as an
+intrinsic or as a hand-recognised Function name in the tree-interp
+is a candidate for migration into pure C++ inside
+[`std/`](../std/). Below is the audit; sizing is the move
+itself, not the originating feature.
+
+### Intrinsics / Function-name hooks to remove
+
+| | ID | Item | Size | Why move |
+|--|----|------|------|----------|
+| ❌ | A1 | **Coroutine intrinsic cluster** (`__cpplet_set_current_frame`, `__cpplet_current_frame`, `__cpplet_coro_resume`, `__cpplet_coro_done`, `__cpplet_coro_destroy`) | M | Five Function-name-recognised hooks in [`tree_interp.cpp`](../src/backends/tree_interp/tree_interp.cpp). All five are expressible in pure C++ with a single `inline thread_local void* __cpplet_current_frame;` global plus one extra field per frame — a `void (*resume_fn)(void*)` populated at frame-construction time by [`synth_coroutine_frames`](../src/semantics/lower_coroutines.cpp). `coroutine_handle::done()` reads `frame->state == -1`; `resume()` calls `frame->resume_fn(frame)`; `destroy()` sets `state = -1`. Removes the entire `__cpplet_coro_*` dispatch block from the interp + the matching stub Function* synth in lowering. Gated on cpplet supporting `inline thread_local` variables. |
+| ❌ | A2 | **`__builtin_addressof`** | S | Already implemented as an AST rewrite to `&x`. Either fold it into the standard library's `std::addressof` (already present) using a `reinterpret_cast` round-trip that side-steps user `operator&`, OR keep the rewrite but stop registering the builtin Declaration — `__builtin_addressof` is a g++/clang spelling that no cpplet-target std header actually needs to invoke. |
+| ❌ | A3 | **FP specials** (`__builtin_huge_val{,f,l}`, `__builtin_inf{,f,l}`, `__builtin_nan{,f,l}`, `__builtin_nans{,f,l}`) | S | 13 intrinsic names today, all of which just materialise an FP literal. `std::numeric_limits<T>::infinity()` / `quiet_NaN()` / `signaling_NaN()` can return the value directly from a `constexpr` member without bouncing through the builtin — once cpplet's tree-interp evaluator understands a bit-cast (`__builtin_bit_cast` ✅ in C++26) or even a hard-coded `static constexpr double infinity_v = 0x1p1023 * 2.0;` style literal. Cosmetic but removes a long allow-list from intrinsics.cpp. |
+| ❌ | A4 | **Heap (`IrKind::New` / `IrKind::Delete`)** behind `operator new` / `operator delete` overloads | L | Today the IR has first-class `New` / `Delete` opcodes that the interp implements via its `heap_` pool + element-count side table. The standard model is: the compiler synthesises a call to `::operator new(size_t)` + the ctor sequence (and dtor + `::operator delete(void*)` for delete). With **one** byte-allocation intrinsic (`__cpplet_alloc(size_t, align_t)` returning a Value* into the interp's pool), every other layer collapses into pure C++ inside [`std/new`](../std/new): `void* operator new(size_t s) { return __cpplet_alloc(s, alignof(max_align_t)); }`. cpplet's lowerer rewrites `new T(args)` into `T* p = static_cast<T*>(::operator new(sizeof(T))); new (p) T(args); return p;` and similarly for `delete`. Big refactor — defer until the small wins land. |
+| ❌ | A5 | **Hard-coded CPO allow-list in `well_formed`** ([`constraint.cpp`](../src/semantics/constraint.cpp)) | M | The list of names — `begin`, `end`, `cbegin`, `cend`, `rbegin`, `rend`, `size`, `ssize`, `empty`, `data`, … — short-circuits concept-body simple-requirements that bottom out in a CPO call. The proper home is std-side ADL: each CPO is already a struct with `operator()` in [`std/`](../std/), and the concept's well-formedness check should run ordinary ADL on the substituted arg type rather than match by hard-coded name. Wins by T7 in the execution-gaps table when the underlying ADL → SFINAE path lands. |
+
+### IR shapes worth revisiting
+
+These aren't intrinsics; they're IR primitives that today encode
+behaviour the std could in principle express. Migration is a bigger
+investment but worth flagging.
+
+| | ID | Shape | Size | Note |
+|--|----|-------|------|------|
+| 🟡 | B1 | **`IrKind::New` / `Delete` + heap side table** → call `operator new` / `delete` | L | See A4. The IR shrinks; std grows. The heap's pool + size table become an implementation detail of `__cpplet_alloc` / `__cpplet_free`. |
+| 🟡 | B2 | **`std::endl` / `flush` recognition** when T4 lands | S | If we treat manipulator function pointers as ordinary `basic_ostream& (*)(basic_ostream&)` callbacks (which they are per [ostream.manip]), no IR work is needed — std-side `cout.operator<<(endl)` invokes the manipulator pointer-to-function. Just calling out for completeness. |
+
+### What stays as intrinsic (deliberate)
+
+- All 41 type-shape `__is_*` traits — they need the compiler's
+  view of the AST; std-side surface can't replicate it.
+- `__builtin_LINE` / `__builtin_FILE` / `__builtin_FUNCTION` —
+  call-site compile-time info.
+- `__has_unique_object_representations` / `__has_virtual_destructor`
+  — class-layout / member-list queries.
+- `__make_integer_seq` — TemplateId rewrite at parse-fold time.
+- Anything labelled "host syscall escape hatch" as we add them
+  (T4's stdout write being the first).
+
+### What stays as IR (deliberate)
+
+- The structural operations: `BinaryOp`, `UnaryOp`, `Assign`,
+  `FieldAccess`, `Subscript`, `Materialize`, `Construct`,
+  `VirtualCall`, `Try` / `Throw` / `Catch`. These ARE the
+  interpreter's instruction set; moving them to std would mean
+  having std code interpret std code.
 
 ## Open questions / TODO log
 

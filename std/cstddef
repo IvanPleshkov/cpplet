@@ -7,7 +7,12 @@ namespace std {
 // https://en.cppreference.com/w/cpp/types/size_t
 using size_t = decltype(sizeof(0));
 // https://en.cppreference.com/w/cpp/types/ptrdiff_t
-using ptrdiff_t = decltype((char*)0 - (char*)0);
+// Spec is "implementation-defined signed integer type" — on cpplet's
+// 64-bit target that's `long`. The standard would express this via
+// `decltype((char*)0 - (char*)0)` but cpplet's parser still trips on
+// the C-style cast inside the decltype operand (parked under the
+// parser-gaps notes).
+using ptrdiff_t = long;
 // https://en.cppreference.com/w/cpp/types/nullptr_t
 using nullptr_t = decltype(nullptr);
 // https://en.cppreference.com/w/cpp/types/max_align_t

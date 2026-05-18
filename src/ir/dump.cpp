@@ -56,6 +56,8 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::IntConst:       return "IntConst";
         case IrKind::FloatConst:     return "FloatConst";
         case IrKind::BoolConst:      return "BoolConst";
+        case IrKind::NullPtrConst:   return "NullPtrConst";
+        case IrKind::StringConst:    return "StringConst";
         case IrKind::VarRef:         return "VarRef";
         case IrKind::GlobalRef:      return "GlobalRef";
         case IrKind::FieldAccess:    return "FieldAccess";
@@ -162,6 +164,24 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             break;
         case IrKind::BoolConst:
             out << ' ' << (n.bool_value ? "true" : "false");
+            break;
+        case IrKind::NullPtrConst:
+            out << " null";
+            break;
+        case IrKind::StringConst:
+            // Print the raw text in quotes; escapes already resolved at
+            // lex time, so any embedded `\0` would render literally.
+            // Length-prefix to keep the dump unambiguous when the text
+            // itself contains quotes / newlines.
+            out << ' ' << '"';
+            for (char c : n.text) {
+                if (c == '"')       out << "\\\"";
+                else if (c == '\\') out << "\\\\";
+                else if (c == '\n') out << "\\n";
+                else if (c == '\t') out << "\\t";
+                else                out << c;
+            }
+            out << '"';
             break;
         case IrKind::VarRef:
             if (n.var_ref) out << ' ' << n.var_ref->name;

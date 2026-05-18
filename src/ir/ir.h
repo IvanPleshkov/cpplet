@@ -149,6 +149,16 @@ enum class IrKind {
     IntConst,        // payload: int_value
     FloatConst,      // payload: float_value
     BoolConst,       // payload: bool_value
+    NullPtrConst,    // `nullptr` / `0` pointer literal. `type` carries
+                     // the destination pointer type (filled by the
+                     // surrounding context — var-decl, return, …).
+                     // Evaluates to `Value{type, Value*=nullptr}`.
+    StringConst,     // string literal — `text` holds the decoded bytes.
+                     // `type` = `Pointer(QualifiedType(const, char))`.
+                     // First evaluation materialises a heap block of
+                     // `Int8` cells (one per byte + null terminator) and
+                     // returns a pointer to element 0; subsequent evals
+                     // of the same node return the cached pointer.
     VarRef,          // payload: var_ref (lvalue)
     GlobalRef,       // payload: global_ref (lvalue)
     FieldAccess,     // children: [object], payload: field_index (lvalue)
@@ -324,6 +334,7 @@ struct IrNode {
     UnOp          un_op = UnOp::Neg;      // UnaryOp
     std::string_view placeholder_reason;  // Placeholder
     std::string_view label_name;          // Goto, Label
+    std::string_view text;                // StringConst — decoded bytes
 };
 
 // =============================================================================

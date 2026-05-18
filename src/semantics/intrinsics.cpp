@@ -1567,26 +1567,86 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // const_cast — the caller owns the AST and the fold-time tree
     // is the canonical home for these resolved arguments.
     {
+        // Helper: follow `using A = B;` / `typedef B A;` chains until
+        // we land on a non-alias type. Used to expose a buried
+        // `DecltypeExpr` (e.g. `using ptrdiff_t = decltype(...)`) so
+        // the resolver can fold it. Borrowed pointer into the AST.
+        auto walk_aliases = [](const Node* t) -> const Node* {
+            for (int depth = 0; t && depth < 16; ++depth) {
+                const Declaration* d = nullptr;
+                if ((t->kind == NodeKind::NameRef
+                      || t->kind == NodeKind::QualifiedName)
+                    && t->resolved_decl) {
+                    d = t->resolved_decl;
+                } else if (t->kind == NodeKind::QualifiedName
+                            && !t->children.empty()
+                            && t->children.back()
+                            && t->children.back()->resolved_decl) {
+                    d = t->children.back()->resolved_decl;
+                }
+                if (!d || !d->ast_node) return t;
+                const Node& an = *d->ast_node;
+                const Node* target = nullptr;
+                if (an.kind == NodeKind::UsingAliasDecl
+                    && an.children.size() >= 2) {
+                    target = an.children[1].get();
+                } else if (an.kind == NodeKind::TypedefDecl
+                            && !an.children.empty()) {
+                    target = an.children[0].get();
+                }
+                if (!target) return t;
+                t = target;
+            }
+            return t;
+        };
         auto& mutable_args = const_cast<Node&>(args);
         for (auto& a : mutable_args.children) {
-            if (!a || a->kind != NodeKind::DecltypeExpr) continue;
+            if (!a) continue;
+            // First, normalise NameRef / QualifiedName arguments that
+            // chain through `using` aliases down to a `DecltypeExpr`.
+            // Without this step `is_signed<ptrdiff_t>` (where
+            // `ptrdiff_t = decltype(...)`) never reaches the
+            // decltype resolver because the top-level arg is the
+            // alias, not the decltype.
+            if (a->kind == NodeKind::NameRef
+                || a->kind == NodeKind::QualifiedName) {
+                const Node* peeled = walk_aliases(a.get());
+                if (peeled && peeled != a.get()
+                    && peeled->kind == NodeKind::DecltypeExpr) {
+                    a = deep_copy(*peeled);
+                }
+            }
+            if (a->kind != NodeKind::DecltypeExpr) continue;
             if (a->children.empty() || !a->children[0]) continue;
-            // `decltype((expr))` (parenthesised id) keeps its value
-            // category per [dcl.type.decltype], which `infer_type`
-            // doesn't model. Skip the parenthesised form so the
-            // existing tests that depend on that special case keep
-            // working.
-            if (a->children[0]->kind == NodeKind::ParenExpr) continue;
-            NodePtr ty = infer_type(*a->children[0], st, nullptr);
+            // `decltype((expr))` (parenthesised id) — per
+            // [dcl.type.decltype]/4 the result is wrapped in a
+            // reference based on the inner's value category:
+            //   lvalue  → T&
+            //   xvalue  → T&&  (not modelled here; falls back to T&
+            //                   the way the runtime does)
+            //   prvalue → T
+            // We unwrap one layer of `ParenExpr`, infer the inner's
+            // type, and wrap with `ReferenceType` when the inner is
+            // an lvalue expression. The classifier mirrors
+            // `resolve_auto.cpp::is_lvalue_expr`: NameRef /
+            // SubscriptExpr / `*p` / MemberAccess are lvalues.
+            const Node* inner = a->children[0].get();
+            const bool was_paren_form = (inner->kind == NodeKind::ParenExpr);
+            if (was_paren_form
+                && !inner->children.empty()
+                && inner->children[0]) {
+                inner = inner->children[0].get();
+            }
+            NodePtr ty = infer_type(*inner, st, nullptr);
             // `infer_type(NameRef)` consults `lookup_name_decl`, which
             // needs a scope handle. The fold runs scope-less, so the
             // first attempt typically fails for variable references.
             // Fall back to the cached `resolved_decl` populated by
             // `mark_dependent_names`.
             if (!ty
-                && a->children[0]->kind == NodeKind::NameRef
-                && a->children[0]->resolved_decl) {
-                const Declaration& d = *a->children[0]->resolved_decl;
+                && inner->kind == NodeKind::NameRef
+                && inner->resolved_decl) {
+                const Declaration& d = *inner->resolved_decl;
                 if (d.ast_node
                     && (d.ast_node->kind == NodeKind::VarDecl
                          || d.ast_node->kind == NodeKind::ParamDecl
@@ -1600,6 +1660,36 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // be no better off than the DecltypeExpr.
             if (ty->kind == NodeKind::BuiltinType
                 && ty->keyword_id == KeywordId::Auto) continue;
+            if (was_paren_form) {
+                // Lvalue classification: same shape list as
+                // `resolve_auto.cpp::is_lvalue_expr`. Only when the
+                // inner is an lvalue do we promote to `T&`; prvalues
+                // pass through unchanged.
+                bool is_lvalue = false;
+                switch (inner->kind) {
+                    case NodeKind::NameRef:
+                    case NodeKind::SubscriptExpr:
+                    case NodeKind::ThisExpr:
+                    case NodeKind::MemberAccess:
+                        is_lvalue = true; break;
+                    case NodeKind::UnaryOp:
+                        is_lvalue =
+                            (inner->punct_id == PunctuatorId::Star
+                              || inner->punct_id == PunctuatorId::PlusPlus
+                              || inner->punct_id == PunctuatorId::MinusMinus);
+                        break;
+                    default: break;
+                }
+                if (is_lvalue) {
+                    auto ref = std::make_unique<Node>();
+                    ref->kind = NodeKind::ReferenceType;
+                    ref->punct_id = PunctuatorId::Amp;  // `T&`, not `T&&`
+                    ref->start_loc = a->start_loc;
+                    ref->end_loc = a->end_loc;
+                    ref->children.push_back(std::move(ty));
+                    ty = std::move(ref);
+                }
+            }
             a = std::move(ty);
         }
     }

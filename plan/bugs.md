@@ -24,28 +24,28 @@ Mode: `--parse-only` (compile gate only; runtime/iostream samples count
 as "passing" once the snippet is fully parsed, instantiated and tree-IR
 lowered).
 
-The report directory has since been regenerated against a newer
-cpplet baseline — several previously-listed tests have moved to
-"passing" and are no longer present in the failure buckets. Counts
-below reflect what the current report categorisation says about the
-*remaining* failing tests.
+The report directory was regenerated against a newer cpplet baseline.
+The categorised buckets only enumerate the *remaining* failing tests
+— previously-listed tests that now pass simply drop out of the
+buckets, so direct bucket comparisons across regenerations are not
+meaningful.
 
-| Set | Pass / Total | Last verified |
-|---|---|---|
-| P0-cpplet-crash | 0 / 1 | 2026-05-18 |
-| P1-consteval-eval-fail | 0 / 2 | 2026-05-18 |
-| P1-tree-interp-placeholder | 0 / 91 | 2026-05-18 |
-| P1-tree-interp-uninit | 0 / 3 | 2026-05-18 |
-| P2-constexpr-related | 0 / 2 | 2026-05-18 |
-| P2-static-assert-stricter | 1 / 53 | 2026-05-18 |
-| P3-compile-fail-accepted | 0 / 8 | 2026-05-18 |
-| **TOTAL** | **1 / 160** | 2026-05-18 |
+Latest focused subset (`tests/cpp/{types,concepts,utility,io}`)
+in parse-only mode: **559 / 624 ≈ 90 %**. Full-corpus snapshot from
+earlier in the session interrupted at 2050 / 3602 with **1777 pass /
+273 fail** (~87 %).
 
-Earlier in the session, against the *previous* report partitioning,
-we'd reached 26 / 178; the corpus refresh dropped the formerly-
-passing tests out of the failure buckets, so the totals here look
-worse than the actual capability we've built. Use this table for
-trend tracking only when the underlying report version is the same.
+Per-bucket failures left in the regenerated report:
+
+| Set | Failing tests left | Currently passing | Last verified |
+|---|---|---|---|
+| P0-cpplet-crash | 1 | 0 | 2026-05-18 |
+| P1-consteval-eval-fail | 2 | 0 | 2026-05-18 |
+| P1-tree-interp-placeholder | 91 | 2 | 2026-05-18 |
+| P1-tree-interp-uninit | 3 | 0 | 2026-05-18 |
+| P2-constexpr-related | 2 | 0 | 2026-05-18 |
+| P2-static-assert-stricter | 53 | 2 | 2026-05-18 |
+| P3-compile-fail-accepted | 8 | 0 | 2026-05-18 |
 
 The aggregate error distribution (top 20 categories across all sets,
 parse-only mode):
@@ -134,6 +134,14 @@ picker, …) still block.
 | 50 | `is_void` / `is_null_pointer` / `is_integral` / `is_floating_point` lived as primary-template + explicit-specializations on individual built-in types; the trait fold always picked the primary (false) because cpplet has no partial-spec picker. Rerouted through their matching `__is_*` intrinsics. | [std/type_traits](../std/type_traits) | ✅ |
 | 51 | `fold_intrinsics` only walked the main AST tree, not the instance bodies inside `InstanceRegistry`. Pre-instantiate dependent-arg bail-out left calls like `__is_integral(T)` unfolded; after substitution to `__is_integral(char)` no later pass attempted the fold. Added a registry sweep inside `fold_intrinsics`, plus a final `mark_dependent_names` + `fold_intrinsics` pass after the resolve-overloads chain (covers lazy instantiations of user templates). | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp), [src/compiler.cpp](../src/compiler.cpp) | ✅ |
 | 52 | `__has_unique_object_representations` returned `true` unconditionally; now returns `false` for the built-in floating-point types per [meta.unary.prop]/9. Class-type answer still optimistic (implementation-defined). | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | 🟡 |
+| 55 | `NullPtrLit` / `CharLit` / `StringLit` weren't in `lower_expr` — `int* p = nullptr;` / `char c = 'a';` / `const char* s = "x";` all hit `unsupported expression kind`. Added a new `IrKind::NullPtrConst` (returns `Value*=nullptr`) and `IrKind::StringConst` (materialises a stable byte-block in a per-Interpreter `string_pool_` on first eval); `CharLit` lowers as `IntConst{int8 code, type=int}`. `to_bool` now reports pointer values per [conv.bool]. | [src/ir/ir.h](../src/ir/ir.h), [src/ir/lower.cpp](../src/ir/lower.cpp), [src/ir/dump.cpp](../src/ir/dump.cpp), [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp) | ✅ |
+| 56 | `decltype((expr))` (parenthesised id-expression form) was being skipped by the `__is_same` decltype resolver. Now wraps the inferred type in `ReferenceType` when the inner expression is an lvalue per [dcl.type.decltype]/4 (NameRef / SubscriptExpr / `*p` / MemberAccess / `++/--`). | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 57 | Trait intrinsics couldn't see through `using A = B; using B = decltype(...)` alias chains — `is_signed_v<std::streamsize>` fell back to `false` because the top-level resolver only fired for direct `DecltypeExpr` args. Added a `walk_aliases` pass that follows `UsingAliasDecl` / `TypedefDecl` until a `DecltypeExpr` is exposed, then runs the existing decltype resolver. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 58 | `std/cstddef::ptrdiff_t` was defined as `decltype((char*)0 - (char*)0)`; cpplet's parser doesn't yet fold the C-style cast inside a `decltype` operand. Switched to `long` directly — implementation-defined choice per the standard. Notes-only deferral of the parser fix. | [std/cstddef](../std/cstddef) | 🟡 |
+| 59 | `std/ios::streamsize` was re-declared on top of the one already coming from `<iosfwd>`; two using-aliases in the same namespace stopped the QualifiedName resolver from pinning a single Declaration for `std::streamsize`. Removed the duplicate — the alias is now reachable only via the iosfwd inclusion chain. | [std/ios](../std/ios) | ✅ |
+| 60 | Reference-to-array params (`void f(int (&a)[N])`) and pointer-to-array params (`int (*a)[N]`) didn't fold — `array-pointer-decl` only fired at namespace / class / block scope. Added a sibling `array-pointer-param` rule that lives inside a ParenGroup, accepts `,` / `=` / end-of-paren as terminator, and emits a `ParamDecl(Reference/Pointer(ArrayType…))`. | [src/parser/rules/func_pointer.cpp](../src/parser/rules/func_pointer.cpp), [src/parser/spike_rules.cpp](../src/parser/spike_rules.cpp), [src/parser/rules/all.h](../src/parser/rules/all.h) | ✅ |
+| 61 | `lower_subscript_expr` rejected `a[i]` where `a` was `int (&a)[N]` — the base's IR type carried `Reference(Array(...))` and the lookup only accepted bare `Array` / `Pointer`. Now peels a top-level `Reference` before classifying; the interp's `Subscript` mirrors that peel (`place_of(VarRef)` already auto-derefs the Reference cell). | [src/ir/lower.cpp](../src/ir/lower.cpp), [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp) | ✅ |
+| 62 | Multi-element brace-init for built-in arrays (`int v[3] = {1, 2, 3};`) hit the generic `multi-element brace-init not yet supported` placeholder in `lower_expr(InitList)`. `lower_var_decl` now mirrors the class-typed path: emits a Block with a default-init `VarDecl` followed by per-element `Assign(Subscript(var, k), init_list[k])`; trailing missing elements value-initialise per [dcl.init.aggr]/4. | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
 | 53 | `using-alias` rule didn't fire in `Block` parent, so an in-function `using IntPtr = int*;` stayed as raw tokens — alias peeling and trait folds couldn't see it. Added `Block` to the rule's parent-kind accept list. | [src/parser/rules/using_alias.cpp](../src/parser/rules/using_alias.cpp) | ✅ |
 | 54 | Type-shape trait intrinsics (`__is_const`, `__is_pointer`, `__is_reference`, …) saw the raw `DecltypeExpr` wrapper instead of the underlying type. Added a top-level resolver at the entry of `try_fold_intrinsic_call` that swaps each `decltype(expr)` arg for `infer_type(expr)`, with a `resolved_decl` fallback for the scope-less fold context. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
 

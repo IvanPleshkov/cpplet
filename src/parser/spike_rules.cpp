@@ -215,6 +215,10 @@ std::vector<RulePtr> spike_rules() {
     // `Type (*Name)[N] [= Init];` and `Type (&Name)[N] [= Init];` —
     // pointer/reference to array. Same `(...)[...]` declarator family.
     rules.push_back(make_array_pointer_decl_rule());
+    // Parameter form of the same declarator family —
+    // `void f(int (&a)[N])` / `void g(int (*a)[N])` — fires inside a
+    // ParenGroup and produces a `ParamDecl` instead of a `VarDecl`.
+    rules.push_back(make_array_pointer_param_rule());
     // `R(args)` as a template argument — `std::function<R(args)>`.
     // Must fire BEFORE template-id-typed validates args.
     rules.push_back(make_func_type_template_arg_rule());

@@ -9,10 +9,11 @@
 
 namespace std {
 
-// https://en.cppreference.com/w/cpp/io/streamoff
-using streamoff = long long;
-// https://en.cppreference.com/w/cpp/io/streamsize
-using streamsize = ptrdiff_t;
+// `streamoff` / `streamsize` come from <iosfwd> via the include
+// above; re-declaring them here used to confuse cpplet's lookup
+// for `std::streamsize` (two using-alias decls in the same
+// namespace stopped the QualifiedName resolver from pinning a
+// single Declaration).
 
 // https://en.cppreference.com/w/cpp/io/fpos
 template<class State>
