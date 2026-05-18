@@ -72,6 +72,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::BinaryOp:       return "BinaryOp";
         case IrKind::UnaryOp:        return "UnaryOp";
         case IrKind::Assign:         return "Assign";
+        case IrKind::Ternary:        return "Ternary";
         case IrKind::Block:          return "Block";
         case IrKind::If:             return "If";
         case IrKind::While:          return "While";

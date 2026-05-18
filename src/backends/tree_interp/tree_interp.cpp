@@ -1009,6 +1009,16 @@ Value Interpreter::rvalue(const IrNode& n) {
             return eval_bin_op(n.bin_op, n);
         case IrKind::UnaryOp:
             return eval_unary_op(n);
+        case IrKind::Ternary: {
+            // `cond ? then : else` — evaluate the condition, then
+            // evaluate exactly one arm. Short-circuit semantics
+            // match C++: the unchosen arm's potential side-effects
+            // (or non-evaluable sub-expressions) never fire.
+            if (n.children.size() < 3) fail(n, "Ternary missing operand");
+            Value c = rvalue(*n.children[0]);
+            return to_bool(c) ? rvalue(*n.children[1])
+                              : rvalue(*n.children[2]);
+        }
         case IrKind::Call:
             return eval_call(n);
         case IrKind::VirtualCall:

@@ -1,0 +1,29 @@
+// A class-template coroutine return type used to fail the
+// promise_type resolver because `task<T>`'s Declaration carries
+// the `TemplateParams` scope as its `introduced_scope`, not the
+// class body. The fix walks one level down to the
+// `ScopeKind::Class` child where the members actually live, so
+// `find_direct("promise_type")` hits.
+//
+// We only need the IR to materialise — the test passes if the
+// coroutine body lowers without the "coroutine return type has
+// no nested 'promise_type'" diagnostic. Running the body itself
+// pulls in further coroutine-lowering work that isn't related
+// to this fix.
+
+#include <coroutine>
+
+template<class T>
+struct task {
+    struct promise_type {
+        task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+task<int> foo() { co_return; }
+
+int main() { return 0; }

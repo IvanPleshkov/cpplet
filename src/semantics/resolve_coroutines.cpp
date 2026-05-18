@@ -64,7 +64,15 @@ const Declaration* class_decl_for_type(const Node* t, SymbolTable& st,
     }
     if (t->kind == NodeKind::TemplateId) {
         // For an instantiated TemplateId, `resolved_decl` points at
-        // the instance class. We already checked it at the top.
+        // the instance class — already covered by the top-level
+        // check. Fall back to the head's class Declaration: nested
+        // types like `promise_type` live in the primary class
+        // template's scope, so the head NameRef / QualifiedName is
+        // the right introduced_scope to walk for the nested member
+        // lookup.
+        if (!t->children.empty() && t->children[0]) {
+            return class_decl_for_type(t->children[0].get(), st, scope);
+        }
         return nullptr;
     }
     return nullptr;
@@ -131,9 +139,28 @@ void walk_scope(SymbolTable& st, Scope* s, Diagnostics& diag) {
                 const Node* rt = unwrap_return_type(fd.children[0].get());
                 const Declaration* cls = class_decl_for_type(rt, st,
                                                               d->owning_scope);
+                // For class templates, `introduced_scope` is the
+                // `TemplateParams` scope; the actual class body
+                // scope sits one level below as its single
+                // `ScopeKind::Class` child. Walk through to find
+                // the member scope where `promise_type` lives.
+                const Scope* member_scope = nullptr;
                 if (cls && cls->introduced_scope) {
+                    if (cls->introduced_scope->kind == ScopeKind::Class) {
+                        member_scope = cls->introduced_scope;
+                    } else if (cls->introduced_scope->kind
+                                == ScopeKind::TemplateParams) {
+                        for (Scope* c : cls->introduced_scope->children) {
+                            if (c && c->kind == ScopeKind::Class) {
+                                member_scope = c;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (member_scope) {
                     const auto* hits =
-                        cls->introduced_scope->find_direct("promise_type");
+                        member_scope->find_direct("promise_type");
                     if (hits && !hits->empty()) {
                         d->promise_type_node =
                             make_qualified_promise_node(*fd.children[0]);

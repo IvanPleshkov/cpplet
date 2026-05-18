@@ -1,0 +1,25 @@
+// `T foo()` and `T foo() const` are overloads, not duplicates.
+// The IR member-lookup used to flag any same-class same-name pair
+// as "ambiguous member — non-virtual inheritance yields multiple
+// subobjects", which masked the actual case (a pair of overloads
+// differing only in the trailing const-qualifier on the
+// method-decl). std-style containers declare `begin() / begin()
+// const`, `end() / end() const`, etc. — every call site through
+// such a method was rejected before reaching the tree-interp.
+//
+// The fix routes overload resolution through a const-qualifier
+// pick at find_method time: when several own-class methods share
+// a name, we prefer the non-const overload (matches the receiver's
+// const-ness for the common non-const call site).
+
+struct Container {
+    int begin() { return 7; }
+    int begin() const { return -1; }
+    int end()   { return 42; }
+    int end()   const { return -2; }
+};
+
+int main() {
+    Container c;
+    return c.begin() + c.end() - 49;  // 7 + 42 - 49 = 0
+}

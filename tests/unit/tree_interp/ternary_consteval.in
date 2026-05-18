@@ -1,0 +1,31 @@
+// Two concentrated parser+IR roots for static_assert evaluation
+// of recursive consteval/constexpr functions.
+//
+// 1. Parser: `cond ? a : n * factorial(...)` used to mis-parse
+//    because pointer-type greedily folded `n *` as a pointer to
+//    parameter `n` (NameRef is_type_kind), turning the
+//    ternary's else-arm into a bogus `VarDecl(n* factorial = …)`
+//    instead of a `BinaryOp(*, n, factorial(...))`. Adding a
+//    leading-context guard for `?`/`:` keeps the rule out of
+//    ternary-arm position.
+//
+// 2. IR: `TernaryExpr` had no lowering case, so even when the
+//    parser produced one the IR bailed with "unsupported
+//    expression kind". A new `IrKind::Ternary` carries the three
+//    arms and the tree-interp picks one based on the condition.
+
+constexpr unsigned factorial(unsigned n) {
+    return n < 2 ? 1 : n * factorial(n - 1);
+}
+
+consteval unsigned combination(unsigned m, unsigned n) {
+    return factorial(n) / factorial(m) / factorial(n - m);
+}
+
+static_assert(factorial(0) == 1);
+static_assert(factorial(1) == 1);
+static_assert(factorial(6) == 720);
+static_assert(combination(4, 8) == 70);
+static_assert(combination(2, 5) == 10);
+
+int main() { return 0; }

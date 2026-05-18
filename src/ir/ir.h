@@ -206,6 +206,13 @@ enum class IrKind {
     BinaryOp,        // children: [lhs, rhs], payload: bin_op
     UnaryOp,         // children: [operand], payload: un_op
     Assign,          // children: [lvalue, rvalue]
+    Ternary,         // children: [cond, then, else]. Evaluates `cond`
+                     // first; runs exactly one of the two arms and
+                     // yields its value. Used for the conditional
+                     // operator `a ? b : c` — at IR time both arms
+                     // are already lowered as full expressions, so
+                     // the interpreter just selects which child to
+                     // evaluate.
 
     // ----- Statement nodes -----
     Block,           // children: [stmts...]
@@ -441,6 +448,12 @@ struct Function {
     // `run_function` checks this on a `PendingException` escape and
     // converts it to terminate per [except.spec]/9.
     bool is_noexcept = false;
+    // Trailing `const` qualifier on a non-static member function — the
+    // FuncDef's `keyword_id == Const` after the parameter list.
+    // Distinguishes the `T begin()` / `T begin() const` overload pair
+    // at the IR member-lookup site, where the receiver's const-ness
+    // selects one or the other.
+    bool is_const_method = false;
     // Slot in `owning_class->vtable`. -1 when the method is not in
     // any vtable (non-virtual, or pre-`build_vtables`). For an
     // overriding method, `vtable_slot` equals the base method's slot

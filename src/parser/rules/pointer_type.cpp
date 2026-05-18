@@ -198,6 +198,19 @@ public:
                 // `qualified-name` can fold first; otherwise we'd
                 // grab `Foo *` and drop the `ns::` prefix.
                 if (is_punct(prev, PunctuatorId::ScopeResolution)) return {};
+                // Ternary `cond ? a : <here>` — the slot after `:`
+                // (and the one after `?`) is unambiguously an
+                // expression operand of the surrounding ternary,
+                // never a declarator. `op_precedence` gives `?`/`:`
+                // precedence 0 so the generic op-precedence guard
+                // doesn't catch them; spell them out instead.
+                // Without this, `n * factorial(n-1)` after `:`
+                // would mis-fold as `n* factorial = (n-1)` (a
+                // pointer-to-`n` declaration).
+                if (is_punct(prev, PunctuatorId::Question)
+                    || is_punct(prev, PunctuatorId::Colon)) {
+                    return {};
+                }
             }
         }
 

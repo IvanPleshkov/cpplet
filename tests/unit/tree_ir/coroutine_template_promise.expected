@@ -1,0 +1,1484 @@
+[step] size=1556 kind=19 iters=5045788 passes=7219 local_passes=2 apps=1699
+[step] size=8 kind=122 iters=6000265 passes=22840 local_passes=2 apps=5725
+[step] size=819 kind=102 iters=1656543 passes=4972 local_passes=2 apps=520
+[step] size=2 kind=101 iters=1656543 passes=4974 local_passes=1 apps=520
+[step] size=7 kind=122 iters=1695798 passes=7302 local_passes=2 apps=629
+(Module
+  (Class aligned_storage
+    (Methods ~aligned_storage))
+  (Class type
+    (Field data (Array (Int 8 unsigned) 0))
+    (Methods ~type))
+  (Class partial_ordering
+    (Methods ~partial_ordering))
+  (Class weak_ordering
+    (Methods ~weak_ordering))
+  (Class strong_ordering
+    (Methods ~strong_ordering))
+  (Class partial_ordering
+    (Field value (Int 8 signed))
+    (Field is_ordered (Bool))
+    (Methods ~partial_ordering))
+  (Class weak_ordering
+    (Field value (Int 8 signed))
+    (Methods ~weak_ordering))
+  (Class strong_ordering
+    (Field value (Int 8 signed))
+    (Methods ~strong_ordering))
+  (Class compare_three_way
+    (Methods ~compare_three_way))
+  (Class __strong_order_fn
+    (Methods ~__strong_order_fn))
+  (Class __weak_order_fn
+    (Methods ~__weak_order_fn))
+  (Class __partial_order_fn
+    (Methods ~__partial_order_fn))
+  (Class __compare_strong_order_fallback_fn
+    (Methods ~__compare_strong_order_fallback_fn))
+  (Class __compare_weak_order_fallback_fn
+    (Methods ~__compare_weak_order_fallback_fn))
+  (Class __compare_partial_order_fallback_fn
+    (Methods ~__compare_partial_order_fallback_fn))
+  (Class noop_coroutine_promise
+    (Methods ~noop_coroutine_promise))
+  (Class suspend_never
+    (Methods await_ready await_suspend await_resume ~suspend_never))
+  (Class suspend_always
+    (Methods await_ready await_suspend await_resume ~suspend_always))
+  (Class __CoroFrame_foo
+    (Field state (Int 32 signed))
+    (Field promise ?)
+    (Methods ~__CoroFrame_foo))
+  (Class is_void<void>
+    (Methods ~is_void<void>))
+  (Class is_void<const void>
+    (Methods ~is_void<const void>))
+  (Class is_void<volatile void>
+    (Methods ~is_void<volatile void>))
+  (Class is_void<const volatile void>
+    (Methods ~is_void<const volatile void>))
+  (Class is_null_pointer<nullptr_t>
+    (Methods ~is_null_pointer<nullptr_t>))
+  (Class is_integral<bool>
+    (Methods ~is_integral<bool>))
+  (Class is_integral<char>
+    (Methods ~is_integral<char>))
+  (Class is_integral<signed char>
+    (Methods ~is_integral<signed char>))
+  (Class is_integral<unsigned char>
+    (Methods ~is_integral<unsigned char>))
+  (Class is_integral<short int>
+    (Methods ~is_integral<short int>))
+  (Class is_integral<unsigned short int>
+    (Methods ~is_integral<unsigned short int>))
+  (Class is_integral<int>
+    (Methods ~is_integral<int>))
+  (Class is_integral<unsigned int>
+    (Methods ~is_integral<unsigned int>))
+  (Class is_integral<long int>
+    (Methods ~is_integral<long int>))
+  (Class is_integral<unsigned long int>
+    (Methods ~is_integral<unsigned long int>))
+  (Class is_integral<long long int>
+    (Methods ~is_integral<long long int>))
+  (Class is_integral<unsigned long long int>
+    (Methods ~is_integral<unsigned long long int>))
+  (Class is_floating_point<float>
+    (Methods ~is_floating_point<float>))
+  (Class is_floating_point<double>
+    (Methods ~is_floating_point<double>))
+  (Class is_floating_point<long double>
+    (Methods ~is_floating_point<long double>))
+  (Class is_signed<signed char>
+    (Methods ~is_signed<signed char>))
+  (Class is_signed<short int>
+    (Methods ~is_signed<short int>))
+  (Class is_signed<int>
+    (Methods ~is_signed<int>))
+  (Class is_signed<long int>
+    (Methods ~is_signed<long int>))
+  (Class is_signed<long long int>
+    (Methods ~is_signed<long long int>))
+  (Class is_signed<float>
+    (Methods ~is_signed<float>))
+  (Class is_signed<double>
+    (Methods ~is_signed<double>))
+  (Class is_signed<long double>
+    (Methods ~is_signed<long double>))
+  (Class is_unsigned<unsigned char>
+    (Methods ~is_unsigned<unsigned char>))
+  (Class is_unsigned<unsigned short int>
+    (Methods ~is_unsigned<unsigned short int>))
+  (Class is_unsigned<unsigned int>
+    (Methods ~is_unsigned<unsigned int>))
+  (Class is_unsigned<unsigned long int>
+    (Methods ~is_unsigned<unsigned long int>))
+  (Class is_unsigned<unsigned long long int>
+    (Methods ~is_unsigned<unsigned long long int>))
+  (Class integral_constant<size_t, 0>
+    (Methods ~integral_constant<size_t, 0>))
+  (Class rank<<expr>>
+    (Methods ~rank<<expr>>))
+  (Class extent<<expr>, N>
+    (Methods ~extent<<expr>, N>))
+  (Class type_identity<T>
+    (Methods ~type_identity<T>))
+  (Class remove_const<T>
+    (Methods ~remove_const<T>))
+  (Class remove_volatile<T>
+    (Methods ~remove_volatile<T>))
+  (Class remove_cv<T>
+    (Methods ~remove_cv<T>))
+  (Class add_const<T>
+    (Methods ~add_const<T>))
+  (Class add_volatile<T>
+    (Methods ~add_volatile<T>))
+  (Class add_cv<T>
+    (Methods ~add_cv<T>))
+  (Class remove_reference<T>
+    (Methods ~remove_reference<T>))
+  (Class add_lvalue_reference<void>
+    (Methods ~add_lvalue_reference<void>))
+  (Class add_lvalue_reference<const void>
+    (Methods ~add_lvalue_reference<const void>))
+  (Class add_lvalue_reference<volatile void>
+    (Methods ~add_lvalue_reference<volatile void>))
+  (Class add_lvalue_reference<const volatile void>
+    (Methods ~add_lvalue_reference<const volatile void>))
+  (Class add_lvalue_reference<T>
+    (Methods ~add_lvalue_reference<T>))
+  (Class add_rvalue_reference<void>
+    (Methods ~add_rvalue_reference<void>))
+  (Class add_rvalue_reference<const void>
+    (Methods ~add_rvalue_reference<const void>))
+  (Class add_rvalue_reference<T>
+    (Methods ~add_rvalue_reference<T>))
+  (Class make_signed<char>
+    (Methods ~make_signed<char>))
+  (Class make_signed<signed char>
+    (Methods ~make_signed<signed char>))
+  (Class make_signed<unsigned char>
+    (Methods ~make_signed<unsigned char>))
+  (Class make_signed<short int>
+    (Methods ~make_signed<short int>))
+  (Class make_signed<unsigned short int>
+    (Methods ~make_signed<unsigned short int>))
+  (Class make_signed<int>
+    (Methods ~make_signed<int>))
+  (Class make_signed<unsigned int>
+    (Methods ~make_signed<unsigned int>))
+  (Class make_signed<long int>
+    (Methods ~make_signed<long int>))
+  (Class make_signed<unsigned long int>
+    (Methods ~make_signed<unsigned long int>))
+  (Class make_signed<long long int>
+    (Methods ~make_signed<long long int>))
+  (Class make_signed<unsigned long long int>
+    (Methods ~make_signed<unsigned long long int>))
+  (Class make_signed<T>
+    (Methods ~make_signed<T>))
+  (Class make_unsigned<char>
+    (Methods ~make_unsigned<char>))
+  (Class make_unsigned<signed char>
+    (Methods ~make_unsigned<signed char>))
+  (Class make_unsigned<unsigned char>
+    (Methods ~make_unsigned<unsigned char>))
+  (Class make_unsigned<short int>
+    (Methods ~make_unsigned<short int>))
+  (Class make_unsigned<unsigned short int>
+    (Methods ~make_unsigned<unsigned short int>))
+  (Class make_unsigned<int>
+    (Methods ~make_unsigned<int>))
+  (Class make_unsigned<unsigned int>
+    (Methods ~make_unsigned<unsigned int>))
+  (Class make_unsigned<long int>
+    (Methods ~make_unsigned<long int>))
+  (Class make_unsigned<unsigned long int>
+    (Methods ~make_unsigned<unsigned long int>))
+  (Class make_unsigned<long long int>
+    (Methods ~make_unsigned<long long int>))
+  (Class make_unsigned<unsigned long long int>
+    (Methods ~make_unsigned<unsigned long long int>))
+  (Class make_unsigned<T>
+    (Methods ~make_unsigned<T>))
+  (Class remove_extent<T>
+    (Methods ~remove_extent<T>))
+  (Class remove_all_extents<T>
+    (Methods ~remove_all_extents<T>))
+  (Class remove_pointer<T>
+    (Methods ~remove_pointer<T>))
+  (Class add_pointer<T>
+    (Methods ~add_pointer<T>))
+  (Class remove_cvref<T>
+    (Methods ~remove_cvref<T>))
+  (Class decay<T>
+    (Methods ~decay<T>))
+  (Class enable_if<B, T>
+    (Methods ~enable_if<B, T>))
+  (Class conditional<B, T, F>
+    (Methods ~conditional<B, T, F>))
+  (Class common_reference<<expr>>
+    (Methods ~common_reference<<expr>>))
+  (Class underlying_type<T>
+    (Methods ~underlying_type<T>))
+  (Class invoke_result<Fn, <expr>>
+    (Methods ~invoke_result<Fn, <expr>>))
+  (Class unwrap_reference<T>
+    (Methods ~unwrap_reference<T>))
+  (Class unwrap_ref_decay<T>
+    (Methods ~unwrap_ref_decay<T>))
+  (Class common_comparison_category<<expr>>
+    (Methods ~common_comparison_category<<expr>>))
+  (Class compare_three_way_result<T, U>
+    (Methods ~compare_three_way_result<T, U>))
+  (Class coroutine_handle<void>
+    (Methods address from_address done resume destroy ~coroutine_handle<void>))
+  (Class coroutine_handle<noop_coroutine_promise>
+    (Methods done resume destroy promise address ~coroutine_handle<noop_coroutine_promise>))
+  (Class coroutine_handle<Promise>
+    (Methods ~coroutine_handle<Promise>))
+  (Class task<int>
+    (Methods ~task<int>))
+  (Class promise_type
+    (Methods get_return_object initial_suspend final_suspend return_void unhandled_exception ~promise_type))
+  (Function operator~ constexpr
+    (Param b ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Param w (Struct partial_ordering))
+    (Body
+      (Block
+        (Placeholder "unsupported statement kind" @25:89)
+        (Placeholder "unsupported statement kind" @25:96)
+        (Placeholder "unsupported statement kind" @25:115)
+        (ExprStmt
+          (Call operator==
+            (Placeholder "member is not a data field" @25:118)
+            (Placeholder "member is not a data field" @25:134))))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member is not a data field" @26:81)
+            (BinaryOp Eq
+              (Placeholder "member is not a data field" @26:97)
+              (IntConst 0)))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member is not a data field" @27:81)
+            (BinaryOp Lt
+              (Placeholder "member is not a data field" @27:97)
+              (IntConst 0)))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member is not a data field" @28:81)
+            (BinaryOp Gt
+              (Placeholder "member is not a data field" @28:97)
+              (IntConst 0)))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member is not a data field" @29:81)
+            (BinaryOp Le
+              (Placeholder "member is not a data field" @29:97)
+              (IntConst 0)))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member is not a data field" @30:81)
+            (BinaryOp Ge
+              (Placeholder "member is not a data field" @30:97)
+              (IntConst 0)))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member-access on non-class type" @31:81)
+            (BinaryOp Gt
+              (Placeholder "member-access on non-class type" @31:97)
+              (IntConst 0)))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member-access on non-class type" @32:81)
+            (BinaryOp Lt
+              (Placeholder "member-access on non-class type" @32:97)
+              (IntConst 0)))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member-access on non-class type" @33:81)
+            (BinaryOp Ge
+              (Placeholder "member-access on non-class type" @33:97)
+              (IntConst 0)))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (Placeholder "member-access on non-class type" @34:81)
+            (BinaryOp Le
+              (Placeholder "member-access on non-class type" @34:97)
+              (IntConst 0)))))))
+  (Function operator<=> constexpr
+    (Returns (Struct partial_ordering))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function operator<=> constexpr
+    (Returns (Struct partial_ordering))
+    (Param v (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Placeholder "call target unresolved" @36:94)))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Eq
+            (Placeholder "member is not a data field" @54:78)
+            (IntConst 0))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (Placeholder "member is not a data field" @55:78)
+            (IntConst 0))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (Placeholder "member is not a data field" @56:78)
+            (IntConst 0))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (Placeholder "member is not a data field" @57:78)
+            (IntConst 0))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (Placeholder "member is not a data field" @58:78)
+            (IntConst 0))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (Placeholder "member-access on non-class type" @59:78)
+            (IntConst 0))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (Placeholder "member-access on non-class type" @60:78)
+            (IntConst 0))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (Placeholder "member-access on non-class type" @61:78)
+            (IntConst 0))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (Placeholder "member-access on non-class type" @62:78)
+            (IntConst 0))))))
+  (Function operator<=> constexpr
+    (Returns (Struct weak_ordering))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function operator<=> constexpr
+    (Returns (Struct weak_ordering))
+    (Param v (Struct weak_ordering))
+    (Body
+      (Block
+        (Return
+          (Placeholder "call target unresolved" @64:88)))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Eq
+            (Placeholder "member is not a data field" @83:80)
+            (IntConst 0))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (Placeholder "member is not a data field" @84:80)
+            (IntConst 0))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (Placeholder "member is not a data field" @85:80)
+            (IntConst 0))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (Placeholder "member is not a data field" @86:80)
+            (IntConst 0))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (Placeholder "member is not a data field" @87:80)
+            (IntConst 0))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (Placeholder "member-access on non-class type" @88:80)
+            (IntConst 0))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (Placeholder "member-access on non-class type" @89:80)
+            (IntConst 0))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (Placeholder "member-access on non-class type" @90:80)
+            (IntConst 0))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (Placeholder "member-access on non-class type" @91:80)
+            (IntConst 0))))))
+  (Function operator<=> constexpr
+    (Returns (Struct strong_ordering))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function operator<=> constexpr
+    (Returns (Struct strong_ordering))
+    (Param v (Struct strong_ordering))
+    (Body
+      (Block
+        (Return
+          (Placeholder "call target unresolved" @93:92)))))
+  (Function is_eq constexpr
+    (Returns (Bool))
+    (Param c (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator==
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_neq constexpr
+    (Returns (Bool))
+    (Param c (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ne
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_lt constexpr
+    (Returns (Bool))
+    (Param c (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator<
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_lteq constexpr
+    (Returns (Bool))
+    (Param c (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator<=
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_gt constexpr
+    (Returns (Bool))
+    (Param c (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator>
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_gteq constexpr
+    (Returns (Bool))
+    (Param c (Struct partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator>=
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param x ?)
+    (Param y ?)
+    (Body
+      (Block
+        (Return
+          (Call operator==
+            (Placeholder "member-call on non-class type" @78:89)
+            (Placeholder "member-call on non-class type" @78:104))))))
+  (Function operator<=> constexpr
+    (Returns (Struct strong_ordering))
+    (Param x ?)
+    (Param y ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function noop_coroutine
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function suspend_never::await_ready constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct suspend_never)))
+    (Body
+      (Block
+        (Return
+          (BoolConst true)))))
+  (Function suspend_never::await_suspend constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct suspend_never)))
+    (Param h ?)
+    (Body
+      (Block)))
+  (Function suspend_never::await_resume constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct suspend_never)))
+    (Body
+      (Block)))
+  (Function suspend_always::await_ready constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct suspend_always)))
+    (Body
+      (Block
+        (Return
+          (BoolConst false)))))
+  (Function suspend_always::await_suspend constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct suspend_always)))
+    (Param h ?)
+    (Body
+      (Block)))
+  (Function suspend_always::await_resume constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct suspend_always)))
+    (Body
+      (Block)))
+  (Function __foo_resume
+    (Returns (Void))
+    (Param __frame (Pointer (Struct __CoroFrame_foo)))
+    (Body
+      (Block
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))
+            (IntConst 1))
+          (Goto __coro_resume_1))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))
+            (IntConst 2))
+          (Goto __coro_resume_2))
+        (If
+          (UnaryOp LogicalNot
+            (Placeholder "member-call on non-class type" @27:1))
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess __CoroFrame_foo.state
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame))))
+                (IntConst 1)))
+            (ExprStmt
+              (Placeholder "member-call on non-class type" @27:1))
+            (Return)))
+        (Label __coro_resume_1
+          (Block))
+        (ExprStmt
+          (Placeholder "member-call on non-class type" @27:1))
+        (Block
+          (ExprStmt
+            (Placeholder "member-call on non-class type" @27:19))
+          (Goto __coro_final))
+        (Label __coro_final
+          (Block))
+        (ExprStmt
+          (Assign
+            (FieldAccess __CoroFrame_foo.state
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef __frame))))
+            (UnaryOp Neg
+              (IntConst 1))))
+        (If
+          (UnaryOp LogicalNot
+            (Placeholder "member-call on non-class type" @27:1))
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess __CoroFrame_foo.state
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame))))
+                (IntConst 2)))
+            (ExprStmt
+              (Placeholder "member-call on non-class type" @27:1))
+            (Return)))
+        (Label __coro_resume_2
+          (Block))
+        (ExprStmt
+          (Placeholder "member-call on non-class type" @27:1)))))
+  (Function foo
+    (Returns (Struct task<int>))
+    (Local __frame (Pointer (Struct __CoroFrame_foo)))
+    (Local __ret (Struct task<int>))
+    (Body
+      (Block
+        (VarDecl __frame
+          (New))
+        (ExprStmt
+          (Assign
+            (FieldAccess __CoroFrame_foo.state
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef __frame))))
+            (IntConst 0)))
+        (ExprStmt
+          (Call __cpplet_set_current_frame
+            (LValueToRValue
+              (VarRef __frame))))
+        (VarDecl __ret
+          (Placeholder "member-call on non-class type" @27:1))
+        (ExprStmt
+          (Call __cpplet_coro_resume
+            (LValueToRValue
+              (VarRef __frame))))
+        (Return
+          (LValueToRValue
+            (VarRef __ret)))
+        (Cleanup
+          (ExprStmt
+            (Call ~task<int>
+              (UnaryOp AddrOf
+                (VarRef __ret))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Function coroutine_handle<void>::address constexpr
+    (Returns (Pointer (Void)))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (Return
+          (Placeholder "ambiguous or unresolved name" @33:55)))))
+  (Function coroutine_handle<void>::from_address constexpr
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Param a (Pointer (Void)))
+    (Local h ?)
+    (Body
+      (Block
+        (VarDecl h)
+        (ExprStmt
+          (Assign
+            (Placeholder "member-access on non-class type" @35:92)
+            (LValueToRValue
+              (VarRef a))))
+        (Return
+          (LValueToRValue
+            (VarRef h))))))
+  (Function coroutine_handle<void>::done
+    (Returns (Bool))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (Return
+          (Call __cpplet_coro_done
+            (Placeholder "ambiguous or unresolved name" @39:51))))))
+  (Function coroutine_handle<void>::resume
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_resume
+            (Placeholder "ambiguous or unresolved name" @43:48))))))
+  (Function coroutine_handle<void>::destroy
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_destroy
+            (Placeholder "ambiguous or unresolved name" @45:50))))))
+  (Function coroutine_handle<noop_coroutine_promise>::done constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Return
+          (BoolConst false)))))
+  (Function coroutine_handle<noop_coroutine_promise>::resume constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function coroutine_handle<noop_coroutine_promise>::destroy constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function coroutine_handle<noop_coroutine_promise>::promise
+    (Returns (Reference ?))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function coroutine_handle<noop_coroutine_promise>::address constexpr
+    (Returns (Pointer (Void)))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function promise_type::get_return_object
+    (Param this (Pointer (Struct promise_type)))
+    (Body
+      (Block
+        (Return
+          (null)))))
+  (Function promise_type::initial_suspend
+    (Returns (Struct suspend_never))
+    (Param this (Pointer (Struct promise_type)))
+    (Body
+      (Block
+        (Return
+          (null)))))
+  (Function promise_type::final_suspend
+    (Returns (Struct suspend_never))
+    (Param this (Pointer (Struct promise_type)))
+    (Body
+      (Block
+        (Return
+          (null)))))
+  (Function promise_type::return_void
+    (Returns (Void))
+    (Param this (Pointer (Struct promise_type)))
+    (Body
+      (Block)))
+  (Function promise_type::unhandled_exception
+    (Returns (Void))
+    (Param this (Pointer (Struct promise_type)))
+    (Body
+      (Block)))
+  (Function declval<T>)
+  (Function declval<U>)
+  (Function aligned_storage::~aligned_storage
+    (Returns (Void))
+    (Param this (Pointer (Struct aligned_storage)))
+    (Body
+      (Block)))
+  (Function type::~type
+    (Returns (Void))
+    (Param this (Pointer (Struct type)))
+    (Body
+      (Block)))
+  (Function partial_ordering::~partial_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct partial_ordering)))
+    (Body
+      (Block)))
+  (Function weak_ordering::~weak_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct weak_ordering)))
+    (Body
+      (Block)))
+  (Function strong_ordering::~strong_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct strong_ordering)))
+    (Body
+      (Block)))
+  (Function partial_ordering::~partial_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct partial_ordering)))
+    (Body
+      (Block)))
+  (Function weak_ordering::~weak_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct weak_ordering)))
+    (Body
+      (Block)))
+  (Function strong_ordering::~strong_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct strong_ordering)))
+    (Body
+      (Block)))
+  (Function compare_three_way::~compare_three_way
+    (Returns (Void))
+    (Param this (Pointer (Struct compare_three_way)))
+    (Body
+      (Block)))
+  (Function __strong_order_fn::~__strong_order_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct __strong_order_fn)))
+    (Body
+      (Block)))
+  (Function __weak_order_fn::~__weak_order_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct __weak_order_fn)))
+    (Body
+      (Block)))
+  (Function __partial_order_fn::~__partial_order_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct __partial_order_fn)))
+    (Body
+      (Block)))
+  (Function __compare_strong_order_fallback_fn::~__compare_strong_order_fallback_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct __compare_strong_order_fallback_fn)))
+    (Body
+      (Block)))
+  (Function __compare_weak_order_fallback_fn::~__compare_weak_order_fallback_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct __compare_weak_order_fallback_fn)))
+    (Body
+      (Block)))
+  (Function __compare_partial_order_fallback_fn::~__compare_partial_order_fallback_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct __compare_partial_order_fallback_fn)))
+    (Body
+      (Block)))
+  (Function noop_coroutine_promise::~noop_coroutine_promise
+    (Returns (Void))
+    (Param this (Pointer (Struct noop_coroutine_promise)))
+    (Body
+      (Block)))
+  (Function suspend_never::~suspend_never
+    (Returns (Void))
+    (Param this (Pointer (Struct suspend_never)))
+    (Body
+      (Block)))
+  (Function suspend_always::~suspend_always
+    (Returns (Void))
+    (Param this (Pointer (Struct suspend_always)))
+    (Body
+      (Block)))
+  (Function __CoroFrame_foo::~__CoroFrame_foo
+    (Returns (Void))
+    (Param this (Pointer (Struct __CoroFrame_foo)))
+    (Body
+      (Block)))
+  (Function is_void<void>::~is_void<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_void<void>)))
+    (Body
+      (Block)))
+  (Function is_void<const void>::~is_void<const void>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_void<const void>)))
+    (Body
+      (Block)))
+  (Function is_void<volatile void>::~is_void<volatile void>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_void<volatile void>)))
+    (Body
+      (Block)))
+  (Function is_void<const volatile void>::~is_void<const volatile void>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_void<const volatile void>)))
+    (Body
+      (Block)))
+  (Function is_null_pointer<nullptr_t>::~is_null_pointer<nullptr_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_null_pointer<nullptr_t>)))
+    (Body
+      (Block)))
+  (Function is_integral<bool>::~is_integral<bool>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<bool>)))
+    (Body
+      (Block)))
+  (Function is_integral<char>::~is_integral<char>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<char>)))
+    (Body
+      (Block)))
+  (Function is_integral<signed char>::~is_integral<signed char>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<signed char>)))
+    (Body
+      (Block)))
+  (Function is_integral<unsigned char>::~is_integral<unsigned char>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<unsigned char>)))
+    (Body
+      (Block)))
+  (Function is_integral<short int>::~is_integral<short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<short int>)))
+    (Body
+      (Block)))
+  (Function is_integral<unsigned short int>::~is_integral<unsigned short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<unsigned short int>)))
+    (Body
+      (Block)))
+  (Function is_integral<int>::~is_integral<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<int>)))
+    (Body
+      (Block)))
+  (Function is_integral<unsigned int>::~is_integral<unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<unsigned int>)))
+    (Body
+      (Block)))
+  (Function is_integral<long int>::~is_integral<long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<long int>)))
+    (Body
+      (Block)))
+  (Function is_integral<unsigned long int>::~is_integral<unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<unsigned long int>)))
+    (Body
+      (Block)))
+  (Function is_integral<long long int>::~is_integral<long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<long long int>)))
+    (Body
+      (Block)))
+  (Function is_integral<unsigned long long int>::~is_integral<unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_integral<unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function is_floating_point<float>::~is_floating_point<float>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_floating_point<float>)))
+    (Body
+      (Block)))
+  (Function is_floating_point<double>::~is_floating_point<double>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_floating_point<double>)))
+    (Body
+      (Block)))
+  (Function is_floating_point<long double>::~is_floating_point<long double>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_floating_point<long double>)))
+    (Body
+      (Block)))
+  (Function is_signed<signed char>::~is_signed<signed char>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_signed<signed char>)))
+    (Body
+      (Block)))
+  (Function is_signed<short int>::~is_signed<short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_signed<short int>)))
+    (Body
+      (Block)))
+  (Function is_signed<int>::~is_signed<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_signed<int>)))
+    (Body
+      (Block)))
+  (Function is_signed<long int>::~is_signed<long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_signed<long int>)))
+    (Body
+      (Block)))
+  (Function is_signed<long long int>::~is_signed<long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_signed<long long int>)))
+    (Body
+      (Block)))
+  (Function is_signed<float>::~is_signed<float>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_signed<float>)))
+    (Body
+      (Block)))
+  (Function is_signed<double>::~is_signed<double>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_signed<double>)))
+    (Body
+      (Block)))
+  (Function is_signed<long double>::~is_signed<long double>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_signed<long double>)))
+    (Body
+      (Block)))
+  (Function is_unsigned<unsigned char>::~is_unsigned<unsigned char>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_unsigned<unsigned char>)))
+    (Body
+      (Block)))
+  (Function is_unsigned<unsigned short int>::~is_unsigned<unsigned short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_unsigned<unsigned short int>)))
+    (Body
+      (Block)))
+  (Function is_unsigned<unsigned int>::~is_unsigned<unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_unsigned<unsigned int>)))
+    (Body
+      (Block)))
+  (Function is_unsigned<unsigned long int>::~is_unsigned<unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_unsigned<unsigned long int>)))
+    (Body
+      (Block)))
+  (Function is_unsigned<unsigned long long int>::~is_unsigned<unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct is_unsigned<unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function integral_constant<size_t, 0>::~integral_constant<size_t, 0>
+    (Returns (Void))
+    (Param this (Pointer (Struct integral_constant<size_t, 0>)))
+    (Body
+      (Block)))
+  (Function rank<<expr>>::~rank<<expr>>
+    (Returns (Void))
+    (Param this (Pointer (Struct rank<<expr>>)))
+    (Body
+      (Block)))
+  (Function extent<<expr>, N>::~extent<<expr>, N>
+    (Returns (Void))
+    (Param this (Pointer (Struct extent<<expr>, N>)))
+    (Body
+      (Block)))
+  (Function type_identity<T>::~type_identity<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct type_identity<T>)))
+    (Body
+      (Block)))
+  (Function remove_const<T>::~remove_const<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct remove_const<T>)))
+    (Body
+      (Block)))
+  (Function remove_volatile<T>::~remove_volatile<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct remove_volatile<T>)))
+    (Body
+      (Block)))
+  (Function remove_cv<T>::~remove_cv<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct remove_cv<T>)))
+    (Body
+      (Block)))
+  (Function add_const<T>::~add_const<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_const<T>)))
+    (Body
+      (Block)))
+  (Function add_volatile<T>::~add_volatile<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_volatile<T>)))
+    (Body
+      (Block)))
+  (Function add_cv<T>::~add_cv<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_cv<T>)))
+    (Body
+      (Block)))
+  (Function remove_reference<T>::~remove_reference<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct remove_reference<T>)))
+    (Body
+      (Block)))
+  (Function add_lvalue_reference<void>::~add_lvalue_reference<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_lvalue_reference<void>)))
+    (Body
+      (Block)))
+  (Function add_lvalue_reference<const void>::~add_lvalue_reference<const void>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_lvalue_reference<const void>)))
+    (Body
+      (Block)))
+  (Function add_lvalue_reference<volatile void>::~add_lvalue_reference<volatile void>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_lvalue_reference<volatile void>)))
+    (Body
+      (Block)))
+  (Function add_lvalue_reference<const volatile void>::~add_lvalue_reference<const volatile void>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_lvalue_reference<const volatile void>)))
+    (Body
+      (Block)))
+  (Function add_lvalue_reference<T>::~add_lvalue_reference<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_lvalue_reference<T>)))
+    (Body
+      (Block)))
+  (Function add_rvalue_reference<void>::~add_rvalue_reference<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_rvalue_reference<void>)))
+    (Body
+      (Block)))
+  (Function add_rvalue_reference<const void>::~add_rvalue_reference<const void>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_rvalue_reference<const void>)))
+    (Body
+      (Block)))
+  (Function add_rvalue_reference<T>::~add_rvalue_reference<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_rvalue_reference<T>)))
+    (Body
+      (Block)))
+  (Function make_signed<char>::~make_signed<char>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<char>)))
+    (Body
+      (Block)))
+  (Function make_signed<signed char>::~make_signed<signed char>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<signed char>)))
+    (Body
+      (Block)))
+  (Function make_signed<unsigned char>::~make_signed<unsigned char>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<unsigned char>)))
+    (Body
+      (Block)))
+  (Function make_signed<short int>::~make_signed<short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<short int>)))
+    (Body
+      (Block)))
+  (Function make_signed<unsigned short int>::~make_signed<unsigned short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<unsigned short int>)))
+    (Body
+      (Block)))
+  (Function make_signed<int>::~make_signed<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<int>)))
+    (Body
+      (Block)))
+  (Function make_signed<unsigned int>::~make_signed<unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<unsigned int>)))
+    (Body
+      (Block)))
+  (Function make_signed<long int>::~make_signed<long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<long int>)))
+    (Body
+      (Block)))
+  (Function make_signed<unsigned long int>::~make_signed<unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<unsigned long int>)))
+    (Body
+      (Block)))
+  (Function make_signed<long long int>::~make_signed<long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<long long int>)))
+    (Body
+      (Block)))
+  (Function make_signed<unsigned long long int>::~make_signed<unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function make_signed<T>::~make_signed<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_signed<T>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<char>::~make_unsigned<char>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<char>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<signed char>::~make_unsigned<signed char>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<signed char>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<unsigned char>::~make_unsigned<unsigned char>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<unsigned char>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<short int>::~make_unsigned<short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<short int>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<unsigned short int>::~make_unsigned<unsigned short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<unsigned short int>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<int>::~make_unsigned<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<int>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<unsigned int>::~make_unsigned<unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<unsigned int>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<long int>::~make_unsigned<long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<long int>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<unsigned long int>::~make_unsigned<unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<unsigned long int>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<long long int>::~make_unsigned<long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<long long int>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<unsigned long long int>::~make_unsigned<unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function make_unsigned<T>::~make_unsigned<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct make_unsigned<T>)))
+    (Body
+      (Block)))
+  (Function remove_extent<T>::~remove_extent<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct remove_extent<T>)))
+    (Body
+      (Block)))
+  (Function remove_all_extents<T>::~remove_all_extents<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct remove_all_extents<T>)))
+    (Body
+      (Block)))
+  (Function remove_pointer<T>::~remove_pointer<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct remove_pointer<T>)))
+    (Body
+      (Block)))
+  (Function add_pointer<T>::~add_pointer<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct add_pointer<T>)))
+    (Body
+      (Block)))
+  (Function remove_cvref<T>::~remove_cvref<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct remove_cvref<T>)))
+    (Body
+      (Block)))
+  (Function decay<T>::~decay<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct decay<T>)))
+    (Body
+      (Block)))
+  (Function enable_if<B, T>::~enable_if<B, T>
+    (Returns (Void))
+    (Param this (Pointer (Struct enable_if<B, T>)))
+    (Body
+      (Block)))
+  (Function conditional<B, T, F>::~conditional<B, T, F>
+    (Returns (Void))
+    (Param this (Pointer (Struct conditional<B, T, F>)))
+    (Body
+      (Block)))
+  (Function common_reference<<expr>>::~common_reference<<expr>>
+    (Returns (Void))
+    (Param this (Pointer (Struct common_reference<<expr>>)))
+    (Body
+      (Block)))
+  (Function underlying_type<T>::~underlying_type<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct underlying_type<T>)))
+    (Body
+      (Block)))
+  (Function invoke_result<Fn, <expr>>::~invoke_result<Fn, <expr>>
+    (Returns (Void))
+    (Param this (Pointer (Struct invoke_result<Fn, <expr>>)))
+    (Body
+      (Block)))
+  (Function unwrap_reference<T>::~unwrap_reference<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct unwrap_reference<T>)))
+    (Body
+      (Block)))
+  (Function unwrap_ref_decay<T>::~unwrap_ref_decay<T>
+    (Returns (Void))
+    (Param this (Pointer (Struct unwrap_ref_decay<T>)))
+    (Body
+      (Block)))
+  (Function common_comparison_category<<expr>>::~common_comparison_category<<expr>>
+    (Returns (Void))
+    (Param this (Pointer (Struct common_comparison_category<<expr>>)))
+    (Body
+      (Block)))
+  (Function compare_three_way_result<T, U>::~compare_three_way_result<T, U>
+    (Returns (Void))
+    (Param this (Pointer (Struct compare_three_way_result<T, U>)))
+    (Body
+      (Block)))
+  (Function coroutine_handle<void>::~coroutine_handle<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block)))
+  (Function coroutine_handle<noop_coroutine_promise>::~coroutine_handle<noop_coroutine_promise>
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function coroutine_handle<Promise>::~coroutine_handle<Promise>
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<Promise>)))
+    (Body
+      (Block)))
+  (Function task<int>::~task<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct task<int>)))
+    (Body
+      (Block)))
+  (Function promise_type::~promise_type
+    (Returns (Void))
+    (Param this (Pointer (Struct promise_type)))
+    (Body
+      (Block)))
+  (Entry main))

@@ -61,26 +61,24 @@
             (BuiltinType int)
             (NameRef n)))
         (Block
-          (TokenKw return)
-          (BinaryOp ==
-            (NameRef n)
-            (IntegerLit 0))
-          (TokenPunct ?)
-          (CallExpr
-            (NameRef T)
-            (ArgList
-              (IntegerLit 1)))
-          (TokenPunct :)
-          (VarDecl
-            (PointerType
-              (NameRef base))
-            (NameRef pow_n)
-            (ParenGroup
-              (ArgList
+          (ReturnStmt
+            (TernaryExpr
+              (BinaryOp ==
+                (NameRef n)
+                (IntegerLit 0))
+              (CallExpr
+                (NameRef T)
+                (ArgList
+                  (IntegerLit 1)))
+              (BinaryOp *
                 (NameRef base)
-                (BinaryOp -
-                  (NameRef n)
-                  (IntegerLit 1)))))))))
+                (CallExpr
+                  (NameRef pow_n)
+                  (ArgList
+                    (NameRef base)
+                    (BinaryOp -
+                      (NameRef n)
+                      (IntegerLit 1)))))))))))
   (ClassDecl struct
     (NameRef Point)
     (ClassBody struct
