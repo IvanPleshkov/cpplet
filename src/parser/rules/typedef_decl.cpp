@@ -17,7 +17,13 @@ public:
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
-            || k == NodeKind::ClassBody;
+            || k == NodeKind::ClassBody
+            // In-function typedef — `typedef int* IntPtr;` inside a
+            // Block. Without this the typedef stays as a raw `TokenKw`
+            // sibling of a `VarDecl`, so traits / aliases that consult
+            // `resolved_decl->ast_node->kind == TypedefDecl` (e.g.
+            // `__is_pointer` peeling through aliases) miss it.
+            || k == NodeKind::Block;
     }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {

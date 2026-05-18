@@ -21,22 +21,37 @@ class ArrayTypeRule : public Rule {
 public:
     std::string_view name() const override { return "array-type"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
-    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
-    bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::BracketGroup; }
+    bool accepts_second_kind(NodeKind k) const override {
+        // Named form: `Type Name [N]`. Anonymous form (param list):
+        // `Type [N]` where the bracket follows the type directly.
+        return k == NodeKind::NameRef || k == NodeKind::BracketGroup;
+    }
+    // No third-kind narrow: in the named form the 3rd slot is the
+    // first BracketGroup, but in the anonymous form the brackets sit
+    // at slot 2 and slot 3 is whatever follows (`,`, `)`, end-of-
+    // ParenGroup, …). Apply() does the actual shape check.
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* nm = peek(p, i, 1);
-        const Node* first_bg = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
-        if (!nm || nm->kind != NodeKind::NameRef) return {};
-        if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};
+        // Anonymous-array form inside a ParenGroup: `Type [N]…` with
+        // no name slot. The leading bracket is at offset 1; the rest
+        // of the rule shares the same multi-dim collection logic.
+        const bool anon = (nm && nm->kind == NodeKind::BracketGroup
+                            && p.kind == NodeKind::ParenGroup);
+        if (!anon) {
+            if (!nm || nm->kind != NodeKind::NameRef) return {};
+            const Node* first_bg = peek(p, i, 2);
+            if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};
+        }
+        const int first_bg_off = anon ? 1 : 2;
 
         // Collect raw positions of consecutive BracketGroup children
         // after the name. Walk via `index_alive_offset` so we step
         // OVER tombstones left by prior firings.
         std::vector<std::size_t> bg_pos;
-        for (int off = 2; ; ++off) {
+        for (int off = first_bg_off; ; ++off) {
             const std::size_t p_at = index_alive_offset(p, i, off);
             if (p_at == static_cast<std::size_t>(-1)) break;
             if (p.children[p_at]->kind != NodeKind::BracketGroup) break;
@@ -89,12 +104,15 @@ public:
         }
 
         // Raw consumed window: from `i` up to and including the last
-        // BracketGroup's slot (NameRef goes back as trailing).
+        // BracketGroup's slot (NameRef goes back as trailing in the
+        // named form; the anonymous form has no name to carry back).
         const std::size_t consumed = bg_pos.back() + 1 - i;
         RuleResult r;
         r.consumed = consumed;
         r.replacement = std::move(inner);
-        r.trailing = std::move(p.children[index_alive_offset(p, i, 1)]);
+        if (!anon) {
+            r.trailing = std::move(p.children[index_alive_offset(p, i, 1)]);
+        }
         return r;
     }
 };

@@ -1,0 +1,266 @@
+# cpplet bug & gap tracker (driven by cppreference test sets)
+
+Source of truth: the cppreference test corpus at
+[`cpplet-cppreference-tests`](../../cpplet-cppreference-tests). Each
+report under `report/<set>/files.txt` lists the test paths in that
+set; this document groups the failures by **root cause** rather than
+by report so a single fix can retire multiple entries.
+
+**Legend**:
+- ✅ closed (root fix landed; some downstream layers may still block
+  the end-to-end test from passing)
+- 🟡 partial (some shape works, broader form still blocked)
+- ❌ open
+- 🚧 in progress
+
+Update the pass counts after each meaningful root fix. The
+per-set breakdown lives in [Pass counts](#pass-counts).
+
+---
+
+## Pass counts
+
+Mode: `--parse-only` (compile gate only; runtime/iostream samples count
+as "passing" once the snippet is fully parsed, instantiated and tree-IR
+lowered).
+
+The report directory has since been regenerated against a newer
+cpplet baseline — several previously-listed tests have moved to
+"passing" and are no longer present in the failure buckets. Counts
+below reflect what the current report categorisation says about the
+*remaining* failing tests.
+
+| Set | Pass / Total | Last verified |
+|---|---|---|
+| P0-cpplet-crash | 0 / 1 | 2026-05-18 |
+| P1-consteval-eval-fail | 0 / 2 | 2026-05-18 |
+| P1-tree-interp-placeholder | 0 / 91 | 2026-05-18 |
+| P1-tree-interp-uninit | 0 / 3 | 2026-05-18 |
+| P2-constexpr-related | 0 / 2 | 2026-05-18 |
+| P2-static-assert-stricter | 1 / 53 | 2026-05-18 |
+| P3-compile-fail-accepted | 0 / 8 | 2026-05-18 |
+| **TOTAL** | **1 / 160** | 2026-05-18 |
+
+Earlier in the session, against the *previous* report partitioning,
+we'd reached 26 / 178; the corpus refresh dropped the formerly-
+passing tests out of the failure buckets, so the totals here look
+worse than the actual capability we've built. Use this table for
+trend tracking only when the underlying report version is the same.
+
+The aggregate error distribution (top 20 categories across all sets,
+parse-only mode):
+
+| Count | First-line error |
+|---|---|
+| 41 | `static_assert failed` (concept/trait evaluated to wrong value) |
+| 22 | `placeholder hit: member-call on non-class type` |
+| 20 | `placeholder hit: call target unresolved` |
+| 9 | `placeholder hit: unsupported expression kind` |
+| 8 | `placeholder hit: qualified-name: unresolved` |
+| 8 | `compiled but should not have` (P3 inverted expectations) |
+| 6 | `placeholder hit: qualified-name expression: unsupported decl kind` |
+| 6 | `placeholder hit: call callee shape not yet lowered` |
+| 6 | `placeholder hit: ambiguous or unresolved name` |
+| 5 | `placeholder hit: multi-element brace-init not yet supported` |
+| 2 | `tree-interp: uncaught throw in constexpr evaluation` |
+| 2 | `placeholder hit: unsupported template-id expr` |
+| 2 | `placeholder hit: subscript: base has no type` |
+| 2 | `placeholder hit: sizeof: type unresolved` |
+| 2 | `error: consteval function call could not be evaluated` |
+
+---
+
+## Recently closed root fixes (chronological)
+
+Each entry is a **root cause** that was landing — the affected
+cppreference end-to-end count is in parens. Most fixes ripple
+through many tests but don't immediately flip them to passing
+because downstream layers (class object support, partial-spec
+picker, …) still block.
+
+### 2026-05-18 (this session)
+
+| # | Root | Locale | Status |
+|---|---|---|---|
+| 1 | `find_method` flagged overloaded `T foo()/T foo() const` as "ambiguous member" — picks by const-qualifier now | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 2 | `resolve_coroutine_promise_types` couldn't see `promise_type` inside class-template `introduced_scope` (TemplateParams wrapper). Walks through to the inner `ScopeKind::Class` child now. | [src/semantics/resolve_coroutines.cpp](../src/semantics/resolve_coroutines.cpp) | ✅ |
+| 3 | `pointer-type` rule grabbed `n *` in ternary RHS (`cond ? a : n * factorial(...)` → bogus `VarDecl`). Leading-context guard for `?` / `:` added. | [src/parser/rules/pointer_type.cpp](../src/parser/rules/pointer_type.cpp) | ✅ |
+| 4 | IR had no `TernaryExpr` lowering case. New `IrKind::Ternary` + tree-interp evaluator. | [src/ir/ir.h](../src/ir/ir.h), [src/ir/lower.cpp](../src/ir/lower.cpp), [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp) | ✅ |
+| 5 | `decl-modifier` rule didn't fire in `Block` parent, so `constexpr int x = …;` in a function body stayed as raw `TokenKw`. | [src/parser/rules/decl_modifier.cpp](../src/parser/rules/decl_modifier.cpp) | ✅ |
+| 6 | In-body `static_assert` couldn't read a local `constexpr`: lower_stmt now clones the cond AST and substitutes references to constexpr-marked variables with their initializers. | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 7 | `template-id-typed`'s tombstone-unaware close-search walked past the opening `<` and never found the matching `>`. Anchored to `lt_pos + 1`. | [src/parser/rules/template_id_typed.cpp](../src/parser/rules/template_id_typed.cpp) | ✅ |
+| 8 | `template-id-typed` deferred when `<args>` was the last child of a `ParenGroup` / `ParenExpr` (no token follows `>`). Treats that as unambig_trailing now. | [src/parser/rules/template_id_typed.cpp](../src/parser/rules/template_id_typed.cpp) | ✅ |
+| 9 | `arg_list` only accepted `is_expr_kind` children; trait intrinsics like `__is_trivially_constructible(T, const T&)` need type-kind args. Accepts both kinds. | [src/parser/rules/arg_list.cpp](../src/parser/rules/arg_list.cpp) | ✅ |
+| 10 | `base_spec` rule grabbed a bare `NameRef` base before `template-id-typed` could fold the trailing `<args>`. Defers now when the base NameRef is followed by `<`. | [src/parser/rules/base_spec.cpp](../src/parser/rules/base_spec.cpp) | ✅ |
+| 11 | `binary_op` grabbed `<` in template-arg context (`Tmpl < OtherName(args)` → bogus `BinaryOp<` + `CallExpr`). Two new guards: defer when right operand is `NameRef + ParenGroup`, and defer when the precedence chain's `>` is actually a template-arg-list closer (look-back for unmatched `<` headed by Name/QualifiedName). | [src/parser/rules/binary_op.cpp](../src/parser/rules/binary_op.cpp) | ✅ |
+| 12 | `fold_variable_templates::rewrite` didn't re-attempt path 2 after substituting a TemplateId — added fixpoint loop per slot. | [src/semantics/fold_variable_templates.cpp](../src/semantics/fold_variable_templates.cpp) | ✅ |
+| 13 | `eval_concept_id` reused a stale `cd->constraint_expr` pointer after `fold_variable_templates` rewrote the concept body in place. Re-fetches `ConceptDecl.children[1]` through the Declaration's `ast_node`. | [src/semantics/constraint.cpp](../src/semantics/constraint.cpp) | ✅ |
+| 14 | `evaluate_constraint` defaulted to `satisfied = true` for trait-call concept bodies. New `CallExpr` branch substitutes through the mapping and forwards to `try_fold_intrinsic_call`. | [src/semantics/constraint.cpp](../src/semantics/constraint.cpp) | ✅ |
+| 15 | `substitute` dropped `resolved_decl` for stable bindings (Type/TypeAlias/Namespace/Concept/Enumerator). Now propagates them so concept evaluation can resolve substituted class names. | [src/semantics/substitute.cpp](../src/semantics/substitute.cpp) | ✅ |
+| 16 | `__is_convertible_to` didn't handle pointer-to-pointer (`T*` → `T*`). Adds a one-hop peel through `PointerType`. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 17 | `lookup_concept` only handled bare `NameRef`. Consults `resolved_decl` on the head (or its leaf NameRef for `QualifiedName`) first. | [src/semantics/constraint.cpp](../src/semantics/constraint.cpp) | ✅ |
+| 18 | `fold_intrinsics` dependent-arg bail-out missed args wrapped in `QualifiedType` / `PointerType` / `ReferenceType` / `TemplateId`. Walks the arg tree recursively now. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 19 | Lookup of multi-component qualified names failed on re-opened namespaces (`std::ranges::…`). Accepts multiple Declaration candidates as long as they share `introduced_scope`. | [src/semantics/lookup.cpp](../src/semantics/lookup.cpp) | ✅ |
+| 20 | `using A = TemplateId<…>;` left raw tokens because `expr-stmt` absorbed `TemplateId;` before using-alias could match. Added post-expr-stmt arm. | [src/parser/rules/using_alias.cpp](../src/parser/rules/using_alias.cpp) | ✅ |
+| 21 | `concept-decl` rule needed three shapes (raw `=`, post-BinaryOp, post-ExprStmt). Implemented. | [src/parser/rules/concept_decl.cpp](../src/parser/rules/concept_decl.cpp) | ✅ |
+| 22 | `static-assert-decl` rule fired after `expr-stmt` had wrapped the inner `(cond);` block. Moved before `expr-stmt`. | [src/parser/spike_rules.cpp](../src/parser/spike_rules.cpp) | ✅ |
+| 23 | `volatile T` didn't parse — extended `qualified-type-const` rule to accept either `const` or `volatile`. | [src/parser/rules/qualified_type_const.cpp](../src/parser/rules/qualified_type_const.cpp) | ✅ |
+| 24 | `extract_value_expr` didn't peel `: true_type` / `: false_type` bases. Split collect into two passes (aliases first, then templates) and re-walk through the alias map. | [src/semantics/fold_variable_templates.cpp](../src/semantics/fold_variable_templates.cpp) | ✅ |
+| 25 | `Cls<args>()` value-init temp on a value-alias class wasn't folded. New `try_inline_value_alias_default_ctor` path. | [src/semantics/fold_variable_templates.cpp](../src/semantics/fold_variable_templates.cpp) | ✅ |
+| 26 | `bool_constant<…>` / `integral_constant<…>` head short-circuit: returns the args' last entry without needing a class_decl lookup. | [src/semantics/fold_variable_templates.cpp](../src/semantics/fold_variable_templates.cpp) | ✅ |
+| 27 | `build_mapping` aborted on unnamed template parameters (`template<class>`). Skips them now. | [src/semantics/fold_variable_templates.cpp](../src/semantics/fold_variable_templates.cpp) | ✅ |
+| 28 | `sizeof(Empty)` parsed as `SizeofExpr(NameRef)` because `(Empty)` lifts to `ParenExpr` first. lower_expr routes through `lower_type` when the operand is a NameRef/QualifiedName naming a Type. | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 29 | `cast-builtin` grabbed `(int)+1` after `sizeof`, mis-parsing `sizeof(int)+1` as `sizeof((int)+1)`. Defers when preceded by `sizeof` / `alignof`. | [src/parser/rules/cast_builtin.cpp](../src/parser/rules/cast_builtin.cpp) | ✅ |
+| 30 | `requires-expr` rule only accepted `(params)` as `ParenGroup`. A `(T& t)` single-param body folds through binary-op to `ParenExpr`; accept that shape too, with a trailing-clause guard. | [src/parser/rules/requires_expr.cpp](../src/parser/rules/requires_expr.cpp) | ✅ |
+| 31 | Concept simple-requirement well-formedness: `requires(T& t) { t.method(); }` no longer defaults to `true` regardless of T. Walks the substituted expression and confirms direct member-access lookups; recognises `static_cast<T&&>(t).m()` and `ranges::<cpo>(t)`. | [src/semantics/constraint.cpp](../src/semantics/constraint.cpp) | ✅ |
+| 32 | `synthesise_req_param_scope` accepts the `(T& t)` ParenExpr-fold-through shape so `infer_type(t)` lands. | [src/semantics/constraint.cpp](../src/semantics/constraint.cpp) | ✅ |
+| 33 | `__is_same`, `__is_signed`, `__is_unsigned` intrinsics added; `is_same/is_array/is_member_pointer/is_member_object_pointer/is_member_function_pointer/is_base_of/is_pointer/is_reference/is_lvalue_reference/is_rvalue_reference/is_const/is_volatile/is_signed/is_unsigned/is_function` in std/type_traits rerouted through intrinsics. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp), [std/type_traits](../std/type_traits) | ✅ |
+| 34 | `__is_base_of` returned `true` for `union` types. Now refuses unions per [meta.rel]. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 35 | Trait intrinsics didn't peel `using` type aliases. New `peel_type_alias` walker. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 36 | `T[N]` in trait-arg position parses as `SubscriptExpr`; `__is_array` recognises the type-base form. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 37 | `member_pointer_type` rule required a declarator name after `*` — added type-only context (`using A = int S::*;`, params, …). | [src/parser/rules/member_pointer_type.cpp](../src/parser/rules/member_pointer_type.cpp) | ✅ |
+| 38 | Type-only member-func-pointer (`using A = int (S::*)(args);`) didn't parse. New `MemberFuncPointerType` rule. | [src/parser/rules/func_pointer.cpp](../src/parser/rules/func_pointer.cpp), [src/parser/spike_rules.cpp](../src/parser/spike_rules.cpp) | ✅ |
+| 39 | `lower_qualified_name` for constexpr Variable with literal init now folds to `IntConst` / `BoolConst` / `FloatConst`. | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 40 | `__is_same` recursive `decltype(expr)` resolution + builtin int canonicalisation (`signed int == int`). | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 41 | Out-of-line member function definitions (`int Cls::method() { ... }`) were mis-classified as `CtorDef` because the leading return type was ignored by `ctor-def`. Parser gains a leading-type guard; IR `collect_one_function` attaches the body to the in-class `Function*` so virtual dispatch hits real code. | [src/parser/rules/ctor_def.cpp](../src/parser/rules/ctor_def.cpp), [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 42 | `_Static_assert` (C11/C23 spelling) added as a synonym for `static_assert` in the keyword table. | [src/lexer/token_lexer.cpp](../src/lexer/token_lexer.cpp) | ✅ |
+| 43 | Anonymous array-of-pointer params (`int main(int argc, const char*[])`) parsed as raw tokens, so the function had no `main`. `pointer-type` recognises BracketGroup as a name-less terminator in a ParenGroup; `array-type` gains an anonymous form for `Type [N]` inside ParenGroup. | [src/parser/rules/pointer_type.cpp](../src/parser/rules/pointer_type.cpp), [src/parser/rules/array_type.cpp](../src/parser/rules/array_type.cpp) | ✅ |
+| 44 | `substitute_constexpr_locals` infinite-recursed (and crashed via stack exhaustion) when a constexpr local's initializer transitively referenced another constexpr local still being expanded. Added a `Declaration*` in-progress set so cycles short-circuit. Surfaced on `std::string_view::begin()` + `static_assert(*begin == 'a');`. | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 45 | `probe_assign` returned `true` for built-in `T = U` even when `T` was a non-reference / const-ref / rvalue-ref — `is_assignable_v<int, int>` flipped to `true`. Built-in path now requires `target_type` to be a non-const lvalue reference. | [src/semantics/overload.cpp](../src/semantics/overload.cpp) | ✅ |
+| 46 | `__is_same(decltype(name), T)` couldn't see through bare `auto`: fold_intrinsics runs before `resolve_auto_types`, so the declared-type slot still read `auto`. Resolver now falls back to `infer_type` on the var's initializer when the declared type is the bare auto placeholder. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 47 | `typedef-decl` only fired in `Root` / `NamespaceBody` / `ClassBody`; an in-function `typedef int* IntPtr;` therefore left the `typedef` keyword as a raw sibling and `IntPtr` ended up registered as a `VarDecl` — alias peeling for traits missed it. Added `Block` to `accepts_parent_kind`, and `lower_stmt` now emits an empty IR block for `TypedefDecl` / `UsingAliasDecl` so the in-body alias parses end-to-end. | [src/parser/rules/typedef_decl.cpp](../src/parser/rules/typedef_decl.cpp), [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 48 | `__is_same` skipped using/typedef alias peeling on its raw arguments, so `is_same_v<IntPtr, int*>` (where `IntPtr` is a typedef for `int*`) reported `false`. Both sides now peel through `peel_type_alias` before `types_equal`. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+| 49 | `types_equal` ignored `int_value` / `float_value` for `IntegerLit` / `FloatLit` nodes — so two NTTP-instantiated template-ids like `integral_constant<int, 2>` and `integral_constant<int, 4>` compared equal once their `text` field had been blanked by substitution. Literal-value comparison added. | [src/semantics/deduce.cpp](../src/semantics/deduce.cpp) | ✅ |
+| 50 | `is_void` / `is_null_pointer` / `is_integral` / `is_floating_point` lived as primary-template + explicit-specializations on individual built-in types; the trait fold always picked the primary (false) because cpplet has no partial-spec picker. Rerouted through their matching `__is_*` intrinsics. | [std/type_traits](../std/type_traits) | ✅ |
+| 51 | `fold_intrinsics` only walked the main AST tree, not the instance bodies inside `InstanceRegistry`. Pre-instantiate dependent-arg bail-out left calls like `__is_integral(T)` unfolded; after substitution to `__is_integral(char)` no later pass attempted the fold. Added a registry sweep inside `fold_intrinsics`, plus a final `mark_dependent_names` + `fold_intrinsics` pass after the resolve-overloads chain (covers lazy instantiations of user templates). | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp), [src/compiler.cpp](../src/compiler.cpp) | ✅ |
+| 52 | `__has_unique_object_representations` returned `true` unconditionally; now returns `false` for the built-in floating-point types per [meta.unary.prop]/9. Class-type answer still optimistic (implementation-defined). | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | 🟡 |
+| 53 | `using-alias` rule didn't fire in `Block` parent, so an in-function `using IntPtr = int*;` stayed as raw tokens — alias peeling and trait folds couldn't see it. Added `Block` to the rule's parent-kind accept list. | [src/parser/rules/using_alias.cpp](../src/parser/rules/using_alias.cpp) | ✅ |
+| 54 | Type-shape trait intrinsics (`__is_const`, `__is_pointer`, `__is_reference`, …) saw the raw `DecltypeExpr` wrapper instead of the underlying type. Added a top-level resolver at the entry of `try_fold_intrinsic_call` that swaps each `decltype(expr)` arg for `infer_type(expr)`, with a `resolved_decl` fallback for the scope-less fold context. | [src/semantics/intrinsics.cpp](../src/semantics/intrinsics.cpp) | ✅ |
+
+---
+
+## Open root causes (grouped by feature gap)
+
+### A. Class object support in tree-interp (large)
+
+The biggest cluster. Tests that fail because the tree-interp can't
+construct a class-typed value, can't preserve its type through an
+operator / method call, or can't materialise a temporary. Rough
+count across reports: **~50 tests** stuck on these shapes.
+
+| Symptom (placeholder text) | Approx. test count | Example |
+|---|---|---|
+| `member-call on non-class type` | 23 | `md.month()` on `constexpr auto md = std::chrono::July/15;` |
+| `member-access on non-class type` | 1 | similar |
+| Concept evaluation through CPO without direct member match | several | `range<NotRange2>` where begin returns void* (needs result-type check, not just member existence) |
+
+**Path forward**: model a class-typed prvalue in IR so member access / method call on the result is honoured. Substantial — touches IR shape, tree-interp value handling, and the lowering of operator overloads on class operands. ❌
+
+### B. Partial-specialisation picker for class templates (medium)
+
+`std::is_member_pointer<T>` and friends used to fail because their
+canonical implementation uses partial specs on type patterns
+(`<T C::*>`, `<T[N]>`, `<T&>`, …). We side-stepped most of the
+common cases by re-routing the affected traits through matching
+`__is_*` intrinsics ([std/type_traits](../std/type_traits)), but:
+
+- `std::make_signed_t<T>` / `std::make_unsigned_t<T>` rely on
+  explicit specialisations — no intrinsic substitute today.
+- `std::remove_extent_t<T>`, `std::remove_pointer_t<T>` and other
+  unary type-manipulating traits use the same shape.
+- Container traits like `std::uses_allocator<C, A>` need partial
+  specs on the container class template.
+
+**Path forward**: teach the trait-fold pass to pick a partial spec
+when its pattern unifies against the substituted args. The
+[`is_more_specialized`](../src/semantics/deduce.h) helper already
+implements partial ordering; we'd reuse it to rank candidates.
+Affects: ~10–15 tests, likely more once a path is wired. 🟡 (some
+traits ✅ via intrinsic shortcut)
+
+### C. ADL / free-function call resolution in concept bodies (medium)
+
+`std::ranges::range<T>` and friends use `ranges::begin(t)` /
+`ranges::end(t)`. We hardcode a CPO-name allow-list for the common
+names (begin / end / cbegin / cend / rbegin / rend / crbegin /
+crend / size / ssize / empty / data / cdata) in
+[`well_formed`](../src/semantics/constraint.cpp). That hides the
+issue but doesn't generalise.
+
+**Path forward**: when a simple-requirement is a free-function
+call, run name lookup (with ADL on the substituted arg types) and
+check at least one candidate's constraints satisfy. Affects: ~6–8
+tests. ❌
+
+### D. Multi-element brace-init in constexpr context (small but loud)
+
+`std::array a{'A', 'B', 'C'}` and similar give "multi-element
+brace-init not yet supported". Pops up in the std-container
+samples (P1-uninit set). 10 tests.
+
+**Path forward**: aggregate-initialise a constexpr struct into a
+synthetic `Materialize`-style temp at IR time, then field-access
+on it. Partial support exists for class types in lower_var_decl
+but only for the per-field assignment path.
+
+### E. Class member-function pointer parsing (small)
+
+`using mfp = int (S::*)();` now parses (this session). What's still
+missing:
+
+- `&S::member` address-of-member expressions don't parse cleanly
+  in many positions.
+- `s.*pmf` / `s->*pmf` operator support.
+
+Affects: `is_member_function_pointer` test, a few iterator tests.
+🟡
+
+### F. CV propagation for class types in IR (small)
+
+`obj.method()` resolution defaults `receiver_is_const = false` —
+cpplet's IR strips cv at type-lowering time. For overloaded
+`T begin() / T begin() const`, that gives the wrong result on a
+const receiver. Marginal — most cppreference tests have non-const
+receivers, but it's a latent footgun. 🟡
+
+### G. `consteval` body evaluation (small)
+
+Two P1-consteval tests fail at "consteval function call could not
+be evaluated at compile time". The body uses `if consteval` /
+multi-init `for` / `long double` — all separate small parser/IR
+features. ❌
+
+### H. Pure-virtual dispatch at compile-time (very small)
+
+Root cause closed: out-of-line member definitions now attach their
+body to the in-class `Function*` instead of becoming a separate
+`CtorDef` (fix 41). The `std::launder` snippet still fails further
+along — `new(this) Derived;` (placement-new on a constexpr receiver)
+hits "unsupported statement kind" in tree-interp lowering, which is a
+separate gap. ✅ (root) / ❌ (downstream placement-new)
+
+### I. `cout`-using samples never reach end-to-end pass (large blocker on test counts)
+
+Many cppreference samples use `std::cout` in `main`. Even when the
+static_asserts pass, the runtime `cout <<` path hits placeholders
+and trips exit_code=1. These are out of scope for the
+constant-evaluation effort but inflate the "failed" count.
+
+**Mitigation**: distinguish "constant-evaluation passes" from
+"runtime passes" in the test report so we can score the former
+independently. ❌
+
+---
+
+## Outstanding parser ambiguities surfaced by cppreference tests
+
+Smaller than the feature gaps above; called out separately
+because each is a one-rule fix.
+
+| Symptom | Example | Status |
+|---|---|---|
+| `decltype(i)` doesn't resolve through `infer_type` without a scope handle | `is_same_v<decltype(i), decltype(j)>` in trait position | 🟡 (works for plain locals; fails when the inner is more complex) |
+| `decltype((expr))` (parenthesised id) yields the wrong category | `is_same_v<decltype((42)), int>` (P1-tree-interp-placeholder) | ❌ |
+| `&A::member` not parsed as pointer-to-member literal | `is_member_function_pointer<decltype(&A::member)>::value` | ❌ |
+| `static_assert` with `_Static_assert` C-style spelling | `tests/c/language/_Static_assert/000.cpp` | ✅ |
+| `int main(int argc, const char*[])` (anonymous param type with array decay) | P1-consteval-eval-fail's `consteval/000.cpp` | ✅ |

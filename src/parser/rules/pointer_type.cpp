@@ -96,6 +96,21 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
+        // Anonymous array-of-pointer in a param list: `const char*[]`,
+        // `int*[]`. The slot following `*` is a `BracketGroup` with no
+        // intervening name. Only inside a ParenGroup, since elsewhere
+        // (statements, initialisers) `T * arr[N]` is a named decl and
+        // a different code path handles it.
+        if (name && name->kind == NodeKind::BracketGroup
+            && p.kind == NodeKind::ParenGroup) {
+            if (i > 0) {
+                const Node* prev = peek(p, i, -1);
+                if (prev && is_expr_kind(prev->kind)) return {};
+            }
+            auto rep = fresh(NodeKind::PointerType, *t, *star);
+            rep->children.push_back(std::move(p.children[i]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        }
         // `T* const Name` — trailing `const` on the pointer itself.
         // Fold `[Type, *, const]` into `QualifiedType(const,
         // PointerType(T))`, leaving the trailing Name + initializer

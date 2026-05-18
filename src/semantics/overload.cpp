@@ -1872,6 +1872,23 @@ bool probe_assign(const Node& target_type,
     if (t->kind == NodeKind::BuiltinType
         || t->kind == NodeKind::PointerType
         || t->kind == NodeKind::ArrayType) {
+        // `T = U` for built-in / pointer / array T is only well-formed
+        // when T is an lvalue. The only way to obtain a fundamental
+        // lvalue type as the LHS of `=` is for `target_type` itself to
+        // be a (non-rvalue, non-const) lvalue reference — assigning to
+        // a prvalue or an rvalue reference fundamental is ill-formed.
+        // Rvalue-ref shape encodes punct_id == LogicalAnd (`&&`).
+        const bool t_is_lvalue_ref =
+            target_type.kind == NodeKind::ReferenceType
+            && target_type.punct_id != PunctuatorId::LogicalAnd;
+        if (!t_is_lvalue_ref) return false;
+        // Const-qualified lvalue (`const int&`) is also not assignable.
+        if (target_type.children.size() >= 1
+            && target_type.children[0]
+            && target_type.children[0]->kind == NodeKind::QualifiedType
+            && target_type.children[0]->keyword_id == KeywordId::Const) {
+            return false;
+        }
         int r = conversion_rank(*u, *t, st, scope, scope,
                                   /*allow_udc=*/false);
         if (r == kRankIncompat) return false;

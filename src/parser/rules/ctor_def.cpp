@@ -37,6 +37,16 @@ public:
             if (n->kind != NodeKind::NameRef) return {};
         } else {
             if (n->kind != NodeKind::QualifiedName) return {};
+            // Out-of-line ctor has no return type; a leading
+            // type-shaped sibling means this is an out-of-line
+            // MEMBER FUNCTION, not a constructor. Defer so
+            // `func-def` claims the right shape.
+            if (i > 0) {
+                const Node* before = peek(p, i, -1);
+                if (before && is_type_kind(before->kind)) {
+                    return {};
+                }
+            }
         }
         if (!is_func_param_paren(pg)) return {};
 

@@ -1,0 +1,29 @@
+(Root
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef argc))
+      (ParamDecl
+        (ArrayType
+          (PointerType
+            (QualifiedType const
+              (BuiltinType char)))))))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 3)))))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef h)
+    (ParamList
+      (ParamDecl
+        (ArrayType
+          (PointerType
+            (BuiltinType int)))))))

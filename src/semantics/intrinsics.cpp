@@ -1560,6 +1560,49 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     if (args.kind != NodeKind::ArgList || args.children.empty()) {
         return nullptr;
     }
+    // Resolve `decltype(expr)` args to their inferred types so all
+    // type-shape traits (`__is_const(decltype(x))`, `__is_pointer
+    // (decltype(p))`, …) compare against the underlying type rather
+    // than the `DecltypeExpr` wrapper. Mutates the args slot via
+    // const_cast — the caller owns the AST and the fold-time tree
+    // is the canonical home for these resolved arguments.
+    {
+        auto& mutable_args = const_cast<Node&>(args);
+        for (auto& a : mutable_args.children) {
+            if (!a || a->kind != NodeKind::DecltypeExpr) continue;
+            if (a->children.empty() || !a->children[0]) continue;
+            // `decltype((expr))` (parenthesised id) keeps its value
+            // category per [dcl.type.decltype], which `infer_type`
+            // doesn't model. Skip the parenthesised form so the
+            // existing tests that depend on that special case keep
+            // working.
+            if (a->children[0]->kind == NodeKind::ParenExpr) continue;
+            NodePtr ty = infer_type(*a->children[0], st, nullptr);
+            // `infer_type(NameRef)` consults `lookup_name_decl`, which
+            // needs a scope handle. The fold runs scope-less, so the
+            // first attempt typically fails for variable references.
+            // Fall back to the cached `resolved_decl` populated by
+            // `mark_dependent_names`.
+            if (!ty
+                && a->children[0]->kind == NodeKind::NameRef
+                && a->children[0]->resolved_decl) {
+                const Declaration& d = *a->children[0]->resolved_decl;
+                if (d.ast_node
+                    && (d.ast_node->kind == NodeKind::VarDecl
+                         || d.ast_node->kind == NodeKind::ParamDecl
+                         || d.ast_node->kind == NodeKind::FieldDecl)
+                    && !d.ast_node->children.empty()) {
+                    ty = deep_copy(*d.ast_node->children[0]);
+                }
+            }
+            if (!ty) continue;
+            // Skip if the inferred type is still bare `auto` — we'd
+            // be no better off than the DecltypeExpr.
+            if (ty->kind == NodeKind::BuiltinType
+                && ty->keyword_id == KeywordId::Auto) continue;
+            a = std::move(ty);
+        }
+    }
     // Bail on any dependent argument — the intrinsic will be re-tried
     // post-substitution. `is_dependent` is pinned on the dependent
     // NameRef but doesn't auto-propagate to enclosing
@@ -1821,6 +1864,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 || !arg.children[0]) {
                 return nullptr;
             }
+            auto is_unresolved_auto = [](const Node* n) {
+                return n && n->kind == NodeKind::BuiltinType
+                    && n->keyword_id == KeywordId::Auto;
+            };
             auto canonicalise = [&](NodePtr ty) -> NodePtr {
                 if (!ty) return nullptr;
                 if (ty->kind == NodeKind::DecltypeExpr) {
@@ -1828,7 +1875,31 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 }
                 return ty;
             };
+            // Peel `auto` placeholders: `fold_intrinsics` runs before
+            // `resolve_auto_types`, so for a `NameRef` pointing at an
+            // `auto`-declared local the declared-type slot still says
+            // `auto`. Reach into the VarDecl's initializer expression
+            // and infer its type instead.
+            auto peel_auto = [&](NodePtr ty, const Node& src) -> NodePtr {
+                if (!is_unresolved_auto(ty.get())) return ty;
+                if (src.kind != NodeKind::NameRef
+                    || !src.resolved_decl) return ty;
+                const Declaration& d = *src.resolved_decl;
+                if (!d.ast_node) return ty;
+                const Node& an = *d.ast_node;
+                if (an.kind != NodeKind::VarDecl
+                    || an.children.size() < 3
+                    || !an.children[2]) {
+                    return ty;
+                }
+                if (NodePtr inferred =
+                        infer_type(*an.children[2], st, nullptr)) {
+                    return inferred;
+                }
+                return ty;
+            };
             if (NodePtr ty = infer_type(*arg.children[0], st, nullptr)) {
+                ty = peel_auto(std::move(ty), *arg.children[0]);
                 return canonicalise(std::move(ty));
             }
             const Node& inner = *arg.children[0];
@@ -1840,7 +1911,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                           || an.kind == NodeKind::ParamDecl
                           || an.kind == NodeKind::FieldDecl)
                         && !an.children.empty()) {
-                        return canonicalise(deep_copy(*an.children[0]));
+                        NodePtr ty = deep_copy(*an.children[0]);
+                        ty = peel_auto(std::move(ty), inner);
+                        return canonicalise(std::move(ty));
                     }
                 }
             }
@@ -1850,6 +1923,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         NodePtr ra = resolve_decltype(*args.children[1]);
         const Node* lhs = la ? la.get() : args.children[0].get();
         const Node* rhs = ra ? ra.get() : args.children[1].get();
+        // Peel `using`/`typedef` aliases on both sides so
+        // `is_same_v<typedef int* IntPtr, int*>` compares the
+        // underlying types. Skips `class`-shaped Type declarations —
+        // peel_type_alias bails on those.
+        lhs = peel_type_alias(lhs);
+        rhs = peel_type_alias(rhs);
         // Builtin-integer canonicalisation: `int` and `signed int`
         // are the same type per [basic.fundamental] but cpplet's
         // `types_equal` compares `type_modifiers` strictly. Force
@@ -2091,10 +2170,30 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                              nullptr, trivial, nothrow),
             call);
     }
+    if (name == "__has_unique_object_representations") {
+        // [meta.unary.prop]/9: floating-point types and types
+        // containing padding never have a unique object
+        // representation. We model the obvious negative case for
+        // built-in floats; the standard says the answer for class
+        // types is implementation-defined, so the simple-class
+        // approximation continues to report `true`.
+        const Node* t = strip_cv(args.children[0].get());
+        bool ok = true;
+        if (t && t->kind == NodeKind::BuiltinType) {
+            switch (t->keyword_id) {
+                case KeywordId::Float:
+                case KeywordId::Double:
+                    ok = false;
+                    break;
+                default:
+                    break;
+            }
+        }
+        return make_bool_lit(ok, call);
+    }
     // C++23 reference-binding traits — not yet probed; conservative
     // `true` keeps std headers compiling.
-    if (name == "__has_unique_object_representations"
-        || name == "__reference_constructs_from_temporary"
+    if (name == "__reference_constructs_from_temporary"
         || name == "__reference_converts_from_temporary") {
         return make_bool_lit(true, call);
     }
@@ -2293,6 +2392,20 @@ void fold_intrinsics(Node& root, SymbolTable& st,
                      InstanceRegistry* registry,
                      Diagnostics* diagnostics) {
     walk(root, st, file_name, {}, nullptr, registry, diagnostics);
+    // Materialised template instances live off-tree in the registry;
+    // their bodies need the same fold so calls like `__is_integral(T)`
+    // — which bailed at the pre-instantiate pass because T was
+    // dependent — get rewritten now that the substitution has
+    // replaced T with a concrete type.
+    if (registry) {
+        const auto& entries = registry->entries();
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const auto& entry = entries[i];
+            if (entry->pruned || !entry->tree) continue;
+            walk(*entry->tree, st, file_name, {}, nullptr, registry,
+                 diagnostics);
+        }
+    }
 }
 
 }  // namespace semantics

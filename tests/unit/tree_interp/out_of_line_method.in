@@ -1,0 +1,53 @@
+// Out-of-line member-function definitions used to parse as
+// `CtorDef` because the `ctor-def` rule fired on `(QualifiedName,
+// ParenGroup, …)` shapes without checking for a leading return
+// type. The class member declaration only said
+// `virtual int transmogrify();` so the in-class Function* never
+// got a body attached, and any `obj.transmogrify()` call failed
+// at runtime with "pure virtual function called".
+//
+// Two coupled fixes:
+//
+//   * Parser: `ctor-def` defers when the qualified-name's left
+//     sibling is a type-shaped node. Out-of-line member functions
+//     now parse as `FuncDef(ReturnType, QualifiedName, ParamList,
+//     Block)` instead of being mis-claimed as constructors.
+//
+//   * IR: `collect_one_function` recognises a FuncDef whose name
+//     is a `QualifiedName(Cls, method)`, looks up the matching
+//     in-class Function* (single-name overload, body-less), and
+//     attaches this FuncDef's body to it. The vtable slot's
+//     Function gains a body and virtual dispatch hits real code
+//     instead of the pure-virtual stub.
+
+struct Base {
+    virtual int transmogrify();
+    int regular();
+};
+
+struct Derived : Base {
+    int transmogrify() override { return 20; }
+};
+
+int Base::transmogrify() { return 10; }
+int Base::regular() { return 5; }
+
+int main() {
+    Base b;
+    Derived d;
+
+    // Direct call through Base goes through the now-defined
+    // virtual body.
+    int r1 = b.transmogrify();
+
+    // Polymorphic dispatch: Base& bound to Derived selects
+    // Derived::transmogrify via the vtable.
+    Base& br = d;
+    int r2 = br.transmogrify();
+
+    // Non-virtual out-of-line member also gets its body wired.
+    int r3 = b.regular();
+
+    // 10 + 20 + 5 = 35.
+    return r1 + r2 + r3 - 35;
+}

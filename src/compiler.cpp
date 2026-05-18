@@ -999,6 +999,17 @@ int Compiler::dump_tree_ir() {
                                                                   &registry, &diagnostics_); });
     t("fold_template_arg_constants", [&] { semantics::fold_template_arg_constants(*root); });
     t("instantiate_all", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+    // Re-fold intrinsics on the newly-materialised instance bodies.
+    // The pre-instantiate pass bails on dependent args; after
+    // substitution, calls like `__is_integral(T)` become
+    // `__is_integral(char)` and can fold. mark_dependent_names#post
+    // refreshes `is_dependent` flags for the substituted subtrees so
+    // the intrinsic bail-out doesn't trip on stale dependent marks.
+    t("mark_dependent_names#post-instantiate", [&] { mark_dependent_names(st, *root); });
+    t("fold_intrinsics#post-instantiate", [&] {
+        semantics::fold_intrinsics(*root, st, input_path_,
+                                    &registry, &diagnostics_);
+    });
     t("evaluate_if_constexpr", [&] { semantics::evaluate_if_constexpr(*root); });
     t("resolve_auto_types#1", [&] { resolve_auto_types(st, *root); });
     t("resolve_overloads", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
@@ -1010,6 +1021,15 @@ int Compiler::dump_tree_ir() {
     t("resolve_coroutine_promise_types", [&] { resolve_coroutine_promise_types(st, *root, diagnostics_); });
     t("lower_coroutines", [&] { lower_coroutines(st, *root, diagnostics_); });
     t("resolve_auto_types#coro", [&] { resolve_auto_types(st, *root); });
+    // Final fold_intrinsics after the resolve chain — see execute()
+    // for rationale. Lazy instantiations triggered by overload
+    // resolution may still carry unfolded dependent intrinsic calls
+    // until we get one more pass.
+    t("mark_dependent_names#final", [&] { mark_dependent_names(st, *root); });
+    t("fold_intrinsics#final", [&] {
+        semantics::fold_intrinsics(*root, st, input_path_,
+                                    &registry, &diagnostics_);
+    });
 
     std::unique_ptr<ir::Module> module;
     t("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
@@ -1129,6 +1149,12 @@ int Compiler::execute() {
                                 &registry, &diagnostics_);
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+    // Re-fold intrinsics on the instance bodies — pre-instantiate
+    // bails on dependent args; after substitution `__is_integral(T)`
+    // becomes `__is_integral(char)` and can collapse to a literal.
+    mark_dependent_names(st, *root);
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
     semantics::evaluate_if_constexpr(*root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
@@ -1147,6 +1173,14 @@ int Compiler::execute() {
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
     resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
+    // Final fold_intrinsics after the resolve chain — overload
+    // resolution may have triggered lazy instantiations (user-defined
+    // function templates instantiated on demand by their call sites)
+    // whose bodies still contain `__is_integral(T)`-shaped intrinsic
+    // calls that bailed before substitution.
+    mark_dependent_names(st, *root);
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
 
     auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
     ir::TreeInterpBackend backend;

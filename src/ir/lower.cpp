@@ -543,6 +543,73 @@ private:
     void collect_one_function(const Node& fn_ast, Class* owning, DeclMods mods) {
         if (fn_ast.children.size() < 3) return;
         const Node& name_n = *fn_ast.children[1];
+        // Out-of-line member definition — `int Cls::method(...) { ... }`.
+        // Name parses as `QualifiedName(Cls, method)`. The in-class
+        // declaration already produced a Function*; here we just
+        // attach the body so the vtable / direct call paths see a
+        // defined implementation rather than a pure-virtual stub.
+        if (name_n.kind == NodeKind::QualifiedName
+            && name_n.children.size() >= 2
+            && name_n.children.back()
+            && name_n.children.back()->kind == NodeKind::NameRef
+            && fn_ast.children.size() >= 4
+            && fn_ast.children[3]
+            && fn_ast.children[3]->kind == NodeKind::Block) {
+            // Resolve the class component to a `Class*` we already
+            // built. Accept a single bare `NameRef` (`Cls::m`) or
+            // the simple two-component `Ns::Cls::m`; deeper paths
+            // fall through.
+            const Node* class_n = name_n.children[name_n.children.size() - 2].get();
+            const Declaration* class_decl =
+                class_n ? class_n->resolved_decl : nullptr;
+            if (!class_decl && class_n
+                && class_n->kind == NodeKind::NameRef
+                && current_scope_) {
+                LookupRequest req;
+                req.path = {class_n->text};
+                req.from_scope = current_scope_;
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st_, req);
+                if (res.found_any() && !res.is_ambiguous
+                    && res.candidates.size() == 1) {
+                    class_decl = res.candidates.front();
+                }
+            }
+            Class* target_class = nullptr;
+            if (class_decl && class_decl->kind == DeclKind::Type
+                && class_decl->ast_node) {
+                auto it = class_ast_to_ir_.find(class_decl->ast_node);
+                if (it != class_ast_to_ir_.end()) {
+                    target_class = it->second;
+                }
+            }
+            if (target_class) {
+                const std::string_view method_name =
+                    name_n.children.back()->text;
+                // Pick the unique-named in-class method. If multiple
+                // overloads exist we'd need full signature matching;
+                // that's a separate ticket — for now we attach to
+                // the first body-less match.
+                Function* target_fn = nullptr;
+                for (Function* m : target_class->methods) {
+                    if (m->owning_class != target_class) continue;
+                    if (m->name != method_name) continue;
+                    if (m->body) continue;
+                    if (target_fn) { target_fn = nullptr; break; }
+                    target_fn = m;
+                }
+                if (target_fn) {
+                    fn_ast_to_ir_.emplace(&fn_ast, target_fn);
+                    pending_bodies_.push_back(
+                        {target_fn, &fn_ast, target_class});
+                    return;
+                }
+            }
+            // Couldn't bind — fall through and skip silently so the
+            // existing out-of-line shapes that we don't yet handle
+            // (dtor, ctor, deeper qualifiers) don't regress.
+            return;
+        }
         std::string_view fn_name;
         if (name_n.kind == NodeKind::NameRef) {
             fn_name = name_n.text;
@@ -1521,8 +1588,19 @@ private:
     // initializer side: if the initializer itself references
     // further constexpr locals, we recurse after the replacement.
     void substitute_constexpr_locals(Node& cond) {
+        std::unordered_set<const Declaration*> in_progress;
+        substitute_constexpr_locals_impl(cond, in_progress);
+    }
+    // Visited-set guard prevents runaway recursion when a constexpr
+    // local's initializer references another (already-being-expanded)
+    // constexpr local — e.g. `constexpr auto begin = sv.begin();
+    // static_assert(*begin == 'a');` where the chain through `sv`'s
+    // init repeatedly re-enters through the same Declaration*.
+    void substitute_constexpr_locals_impl(
+        Node& cond,
+        std::unordered_set<const Declaration*>& in_progress) {
         for (auto& c : cond.children) {
-            if (c) substitute_constexpr_locals(*c);
+            if (c) substitute_constexpr_locals_impl(*c, in_progress);
         }
         if (cond.kind != NodeKind::NameRef) return;
         const Declaration* d = cond.resolved_decl;
@@ -1530,6 +1608,7 @@ private:
         if (d->kind != DeclKind::Variable) return;
         if (!d->is_constexpr) return;
         if (!d->ast_node) return;
+        if (in_progress.count(d)) return;
         // The Declaration's `ast_node` points at the inner VarDecl
         // (the DeclModifierList wrapper is unwrapped by
         // scope_builder before the registration_target is set).
@@ -1542,7 +1621,9 @@ private:
         }
         if (!init) return;
         NodePtr replacement = deep_copy(*init);
-        substitute_constexpr_locals(*replacement);
+        in_progress.insert(d);
+        substitute_constexpr_locals_impl(*replacement, in_progress);
+        in_progress.erase(d);
         // Swap-in: replace `cond`'s fields with `replacement`'s.
         // We can't reseat the unique_ptr from inside the callee
         // (the parent owns it), so move-assign the contents.
@@ -1630,6 +1711,14 @@ private:
                 out = make_node(IrKind::Block, n);
                 break;
             }
+            case NodeKind::TypedefDecl:
+            case NodeKind::UsingAliasDecl:
+                // Type aliases declared inside a function body have no
+                // runtime effect — the alias is consumed by name
+                // lookup / scope. Emit an empty Block so lowering
+                // moves on; semantics already registered the alias.
+                out = make_node(IrKind::Block, n);
+                break;
             default:
                 out = placeholder(n, "unsupported statement kind");
                 break;

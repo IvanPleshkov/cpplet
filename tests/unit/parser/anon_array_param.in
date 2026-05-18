@@ -1,0 +1,7 @@
+// Anonymous array-of-pointer in a param list: `const char*[]`. The
+// pointer-type rule recognises BracketGroup as a name-less terminator
+// inside a ParenGroup, then array-type folds the trailing brackets
+// without a NameRef to wrap them around.
+int main(int argc, const char*[]);
+void g(int[3]);
+void h(int*[]);

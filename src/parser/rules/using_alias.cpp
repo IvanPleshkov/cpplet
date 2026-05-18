@@ -17,7 +17,12 @@ public:
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
-            || k == NodeKind::ClassBody;
+            || k == NodeKind::ClassBody
+            // In-function `using A = T;` — without this the
+            // `using` / `=` / type sit as raw tokens inside the
+            // function Block, and alias peeling fails for traits
+            // that consult the in-body alias.
+            || k == NodeKind::Block;
     }
     std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {

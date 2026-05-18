@@ -441,6 +441,11 @@ const std::unordered_map<std::string_view, KeywordId>& keyword_table() {
         {"typedef",       KeywordId::Typedef},
         {"operator",      KeywordId::Operator},
         {"static_assert", KeywordId::StaticAssert},
+        // C11/C23 spelling — same compile-time check semantics as
+        // the C++ `static_assert`. cpplet's parser treats both as
+        // the same keyword id, so the existing `static-assert-decl`
+        // rule handles both spellings uniformly.
+        {"_Static_assert", KeywordId::StaticAssert},
         {"asm",           KeywordId::Asm},
 
         // C++20 modules / concepts / coroutines
