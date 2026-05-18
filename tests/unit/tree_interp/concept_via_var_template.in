@@ -1,0 +1,32 @@
+// `template<class T> concept C = is_X_v<T>;` style — the concept's
+// body references a *variable template* whose definition itself
+// expands to a `Cls<T>::value` qualified-name access.
+// `fold_variable_templates` rewrites the body in place
+// (`is_X_v<T>` → `Cls<T>::value` → `__is_intrinsic(T)`), which
+// destroys the original AST sub-tree the Declaration's
+// `constraint_expr` pointer was pinned to by scope_builder. Reading
+// the stale pointer at evaluation time accidentally found a
+// `BoolLit` in the recycled memory, so every concept-id of this
+// shape evaluated to a single fixed truth value regardless of the
+// argument.
+//
+// The fix re-fetches `ConceptDecl.children[1]` through
+// `cd->ast_node` at every `eval_concept_id` entry, keeping us in
+// sync with the live AST without forcing every fold pass to
+// re-pin the cache.
+
+template<class T> struct my_is_integral
+    : integral_constant<bool, __is_integral(T)> {};
+template<class T, T v> struct integral_constant {
+    static constexpr T value = v;
+};
+template<class T> constexpr bool my_is_integral_v = my_is_integral<T>::value;
+template<class T> concept my_integral = my_is_integral_v<T>;
+
+static_assert(my_integral<int>);
+static_assert(my_integral<short>);
+static_assert(my_integral<bool>);
+static_assert(!my_integral<float>);
+static_assert(!my_integral<double>);
+
+int main() { return 0; }

@@ -18,7 +18,16 @@ public:
         if (i != 0) return {};
         if (p.children.size() < 3) return {};
         const Node* first = peek(p, 0);
-        if (!first || !is_expr_kind(first->kind)) return {};
+        // Type-trait intrinsics like `__is_trivially_constructible(T,
+        // const T&)` take type arguments, not expressions. Accept
+        // is_type_kind here too so the ParenGroup folds into an
+        // ArgList; the call-expr rule and overload resolution sort
+        // out whether the mixed shape is legitimate at semantics
+        // time.
+        auto is_arg_kind = [](NodeKind k) {
+            return is_expr_kind(k) || is_type_kind(k);
+        };
+        if (!first || !is_arg_kind(first->kind)) return {};
         if (!is_punct(peek(p, 1), PunctuatorId::Comma)) return {};
 
         std::vector<std::size_t> expr_at;
@@ -27,7 +36,7 @@ public:
         while (j + 1 < p.children.size()) {
             if (!is_punct(peek(p, j), PunctuatorId::Comma)) break;
             const Node* e = peek(p, j, 1);
-            if (!e || !is_expr_kind(e->kind)) break;
+            if (!e || !is_arg_kind(e->kind)) break;
             expr_at.push_back(j + 1);
             j += 2;
         }

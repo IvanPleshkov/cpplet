@@ -1,0 +1,43 @@
+// Three coupled fixes for `static_assert(std::is_X_v<Cls>);`
+// pattern used by the std header type-trait variable templates.
+//
+//   * Parser: `template_id_typed` now treats "no token after `>`
+//     while inside a `ParenGroup` / `ParenExpr`" as an unambiguous
+//     trailing context. Without it, a single-NameRef
+//     `std::is_X_v<S>` inside `static_assert(...)` deferred to
+//     binary-op, leaving the static_assert with raw tokens
+//     (silently dropping the check).
+//
+//   * Parser: `arg_list` accepts type-kind args alongside expr-
+//     kind ones so `__is_trivially_constructible(T, const T&)`
+//     and similar trait intrinsics fold to a `CallExpr`
+//     properly. Previously the `const T&` ReferenceType arg
+//     kept the `ParenGroup` un-folded, which in turn broke
+//     `bool_constant<__is_trivially_constructible(...)>` parsing
+//     and stripped `is_trivially_*` traits from the value-alias
+//     map.
+//
+//   * Semantics: `fold_variable_templates::rewrite` re-checks
+//     each child slot in a fixpoint loop. Var-template inlining
+//     produces a `QualifiedName(Cls<...>, value)` shape that
+//     path (2) folds further; without the loop the surrounding
+//     `continue` skipped the second check.
+
+template<class T, T v> struct integral_constant {
+    static constexpr T value = v;
+    constexpr operator T() const noexcept { return v; }
+};
+template<bool B> using bool_constant = integral_constant<bool, B>;
+
+template<class T> struct my_trivially_copy_constructible
+    : bool_constant<__is_trivially_constructible(T, const T&)> {};
+
+template<class T> constexpr bool my_trivially_copy_constructible_v =
+    my_trivially_copy_constructible<T>::value;
+
+struct Plain { int x; };
+
+static_assert(my_trivially_copy_constructible_v<int>);
+static_assert(my_trivially_copy_constructible_v<Plain>);
+
+int main() { return 0; }

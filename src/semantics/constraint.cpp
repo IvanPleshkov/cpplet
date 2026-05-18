@@ -277,7 +277,23 @@ ConstraintResult eval_concept_id(const Node& tid,
                                    SymbolTable& st, const Scope* scope) {
     if (tid.children.size() < 2) return {true, nullptr};
     const Declaration* cd = lookup_concept(*tid.children[0], scope);
-    if (!cd || !cd->constraint_expr) return {true, nullptr};
+    if (!cd) return {true, nullptr};
+    // Re-fetch the constraint expression from the live AST. The
+    // pointer cached in `cd->constraint_expr` was captured by
+    // scope_builder before any fold pass ran; subsequent rewrites
+    // (variable-template inlining, value-alias collapse) move
+    // `ConceptDecl.children[1]` to a fresh owned node and destroy
+    // the original, leaving the cached pointer dangling. Reading
+    // the latest child each time keeps us in sync without forcing
+    // every fold pass to re-pin the cache.
+    const Node* ce = cd->constraint_expr;
+    if (cd->ast_node
+        && cd->ast_node->kind == NodeKind::ConceptDecl
+        && cd->ast_node->children.size() >= 2
+        && cd->ast_node->children[1]) {
+        ce = cd->ast_node->children[1].get();
+    }
+    if (!ce) return {true, nullptr};
 
     SubstitutionMap inner_mapping;
     std::vector<NodePtr> storage;   // keeps substituted args alive
@@ -285,8 +301,7 @@ ConstraintResult eval_concept_id(const Node& tid,
                                      storage, inner_mapping)) {
         return {false, &tid};
     }
-    return evaluate_constraint(*cd->constraint_expr, inner_mapping, {},
-                                st, scope);
+    return evaluate_constraint(*ce, inner_mapping, {}, st, scope);
 }
 
 bool is_type_shaped(NodeKind k) {

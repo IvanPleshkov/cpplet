@@ -372,53 +372,64 @@ NodePtr try_inline_value_alias_default_ctor(
 // collapse to the intrinsic in one fold pass.
 void rewrite(Node& n, const TargetMaps& maps) {
     for (std::size_t i = 0; i < n.children.size(); ++i) {
-        Node* child = n.children[i].get();
-        if (!child) continue;
-        // 1) Variable-template inline expansion.
-        if (child->kind == NodeKind::TemplateId && child->children.size() >= 2) {
-            std::string_view nm = template_id_name(*child);
-            auto it = maps.var_templates.find(nm);
-            if (it != maps.var_templates.end()) {
-                const Node* vd = var_decl_from_template(*it->second);
-                if (vd) {
-                    const Node* init = var_decl_init(*vd);
-                    if (init) {
-                        SubstitutionMap mapping;
-                        if (build_mapping(*it->second, *child, mapping)) {
-                            SubstitutionResult sub = substitute(*init, mapping);
-                            if (sub.ok && sub.tree) {
-                                sub.tree->start_loc = child->start_loc;
-                                sub.tree->end_loc = child->end_loc;
-                                n.children[i] = std::move(sub.tree);
-                                rewrite(*n.children[i], maps);
-                                continue;
+        // Re-attempt at this slot until no rule fires. Variable-
+        // template inlining can produce a `QualifiedName(Cls<...>,
+        // value)` shape that path (2) folds further; without the
+        // loop the surrounding `continue` skipped the second
+        // check, leaving `is_X_v<T>` expansions stuck at the
+        // intermediate `::value` shape.
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            Node* child = n.children[i].get();
+            if (!child) break;
+            // 1) Variable-template inline expansion.
+            if (child->kind == NodeKind::TemplateId
+                && child->children.size() >= 2) {
+                std::string_view nm = template_id_name(*child);
+                auto it = maps.var_templates.find(nm);
+                if (it != maps.var_templates.end()) {
+                    const Node* vd = var_decl_from_template(*it->second);
+                    if (vd) {
+                        const Node* init = var_decl_init(*vd);
+                        if (init) {
+                            SubstitutionMap mapping;
+                            if (build_mapping(*it->second, *child, mapping)) {
+                                SubstitutionResult sub = substitute(*init, mapping);
+                                if (sub.ok && sub.tree) {
+                                    sub.tree->start_loc = child->start_loc;
+                                    sub.tree->end_loc = child->end_loc;
+                                    n.children[i] = std::move(sub.tree);
+                                    changed = true;
+                                    continue;
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        // 2) `Cls<args>::value` inlining for bool_constant-shaped
-        // class templates, plus alias-peeling for `using
-        // name = …<…>;`-headed accesses.
-        if (child->kind == NodeKind::QualifiedName) {
-            if (auto inlined = try_inline_value_alias(*child, maps)) {
-                n.children[i] = std::move(inlined);
-                rewrite(*n.children[i], maps);
-                continue;
+            // 2) `Cls<args>::value` inlining for bool_constant-shaped
+            // class templates, plus alias-peeling for `using
+            // name = …<…>;`-headed accesses.
+            if (child->kind == NodeKind::QualifiedName) {
+                if (auto inlined = try_inline_value_alias(*child, maps)) {
+                    n.children[i] = std::move(inlined);
+                    changed = true;
+                    continue;
+                }
+            }
+            // 3) `Cls<args>()` value-init temp on a value-alias class —
+            // collapses to the same `value` expression as path (2).
+            if (child->kind == NodeKind::CallExpr) {
+                if (auto inlined =
+                        try_inline_value_alias_default_ctor(*child, maps)) {
+                    n.children[i] = std::move(inlined);
+                    changed = true;
+                    continue;
+                }
             }
         }
-        // 3) `Cls<args>()` value-init temp on a value-alias class —
-        // collapses to the same `value` expression as path (2).
-        if (child->kind == NodeKind::CallExpr) {
-            if (auto inlined =
-                    try_inline_value_alias_default_ctor(*child, maps)) {
-                n.children[i] = std::move(inlined);
-                rewrite(*n.children[i], maps);
-                continue;
-            }
-        }
-        rewrite(*child, maps);
+        if (n.children[i]) rewrite(*n.children[i], maps);
     }
 }
 

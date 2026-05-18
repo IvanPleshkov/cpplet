@@ -1511,6 +1511,44 @@ private:
     // Statement / expression lowering
     // =========================================================================
 
+    // Walk `cond` and replace each `NameRef` whose `resolved_decl`
+    // is a `DeclKind::Variable` with `is_constexpr` set by a deep
+    // copy of the initializer expression. Used to pre-fold local
+    // constexpr references inside in-body `static_assert`
+    // conditions — compile-time evaluation runs outside the
+    // function's flow, so a `VarRef` to a runtime local would read
+    // an uninitialised slot. The substitution is shallow on the
+    // initializer side: if the initializer itself references
+    // further constexpr locals, we recurse after the replacement.
+    void substitute_constexpr_locals(Node& cond) {
+        for (auto& c : cond.children) {
+            if (c) substitute_constexpr_locals(*c);
+        }
+        if (cond.kind != NodeKind::NameRef) return;
+        const Declaration* d = cond.resolved_decl;
+        if (!d) return;
+        if (d->kind != DeclKind::Variable) return;
+        if (!d->is_constexpr) return;
+        if (!d->ast_node) return;
+        // The Declaration's `ast_node` points at the inner VarDecl
+        // (the DeclModifierList wrapper is unwrapped by
+        // scope_builder before the registration_target is set).
+        // VarDecl shape: [Type, NameRef, init?]. We need the init.
+        const Node* vd = d->ast_node;
+        const Node* init = nullptr;
+        if (vd->kind == NodeKind::VarDecl && vd->children.size() >= 3
+            && vd->children[2]) {
+            init = vd->children[2].get();
+        }
+        if (!init) return;
+        NodePtr replacement = deep_copy(*init);
+        substitute_constexpr_locals(*replacement);
+        // Swap-in: replace `cond`'s fields with `replacement`'s.
+        // We can't reseat the unique_ptr from inside the callee
+        // (the parent owns it), so move-assign the contents.
+        cond = std::move(*replacement);
+    }
+
     IrNodePtr lower_stmt(const Node& n) {
         Scope* saved = current_scope_;
         if (Scope* s = st_.scope_for(&n)) current_scope_ = s;
@@ -1528,6 +1566,33 @@ private:
             case NodeKind::TryStmt:      out = lower_try(n); break;
             case NodeKind::ExprStmt:     out = lower_expr_stmt(n); break;
             case NodeKind::VarDecl:      out = lower_var_decl(n); break;
+            case NodeKind::DeclModifierList: {
+                // In-body modified declaration — `static int x;`,
+                // `constexpr int _42 = ...;`, etc. The wrapper is
+                // produced by `decl-modifier` when it fires inside
+                // a function Block. Lower the wrapped decl directly;
+                // modifiers we care about for compile-time semantics
+                // (constexpr / static / consteval) are tracked
+                // separately via the inner Variable's flags or via
+                // the constexpr-local init map. Lifetime / dtor
+                // behaviour is unchanged.
+                const Node* w = nullptr;
+                if (!n.children.empty()) {
+                    for (std::size_t k = n.children.size(); k > 0; --k) {
+                        if (n.children[k - 1]
+                            && n.children[k - 1]->kind != NodeKind::TokenKw) {
+                            w = n.children[k - 1].get();
+                            break;
+                        }
+                    }
+                }
+                if (w) {
+                    out = lower_stmt(*w);
+                } else {
+                    out = make_node(IrKind::Block, n);
+                }
+                break;
+            }
             case NodeKind::StructuredBindingDecl:
                 out = lower_structured_binding_decl(n); break;
             case NodeKind::StaticAssertDecl: {
@@ -1540,11 +1605,22 @@ private:
                 // resolve through `current_scope_` (the enclosing
                 // Block's scope), matching how top-level
                 // `static_assert`s capture their declaration scope.
+                //
+                // Local constexpr variables referenced inside the
+                // condition need to be folded to their initializers
+                // before lowering — the compile-time evaluator runs
+                // outside main()'s flow and can't read a runtime
+                // local's storage. Clone the condition AST and
+                // substitute every `NameRef` whose `resolved_decl`
+                // is a `DeclKind::Variable` marked `is_constexpr`
+                // with a deep copy of its initializer expression.
                 if (!n.children.empty() && n.children[0]) {
+                    NodePtr cond_clone = deep_copy(*n.children[0]);
+                    substitute_constexpr_locals(*cond_clone);
                     StaticAssert sa;
                     sa.loc = n.start_loc;
                     sa.ast_back = &n;
-                    sa.cond = to_rvalue(lower_expr(*n.children[0]));
+                    sa.cond = to_rvalue(lower_expr(*cond_clone));
                     if (n.children.size() >= 2 && n.children[1]
                         && n.children[1]->kind == NodeKind::StringLit) {
                         sa.message = n.children[1]->text;

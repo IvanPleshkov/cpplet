@@ -37,7 +37,105 @@ public:
         const Node* next = peek(p, i, 3);
         if (next && next->kind == NodeKind::TokenPunct
             && op_precedence(next->punct_id) > my_prec) {
-            return {};
+            // `>` after the right operand is normally a comparison
+            // that should pull us into a higher-precedence chain;
+            // but inside an unfolded template-arg list (`Tmpl <
+            // EXPR1 || EXPR2 >`) it's actually the list closer.
+            // When we detect that context (an unmatched `<` to the
+            // left, fronted by a NameRef / QualifiedName, with no
+            // statement-terminator in between), drop the
+            // higher-precedence defer: folding the lower-prec
+            // operator here lets template-id-typed fire on the
+            // outer `<args>` next pass.
+            if (next->punct_id != PunctuatorId::Greater) {
+                return {};
+            }
+            bool template_context = false;
+            int lt_depth = 0;
+            for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
+                const Node* prev = peek(p, static_cast<std::size_t>(k));
+                if (!prev) continue;
+                if (is_punct(prev, PunctuatorId::Semicolon)
+                    || is_punct(prev, PunctuatorId::LeftBrace)) {
+                    break;
+                }
+                if (is_punct(prev, PunctuatorId::Greater)) {
+                    ++lt_depth;
+                    continue;
+                }
+                if (is_punct(prev, PunctuatorId::Less)) {
+                    if (lt_depth > 0) { --lt_depth; continue; }
+                    long pk = k - 1;
+                    while (pk >= 0
+                            && !peek(p, static_cast<std::size_t>(pk))) {
+                        --pk;
+                    }
+                    if (pk >= 0) {
+                        const Node* before_lt =
+                            peek(p, static_cast<std::size_t>(pk));
+                        if (before_lt
+                            && (before_lt->kind == NodeKind::NameRef
+                                 || before_lt->kind == NodeKind::QualifiedName)) {
+                            template_context = true;
+                        }
+                    }
+                    break;
+                }
+            }
+            if (!template_context) {
+                return {};
+            }
+        }
+        // `Name < OtherName (...)` — the right operand looks like
+        // the start of an intrinsic / function call inside a
+        // template-arg list. Defer to let `arg-list` / `func-call`
+        // ripen the `OtherName(...)` shape into a CallExpr, then
+        // `template-id-typed` will fold the surrounding `<…>` into
+        // a TemplateId on the next pass. Without this guard the
+        // raw `<` got swallowed as less-than for shapes like
+        // `bool_constant<__is_trivially_constructible(T, const T&)>`
+        // inside a base-spec.
+        if (o->punct_id == PunctuatorId::Less
+            && r->kind == NodeKind::NameRef) {
+            const Node* after_r = peek(p, i, 3);
+            if (after_r
+                && (after_r->kind == NodeKind::ParenGroup
+                     || after_r->kind == NodeKind::ParenExpr
+                     || is_punct(after_r, PunctuatorId::LeftParen))) {
+                return {};
+            }
+        }
+        // Base-spec context: `class/struct X : Tmpl < ...`. The `:`
+        // immediately to the left of `l` belongs to a base-specifier
+        // introducer — it isn't a comparison chain anchor. Defer so
+        // `template-id-typed` (or further iteration of its arg-walk)
+        // can fold the surrounding `<…>` into a TemplateId once the
+        // inner args ripen. We detect the context by walking back
+        // through the optional `final` chip + base-class-name lookup
+        // path: `[class/struct/union, NameRef, (final)?, :, l, <, …]`.
+        if (o->punct_id == PunctuatorId::Less && i >= 2
+            && is_punct(peek(p, i, -1), PunctuatorId::Colon)) {
+            std::size_t back = 2;
+            const Node* before_colon = peek(p, i, -2);
+            if (before_colon && before_colon->kind == NodeKind::NameRef
+                && before_colon->text == "final") {
+                ++back;
+                before_colon = peek(p, i, -3);
+            }
+            const Node* head_name = before_colon;
+            const Node* head_kw =
+                (static_cast<long>(i) >= static_cast<long>(back) + 1)
+                    ? peek(p, i, -static_cast<long>(back) - 1)
+                    : nullptr;
+            if (head_name
+                && (head_name->kind == NodeKind::NameRef
+                     || head_name->kind == NodeKind::TemplateId)
+                && head_kw && head_kw->kind == NodeKind::TokenKw
+                && (head_kw->keyword_id == KeywordId::Class
+                     || head_kw->keyword_id == KeywordId::Struct
+                     || head_kw->keyword_id == KeywordId::Union)) {
+                return {};
+            }
         }
 
         auto rep = fresh(NodeKind::BinaryOp, *l, *r);

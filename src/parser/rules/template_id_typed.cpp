@@ -127,6 +127,18 @@ public:
         // terminators / `*` / `&` mean type position.
         bool unambig_trailing = false;
         const Node* after = peek(p, gt_idx, 1);
+        // Being the final alive child of a `ParenGroup` /
+        // `ParenExpr` is itself an unambiguous trailing context
+        // — the closing `)` already fenced the template-arg list,
+        // so the bare `>` can't continue a comparison chain. This
+        // matters for `static_assert(Tmpl<S>);` and `if (Tmpl<S>)`
+        // shapes where the rule used to defer on a single-NameRef
+        // arg because no token followed `>` inside the paren.
+        if (!after
+            && (p.kind == NodeKind::ParenGroup
+                 || p.kind == NodeKind::ParenExpr)) {
+            unambig_trailing = true;
+        }
         if (after) {
             if (after->kind == NodeKind::NameRef
                 || after->kind == NodeKind::QualifiedName) {

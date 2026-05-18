@@ -1,8 +1,8 @@
-[step] size=1556 kind=19 iters=5045788 passes=7219 local_passes=2 apps=1699
-[step] size=8 kind=122 iters=6000265 passes=22840 local_passes=2 apps=5725
-[step] size=819 kind=102 iters=1656543 passes=4972 local_passes=2 apps=520
-[step] size=2 kind=101 iters=1656543 passes=4974 local_passes=1 apps=520
-[step] size=7 kind=122 iters=1695798 passes=7302 local_passes=2 apps=629
+[step] size=1380 kind=19 iters=5243796 passes=7225 local_passes=2 apps=1822
+[step] size=8 kind=122 iters=6198821 passes=22846 local_passes=2 apps=5854
+[step] size=702 kind=102 iters=1179276 passes=5041 local_passes=2 apps=455
+[step] size=2 kind=101 iters=1179276 passes=5043 local_passes=1 apps=455
+[step] size=7 kind=122 iters=1218552 passes=7378 local_passes=2 apps=570
 (Module
   (Class aligned_storage
     (Methods ~aligned_storage))
@@ -117,10 +117,8 @@
     (Methods ~is_unsigned<unsigned long long int>))
   (Class integral_constant<size_t, 0>
     (Methods ~integral_constant<size_t, 0>))
-  (Class rank<<expr>>
-    (Methods ~rank<<expr>>))
-  (Class extent<<expr>, N>
-    (Methods ~extent<<expr>, N>))
+  (Class integral_constant<size_t, 1>
+    (Methods ~integral_constant<size_t, 1>))
   (Class type_identity<T>
     (Methods ~type_identity<T>))
   (Class remove_const<T>
@@ -1171,14 +1169,9 @@
     (Param this (Pointer (Struct integral_constant<size_t, 0>)))
     (Body
       (Block)))
-  (Function rank<<expr>>::~rank<<expr>>
+  (Function integral_constant<size_t, 1>::~integral_constant<size_t, 1>
     (Returns (Void))
-    (Param this (Pointer (Struct rank<<expr>>)))
-    (Body
-      (Block)))
-  (Function extent<<expr>, N>::~extent<<expr>, N>
-    (Returns (Void))
-    (Param this (Pointer (Struct extent<<expr>, N>)))
+    (Param this (Pointer (Struct integral_constant<size_t, 1>)))
     (Body
       (Block)))
   (Function type_identity<T>::~type_identity<T>

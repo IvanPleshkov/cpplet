@@ -60,7 +60,19 @@ public:
     bool accepts_first_kind(NodeKind k) const override {
         return k == NodeKind::TokenKw || k == NodeKind::AttributeList;
     }
-    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
+    bool accepts_parent_kind(NodeKind k) const override {
+        // `Block` lets us absorb modifiers on function-local
+        // declarations (e.g. `constexpr int x = 5;` inside `main`),
+        // which previously stayed as raw `TokenKw` siblings of the
+        // VarDecl. Without the wrapper, in-body `constexpr` locals
+        // weren't visible as compile-time constants, so a
+        // surrounding `static_assert` that reads them failed with
+        // "access to uninitialised variable".
+        return k == NodeKind::Root
+            || k == NodeKind::NamespaceBody
+            || k == NodeKind::ClassBody
+            || k == NodeKind::Block;
+    }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* m = peek(p, i);

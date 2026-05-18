@@ -1,0 +1,37 @@
+// `static_assert` inside a function body that reads a local
+// `constexpr` variable used to fail with
+// "access to uninitialised variable" — the compile-time
+// evaluator runs the assert's IR outside main()'s flow, so a
+// runtime `VarRef` to a local couldn't materialise. Two coupled
+// fixes:
+//
+//   * Parser: `decl-modifier` previously only fired at file /
+//     namespace / class scope, leaving in-body `constexpr` as a
+//     bare `TokenKw` sibling and stripping the constexpr-ness
+//     from the wrapped VarDecl. Allowing Block as a parent
+//     produces the standard `DeclModifierList(constexpr,
+//     VarDecl)` shape so scope_builder marks the local
+//     `is_constexpr = true`.
+//
+//   * IR: `lower_stmt` for in-body `StaticAssertDecl` now clones
+//     the condition AST and walks it, replacing every NameRef
+//     that resolves to a `DeclKind::Variable` with `is_constexpr`
+//     set by a deep copy of the variable's initializer. The
+//     resulting IR contains no VarRef to the local — the
+//     evaluator sees the folded literal directly.
+
+int main() {
+    constexpr int _42 = 2 * 3 * 2 * 3 + 2 * 3;
+    static_assert(_42 == 42);
+
+    constexpr int sq = _42 * _42;
+    static_assert(sq == 1764);
+
+    // Chained constexpr — substitution recurses through the
+    // initializer so the inner constexpr name also folds.
+    constexpr int sum = _42 + sq;
+    static_assert(sum == _42 + sq);
+    static_assert(sum == 1806);
+
+    return 0;
+}

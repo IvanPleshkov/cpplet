@@ -80,6 +80,18 @@ public:
                 // Trailing comma or malformed shape — bail.
                 return {};
             }
+            // If the base is still a bare `NameRef` / `QualifiedName`
+            // and the next sibling is `<`, the template-id-typed
+            // rule hasn't folded the trailing `<args>` yet (often
+            // because the inner args still need a sibling rule to
+            // ripen — e.g. a CallExpr argument). Defer so the
+            // BaseSpec captures the full `Tmpl<args>` form on the
+            // next pass instead of swallowing the bare name.
+            if ((base->kind == NodeKind::NameRef
+                  || base->kind == NodeKind::QualifiedName)
+                && is_punct(peek(p, cur, 1), PunctuatorId::Less)) {
+                return {};
+            }
             auto entry = fresh(NodeKind::BaseSpec, *colon, *base);
             entry->keyword_id = access;
             entry->int_value = is_virtual ? 1 : 0;

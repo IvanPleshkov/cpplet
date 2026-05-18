@@ -1,6 +1,6 @@
-[step] size=1556 kind=19 iters=5045788 passes=7219 local_passes=2 apps=1699
-[step] size=49 kind=122 iters=5499343 passes=15442 local_passes=2 apps=4237
-[step] size=819 kind=102 iters=1656543 passes=4972 local_passes=2 apps=520
-[step] size=2 kind=101 iters=1656543 passes=4974 local_passes=1 apps=520
-[step] size=46 kind=122 iters=1666177 passes=5486 local_passes=2 apps=554
-0
+[step] size=1380 kind=19 iters=5243796 passes=7225 local_passes=2 apps=1822
+[step] size=41 kind=122 iters=5699049 passes=15448 local_passes=2 apps=4369
+[step] size=702 kind=102 iters=1179276 passes=5041 local_passes=2 apps=455
+[step] size=2 kind=101 iters=1179276 passes=5043 local_passes=1 apps=455
+[step] size=38 kind=122 iters=1188734 passes=5547 local_passes=2 apps=489
+<unknown>:43:1: error: static_assert failed
