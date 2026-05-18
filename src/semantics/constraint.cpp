@@ -7,7 +7,10 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include "semantics/lookup.h"
+
 #include <algorithm>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -333,25 +336,82 @@ Scope* synthesise_req_param_scope(const Node& re,
                                     const Scope* outer) {
     if (re.children.size() < 2) return nullptr;  // no params
     const Node& first = *re.children[0];
-    if (first.kind != NodeKind::ParenGroup) return nullptr;
-    if (first.children.empty()) return nullptr;
-    const Node& pl = *first.children[0];
-    if (pl.kind != NodeKind::ParamList || pl.children.empty()) return nullptr;
-    Scope* synth = st.make_scope(ScopeKind::Function,
+
+    Scope* synth = nullptr;
+    auto get_synth = [&]() {
+        if (!synth) {
+            synth = st.make_scope(ScopeKind::Function,
                                    const_cast<Scope*>(outer), &re);
-    for (const NodePtr& pp : pl.children) {
-        if (!pp || pp->kind != NodeKind::ParamDecl) continue;
-        if (pp->children.size() < 2) continue;
-        const Node& tn = *pp->children[0];
-        const Node& nn = *pp->children[1];
-        if (nn.kind != NodeKind::NameRef) continue;
-        SubstitutionResult sub = substitute(tn, mapping, pack_mapping);
-        if (!sub.ok || !sub.tree) continue;
-        Declaration* pd = st.make_declaration(nn.text, DeclKind::Variable,
-                                                synth, pp.get());
+        }
+        return synth;
+    };
+
+    // Helper — register a single (type, name) param. The type tree
+    // is substituted through the outer mapping so dependent uses
+    // (`T&`) land on the concrete arg type.
+    auto add_param = [&](const Node& type_n, const Node& name_n,
+                          const Node* ast_node) {
+        if (name_n.kind != NodeKind::NameRef) return;
+        SubstitutionResult sub = substitute(type_n, mapping, pack_mapping);
+        if (!sub.ok || !sub.tree) return;
+        Declaration* pd = st.make_declaration(name_n.text, DeclKind::Variable,
+                                                get_synth(), ast_node);
         pd->synthesized_type = std::move(sub.tree);
+    };
+
+    // Canonical shape: `requires(T& t, U u)` →
+    // `ParenGroup{ParamList(ParamDecl…, ParamDecl…)}`. Walk each
+    // ParamDecl child.
+    if (first.kind == NodeKind::ParenGroup
+        && !first.children.empty()
+        && first.children[0]->kind == NodeKind::ParamList) {
+        const Node& pl = *first.children[0];
+        for (const NodePtr& pp : pl.children) {
+            if (!pp || pp->kind != NodeKind::ParamDecl) continue;
+            if (pp->children.size() < 2) continue;
+            add_param(*pp->children[0], *pp->children[1], pp.get());
+        }
+        return synth;
     }
-    return synth;
+
+    // Single-param fold-through shape: `requires(T& t)` whose
+    // contents collapsed to a `ParenExpr(BinaryOp(&|&&, T, t))`
+    // because `T & t` looks like a binary expression to the
+    // generic parser. Recognise the pattern explicitly so the
+    // parameter still lands in the synthetic scope with the
+    // right substituted reference type. Without this, the
+    // requires-body's `infer_type(t)` returns null and every
+    // simple-requirement defaults back to "well-formed".
+    auto recognise_paren_expr_param = [&](const Node& pe) -> bool {
+        if (pe.kind != NodeKind::ParenExpr) return false;
+        if (pe.children.size() != 1 || !pe.children[0]) return false;
+        const Node& inner = *pe.children[0];
+        if (inner.kind != NodeKind::BinaryOp || inner.children.size() != 2) {
+            return false;
+        }
+        const bool lref = inner.punct_id == PunctuatorId::Amp;
+        const bool rref = inner.punct_id == PunctuatorId::LogicalAnd;
+        if (!lref && !rref) return false;
+        const Node& tn = *inner.children[0];
+        const Node& nn = *inner.children[1];
+        if (nn.kind != NodeKind::NameRef) return false;
+        // Synthesise `ReferenceType(tn)` so the substituted slot
+        // matches a real `T&` / `T&&` parameter shape. `tn` is
+        // typically the dependent template parameter (NameRef);
+        // substitute fires on the ReferenceType wrapper via
+        // `add_param`.
+        auto ref = std::make_unique<Node>();
+        ref->kind = NodeKind::ReferenceType;
+        ref->punct_id = lref ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
+        ref->start_loc = inner.start_loc;
+        ref->end_loc = inner.end_loc;
+        ref->children.push_back(deep_copy(tn));
+        add_param(*ref, nn, &pe);
+        return true;
+    };
+
+    if (recognise_paren_expr_param(first)) return synth;
+    return synth;  // may still be null when no shape matched
 }
 
 // `{ expr } -> Concept[<args...>];` — verify the expression's
@@ -433,9 +493,251 @@ ConstraintResult eval_requires_expr(const Node& re,
                                                       st, scope);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
 
+    // Recursive helper: peel through `QualifiedType` (cv) and
+    // `ReferenceType` so a `T&&` receiver lands on the underlying
+    // class-name node.
+    auto peel_ref_cv = [](const Node* n) {
+        while (n) {
+            if (n->kind == NodeKind::QualifiedType
+                && !n->children.empty()) {
+                n = n->children[0].get();
+                continue;
+            }
+            if (n->kind == NodeKind::ReferenceType
+                && !n->children.empty()) {
+                n = n->children[0].get();
+                continue;
+            }
+            break;
+        }
+        return n;
+    };
+
+    // Walk a substituted simple-requirement expression and check
+    // that each `recv.method(...)` / `recv.field` site resolves to
+    // an actual member of the receiver's class. We don't model the
+    // full SFINAE machinery — for shapes we can't introspect (free
+    // calls, operator overloads, …) we stay permissive and
+    // continue treating substitution-OK as the verdict, matching
+    // the old default-true behaviour so we don't regress concepts
+    // that previously evaluated through.
+    // Helper — return the rightmost name in a NameRef / QualifiedName.
+    auto trailing_name = [](const Node& n) -> std::string_view {
+        if (n.kind == NodeKind::NameRef) return n.text;
+        if (n.kind == NodeKind::QualifiedName
+            && !n.children.empty()
+            && n.children.back()
+            && n.children.back()->kind == NodeKind::NameRef) {
+            return n.children.back()->text;
+        }
+        return {};
+    };
+
+    std::function<bool(const Node&)> well_formed;
+    well_formed = [&](const Node& e) -> bool {
+        // CPO-style dispatcher: `ranges::<name>(arg)` is satisfied
+        // when `arg.<name>()` exists. Our simplified std/ranges
+        // CPOs delegate exclusively to the matching member method
+        // (no free ADL `begin(t)` overloads on raw arrays in this
+        // build), so a direct member-existence check matches the
+        // standard "is this CPO call well-formed?" verdict for the
+        // common range/sized_range concepts. Names lifted from the
+        // CPO struct list in `std/ranges`.
+        if (e.kind == NodeKind::CallExpr
+            && e.children.size() == 2
+            && e.children[0]
+            && e.children[1]
+            && e.children[1]->kind == NodeKind::ArgList
+            && e.children[1]->children.size() == 1
+            && e.children[1]->children[0]) {
+            const Node& callee = *e.children[0];
+            std::string_view nm = trailing_name(callee);
+            static const std::string_view kRangesCpos[] = {
+                "begin", "end", "cbegin", "cend",
+                "rbegin", "rend", "crbegin", "crend",
+                "size", "ssize", "empty", "data", "cdata",
+            };
+            bool is_cpo_name = false;
+            for (auto x : kRangesCpos) {
+                if (nm == x) { is_cpo_name = true; break; }
+            }
+            // Only treat as a CPO when the callee is qualified
+            // (`ranges::begin` / `std::ranges::begin`) — bare
+            // `begin(t)` could be ADL on a user-provided free
+            // function we don't model. Requiring at least one
+            // `ranges` component keeps the heuristic narrow.
+            bool has_ranges_qual = false;
+            if (callee.kind == NodeKind::QualifiedName) {
+                for (const auto& c : callee.children) {
+                    if (c && c->kind == NodeKind::NameRef
+                        && c->text == "ranges") {
+                        has_ranges_qual = true;
+                        break;
+                    }
+                }
+            }
+            if (is_cpo_name && has_ranges_qual) {
+                NodePtr arg_ty =
+                    infer_type(*e.children[1]->children[0], st, eval_scope);
+                if (!arg_ty
+                    && e.children[1]->children[0]->kind == NodeKind::NamedCast
+                    && !e.children[1]->children[0]->children.empty()) {
+                    arg_ty = deep_copy(*e.children[1]->children[0]->children[0]);
+                }
+                if (arg_ty) {
+                    const Node* base = peel_ref_cv(arg_ty.get());
+                    // For a TemplateId base (`forward_list<int>`)
+                    // peek at the template's primary class. The
+                    // primary's `introduced_scope` has the same
+                    // member names we want to check.
+                    if (base && base->kind == NodeKind::TemplateId
+                        && !base->children.empty()
+                        && base->children[0]) {
+                        base = base->children[0].get();
+                    }
+                    if (base
+                        && (base->kind == NodeKind::NameRef
+                             || base->kind == NodeKind::QualifiedName)) {
+                        const Declaration* cls = base->resolved_decl;
+                        if (!cls
+                            && base->kind == NodeKind::QualifiedName
+                            && !base->children.empty()
+                            && base->children.back()) {
+                            cls = base->children.back()->resolved_decl;
+                        }
+                        if (!cls && base->kind == NodeKind::NameRef
+                            && eval_scope) {
+                            LookupRequest req;
+                            req.path = {base->text};
+                            req.from_scope = const_cast<Scope*>(eval_scope);
+                            req.kind = LookupKind::Ordinary;
+                            LookupResult res = lookup(st, req);
+                            if (res.found_any() && !res.is_ambiguous
+                                && res.candidates.size() == 1) {
+                                cls = res.candidates.front();
+                            }
+                        }
+                        if (cls && cls->kind == DeclKind::Type
+                            && cls->introduced_scope) {
+                            // For class templates the
+                            // `introduced_scope` is the
+                            // TemplateParams wrapper; the actual
+                            // member body lives on the
+                            // `ScopeKind::Class` child. Walk one
+                            // level down so `find_direct(nm)`
+                            // sees the declared methods.
+                            const Scope* member_scope =
+                                cls->introduced_scope;
+                            if (member_scope->kind
+                                    == ScopeKind::TemplateParams) {
+                                for (Scope* c : member_scope->children) {
+                                    if (c && c->kind == ScopeKind::Class) {
+                                        member_scope = c;
+                                        break;
+                                    }
+                                }
+                            }
+                            const auto* hit =
+                                member_scope->find_direct(nm);
+                            if (!hit || hit->empty()) return false;
+                        }
+                    }
+                }
+            }
+        }
+        // Recurse children first; if any sub-expression is
+        // ill-formed the whole is ill-formed.
+        for (const auto& c : e.children) {
+            if (c && !well_formed(*c)) return false;
+        }
+        // Member-access shape: `recv.field` (or `recv->field`).
+        if (e.kind == NodeKind::MemberAccess
+            && e.children.size() == 2
+            && e.children[1]
+            && e.children[1]->kind == NodeKind::NameRef) {
+            NodePtr recv_ty = infer_type(*e.children[0], st, eval_scope);
+            // `static_cast<T&&>(t)` and friends — `infer_type`
+            // doesn't model NamedCast yet, but the target type
+            // (the first child of the cast) IS the cast's static
+            // type after substitute. Use it directly so concepts
+            // like `__member_begin<T>` (which write
+            // `static_cast<T&&>(t).begin()`) can SFINAE-check the
+            // member access.
+            if (!recv_ty
+                && e.children[0]
+                && e.children[0]->kind == NodeKind::NamedCast
+                && !e.children[0]->children.empty()
+                && e.children[0]->children[0]) {
+                recv_ty = deep_copy(*e.children[0]->children[0]);
+            }
+            if (!recv_ty) return true;  // can't infer — permissive
+            const Node* base = peel_ref_cv(recv_ty.get());
+            if (e.punct_id == PunctuatorId::Arrow
+                && base && base->kind == NodeKind::PointerType
+                && !base->children.empty()) {
+                base = peel_ref_cv(base->children[0].get());
+            }
+            // Template-instance receiver: peek through to the
+            // primary class so the member-existence check runs
+            // against its declared body.
+            if (base && base->kind == NodeKind::TemplateId
+                && !base->children.empty()
+                && base->children[0]) {
+                base = base->children[0].get();
+            }
+            if (!base
+                || (base->kind != NodeKind::NameRef
+                     && base->kind != NodeKind::QualifiedName)) {
+                return true;
+            }
+            // Resolve the type name to its class Declaration via
+            // its pinned `resolved_decl` (set by
+            // `mark_dependent_names`) or, failing that, by an
+            // ordinary lookup from the enclosing scope.
+            const Declaration* cls = base->resolved_decl;
+            if (!cls
+                && base->kind == NodeKind::QualifiedName
+                && !base->children.empty()
+                && base->children.back()) {
+                cls = base->children.back()->resolved_decl;
+            }
+            if (!cls && base->kind == NodeKind::NameRef && eval_scope) {
+                LookupRequest req;
+                req.path = {base->text};
+                req.from_scope = const_cast<Scope*>(eval_scope);
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                if (res.found_any() && !res.is_ambiguous
+                    && res.candidates.size() == 1) {
+                    cls = res.candidates.front();
+                }
+            }
+            if (!cls || cls->kind != DeclKind::Type
+                || !cls->introduced_scope) {
+                return true;
+            }
+            // Walk through `TemplateParams` to the actual class
+            // body — see the CPO branch above for rationale.
+            const Scope* member_scope = cls->introduced_scope;
+            if (member_scope->kind == ScopeKind::TemplateParams) {
+                for (Scope* c : member_scope->children) {
+                    if (c && c->kind == ScopeKind::Class) {
+                        member_scope = c;
+                        break;
+                    }
+                }
+            }
+            const auto* hit =
+                member_scope->find_direct(e.children[1]->text);
+            if (!hit || hit->empty()) return false;
+        }
+        return true;
+    };
+
     auto check_substitute_ok = [&](const Node& expr) -> bool {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
-        return sub.ok && sub.tree != nullptr;
+        if (!sub.ok || !sub.tree) return false;
+        return well_formed(*sub.tree);
     };
 
     std::size_t i = 0;

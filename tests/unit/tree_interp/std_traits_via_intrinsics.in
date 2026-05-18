@@ -1,0 +1,75 @@
+// cpplet doesn't run a partial-specialisation picker for trait
+// metafunctions, so traits whose canonical std-header definition
+// relies on `<T C::*>` / `<T[N]>` patterns always returned the
+// primary `false_type`. We re-route those traits through their
+// matching `__is_*` intrinsic in std/type_traits so the verdict
+// matches the standard. This regression covers the intrinsic
+// helpers we extended:
+//
+//   * `__is_same(T, U)` — structural equality, plus
+//     `decltype(expr)` resolution on each side so
+//     `is_same_v<decltype(i), decltype(j)>` lands.
+//   * `__is_member_pointer(T)` — recognises `MemberPointerType`
+//     after peeling through `using` type aliases.
+//   * `__is_array(T)` — also accepts `T[N]` parsed as a
+//     `SubscriptExpr` when the base names a type.
+//   * `__is_base_of(B, D)` — refuses union types per [meta.rel].
+
+#include <type_traits>
+
+class Cls {};
+class CDerived : Cls {};
+union U { int x; };
+struct S { int field; };
+using mptr = int S::*;
+
+static_assert(std::is_same_v<int, int>);
+static_assert(!std::is_same_v<int, long>);
+
+// decltype(expr) folds to the local's declared type so two locals
+// of the same type compare equal.
+static_assert([]{
+    int i = 0;
+    int j = 0;
+    return std::is_same_v<decltype(i), decltype(j)>;
+}());
+
+static_assert(std::is_array_v<int[3]>);
+static_assert(std::is_array_v<Cls[5]>);
+static_assert(!std::is_array_v<int>);
+static_assert(!std::is_array_v<int*>);
+
+static_assert(std::is_member_pointer_v<mptr>);
+static_assert(!std::is_member_pointer_v<int*>);
+
+static_assert(std::is_base_of_v<Cls, Cls>);
+static_assert(std::is_base_of_v<Cls, CDerived>);
+static_assert(!std::is_base_of_v<CDerived, Cls>);
+// Unions are not class types for `is_base_of` purposes.
+static_assert(!std::is_base_of_v<U, U>);
+
+// Other partial-spec traits routed through intrinsics: pointer /
+// reference / cv predicates. Each used to lock to the `false_type`
+// primary specialisation because cpplet's trait fold doesn't pick
+// `<T*>` / `<T&>` / `<const T>` patterns.
+static_assert(std::is_pointer_v<int*>);
+static_assert(!std::is_pointer_v<int>);
+static_assert(std::is_lvalue_reference_v<int&>);
+static_assert(!std::is_lvalue_reference_v<int>);
+static_assert(std::is_rvalue_reference_v<int&&>);
+static_assert(!std::is_rvalue_reference_v<int>);
+static_assert(std::is_reference_v<int&>);
+static_assert(std::is_reference_v<int&&>);
+static_assert(!std::is_reference_v<int>);
+static_assert(std::is_const_v<const int>);
+static_assert(!std::is_const_v<int>);
+static_assert(std::is_volatile_v<volatile int>);
+static_assert(!std::is_volatile_v<int>);
+
+// `signed int` and `int` are the same type per
+// [basic.fundamental]; `__is_same` canonicalises the redundant
+// `Signed` modifier so the verdict matches the standard.
+static_assert(std::is_same_v<int, signed int>);
+static_assert(!std::is_same_v<int, unsigned int>);
+
+int main() { return 0; }

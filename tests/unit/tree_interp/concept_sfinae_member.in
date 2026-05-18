@@ -1,0 +1,87 @@
+// Simple-requirement well-formedness via member-access lookup.
+// The constraint evaluator used to treat every simple-requirement
+// (`expr;` inside a `requires { ... }` body) as satisfied as long
+// as substitute succeeded. That's a SFINAE near-miss: `t.begin()`
+// substitutes cleanly into any `t`, so concepts like
+// `requires(T& t) { t.begin(); }` evaluated to `true` for types
+// that don't actually have `begin()`.
+//
+// The fix walks the substituted body and, for each
+// `MemberAccess(recv, name)` it finds, confirms `name` lives in
+// the receiver class's introduced scope. Only direct member
+// names are checked here — base-class lookup and free-function /
+// CPO dispatch stay deliberately permissive so we don't regress
+// concepts whose bodies use shapes we can't introspect yet.
+//
+// `synthesise_req_param_scope` was also extended to recognise the
+// `(T& t)` ParenExpr-fold-through shape so `infer_type(t)` lands
+// on a synthesised parameter with the substituted reference type.
+
+template<class T> concept HasBegin = requires(T& t) { t.begin(); };
+template<class T> concept HasEndOnly = requires(T& t) { t.end(); };
+template<class T> concept HasBoth = requires(T& t) { t.begin(); t.end(); };
+
+struct Yes {
+    int begin() { return 0; }
+    int end()   { return 0; }
+};
+
+struct OnlyBegin {
+    int begin() { return 0; }
+};
+
+struct OnlyEnd {
+    int end() { return 0; }
+};
+
+struct Neither {
+    int value;
+};
+
+static_assert(HasBegin<Yes>);
+static_assert(HasBegin<OnlyBegin>);
+static_assert(!HasBegin<OnlyEnd>);
+static_assert(!HasBegin<Neither>);
+
+static_assert(HasEndOnly<Yes>);
+static_assert(!HasEndOnly<OnlyBegin>);
+static_assert(HasEndOnly<OnlyEnd>);
+static_assert(!HasEndOnly<Neither>);
+
+static_assert(HasBoth<Yes>);
+static_assert(!HasBoth<OnlyBegin>);
+static_assert(!HasBoth<OnlyEnd>);
+static_assert(!HasBoth<Neither>);
+
+// `static_cast<T&&>(t).method()` lookalike for std-style member
+// helper concepts. `infer_type` doesn't model NamedCast yet, but
+// the cast's target type is the cast's static type — the
+// well-formed walker reads it directly so concepts like
+// `__member_begin<T> = requires(T&& t) { static_cast<T&&>(t).begin(); }`
+// SFINAE-check correctly.
+template<class T> concept CastHasBegin =
+    requires(T&& t) { static_cast<T&&>(t).begin(); };
+
+static_assert(CastHasBegin<Yes>);
+static_assert(!CastHasBegin<Neither>);
+
+// CPO-style heuristic: `ranges::<name>(arg)` is treated as
+// equivalent to `arg.<name>()` for the well-formed check, so
+// `range<T>`-like concepts written against `std::ranges::begin`
+// behave the same as the direct-member form. Only qualified
+// `ranges::<name>` is recognised — bare `begin(t)` could be an
+// arbitrary ADL free function we don't model.
+namespace ranges {
+    struct __begin_cpo { template<class T> auto operator()(T&) const; };
+    inline constexpr __begin_cpo begin{};
+    struct __end_cpo { template<class T> auto operator()(T&) const; };
+    inline constexpr __end_cpo end{};
+}
+template<class T> concept Range =
+    requires(T& t) { ranges::begin(t); ranges::end(t); };
+
+static_assert(Range<Yes>);
+static_assert(!Range<OnlyBegin>);  // no end
+static_assert(!Range<Neither>);
+
+int main() { return 0; }

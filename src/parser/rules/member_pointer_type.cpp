@@ -38,11 +38,30 @@ public:
         // Right-context guard: the next slot must be a NameRef (the
         // member-pointer's own variable name) or a ParenGroup (for
         // the function-pointer-member shape after the inner name has
-        // been swallowed elsewhere).
+        // been swallowed elsewhere). Type-only contexts — `using A
+        // = int S::*;`, `using A = int S::*[3];`, parameter types
+        // — have no declarator name; recognise the type-terminator
+        // punctuators (`;`, `,`, `)`, `>`, `=`, `&`, `&&`, `[`)
+        // there.
         const Node* next = peek(p, i, 4);
         if (!next) return {};
         if (next->kind != NodeKind::NameRef
-            && next->kind != NodeKind::ParenGroup) return {};
+            && next->kind != NodeKind::ParenGroup) {
+            if (next->kind != NodeKind::TokenPunct) return {};
+            switch (next->punct_id) {
+                case PunctuatorId::Semicolon:
+                case PunctuatorId::Comma:
+                case PunctuatorId::RightParen:
+                case PunctuatorId::Greater:
+                case PunctuatorId::Assign:
+                case PunctuatorId::Amp:
+                case PunctuatorId::LogicalAnd:
+                case PunctuatorId::LeftBracket:
+                    break;
+                default:
+                    return {};
+            }
+        }
 
         // Left-context guard mirrors pointer-type: refuse when the
         // preceding slot is an Expr (rare and ambiguous).

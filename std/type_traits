@@ -66,36 +66,32 @@ template<class T> struct is_floating_point<volatile T> : is_floating_point<T> {}
 template<class T> struct is_floating_point<const volatile T> : is_floating_point<T> {};
 
 // https://en.cppreference.com/w/cpp/types/is_array
-template<class T> struct is_array : false_type {};
-template<class T> struct is_array<T[]> : true_type {};
-template<class T, size_t N> struct is_array<T[N]> : true_type {};
+// Partial specialisations don't survive cpplet's trait fold; route
+// through the matching intrinsic so `is_array<T[N]>::value`
+// returns the right answer.
+template<class T> struct is_array : bool_constant<__is_array(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_pointer
-template<class T> struct is_pointer : false_type {};
-template<class T> struct is_pointer<T*> : true_type {};
-template<class T> struct is_pointer<T* const> : true_type {};
-template<class T> struct is_pointer<T* volatile> : true_type {};
-template<class T> struct is_pointer<T* const volatile> : true_type {};
+// Partial specialisations on pointer / reference patterns don't
+// survive cpplet's trait fold; route through the matching
+// intrinsic so the verdict matches the standard.
+template<class T> struct is_pointer : bool_constant<__is_pointer(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_lvalue_reference
-template<class T> struct is_lvalue_reference : false_type {};
-template<class T> struct is_lvalue_reference<T&> : true_type {};
+template<class T> struct is_lvalue_reference : bool_constant<__is_lvalue_reference(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_rvalue_reference
-template<class T> struct is_rvalue_reference : false_type {};
-template<class T> struct is_rvalue_reference<T&&> : true_type {};
+template<class T> struct is_rvalue_reference : bool_constant<__is_rvalue_reference(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_member_object_pointer
-template<class T> struct is_member_object_pointer : false_type {};
-template<class T, class C> struct is_member_object_pointer<T C::*> : bool_constant<!is_function<T>::value> {};
-template<class T> struct is_member_object_pointer<const T> : is_member_object_pointer<T> {};
-template<class T> struct is_member_object_pointer<volatile T> : is_member_object_pointer<T> {};
-template<class T> struct is_member_object_pointer<const volatile T> : is_member_object_pointer<T> {};
+// cpplet doesn't pick partial specialisations on `T C::*` patterns
+// at the trait-fold level, so collapse through the
+// `__is_member_pointer` intrinsic and refine via `__is_function`
+// for the function-vs-object split.
+template<class T> struct is_member_object_pointer
+    : bool_constant<__is_member_pointer(T) && !__is_function(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_member_function_pointer
-template<class T> struct is_member_function_pointer : false_type {};
-template<class T, class C> struct is_member_function_pointer<T C::*> : bool_constant<is_function<T>::value> {};
-template<class T> struct is_member_function_pointer<const T> : is_member_function_pointer<T> {};
-template<class T> struct is_member_function_pointer<volatile T> : is_member_function_pointer<T> {};
-template<class T> struct is_member_function_pointer<const volatile T> : is_member_function_pointer<T> {};
+template<class T> struct is_member_function_pointer
+    : bool_constant<__is_member_pointer(T) && __is_function(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_enum
 template<class T> struct is_enum : bool_constant<__is_enum(T)> {};
@@ -108,9 +104,7 @@ template<class T> struct is_function : bool_constant<!is_const<const T>::value &
 
 // Composite type categories
 // https://en.cppreference.com/w/cpp/types/is_reference
-template<class T> struct is_reference : false_type {};
-template<class T> struct is_reference<T&> : true_type {};
-template<class T> struct is_reference<T&&> : true_type {};
+template<class T> struct is_reference : bool_constant<__is_reference(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_arithmetic
 template<class T> struct is_arithmetic : bool_constant<is_integral<T>::value || is_floating_point<T>::value> {};
@@ -123,15 +117,13 @@ template<class T> struct is_scalar : bool_constant<is_arithmetic<T>::value || is
 // https://en.cppreference.com/w/cpp/types/is_compound
 template<class T> struct is_compound : bool_constant<!is_fundamental<T>::value> {};
 // https://en.cppreference.com/w/cpp/types/is_member_pointer
-template<class T> struct is_member_pointer : bool_constant<is_member_object_pointer<T>::value || is_member_function_pointer<T>::value> {};
+template<class T> struct is_member_pointer : bool_constant<__is_member_pointer(T)> {};
 
 // Type properties
 // https://en.cppreference.com/w/cpp/types/is_const
-template<class T> struct is_const : false_type {};
-template<class T> struct is_const<const T> : true_type {};
+template<class T> struct is_const : bool_constant<__is_const(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_volatile
-template<class T> struct is_volatile : false_type {};
-template<class T> struct is_volatile<volatile T> : true_type {};
+template<class T> struct is_volatile : bool_constant<__is_volatile(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_trivial
 template<class T> struct is_trivial : bool_constant<__is_trivial(T)> {};
@@ -241,8 +233,12 @@ template<class T, size_t I, unsigned N> struct extent<T[I], N> : extent<T, N - 1
 
 // Type relationships
 // https://en.cppreference.com/w/cpp/types/is_same
-template<class T, class U> struct is_same : false_type {};
-template<class T> struct is_same<T, T> : true_type {};
+// cpplet doesn't run the standard partial-spec picker for trait
+// metafunctions, so route this through the matching intrinsic
+// (structural type equality). The standard primary +
+// `<T, T>` partial would otherwise always fall back to
+// `false_type` here.
+template<class T, class U> struct is_same : bool_constant<__is_same(T, U)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_base_of
 template<class Base, class Derived> struct is_base_of : bool_constant<__is_base_of(Base, Derived)> {};

@@ -1,8 +1,5 @@
-[step] size=1380 kind=19 iters=5243796 passes=7225 local_passes=2 apps=1822
-[step] size=8 kind=122 iters=6198821 passes=22846 local_passes=2 apps=5854
-[step] size=702 kind=102 iters=1179276 passes=5041 local_passes=2 apps=455
-[step] size=2 kind=101 iters=1179276 passes=5043 local_passes=1 apps=455
-[step] size=7 kind=122 iters=1218552 passes=7378 local_passes=2 apps=570
+[step] size=1214 kind=19 iters=4742663 passes=6863 local_passes=2 apps=1763
+[step] size=8 kind=122 iters=5653128 passes=22180 local_passes=2 apps=5724
 (Module
   (Class aligned_storage
     (Methods ~aligned_storage))

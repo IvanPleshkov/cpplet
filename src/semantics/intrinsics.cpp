@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
@@ -1591,12 +1592,63 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // the standard says so). Used by the `_v` aliases in
     // <type_traits> so they can fold without going through the
     // class-template specialisation picker.
-    auto strip_cv = [](const Node* t) -> const Node* {
-        while (t && t->kind == NodeKind::QualifiedType
+    // Peel one hop through a `using` type alias when the trait
+    // argument is a NameRef / QualifiedName whose `resolved_decl`
+    // names a `TypeAlias`. cpplet's substitute preserves the
+    // pinned Declaration on the substituted clone, so a
+    // `using mptr = int S::*;` argument arrives here as
+    // NameRef(mptr) with `resolved_decl.kind == TypeAlias`.
+    // Follow it to the alias's AST target so downstream shape
+    // checks (`MemberPointerType`, `PointerType`, …) see the
+    // underlying type. Iterates until a non-alias kind shows up.
+    auto peel_type_alias = [](const Node* t) -> const Node* {
+        for (int depth = 0; t && depth < 16; ++depth) {
+            const Declaration* d = nullptr;
+            if ((t->kind == NodeKind::NameRef
+                  || t->kind == NodeKind::QualifiedName)
+                && t->resolved_decl) {
+                d = t->resolved_decl;
+            } else if (t->kind == NodeKind::QualifiedName
+                        && !t->children.empty()
+                        && t->children.back()
+                        && t->children.back()->resolved_decl) {
+                d = t->children.back()->resolved_decl;
+            }
+            if (!d || !d->ast_node) return t;
+            // cpplet registers `using A = …;` aliases under
+            // `DeclKind::Type` (alongside class types). Both kinds
+            // can carry a `UsingAliasDecl` / `TypedefDecl`
+            // ast_node, which is what we want to peel through —
+            // class declarations point at `ClassDecl` and bail
+            // here. `TypeAlias` is the placeholder we'd reach if
+            // future versions reclassified using-aliases under
+            // their own kind.
+            const Node& an = *d->ast_node;
+            const Node* target = nullptr;
+            if (an.kind == NodeKind::UsingAliasDecl
+                && an.children.size() >= 2) {
+                target = an.children[1].get();
+            } else if (an.kind == NodeKind::TypedefDecl
+                        && !an.children.empty()) {
+                target = an.children[0].get();
+            }
+            if (!target) return t;
+            t = target;
+        }
+        return t;
+    };
+
+    auto strip_cv = [&peel_type_alias](const Node* t) -> const Node* {
+        while (t) {
+            t = peel_type_alias(t);
+            if (t && t->kind == NodeKind::QualifiedType
                 && !t->children.empty()
                 && (t->keyword_id == KeywordId::Const
                      || t->keyword_id == KeywordId::Volatile)) {
-            t = t->children[0].get();
+                t = t->children[0].get();
+            } else {
+                break;
+            }
         }
         return t;
     };
@@ -1648,7 +1700,33 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     }
     if (name == "__is_array") {
         const Node* t = strip_cv(args.children[0].get());
-        bool is_a = t && t->kind == NodeKind::ArrayType;
+        // `T[N]` in a trait-intrinsic argument position parses as
+        // `SubscriptExpr(NameRef T, IntegerLit N)` because the
+        // parser can't tell the array-type shape from `arr[i]`
+        // index access. When the receiver names a Type, treat the
+        // shape as an array type for the trait's purposes.
+        bool is_subscript_array = false;
+        if (t && t->kind == NodeKind::SubscriptExpr
+            && t->children.size() == 2
+            && t->children[0]) {
+            const Node* base = t->children[0].get();
+            const Declaration* d = base->resolved_decl;
+            if (!d && base->kind == NodeKind::QualifiedName
+                && !base->children.empty()
+                && base->children.back()) {
+                d = base->children.back()->resolved_decl;
+            }
+            if (d && (d->kind == DeclKind::Type
+                       || d->kind == DeclKind::TypeAlias)) {
+                is_subscript_array = true;
+            }
+            // BuiltinType base — `int[3]` — always a type form.
+            if (base->kind == NodeKind::BuiltinType) {
+                is_subscript_array = true;
+            }
+        }
+        bool is_a = t
+            && (t->kind == NodeKind::ArrayType || is_subscript_array);
         return make_bool_lit(is_a, call);
     }
     if (name == "__is_function") {
@@ -1667,6 +1745,87 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         const Node* t = strip_cv(args.children[0].get());
         bool is_np = is_builtin_kw(t, KeywordId::Nullptr);
         return make_bool_lit(is_np, call);
+    }
+    if (name == "__is_same" && args.children.size() == 2
+        && args.children[0] && args.children[1]) {
+        // Structural equality — same shape, same payload. Matches
+        // the standard `std::is_same<T, U>::value` predicate; the
+        // intrinsic lets the std header collapse the trait without
+        // a partial-specialisation picker.
+        //
+        // `decltype(expr)` arguments need to resolve to the
+        // expression's static type before comparison — otherwise
+        // `is_same_v<decltype(i), decltype(j)>` where both `i`
+        // and `j` are `int` would fail because the AST nodes
+        // differ textually. Fold each side through `infer_type`
+        // when it's a `DecltypeExpr`; fall back to the raw subtree
+        // when inference can't decide.
+        auto resolve_decltype = [&](const Node& arg) -> NodePtr {
+            if (arg.kind != NodeKind::DecltypeExpr
+                || arg.children.empty()
+                || !arg.children[0]) {
+                return nullptr;
+            }
+            // Try `infer_type` (only works when the inner
+            // expression's NameRef has `resolved_decl` already
+            // pinned — `mark_dependent_names` does this for non-
+            // dependent locals). Fall back to reading the
+            // resolved Declaration's type slot directly when the
+            // inner expr is a simple NameRef so the common
+            // `decltype(local_var)` shape always lands.
+            if (NodePtr ty = infer_type(*arg.children[0], st, nullptr)) {
+                return ty;
+            }
+            const Node& inner = *arg.children[0];
+            if (inner.kind == NodeKind::NameRef && inner.resolved_decl) {
+                const Declaration& d = *inner.resolved_decl;
+                if (d.ast_node) {
+                    const Node& an = *d.ast_node;
+                    if ((an.kind == NodeKind::VarDecl
+                          || an.kind == NodeKind::ParamDecl
+                          || an.kind == NodeKind::FieldDecl)
+                        && !an.children.empty()) {
+                        return deep_copy(*an.children[0]);
+                    }
+                }
+            }
+            return nullptr;
+        };
+        NodePtr la = resolve_decltype(*args.children[0]);
+        NodePtr ra = resolve_decltype(*args.children[1]);
+        const Node* lhs = la ? la.get() : args.children[0].get();
+        const Node* rhs = ra ? ra.get() : args.children[1].get();
+        // Builtin-integer canonicalisation: `int` and `signed int`
+        // are the same type per [basic.fundamental] but cpplet's
+        // `types_equal` compares `type_modifiers` strictly. Force
+        // the redundant `Signed` bit off for the canonical
+        // signed-integer case so the trait matches the standard.
+        auto canon = [](Node& n) {
+            if (n.kind != NodeKind::BuiltinType) return;
+            switch (n.keyword_id) {
+                case KeywordId::Int:
+                case KeywordId::Short:
+                case KeywordId::Long:
+                    if ((n.type_modifiers & kTypeModUnsigned) == 0) {
+                        n.type_modifiers &= ~kTypeModSigned;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        };
+        NodePtr la_copy, ra_copy;
+        if (lhs->kind == NodeKind::BuiltinType) {
+            la_copy = deep_copy(*lhs);
+            canon(*la_copy);
+            lhs = la_copy.get();
+        }
+        if (rhs->kind == NodeKind::BuiltinType) {
+            ra_copy = deep_copy(*rhs);
+            canon(*ra_copy);
+            rhs = ra_copy.get();
+        }
+        return make_bool_lit(types_equal(*lhs, *rhs), call);
     }
     if (name == "__is_integral") {
         // [basic.fundamental] integer types: bool, char family, short,
@@ -1816,14 +1975,26 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return make_bool_lit(has_virtual_destructor(*cf.class_body), call);
     }
     if (name == "__is_base_of" && args.children.size() >= 2) {
-        // [meta.rel] `__is_base_of(B, D)` — public/private agnostic
-        // here since we don't model access specifiers.
+        // [meta.rel] `__is_base_of(B, D)` — true iff B and D are
+        // non-union class types and B is the same as D or B is a
+        // base of D (access-agnostic). cpplet doesn't model access
+        // specifiers, so we mirror the standard's class-vs-union
+        // gate but skip the access filter.
         const Node* b = unwrap_type(args.children[0].get());
         const Node* d = unwrap_type(args.children[1].get());
         if (!b || !d) return make_bool_lit(false, call);
         const Declaration* bd = resolve_type_name(*b, st, nullptr);
         const Declaration* dd = resolve_type_name(*d, st, nullptr);
         if (!bd || !dd) return make_bool_lit(false, call);
+        auto is_non_union_class = [](const Declaration* x) {
+            if (!x || x->kind != DeclKind::Type || !x->ast_node) return false;
+            const Node& an = *x->ast_node;
+            if (an.kind != NodeKind::ClassDecl) return false;
+            return an.keyword_id != KeywordId::Union;
+        };
+        if (!is_non_union_class(bd) || !is_non_union_class(dd)) {
+            return make_bool_lit(false, call);
+        }
         if (bd == dd) return make_bool_lit(true, call);
         return make_bool_lit(is_derived_from(dd, bd), call);
     }
