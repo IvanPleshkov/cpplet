@@ -54,6 +54,79 @@ const Node* unwrap_type(const Node* t) {
     return t;
 }
 
+// File-level peel-aliases helper. Mirrors the local lambda used
+// inside the trait matcher: walks `using` / `typedef` aliases via
+// `resolved_decl`. Also handles the post-substitute QualifiedName
+// case where the substituted base resolves to a class type but the
+// QualifiedName itself isn't pinned — looks up the trailing
+// component in the base's class scope.
+const Node* peel_type_alias_global(const Node* t) {
+    for (int depth = 0; t && depth < 16; ++depth) {
+        const Declaration* d = nullptr;
+        if ((t->kind == NodeKind::NameRef
+              || t->kind == NodeKind::QualifiedName)
+            && t->resolved_decl) {
+            d = t->resolved_decl;
+        } else if (t->kind == NodeKind::QualifiedName
+                    && !t->children.empty()
+                    && t->children.back()
+                    && t->children.back()->resolved_decl) {
+            d = t->children.back()->resolved_decl;
+        }
+        if (!d && t->kind == NodeKind::QualifiedName
+            && t->children.size() >= 2
+            && t->children.front()
+            && t->children.back()
+            && t->children.back()->kind == NodeKind::NameRef) {
+            const Node* base_n = t->children.front().get();
+            if (base_n->kind == NodeKind::TemplateId
+                && !base_n->children.empty()
+                && base_n->children[0]) {
+                base_n = base_n->children[0].get();
+            }
+            const Declaration* base_decl = nullptr;
+            if (base_n && base_n->resolved_decl) {
+                base_decl = base_n->resolved_decl;
+            } else if (base_n
+                       && base_n->kind == NodeKind::QualifiedName
+                       && !base_n->children.empty()
+                       && base_n->children.back()) {
+                base_decl = base_n->children.back()->resolved_decl;
+            }
+            if (base_decl && base_decl->kind == DeclKind::Type
+                && base_decl->introduced_scope) {
+                const Scope* member_scope = base_decl->introduced_scope;
+                if (member_scope->kind == ScopeKind::TemplateParams) {
+                    for (Scope* sc : member_scope->children) {
+                        if (sc && sc->kind == ScopeKind::Class) {
+                            member_scope = sc;
+                            break;
+                        }
+                    }
+                }
+                const auto* hit =
+                    member_scope->find_direct(t->children.back()->text);
+                if (hit && hit->size() == 1) {
+                    d = hit->front();
+                }
+            }
+        }
+        if (!d || !d->ast_node) return t;
+        const Node& an = *d->ast_node;
+        const Node* target = nullptr;
+        if (an.kind == NodeKind::UsingAliasDecl
+            && an.children.size() >= 2) {
+            target = an.children[1].get();
+        } else if (an.kind == NodeKind::TypedefDecl
+                    && !an.children.empty()) {
+            target = an.children[0].get();
+        }
+        if (!target) return t;
+        t = target;
+    }
+    return t;
+}
+
 // Resolve a type-shape NameRef / QualifiedName to its Declaration via
 // the cached `resolved_decl` (set by `mark_dependent_names`) or by
 // re-running ordinary lookup from `from_scope`. Returns null when the
@@ -1748,6 +1821,52 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                         && t->children.back()->resolved_decl) {
                 d = t->children.back()->resolved_decl;
             }
+            // Post-substitute case: a `QualifiedName(base, member)`
+            // produced by concept-body substitution may have neither
+            // its own nor its leaf's `resolved_decl` pinned, even
+            // though the substituted base resolves to a concrete
+            // class Type. Walk into the base's class scope and look
+            // up the trailing member directly.
+            if (!d && t->kind == NodeKind::QualifiedName
+                && t->children.size() >= 2
+                && t->children.front()
+                && t->children.back()
+                && t->children.back()->kind == NodeKind::NameRef) {
+                const Node* base_n = t->children.front().get();
+                // Peek through TemplateId head's leaf.
+                if (base_n->kind == NodeKind::TemplateId
+                    && !base_n->children.empty()
+                    && base_n->children[0]) {
+                    base_n = base_n->children[0].get();
+                }
+                const Declaration* base_decl = nullptr;
+                if (base_n && base_n->resolved_decl) {
+                    base_decl = base_n->resolved_decl;
+                } else if (base_n
+                           && base_n->kind == NodeKind::QualifiedName
+                           && !base_n->children.empty()
+                           && base_n->children.back()) {
+                    base_decl = base_n->children.back()->resolved_decl;
+                }
+                if (base_decl && base_decl->kind == DeclKind::Type
+                    && base_decl->introduced_scope) {
+                    const Scope* member_scope = base_decl->introduced_scope;
+                    if (member_scope->kind == ScopeKind::TemplateParams) {
+                        for (Scope* sc : member_scope->children) {
+                            if (sc && sc->kind == ScopeKind::Class) {
+                                member_scope = sc;
+                                break;
+                            }
+                        }
+                    }
+                    const auto* hit =
+                        member_scope->find_direct(
+                            t->children.back()->text);
+                    if (hit && hit->size() == 1) {
+                        d = hit->front();
+                    }
+                }
+            }
             if (!d || !d->ast_node) return t;
             // cpplet registers `using A = …;` aliases under
             // `DeclKind::Type` (alongside class types). Both kinds
@@ -2332,9 +2451,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // `__is_convertible_to(const volatile Derived*, const
         // volatile Base*)`. Peel the qualifier wrappers + a single
         // pointer level on each side before falling back to the
-        // class-Declaration path.
-        const Node* from = unwrap_type(args.children[0].get());
-        const Node* to = unwrap_type(args.children[1].get());
+        // class-Declaration path. Type-alias / typename-member peel
+        // first so post-substitute `typename T::allocator_type`
+        // shapes reduce to the underlying type.
+        const Node* from = peel_type_alias_global(args.children[0].get());
+        from = unwrap_type(from);
+        const Node* to = peel_type_alias_global(args.children[1].get());
+        to = unwrap_type(to);
         if (from && to
             && from->kind == NodeKind::PointerType
             && to->kind == NodeKind::PointerType

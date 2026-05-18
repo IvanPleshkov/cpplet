@@ -198,6 +198,42 @@ std::string_view class_decl_name(const Node& class_decl) {
     return name.text;
 }
 
+// Read the direct base of `class_decl` and, when it's a TemplateId
+// (optionally reached via a `using` alias on a bare-NameRef base),
+// return the trailing name of the TemplateId's head. Empty when no
+// such shape. Used by the value-alias classifier to recognise the
+// indirect "inherits from another value-alias class template" shape
+// — e.g. `uses_allocator<T, A> : __impl<T, A>` where `__impl` is
+// itself a value-alias class template.
+std::string_view class_decl_base_template_name(
+    const Node& class_decl,
+    const std::unordered_map<std::string_view, const Node*>& type_aliases) {
+    for (const auto& c : class_decl.children) {
+        if (!c || c->kind != NodeKind::BaseSpec) continue;
+        if (c->children.empty()) return {};
+        const Node* base = c->children[0].get();
+        if (base && base->kind == NodeKind::NameRef) {
+            auto it = type_aliases.find(base->text);
+            if (it != type_aliases.end()) base = it->second;
+            else return {};
+        }
+        if (!base || base->kind != NodeKind::TemplateId
+            || base->children.empty()) {
+            return {};
+        }
+        const Node& head = *base->children[0];
+        if (head.kind == NodeKind::NameRef) return head.text;
+        if (head.kind == NodeKind::QualifiedName
+            && !head.children.empty()
+            && head.children.back()
+            && head.children.back()->kind == NodeKind::NameRef) {
+            return head.children.back()->text;
+        }
+        return {};
+    }
+    return {};
+}
+
 // Collected target maps: variable templates by name (→ TemplateDecl),
 // class templates that act as "::value-aliases" — their primary
 // definition is `: bool_constant<EXPR>` or `: integral_constant<T, EXPR>`,
@@ -286,6 +322,42 @@ void collect_templates(const Node& n, TargetMaps& out) {
     }
     for (const auto& c : n.children) {
         if (c) collect_templates(*c, out);
+    }
+}
+
+// Collect class templates whose direct base is itself a registered
+// value-alias class template (transitively). Runs to fixpoint so a
+// chain `A : B<…>; B : C<…>; C : bool_constant<…>;` registers all
+// three. Walks the AST a second time per iteration; cheap because
+// `value_alias_classes` is small relative to the AST.
+void collect_indirect_value_aliases(const Node& n, TargetMaps& out,
+                                     bool& changed) {
+    if (n.kind == NodeKind::TemplateDecl) {
+        if (const Node* cd = class_decl_from_template(n)) {
+            std::string_view nm = class_decl_name(*cd);
+            if (!nm.empty()
+                && out.value_alias_classes.find(nm)
+                    == out.value_alias_classes.end()) {
+                std::string_view base_name =
+                    class_decl_base_template_name(*cd, out.type_aliases);
+                if (nm == "uses_allocator" || nm == "__impl") {
+                    std::fprintf(stderr, "indirect: class='%.*s' base='%.*s' in_map=%d\n",
+                                 (int)nm.size(), nm.data(),
+                                 (int)base_name.size(), base_name.data(),
+                                 (int)out.value_alias_classes.count(base_name));
+                }
+                if (!base_name.empty()
+                    && (out.value_alias_classes.count(base_name)
+                        || base_name == "bool_constant"
+                        || base_name == "integral_constant")) {
+                    out.value_alias_classes[nm] = &n;
+                    changed = true;
+                }
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_indirect_value_aliases(*c, out, changed);
     }
 }
 
@@ -432,6 +504,57 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
     if (!cd) return nullptr;
     const Node* expr = extract_value_expr(*cd, &maps.type_aliases);
+    // Fallback for the indirection chain `: AnotherValueAliasClass<...>`
+    // — used by traits like `uses_allocator<T, A>` whose body is
+    // `: __impl<T, A>` where `__impl` is itself a value-alias class
+    // template. Synthesize `<base>::value` as the value expression so
+    // the trait-fold's `rewrite` loop can re-fold one more hop.
+    NodePtr synth_expr;
+    if (!expr) {
+        for (const auto& c : cd->children) {
+            if (!c || c->kind != NodeKind::BaseSpec) continue;
+            if (c->children.empty()) break;
+            const Node* base = c->children[0].get();
+            if (!base) break;
+            // Peel a bare-NameRef base through `using` aliases —
+            // mirrors `extract_value_expr` Path A. Important so e.g.
+            // `: my_alias` (where `my_alias` resolves to a TemplateId
+            // of a value-alias class) lands on the same path.
+            if (base->kind == NodeKind::NameRef) {
+                auto it_a = maps.type_aliases.find(base->text);
+                if (it_a != maps.type_aliases.end()) {
+                    base = it_a->second;
+                } else {
+                    break;
+                }
+            }
+            if (!base || base->kind != NodeKind::TemplateId) break;
+            std::string_view base_name = template_id_name(*base);
+            if (base_name.empty()) break;
+            // Only fall back when the base is registered as a
+            // value-alias class — otherwise we'd produce a
+            // QualifiedName the downstream fold can't reduce.
+            // `bool_constant` / `integral_constant` aren't in the
+            // map (they're handled by the path-A short-circuit
+            // above) but they don't reach this fallback because
+            // `extract_value_expr` already returned non-null.
+            if (!maps.value_alias_classes.count(base_name)) break;
+            auto qn = std::make_unique<Node>();
+            qn->kind = NodeKind::QualifiedName;
+            qn->start_loc = base->start_loc;
+            qn->end_loc = base->end_loc;
+            qn->children.push_back(deep_copy(*base));
+            auto vleaf = std::make_unique<Node>();
+            vleaf->kind = NodeKind::NameRef;
+            vleaf->text = "value";
+            vleaf->start_loc = base->end_loc;
+            vleaf->end_loc = base->end_loc;
+            qn->children.push_back(std::move(vleaf));
+            synth_expr = std::move(qn);
+            expr = synth_expr.get();
+            break;
+        }
+    }
     if (!expr) return nullptr;
     SubstitutionMap mapping;
     if (used_spec) {
@@ -748,6 +871,15 @@ void fold_variable_templates(Node& root, const SymbolTable* st) {
     maps.st = st;
     collect_type_aliases(root, maps);
     collect_templates(root, maps);
+    // Fixpoint pass for transitive value-alias classes:
+    // `A : B<…>; B : bool_constant<…>;` needs `A` registered too so
+    // `A<X>::value` synthesises `<B<X>>::value` and the next fold
+    // pass collapses through B. Bounded by depth of inheritance.
+    for (int pass = 0; pass < 8; ++pass) {
+        bool changed = false;
+        collect_indirect_value_aliases(root, maps, changed);
+        if (!changed) break;
+    }
     if (maps.var_templates.empty()
         && maps.value_alias_classes.empty()
         && maps.type_alias_classes.empty()

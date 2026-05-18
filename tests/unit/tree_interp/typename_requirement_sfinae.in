@@ -45,8 +45,18 @@ static_assert(has_value_type<holder<double>>);
 struct HasAllocType { using allocator_type = int*; };
 struct NoAllocType { int x; };
 
+// Existence path: T must have a nested `allocator_type`.
 static_assert(std::uses_allocator_v<HasAllocType, int*>);
 static_assert(!std::uses_allocator_v<NoAllocType, int*>);
 static_assert(!std::uses_allocator_v<int, int*>);
+
+// Full standard semantics: ALSO check `is_convertible_v<Alloc,
+// T::allocator_type>`. Convertibility nested-requirement evaluates
+// the `__is_convertible_to` intrinsic through the constraint
+// evaluator's CallExpr path; `peel_type_alias_global` reduces
+// `typename T::allocator_type` to its underlying type post-
+// substitute so the intrinsic sees concrete types.
+static_assert(!std::uses_allocator_v<HasAllocType, double>);
+// is_convertible_v<long, int*> is false → uses_allocator false.
 
 int main() { return 0; }

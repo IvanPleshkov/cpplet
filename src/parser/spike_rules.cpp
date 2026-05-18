@@ -59,6 +59,11 @@ std::vector<RulePtr> spike_rules() {
     // var-decl `T t {init}` shape (where init-list fires on the
     // intervening NameRef) is recognised first.
     rules.push_back(make_brace_construct_expr_rule());
+    // `typename-prefix` strips a disambiguating `typename` keyword
+    // when followed by a type-shape node in arg / template-arg
+    // contexts. Lets `__is_convertible_to(A, typename T::nested)`
+    // and similar shapes fold to a clean CallExpr.
+    rules.push_back(make_typename_prefix_rule());
     // `designated-init` recognises `.name = expr` entries inside a
     // not-yet-classified Block (or an InitList). MUST run before
     // `binary-op` so the `=` between field-name and value isn't

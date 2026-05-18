@@ -116,16 +116,17 @@ inline constexpr allocator_arg_t allocator_arg{};
 // https://en.cppreference.com/w/cpp/memory/uses_allocator
 // Standard semantics ([allocator.uses.trait]): `uses_allocator<T, A>`
 // derives from `true_type` iff `T::allocator_type` exists and `A`
-// is convertible to it. cpplet evaluates the existence check via
-// a concept (gated by SFINAE so it never instantiates on a type
-// that lacks the member); the convertibility check is left to user-
-// provided partial specialisations for now (the full chain requires
-// constraint-evaluated partial-spec selection which is a larger
-// piece of work).
-template<class T> concept __uses_allocator_has =
-    requires { typename T::allocator_type; };
+// is convertible to it. A single `requires` expression encodes
+// both checks; cpplet's constraint evaluator short-circuits the
+// type-requirement on `T::allocator_type` so the convertibility
+// nested-requirement never instantiates on a T that lacks the
+// member.
+template<class T, class A> concept __uses_allocator_full = requires {
+    typename T::allocator_type;
+    requires __is_convertible_to(A, typename T::allocator_type);
+};
 template<class T, class Alloc>
-struct uses_allocator : bool_constant<__uses_allocator_has<T>> {};
+struct uses_allocator : bool_constant<__uses_allocator_full<T, Alloc>> {};
 template<class T, class Alloc>
 constexpr bool uses_allocator_v = uses_allocator<T, Alloc>::value;
 
