@@ -1,5 +1,5 @@
-[step] size=1123 kind=19 iters=4429934 passes=6678 local_passes=2 apps=1724
-[step] size=8 kind=122 iters=5315625 passes=21823 local_passes=2 apps=5649
+[step] size=884 kind=19 iters=3729192 passes=6236 local_passes=2 apps=1638
+[step] size=8 kind=122 iters=4550773 passes=20930 local_passes=2 apps=5476
 (Module
   (Class aligned_storage
     (Methods ~aligned_storage))
@@ -46,50 +46,10 @@
     (Field state (Int 32 signed))
     (Field promise ?)
     (Methods ~__CoroFrame_foo))
-  (Class is_void<void>
-    (Methods ~is_void<void>))
-  (Class is_void<const void>
-    (Methods ~is_void<const void>))
-  (Class is_void<volatile void>
-    (Methods ~is_void<volatile void>))
-  (Class is_void<const volatile void>
-    (Methods ~is_void<const volatile void>))
-  (Class is_null_pointer<nullptr_t>
-    (Methods ~is_null_pointer<nullptr_t>))
-  (Class is_integral<bool>
-    (Methods ~is_integral<bool>))
-  (Class is_integral<char>
-    (Methods ~is_integral<char>))
-  (Class is_integral<signed char>
-    (Methods ~is_integral<signed char>))
-  (Class is_integral<unsigned char>
-    (Methods ~is_integral<unsigned char>))
-  (Class is_integral<short int>
-    (Methods ~is_integral<short int>))
-  (Class is_integral<unsigned short int>
-    (Methods ~is_integral<unsigned short int>))
-  (Class is_integral<int>
-    (Methods ~is_integral<int>))
-  (Class is_integral<unsigned int>
-    (Methods ~is_integral<unsigned int>))
-  (Class is_integral<long int>
-    (Methods ~is_integral<long int>))
-  (Class is_integral<unsigned long int>
-    (Methods ~is_integral<unsigned long int>))
-  (Class is_integral<long long int>
-    (Methods ~is_integral<long long int>))
-  (Class is_integral<unsigned long long int>
-    (Methods ~is_integral<unsigned long long int>))
-  (Class is_floating_point<float>
-    (Methods ~is_floating_point<float>))
-  (Class is_floating_point<double>
-    (Methods ~is_floating_point<double>))
-  (Class is_floating_point<long double>
-    (Methods ~is_floating_point<long double>))
   (Class integral_constant<size_t, 0>
-    (Methods ~integral_constant<size_t, 0>))
+    (Methods operator() ~integral_constant<size_t, 0>))
   (Class integral_constant<size_t, 1>
-    (Methods ~integral_constant<size_t, 1>))
+    (Methods operator() ~integral_constant<size_t, 1>))
   (Class type_identity<T>
     (Methods ~type_identity<T>))
   (Class remove_const<T>
@@ -201,15 +161,60 @@
   (Class compare_three_way_result<T, U>
     (Methods ~compare_three_way_result<T, U>))
   (Class coroutine_handle<void>
-    (Methods address from_address done resume destroy ~coroutine_handle<void>))
+    (Methods address from_address done operator() resume destroy ~coroutine_handle<void>))
   (Class coroutine_handle<noop_coroutine_promise>
-    (Methods done resume destroy promise address ~coroutine_handle<noop_coroutine_promise>))
+    (Methods done operator() resume destroy promise address ~coroutine_handle<noop_coroutine_promise>))
   (Class coroutine_handle<Promise>
     (Methods ~coroutine_handle<Promise>))
   (Class task<int>
     (Methods ~task<int>))
   (Class promise_type
     (Methods get_return_object initial_suspend final_suspend return_void unhandled_exception ~promise_type))
+  (Function operator|= constexpr
+    (Returns (Reference ?))
+    (Param l (Reference ?))
+    (Param r ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function operator| constexpr
+    (Param l ?)
+    (Param r ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function operator&= constexpr
+    (Returns (Reference ?))
+    (Param l (Reference ?))
+    (Param r ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function operator& constexpr
+    (Param l ?)
+    (Param r ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function operator^= constexpr
+    (Returns (Reference ?))
+    (Param l (Reference ?))
+    (Param r ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function operator^ constexpr
+    (Param l ?)
+    (Param r ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
   (Function operator~ constexpr
     (Param b ?)
     (Body
@@ -766,6 +771,18 @@
       (Block
         (Return
           (IntConst 0)))))
+  (Function integral_constant<size_t, 0>::operator() constexpr
+    (Param this (Pointer (Struct integral_constant<size_t, 0>)))
+    (Body
+      (Block
+        (Return
+          (Placeholder "ambiguous or unresolved name" @16:63)))))
+  (Function integral_constant<size_t, 1>::operator() constexpr
+    (Param this (Pointer (Struct integral_constant<size_t, 1>)))
+    (Body
+      (Block
+        (Return
+          (Placeholder "ambiguous or unresolved name" @16:63)))))
   (Function coroutine_handle<void>::address constexpr
     (Returns (Pointer (Void)))
     (Param this (Pointer (Struct coroutine_handle<void>)))
@@ -796,6 +813,14 @@
         (Return
           (Call __cpplet_coro_done
             (Placeholder "ambiguous or unresolved name" @39:51))))))
+  (Function coroutine_handle<void>::operator()
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_resume
+            (Placeholder "ambiguous or unresolved name" @41:52))))))
   (Function coroutine_handle<void>::resume
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>)))
@@ -819,6 +844,11 @@
       (Block
         (Return
           (BoolConst false)))))
+  (Function coroutine_handle<noop_coroutine_promise>::operator() constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block)))
   (Function coroutine_handle<noop_coroutine_promise>::resume constexpr
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
@@ -968,106 +998,6 @@
   (Function __CoroFrame_foo::~__CoroFrame_foo
     (Returns (Void))
     (Param this (Pointer (Struct __CoroFrame_foo)))
-    (Body
-      (Block)))
-  (Function is_void<void>::~is_void<void>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_void<void>)))
-    (Body
-      (Block)))
-  (Function is_void<const void>::~is_void<const void>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_void<const void>)))
-    (Body
-      (Block)))
-  (Function is_void<volatile void>::~is_void<volatile void>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_void<volatile void>)))
-    (Body
-      (Block)))
-  (Function is_void<const volatile void>::~is_void<const volatile void>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_void<const volatile void>)))
-    (Body
-      (Block)))
-  (Function is_null_pointer<nullptr_t>::~is_null_pointer<nullptr_t>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_null_pointer<nullptr_t>)))
-    (Body
-      (Block)))
-  (Function is_integral<bool>::~is_integral<bool>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<bool>)))
-    (Body
-      (Block)))
-  (Function is_integral<char>::~is_integral<char>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<char>)))
-    (Body
-      (Block)))
-  (Function is_integral<signed char>::~is_integral<signed char>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<signed char>)))
-    (Body
-      (Block)))
-  (Function is_integral<unsigned char>::~is_integral<unsigned char>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<unsigned char>)))
-    (Body
-      (Block)))
-  (Function is_integral<short int>::~is_integral<short int>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<short int>)))
-    (Body
-      (Block)))
-  (Function is_integral<unsigned short int>::~is_integral<unsigned short int>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<unsigned short int>)))
-    (Body
-      (Block)))
-  (Function is_integral<int>::~is_integral<int>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<int>)))
-    (Body
-      (Block)))
-  (Function is_integral<unsigned int>::~is_integral<unsigned int>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<unsigned int>)))
-    (Body
-      (Block)))
-  (Function is_integral<long int>::~is_integral<long int>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<long int>)))
-    (Body
-      (Block)))
-  (Function is_integral<unsigned long int>::~is_integral<unsigned long int>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<unsigned long int>)))
-    (Body
-      (Block)))
-  (Function is_integral<long long int>::~is_integral<long long int>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<long long int>)))
-    (Body
-      (Block)))
-  (Function is_integral<unsigned long long int>::~is_integral<unsigned long long int>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_integral<unsigned long long int>)))
-    (Body
-      (Block)))
-  (Function is_floating_point<float>::~is_floating_point<float>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_floating_point<float>)))
-    (Body
-      (Block)))
-  (Function is_floating_point<double>::~is_floating_point<double>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_floating_point<double>)))
-    (Body
-      (Block)))
-  (Function is_floating_point<long double>::~is_floating_point<long double>
-    (Returns (Void))
-    (Param this (Pointer (Struct is_floating_point<long double>)))
     (Body
       (Block)))
   (Function integral_constant<size_t, 0>::~integral_constant<size_t, 0>
@@ -1380,4 +1310,16 @@
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block)))
+  (GlobalVar strong_order (Struct __strong_order_fn)
+    (Construct __strong_order_fn))
+  (GlobalVar weak_order (Struct __weak_order_fn)
+    (Construct __weak_order_fn))
+  (GlobalVar partial_order (Struct __partial_order_fn)
+    (Construct __partial_order_fn))
+  (GlobalVar compare_strong_order_fallback (Struct __compare_strong_order_fallback_fn)
+    (Construct __compare_strong_order_fallback_fn))
+  (GlobalVar compare_weak_order_fallback (Struct __compare_weak_order_fallback_fn)
+    (Construct __compare_weak_order_fallback_fn))
+  (GlobalVar compare_partial_order_fallback (Struct __compare_partial_order_fallback_fn)
+    (Construct __compare_partial_order_fallback_fn))
   (Entry main))

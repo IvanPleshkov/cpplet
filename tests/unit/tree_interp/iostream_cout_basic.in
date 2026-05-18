@@ -1,0 +1,20 @@
+// Smoke test for the std/iostream `cout` path: every scalar overload
+// + manipulator dispatch + chained `<<` end up in host stdout via
+// the `__cpplet_write_stdout` intrinsic. Trade-off: pointer / nullptr
+// output renders as `0x?` / `nullptr` since the V1 formatter doesn't
+// expose host addresses.
+#include <iostream>
+int main() {
+    std::cout << "hello world" << '\n';
+    std::cout << 42 << ' ' << -7 << '\n';
+    std::cout << 3.14 << '\n';
+    std::cout << true << ' ' << false << '\n';
+    long long big = 1000000000;
+    std::cout << big << '\n';
+    int x = 1;
+    int y = 2;
+    int z = 3;
+    std::cout << x << y << z << '\n';
+    std::cout << std::endl;
+    return 0;
+}

@@ -29,6 +29,8 @@ namespace std {
 // match the interp dispatch.
 extern "C" void __cpplet_write_stdout(const char* bytes, long count);
 extern "C" void __cpplet_write_stderr(const char* bytes, long count);
+// Single-byte read from host stdin. Returns 0..255 or -1 on EOF.
+extern "C" int  __cpplet_read_stdin_byte();
 
 struct __ostream {
     // `is_stderr` selects the write hatch. `boolalpha` toggles
@@ -302,6 +304,267 @@ inline __ostream& operator<<(__ostream& os, nullptr_t) {
 // Manipulator dispatch.
 inline __ostream& operator<<(__ostream& os, __ostream_manip pf) {
     return pf(os);
+}
+
+// =============================================================================
+// std::cin — minimal istream surface
+// =============================================================================
+//
+// Parallel to `__ostream`: a small state struct, one global instance,
+// `operator>>` overloads for the common scalar types. Reads come from
+// `__cpplet_read_stdin_byte()`; `__istream` buffers one byte of
+// lookahead so `operator>>` can peek the first non-whitespace char
+// without consuming the next token. Failure (parse error, EOF before
+// any digit, etc.) flips the `fail_flag`; `eof_flag` is set when the
+// next byte fetch returns -1. `bool(cin)` reports `!fail_flag`.
+
+struct __istream {
+    bool fail_flag;
+    bool eof_flag;
+    bool has_peek;
+    int  peek_byte;     // 0..255 when has_peek is true
+};
+
+inline __istream cin{false, false, false, 0};
+
+inline int __istream_get(__istream& is) {
+    if (is.has_peek) {
+        is.has_peek = false;
+        return is.peek_byte;
+    }
+    int c = __cpplet_read_stdin_byte();
+    if (c < 0) is.eof_flag = true;
+    return c;
+}
+
+inline int __istream_peek(__istream& is) {
+    if (is.has_peek) return is.peek_byte;
+    int c = __cpplet_read_stdin_byte();
+    if (c < 0) {
+        is.eof_flag = true;
+        return -1;
+    }
+    is.peek_byte = c;
+    is.has_peek = true;
+    return c;
+}
+
+inline void __istream_unget(__istream& is, int c) {
+    is.has_peek = true;
+    is.peek_byte = c;
+}
+
+inline bool __is_ws(int c) {
+    if (c == ' ')  return true;
+    if (c == '\t') return true;
+    if (c == '\n') return true;
+    if (c == '\r') return true;
+    if (c == '\v') return true;
+    if (c == '\f') return true;
+    return false;
+}
+
+inline void __istream_skip_ws(__istream& is) {
+    while (true) {
+        int c = __istream_peek(is);
+        if (c < 0) return;
+        if (!__is_ws(c)) return;
+        __istream_get(is);
+    }
+}
+
+inline bool __is_digit(int c) {
+    return c >= '0' && c <= '9';
+}
+
+// `if (std::cin >> x) …` predicate. A full `explicit operator bool`
+// would need an in-class declaration; for V1 we expose the moral
+// equivalent through a free helper `__good(is)` plus an `operator!`
+// so `if (!cin)` works directly. Users who want `if (cin >> x)` can
+// route through `__good`.
+inline bool __good(const __istream& is) { return !is.fail_flag; }
+inline bool operator!(const __istream& is) { return is.fail_flag; }
+
+// Read a signed integer. Leading whitespace skipped, optional sign,
+// one-or-more digits. Empty / non-digit input flips `fail_flag` and
+// leaves `out` unchanged.
+inline __istream& operator>>(__istream& is, int& out) {
+    __istream_skip_ws(is);
+    int c = __istream_peek(is);
+    if (c < 0) { is.fail_flag = true; return is; }
+    bool neg = false;
+    if (c == '+' || c == '-') {
+        neg = (c == '-');
+        __istream_get(is);
+        c = __istream_peek(is);
+    }
+    if (c < 0 || !__is_digit(c)) { is.fail_flag = true; return is; }
+    long long acc = 0;
+    while (true) {
+        c = __istream_peek(is);
+        if (c < 0 || !__is_digit(c)) break;
+        acc = acc * 10 + (c - '0');
+        __istream_get(is);
+    }
+    if (neg) acc = -acc;
+    out = static_cast<int>(acc);
+    return is;
+}
+
+inline __istream& operator>>(__istream& is, long& out) {
+    __istream_skip_ws(is);
+    int c = __istream_peek(is);
+    if (c < 0) { is.fail_flag = true; return is; }
+    bool neg = false;
+    if (c == '+' || c == '-') {
+        neg = (c == '-');
+        __istream_get(is);
+        c = __istream_peek(is);
+    }
+    if (c < 0 || !__is_digit(c)) { is.fail_flag = true; return is; }
+    long long acc = 0;
+    while (true) {
+        c = __istream_peek(is);
+        if (c < 0 || !__is_digit(c)) break;
+        acc = acc * 10 + (c - '0');
+        __istream_get(is);
+    }
+    if (neg) acc = -acc;
+    out = static_cast<long>(acc);
+    return is;
+}
+
+inline __istream& operator>>(__istream& is, long long& out) {
+    __istream_skip_ws(is);
+    int c = __istream_peek(is);
+    if (c < 0) { is.fail_flag = true; return is; }
+    bool neg = false;
+    if (c == '+' || c == '-') {
+        neg = (c == '-');
+        __istream_get(is);
+        c = __istream_peek(is);
+    }
+    if (c < 0 || !__is_digit(c)) { is.fail_flag = true; return is; }
+    long long acc = 0;
+    while (true) {
+        c = __istream_peek(is);
+        if (c < 0 || !__is_digit(c)) break;
+        acc = acc * 10 + (c - '0');
+        __istream_get(is);
+    }
+    if (neg) acc = -acc;
+    out = acc;
+    return is;
+}
+
+inline __istream& operator>>(__istream& is, unsigned int& out) {
+    long long v = 0;
+    operator>>(is, v);
+    out = static_cast<unsigned int>(v);
+    return is;
+}
+inline __istream& operator>>(__istream& is, unsigned long& out) {
+    long long v = 0;
+    operator>>(is, v);
+    out = static_cast<unsigned long>(v);
+    return is;
+}
+inline __istream& operator>>(__istream& is, unsigned long long& out) {
+    long long v = 0;
+    operator>>(is, v);
+    out = static_cast<unsigned long long>(v);
+    return is;
+}
+inline __istream& operator>>(__istream& is, short& out) {
+    long long v = 0;
+    operator>>(is, v);
+    out = static_cast<short>(v);
+    return is;
+}
+inline __istream& operator>>(__istream& is, unsigned short& out) {
+    long long v = 0;
+    operator>>(is, v);
+    out = static_cast<unsigned short>(v);
+    return is;
+}
+
+inline __istream& operator>>(__istream& is, double& out) {
+    __istream_skip_ws(is);
+    int c = __istream_peek(is);
+    if (c < 0) { is.fail_flag = true; return is; }
+    bool neg = false;
+    if (c == '+' || c == '-') {
+        neg = (c == '-');
+        __istream_get(is);
+        c = __istream_peek(is);
+    }
+    if (c < 0 || (!__is_digit(c) && c != '.')) {
+        is.fail_flag = true;
+        return is;
+    }
+    double acc = 0.0;
+    bool any = false;
+    while (true) {
+        c = __istream_peek(is);
+        if (c < 0 || !__is_digit(c)) break;
+        acc = acc * 10.0 + static_cast<double>(c - '0');
+        __istream_get(is);
+        any = true;
+    }
+    if (c == '.') {
+        __istream_get(is);
+        double scale = 0.1;
+        while (true) {
+            c = __istream_peek(is);
+            if (c < 0 || !__is_digit(c)) break;
+            acc = acc + static_cast<double>(c - '0') * scale;
+            scale = scale * 0.1;
+            __istream_get(is);
+            any = true;
+        }
+    }
+    if (!any) { is.fail_flag = true; return is; }
+    if (neg) acc = -acc;
+    out = acc;
+    return is;
+}
+
+inline __istream& operator>>(__istream& is, float& out) {
+    double v = 0.0;
+    operator>>(is, v);
+    out = static_cast<float>(v);
+    return is;
+}
+
+inline __istream& operator>>(__istream& is, char& out) {
+    __istream_skip_ws(is);
+    int c = __istream_get(is);
+    if (c < 0) { is.fail_flag = true; return is; }
+    out = static_cast<char>(c);
+    return is;
+}
+
+// `cin >> buf` for a raw `char*` — copies non-whitespace bytes into
+// the buffer and null-terminates. The standard requires a width
+// (`setw`) to bound the write; cpplet doesn't model formatting state
+// yet, so we cap at 4096 bytes defensively to avoid runaway writes
+// when the user passes an undersized buffer. The cap matches what
+// most cppref samples assume implicitly.
+inline __istream& operator>>(__istream& is, char* out) {
+    if (!out) { is.fail_flag = true; return is; }
+    __istream_skip_ws(is);
+    int written = 0;
+    const int cap = 4095;
+    while (written < cap) {
+        int c = __istream_peek(is);
+        if (c < 0 || __is_ws(c)) break;
+        __istream_get(is);
+        out[written] = static_cast<char>(c);
+        written = written + 1;
+    }
+    out[written] = '\0';
+    if (written == 0) is.fail_flag = true;
+    return is;
 }
 
 }  // namespace std

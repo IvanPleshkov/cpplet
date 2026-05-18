@@ -839,6 +839,16 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
         }
         return Value{};
     }
+    if (fn.name == "__cpplet_read_stdin_byte") {
+        // Returns the next byte (0..255) from host stdin, or -1 on
+        // EOF / error. The int payload is wide enough to encode both
+        // bands; `std/iostream`'s `__istream` peeks one byte ahead
+        // when needed, so we never have to push back here.
+        int c = std::fgetc(stdin);
+        Value v;
+        v.payload = static_cast<std::int64_t>(c);
+        return v;
+    }
 
     if (!fn.body) {
         // C++26 reflection — non-literal info passed to a `std::meta`

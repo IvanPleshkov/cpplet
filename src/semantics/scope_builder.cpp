@@ -1709,6 +1709,13 @@ void inject_compiler_builtins(SymbolTable& st) {
     // pointer payload and writes them to host stdout / stderr.
     inject_fn("__cpplet_write_stdout");
     inject_fn("__cpplet_write_stderr");
+    // T4 (cin half). Single byte-read hatch from host stdin. Args:
+    // none. Returns `int`: the next byte (0..255) or -1 on EOF /
+    // read error. std/iostream's `__istream` layer buffers a peeked
+    // byte on top of this so `operator>>` can do its own
+    // whitespace-skipping + number parsing without exposing host
+    // line buffering to user code.
+    inject_fn("__cpplet_read_stdin_byte");
 }
 
 void build_scopes(SymbolTable& st, const Node& root) {
