@@ -966,6 +966,27 @@ private:
                 gv->init = std::move(out);
                 continue;
             }
+            // Array-type aggregate init via brace-init list: same
+            // `Construct` shape but with `class_ref == nullptr` —
+            // the tree-interp's Construct branch fills a ValueList
+            // from the children in declaration order. Used for
+            // namespace-scope `constexpr int arr[3] = {1, 2, 3};` so
+            // the global cell holds the array's element values.
+            if (gv->type
+                && gv->type->kind == TypeKind::Array
+                && init_ast.kind == NodeKind::InitList) {
+                auto out = make_node(IrKind::Construct, init_ast);
+                out->class_ref = nullptr;
+                out->type = gv->type;
+                for (const auto& e : init_ast.children) {
+                    if (!e) continue;
+                    auto ir = to_rvalue(lower_expr(*e));
+                    if (!ir) continue;
+                    out->children.push_back(std::move(ir));
+                }
+                gv->init = std::move(out);
+                continue;
+            }
             // Generic init: lower as a regular expression. Reference-
             // typed globals would need `bind_ref` plumbing — V1
             // accepts the simple value-init path only. Drop the init
@@ -3756,6 +3777,46 @@ private:
         if (ambiguous) {
             emit_ambiguous_member(n, *cls, field_ast.text);
             return placeholder(n, "ambiguous member access");
+        }
+        // Static data member accessed through an instance — the
+        // instance is irrelevant ([expr.ref]/3 lets the access fold
+        // to the static variable directly). Look up the name in the
+        // class's scope; if it's a constexpr Variable with a literal
+        // init, return the literal — same shape as the qualified-
+        // name path does for `Cls::name`.
+        if (cls->ast_back) {
+            if (Scope* cls_scope = st_.scope_for(cls->ast_back)) {
+                if (const auto* hit = cls_scope->find_direct(field_ast.text)) {
+                    for (const Declaration* sd : *hit) {
+                        if (!sd || sd->kind != DeclKind::Variable
+                            || !sd->is_constexpr || !sd->ast_node) continue;
+                        const Node* vd = sd->ast_node;
+                        if (vd->kind != NodeKind::VarDecl
+                            || vd->children.size() < 3
+                            || !vd->children[2]) continue;
+                        const Node& init = *vd->children[2];
+                        if (init.kind == NodeKind::IntegerLit) {
+                            auto out = make_node(IrKind::IntConst, n);
+                            out->int_value = init.int_value;
+                            out->type = module_->types.int_t(32, true);
+                            return out;
+                        }
+                        if (init.kind == NodeKind::BoolLit) {
+                            auto out = make_node(IrKind::BoolConst, n);
+                            out->bool_value =
+                                (init.keyword_id == KeywordId::True);
+                            out->type = module_->types.bool_t();
+                            return out;
+                        }
+                        if (init.kind == NodeKind::FloatLit) {
+                            auto out = make_node(IrKind::FloatConst, n);
+                            out->float_value = init.float_value;
+                            out->type = module_->types.float_t(64);
+                            return out;
+                        }
+                    }
+                }
+            }
         }
         // Could be a bare method-reference like `obj.foo` outside a
         // call. We don't model first-class function references in IR

@@ -105,6 +105,27 @@ public:
                 return {};
             }
         }
+        // `lhs OP rhs {…}` / `lhs OP rhs (…)` — the right operand is
+        // a type-shape / NameRef followed by an unfolded brace-init
+        // (`Block` / `{`) or a not-yet-folded ParenGroup (`(` / a
+        // `ParenGroup` waiting for `func-call` to land). Defer so
+        // those compound shapes (brace-init prvalue, call expr) form
+        // first; otherwise binary-op steals rhs as a bare NameRef
+        // and the trailing chunk strands. Required for
+        //   `auto x = Month{3} + 5;`
+        //   `auto p = add(flip(Pair{1, 2}), 100);`
+        // style — without this `x = Month` / `p = add` fold first
+        // and the `{...}` / `(...)` chunk is dropped on the floor.
+        if (is_type_kind(r->kind)) {
+            const Node* after_r = peek(p, i, 3);
+            if (after_r
+                && (after_r->kind == NodeKind::Block
+                     || is_punct(after_r, PunctuatorId::LeftBrace)
+                     || after_r->kind == NodeKind::ParenGroup
+                     || is_punct(after_r, PunctuatorId::LeftParen))) {
+                return {};
+            }
+        }
         // Base-spec context: `class/struct X : [virtual|access]* Tmpl
         // < ...`. The `:` introducer (possibly followed by `virtual`,
         // `public` / `private` / `protected`) belongs to a base-

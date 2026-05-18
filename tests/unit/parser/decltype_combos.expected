@@ -88,18 +88,16 @@
     (ClassDecl struct
       (NameRef Wrapper)
       (ClassBody struct
-        (TokenKw using)
-        (NameRef value_type)
-        (TokenPunct =)
-        (TokenKw decltype)
-        (ParenGroup
-          (BinaryOp +
-            (CallExpr
-              (NameRef T)
-              (InitList))
-            (NameRef T))
-          (Block))
-        (TokenPunct ;))))
+        (UsingAliasDecl
+          (NameRef value_type)
+          (DecltypeExpr
+            (BinaryOp +
+              (CallExpr
+                (NameRef T)
+                (InitList))
+              (CallExpr
+                (NameRef T)
+                (InitList))))))))
   (FuncDef
     (BuiltinType void)
     (NameRef uses_decltype_auto)

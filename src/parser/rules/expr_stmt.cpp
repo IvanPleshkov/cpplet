@@ -49,6 +49,55 @@ public:
                 break;
             }
         }
+        // Don't claim an `Expr ;` whose preceding live sibling is a
+        // binary-op punctuator (`+`, `-`, `*`, …). The current Expr
+        // is the right operand of a not-yet-folded binary-op chain;
+        // stealing it as a standalone stmt strands the operator and
+        // its left operand. `binary-op` folds left-to-right, so
+        // until the chain bottoms out we have to let it finish.
+        if (i > 0) {
+            for (std::size_t j = i; j-- > 0; ) {
+                const Node* prev = p.children[j].get();
+                if (!prev) continue;
+                if (prev->kind == NodeKind::TokenPunct) {
+                    switch (prev->punct_id) {
+                        case PunctuatorId::Plus:
+                        case PunctuatorId::Minus:
+                        case PunctuatorId::Star:
+                        case PunctuatorId::Slash:
+                        case PunctuatorId::Percent:
+                        case PunctuatorId::Amp:
+                        case PunctuatorId::Pipe:
+                        case PunctuatorId::Caret:
+                        case PunctuatorId::LeftShift:
+                        case PunctuatorId::RightShift:
+                        case PunctuatorId::LogicalAnd:
+                        case PunctuatorId::LogicalOr:
+                        case PunctuatorId::Less:
+                        case PunctuatorId::Greater:
+                        case PunctuatorId::LessEqual:
+                        case PunctuatorId::GreaterEqual:
+                        case PunctuatorId::Equal:
+                        case PunctuatorId::NotEqual:
+                        case PunctuatorId::Assign:
+                        case PunctuatorId::PlusAssign:
+                        case PunctuatorId::MinusAssign:
+                        case PunctuatorId::StarAssign:
+                        case PunctuatorId::SlashAssign:
+                        case PunctuatorId::PercentAssign:
+                        case PunctuatorId::AmpAssign:
+                        case PunctuatorId::PipeAssign:
+                        case PunctuatorId::CaretAssign:
+                        case PunctuatorId::LeftShiftAssign:
+                        case PunctuatorId::RightShiftAssign:
+                            return {};
+                        default:
+                            break;
+                    }
+                }
+                break;
+            }
+        }
         auto rep = fresh(NodeKind::ExprStmt, *e, *s);
         rep->children.push_back(std::move(p.children[i]));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};

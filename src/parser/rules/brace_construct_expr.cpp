@@ -36,14 +36,18 @@ public:
         if (!type_node || !is_type_kind(type_node->kind)) return {};
         if (!blk || blk->kind != NodeKind::Block) return {};
 
-        // Fire only in expression-position parents. Var-decl bodies,
-        // class bodies, root, and namespace bodies have their own
-        // declaration shapes that overlap with `Type { ... }`
-        // (`enum X { … }`, `struct X { … }`, …) — leave those alone.
+        // Fire in expression-position parents AND in declaration-
+        // scope parents (`Root` / `NamespaceBody`) where a top-level
+        // `constexpr auto x = Month{3} + 5;` puts the brace-init
+        // after an `=`. The prev-sibling check below filters out
+        // declaration shapes (`enum X { … }`, `struct X { … }`,
+        // …) by requiring an explicit expression-introducer token.
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
-            && p.kind != NodeKind::Block) {
+            && p.kind != NodeKind::Block
+            && p.kind != NodeKind::Root
+            && p.kind != NodeKind::NamespaceBody) {
             return {};
         }
 
@@ -58,7 +62,7 @@ public:
         if (i > 0) {
             const Node* prev = peek(p, i, -1);
             if (!prev) return {};
-            const bool ok_prev =
+            bool ok_prev =
                 is_punct(prev, PunctuatorId::Semicolon)
                 || is_punct(prev, PunctuatorId::Assign)
                 || is_punct(prev, PunctuatorId::Comma)
@@ -66,6 +70,43 @@ public:
                 || is_punct(prev, PunctuatorId::LeftParen)
                 || is_kw(prev, KeywordId::Return)
                 || is_kw(prev, KeywordId::Case);
+            // Also accept binary-op punctuators as expression-position
+            // introducers. `a + T{x}` is valid; without this the
+            // brace-init for the RHS doesn't fold and the surrounding
+            // `binary-op` rule's defer-on-`{...}` guard ends up
+            // stuck because RHS never becomes a non-type expr.
+            if (!ok_prev && prev->kind == NodeKind::TokenPunct) {
+                switch (prev->punct_id) {
+                    case PunctuatorId::Plus:
+                    case PunctuatorId::Minus:
+                    case PunctuatorId::Star:
+                    case PunctuatorId::Slash:
+                    case PunctuatorId::Percent:
+                    case PunctuatorId::Amp:
+                    case PunctuatorId::Pipe:
+                    case PunctuatorId::Caret:
+                    case PunctuatorId::LeftShift:
+                    case PunctuatorId::RightShift:
+                    case PunctuatorId::LogicalAnd:
+                    case PunctuatorId::LogicalOr:
+                    case PunctuatorId::Less:
+                    case PunctuatorId::LessEqual:
+                    case PunctuatorId::Greater:
+                    case PunctuatorId::GreaterEqual:
+                    case PunctuatorId::Equal:
+                    case PunctuatorId::NotEqual:
+                    // `?` is fine — only the ternary uses it as a
+                    // separator. `:` is excluded because it doubles
+                    // as the enum-underlying-type introducer
+                    // (`enum class X : int { ... }`) which would
+                    // otherwise be misread as a brace-init.
+                    case PunctuatorId::Question:
+                        ok_prev = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
             if (!ok_prev) return {};
         }
 

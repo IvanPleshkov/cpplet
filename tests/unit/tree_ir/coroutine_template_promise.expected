@@ -171,13 +171,14 @@
     (Param w (Struct partial_ordering))
     (Body
       (Block
-        (Placeholder "unsupported statement kind" @25:89)
-        (Placeholder "unsupported statement kind" @25:96)
-        (Placeholder "unsupported statement kind" @25:115)
-        (ExprStmt
-          (Call operator==
-            (Placeholder "member is not a data field" @25:118)
-            (Placeholder "member is not a data field" @25:134))))))
+        (Return
+          (BinaryOp LogicalAnd
+            (Call operator==
+              (Placeholder "member is not a data field" @25:96)
+              (Placeholder "member is not a data field" @25:107))
+            (Call operator==
+              (Placeholder "member is not a data field" @25:118)
+              (Placeholder "member is not a data field" @25:134)))))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))

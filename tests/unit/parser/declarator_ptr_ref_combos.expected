@@ -63,7 +63,7 @@
       (QualifiedType volatile
         (NameRef vx))
       (TokenPunct =)
-      (ExprStmt
-        (IntegerLit 0))
+      (IntegerLit 0)
+      (TokenPunct ;)
       (ReturnStmt
         (IntegerLit 0)))))

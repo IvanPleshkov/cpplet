@@ -12,16 +12,18 @@
           (NameRef T)
           (ArgList
             (FloatLit 3.14159))))))
-  (TemplateParamList
-    (TemplateTypeParam typename
-      (NameRef T)))
-  (TokenKw constexpr)
-  (NameRef T)
-  (BinaryOp =
-    (NameRef zero)
-    (NameRef T))
-  (Block)
-  (TokenPunct ;)
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (NameRef T)
+        (NameRef zero)
+        (CallExpr
+          (NameRef T)
+          (InitList)))))
   (TemplateParamList
     (TemplateNonTypeParam
       (BuiltinType int)

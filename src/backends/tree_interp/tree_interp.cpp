@@ -1209,11 +1209,34 @@ Value Interpreter::rvalue(const IrNode& n) {
             // with default-init values for any base / vbase
             // sub-object slots so the final layout matches
             // `default_value(class)`'s.
+            //
+            // Array-typed brace-init: `class_ref` is null and `type`
+            // is an Array. Each child evaluates to the rvalue for
+            // one element; trailing missing elements default-init.
+            // Used by namespace-scope `constexpr int arr[3] = {1, 2,
+            // 3};` so the global cell holds a ValueList payload.
             Value v;
             v.type = n.type;
             ValueList fields;
             Class* cls = n.class_ref;
-            if (!cls) fail(n, "Construct missing class_ref");
+            if (!cls) {
+                if (n.type && n.type->kind == TypeKind::Array) {
+                    const std::size_t extent =
+                        static_cast<std::size_t>(n.type->array.size);
+                    fields.reserve(extent);
+                    for (std::size_t i = 0; i < extent; ++i) {
+                        if (i < n.children.size() && n.children[i]) {
+                            fields.push_back(rvalue(*n.children[i]));
+                        } else {
+                            fields.push_back(
+                                default_value(n.type->array.elem, this));
+                        }
+                    }
+                    v.payload = std::move(fields);
+                    return v;
+                }
+                fail(n, "Construct missing class_ref");
+            }
             fields.reserve(cls->fields.size());
             std::size_t own_pos = 0;
             for (std::size_t i = 0; i < cls->fields.size(); ++i) {

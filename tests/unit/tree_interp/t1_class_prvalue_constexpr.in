@@ -1,0 +1,78 @@
+// Regression test for T1 — class-typed prvalues in constexpr
+// context. The note's cluster (~22 placeholders "member-call on
+// non-class type", ~6 "qualified-name expression: unsupported
+// decl kind") came from two parser-side issues and one lowerer
+// gap:
+//
+// 1. `binary-op` greedy `=` folding stole `auto x = Month{3} + 5;`
+//    before `brace-construct-expr` could turn `Month{3}` into a
+//    CallExpr. Same for `auto p = f(g(...), 100);` where the
+//    RHS is a function call still waiting for `func-call` to
+//    land. Guards added in `binary-op` defer when RHS is a type-
+//    shape node followed by `{`, `(` (or an already-folded
+//    Block / ParenGroup).
+//
+// 2. `brace-construct-expr` parent-kind list excluded `Root` /
+//    `NamespaceBody`; top-level `constexpr auto x = T{...} + 5;`
+//    therefore never folded. Re-added with the prev-sibling
+//    expression-introducer check (which already filters out
+//    declaration shapes like `enum X { ... }`).
+//
+// 3. `lower_member_access` had no path for static data members
+//    accessed through an instance (`obj.kind` where `kind` is
+//    `static constexpr int`). Added a fallback that looks up the
+//    name in the class's `introduced_scope`, recognises
+//    `is_constexpr` Variables with literal inits, and folds to
+//    the literal — same shape as the `lower_qualified_name`
+//    path for `Cls::name`.
+
+// --- Class-typed prvalue from operator overload ---
+struct Month { int n; constexpr int value() const { return n; } };
+struct Day   { int n; constexpr int value() const { return n; } };
+struct MD    { Month m; Day d; constexpr Month month() const { return m; }
+                                constexpr Day day() const { return d; } };
+
+constexpr MD operator/(Month m, int d) { return MD{m, Day{d}}; }
+
+constexpr Month July{7};
+
+static_assert((July/15).month().value() == 7);
+static_assert((July/15).day().value() == 15);
+constexpr auto md = July/15;
+static_assert(md.month().value() == 7);
+static_assert(md.day().value() == 15);
+
+// --- Chained method calls returning prvalues ---
+struct Builder {
+    int x;
+    constexpr Builder add(int n) const { return Builder{x + n}; }
+    constexpr Builder times(int n) const { return Builder{x * n}; }
+    constexpr int get() const { return x; }
+};
+
+static_assert(Builder{1}.add(2).times(3).add(4).get() == 13);
+
+// --- Function call returning class, used as arg / chain root ---
+struct Pair { int a; int b; constexpr int sum() const { return a + b; } };
+constexpr Pair flip(Pair p) { return Pair{p.b, p.a}; }
+constexpr Pair add_n(Pair p, int n) { return Pair{p.a + n, p.b + n}; }
+
+static_assert(flip(Pair{1, 2}).sum() == 3);
+static_assert(add_n(flip(Pair{1, 2}), 10).sum() == 23);
+constexpr auto p = add_n(flip(Pair{3, 4}), 100);
+static_assert(p.a == 104);
+static_assert(p.b == 103);
+
+// --- Static data member accessed through instance ---
+struct Tag {
+    static constexpr int kind = 7;
+    int x;
+};
+
+constexpr Tag t{42};
+static_assert(t.kind == 7);
+static_assert(t.x == 42);
+static_assert(Tag{1}.kind == 7);
+static_assert(Tag{1}.x == 1);
+
+int main() { return 0; }
