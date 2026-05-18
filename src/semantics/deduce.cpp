@@ -202,6 +202,25 @@ NodePtr infer_type(const Node& expr,
             }
             return nullptr;
         }
+        case NodeKind::QualifiedName: {
+            // `ns::name` — route through the resolved Declaration
+            // pinned by `mark_dependent_names` (the same path that
+            // `lower_qualified_name` consumes downstream). Falls
+            // back to the leaf NameRef's `resolved_decl` if the
+            // QualifiedName itself doesn't carry one. This unlocks
+            // ADL on globals reached via a qualified name —
+            // `std::cout << x` needs `infer_type(std::cout)` to
+            // return the `__ostream` class type so the picker can
+            // associate the std namespace.
+            const Declaration* d = expr.resolved_decl;
+            if (!d && !expr.children.empty() && expr.children.back()) {
+                d = expr.children.back()->resolved_decl;
+            }
+            if (d) {
+                if (const Node* t = type_slot_of(*d)) return deep_copy(*t);
+            }
+            return nullptr;
+        }
         case NodeKind::StringLit: {
             // `"..."` → `const char*`. Synthesise the type so the
             // overload picker can match against

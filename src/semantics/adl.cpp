@@ -1,5 +1,7 @@
 #include "semantics/adl.h"
 
+#include <cstdio>
+
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -101,15 +103,44 @@ void collect_from_type(const Node& t,
     }
 
     // Leaf: resolve the type's name → Declaration → enclosing namespace.
-    auto path = type_lookup_path(t);
-    if (path.empty()) return;
-
-    LookupRequest req;
-    req.path = std::move(path);
-    req.from_scope = const_cast<Scope*>(call_scope);
-    req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return;
+    // Fast path: when the type-name carries a `resolved_decl` pinned
+    // by `mark_dependent_names` (or by the lowerer's `deep_copy`
+    // through `infer_type`), use it directly. The fall-back unqualified
+    // `lookup()` only finds names visible in `call_scope`, which fails
+    // for types declared in a different namespace.
+    LookupResult res;
+    auto try_resolved = [&](const Node* n) -> bool {
+        if (!n) return false;
+        const Declaration* d = n->resolved_decl;
+        if (!d) return false;
+        if (d->kind != DeclKind::Type
+            && d->kind != DeclKind::TypeAlias) {
+            return false;
+        }
+        res.candidates.push_back(const_cast<Declaration*>(d));
+        return true;
+    };
+    bool resolved_inline = false;
+    if (t.kind == NodeKind::NameRef) {
+        resolved_inline = try_resolved(&t);
+    } else if (t.kind == NodeKind::QualifiedName && !t.children.empty()) {
+        resolved_inline = try_resolved(&t);
+        if (!resolved_inline) {
+            resolved_inline = try_resolved(t.children.back().get());
+        }
+    } else if (t.kind == NodeKind::TemplateId && !t.children.empty()) {
+        resolved_inline = try_resolved(t.children[0].get());
+    }
+    if (!resolved_inline) {
+        auto path = type_lookup_path(t);
+        if (path.empty()) return;
+        LookupRequest req;
+        req.path = std::move(path);
+        req.from_scope = const_cast<Scope*>(call_scope);
+        req.kind = LookupKind::Ordinary;
+        res = lookup(st, req);
+        if (!res.found_any() || res.is_ambiguous) return;
+    }
 
     // Helper: add class Declaration to out_classes (dedup'd).
     const auto add_class_unique = [&](const Declaration* d) {

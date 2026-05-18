@@ -4,6 +4,7 @@
 #include "semantics/declaration.h"
 #include "semantics/symbol_table.h"
 
+#include <cstdio>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -336,7 +337,29 @@ class Interpreter {
 public:
     explicit Interpreter(const Module& m,
                           const SymbolTable* symbols = nullptr)
-        : module_(m), symbols_(symbols) {}
+        : module_(m), symbols_(symbols) {
+        initialise_globals();
+    }
+
+    // Evaluate every `module_.globals[i].init` once and stash the
+    // result in `globals_`. Globals without an init get default-init.
+    // Ordering follows `module_.globals` insertion order — namespace-
+    // scope walk order, which is source order in practice. References
+    // between globals at init time aren't validated; circular ones
+    // would read a default-init cell.
+    void initialise_globals() {
+        for (const auto& gv_ptr : module_.globals) {
+            const GlobalVar* gv = gv_ptr.get();
+            if (!gv) continue;
+            auto cell = std::make_unique<Value>(default_value(gv->type, this));
+            if (gv->init) {
+                Value v = eval_standalone(*gv->init);
+                if (v.type) cell->type = v.type;
+                cell->payload = std::move(v.payload);
+            }
+            globals_.emplace(gv, std::move(cell));
+        }
+    }
 
     Value call(const Function& fn, const std::vector<Value>& args);
 
@@ -380,6 +403,12 @@ private:
     // its bytes within one program run, not across them).
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool_;
     std::unordered_map<const ir::IrNode*, Value*> string_pool_index_;
+    // Namespace-scope globals (`std::cout`, user-level `inline T g;`).
+    // The `unique_ptr<Value>` keeps the cell pointer stable across map
+    // rehashes — `Place{Value*}` references survive any growth. Lazily
+    // initialised on first use via `init_global` (caller pays the
+    // initializer evaluation cost once per program run).
+    std::unordered_map<const ir::GlobalVar*, std::unique_ptr<Value>> globals_;
     // Element count for array allocations, keyed by the block's
     // base pointer. Absent for scalar `new`. `delete[]` consults
     // this; using `delete` on an array key (or `delete[]` on a
@@ -782,6 +811,34 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
             return Value{};
         }
     }
+    // T4 — byte-write to host stdout / stderr. Args: `(const char*
+    // bytes, long count)`. Reads `count` cells starting at the
+    // pointer payload (each cell is an Int8 Value carrying one byte
+    // in its `int64_t` payload) and writes them to the host. Ignores
+    // null / negative count silently — same forgiving stance as the
+    // coroutine intrinsics, since by the time we reach here a caller
+    // mis-arg in std/ is the bug not the user's program.
+    if (fn.name == "__cpplet_write_stdout"
+        || fn.name == "__cpplet_write_stderr") {
+        if (args.size() >= 2
+            && std::holds_alternative<Value*>(args[0].payload)) {
+            Value* base = std::get<Value*>(args[0].payload);
+            std::int64_t count = to_int(args[1]);
+            if (base && count > 0) {
+                std::string buf;
+                buf.reserve(static_cast<std::size_t>(count));
+                for (std::int64_t k = 0; k < count; ++k) {
+                    std::int64_t byte_val = to_int(base[k]);
+                    buf.push_back(static_cast<char>(byte_val & 0xFF));
+                }
+                std::FILE* dest = (fn.name == "__cpplet_write_stderr")
+                                    ? stderr : stdout;
+                std::fwrite(buf.data(), 1, buf.size(), dest);
+                std::fflush(dest);
+            }
+        }
+        return Value{};
+    }
 
     if (!fn.body) {
         // C++26 reflection — non-literal info passed to a `std::meta`
@@ -862,6 +919,15 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
                 return Place{*target};
             }
             return Place{slot};
+        }
+        case IrKind::GlobalRef: {
+            if (!n.global_ref) fail(n, "GlobalRef with null global_ref");
+            auto it = globals_.find(n.global_ref);
+            if (it == globals_.end()) {
+                fail(n, "access to uninitialised global '"
+                          + std::string(n.global_ref->name) + "'");
+            }
+            return Place{it->second.get()};
         }
         case IrKind::FieldAccess: {
             if (n.children.empty()) fail(n, "FieldAccess missing object");
@@ -1009,6 +1075,34 @@ Value Interpreter::rvalue(const IrNode& n) {
         case IrKind::FloatConst: {
             Value v; v.type = n.type; v.payload = n.float_value; return v;
         }
+        case IrKind::Convert: {
+            // Type-changing conversion. We only emit `Convert` for the
+            // int ⇄ float narrowing/widening case (lower_expr's cast
+            // handling) — pointer/struct conversions stay value-
+            // preserving and don't reach here.
+            if (n.children.empty()) fail(n, "Convert missing operand");
+            Value v = rvalue(*n.children[0]);
+            Value out;
+            out.type = n.type;
+            if (n.type && n.type->kind == TypeKind::Float) {
+                if (auto* i = std::get_if<std::int64_t>(&v.payload)) {
+                    out.payload = static_cast<double>(*i);
+                } else if (auto* b = std::get_if<bool>(&v.payload)) {
+                    out.payload = *b ? 1.0 : 0.0;
+                } else {
+                    out.payload = v.payload;
+                }
+            } else {
+                if (auto* d = std::get_if<double>(&v.payload)) {
+                    out.payload = static_cast<std::int64_t>(*d);
+                } else if (auto* b = std::get_if<bool>(&v.payload)) {
+                    out.payload = static_cast<std::int64_t>(*b ? 1 : 0);
+                } else {
+                    out.payload = v.payload;
+                }
+            }
+            return out;
+        }
         case IrKind::NullPtrConst: {
             Value v;
             v.type = n.type;
@@ -1049,6 +1143,7 @@ Value Interpreter::rvalue(const IrNode& n) {
             return v;
         }
         case IrKind::VarRef:
+        case IrKind::GlobalRef:
         case IrKind::FieldAccess:
         case IrKind::Subscript:
         case IrKind::Materialize:
@@ -1211,6 +1306,39 @@ Value Interpreter::eval_bin_op(BinOp op, const IrNode& n) {
         fail(n, "unsupported pointer binary op");
     }
     Value out; out.type = n.type;
+    // Floating-point path: when either operand's payload is a
+    // `double`, do the arithmetic in double precision. The result
+    // type slot comes from `n.type` which the lowerer set per
+    // standard arithmetic conversions. Comparison results are bool.
+    const bool l_fp = std::holds_alternative<double>(l.payload);
+    const bool r_fp = std::holds_alternative<double>(r.payload);
+    if (l_fp || r_fp) {
+        auto to_double = [](const Value& v) -> double {
+            if (auto* d = std::get_if<double>(&v.payload)) return *d;
+            if (auto* i = std::get_if<std::int64_t>(&v.payload))
+                return static_cast<double>(*i);
+            if (auto* b = std::get_if<bool>(&v.payload))
+                return *b ? 1.0 : 0.0;
+            return 0.0;
+        };
+        const double ld = to_double(l);
+        const double rd = to_double(r);
+        switch (op) {
+            case BinOp::Add: out.payload = ld + rd; return out;
+            case BinOp::Sub: out.payload = ld - rd; return out;
+            case BinOp::Mul: out.payload = ld * rd; return out;
+            case BinOp::Div:
+                if (rd == 0.0) fail(n, "division by zero");
+                out.payload = ld / rd; return out;
+            case BinOp::Lt: out.payload = (ld <  rd); return out;
+            case BinOp::Le: out.payload = (ld <= rd); return out;
+            case BinOp::Gt: out.payload = (ld >  rd); return out;
+            case BinOp::Ge: out.payload = (ld >= rd); return out;
+            case BinOp::Eq: out.payload = (ld == rd); return out;
+            case BinOp::Ne: out.payload = (ld != rd); return out;
+            default: fail(n, "unhandled binary op on floating-point");
+        }
+    }
     const std::int64_t li = to_int(l);
     const std::int64_t ri = to_int(r);
     switch (op) {

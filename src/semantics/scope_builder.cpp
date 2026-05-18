@@ -1701,6 +1701,14 @@ void inject_compiler_builtins(SymbolTable& st) {
     inject_fn("__cpplet_coro_resume");        // handle.resume() dispatcher
     inject_fn("__cpplet_coro_done");          // handle.done() reader
     inject_fn("__cpplet_coro_destroy");       // handle.destroy(): force state=-1
+    // T4 — Standard I/O. Single byte-write hatch per stream; the
+    // rest of std::cout / std::cerr lives in [`std/iostream`](../std/iostream)
+    // as a regular C++ implementation (operator<< overloads, manual
+    // int / float → char[] formatters). Args: `(const char* bytes,
+    // long count)`. The interp reads `count` cells starting at the
+    // pointer payload and writes them to host stdout / stderr.
+    inject_fn("__cpplet_write_stdout");
+    inject_fn("__cpplet_write_stderr");
 }
 
 void build_scopes(SymbolTable& st, const Node& root) {

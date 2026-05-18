@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "semantics/declaration.h"
 
 #include <vector>
 
@@ -38,8 +39,27 @@ public:
         // Anonymous-array form inside a ParenGroup: `Type [N]…` with
         // no name slot. The leading bracket is at offset 1; the rest
         // of the rule shares the same multi-dim collection logic.
-        const bool anon = (nm && nm->kind == NodeKind::BracketGroup
-                            && p.kind == NodeKind::ParenGroup);
+        //
+        // Type-vs-expression disambiguation: a bare NameRef whose
+        // ordinary lookup yields a Variable / Field is the
+        // subscript-base of an expression `s[i]`, NOT an anonymous
+        // array type. Refuse the anon form unless the slot is
+        // unambiguously a type. Likewise, the rule only fires when
+        // `i == 0` (start of the ParenGroup) AND the ParenGroup
+        // doesn't contain anything else after the brackets — both
+        // signals favour the param-list reading.
+        bool anon = (nm && nm->kind == NodeKind::BracketGroup
+                       && p.kind == NodeKind::ParenGroup);
+        if (anon && t->kind == NodeKind::NameRef) {
+            // Only allow when the NameRef resolves to a type. If
+            // resolved_decl is null we can't tell — bias toward the
+            // expression reading.
+            if (!t->resolved_decl
+                || (t->resolved_decl->kind != DeclKind::Type
+                     && t->resolved_decl->kind != DeclKind::TypeAlias)) {
+                anon = false;
+            }
+        }
         if (!anon) {
             if (!nm || nm->kind != NodeKind::NameRef) return {};
             const Node* first_bg = peek(p, i, 2);

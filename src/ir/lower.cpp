@@ -96,7 +96,18 @@ public:
         build_vtables();           // depends on every class's methods
                                    // being known and on `is_virtual`
                                    // already propagated to Function
+        collect_globals(root);                 // namespace-scope VarDecls
+                                               // → `module_->globals`; lets
+                                               // `lower_name_ref` /
+                                               // `lower_qualified_name`
+                                               // emit `GlobalRef` for
+                                               // user-level globals like
+                                               // `std::cout`.
         lower_bodies();
+        lower_global_initializers();           // lower each global's init
+                                               // AFTER bodies so an init
+                                               // that calls a function
+                                               // resolves cleanly.
         lower_member_initializers();           // lowers `int x = 5;` /
                                                // `int z{42};` member
                                                // defaults captured at
@@ -634,9 +645,34 @@ private:
                 case PunctuatorId::MinusMinus:   buf += "--";  break;
                 case PunctuatorId::Plus:         buf += "+";   break;
                 case PunctuatorId::Minus:        buf += "-";   break;
+                case PunctuatorId::Slash:        buf += "/";   break;
+                case PunctuatorId::Percent:      buf += "%";   break;
+                case PunctuatorId::Amp:          buf += "&";   break;
+                case PunctuatorId::Pipe:         buf += "|";   break;
+                case PunctuatorId::Caret:        buf += "^";   break;
+                case PunctuatorId::LeftShift:    buf += "<<";  break;
+                case PunctuatorId::RightShift:   buf += ">>";  break;
+                case PunctuatorId::LogicalAnd:   buf += "&&";  break;
+                case PunctuatorId::LogicalOr:    buf += "||";  break;
+                case PunctuatorId::Assign:       buf += "=";   break;
+                case PunctuatorId::PlusAssign:   buf += "+=";  break;
+                case PunctuatorId::MinusAssign:  buf += "-=";  break;
+                case PunctuatorId::StarAssign:   buf += "*=";  break;
+                case PunctuatorId::SlashAssign:  buf += "/=";  break;
+                case PunctuatorId::PercentAssign: buf += "%="; break;
+                case PunctuatorId::AmpAssign:    buf += "&=";  break;
+                case PunctuatorId::PipeAssign:   buf += "|=";  break;
+                case PunctuatorId::CaretAssign:  buf += "^=";  break;
+                case PunctuatorId::LeftShiftAssign:  buf += "<<="; break;
+                case PunctuatorId::RightShiftAssign: buf += ">>="; break;
                 case PunctuatorId::Arrow:        buf += "->";  break;
+                case PunctuatorId::ArrowStar:    buf += "->*"; break;
+                case PunctuatorId::DotStar:      buf += ".*";  break;
                 case PunctuatorId::LogicalNot:   buf += "!";   break;
                 case PunctuatorId::Tilde:        buf += "~";   break;
+                case PunctuatorId::Comma:        buf += ",";   break;
+                case PunctuatorId::LeftParen:    buf += "()";  break;
+                case PunctuatorId::LeftBracket:  buf += "[]";  break;
                 default: return;
             }
             fn_name = st_.intern(buf);
@@ -795,6 +831,152 @@ private:
                 fn->ast_back = d->ast_node;
                 fn_ast_to_ir_[d->ast_node] = fn.get();
                 module_->functions.push_back(std::move(fn));
+            }
+        }
+    }
+
+    // Walk the resolved AST for `VarDecl`s sitting at namespace scope
+    // (Root / NamespaceDecl bodies). Each one becomes a `GlobalVar`
+    // entry in `module_->globals`; the Declaration → GlobalVar*
+    // mapping in `global_var_map_` lets later expression lowering emit
+    // `IrKind::GlobalRef`. Initializer lowering is deferred to
+    // `lower_global_initializers` so functions referenced from the
+    // init have already been collected.
+    //
+    // `parent_scope` carries the scope each child VarDecl is
+    // registered in — Root nodes start with the global scope; the
+    // NamespaceDecl case descends into its `introduced_scope` so
+    // VarDecls inside `namespace ns { … }` look up correctly.
+    void collect_globals(const Node& n) {
+        collect_globals_inner(n, &st_.root());
+    }
+    void collect_globals_inner(const Node& n, Scope* parent_scope) {
+        switch (n.kind) {
+            case NodeKind::Root:
+            case NodeKind::NamespaceBody:
+                for (const auto& c : n.children) {
+                    if (c) collect_globals_inner(*c, parent_scope);
+                }
+                return;
+            case NodeKind::NamespaceDecl: {
+                // Descend into the body using the namespace's introduced
+                // scope. scope_for(NamespaceDecl) returns the namespace
+                // Scope; without it the inner VarDecls would look up in
+                // the parent (root) scope.
+                Scope* inner_scope = parent_scope;
+                if (Scope* s = st_.scope_for(&n)) inner_scope = s;
+                for (const auto& c : n.children) {
+                    if (c && c->kind == NodeKind::NamespaceBody) {
+                        collect_globals_inner(*c, inner_scope);
+                    }
+                }
+                return;
+            }
+            case NodeKind::DeclModifierList:
+                // `inline T name = …;` / `constexpr T name = …;` — the
+                // VarDecl sits as the last non-keyword child.
+                for (std::size_t k = n.children.size(); k > 0; --k) {
+                    const Node* c = n.children[k - 1].get();
+                    if (!c) continue;
+                    if (c->kind == NodeKind::TokenKw) continue;
+                    collect_globals_inner(*c, parent_scope);
+                    break;
+                }
+                return;
+            case NodeKind::VarDecl: {
+                if (n.children.size() < 2 || !n.children[1]) return;
+                const Node& name_n = *n.children[1];
+                if (name_n.kind != NodeKind::NameRef) return;
+                // Find the Declaration registered against this VarDecl
+                // in the parent scope's `by_name`. scope_builder
+                // pinned it there at registration time.
+                Declaration* d = nullptr;
+                if (parent_scope) {
+                    if (auto it = parent_scope->by_name.find(name_n.text);
+                        it != parent_scope->by_name.end()) {
+                        for (Declaration* cand : it->second) {
+                            if (cand && cand->ast_node == &n) {
+                                d = cand;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!d) return;
+                if (d->kind != DeclKind::Variable) return;
+                if (global_var_map_.count(d)) return;
+                // `extern T name;` declarations without an
+                // initializer get skipped at V1 — no storage, no
+                // way to bind. The two cases that matter for the
+                // initial cout/cerr roll-out both carry an init.
+                // `lower_type` consults `current_scope_` for class-
+                // name lookups; pin the parent scope while we
+                // resolve so a `ost` written inside `namespace std
+                // { ost cout{0}; }` finds `std::ost` rather than
+                // failing the root-scope lookup.
+                Scope* saved_scope = current_scope_;
+                current_scope_ = parent_scope;
+                TypePtr type = nullptr;
+                if (n.children[0]) type = lower_type(*n.children[0]);
+                current_scope_ = saved_scope;
+                if (!type) return;
+                auto gv = std::make_unique<GlobalVar>();
+                gv->name = d->name;
+                gv->type = type;
+                gv->start_loc = n.start_loc;
+                gv->ast_back = &n;
+                global_var_map_[d] = gv.get();
+                module_->globals.push_back(std::move(gv));
+                return;
+            }
+            default:
+                return;
+        }
+    }
+
+    // After bodies are lowered, walk the namespace-scope VarDecls
+    // again and lower their initializer expressions. Class-typed
+    // brace-init reuses the same machinery as in-body var-decls
+    // (`build_class_brace_init_block` — wrapped here to yield a
+    // plain rvalue rather than a Block of assigns; for V1 we just
+    // store the InitList as `Construct` if the type is a class).
+    void lower_global_initializers() {
+        for (auto& gv : module_->globals) {
+            if (!gv || !gv->ast_back) continue;
+            const Node& vd = *gv->ast_back;
+            if (vd.children.size() < 3 || !vd.children[2]) continue;
+            const Node& init_ast = *vd.children[2];
+            // Class-type aggregate init via brace-init list: emit a
+            // `Construct` with each element as a child so the interp
+            // materialises a ValueList directly. Same trick we use
+            // inside the in-body class brace-init path.
+            if (gv->type
+                && gv->type->kind == TypeKind::Struct
+                && gv->type->class_def
+                && init_ast.kind == NodeKind::InitList) {
+                auto out = make_node(IrKind::Construct, init_ast);
+                out->class_ref = gv->type->class_def;
+                out->type = gv->type;
+                for (const auto& e : init_ast.children) {
+                    if (!e) continue;
+                    auto ir = to_rvalue(lower_expr(*e));
+                    if (!ir) continue;
+                    out->children.push_back(std::move(ir));
+                }
+                gv->init = std::move(out);
+                continue;
+            }
+            // Generic init: lower as a regular expression. Reference-
+            // typed globals would need `bind_ref` plumbing — V1
+            // accepts the simple value-init path only. Drop the init
+            // when lowering produces a Placeholder — the global then
+            // defaults to its zero value, which is the right answer
+            // for cases like `int _t = (compile_time_metafunction(), 0);`
+            // where the comma-expr has a side effect at compile time
+            // and the runtime value doesn't matter.
+            auto ir = to_rvalue(lower_expr(init_ast));
+            if (ir && ir->kind != IrKind::Placeholder) {
+                gv->init = std::move(ir);
             }
         }
     }
@@ -2563,6 +2745,48 @@ private:
                 return lower_name_ref(n);
             case NodeKind::QualifiedName:
                 return lower_qualified_name(n);
+            case NodeKind::CastExpr:
+            case NodeKind::NamedCast: {
+                // `(T)x` / `static_cast<T>(x)` / `const_cast<T>(x)` /
+                // `reinterpret_cast<T>(x)`. Most cases are type-only
+                // (cv-strips, pointer reinterprets, integral width
+                // changes that the tree-interp's int64 payload
+                // already covers). For the narrow case of integer ⇄
+                // floating-point conversion we DO need a runtime
+                // conversion so subsequent arithmetic picks the
+                // right path — `static_cast<long long>(3.14)` must
+                // land as the integer `3` not the float `3.14`.
+                // Wrap in `IrKind::Convert` only when the kind
+                // actually changes; otherwise return the operand
+                // with the cast's result type stamped on top.
+                if (n.children.size() < 2) {
+                    return placeholder(n, "cast: missing parts");
+                }
+                IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
+                if (!inner) return placeholder(n, "cast: operand didn't lower");
+                TypePtr target_type = lower_type(*n.children[0]);
+                if (!target_type) return inner;
+                const bool target_is_fp =
+                    target_type->kind == TypeKind::Float;
+                const bool target_is_int =
+                    target_type->kind == TypeKind::Int
+                    || target_type->kind == TypeKind::Bool;
+                const bool inner_is_fp =
+                    inner->type && inner->type->kind == TypeKind::Float;
+                const bool inner_is_int =
+                    inner->type
+                    && (inner->type->kind == TypeKind::Int
+                         || inner->type->kind == TypeKind::Bool);
+                if ((target_is_fp && inner_is_int)
+                    || (target_is_int && inner_is_fp)) {
+                    auto cv = make_node(IrKind::Convert, n);
+                    cv->type = target_type;
+                    cv->children.push_back(std::move(inner));
+                    return cv;
+                }
+                inner->type = target_type;
+                return inner;
+            }
             case NodeKind::ReflectionExpr: {
                 // C1 Tier 1+. `^^X` produces a `std::meta::info`
                 // prvalue. The runtime payload is the
@@ -2829,6 +3053,13 @@ private:
                     out->type = it->second->type;
                     return out;
                 }
+                if (auto it = global_var_map_.find(d);
+                    it != global_var_map_.end()) {
+                    auto out = make_node(IrKind::GlobalRef, n);
+                    out->global_ref = it->second;
+                    out->type = it->second->type;
+                    return out;
+                }
                 // Class member found via ordinary lookup (own only).
                 if (current_class_ && this_var_
                     && d->ast_node
@@ -2943,9 +3174,43 @@ private:
                 }
             }
         }
-        // Future kinds (Variable / Function / Type-via-conversion) plug
-        // in here. For now, fall back to a placeholder so the failure
-        // is loud and obviously not-an-enum.
+        // Namespace-scope variable — `std::cout`, `std::cerr`, user
+        // globals. Emit a `GlobalRef` lvalue typed as the global's
+        // declared type.
+        if (d->kind == DeclKind::Variable) {
+            if (auto it = global_var_map_.find(d);
+                it != global_var_map_.end()) {
+                auto out = make_node(IrKind::GlobalRef, n);
+                out->global_ref = it->second;
+                out->type = it->second->type;
+                return out;
+            }
+            // Constexpr Variable with a literal init handled above.
+            // Any other Variable kind falls through to the placeholder.
+        }
+        // Function name in expression position via QualifiedName —
+        // `&std::foo` / `auto fp = std::foo;`. Same function-to-pointer
+        // decay as the NameRef path, just reached through QualifiedName.
+        if (d->kind == DeclKind::Function && d->ast_node) {
+            auto it = fn_ast_to_ir_.find(d->ast_node);
+            if (it != fn_ast_to_ir_.end()) {
+                Function* target = it->second;
+                auto out = make_node(IrKind::FuncAddr, n);
+                out->callee = target;
+                std::vector<TypePtr> param_types;
+                param_types.reserve(target->params.size());
+                for (const auto& pv : target->params) {
+                    if (pv) param_types.push_back(pv->type);
+                }
+                TypePtr fn_t = module_->types.function_of(
+                    target->return_type, std::move(param_types));
+                out->type = module_->types.pointer_to(fn_t);
+                return out;
+            }
+        }
+        // Future kinds (Type-via-conversion) plug in here. For now,
+        // fall back to a placeholder so the failure is loud and
+        // obviously not-an-enum.
         return placeholder(n, "qualified-name expression: unsupported decl kind");
     }
 
@@ -3073,6 +3338,46 @@ private:
             out->children.push_back(to_rvalue(lower_expr(*n.children[1])));
             if (out->children[0]) out->type = out->children[0]->type;
             return out;
+        }
+        // Compound assignment: `a OP= b` lowers as `a = a OP b`. The
+        // `a` subexpression is evaluated twice in the IR — fine for
+        // V1 since cpplet's tree-interp re-walks lvalue chains
+        // cheaply and there's no observable side-effect duplication
+        // for the canonical NameRef / VarRef / FieldAccess shapes.
+        // A future Phase could introduce a dedicated CompoundAssign
+        // IR node that evaluates the lvalue once.
+        BinOp compound_op = BinOp::Add;
+        bool is_compound = false;
+        switch (n.punct_id) {
+            case PunctuatorId::PlusAssign:        compound_op = BinOp::Add;     is_compound = true; break;
+            case PunctuatorId::MinusAssign:       compound_op = BinOp::Sub;     is_compound = true; break;
+            case PunctuatorId::StarAssign:        compound_op = BinOp::Mul;     is_compound = true; break;
+            case PunctuatorId::SlashAssign:       compound_op = BinOp::Div;     is_compound = true; break;
+            case PunctuatorId::PercentAssign:     compound_op = BinOp::Mod;     is_compound = true; break;
+            case PunctuatorId::AmpAssign:         compound_op = BinOp::BitAnd;  is_compound = true; break;
+            case PunctuatorId::PipeAssign:        compound_op = BinOp::BitOr;   is_compound = true; break;
+            case PunctuatorId::CaretAssign:       compound_op = BinOp::BitXor;  is_compound = true; break;
+            case PunctuatorId::LeftShiftAssign:   compound_op = BinOp::BitShl;  is_compound = true; break;
+            case PunctuatorId::RightShiftAssign:  compound_op = BinOp::BitShr;  is_compound = true; break;
+            default: break;
+        }
+        if (is_compound) {
+            auto lhs_lv = lower_expr(*n.children[0]);
+            auto lhs_rv = lower_expr(*n.children[0]);
+            auto rhs    = to_rvalue(lower_expr(*n.children[1]));
+            if (!lhs_lv || !lhs_rv || !rhs) {
+                return placeholder(n, "compound-assign: child didn't lower");
+            }
+            auto op = make_node(IrKind::BinaryOp, n);
+            op->bin_op = compound_op;
+            op->type = lhs_lv->type;
+            op->children.push_back(to_rvalue(std::move(lhs_rv)));
+            op->children.push_back(std::move(rhs));
+            auto assign = make_node(IrKind::Assign, n);
+            assign->type = lhs_lv->type;
+            assign->children.push_back(std::move(lhs_lv));
+            assign->children.push_back(std::move(op));
+            return assign;
         }
         BinOp op;
         if (!map_bin_op(n.punct_id, op)) {
@@ -3995,6 +4300,11 @@ private:
     std::unordered_map<const Node*, Function*>  fn_ast_to_ir_;
     std::unordered_map<const Node*, Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;
+    // Namespace-scope variables (`std::cout` etc.). Keyed by the
+    // Declaration so qualified-name / name-ref lookups can find the
+    // associated `GlobalVar` and emit `IrKind::GlobalRef`. The
+    // GlobalVar itself lives in `module_->globals`.
+    std::unordered_map<const Declaration*, GlobalVar*> global_var_map_;
 
     struct BodyJob {
         Function* fn;
