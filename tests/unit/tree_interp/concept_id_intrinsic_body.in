@@ -1,0 +1,46 @@
+// End-to-end check for concept-id evaluation through a
+// QualifiedName head plus intrinsic-backed body. Without the
+// substitute-preserves-resolved_decl-for-types fix, the substituted
+// concept argument (`B`) lost its class Declaration during
+// `build_concept_arg_mapping`, so `__is_base_of` / `__is_convertible_to`
+// fell back to "false" and the static_assert never saw the right
+// value. The lookup_concept QualifiedName fast-path is exercised
+// through the `n::derived_from` access.
+
+namespace n {
+
+template<class T, T v> struct integral_constant {
+    static constexpr T value = v;
+    constexpr operator T() const noexcept { return v; }
+};
+template<bool B> using bool_constant = integral_constant<bool, B>;
+using true_type  = bool_constant<true>;
+using false_type = bool_constant<false>;
+
+template<class Base, class Derived>
+struct is_base_of : bool_constant<__is_base_of(Base, Derived)> {};
+template<class Base, class Derived>
+constexpr bool is_base_of_v = is_base_of<Base, Derived>::value;
+
+template<class From, class To>
+struct is_convertible : bool_constant<__is_convertible_to(From, To)> {};
+template<class From, class To>
+constexpr bool is_convertible_v = is_convertible<From, To>::value;
+
+// Body mixes the cv-qualified pointer template-arg shape that
+// previously broke the parser's close-search.
+template<class Derived, class Base>
+concept derived_from =
+    is_base_of_v<Base, Derived>
+    && is_convertible_v<const volatile Derived*, const volatile Base*>;
+
+}  // namespace n
+
+class A {};
+class B : public A {};
+
+static_assert(n::derived_from<B, B>);
+static_assert(n::derived_from<B, A>);
+static_assert(!n::derived_from<int, int>);
+
+int main() { return 0; }

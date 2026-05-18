@@ -1,0 +1,23 @@
+// Template-id with a `QualifiedName` head and 2+ args used to fall
+// out of `template_id_typed`'s close-search loop because the loop
+// started at `i + 2` (raw index) instead of one past the alive
+// position of `<`. Tombstones from `paren_group` / `qualified_name`
+// firings landed between `i` and `<`, so the opener was re-visited
+// inside the loop and counted as a nested `<`. Result: the rule
+// never closed and binary-op claimed the `<` as less-than. With
+// the alive-aware fix, both shapes below fold to clean TemplateIds.
+//
+// Also exercises the `volatile`-on-prefix fix in
+// `qualified-type-const`: `const volatile T*` now parses as
+// `QualifiedType(const, PointerType(QualifiedType(volatile, T)))`
+// inside template-arg lists where previously the `volatile`
+// keyword sat as a raw token.
+
+namespace n {
+    template<class T, class U> struct M { T t; U u; };
+}
+
+class B {};
+
+using NM = n::M<B, B>;
+using CV = n::M<const volatile B*, const volatile B*>;

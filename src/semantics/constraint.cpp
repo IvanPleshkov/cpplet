@@ -46,6 +46,25 @@ struct NormalForm {
 constexpr int kSubsumptionDepthLimit = 16;
 
 const Declaration* lookup_concept(const Node& name, const Scope* scope) {
+    // Fast path — the IR lowerer (and the resolver, when it can) pins
+    // the concept's Declaration on the head node. Trust that pin
+    // before walking scopes; it also handles `QualifiedName` heads
+    // (`std::derived_from`) which the textual scope walk below
+    // doesn't cover.
+    if (name.resolved_decl
+        && name.resolved_decl->kind == DeclKind::Concept) {
+        return name.resolved_decl;
+    }
+    // QualifiedName head (`A::B::concept_name`) — the leaf NameRef
+    // carries the pinned Declaration. Mirrors the fallback the
+    // IR lowerer relies on.
+    if (name.kind == NodeKind::QualifiedName
+        && !name.children.empty()
+        && name.children.back()
+        && name.children.back()->resolved_decl
+        && name.children.back()->resolved_decl->kind == DeclKind::Concept) {
+        return name.children.back()->resolved_decl;
+    }
     if (name.kind != NodeKind::NameRef) return nullptr;
     const std::string_view nm = name.text;
     for (const Scope* s = scope; s; s = s->parent) {

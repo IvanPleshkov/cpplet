@@ -1,6 +1,7 @@
 #include "semantics/substitute.h"
 
 #include "parser/ast.h"
+#include "semantics/declaration.h"
 
 namespace {
 
@@ -121,6 +122,28 @@ NodePtr walk(const Node& subtree,
     out->float_value = subtree.float_value;
     out->is_dependent = subtree.is_dependent;
     out->is_pack = subtree.is_pack;
+    // Phase-1 binding for stable lookups — propagate `resolved_decl`
+    // when the original binding is to a Type / Namespace / Concept /
+    // TypeAlias / Enumerator declaration. Variables, functions, and
+    // template params get re-resolved at the instance scope, so
+    // copying their pin would re-point references at the template's
+    // ParamDecl after instantiation. Concept evaluation relies on
+    // this: intrinsics like `__is_base_of(B, B)` consult
+    // `resolved_decl` on the substituted arg to look the class up
+    // without a follow-up scope walk.
+    if (subtree.resolved_decl) {
+        switch (subtree.resolved_decl->kind) {
+            case DeclKind::Type:
+            case DeclKind::TypeAlias:
+            case DeclKind::Namespace:
+            case DeclKind::Concept:
+            case DeclKind::Enumerator:
+                out->resolved_decl = subtree.resolved_decl;
+                break;
+            default:
+                break;
+        }
+    }
     out->children.reserve(subtree.children.size());
     for (const auto& c : subtree.children) {
         // PackExpansion children expand in place: replace one

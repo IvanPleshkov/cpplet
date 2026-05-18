@@ -1,0 +1,93 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateNonTypeParam
+        (NameRef T dependent)
+        (NameRef v dependent)))
+    (ClassDecl struct
+      (NameRef integral_constant)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (NameRef T dependent)
+            (NameRef value)
+            (NameRef v dependent)))
+        (TokenKw constexpr)
+        (OperatorName operator T)
+        (ParenGroup)
+        (TokenKw const)
+        (TokenKw noexcept)
+        (Block
+          (ReturnStmt
+            (NameRef v dependent))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType bool)
+        (NameRef B dependent)))
+    (UsingAliasDecl
+      (NameRef bool_constant -> bool_constant@19:18)
+      (TemplateId
+        (NameRef integral_constant -> integral_constant@15:24)
+        (TemplateArgList
+          (BuiltinType bool)
+          (NameRef B dependent)))))
+  (UsingAliasDecl
+    (NameRef TrueT -> TrueT@20:1)
+    (TemplateId
+      (NameRef bool_constant -> bool_constant@19:18)
+      (TemplateArgList
+        (BoolLit true))))
+  (UsingAliasDecl
+    (NameRef FalseT -> FalseT@21:1)
+    (TemplateId
+      (NameRef bool_constant -> bool_constant@19:18)
+      (TemplateArgList
+        (BoolLit false))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class))
+    (ClassDecl struct
+      (NameRef AlwaysTrue)
+      (BaseSpec
+        (NameRef TrueT -> TrueT@20:1))
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class))
+    (ClassDecl struct
+      (NameRef AlwaysFalse)
+      (BaseSpec
+        (NameRef FalseT -> FalseT@21:1))
+      (ClassBody struct)))
+  (StaticAssertDecl
+    (BinaryOp ==
+      (IntegerLit 5)
+      (IntegerLit 5)))
+  (StaticAssertDecl
+    (BinaryOp ==
+      (IntegerLit 5)
+      (IntegerLit 5)))
+  (StaticAssertDecl
+    (BoolLit true))
+  (StaticAssertDecl
+    (BinaryOp ==
+      (BoolLit true)
+      (BoolLit true)))
+  (StaticAssertDecl
+    (UnaryOp !
+      (BoolLit false)))
+  (StaticAssertDecl
+    (BoolLit true))
+  (StaticAssertDecl
+    (BinaryOp ==
+      (BoolLit true)
+      (BoolLit true)))
+  (StaticAssertDecl
+    (UnaryOp !
+      (BoolLit false))))
+

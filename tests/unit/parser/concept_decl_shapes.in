@@ -1,0 +1,20 @@
+// concept-decl rule has three matching arms because the binary-op
+// `=` rule and expr-stmt rule fire ahead of it depending on the
+// constraint body's shape. All three arms have to land on the same
+// `(ConceptDecl Name Expr)` output.
+
+// Arm 1 — raw `[concept, NameRef, =, Expr, ;]` (no other rule fired).
+template<class T>
+concept Trivial = true;
+
+// Arm 2 — body is a non-leaf expression. The generic binary-op rule
+// folds `Name = body` into `BinaryOp(=, NameRef, body)` first. The
+// concept-decl rule then unpacks the BinaryOp.
+template<class T>
+concept Numeric = __is_integral(T) || __is_floating_point(T);
+
+// Arm 3 — body is itself an expr-stmt target. The expr-stmt rule
+// captures the whole `[BinaryOp; ]`, leaving an ExprStmt that
+// concept-decl has to peel one extra layer to reach the body.
+template<class T>
+concept HasUnary = !__is_void(T);

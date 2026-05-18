@@ -60,10 +60,10 @@
         (NameRef rr)
         (IntegerLit 0))
       (BuiltinType int)
-      (TokenKw volatile)
+      (QualifiedType volatile
+        (NameRef vx))
+      (TokenPunct =)
       (ExprStmt
-        (BinaryOp =
-          (NameRef vx)
-          (IntegerLit 0)))
+        (IntegerLit 0))
       (ReturnStmt
         (IntegerLit 0)))))

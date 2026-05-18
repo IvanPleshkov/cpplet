@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <limits>
 #include <string_view>
+#include <vector>
 
 namespace semantics {
 
@@ -1558,9 +1559,27 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return nullptr;
     }
     // Bail on any dependent argument — the intrinsic will be re-tried
-    // post-substitution.
+    // post-substitution. `is_dependent` is pinned on the dependent
+    // NameRef but doesn't auto-propagate to enclosing
+    // `QualifiedType` / `PointerType` / `ReferenceType` /
+    // `ArrayType` / `TemplateId` wrappers, so a wrapped dependent
+    // arg (`const volatile T*`, `Tmpl<T>`, …) reaches the intrinsic
+    // looking concrete. Walk the arg sub-tree so wrappers don't
+    // unmask a dependent inner type.
+    auto contains_dependent = [](const Node* n) {
+        std::vector<const Node*> work;
+        if (n) work.push_back(n);
+        while (!work.empty()) {
+            const Node* cur = work.back();
+            work.pop_back();
+            if (!cur) continue;
+            if (cur->is_dependent) return true;
+            for (const auto& c : cur->children) work.push_back(c.get());
+        }
+        return false;
+    };
     for (const auto& a : args.children) {
-        if (a && a->is_dependent) return nullptr;
+        if (contains_dependent(a.get())) return nullptr;
     }
 
     auto classify_arg0 = [&] {
@@ -1889,8 +1908,25 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // ranks (`is_convertible` in full) plug in via the overload
         // engine; for the type_traits caller's purposes this covers
         // the common cases.
+        //
+        // Pointer-to-pointer convertibility — `T*` → `U*` is true
+        // when T and U are the same class or T is derived from U.
+        // The cv-qualifiers on the pointee don't matter for the
+        // standard subset we model ([conv.qual] allows added cv on
+        // the conversion). `derived_from` exercises this shape via
+        // `__is_convertible_to(const volatile Derived*, const
+        // volatile Base*)`. Peel the qualifier wrappers + a single
+        // pointer level on each side before falling back to the
+        // class-Declaration path.
         const Node* from = unwrap_type(args.children[0].get());
         const Node* to = unwrap_type(args.children[1].get());
+        if (from && to
+            && from->kind == NodeKind::PointerType
+            && to->kind == NodeKind::PointerType
+            && !from->children.empty() && !to->children.empty()) {
+            from = unwrap_type(from->children[0].get());
+            to = unwrap_type(to->children[0].get());
+        }
         if (!from || !to) return make_bool_lit(false, call);
         const Declaration* fd = resolve_type_name(*from, st, nullptr);
         const Declaration* td = resolve_type_name(*to, st, nullptr);

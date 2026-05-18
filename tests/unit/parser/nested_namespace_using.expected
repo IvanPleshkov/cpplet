@@ -38,10 +38,8 @@
         (QualifiedName
           (NameRef a)
           (NameRef b)))
-      (TokenKw using)
-      (NameRef cx)
-      (TokenPunct =)
-      (ExprStmt
+      (UsingAliasDecl
+        (NameRef cx)
         (QualifiedName
           (NameRef a)
           (NameRef b)

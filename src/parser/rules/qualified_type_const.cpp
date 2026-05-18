@@ -5,26 +5,36 @@ using namespace rules;
 
 namespace {
 
-// Two forms:
-//   `[Keyword(const), Type]` → `QualifiedType(const, T)` (prefix form).
-//   `[PointerType T, Keyword(const)]` → `QualifiedType(const, T*)`
-//      (suffix `T* const` — a const pointer to non-const T).
-// Prefix-const fires above pointer-type / reference-type so they see
-// the wrapped type as a Type. Suffix-const fires after pointer-type
-// has folded `T*`, attaching the trailing `const` to the pointer.
+// Two forms, applied to both `const` and `volatile` qualifiers:
+//   `[Keyword(const|volatile), Type]` → `QualifiedType(kw, T)`
+//      (prefix form).
+//   `[PointerType T, Keyword(const|volatile)]` → `QualifiedType(kw, T*)`
+//      (suffix `T* const` / `T* volatile`).
+// Prefix-qualifier fires above pointer-type / reference-type so they
+// see the wrapped type as a Type. Suffix-qualifier fires after
+// pointer-type has folded `T*`, attaching the trailing qualifier to
+// the pointer. `volatile` is treated identically to `const` at the
+// parser layer — cpplet's IR doesn't model the distinction, and the
+// shared rule keeps `const volatile T` / `volatile const T` shapes
+// folding regardless of qualifier order.
 class QualifiedTypeConstRule : public Rule {
 public:
     std::string_view name() const override { return "qualified-type-const"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw || k == NodeKind::PointerType || k == NodeKind::MemberPointerType; }
-    bool accepts_first_keyword_id(KeywordId k) const override { return k == KeywordId::Const; }
+    bool accepts_first_keyword_id(KeywordId k) const override {
+        return k == KeywordId::Const || k == KeywordId::Volatile;
+    }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenKw || is_type_kind(k); }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* a = peek(p, i);
         const Node* b = peek(p, i, 1);
         if (!a || !b) return {};
-        // Prefix `const T`.
-        if (is_kw(a, KeywordId::Const) && is_type_kind(b->kind)) {
+        auto is_cv_kw = [](const Node* n) {
+            return is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile);
+        };
+        // Prefix `const T` / `volatile T`.
+        if (is_cv_kw(a) && is_type_kind(b->kind)) {
             // Guard against `T * const Name` shape: when prev sibling
             // is a bare `*` punctuator, the `const` is trailing
             // pointer-qualifier (handled by pointer-type), not a
@@ -50,20 +60,20 @@ public:
                 return {};
             }
             auto rep = fresh(NodeKind::QualifiedType, *a, *b);
-            rep->keyword_id = KeywordId::Const;
+            rep->keyword_id = a->keyword_id;
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
-        // Suffix `T* const` — only meaningful when the leading type is
-        // a `PointerType` (or `MemberPointerType`). Allowing it on
-        // arbitrary types would conflict with `T const` (suffix-const
-        // on a class type), which we keep deferred for now to avoid
-        // ambiguity with the prefix path.
-        if (is_kw(b, KeywordId::Const)
+        // Suffix `T* const` / `T* volatile` — only meaningful when
+        // the leading type is a `PointerType` (or `MemberPointerType`).
+        // Allowing it on arbitrary types would conflict with `T const`
+        // (suffix-const on a class type), which we keep deferred for
+        // now to avoid ambiguity with the prefix path.
+        if (is_cv_kw(b)
             && (a->kind == NodeKind::PointerType
                  || a->kind == NodeKind::MemberPointerType)) {
             auto rep = fresh(NodeKind::QualifiedType, *a, *b);
-            rep->keyword_id = KeywordId::Const;
+            rep->keyword_id = b->keyword_id;
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }

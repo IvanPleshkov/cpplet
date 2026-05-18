@@ -1,0 +1,34 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef Trivial)
+      (BoolLit true)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef Numeric)
+      (BinaryOp ||
+        (CallExpr
+          (NameRef __is_integral)
+          (ArgList
+            (NameRef T)))
+        (CallExpr
+          (NameRef __is_floating_point)
+          (ArgList
+            (NameRef T))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef HasUnary)
+      (UnaryOp !
+        (CallExpr
+          (NameRef __is_void)
+          (ArgList
+            (NameRef T)))))))

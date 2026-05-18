@@ -30,6 +30,26 @@ public:
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(eq, PunctuatorId::Assign)) return {};
         if (!t) return {};
+
+        // Post-`expr-stmt` shape — `[using, NameRef, =, ExprStmt(T)]`
+        // with the `;` already absorbed into the ExprStmt. Fires
+        // when the RHS is an Expr-kind type (TemplateId,
+        // DecltypeExpr, etc.) and expr-stmt got to it first. Treat
+        // the wrapped child as the target type when it's a
+        // type-shaped node.
+        if (t->kind == NodeKind::ExprStmt
+            && t->children.size() == 1
+            && t->children[0]
+            && is_type_kind(t->children[0]->kind)) {
+            Node& es =
+                *p.children[index_alive_offset(p, i, 3)];
+            auto rep = fresh(NodeKind::UsingAliasDecl, *k, es);
+            rep->children.push_back(
+                std::move(p.children[index_alive_offset(p, i, 1)]));
+            rep->children.push_back(std::move(es.children[0]));
+            return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep)};
+        }
+
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
         NodePtr type_owned;

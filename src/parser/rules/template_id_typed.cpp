@@ -54,8 +54,13 @@ public:
         //
         // Walk alive-aware: prior firings (e.g. `int *` → PointerType)
         // leave tombstones in between which raw indexing would treat as
-        // an early end.
-        std::size_t j = i + 2;
+        // an early end. `j` starts one past the opening `<`'s real
+        // position — using `i + 2` directly would re-visit the
+        // opener when there are tombstones between `i` and `lt`,
+        // double-counting the depth.
+        const std::size_t lt_pos = index_alive_offset(p, i, 1);
+        if (lt_pos == static_cast<std::size_t>(-1)) return {};
+        std::size_t j = lt_pos + 1;
         int depth = 1;
         bool split_close = false;
         while (j < p.children.size()) {
@@ -79,11 +84,14 @@ public:
         if (j >= p.children.size() || depth != 0) return {};
         const std::size_t gt_idx = j;
 
-        // Collect comma-separated args between `<` and `>`.
+        // Collect comma-separated args between `<` and `>`. Same
+        // tombstone caveat as the close-search above — start from
+        // `lt_pos + 1` so the opening `<` itself isn't mistaken for
+        // an arg position.
         std::vector<std::size_t> args;
         bool has_unambig_type = false;
         bool expect_arg = true;
-        for (std::size_t k = i + 2; k < gt_idx; ++k) {
+        for (std::size_t k = lt_pos + 1; k < gt_idx; ++k) {
             const Node* x = peek(p, k);
             if (!x) continue;  // skip tombstones from prior firings
             if (is_punct(x, PunctuatorId::Comma)) {

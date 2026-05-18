@@ -1,0 +1,32 @@
+// The value-alias fold collapses three different write patterns
+// onto the same inlined value-expression:
+//
+//   * `Cls<args>::value` — qualified-name path.
+//   * `Cls<args>()`      — default-construct + implicit conversion;
+//                          collapsed in one fold step.
+//   * `Derived<…>::value` — `Derived` inherits from a value-alias
+//                          class (possibly via a plain `using`
+//                          alias), so the matcher peels one hop
+//                          through the alias map.
+//
+// Dump shows the static_assert payload — every TemplateId-shape in
+// the source ends up as a primitive literal (`BoolLit` / `IntegerLit`).
+
+template<class T, T v> struct integral_constant {
+    static constexpr T value = v;
+    constexpr operator T() const noexcept { return v; }
+};
+template<bool B> using bool_constant = integral_constant<bool, B>;
+using TrueT  = bool_constant<true>;
+using FalseT = bool_constant<false>;
+template<class> struct AlwaysTrue : TrueT {};
+template<class> struct AlwaysFalse : FalseT {};
+
+static_assert(integral_constant<int, 5>::value == 5);
+static_assert(integral_constant<int, 5>() == 5);
+static_assert(TrueT::value);
+static_assert(TrueT() == true);
+static_assert(!FalseT());
+static_assert(AlwaysTrue<int>::value);
+static_assert(AlwaysTrue<int>() == true);
+static_assert(!AlwaysFalse<int>());

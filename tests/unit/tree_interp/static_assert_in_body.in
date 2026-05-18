@@ -23,6 +23,27 @@ template<class T> constexpr bool MyIntegral = __is_integral(T);
 template<class T> concept Numeric =
     __is_integral(T) || __is_floating_point(T);
 
+// Value-alias substrate. The matcher recognises two members it can
+// inline `::value` / default-ctor through: classes that derive from
+// `integral_constant<T, V>` / `bool_constant<EXPR>` directly, plus
+// classes whose base is a plain `using` alias onto one. The
+// regression intentionally re-declares lookalikes (`MyValue` /
+// `MyBool`) under the standard names so the fold's hard-coded
+// `integral_constant` / `bool_constant` matcher kicks in — the same
+// matcher we ship for std/type_traits.
+template<class T, T v> struct integral_constant {
+    static constexpr T value = v;
+    constexpr operator T() const noexcept { return v; }
+};
+template<bool B> using bool_constant = integral_constant<bool, B>;
+using MyTrue  = bool_constant<true>;
+using MyFalse = bool_constant<false>;
+// Inherit from a `using` alias onto `bool_constant<…>` — the fold
+// peels `: MyTrue` once to reach the `bool_constant<true>` TemplateId
+// and then takes `true` as the constant value.
+template<class> struct AlwaysTrue : MyTrue {};
+template<class> struct AlwaysFalse : MyFalse {};
+
 int main() {
     // Body-level static_assert: previously placeholder-hit because
     // lower_stmt didn't recognise StaticAssertDecl outside namespace
@@ -50,6 +71,18 @@ int main() {
     static_assert(Numeric<int>);
     static_assert(Numeric<float>);
     static_assert(!Numeric<int*>);
+
+    // Value-alias fold paths — `::value`, default-ctor, and the
+    // peel-through-using-alias inheritance chain all collapse to
+    // the same inner literal.
+    static_assert(integral_constant<int, 7>::value == 7);
+    static_assert(integral_constant<int, 7>() == 7);
+    static_assert(MyTrue::value);
+    static_assert(MyTrue() == true);
+    static_assert(!MyFalse());
+    static_assert(AlwaysTrue<int>::value);
+    static_assert(AlwaysTrue<int>() == true);
+    static_assert(!AlwaysFalse<int>());
 
     return 0;
 }

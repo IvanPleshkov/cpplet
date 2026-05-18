@@ -1,0 +1,18 @@
+// `using A = Tmpl<...>;` previously fell through to raw tokens
+// (`TokenKw using`, `NameRef A`, `TokenPunct =`, `ExprStmt(TemplateId)`)
+// because the expr-stmt rule wrapped the RHS+`;` before the using-
+// alias rule got to it. The post-expr-stmt arm now folds it back
+// into a `UsingAliasDecl`. Includes plain types, qualified names,
+// and a re-aliased TemplateId to exercise all three RHS shapes.
+
+template<class T, T v> struct integral_constant { static constexpr T value = v; };
+template<bool B> using bool_constant = integral_constant<bool, B>;
+using TrueT  = bool_constant<true>;
+using FalseT = bool_constant<false>;
+
+namespace n {
+    template<class T> struct Box { T x; };
+    using BoxInt = Box<int>;
+}
+
+using OuterAlias = n::Box<long>;
