@@ -124,11 +124,36 @@ public:
                 slot.is_pack = true;
                 ++j;
             }
-            // Optional name slot.
+            // Optional name slot. Two shapes:
+            //   1. Bare `NameRef` — simple `Type Name`.
+            //   2. Pre-fused `BinaryOp(=, NameRef, Expr)` — when the
+            //      generic `binary-op` rule grabbed `Name = default`
+            //      before `param-list` got to it. This happens for
+            //      defaulted params like `Type name = Allocator()` —
+            //      the `=` joined Name and the CallExpr before we ran.
+            //      Split it: NameRef → slot.name, Expr → slot.init.
             const Node* maybe_name = peek(p, j);
             if (maybe_name && maybe_name->kind == NodeKind::NameRef) {
                 slot.name = j;
                 ++j;
+            } else if (maybe_name
+                        && maybe_name->kind == NodeKind::BinaryOp
+                        && maybe_name->punct_id == PunctuatorId::Assign
+                        && maybe_name->children.size() == 2
+                        && maybe_name->children[0]
+                        && maybe_name->children[0]->kind == NodeKind::NameRef
+                        && maybe_name->children[1]) {
+                // Unfuse in place: replace children[j] with the bare
+                // NameRef, and insert the init Expr at children[j+1].
+                Node* binop = p.children[j].get();
+                NodePtr name_owned = std::move(binop->children[0]);
+                NodePtr init_owned = std::move(binop->children[1]);
+                p.children[j] = std::move(name_owned);
+                p.children.insert(p.children.begin() + j + 1,
+                                    std::move(init_owned));
+                slot.name = j;
+                slot.init = j + 1;
+                j += 2;
             } else if (t->kind == NodeKind::NameRef && !slot.is_pack) {
                 // Bare NameRef as the "type" with no following name is
                 // indistinguishable from a single-identifier argument
@@ -136,7 +161,8 @@ public:
                 // surrounding context (CallExpr) claim it.
                 break;
             }
-            if (j < p.children.size()
+            if (slot.init == kNoInit
+                && j < p.children.size()
                 && is_punct(peek(p, j), PunctuatorId::Assign)) {
                 const Node* e = peek(p, j, 1);
                 if (!e || !is_expr_kind(e->kind)) break;

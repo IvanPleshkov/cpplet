@@ -258,6 +258,19 @@ public:
                                  || head->kind == NodeKind::SpliceExpr)) {
                             unambig_leading = true;
                         }
+                        // `template < … <` — the outer `<` opens a
+                        // template-param-list (or template-arg-list
+                        // for a TemplateId head whose left wasn't yet
+                        // folded). Any nested `<` after it can only
+                        // be a template-id. Without this the default
+                        // type arg in `template<class T, class A =
+                        // allocator<T>>` fails to recognise
+                        // `allocator<T>` as a template-id and the
+                        // whole template-decl never folds.
+                        if (head && head->kind == NodeKind::TokenKw
+                            && head->keyword_id == KeywordId::Template) {
+                            unambig_leading = true;
+                        }
                     }
                     break;
                 }

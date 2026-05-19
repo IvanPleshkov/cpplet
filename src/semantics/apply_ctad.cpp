@@ -872,11 +872,40 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     const Declaration* d = resolved_class_template_primary(type_n);
     if (!d) return;
 
+    // After any deduction-guide path produces a deduced TemplateId,
+    // the synthetic head NameRef may have lost the original
+    // qualifier (`std::vector` → bare `vector`). Restore the
+    // original qualifier shape before handing the type back to the
+    // instantiator: `instantiate_all`'s class lookup uses the head
+    // as-is, and a bare NameRef won't reach a primary that lives
+    // in a non-current namespace. We swap in a deep-copy of the
+    // original `type_n` and pin its `resolved_decl` to the same
+    // primary `d`.
+    auto rebind_head = [&](NodePtr& deduced) {
+        if (!deduced || deduced->kind != NodeKind::TemplateId) return;
+        if (deduced->children.empty()) return;
+        if (type_n.kind != NodeKind::QualifiedName) return;
+        deduced->children[0] = deep_copy(type_n);
+        // Make sure the new head is resolvable to the primary so
+        // `lower_type` / `instantiate_all` can pin it. Walk to the
+        // leaf NameRef and set resolved_decl.
+        Node* head = deduced->children[0].get();
+        if (head->kind == NodeKind::QualifiedName
+            && !head->children.empty()
+            && head->children.back()
+            && head->children.back()->kind == NodeKind::NameRef) {
+            head->children.back()->resolved_decl =
+                const_cast<Declaration*>(d);
+            head->resolved_decl = const_cast<Declaration*>(d);
+        }
+    };
+
     // 1) Try explicit deduction guides.
     for (const Node* guide : d->deduction_guides) {
         if (!guide) continue;
         NodePtr deduced = try_apply_guide(st, scope, *guide, *args_holder);
         if (deduced) {
+            rebind_head(deduced);
             var_decl.children[0] = std::move(deduced);
             return;
         }
@@ -888,6 +917,7 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     if (NodePtr deduced = try_implicit_ctor_guide(st, scope, *d,
                                                      *args_holder,
                                                      is_brace)) {
+        rebind_head(deduced);
         var_decl.children[0] = std::move(deduced);
         return;
     }
@@ -900,6 +930,7 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     if (is_brace) {
         if (NodePtr deduced = try_implicit_aggregate_guide(
                 st, scope, *d, *args_holder)) {
+            rebind_head(deduced);
             var_decl.children[0] = std::move(deduced);
             return;
         }

@@ -1,0 +1,71 @@
+// Two parser fixes for class-template default arguments that std::
+// container headers exercise heavily:
+//
+//   1. `template-id-typed` — nested template-id inside a template-
+//      param-list default arg (`class A = allocator<T>`) was rejected
+//      by the comparison-disambiguator because no `unambig_leading`
+//      hint applied to the inner `<` of `allocator<T>`. Walking back
+//      from the inner `Name`'s `<` we now also accept the case where
+//      the outer `<` is preceded by the `template` keyword — that's
+//      a template-param-list opener, so any nested `<` after it must
+//      open a template-id, never a comparison.
+//
+//   2. `param-list` — ctor / func param `Type Name = default-Expr`
+//      where `binary-op` had already fused `Name = default` into a
+//      `BinaryOp(=, NameRef, default)` before `param-list` reached
+//      the slot. The new branch in param-list's name detection
+//      recognises the fused shape, unfuses it in place into two
+//      siblings (NameRef + init Expr), and continues the per-param
+//      walk normally.
+//
+// Together these fixes let `std::vector`, `std::basic_string`, and
+// similar class templates parse end-to-end: the primary
+// `template<class T, class Allocator = allocator<T>> class vector`
+// now folds into a `TemplateDecl(TemplateParamList, ClassDecl)` and
+// `register_template_decl` flips `is_template = true` on the
+// resulting Type Declaration. Before this, the primary stayed
+// registered as a non-template, blocking CTAD entirely.
+//
+// Downstream end-to-end instantiation of `std::vector` is still
+// blocked by a separate instantiator gap (default class-template
+// args aren't filled when the user omits them), so this test only
+// exercises the parser pieces — the rest of cpplet sees a class
+// with a fully-formed primary template.
+
+template<class T>
+struct Alloc {
+    T storage;
+};
+
+// (1) Nested template-id in default arg.
+template<class T, class A = Alloc<T>>
+struct Vec {
+    T head;
+    Vec(T t) : head(t) {}
+};
+
+// (2) Fused `Name = default` in a ctor param.
+template<class T>
+struct Box {
+    T value;
+    // The second param's `name = init` lands as BinaryOp(=, n, T())
+    // before param-list runs; the new fused-shape branch unfuses it.
+    Box(T v, T extra = T()) : value(v) {}
+};
+
+int main() {
+    // (2) Default-arg ctor: omit the second arg. Exercises the
+    //     fused `BinaryOp(=, name, default)` unfuse path in
+    //     param-list. The Vec template above stays parsed but
+    //     un-instantiated — its presence in the AST already
+    //     exercises the template-id-typed nested default fix at
+    //     parse time.
+    Box<int> b{7};
+    if (b.value != 7) return 1;
+
+    // Default-arg ctor: provide both.
+    Box<int> b2{10, 99};
+    if (b2.value != 10) return 2;
+
+    return 0;
+}
