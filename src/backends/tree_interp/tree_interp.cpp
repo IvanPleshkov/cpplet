@@ -992,7 +992,22 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
             if (n.field_index >= fields->size()) {
                 fail(n, "FieldAccess index out of range");
             }
-            return Place{&(*fields)[n.field_index]};
+            Value* slot = &(*fields)[n.field_index];
+            // Reference-typed fields hold a `Value*` aimed at the
+            // bound storage. Auto-deref so reads/writes through the
+            // field land on the referent — mirrors the `VarRef` of a
+            // reference variable above. Without this, `[&x]` capture
+            // produced a field with the outer's address as payload
+            // and any use of `x` in the lambda body trips
+            // "unsupported pointer binary op" downstream.
+            if (n.type && n.type->kind == TypeKind::Reference) {
+                auto* target = std::get_if<Value*>(&slot->payload);
+                if (!target || !*target) {
+                    fail(n, "use of uninitialised reference field");
+                }
+                return Place{*target};
+            }
+            return Place{slot};
         }
         case IrKind::Subscript: {
             if (n.children.size() < 2) fail(n, "Subscript missing parts");

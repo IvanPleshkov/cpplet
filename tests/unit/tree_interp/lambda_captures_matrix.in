@@ -1,0 +1,84 @@
+// Lambda capture matrix — covers each capture shape that previously
+// fell through to placeholder paths:
+//
+//   [x]        — by-value: outer's value copied into the closure's
+//                same-named field.
+//   [&x]       — by-reference: field is a `Reference(T)` storing the
+//                outer var's address; reads/writes auto-deref to the
+//                bound storage at runtime.
+//   [=]        — default by-value: `bind_capture_types` walks the
+//                body, finds outer locals, and synthesizes one
+//                explicit Capture + closure field per name. The
+//                rest of the pipeline treats them as ordinary
+//                explicit captures.
+//   [&]        — default by-reference: same expansion, with
+//                `is_pack=true` so the field becomes `Reference(T)`.
+//   [v = expr] — init-capture by-value: the closure field is filled
+//                with the initializer's rvalue at Construct time.
+//   [&v = expr]— init-capture by-reference: the field is `Reference`
+//                and is bind_ref'd to the initializer's lvalue.
+//
+// The interp side also gained auto-deref on `FieldAccess` of a
+// reference-typed field so reads through the closure field flow
+// transparently to the bound storage (mirroring the existing
+// behaviour for `VarRef` of a reference variable).
+
+constexpr int by_value() {
+    int x = 5;
+    auto f = [x]() { return x * 2; };
+    return f();   // 10
+}
+
+constexpr int by_ref_read() {
+    int x = 5;
+    auto f = [&x]() { return x * 2; };
+    return f();   // 10
+}
+
+int by_ref_mut() {
+    int x = 5;
+    auto inc = [&x]() { x = x + 1; };
+    inc(); inc(); inc();
+    return x;     // 8
+}
+
+constexpr int default_value() {
+    int a = 3, b = 7;
+    auto s = [=]() { return a + b; };
+    return s();   // 10
+}
+
+int default_ref() {
+    int a = 3, b = 7;
+    auto bump = [&]() { a = a + 1; b = b + 1; };
+    bump(); bump();
+    return a * 100 + b;  // 5 * 100 + 9 = 509
+}
+
+constexpr int init_value() {
+    int x = 5;
+    auto f = [v = x + 10]() { return v * 2; };
+    return f();   // 30
+}
+
+int init_ref() {
+    int x = 5;
+    auto f = [&y = x]() { y = y + 1; return y; };
+    int a = f();   // y → 6, x = 6
+    int b = f();   // y → 7, x = 7
+    return a * 100 + b * 10 + x;  // 600 + 70 + 7 = 677
+}
+
+int main() {
+    static_assert(by_value() == 10);
+    static_assert(by_ref_read() == 10);
+    if (by_ref_mut() != 8) return 1;
+
+    static_assert(default_value() == 10);
+    if (default_ref() != 509) return 2;
+
+    static_assert(init_value() == 30);
+    if (init_ref() != 677) return 3;
+
+    return 0;
+}

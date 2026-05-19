@@ -3275,25 +3275,56 @@ private:
                         if (cap.children.empty()) continue;
                         const Node& cap_name = *cap.children[0];
                         if (cap_name.kind != NodeKind::NameRef) continue;
-                        // Init-capture `[v = expr]` — lower the expr.
+                        // Init-capture `[v = expr]` / `[&v = expr]`
+                        // — lower the expr. For by-ref init the
+                        // closure field is a Reference; we need to
+                        // bind to the expr's lvalue rather than
+                        // rvalue-load it.
                         if (cap.children.size() >= 2 && cap.children[1]) {
+                            IrNodePtr init_ir = lower_expr(*cap.children[1]);
+                            if (cap.is_pack) {
+                                // Same field-type lookup as in plain
+                                // ref capture below.
+                                TypePtr ref_t;
+                                std::size_t target_field =
+                                    out->children.size();
+                                std::size_t k = 0;
+                                for (std::size_t i = 0;
+                                     i < cls->fields.size(); ++i) {
+                                    if (i < cls->field_origin.size()
+                                        && cls->field_origin[i]
+                                             != cls) continue;
+                                    if (k == target_field) {
+                                        ref_t = cls->fields[i].type;
+                                        break;
+                                    }
+                                    ++k;
+                                }
+                                if (ref_t
+                                    && ref_t->kind == TypeKind::Reference) {
+                                    out->children.push_back(
+                                        bind_ref(std::move(init_ir),
+                                                  ref_t, n));
+                                    ++filled;
+                                    continue;
+                                }
+                            }
                             out->children.push_back(
-                                to_rvalue(lower_expr(*cap.children[1])));
+                                to_rvalue(std::move(init_ir)));
                             ++filled;
                             continue;
                         }
-                        // Plain by-value capture `[x]`. Lookup the
-                        // OUTER `x` directly — `cap_name`'s
-                        // `resolved_decl` was pinned at the closure's
-                        // own field (the lambda's body scope shadows
-                        // the outer name with the field), so we can't
-                        // rely on `lower_expr(cap_name)` here. Walk
-                        // the scope chain starting at the lambda's
-                        // enclosing scope and pick the first Variable
+                        // Plain by-value `[x]` or by-ref `[&x]`
+                        // capture. Lookup the OUTER `x` directly —
+                        // `cap_name`'s `resolved_decl` was pinned at
+                        // the closure's own field (the lambda's body
+                        // scope shadows the outer name with the
+                        // field), so we can't rely on
+                        // `lower_expr(cap_name)` here. Walk the scope
+                        // chain starting at the lambda's enclosing
+                        // scope and pick the first Variable
                         // declaration in our var_map.
-                        // Reference captures (`is_pack`) need a
-                        // place-binding; not handled here yet.
-                        if (!cap.is_pack && current_scope_) {
+                        if (current_scope_) {
                             Variable* outer_var = nullptr;
                             for (Scope* s = current_scope_; s != nullptr;
                                  s = s->parent) {
@@ -3320,6 +3351,45 @@ private:
                                 auto vr = make_node(IrKind::VarRef, n);
                                 vr->var_ref = outer_var;
                                 vr->type = outer_var->type;
+                                // By-ref capture (`[&x]`) — bind the
+                                // closure's reference field to the
+                                // outer variable's storage. `bind_ref`
+                                // takes the lvalue's address and types
+                                // it as the field's Reference type.
+                                if (cap.is_pack) {
+                                    TypePtr ref_t;
+                                    // The matching field's type lives
+                                    // on the IR Class. Find it by
+                                    // position — the i-th own-field
+                                    // matches the i-th non-`this`
+                                    // capture in order.
+                                    std::size_t target_field =
+                                        out->children.size();
+                                    std::size_t k = 0;
+                                    for (std::size_t i = 0;
+                                         i < cls->fields.size(); ++i) {
+                                        if (i < cls->field_origin.size()
+                                            && cls->field_origin[i]
+                                                 != cls) continue;
+                                        if (k == target_field) {
+                                            ref_t = cls->fields[i].type;
+                                            break;
+                                        }
+                                        ++k;
+                                    }
+                                    if (ref_t
+                                        && ref_t->kind
+                                             == TypeKind::Reference) {
+                                        out->children.push_back(
+                                            bind_ref(std::move(vr),
+                                                      ref_t, n));
+                                    } else {
+                                        out->children.push_back(
+                                            to_rvalue(std::move(vr)));
+                                    }
+                                    ++filled;
+                                    continue;
+                                }
                                 out->children.push_back(
                                     to_rvalue(std::move(vr)));
                                 ++filled;

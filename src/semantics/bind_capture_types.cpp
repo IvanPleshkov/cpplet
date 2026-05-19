@@ -196,17 +196,199 @@ struct BodyRewriter {
     }
 };
 
+// Collect bare NameRef texts referenced inside `n` that aren't
+// shadowed inside a nested LambdaExpr. Skips QualifiedName children
+// (those are explicit `Cls::member` paths), MemberAccess names (the
+// field-name slot), and CaptureList entries.
+void collect_body_names(const Node& n,
+                          std::vector<std::string_view>& out) {
+    if (n.kind == NodeKind::LambdaExpr) return;
+    if (n.kind == NodeKind::QualifiedName) return;
+    if (n.kind == NodeKind::CaptureList) return;
+    if (n.kind == NodeKind::MemberAccess) {
+        // Only collect from the receiver, not the field-name child.
+        if (!n.children.empty() && n.children[0]) {
+            collect_body_names(*n.children[0], out);
+        }
+        return;
+    }
+    if (n.kind == NodeKind::NameRef) {
+        out.push_back(n.text);
+        return;
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_body_names(*c, out);
+    }
+}
+
+// Find a Variable Declaration for `name` that lives in a Function
+// or Block scope walked up from `start`, stopping when we exit the
+// enclosing function. Returns null when the name resolves to a
+// class member, a global, or a name in the closure's own scope.
+const Declaration* find_outer_local(std::string_view name,
+                                      Scope* start) {
+    for (Scope* s = start; s != nullptr; s = s->parent) {
+        const auto* decls = s->find_direct(name);
+        if (decls) {
+            for (const Declaration* d : *decls) {
+                if (d->kind == DeclKind::Variable
+                    && (s->kind == ScopeKind::Function
+                         || s->kind == ScopeKind::Block)) {
+                    return d;
+                }
+                // Hit a non-Variable or a wrong-scope match — name
+                // is shadowed here, stop walking outward.
+                return nullptr;
+            }
+        }
+        // Stop at the next-enclosing function boundary so we don't
+        // leak through nested lambdas.
+        if (s->parent && s->kind == ScopeKind::Function
+            && s != start) return nullptr;
+    }
+    return nullptr;
+}
+
+// `[=]` / `[&]` default-capture expansion. Walks the lambda body to
+// find every outer local referenced, then synthesizes an explicit
+// `Capture` entry in the CaptureList AND a matching field VarDecl in
+// the closure's ClassBody. The new field also registers a
+// `Declaration` in the closure's class scope so subsequent body
+// lookups (resolve_overloads etc.) find the field rather than the
+// outer local. After expansion, the rest of `resolve_for_lambda`
+// processes the now-explicit captures uniformly.
+void expand_default_captures(Node& le, Node& classbody,
+                                Scope* class_scope,
+                                Scope* enclosing,
+                                SymbolTable& st) {
+    if (le.children.empty()) return;
+    Node& caps = *le.children[0];
+    if (caps.kind != NodeKind::CaptureList) return;
+    const bool by_value = (caps.punct_id == PunctuatorId::Assign);
+    const bool by_ref   = (caps.punct_id == PunctuatorId::Amp);
+    if (!by_value && !by_ref) return;
+
+    // The lambda's body sits as the last child of LambdaExpr.
+    const Node* body = le.children.back().get();
+    if (!body) return;
+
+    // Collect candidate names from the body.
+    std::vector<std::string_view> raw;
+    collect_body_names(*body, raw);
+
+    // Dedup + filter to outer locals. Skip names already explicitly
+    // captured, names that are also closure-class members, and names
+    // that resolve to a class member (those go through `[this]`).
+    std::unordered_set<std::string_view> already;
+    for (const auto& c : caps.children) {
+        if (!c) continue;
+        if (c->keyword_id == KeywordId::This) continue;
+        if (c->children.empty()) continue;
+        const Node& nm = *c->children[0];
+        if (nm.kind == NodeKind::NameRef) already.insert(nm.text);
+    }
+    if (class_scope) {
+        for (auto& [n, _] : class_scope->by_name) already.insert(n);
+    }
+
+    std::vector<std::string_view> to_capture;
+    std::unordered_set<std::string_view> seen;
+    for (auto nm : raw) {
+        if (already.count(nm)) continue;
+        if (!seen.insert(nm).second) continue;
+        const Declaration* outer = find_outer_local(nm, enclosing);
+        if (!outer) continue;
+        to_capture.push_back(nm);
+    }
+
+    if (to_capture.empty()) return;
+
+    // Locate the operator() FuncDef so we know where to insert the
+    // new field VarDecls — they must precede the operator() (which
+    // sits last in the closure body).
+    std::size_t insert_at = 0;
+    for (std::size_t i = 0; i < classbody.children.size(); ++i) {
+        if (classbody.children[i]
+            && classbody.children[i]->kind == NodeKind::VarDecl) {
+            insert_at = i + 1;
+        } else {
+            break;
+        }
+    }
+
+    for (auto nm : to_capture) {
+        // Synth Capture node for the LambdaExpr's CaptureList.
+        auto cap = std::make_unique<Node>();
+        cap->kind = NodeKind::Capture;
+        cap->is_pack = by_ref;
+        cap->start_loc = le.start_loc;
+        cap->end_loc = le.start_loc;
+        auto name_ref = std::make_unique<Node>();
+        name_ref->kind = NodeKind::NameRef;
+        name_ref->text = nm;
+        name_ref->start_loc = le.start_loc;
+        name_ref->end_loc = le.start_loc;
+        cap->children.push_back(std::move(name_ref));
+        caps.children.push_back(std::move(cap));
+
+        // Synth VarDecl field: (`(Ref?)auto, NameRef`).
+        auto auto_t = std::make_unique<Node>();
+        auto_t->kind = NodeKind::BuiltinType;
+        auto_t->keyword_id = KeywordId::Auto;
+        auto_t->start_loc = le.start_loc;
+        auto_t->end_loc = le.start_loc;
+        NodePtr type_slot;
+        if (by_ref) {
+            auto rt = std::make_unique<Node>();
+            rt->kind = NodeKind::ReferenceType;
+            rt->start_loc = le.start_loc;
+            rt->end_loc = le.start_loc;
+            rt->children.push_back(std::move(auto_t));
+            type_slot = std::move(rt);
+        } else {
+            type_slot = std::move(auto_t);
+        }
+        auto field_name = std::make_unique<Node>();
+        field_name->kind = NodeKind::NameRef;
+        field_name->text = nm;
+        field_name->start_loc = le.start_loc;
+        field_name->end_loc = le.start_loc;
+        auto vd = std::make_unique<Node>();
+        vd->kind = NodeKind::VarDecl;
+        vd->start_loc = le.start_loc;
+        vd->end_loc = le.start_loc;
+        vd->children.push_back(std::move(type_slot));
+        vd->children.push_back(std::move(field_name));
+
+        // Register a Declaration so closure-scope lookups for `nm`
+        // find the field before the outer local.
+        if (class_scope) {
+            st.make_declaration(nm, DeclKind::Variable, class_scope, vd.get());
+        }
+        classbody.children.insert(
+            classbody.children.begin() + insert_at, std::move(vd));
+        ++insert_at;
+    }
+}
+
 void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
                          SymbolTable& st) {
     if (le.text.empty()) return;
     if (le.children.empty()
         || le.children[0]->kind != NodeKind::CaptureList) return;
-    const Node& caps = *le.children[0];
 
     Node* closure = find_closure_class(root, le.text);
     if (!closure || closure->children.size() < 2) return;
     Node& classbody = *closure->children[1];
     if (classbody.kind != NodeKind::ClassBody) return;
+
+    // Resolve default-capture markers (`[=]`, `[&]`) into explicit
+    // capture entries + closure fields so the rest of the pass
+    // processes them uniformly.
+    Scope* class_scope = st.scope_for(closure);
+    expand_default_captures(le, classbody, class_scope, enclosing, st);
+
+    const Node& caps = *le.children[0];
 
     // Track whether `[this]` is in the capture list — only then is
     // body rewriting necessary, and the inner `__this` field exists.
