@@ -126,8 +126,15 @@ public:
                     case PunctuatorId::LogicalOr:
                     case PunctuatorId::Less:
                     case PunctuatorId::LessEqual:
-                    case PunctuatorId::Greater:
-                    case PunctuatorId::GreaterEqual:
+                    // `>` / `>=` are excluded: they double as the
+                    // template-id closing `>`, and brace-construct-expr
+                    // runs BEFORE `template-id-typed`. Accepting them
+                    // here misreads `Box<int> b{99};` as
+                    // `Box < int > (b{99})` — eating the variable name
+                    // as a prvalue functor. The legitimate
+                    // `a > T{...}` shape is rare and the parser still
+                    // folds it through binary-op once `T{...}` lands
+                    // via another iteration.
                     case PunctuatorId::Equal:
                     case PunctuatorId::NotEqual:
                     // `?` is fine — only the ternary uses it as a
@@ -136,6 +143,14 @@ public:
                     // (`enum class X : int { ... }`) which would
                     // otherwise be misread as a brace-init.
                     case PunctuatorId::Question:
+                    // Unary `!` / `-` / `+` / `~` — `!T{}(args)`
+                    // parses as `!((T{})(args))` per C++ precedence
+                    // (postfix call binds tighter than unary). Without
+                    // these introducers, `unary-prefix` fires first
+                    // on `! T` and grabs the TemplateId, leaving the
+                    // trailing `{}` / `(...)` chunks stranded.
+                    case PunctuatorId::LogicalNot:
+                    case PunctuatorId::Tilde:
                         ok_prev = true;
                         break;
                     default:

@@ -1670,6 +1670,24 @@ private:
                         return a.struct_of(cls.get());
                     }
                 }
+                // Default-arg fallback: `equal_to<>` style — the
+                // TemplateArgList is empty (or shorter than the
+                // primary's parameter list) but the template's
+                // parameters carry defaults. Try rebuilding the
+                // canonical name with those defaults filled in and
+                // re-search the registry. Matches the instance the
+                // batch instantiator created (it ran `build_mapping`
+                // which already fills defaults).
+                std::string canonical_with_defaults;
+                if (canonicalize_template_id_with_defaults(
+                        t, canonical_with_defaults)
+                    && canonical_with_defaults != canonical) {
+                    for (const auto& cls : module_->classes) {
+                        if (cls && cls->name == canonical_with_defaults) {
+                            return a.struct_of(cls.get());
+                        }
+                    }
+                }
                 return nullptr;
             }
             default:
@@ -1680,11 +1698,100 @@ private:
     // Build a canonical "Name<arg, arg, …>" string for a TemplateId
     // whose args have already been folded to literals (or NameRef
     // type-name leaves). Returns false on a shape we don't recognise.
+    // Locate the template Declaration backing a TemplateId's head.
+    // Returns the head Declaration's `template_decl_node` (the
+    // `TemplateDecl` AST node) when the head is resolved to a class
+    // template, or nullptr otherwise. Used by the default-arg-fill
+    // canonical path so `equal_to<>` can pick up the template's
+    // declared default(s) and match the instance the batch
+    // instantiator stored under the defaults-filled name.
+    const Node* template_decl_of_head(const Node& head) {
+        const Node* leaf = nullptr;
+        if (head.kind == NodeKind::NameRef) leaf = &head;
+        else if (head.kind == NodeKind::QualifiedName
+                 && !head.children.empty()
+                 && head.children.back()->kind == NodeKind::NameRef) {
+            leaf = head.children.back().get();
+        }
+        if (!leaf) return nullptr;
+        const Declaration* d = leaf->resolved_decl;
+        if (!d) return nullptr;
+        if (d->kind != DeclKind::Type) return nullptr;
+        return d->template_decl_node;
+    }
+
+    bool canonicalize_template_id_with_defaults(const Node& tid,
+                                                 std::string& out) {
+        if (tid.children.size() < 2) return false;
+        const Node* tdecl = template_decl_of_head(*tid.children[0]);
+        if (!tdecl) return false;
+        if (tdecl->kind != NodeKind::TemplateDecl
+            || tdecl->children.empty()) return false;
+        const Node& params = *tdecl->children[0];
+        if (params.kind != NodeKind::TemplateParamList) return false;
+        const Node& args = *tid.children[1];
+        if (args.kind != NodeKind::TemplateArgList) return false;
+        // Spell head first (re-using the leading branch of
+        // canonicalize_template_id so the qualified-vs-unqualified
+        // handling stays consistent).
+        const Node& head = *tid.children[0];
+        if (head.kind == NodeKind::NameRef) {
+            out.append(head.text.data(), head.text.size());
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty()
+                   && head.children.back()->kind == NodeKind::NameRef) {
+            const Node& leaf = *head.children.back();
+            out.append(leaf.text.data(), leaf.text.size());
+        } else {
+            return false;
+        }
+        out.push_back('<');
+        const std::size_t n_params = params.children.size();
+        const std::size_t n_args = args.children.size();
+        if (n_args > n_params) return false;
+        for (std::size_t i = 0; i < n_params; ++i) {
+            if (i > 0) out.append(", ");
+            const Node& p = *params.children[i];
+            if (i < n_args) {
+                if (!spell_arg(*args.children[i], out)) return false;
+            } else {
+                // Missing trailing arg — pull from the param's default.
+                // TemplateTypeParam layout: (NameRef, [default-type]?).
+                // TemplateNonTypeParam layout: (Type, NameRef,
+                // [default-expr]?).
+                const Node* default_node = nullptr;
+                if (p.kind == NodeKind::TemplateTypeParam
+                    && p.children.size() >= 2) {
+                    default_node = p.children[1].get();
+                } else if (p.kind == NodeKind::TemplateNonTypeParam
+                           && p.children.size() >= 3) {
+                    default_node = p.children[2].get();
+                }
+                if (!default_node) return false;
+                if (!spell_arg(*default_node, out)) return false;
+            }
+        }
+        out.push_back('>');
+        return true;
+    }
+
     bool canonicalize_template_id(const Node& tid, std::string& out) {
         if (tid.children.size() < 2) return false;
         const Node& head = *tid.children[0];
         if (head.kind == NodeKind::NameRef) {
             out.append(head.text.data(), head.text.size());
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty()
+                   && head.children.back()->kind == NodeKind::NameRef) {
+            // `std::less<int>` style. The instance registry mangles
+            // the canonical name without the namespace prefix
+            // (`less<int>`, not `std::less<int>`), so spell just the
+            // leaf for the type lookup. Qualified-vs-unqualified
+            // collision is rare because the instance's class_def is
+            // unique-per-template; if it bites later we can switch to
+            // a full qualified mangling.
+            const Node& leaf = *head.children.back();
+            out.append(leaf.text.data(), leaf.text.size());
         } else {
             return false;
         }
@@ -4020,6 +4127,60 @@ private:
                         return out;
                     }
                 }
+                // Callable-object dispatch: `cmp(args)` where `cmp` is a
+                // class-type variable carrying `operator()`. The
+                // semantic phase routed the call to that operator
+                // (resolved_decl points at a method of the primary
+                // template's class), but the IR Function for the
+                // operator only exists on the instantiated class
+                // — `fn_ast_to_ir_` keyed on the primary's AST misses
+                // it. Re-look up the receiver variable, find
+                // `operator()` on its CONCRETE class, and synthesise
+                // the implicit-`this` member call directly. Same
+                // shape the dedicated lambda lowering uses when
+                // `auto f = lambda; f(args);`.
+                if (callee.kind == NodeKind::NameRef && current_scope_) {
+                    Variable* recv_var = nullptr;
+                    for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
+                        const auto* decls = s->find_direct(callee.text);
+                        if (!decls) continue;
+                        for (Declaration* d : *decls) {
+                            if (d->kind != DeclKind::Variable) continue;
+                            auto it = var_map_.find(d);
+                            if (it != var_map_.end()) {
+                                recv_var = it->second;
+                                break;
+                            }
+                        }
+                        if (recv_var) break;
+                    }
+                    if (recv_var && recv_var->type
+                        && recv_var->type->kind == TypeKind::Struct
+                        && recv_var->type->class_def) {
+                        Class* cls = recv_var->type->class_def;
+                        bool ambiguous = false;
+                        Function* method = find_method(cls,
+                                                        std::string_view("operator()"),
+                                                        ambiguous,
+                                                        /*receiver_is_const=*/false);
+                        if (method) {
+                            auto var_ref = make_node(IrKind::VarRef, n);
+                            var_ref->var_ref = recv_var;
+                            var_ref->type = recv_var->type;
+                            auto this_addr = make_node(IrKind::UnaryOp, n);
+                            this_addr->un_op = UnOp::AddrOf;
+                            this_addr->type =
+                                module_->types.pointer_to(recv_var->type);
+                            this_addr->children.push_back(std::move(var_ref));
+                            auto out = make_node(IrKind::Call, n);
+                            out->callee = method;
+                            out->type = method->return_type;
+                            out->children.push_back(std::move(this_addr));
+                            lower_call_args(n, *out, /*this_arg=*/nullptr);
+                            return out;
+                        }
+                    }
+                }
                 // `T{args}` / `T(args)` brace-init or functional-cast
                 // prvalue: the callee names a class type, the args are
                 // either an `InitList` (from the `brace-construct-expr`
@@ -4044,6 +4205,49 @@ private:
                     }
                 }
                 return placeholder(n, "call target unresolved");
+            }
+            // Callable-object dispatch via NameRef-pinned method: the
+            // semantic phase resolved a primary class-template's
+            // `operator()` for `cmp(args)`. `fn_ast_to_ir_` keyed on
+            // the primary AST has nonetheless found the matching IR
+            // Function (e.g. an instantiated specialisation copied
+            // the primary's `ast_node` over). The receiver variable
+            // sits in scope under the same name as the callee; pull
+            // it back out and prepend the `this` pointer to the args.
+            if (target->owning_class && callee.kind == NodeKind::NameRef
+                && current_scope_) {
+                Variable* recv_var = nullptr;
+                for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
+                    const auto* decls = s->find_direct(callee.text);
+                    if (!decls) continue;
+                    for (Declaration* d : *decls) {
+                        if (d->kind != DeclKind::Variable) continue;
+                        auto it = var_map_.find(d);
+                        if (it != var_map_.end()) {
+                            recv_var = it->second;
+                            break;
+                        }
+                    }
+                    if (recv_var) break;
+                }
+                if (recv_var && recv_var->type
+                    && recv_var->type->kind == TypeKind::Struct
+                    && recv_var->type->class_def) {
+                    auto var_ref = make_node(IrKind::VarRef, n);
+                    var_ref->var_ref = recv_var;
+                    var_ref->type = recv_var->type;
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->type =
+                        module_->types.pointer_to(recv_var->type);
+                    this_addr->children.push_back(std::move(var_ref));
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = target;
+                    out->type = target->return_type;
+                    out->children.push_back(std::move(this_addr));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
             }
             auto out = make_node(IrKind::Call, n);
             out->callee = target;
@@ -4163,6 +4367,40 @@ private:
             out->children.push_back(std::move(addr));
             lower_call_args(n, *out, /*this_arg already added*/ nullptr);
             return out;
+        }
+
+        // Prvalue-callable dispatch: `T{args}(call-args)` /
+        // `make_obj()(call-args)` where the callee is a CallExpr
+        // producing a class-typed prvalue with `operator()`. Lower
+        // the inner CallExpr (yields the prvalue), materialise it
+        // to a temp so it has addressable storage, then synthesise
+        // the implicit-`this` member call against the temp.
+        if (callee.kind == NodeKind::CallExpr) {
+            IrNodePtr recv_ir = lower_expr(callee);
+            if (recv_ir && recv_ir->type
+                && recv_ir->type->kind == TypeKind::Struct
+                && recv_ir->type->class_def) {
+                Class* cls = recv_ir->type->class_def;
+                bool ambiguous = false;
+                Function* method = find_method(cls,
+                                                std::string_view("operator()"),
+                                                ambiguous,
+                                                /*receiver_is_const=*/false);
+                if (method) {
+                    recv_ir = materialize_if_class_prvalue(std::move(recv_ir), n);
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->type =
+                        module_->types.pointer_to(recv_ir->type);
+                    this_addr->children.push_back(std::move(recv_ir));
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = method;
+                    out->type = method->return_type;
+                    out->children.push_back(std::move(this_addr));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
+            }
         }
 
         return placeholder(n, "call callee shape not yet lowered");

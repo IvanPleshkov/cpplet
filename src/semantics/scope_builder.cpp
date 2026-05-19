@@ -892,6 +892,14 @@ void register_specialization_body(SymbolTable& st, const Node& wrapped,
     } else if (wrapped.kind == NodeKind::ClassDecl) {
         Scope* class_scope = st.make_scope(ScopeKind::Class, parent, &wrapped);
         spec->introduced_scope = class_scope;
+        // Specialisation class scopes need `owning_decl` set too so
+        // round-trip Scope ↔ Declaration is uniform with the primary
+        // template's class scope. Member-template canonicalisation
+        // (see `materialize_one` in instantiate.cpp) uses this back-
+        // pointer to derive the enclosing-class prefix for member-
+        // template instances (`A<void>::operator()<int, int>` vs.
+        // `B<void>::operator()<int, int>`).
+        class_scope->owning_decl = spec;
         st.bind_node_scope(&wrapped, class_scope);
         for (const auto& c : wrapped.children) {
             if (c->kind == NodeKind::ClassBody) {

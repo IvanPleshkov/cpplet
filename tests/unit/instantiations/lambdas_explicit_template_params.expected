@@ -43,16 +43,16 @@
             (ReturnStmt
               (NameRef a)))))
       (ReturnStmt
-        (CallExpr -> operator()<int>@9:17
-          (NameRef same -> operator()<int>@9:17)
+        (CallExpr -> __lambda_0::operator()<int>@9:17
+          (NameRef same -> __lambda_0::operator()<int>@9:17)
           (ArgList
             (IntegerLit 1)
             (IntegerLit 2)))))))
 
-== Instance: operator()<int> ==
+== Instance: __lambda_0::operator()<int> ==
 (FuncDef
   (BuiltinType int)
-  (NameRef operator()<int>)
+  (NameRef __lambda_0::operator()<int>)
   (ParamList
     (ParamDecl
       (BuiltinType int)

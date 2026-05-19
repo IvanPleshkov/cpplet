@@ -1041,6 +1041,21 @@ int Compiler::dump_tree_ir() {
     t("resolve_auto_types#chain", [&] { resolve_auto_types(st, *root); });
     t("resolve_overloads#chain2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
     t("resolve_auto_types#chain2", [&] { resolve_auto_types(st, *root); });
+    // Second eager instantiation pass — see execute() for rationale.
+    // The C3 picker's on-demand path may have produced function
+    // instances whose substituted bodies mention non-dependent class
+    // templates (`LessTmpl<int> cmp;`). Re-running `instantiate_all`
+    // picks those up via the registry's unscanned-instance queue,
+    // and a follow-up `resolve_overloads` settles any new call
+    // sites that need the freshly-materialised class's methods.
+    t("instantiate_all#chain", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+    t("mark_dependent_names#chain", [&] { mark_dependent_names(st, *root); });
+    t("fold_intrinsics#chain", [&] {
+        semantics::fold_intrinsics(*root, st, input_path_,
+                                    &registry, &diagnostics_);
+    });
+    t("resolve_overloads#chain3", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
+    t("resolve_auto_types#chain3", [&] { resolve_auto_types(st, *root); });
     t("resolve_coroutine_promise_types", [&] { resolve_coroutine_promise_types(st, *root, diagnostics_); });
     t("lower_coroutines", [&] { lower_coroutines(st, *root, diagnostics_); });
     t("resolve_auto_types#coro", [&] { resolve_auto_types(st, *root); });
@@ -1192,6 +1207,20 @@ int Compiler::execute() {
     //   3.  operator!= dispatch on __it / __end      // cycle 3
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
+    resolve_overloads(st, registry, diagnostics_, *root);
+    resolve_auto_types(st, *root);
+    // Second eager instantiation pass — the C3 picker's on-demand
+    // path created function instances (`wrap<int>`) whose substituted
+    // bodies may still mention non-dependent class templates
+    // (`LessTmpl<int> cmp;`). Re-run `instantiate_all` so those
+    // class instances materialise; follow with one more
+    // `resolve_overloads` cycle so call sites that need the freshly-
+    // materialised class's methods can pick them up.
+    instantiate_all(st, registry, diagnostics_, *root,
+                    max_instantiation_depth_);
+    mark_dependent_names(st, *root);
+    semantics::fold_intrinsics(*root, st, input_path_,
+                                &registry, &diagnostics_);
     resolve_overloads(st, registry, diagnostics_, *root);
     resolve_auto_types(st, *root);
     resolve_coroutine_promise_types(st, *root, diagnostics_);

@@ -76,8 +76,8 @@
       (VarDecl
         (BuiltinType int)
         (NameRef b)
-        (CallExpr -> operator()<int>@11:14
-          (NameRef g -> operator()<int>@11:14)
+        (CallExpr -> __lambda_1::operator()<int>@11:14
+          (NameRef g -> __lambda_1::operator()<int>@11:14)
           (ArgList
             (IntegerLit 3))))
       (ReturnStmt
@@ -85,10 +85,10 @@
           (NameRef a -> a@5:5)
           (NameRef b -> b@12:5))))))
 
-== Instance: operator()<int> ==
+== Instance: __lambda_1::operator()<int> ==
 (FuncDef
   (BuiltinType auto)
-  (NameRef operator()<int>)
+  (NameRef __lambda_1::operator()<int>)
   (ParamList
     (ParamDecl
       (BuiltinType int)

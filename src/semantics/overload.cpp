@@ -8,6 +8,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
@@ -1300,16 +1301,155 @@ void resolve_callee(SymbolTable& st,
                    && !t->children.empty()) {
                 t = t->children[0].get();
             }
-            if (!t || t->kind != NodeKind::NameRef) continue;
+            if (!t) continue;
+            // The type slot may be a bare `NameRef` (`Less cmp`) OR a
+            // class-template instance `TemplateId(Cls, args)` (`Less
+            // <int> cmp` or a deduced `Less<T>` inside a function
+            // template body). For TemplateId, treat its head NameRef
+            // as the class-name to look up; the class's
+            // `introduced_scope` reaches the (template-defined)
+            // `operator()` via `find_direct` the same way the bare
+            // NameRef path does.
+            // Build the lookup path. For a bare NameRef or
+            // TemplateId(NameRef, …) the path is just the leaf. For
+            // a QualifiedName head (`std::less<int>` style) the path
+            // walks the full namespace chain so the lookup actually
+            // finds the template in `std::` instead of failing
+            // unqualified inside `main`. The QualifiedName's
+            // resolved_decl pin is already populated by
+            // `mark_dependent_names`, but lookup wants the path
+            // re-walked through scope so that explicit / partial
+            // specs in the namespace surface too.
+            std::vector<std::string_view> tpath;
+            if (t->kind == NodeKind::NameRef) {
+                tpath.push_back(t->text);
+            } else if (t->kind == NodeKind::TemplateId
+                       && !t->children.empty()) {
+                const Node& tid_head = *t->children[0];
+                if (tid_head.kind == NodeKind::NameRef) {
+                    tpath.push_back(tid_head.text);
+                } else if (tid_head.kind == NodeKind::QualifiedName) {
+                    for (const auto& c : tid_head.children) {
+                        if (c && c->kind == NodeKind::NameRef) {
+                            tpath.push_back(c->text);
+                        }
+                    }
+                }
+            } else if (t->kind == NodeKind::QualifiedName) {
+                for (const auto& c : t->children) {
+                    if (c && c->kind == NodeKind::NameRef) {
+                        tpath.push_back(c->text);
+                    }
+                }
+            }
+            if (tpath.empty()) continue;
             LookupRequest tr;
-            tr.path = {t->text};
+            tr.path = tpath;
             tr.from_scope = scope;
             tr.kind = LookupKind::Ordinary;
             LookupResult tres = lookup(st, tr);
-            if (tres.candidates.size() != 1) continue;
-            const Declaration* cls = tres.candidates.front();
-            if (cls->kind != DeclKind::Type || !cls->introduced_scope) continue;
-            const auto* hit = cls->introduced_scope->find_direct(
+            // Class-template name lookups can surface both the primary
+            // template Declaration and one or more specialisations
+            // (`std::less` + `std::less<void>` etc.) — they share the
+            // bare name. Walk the candidate list and pick the first
+            // `DeclKind::Type` whose `introduced_scope` reaches
+            // `operator()` via the class-scope drill below. For the
+            // common case of "primary defines the methods, specialisations
+            // override behaviour with their own bodies", picking the
+            // primary is fine — `lower_call_expr`'s subsequent
+            // `find_method` on the variable's concrete IR class is the
+            // ground truth for which body actually runs.
+            const Declaration* cls = nullptr;
+            // Prefer the primary template (or only Type) over an
+            // explicit specialisation so the `select_specialization`
+            // call below sees the canonical template Declaration.
+            // Explicit-spec lookup will route to the right body via
+            // its own match.
+            for (const Declaration* cand : tres.candidates) {
+                if (cand->kind != DeclKind::Type) continue;
+                if (!cand->introduced_scope) continue;
+                if (cand->is_specialization) continue;
+                cls = cand;
+                break;
+            }
+            if (!cls) {
+                for (const Declaration* cand : tres.candidates) {
+                    if (cand->kind == DeclKind::Type && cand->introduced_scope) {
+                        cls = cand;
+                        break;
+                    }
+                }
+            }
+            if (!cls) continue;
+
+            // Specialisation-aware class-scope selection. When the
+            // variable's type is a `TemplateId(Tmpl, <args>)` (or
+            // `<>` defaulted), and `Tmpl` has explicit / partial
+            // specialisations, prefer the spec whose pattern matches
+            // the requested args — its body owns the operator()
+            // shape the user actually wrote (e.g.
+            // `equal_to<void>` has a template operator(),
+            // `equal_to<T>` for `T != void` has a plain
+            // `operator()(const T&, const T&)`). Falls back to the
+            // primary's scope when no spec matches.
+            const Declaration* class_decl = cls;
+            if (t->kind == NodeKind::TemplateId
+                && t->children.size() >= 2
+                && t->children[1]->kind == NodeKind::TemplateArgList
+                && cls->is_template
+                && cls->template_decl_node) {
+                // Build the requested args list, filling trailing
+                // defaults from the primary template's parameter list.
+                // Mirrors what `build_mapping` does at instantiation
+                // time so the lookup matches the spec the
+                // instantiator picked.
+                std::vector<const Node*> requested;
+                const Node& args = *t->children[1];
+                for (const auto& c : args.children) {
+                    if (c) requested.push_back(c.get());
+                }
+                const Node& tdecl = *cls->template_decl_node;
+                if (tdecl.kind == NodeKind::TemplateDecl
+                    && !tdecl.children.empty()) {
+                    const Node& params = *tdecl.children[0];
+                    if (params.kind == NodeKind::TemplateParamList) {
+                        for (std::size_t k = requested.size();
+                             k < params.children.size(); ++k) {
+                            const Node& p = *params.children[k];
+                            const Node* defv = nullptr;
+                            if (p.kind == NodeKind::TemplateTypeParam
+                                && p.children.size() >= 2) {
+                                defv = p.children[1].get();
+                            } else if (p.kind == NodeKind::TemplateNonTypeParam
+                                       && p.children.size() >= 3) {
+                                defv = p.children[2].get();
+                            }
+                            if (!defv) break;
+                            requested.push_back(defv);
+                        }
+                    }
+                }
+                SpecMatch sm = select_specialization(st, *cls, requested);
+                if (sm.spec && sm.spec->introduced_scope) {
+                    class_decl = sm.spec;
+                }
+            }
+
+            // Locate the Class scope. For a non-template class
+            // `introduced_scope` IS the Class scope directly. For a
+            // class template it's the wrapping `TemplateParams` scope
+            // — drill in to find the inner Class scope so the per-
+            // class `operator()` is reachable via `find_direct`.
+            const Scope* class_scope = class_decl->introduced_scope;
+            if (class_scope->kind != ScopeKind::Class) {
+                for (Scope* child : class_scope->children) {
+                    if (child && child->kind == ScopeKind::Class) {
+                        class_scope = child;
+                        break;
+                    }
+                }
+            }
+            const auto* hit = class_scope->find_direct(
                 std::string_view("operator()"));
             if (!hit) continue;
             for (Declaration* op : *hit) {

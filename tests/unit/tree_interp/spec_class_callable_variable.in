@@ -1,0 +1,111 @@
+// Callable-class-variable dispatch through an explicit specialisation
+// — `equal_to<> eq{}; eq(a, b);` style, where `equal_to<>` defaults
+// to `equal_to<void>` and the SPECIALISATION carries a different
+// `operator()` shape than the primary.
+//
+// Closes three coupled gaps that all show up together when the user
+// writes `std::equal_to<> eq{};`:
+//
+//   * `resolve_callee` looked up the variable's type-head as a single
+//     unqualified path. `std::equal_to<>` then failed to find the
+//     template in `main`'s scope because `equal_to` only lives in
+//     namespace `std`. Now the head's `QualifiedName` chain is
+//     walked verbatim so the lookup actually reaches the namespace.
+//
+//   * The candidate set surfaces both the primary (`equal_to`) and
+//     any explicit specialisations (`equal_to<void>`); we now prefer
+//     the primary template (`is_specialization == false`) and then
+//     run `select_specialization` against the variable's
+//     defaults-filled template-arg list to pick the spec whose
+//     pattern actually matches the request. The picked spec's
+//     `introduced_scope` is used for `operator()` lookup — without
+//     this the dispatch always read the primary's
+//     `operator()(const T&, const T&)` body, which is malformed for
+//     `T = void`.
+//
+//   * Default-template-arg fill at this stage mirrors what
+//     `build_mapping` does at instantiation time: trailing template
+//     parameters with declared defaults contribute their default
+//     into the requested-args list so `equal_to<>` becomes
+//     `equal_to<void>` for the spec-matcher.
+
+// Primary template with a different operator() shape per
+// specialisation — mirrors std::equal_to's primary-vs-`<void>` split.
+template<class T = void>
+struct eq_t {
+    constexpr bool operator()(const T& a, const T& b) const {
+        return a == b;
+    }
+};
+
+// Specialisation for `eq_t<void>` — the spec's operator() takes
+// arbitrary type pairs, just like `std::equal_to<void>` does.
+template<>
+struct eq_t<void> {
+    template<class A, class B>
+    constexpr bool operator()(const A& a, const B& b) const {
+        return a == b;
+    }
+};
+
+// Primary-shape call: `eq_t<int> eq{}; eq(a, b);` picks the primary's
+// operator() — no spec match needed.
+constexpr int via_primary(int a, int b) {
+    constexpr eq_t<int> eq{};
+    return eq(a, b) ? 1 : 0;
+}
+static_assert(via_primary(5, 5) == 1);
+static_assert(via_primary(5, 6) == 0);
+
+// Defaulted-template-arg call: `eq_t<> eq{}; eq(a, b);` defaults to
+// `eq_t<void>` and the dispatch must reach the specialisation's
+// scope for the template `operator()<A, B>`. Without the
+// `select_specialization` step, the lookup landed on the primary's
+// (malformed-for-void) operator() and the call placeholder'd out.
+constexpr int via_spec(int a, int b) {
+    constexpr eq_t<> eq{};
+    return eq(a, b) ? 1 : 0;
+}
+static_assert(via_spec(5, 5) == 1);
+static_assert(via_spec(5, 6) == 0);
+
+// Namespaced form — exercises the QualifiedName-walking lookup path.
+namespace ns {
+    template<class T = void>
+    struct probe {
+        constexpr bool operator()(const T& a, const T& b) const {
+            return a < b;
+        }
+    };
+    template<>
+    struct probe<void> {
+        template<class A, class B>
+        constexpr bool operator()(const A& a, const B& b) const {
+            return a < b;
+        }
+    };
+}
+
+constexpr int via_ns(int a, int b) {
+    ns::probe<> p{};
+    return p(a, b) ? 1 : 0;
+}
+static_assert(via_ns(1, 2) == 1);
+static_assert(via_ns(7, 3) == 0);
+
+// Two unrelated classes (`eq_t<void>` from earlier + this namespaced
+// `probe<void>`) both define a `template<class A, class B>
+// operator()(...)`. Before the member-template canonical-name fix,
+// the picker's `instantiate_on_demand` would emit ONE
+// `operator()<int, int>` Function in the instance registry and
+// share it across both call sites — meaning `p(7, 3)` could end up
+// running `eq_t`'s `a == b` body instead of `probe`'s `a < b`. Now
+// the canonical name carries the enclosing class
+// (`eq_t::operator()<int, int>` vs `probe::operator()<int, int>`)
+// so each call lowers to its own Function. Re-using the eq_t/probe
+// definitions above keeps the test honest: both spec bodies are
+// in scope simultaneously.
+static_assert(via_spec(5, 5) == 1);     // eq_t spec — a == b
+static_assert(via_ns(2, 1) == 0);       // probe spec — 2 < 1 is false
+
+int main() { return 0; }

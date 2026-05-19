@@ -1,0 +1,97 @@
+// Eager instantiation of class templates referenced inside function-
+// template bodies. cpplet's `instantiate_all` pass batched up the
+// initial set of explicit-`TemplateId` requests and ran a worklist
+// loop, scanning each materialised body for nested non-dependent
+// TemplateIds. But function instances created LATER by the C3
+// picker's `instantiate_on_demand` path (e.g. `wrap(1, 2)` deducing
+// `T = int` for `template<class T> wrap(T, T)`) never re-entered
+// that scan — their substituted bodies might mention
+// `LessTmpl<int> cmp;`, but no one ever materialised the `LessTmpl
+// <int>` class, so `lower_var_decl` couldn't resolve `cmp`'s type.
+//
+// Two coupled fixes:
+//
+//   * `instantiate_all` now, at entry, seeds its worklist with any
+//     instance in the registry whose body hasn't yet been scanned
+//     (`scan_done == false`). On a subsequent batch pass, the
+//     scan finds nested `TemplateId(LessTmpl, int)` references in
+//     instance bodies and queues `LessTmpl<int>` for materialisation.
+//
+//   * `compiler.cpp` (`execute` / `dump_tree_ir`) inserts a second
+//     `instantiate_all` + `resolve_overloads` cycle after the main
+//     resolve chain. This is the trigger that activates the new
+//     registry-scan: by this point on-demand has produced
+//     `wrap<int>` and the second pass picks up `LessTmpl<int>`.
+//
+//   * `brace-construct-expr` no longer accepts a leading `>` as an
+//     expression-position introducer. The rule used to accept all
+//     binary-op punctuators (including `>` and `>=`) but that
+//     misread `Tmpl<int> name {init};` as
+//     `Tmpl < int > (name{init})` — eating the variable name as a
+//     prvalue functor before `template-id-typed` could see the
+//     surrounding `<…>` as a template-arg list. The legitimate
+//     `a > T{...}` shape still parses via a subsequent iteration
+//     once the inner `T{...}` lands.
+
+template<class T> struct Box {
+    T val;
+    constexpr T get() const { return val; }
+};
+
+// Function template that uses a class-template instance in its body.
+template<class T>
+constexpr T unwrap(T seed) {
+    Box<T> b{seed};
+    return b.get();
+}
+
+static_assert(unwrap(42) == 42);
+static_assert(unwrap<int>(7) == 7);
+
+// Function template using a templated functor through a variable.
+template<class T>
+struct LessTmpl {
+    constexpr bool operator()(T a, T b) const { return a < b; }
+};
+
+template<class T>
+constexpr bool less_than(T a, T b) {
+    LessTmpl<T> cmp;
+    return cmp(a, b);
+}
+
+static_assert(less_than(1, 2));
+static_assert(!less_than(5, 5));
+static_assert(less_than(3, 100));
+
+// Chain: function template that uses a class-template-instance
+// member function multiple levels down.
+template<class T>
+struct Wrapper {
+    T inner;
+    constexpr T fetch() const { return inner; }
+    constexpr T plus(T x) const { return inner + x; }
+};
+
+template<class T>
+constexpr T compute(T seed, T delta) {
+    Wrapper<T> w{seed};
+    return w.plus(delta);
+}
+
+static_assert(compute(10, 5) == 15);
+static_assert(compute<int>(100, 23) == 123);
+
+// Mixed: explicit-template-args plus a non-defaulted class-template
+// instance referenced inside the body. Exercises that
+// `instantiate_all` picks up `Wrapper<int>` even when `wrap_call`
+// was instantiated only via on-demand from a deduced call.
+template<class T>
+constexpr T from_wrapper(T seed) {
+    Wrapper<T> w{seed * 2};
+    return w.fetch();
+}
+
+static_assert(from_wrapper(11) == 22);
+
+int main() { return 0; }

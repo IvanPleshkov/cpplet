@@ -419,6 +419,33 @@ Instance* materialize_one(const Node& template_decl,
     if (!synth) return nullptr;
     std::string canonical;
     spell(*synth, canonical);
+    // Member-template canonicalisation: when this template_decl is a
+    // class-member function template (e.g. `template<class T, class U>
+    // operator()(T&&, U&&)` inside `equal_to<void>`), prefix the
+    // canonical name with the enclosing class's spelling. Without this,
+    // two unrelated classes' same-named member templates (e.g.
+    // `A<void>::operator()<int, int>` and `B<void>::operator()<int,
+    // int>`) collide in the registry under `operator()<int, int>` and
+    // every call after the first reuses whichever instance won the
+    // race. We resolve the enclosing class via the template's primary
+    // Declaration's `owning_scope`'s `owning_decl`, which carries the
+    // class's already-mangled canonical name (`equal_to<void>`,
+    // `Box<int>`, …).
+    if (Declaration* func_decl = st.primary_for_template_decl(&template_decl)) {
+        if (func_decl->owning_scope
+            && func_decl->owning_scope->kind == ScopeKind::Class
+            && func_decl->owning_scope->owning_decl) {
+            const Declaration* cls_decl = func_decl->owning_scope->owning_decl;
+            if (!cls_decl->name.empty()) {
+                std::string prefixed;
+                prefixed.reserve(cls_decl->name.size() + 2 + canonical.size());
+                prefixed.append(cls_decl->name.data(), cls_decl->name.size());
+                prefixed.append("::");
+                prefixed.append(canonical);
+                canonical = std::move(prefixed);
+            }
+        }
+    }
     if (Instance* existing = const_cast<Instance*>(registry.find(canonical))) {
         return existing;
     }
@@ -699,6 +726,25 @@ int instantiate_all(SymbolTable& st,
     // uniformly (an earlier batch-pass version pre-picked one template
     // by name and hid the rest from the picker).
     scan_for_requests(root, templates, /*depth=*/1, queue);
+
+    // Pick up instances created previously (e.g. by the C3 picker
+    // through `instantiate_on_demand` during a prior
+    // `resolve_overloads` cycle) whose substituted bodies haven't yet
+    // been scanned for nested explicit TemplateIds. Without this an
+    // instance like `wrap<int>` — created on-demand from a call
+    // `wrap(1, 2)` — would never trigger materialisation of nested
+    // class-template references such as `LessTmpl<int>` in the body,
+    // leaving the IR's class lookup unable to resolve the variable's
+    // type. Scanning here is idempotent: the `scan_done` flag prevents
+    // a second pass on the same instance.
+    for (const auto& inst : registry.entries()) {
+        if (!inst || inst->pruned || inst->scan_done || !inst->tree) {
+            continue;
+        }
+        inst->scan_done = true;
+        scan_for_requests(*inst->tree, templates,
+                          inst->depth + 1, queue);
+    }
 
     int created = 0;
     while (!queue.empty()) {

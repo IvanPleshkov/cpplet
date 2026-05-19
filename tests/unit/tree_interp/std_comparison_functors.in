@@ -1,0 +1,77 @@
+// Comparison functor prvalue calls — `std::less<int>{}(1, 2)` style.
+// Closes three coupled gaps that together unlock the
+// `std::less` / `greater` / `equal_to` / `not_equal_to` / `less_equal`
+// / `greater_equal` family (and any equivalent user-defined functor):
+//
+//   * `lower_type` for `TemplateId(QualifiedName(std, less),
+//     TemplateArgList(int))` failed because `canonicalize_template_id`
+//     only spelled `NameRef` heads. The instance registry mangles
+//     instances under the unqualified leaf (`less<int>`, not
+//     `std::less<int>`), so we now drill to the leaf name when the
+//     head is a QualifiedName and re-search the registry with the
+//     resulting canonical form.
+//
+//   * Default-template-arg fallback at type-lookup time: `equal_to<>
+//     eq{};` writes a TemplateId with an empty TemplateArgList. The
+//     batch instantiator builds the instance under
+//     `equal_to<void>` (defaults filled by `build_mapping`), but the
+//     bare canonical form `equal_to<>` doesn't match. We re-search
+//     with a defaults-filled spelling derived from the template's
+//     declared parameter defaults.
+//
+//   * `brace-construct-expr` now accepts a leading `!` (LogicalNot)
+//     and `~` (Tilde) as expression-position introducers. Without
+//     this `unary-prefix` (lower priority) used to fire on
+//     `! Tmpl<args>` ahead of brace-construct-expr / func-call,
+//     leaving the trailing `{}` and `(...)` chunks stranded as
+//     siblings of an already-folded `UnaryOp(!, TemplateId)`. The
+//     well-formed parse is `!((T{})(args))` per C++ precedence
+//     (postfix call binds tighter than unary).
+
+// User-defined matching functor families — same shape as the std ones
+// but local so the test is self-contained.
+template<class T = void> struct less {
+    constexpr bool operator()(const T& a, const T& b) const { return a < b; }
+};
+template<class T = void> struct greater {
+    constexpr bool operator()(const T& a, const T& b) const { return a > b; }
+};
+template<class T = void> struct equal_to {
+    constexpr bool operator()(const T& a, const T& b) const { return a == b; }
+};
+
+namespace ns {
+    template<class T> struct neq {
+        constexpr bool operator()(const T& a, const T& b) const { return a != b; }
+    };
+}
+
+// Direct prvalue calls — closes "call callee shape not yet lowered"
+// for `T<int>{}(args)` shape.
+static_assert(less<int>{}(1, 2));
+static_assert(!less<int>{}(5, 3));
+static_assert(greater<int>{}(7, 4));
+static_assert(equal_to<int>{}(5, 5));
+static_assert(!equal_to<int>{}(5, 6));
+
+// Negated prvalue call — exercises the unary-`!` brace-construct-expr
+// prev-check fix. Used to parse as `(!T) Block(args)` with a stranded
+// brace-init.
+static_assert(!less<int>{}(9, 9));
+static_assert(!greater<int>{}(2, 3));
+
+// Qualified-name head — needs the canonical drill to strip the `ns::`
+// prefix and match `neq<int>` in the registry.
+static_assert(ns::neq<int>{}(3, 4));
+static_assert(!ns::neq<int>{}(7, 7));
+
+// Constexpr local variable holding a functor instance, called via the
+// existing callable-object dispatch. Picks up the second-pass
+// instantiation that materialises `less<int>` from the registry.
+constexpr int run_local() {
+    constexpr less<int> cmp{};
+    return cmp(1, 2) ? 1 : 0;
+}
+static_assert(run_local() == 1);
+
+int main() { return 0; }

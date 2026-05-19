@@ -7026,17 +7026,18 @@
               (CtorDecl
                 (NameRef in_place_type_t)
                 (ParamList))))))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (ExprStmt
-        (BinaryOp >
-          (BinaryOp <
-            (NameRef in_place_type_t)
-            (NameRef T))
-          (CallExpr
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (DeclModifierList
+          (TokenKw inline)
+          (TokenKw constexpr)
+          (VarDecl
+            (TemplateId
+              (NameRef in_place_type_t)
+              (TemplateArgList
+                (NameRef T)))
             (NameRef in_place_type)
             (InitList))))
       (TemplateDecl
@@ -7052,18 +7053,19 @@
               (CtorDecl
                 (NameRef in_place_index_t)
                 (ParamList))))))
-      (TemplateParamList
-        (TemplateNonTypeParam
-          (NameRef size_t)
-          (NameRef I)))
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (ExprStmt
-        (BinaryOp >
-          (BinaryOp <
-            (NameRef in_place_index_t)
-            (NameRef I))
-          (CallExpr
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef I)))
+        (DeclModifierList
+          (TokenKw inline)
+          (TokenKw constexpr)
+          (VarDecl
+            (TemplateId
+              (NameRef in_place_index_t)
+              (TemplateArgList
+                (NameRef I)))
             (NameRef in_place_index)
             (InitList))))
       (ClassDecl struct

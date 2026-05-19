@@ -1,0 +1,68 @@
+// "Callable-object dispatch": `cmp(args)` where `cmp` is a variable
+// of class type carrying `operator()`. Three independent paths into
+// the same idiom — closure-class lambdas, hand-written functor types,
+// and the prvalue form `Functor{}(args)` — share the requirement that
+// the call site has to synthesise an implicit `this` pointer pointing
+// at the (real or temporary) receiver storage.
+//
+// Gaps closed:
+//   * `resolve_callee` already routed `cmp(args)` through the class's
+//     `operator()` for lambdas. Extended it to also accept a
+//     `TemplateId(Cls, args)` type slot — needed when the variable's
+//     type is a class-template instance (`Less<int> cmp;`). The
+//     dispatch drills from the template's `introduced_scope`
+//     (TemplateParams) into the inner Class scope so `find_direct
+//     ("operator()")` reaches the method.
+//
+//   * `lower_call_expr` for `NameRef` callees with `target->owning_
+//     class` set now re-looks up the receiver variable in the
+//     current scope chain and prepends `&recv` as the IR Call's
+//     first child. Without this the IR Call had only the explicit
+//     args; the interpreter bound `this` to `args[0]` (an int!) and
+//     subsequent field accesses returned junk.
+//
+//   * Prvalue-callable: `T{args}(call-args)` lowers the inner
+//     `CallExpr(T, InitList)` to a class-typed prvalue, materialises
+//     it into a temp local, then synthesises the implicit-`this`
+//     member call against the temp. The fallthrough `"call callee
+//     shape not yet lowered"` placeholder no longer fires.
+
+struct LessFix {
+    constexpr bool operator()(int a, int b) const { return a < b; }
+};
+
+// Local variable callable.
+constexpr int run(int a, int b) {
+    LessFix cmp;
+    return cmp(a, b) ? 100 + a : 200 + b;
+}
+static_assert(run(1, 2) == 101);
+static_assert(run(5, 3) == 203);
+
+// Direct prvalue-functor call: `LessFix{}(a, b)`.
+static_assert(LessFix{}(3, 4));
+static_assert(!LessFix{}(5, 5));
+
+// Mixed: prvalue receiver with multiple args, used inside a wrapper.
+struct Add {
+    constexpr int operator()(int a, int b) const { return a + b; }
+    constexpr int operator()(int a, int b, int c) const { return a + b + c; }
+};
+
+static_assert(Add{}(7, 8) == 15);
+static_assert(Add{}(1, 2, 3) == 6);
+
+// Multi-step: build a wrapper using a member functor variable, then
+// call it twice. The functor's storage outlives the calls.
+struct Mul {
+    int factor;
+    constexpr int operator()(int x) const { return factor * x; }
+};
+
+constexpr int compute(int seed) {
+    Mul times3{3};
+    return times3(seed) + times3(seed + 1);
+}
+static_assert(compute(4) == 12 + 15);   // 3*4 + 3*5 = 27
+
+int main() { return 0; }
