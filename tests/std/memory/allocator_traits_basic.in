@@ -1,0 +1,26 @@
+// Probe `std::allocator_traits<std::allocator<int>>`'s static member
+// surface. Each `traits::X(...)` call exercises one of the C++23
+// methods: `allocate(a, n)`, `allocate(a, n, hint)`,
+// `deallocate(a, p, n)`. The hint-taking overload SFINAE-picks via
+// `__detail::__has_allocate_hint<Alloc>` — `std::allocator` doesn't
+// define `allocate(n, hint)` so the if-constexpr falls through to
+// the single-arg `a.allocate(n)`; the hint is ignored without UB.
+
+#include <iostream>
+#include <memory>
+
+int main() {
+    std::allocator<int> a;
+
+    int* p1 = std::allocator_traits<std::allocator<int>>::allocate(a, 3);
+    p1[0] = 11; p1[1] = 22; p1[2] = 33;
+    std::cout << p1[0] << " " << p1[1] << " " << p1[2] << "\n";
+    std::allocator_traits<std::allocator<int>>::deallocate(a, p1, 3);
+
+    int* p2 = std::allocator_traits<std::allocator<int>>::allocate(a, 2, nullptr);
+    p2[0] = 7; p2[1] = 9;
+    std::cout << p2[0] << " " << p2[1] << "\n";
+    std::allocator_traits<std::allocator<int>>::deallocate(a, p2, 2);
+
+    return 0;
+}

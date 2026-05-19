@@ -1042,7 +1042,16 @@ int Compiler::dump_tree_ir() {
     // `__is_integral(char)` and can fold. mark_dependent_names#post
     // refreshes `is_dependent` flags for the substituted subtrees so
     // the intrinsic bail-out doesn't trip on stale dependent marks.
-    t("mark_dependent_names#post-instantiate", [&] { mark_dependent_names(st, *root); });
+    // Cover both `root` (user TU) AND every instance body —
+    // `materialize_one` ran a single mark_dependent_names sweep on
+    // each new instance at materialisation time, before later
+    // instances in the queue existed. Names like
+    // `allocator_traits<allocator<int>>::allocate` inside
+    // `vector<int, allocator<int>>` only become resolvable once
+    // both instances are present, which is here.
+    t("mark_dependent_names#post-instantiate", [&] {
+        mark_dependent_names_with_instances(st, *root, registry);
+    });
     t("fold_intrinsics#post-instantiate", [&] {
         semantics::fold_intrinsics(*root, st, input_path_,
                                     &registry, &diagnostics_);
@@ -1063,7 +1072,9 @@ int Compiler::dump_tree_ir() {
     // and a follow-up `resolve_overloads` settles any new call
     // sites that need the freshly-materialised class's methods.
     t("instantiate_all#chain", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-    t("mark_dependent_names#chain", [&] { mark_dependent_names(st, *root); });
+    t("mark_dependent_names#chain", [&] {
+        mark_dependent_names_with_instances(st, *root, registry);
+    });
     t("fold_intrinsics#chain", [&] {
         semantics::fold_intrinsics(*root, st, input_path_,
                                     &registry, &diagnostics_);
@@ -1206,7 +1217,12 @@ int Compiler::execute() {
     // Re-fold intrinsics on the instance bodies — pre-instantiate
     // bails on dependent args; after substitution `__is_integral(T)`
     // becomes `__is_integral(char)` and can collapse to a literal.
-    mark_dependent_names(st, *root);
+    // `_with_instances` is essential here: instance bodies reference
+    // other instances by canonical name (e.g.
+    // `allocator_traits<allocator<int>>::allocate` inside
+    // `vector<int, allocator<int>>`'s ctor) and those names only
+    // resolve after every instance has landed in the registry.
+    mark_dependent_names_with_instances(st, *root, registry);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     semantics::evaluate_if_constexpr(*root);
@@ -1234,7 +1250,7 @@ int Compiler::execute() {
     // materialised class's methods can pick them up.
     instantiate_all(st, registry, diagnostics_, *root,
                     max_instantiation_depth_);
-    mark_dependent_names(st, *root);
+    mark_dependent_names_with_instances(st, *root, registry);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     resolve_overloads(st, registry, diagnostics_, *root);

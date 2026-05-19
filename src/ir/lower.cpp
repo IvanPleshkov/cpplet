@@ -11,6 +11,7 @@
 #include "semantics/symbol_table.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -553,6 +554,15 @@ private:
         bool is_inline = false;
         bool is_virtual = false;
         bool is_friend = false;
+        // `static` on a class member function suppresses the implicit
+        // `this` parameter; allocator_traits's `allocate` /
+        // `deallocate` / `construct` / `destroy` are the path
+        // exercising this. Without it, a vector ctor's
+        // `allocator_traits<Allocator>::allocate(a, n)` lowers as a
+        // two-arg call into a three-param IR Function (`this, a, n`)
+        // and reads the wrong slot for `n` — yielding either
+        // garbage or a segfault.
+        bool is_static = false;
     };
 
     DeclMods collect_mods(const Node& dml) {
@@ -566,6 +576,7 @@ private:
                 case KeywordId::Inline:    m.is_inline    = true; break;
                 case KeywordId::Virtual:   m.is_virtual   = true; break;
                 case KeywordId::Friend:    m.is_friend    = true; break;
+                case KeywordId::Static:    m.is_static    = true; break;
                 default: break;
             }
         }
@@ -818,8 +829,11 @@ private:
         // Methods get a synthetic `this` first parameter of type
         // `Pointer(Struct(C))`. The body lowering wires it up so
         // unqualified field references desugar into FieldAccess on
-        // Deref(VarRef(this)).
-        if (owning) {
+        // Deref(VarRef(this)).  `static` member functions are the
+        // exception — they take no implicit `this`, mirroring
+        // [class.static.mfct]/2.
+        fn->is_static = mods.is_static;
+        if (owning && !mods.is_static) {
             auto this_var = std::make_unique<Variable>();
             this_var->name = st_.intern("this");
             this_var->type = module_->types.pointer_to(
@@ -954,11 +968,24 @@ private:
 
         fn_ast_to_ir_.emplace(&dtor_ast, fn.get());
         // Schedule body lowering when the source carried one.
-        // `DtorDef` has the Block; `DtorDecl` is declaration-only and
-        // skips this — declaration-only dtors stay body-less and act
-        // like the synthetic implicit dtor for cleanup purposes.
+        // `DtorDef` has the Block; `DtorDecl` is declaration-only.
+        // For a `~T() = default;` (or a class without a user-written
+        // dtor), the standard says the body acts like an empty
+        // function — `append_member_destruction_to_dtors` then
+        // appends the per-field / per-base dtor calls below. To make
+        // the runtime able to *call* such a dtor (the interpreter
+        // throws "function has no body" otherwise), seed an empty
+        // Block here. Body lowering for `DtorDef` overwrites this
+        // with the real body. Same shape the synthetic-class-dtor
+        // path needs — without it, code like
+        //   `~allocator() = default;`
+        // got the IR Function but no body, and any call site (e.g.
+        // a containing class's dtor that destroys an `allocator<T>`
+        // field) hit a runtime error.
         if (dtor_ast.kind == NodeKind::DtorDef) {
             pending_bodies_.push_back({fn.get(), &dtor_ast, owning});
+        } else {
+            fn->body = make_node(IrKind::Block, dtor_ast);
         }
         owning->methods.push_back(fn.get());
         module_->functions.push_back(std::move(fn));
@@ -1814,8 +1841,9 @@ private:
               || fn_ast.kind == NodeKind::CtorDecl) ? 1 : 2;
         if (pl_idx >= fn_ast.children.size()) return;
         const Node& params_n = *fn_ast.children[pl_idx];
-        // Skip synth `this` (param 0 for methods).
-        const std::size_t fn_param_offset = (fn.owning_class ? 1 : 0);
+        // Skip synth `this` (param 0 for non-static methods).
+        const std::size_t fn_param_offset =
+            (fn.owning_class && !fn.is_static) ? 1 : 0;
         std::size_t i = 0;
         for (const auto& pd_ptr : params_n.children) {
             if (!pd_ptr || pd_ptr->kind != NodeKind::ParamDecl) continue;

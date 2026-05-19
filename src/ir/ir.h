@@ -470,6 +470,11 @@ struct Function {
     // at the IR member-lookup site, where the receiver's const-ness
     // selects one or the other.
     bool is_const_method = false;
+    // `static` member function — no implicit `this` param, calls
+    // through `Cls::name(args)` skip the receiver-binding step.
+    // Set in tandem with `owning_class` for methods declared
+    // `static` inside a class body.
+    bool is_static = false;
     // Slot in `owning_class->vtable`. -1 when the method is not in
     // any vtable (non-virtual, or pre-`build_vtables`). For an
     // overriding method, `vtable_slot` equals the base method's slot

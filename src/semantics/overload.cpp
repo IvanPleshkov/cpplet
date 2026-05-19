@@ -28,16 +28,126 @@ namespace {
 // picker seeds those args into the candidate's mapping before
 // deduction so non-deducible NTTPs (`f<0>(x)` where `I` is a NTTP)
 // still resolve.
-std::vector<std::string_view> callee_path(const Node& callee) {
+// Spell a TemplateId as one canonical path component, matching what
+// the instantiator registers as the instance's Declaration name. Used
+// to let the picker walk into instance scopes via the standard
+// `walk_chain` lookup rather than reaching into the registry. Mirrors
+// the shape the resolver uses in `spell_canonical` (resolver.cpp).
+// Returns false on a shape the speller can't represent.
+bool spell_tid_canonical(const Node& n, std::string& out) {
+    switch (n.kind) {
+        case NodeKind::NameRef:
+            out.append(n.text.data(), n.text.size());
+            return true;
+        case NodeKind::QualifiedName:
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                if (i) out += "::";
+                if (!n.children[i]
+                    || !spell_tid_canonical(*n.children[i], out)) return false;
+            }
+            return true;
+        case NodeKind::TemplateId: {
+            if (n.children.empty()
+                || !spell_tid_canonical(*n.children[0], out)) return false;
+            out += '<';
+            if (n.children.size() >= 2) {
+                const Node& args = *n.children[1];
+                for (std::size_t i = 0; i < args.children.size(); ++i) {
+                    if (i) out += ", ";
+                    if (!args.children[i]
+                        || !spell_tid_canonical(*args.children[i], out)) return false;
+                }
+            }
+            out += '>';
+            return true;
+        }
+        case NodeKind::BuiltinType:
+            switch (n.keyword_id) {
+                case KeywordId::Void:    out += "void";   return true;
+                case KeywordId::Bool:    out += "bool";   return true;
+                case KeywordId::Int:     out += "int";    return true;
+                case KeywordId::Char:    out += "char";   return true;
+                case KeywordId::Float:   out += "float";  return true;
+                case KeywordId::Double:  out += "double"; return true;
+                case KeywordId::Long:    out += "long";   return true;
+                case KeywordId::Short:   out += "short";  return true;
+                default: return false;
+            }
+        case NodeKind::PointerType:
+            if (n.children.empty()
+                || !spell_tid_canonical(*n.children[0], out)) return false;
+            out += '*';
+            return true;
+        case NodeKind::ReferenceType:
+            if (n.children.empty()
+                || !spell_tid_canonical(*n.children[0], out)) return false;
+            out += '&';
+            return true;
+        case NodeKind::IntegerLit:
+            out += std::to_string(n.int_value);
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
     if (callee.kind == NodeKind::NameRef) {
         return {callee.text};
     }
     if (callee.kind == NodeKind::QualifiedName) {
+        // QualifiedName whose components are mostly NameRef with at
+        // most one TemplateId at a non-leaf position. The TemplateId
+        // (e.g. `allocator_traits<allocator<int>>`) gets spelled as
+        // its canonical instance name + interned, mirroring how the
+        // instantiator files the instance Declaration; the prefix
+        // NameRefs (`std::`) become separate path entries so the
+        // existing `walk_chain` lookup descends namespaces correctly
+        // before searching for the spelled instance. Without this
+        // the picker bailed on `allocator_traits<…>::construct(...)`
+        // and member templates never reached `instantiate_on_demand`.
         std::vector<std::string_view> parts;
         parts.reserve(callee.children.size());
-        for (const auto& c : callee.children) {
-            if (c->kind != NodeKind::NameRef) return {};
-            parts.push_back(c->text);
+        for (std::size_t k = 0; k < callee.children.size(); ++k) {
+            const auto& c = callee.children[k];
+            if (!c) return {};
+            if (c->kind == NodeKind::NameRef) {
+                parts.push_back(c->text);
+            } else if (c->kind == NodeKind::TemplateId
+                       && k + 1 < callee.children.size()) {
+                if (c->children.empty()) return {};
+                const Node& head = *c->children[0];
+                std::string buf;
+                if (head.kind == NodeKind::NameRef) {
+                    if (!spell_tid_canonical(*c, buf)) return {};
+                    parts.push_back(st.intern(buf));
+                } else if (head.kind == NodeKind::QualifiedName) {
+                    if (head.children.empty()) return {};
+                    for (std::size_t hi = 0; hi + 1 < head.children.size(); ++hi) {
+                        const auto& hc = head.children[hi];
+                        if (!hc || hc->kind != NodeKind::NameRef) return {};
+                        parts.push_back(hc->text);
+                    }
+                    const Node& head_leaf = *head.children.back();
+                    if (head_leaf.kind != NodeKind::NameRef) return {};
+                    buf.append(head_leaf.text.data(), head_leaf.text.size());
+                    buf += '<';
+                    if (c->children.size() >= 2) {
+                        const Node& args = *c->children[1];
+                        for (std::size_t i = 0; i < args.children.size(); ++i) {
+                            if (i) buf += ", ";
+                            if (!args.children[i]
+                                || !spell_tid_canonical(*args.children[i], buf)) return {};
+                        }
+                    }
+                    buf += '>';
+                    parts.push_back(st.intern(buf));
+                } else {
+                    return {};
+                }
+            } else {
+                return {};
+            }
         }
         return parts;
     }
@@ -1263,7 +1373,7 @@ void resolve_callee(SymbolTable& st,
                      Diagnostics& diagnostics,
                      Node& callee, Scope* scope,
                      const Node& args) {
-    auto path = callee_path(callee);
+    auto path = callee_path(callee, st);
     if (path.empty()) return;
 
     LookupRequest req;

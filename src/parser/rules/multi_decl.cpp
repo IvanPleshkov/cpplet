@@ -81,6 +81,28 @@ public:
         const Node* next_name = peek(p, comma_idx, 1);
         if (!next_name || next_name->kind != NodeKind::NameRef) return {};
 
+        // Param-list disambiguation. Inside a ParenGroup the shape
+        // `Type Name1, Name2 …` reads ambiguously as either:
+        //   - `int a, b;`         — multi-declarator (split needed)
+        //   - `T1 a, T2 b`        — param list (`T2` IS a type-name
+        //                            that the parser hasn't recognised
+        //                            yet, so it shows as a bare
+        //                            NameRef here)
+        // Two-NameRefs-after-the-comma is the smoking gun for the
+        // second case — multi-declarators only put a Name (and
+        // optional initialiser) between commas. Look one further:
+        // `Name TypeNamePeek` after the comma means
+        // `Name1, Type Name2 …` — bail.  This guard would over-
+        // restrict outside a ParenGroup (e.g. `int a, b *c;` at
+        // namespace scope is ill-formed but we still want to leave
+        // it alone), so we only consult it inside ParenGroup.
+        if (p.kind == NodeKind::ParenGroup) {
+            const Node* after_name = peek(p, comma_idx, 2);
+            if (after_name && after_name->kind == NodeKind::NameRef) {
+                return {};
+            }
+        }
+
         // Build VarDecl for the first declarator.
         auto vd = fresh(NodeKind::VarDecl, *t, *p.children[comma_idx]);
         vd->children.push_back(std::move(p.children[i]));

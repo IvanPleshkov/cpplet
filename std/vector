@@ -49,43 +49,36 @@ public:
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         const size_type n = il.size();
         if (n > 0) {
-            // Storage acquired through the bound allocator instead of
-            // a bare `new T[n]`, so a non-default `Allocator` (e.g.
-            // `pmr::polymorphic_allocator`) actually sees the
-            // allocation. The standard's preferred entry-point is
-            // `allocator_traits<Allocator>::allocate(_alloc, n)`,
-            // but cpplet's substituter currently rejects the traits
-            // body (the `rebind_alloc` member-template + multiple
-            // `allocate` overloads in the same class don't yet
-            // re-parse cleanly after substitution); calling the
-            // allocator's `allocate` directly gets us the same
-            // standard-visible behaviour for the default allocator
-            // and any custom allocator that exposes the same shape.
-            _data = this->_alloc.allocate(n);
+            // [vector.cons]: storage acquisition + per-element
+            // construct both route through `allocator_traits<
+            // Allocator>` so a custom Allocator (e.g.
+            // `pmr::polymorphic_allocator`) intercepts both
+            // allocation AND placement. cpplet's traits' `construct`
+            // is currently a non-template narrowed to `(Alloc&,
+            // pointer, const value_type&)`; the standard's
+            // `template<class T, class... Args>` member-template
+            // form lands once member-template deduction through
+            // qualified-name calls is wired up.
+            _data = allocator_traits<Allocator>::allocate(this->_alloc, n);
             _cap = n;
             const T* src = il.begin();
             for (size_type i = 0; i < n; ++i) {
-                // V1 construct: the allocate path above already
-                // returned default-constructed Ts (cpplet's `new
-                // T[n]` semantics — no separate uninitialised-memory
-                // bucket), so we assign rather than placement-new.
-                _data[i] = src[i];
+                allocator_traits<Allocator>::construct(this->_alloc, _data + i, src[i]);
             }
             _size = n;
         }
     }
     constexpr ~vector() {
         if (_data) {
-            // Hand the backing storage back to the allocator. The
-            // standard pairs each construct with a destroy first,
-            // but cpplet's `allocate` already produced cells that
-            // are valid Ts (cpplet has no uninitialised-memory
-            // bucket), and `delete[]` inside the default allocator
-            // walks per-cell dtors on the way out. A separate
-            // `_data[i].~T()` loop here would double-destroy on
-            // the default path; once we switch to placement-new
-            // semantics the loop comes back paired with `destroy`.
-            this->_alloc.deallocate(_data, _cap);
+            // Pair every construct with a destroy before returning
+            // storage. For trivially-destructible Ts (e.g. `int`)
+            // the destroy step is a no-op — but the standard
+            // contract is to call it through traits so a custom
+            // allocator with a `destroy` hook still gets invoked.
+            for (size_type i = 0; i < _size; ++i) {
+                allocator_traits<Allocator>::destroy(this->_alloc, _data + i);
+            }
+            allocator_traits<Allocator>::deallocate(this->_alloc, _data, _cap);
         }
     }
 

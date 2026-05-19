@@ -1,11 +1,86 @@
 #include "semantics/resolver.h"
 
 #include "parser/ast.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <string>
+
 namespace {
+
+// Canonical name spelling used by the instantiator (`spell` in
+// instantiate.cpp). Resolver-side mini-copy so we can look up a
+// post-substitution `TemplateId` (e.g. `allocator_traits<allocator
+// <int>>`) under the same name the instantiator registered the
+// Declaration under. Kept narrow: only the leaf shapes that actually
+// appear inside class-typed template-arg lists. Anything outside
+// that vocabulary returns empty so the caller bails — better than
+// a partial spelling that mismatches the registry's.
+bool spell_canonical(const Node& n, std::string& out) {
+    switch (n.kind) {
+        case NodeKind::NameRef:
+            out.append(n.text.data(), n.text.size());
+            return true;
+        case NodeKind::QualifiedName:
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                if (i) out += "::";
+                if (!n.children[i]
+                    || !spell_canonical(*n.children[i], out)) return false;
+            }
+            return true;
+        case NodeKind::TemplateId: {
+            if (n.children.empty()
+                || !spell_canonical(*n.children[0], out)) return false;
+            out += '<';
+            if (n.children.size() >= 2) {
+                const Node& args = *n.children[1];
+                for (std::size_t i = 0; i < args.children.size(); ++i) {
+                    if (i) out += ", ";
+                    if (!args.children[i]
+                        || !spell_canonical(*args.children[i], out)) return false;
+                }
+            }
+            out += '>';
+            return true;
+        }
+        case NodeKind::BuiltinType: {
+            // Use the same names the instantiator's `spell_arg`
+            // emits so canonical strings line up across the two
+            // spellers (`vector<int>`, `Box<long>`, etc.).
+            switch (n.keyword_id) {
+                case KeywordId::Void:    out += "void";   return true;
+                case KeywordId::Bool:    out += "bool";   return true;
+                case KeywordId::Int:     out += "int";    return true;
+                case KeywordId::Char:    out += "char";   return true;
+                case KeywordId::Float:   out += "float";  return true;
+                case KeywordId::Double:  out += "double"; return true;
+                case KeywordId::Long:    out += "long";   return true;
+                case KeywordId::Short:   out += "short";  return true;
+                default: return false;
+            }
+        }
+        case NodeKind::PointerType:
+            if (n.children.empty()
+                || !spell_canonical(*n.children[0], out)) return false;
+            out += '*';
+            return true;
+        case NodeKind::ReferenceType:
+            if (n.children.empty()
+                || !spell_canonical(*n.children[0], out)) return false;
+            out += '&';
+            return true;
+        case NodeKind::IntegerLit:
+            out += std::to_string(n.int_value);
+            return true;
+        case NodeKind::BoolLit:
+            out += (n.keyword_id == KeywordId::True) ? "true" : "false";
+            return true;
+        default:
+            return false;
+    }
+}
 
 // Extract the path (single name or qualified parts) from a leaf that may
 // be either a NameRef or a QualifiedName. Returns empty if neither.
@@ -178,6 +253,20 @@ bool is_defining_name_slot(NodeKind parent_kind, std::size_t idx) {
         case NodeKind::ParamDecl:
         case NodeKind::TemplateNonTypeParam:
             return idx == 1;
+        // MemberAccess's second child names a class member; the
+        // correct lookup runs against the object's class scope, not
+        // the enclosing ordinary scope. Treating it as "defining"
+        // here is a bit of a category error (the name *is* a use,
+        // not a declaration) but it's the right behavioural knob:
+        // the ordinary-lookup pinning that would otherwise pick up
+        // a same-named function visible at the call site (e.g.
+        // `a.allocate(...)` inside `allocator_traits<allocator<int>>
+        // ::allocate`, where the enclosing class also has an
+        // `allocate` — that's the recursive-call bug) gets skipped.
+        // The IR's `lower_member_access` does the proper
+        // object-class member resolution at lower time.
+        case NodeKind::MemberAccess:
+            return idx == 1;
         // LabelStmt's first child is a label-name, never a use.
         case NodeKind::LabelStmt:
         case NodeKind::GotoStmt:
@@ -205,7 +294,8 @@ bool is_defining_name_slot(NodeKind parent_kind, std::size_t idx) {
 // Tracks the scope cursor the same way `walk` does. Operates after
 // `resolve_ambiguous` so the tree shape is stable.
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
-               NodeKind parent_kind, std::size_t index_in_parent) {
+               NodeKind parent_kind, std::size_t index_in_parent,
+               const Node* parent_node = nullptr) {
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
 
@@ -254,29 +344,168 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // dependent and only phase-2 / instance-time substitution
         // can pin it down) or non-NameRef-shaped (template-id
         // components live under a richer rule and the multi-step
-        // walk_chain doesn't model them).
+        // walk_chain doesn't model them — except the leading-
+        // TemplateId variant handled below).
         LookupRequest req;
         req.path.reserve(node.children.size());
         bool ok = true;
-        for (const auto& c : node.children) {
-            if (!c || c->kind != NodeKind::NameRef
-                || c->is_dependent) { ok = false; break; }
-            req.path.push_back(c->text);
+        bool any_template_id = false;
+        for (std::size_t k = 0; k < node.children.size(); ++k) {
+            const auto& c = node.children[k];
+            if (!c) { ok = false; break; }
+            if (c->kind == NodeKind::NameRef) {
+                if (c->is_dependent) { ok = false; break; }
+                req.path.push_back(c->text);
+            } else if (c->kind == NodeKind::TemplateId
+                       && k + 1 < node.children.size()) {
+                // `…::Tmpl<args>::member` form (allowed at any
+                // non-leaf position). The instantiator registers
+                // each concrete instance under its canonical
+                // spelling (e.g. `allocator_traits<allocator
+                // <int>>`) **in the namespace where the primary
+                // lives** — `std::` for `allocator_traits`. So
+                // when the TemplateId's head is itself a
+                // QualifiedName (`std::allocator_traits<…>`), the
+                // namespace prefix has to become *separate* path
+                // components so `walk_chain` first descends into
+                // `std` and only then looks up the bare
+                // `allocator_traits<…>` registered there. Without
+                // the split the lookup would search for a literal
+                // `"std::allocator_traits<allocator<int>>"`
+                // identifier (which doesn't exist — the symbol
+                // is filed as `"allocator_traits<allocator<int>>"`
+                // inside the std namespace scope).
+                if (c->is_dependent) { ok = false; break; }
+                if (c->children.empty()) { ok = false; break; }
+                const Node& head = *c->children[0];
+                std::string leaf_spell;
+                if (head.kind == NodeKind::NameRef) {
+                    // Unqualified TemplateId head — spell the whole
+                    // node as one path entry.
+                    if (!spell_canonical(*c, leaf_spell)) {
+                        ok = false; break;
+                    }
+                    req.path.push_back(st.intern(leaf_spell));
+                } else if (head.kind == NodeKind::QualifiedName) {
+                    // Qualified head — push each prefix NameRef as
+                    // its own path entry, then spell the leaf
+                    // template-id (`Name<args>`) without the
+                    // namespace qualifier and push that as the
+                    // final TID path entry.
+                    if (head.children.empty()) { ok = false; break; }
+                    for (std::size_t hi = 0; hi + 1 < head.children.size(); ++hi) {
+                        const auto& hc = head.children[hi];
+                        if (!hc || hc->kind != NodeKind::NameRef
+                            || hc->is_dependent) { ok = false; break; }
+                        req.path.push_back(hc->text);
+                    }
+                    if (!ok) break;
+                    const Node& head_leaf = *head.children.back();
+                    if (head_leaf.kind != NodeKind::NameRef) {
+                        ok = false; break;
+                    }
+                    leaf_spell.append(head_leaf.text.data(),
+                                       head_leaf.text.size());
+                    leaf_spell += '<';
+                    if (c->children.size() >= 2) {
+                        const Node& args = *c->children[1];
+                        for (std::size_t i = 0; i < args.children.size(); ++i) {
+                            if (i) leaf_spell += ", ";
+                            if (!args.children[i]
+                                || !spell_canonical(*args.children[i], leaf_spell)) {
+                                ok = false; break;
+                            }
+                        }
+                        if (!ok) break;
+                    }
+                    leaf_spell += '>';
+                    req.path.push_back(st.intern(leaf_spell));
+                } else {
+                    ok = false; break;
+                }
+                any_template_id = true;
+            } else {
+                ok = false; break;
+            }
         }
         if (ok) {
             req.from_scope = here;
             req.kind = LookupKind::Ordinary;
             LookupResult res = lookup(st, req);
-            if (res.found_any() && !res.is_ambiguous
-                && res.candidates.size() == 1) {
-                node.resolved_decl = res.candidates.front();
+            const Declaration* picked = nullptr;
+            if (res.found_any() && !res.is_ambiguous) {
+                if (res.candidates.size() == 1) {
+                    picked = res.candidates.front();
+                } else if (any_template_id
+                           && parent_kind == NodeKind::CallExpr
+                           && index_in_parent == 0
+                           && parent_node) {
+                    // Multi-candidate QN+TID callee — disambiguate
+                    // by the parent CallExpr's arg count. Each
+                    // overload's `ast_node` is a FuncDef with a
+                    // ParamList at children[2]; count its
+                    // ParamDecls and match against the call's
+                    // ArgList. Only used as a tiebreak (not full
+                    // overload ranking) — sufficient for the
+                    // `allocator_traits::allocate(a, n)` vs
+                    // `allocate(a, n, hint)` pair, which the
+                    // standard distinguishes purely by arity.
+                    // The richer ranking lives in
+                    // `resolve_overloads`; this is the QN+TID
+                    // shortcut so a call-site whose target
+                    // wasn't pinned earlier still resolves
+                    // before lower runs.
+                    std::size_t call_arg_count = 0;
+                    if (parent_node->children.size() >= 2
+                        && parent_node->children[1]
+                        && parent_node->children[1]->kind
+                                == NodeKind::ArgList) {
+                        for (const auto& a :
+                                parent_node->children[1]->children) {
+                            if (a) ++call_arg_count;
+                        }
+                    }
+                    for (const Declaration* c : res.candidates) {
+                        if (!c || !c->ast_node) continue;
+                        const Node& a = *c->ast_node;
+                        if (a.kind != NodeKind::FuncDef
+                            && a.kind != NodeKind::FuncDecl) continue;
+                        if (a.children.size() < 3
+                            || !a.children[2]
+                            || a.children[2]->kind != NodeKind::ParamList) continue;
+                        std::size_t pc = 0;
+                        for (const auto& pd : a.children[2]->children) {
+                            if (pd && pd->kind == NodeKind::ParamDecl) ++pc;
+                        }
+                        if (pc == call_arg_count) {
+                            picked = c;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (picked) {
+                node.resolved_decl = picked;
+                // Pin the leaf-NameRef as well when the head is a
+                // TemplateId: the IR's call-expr lowering reads
+                // `resolved_decl` off the QN-leaf to pick the
+                // target Function, and the walker below won't
+                // recurse a NameRef leaf carrying no `is_dependent`
+                // hint into the same lookup path.
+                if (any_template_id
+                    && !node.children.empty()
+                    && node.children.back()
+                    && node.children.back()->kind == NodeKind::NameRef
+                    && !node.children.back()->resolved_decl) {
+                    node.children.back()->resolved_decl = picked;
+                }
             }
         }
     }
 
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (node.children[i]) {
-            mark_walk(st, *node.children[i], here, node.kind, i);
+            mark_walk(st, *node.children[i], here, node.kind, i, &node);
         }
     }
 }
@@ -289,4 +518,21 @@ void resolve_ambiguous(SymbolTable& st, Node& root) {
 
 void mark_dependent_names(SymbolTable& st, Node& root) {
     mark_walk(st, root, &st.root(), NodeKind::Root, 0);
+}
+
+void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
+                                          InstanceRegistry& registry) {
+    mark_walk(st, root, &st.root(), NodeKind::Root, 0);
+    // Iterate by index rather than range-for so we still cover any
+    // instance entries appended during the walk (none today, but
+    // future passes that lazily materialise from the resolver
+    // shouldn't silently lose coverage). Snapshot the size up front
+    // — a walk that triggers new instantiation can extend the
+    // registry, and we want those new bodies covered on this same
+    // pass.
+    for (std::size_t i = 0; i < registry.entries().size(); ++i) {
+        const auto& inst = registry.entries()[i];
+        if (!inst || inst->pruned || !inst->tree) continue;
+        mark_walk(st, *inst->tree, &st.root(), NodeKind::Root, 0);
+    }
 }

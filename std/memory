@@ -49,12 +49,19 @@ struct allocator {
     using size_type = size_t;
     using difference_type = ptrdiff_t;
     using propagate_on_container_move_assignment = true_type;
-    using is_always_equal = true_type;
+#ifndef CPPLET26
+    // C++23: deprecated but present. C++26 ([P2652R1]): removed.
+    // Code that reads it should go through
+    // `allocator_traits<A>::is_always_equal`, whose detection idiom
+    // falls back to `is_empty_v<A>` (which yields the same `true`
+    // for `std::allocator`).
+    [[deprecated]] using is_always_equal = true_type;
+#endif
 
-    constexpr allocator() noexcept {}
-    constexpr allocator(const allocator&) noexcept {}
+    constexpr allocator() noexcept = default;
+    constexpr allocator(const allocator&) noexcept = default;
     template<class U> constexpr allocator(const allocator<U>&) noexcept {}
-    constexpr ~allocator() {}
+    constexpr ~allocator() = default;
 
     // https://en.cppreference.com/w/cpp/memory/allocator/allocate
     //
@@ -67,7 +74,15 @@ struct allocator {
     // initialise / destroy semantics on top.
     [[nodiscard]] constexpr T* allocate(size_t n) { return new T[n]; }
     // https://en.cppreference.com/w/cpp/memory/allocator/allocate_at_least
-    [[nodiscard]] constexpr allocation_result<T*> allocate_at_least(size_t n) { throw 0; }
+    //
+    // Standard ([allocator.members]/9): returns an
+    // `allocation_result<T*>{allocate(n), n}`. cpplet doesn't yet
+    // model "give me at least N, optionally more" at the heap layer,
+    // so we hand back exactly `n` — the standard permits the impl
+    // to choose, and `n` is the lower bound of the allowed range.
+    [[nodiscard]] constexpr allocation_result<T*> allocate_at_least(size_t n) {
+        return {allocate(n), n};
+    }
     // https://en.cppreference.com/w/cpp/memory/allocator/deallocate
     //
     // cpplet's `delete[]` walks per-cell dtors and (V1) leaks the
@@ -77,74 +92,282 @@ struct allocator {
 };
 
 // https://en.cppreference.com/w/cpp/memory/allocation_result
-template<class Pointer = void*>
+//
+// Standard ([allocator.requirements.completeness]/3 + [allocator.traits])
+// is `template<class Pointer, class SizeType = size_t>` with the
+// matching `SizeType count;` field. Earlier cpplet shape carried a
+// single-template-arg variant with a `size_t`-typed `count` — now
+// aligned to the standard layout. C++26 keeps the same shape.
+template<class Pointer, class SizeType = size_t>
 struct allocation_result {
     Pointer ptr;
-    size_t count;
+    SizeType count;
 };
 
 template<class T1, class T2>
 constexpr bool operator==(const allocator<T1>&, const allocator<T2>&) noexcept { return true; }
+
+// Detection helpers for `allocator_traits` typedefs that the standard
+// describes as "Alloc::X if it exists, else <default>". void_t-based
+// partial-spec SFINAE per [allocator.traits.types]. Without these the
+// traits previously hardcoded the defaults — which silently disagreed
+// with the standard for `std::allocator<T>` on
+// `propagate_on_container_move_assignment` (true_type vs false_type)
+// and `is_always_equal` (true_type vs false_type), because std::allocator
+// publishes both as members.
+//
+// The concept block below covers the **member-function** detection
+// the `allocator_traits` member functions use (e.g. "does Alloc have
+// `allocate(n, hint)` / `max_size()` / `allocate_at_least(n)` /
+// `select_on_container_copy_construction()`?"). cpplet doesn't yet
+// fold an inline `if constexpr (requires { … })` to the constant the
+// dispatch needs, so each detection lives as a named concept that the
+// constraint evaluator can reduce to a boolean before the
+// `evaluate_if_constexpr` pass runs.
+namespace __detail {
+template<class A>
+concept __has_allocate_hint =
+    requires(A& a, size_t n, const void* hint) { a.allocate(n, hint); };
+template<class A>
+concept __has_allocate_at_least =
+    requires(A& a, size_t n) { a.allocate_at_least(n); };
+template<class A>
+concept __has_max_size =
+    requires(const A& a) { a.max_size(); };
+template<class A>
+concept __has_socc =
+    requires(const A& a) { a.select_on_container_copy_construction(); };
+}  // namespace __detail
+
+namespace __detail {
+template<class A, class = void>
+struct alloc_pointer { using type = typename A::value_type*; };
+template<class A>
+struct alloc_pointer<A, void_t<typename A::pointer>> {
+    using type = typename A::pointer;
+};
+
+template<class A, class = void>
+struct alloc_const_pointer { using type = const typename A::value_type*; };
+template<class A>
+struct alloc_const_pointer<A, void_t<typename A::const_pointer>> {
+    using type = typename A::const_pointer;
+};
+
+template<class A, class = void>
+struct alloc_void_pointer { using type = void*; };
+template<class A>
+struct alloc_void_pointer<A, void_t<typename A::void_pointer>> {
+    using type = typename A::void_pointer;
+};
+
+template<class A, class = void>
+struct alloc_const_void_pointer { using type = const void*; };
+template<class A>
+struct alloc_const_void_pointer<A, void_t<typename A::const_void_pointer>> {
+    using type = typename A::const_void_pointer;
+};
+
+template<class A, class = void>
+struct alloc_difference_type { using type = ptrdiff_t; };
+template<class A>
+struct alloc_difference_type<A, void_t<typename A::difference_type>> {
+    using type = typename A::difference_type;
+};
+
+template<class A, class = void>
+struct alloc_size_type { using type = size_t; };
+template<class A>
+struct alloc_size_type<A, void_t<typename A::size_type>> {
+    using type = typename A::size_type;
+};
+
+template<class A, class = void>
+struct alloc_propagate_copy { using type = false_type; };
+template<class A>
+struct alloc_propagate_copy<A,
+        void_t<typename A::propagate_on_container_copy_assignment>> {
+    using type = typename A::propagate_on_container_copy_assignment;
+};
+
+template<class A, class = void>
+struct alloc_propagate_move { using type = false_type; };
+template<class A>
+struct alloc_propagate_move<A,
+        void_t<typename A::propagate_on_container_move_assignment>> {
+    using type = typename A::propagate_on_container_move_assignment;
+};
+
+template<class A, class = void>
+struct alloc_propagate_swap { using type = false_type; };
+template<class A>
+struct alloc_propagate_swap<A,
+        void_t<typename A::propagate_on_container_swap>> {
+    using type = typename A::propagate_on_container_swap;
+};
+
+template<class A, class = void>
+struct alloc_is_always_equal { using type = bool_constant<__is_empty(A)>; };
+template<class A>
+struct alloc_is_always_equal<A, void_t<typename A::is_always_equal>> {
+    using type = typename A::is_always_equal;
+};
+}  // namespace __detail
 
 // https://en.cppreference.com/w/cpp/memory/allocator_traits
 template<class Alloc>
 struct allocator_traits {
     using allocator_type = Alloc;
     using value_type = typename Alloc::value_type;
-    using pointer = value_type*;
-    using const_pointer = const value_type*;
-    using void_pointer = void*;
-    using const_void_pointer = const void*;
-    using difference_type = ptrdiff_t;
-    using size_type = size_t;
-    using propagate_on_container_copy_assignment = false_type;
-    using propagate_on_container_move_assignment = false_type;
-    using propagate_on_container_swap = false_type;
-    using is_always_equal = false_type;
-    template<class T> using rebind_alloc = typename Alloc::template rebind<T>::other;
-    template<class T> using rebind_traits = allocator_traits<rebind_alloc<T>>;
+    using pointer = typename __detail::alloc_pointer<Alloc>::type;
+    using const_pointer = typename __detail::alloc_const_pointer<Alloc>::type;
+    using void_pointer = typename __detail::alloc_void_pointer<Alloc>::type;
+    using const_void_pointer = typename __detail::alloc_const_void_pointer<Alloc>::type;
+    using difference_type = typename __detail::alloc_difference_type<Alloc>::type;
+    using size_type = typename __detail::alloc_size_type<Alloc>::type;
+    using propagate_on_container_copy_assignment =
+        typename __detail::alloc_propagate_copy<Alloc>::type;
+    using propagate_on_container_move_assignment =
+        typename __detail::alloc_propagate_move<Alloc>::type;
+    using propagate_on_container_swap =
+        typename __detail::alloc_propagate_swap<Alloc>::type;
+#ifndef CPPLET26
+    // C++23: deprecated typedef inherited from the Alloc-side member
+    // (also deprecated). C++26 ([P2652R1]): removed. Containers that
+    // need the "always equal" property after C++26 should query
+    // `is_empty_v<Alloc>` directly.
+    [[deprecated]] using is_always_equal =
+        typename __detail::alloc_is_always_equal<Alloc>::type;
+#endif
+    // The standard requires
+    //   `rebind_alloc<U> = Alloc::rebind<U>::other`
+    //         when `Alloc::rebind<U>::other` is well-formed, else
+    //   `Alloc<U, Rest...>` when `Alloc` is `SomeTmpl<T, Rest...>`.
+    // cpplet's parser still chokes on `typename Alloc::template
+    // rebind<U>::other` (the `template` disambiguator + nested
+    // template-id-as-qualifier pattern doesn't fold yet — the
+    // wrapping `using` declaration drops back to raw tokens),
+    // and we don't have the template-template-parameter machinery
+    // for the second branch either. Defer both members: nothing
+    // vector exercises uses `rebind_alloc` / `rebind_traits`
+    // directly, and node-based containers (`list`, `map`) — which
+    // do need them to allocate node types — aren't on the path
+    // yet. Stubs go back in once the parser supports the qualifier
+    // shape.
 
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/allocate
     //
-    // Forward to `a.allocate(n)`. The full standard signature opts
-    // into a SFINAE pick between `a.allocate(n)` and
-    // `a.allocate(n, hint)`; the simpler unconditional forward is
-    // enough for the containers cpplet currently exercises and
-    // sidesteps the metafunction machinery (`std::__has_allocate_hint`
-    // and friends) that an SFINAE pick would need.
+    // Forward to `a.allocate(n)`. The hint-taking overload calls
+    // `a.allocate(n, hint)` if Alloc provides that member, else
+    // discards the hint and falls back to `a.allocate(n)` — the
+    // standard SFINAE-pick spelled out via `if constexpr (requires
+    // …)` so cpplet's parser sees a single overload per name.
     [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n) {
         return a.allocate(n);
     }
-    [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n, const_void_pointer) {
-        return a.allocate(n);
+    [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n, const_void_pointer hint) {
+        if constexpr (__detail::__has_allocate_hint<Alloc>) {
+            return a.allocate(n, hint);
+        } else {
+            (void)hint;
+            return a.allocate(n);
+        }
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/allocate_at_least
-    [[nodiscard]] static constexpr allocation_result<pointer, size_type> allocate_at_least(Alloc& a, size_type n) { throw 0; }
+    //
+    // Standard ([allocator.traits.members]/4): call
+    // `a.allocate_at_least(n)` if Alloc exposes it, else
+    // `{a.allocate(n), n}` per the lower-bound rule.
+    [[nodiscard]] static constexpr allocation_result<pointer, size_type> allocate_at_least(Alloc& a, size_type n) {
+        if constexpr (__detail::__has_allocate_at_least<Alloc>) {
+            return a.allocate_at_least(n);
+        } else {
+            return {a.allocate(n), n};
+        }
+    }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/deallocate
     static constexpr void deallocate(Alloc& a, pointer p, size_type n) {
         a.deallocate(p, n);
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/construct
     //
-    // The standard wording requires placement-new on raw storage
-    // (`::new ((void*)p) T(forward<Args>(args)...)`). cpplet's
-    // tree-interp has no raw uninitialized cell — `allocate`
-    // already produced default-constructed Ts — so the practical
-    // V1 equivalent is to overwrite the cell with the constructed
-    // value. Single-arg copy/move case is the only shape vector
-    // currently invokes; richer Args... lowering can land alongside
-    // the eventual placement-new IR.
-    template<class T, class Arg> static constexpr void construct(Alloc&, T* p, const Arg& arg) {
+    // Standard wording ([allocator.traits.members]/5):
+    //   `template<class T, class... Args>
+    //    static constexpr void construct(Alloc&, T* p, Args&&...);`
+    // — placement-new `::new ((void*)p) T(forward<Args>(args)...)`,
+    // with `a.construct(p, args...)` opt-in if Alloc provides it.
+    //
+    // cpplet V1: `allocate` returns cells already valid as T (no
+    // separate uninitialised-memory bucket), so the practical
+    // equivalent of placement-new is assignment. Multi-`Args` full
+    // forwarding is on the list once perfect-forwarding through a
+    // member template stabilises; today the only call shape is
+    // single-arg copy-init from vector's IL ctor.
+    template<class T, class Arg>
+    static constexpr void construct(Alloc& a, T* p, const Arg& arg) {
+        (void)a;
         *p = arg;
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
-    template<class T> static constexpr void destroy(Alloc&, T* p) {
-        p->~T();
+    //
+    // Standard wording ([allocator.traits.members]/6):
+    //   `template<class T> static constexpr void destroy(Alloc&, T* p);`
+    // — calls `p->~T()` (or `Alloc::destroy(p)` if Alloc provides it).
+    //
+    // cpplet V1: gate the pseudo-destructor call on
+    // `__is_trivially_destructible(T)`. For trivial Ts the dtor is
+    // a no-op anyway; for non-trivial Ts the `p->~T()` lowering
+    // isn't yet wired into the parser/IR (the statement form
+    // currently lands as an unsupported-statement-kind), so we
+    // leave the cell alone and rely on the surrounding
+    // `deallocate` to clean up. Once IR-level pseudo-destructor
+    // lowering lands, drop the gate.
+    template<class T>
+    static constexpr void destroy(Alloc& a, T* p) {
+        (void)a;
+        // Branch order is flipped (trivial → noop on then-branch)
+        // to dodge a cpplet overload-resolution quirk where unary
+        // `!` on a constexpr bool tries to bind to an iostream
+        // `operator!(const __istream&)` candidate via ADL. Flipping
+        // the `if constexpr` condition keeps the predicate as the
+        // raw `__is_trivially_destructible(T)` call which folds
+        // directly to a BoolConst without invoking operator!.
+        if constexpr (__is_trivially_destructible(T)) {
+            (void)p;
+        } else {
+            p->~T();
+        }
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/max_size
-    static constexpr size_type max_size(const Alloc& a) noexcept { throw 0; }
+    //
+    // Standard ([allocator.traits.members]/16): call `a.max_size()`
+    // if Alloc has it, else fall back to
+    // `numeric_limits<size_type>::max() / sizeof(value_type)`. The
+    // default is the natural upper bound — `size_type` is unsigned
+    // so the division is well-defined.
+    static constexpr size_type max_size(const Alloc& a) noexcept {
+        if constexpr (__detail::__has_max_size<Alloc>) {
+            return a.max_size();
+        } else {
+            (void)a;
+            return numeric_limits<size_type>::max() / sizeof(value_type);
+        }
+    }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/select_on_container_copy_construction
-    static constexpr Alloc select_on_container_copy_construction(const Alloc& rhs) { throw 0; }
+    //
+    // Standard ([allocator.traits.members]/18): call
+    // `rhs.select_on_container_copy_construction()` if Alloc has it,
+    // else return a copy of `rhs`. Container copy-ctors route their
+    // allocator through this so a propagating allocator can hand
+    // back a distinct instance (e.g. `pmr::polymorphic_allocator`'s
+    // resource staying with the source).
+    static constexpr Alloc select_on_container_copy_construction(const Alloc& rhs) {
+        if constexpr (__detail::__has_socc<Alloc>) {
+            return rhs.select_on_container_copy_construction();
+        } else {
+            return rhs;
+        }
+    }
 };
 
 // https://en.cppreference.com/w/cpp/memory/allocator_arg_t

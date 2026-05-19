@@ -90,6 +90,39 @@ NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope) {
     switch (expr.kind) {
+        case NodeKind::ThisExpr: {
+            // `this` in a non-static member function — its type is
+            // `Cls*` (or `const Cls*` when the method is const, but
+            // we don't model cv at the AST-inference layer). Walk
+            // the scope chain to the enclosing Class scope and
+            // build a PointerType wrapping a NameRef of the class.
+            // Required by `MemberAccess(ThisExpr, member)` arg
+            // inference at call sites like
+            // `allocator_traits<…>::construct(this->_alloc, p, x)`
+            // inside a method body — without it, deduction at the
+            // call rejects the candidate because arg 0 has no
+            // inferable type.
+            for (const Scope* s = scope; s; s = s->parent) {
+                if (s->kind == ScopeKind::Class
+                    && s->owning_decl
+                    && !s->owning_decl->name.empty()) {
+                    auto cls_ref = std::make_unique<Node>();
+                    cls_ref->kind = NodeKind::NameRef;
+                    cls_ref->text = s->owning_decl->name;
+                    cls_ref->resolved_decl =
+                        const_cast<Declaration*>(s->owning_decl);
+                    cls_ref->start_loc = expr.start_loc;
+                    cls_ref->end_loc = expr.end_loc;
+                    auto ptr = std::make_unique<Node>();
+                    ptr->kind = NodeKind::PointerType;
+                    ptr->start_loc = expr.start_loc;
+                    ptr->end_loc = expr.end_loc;
+                    ptr->children.push_back(std::move(cls_ref));
+                    return ptr;
+                }
+            }
+            return nullptr;
+        }
         case NodeKind::IntegerLit:
             return make_builtin(KeywordId::Int, expr);
         case NodeKind::BoolLit:
@@ -610,9 +643,45 @@ NodePtr infer_type(const Node& expr,
             if (cls->kind != DeclKind::Type || !cls->introduced_scope) {
                 return nullptr;
             }
-            const auto* hit = cls->introduced_scope->find_direct(method.text);
+            // For class templates, `introduced_scope` is the
+            // TemplateParams wrapper — the actual member scope is
+            // the Class child. For instantiated specs, the
+            // `introduced_scope` IS the Class scope directly. Walk
+            // through TemplateParams wrappers to land on the Class
+            // scope before doing the field lookup.
+            const Scope* class_scope = cls->introduced_scope;
+            if (class_scope->kind != ScopeKind::Class) {
+                for (const Scope* c : class_scope->children) {
+                    if (c && c->kind == ScopeKind::Class) {
+                        class_scope = c;
+                        break;
+                    }
+                }
+            }
+            const auto* hit = class_scope->find_direct(method.text);
             if (!hit || hit->empty()) return nullptr;
-            if (const Node* t = type_slot_of(*hit->front())) {
+            // `find_direct` returns the per-name overload set in
+            // declaration order. The field's Declaration can live
+            // alongside Mem-init / ctor-shaped entries that share
+            // the same name (e.g. `_alloc` is the name of both the
+            // field and a `_alloc(a)` mem-init the parser folded as
+            // a ctor-shape). Walk the set for the VarDecl /
+            // FieldDecl / ParamDecl entry — that's the one with a
+            // real type slot — and fall back to the first hit so
+            // synthesised-type variables (structured bindings) keep
+            // working.
+            const Declaration* fd = nullptr;
+            for (const Declaration* d : *hit) {
+                if (!d || !d->ast_node) continue;
+                if (d->ast_node->kind == NodeKind::VarDecl
+                    || d->ast_node->kind == NodeKind::FieldDecl
+                    || d->ast_node->kind == NodeKind::ParamDecl) {
+                    fd = d;
+                    break;
+                }
+            }
+            if (!fd) fd = hit->front();
+            if (const Node* t = type_slot_of(*fd)) {
                 return deep_copy(*t);
             }
             return nullptr;

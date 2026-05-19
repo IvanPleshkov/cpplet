@@ -2,6 +2,7 @@
 
 class SymbolTable;
 struct Node;
+class InstanceRegistry;
 
 // Walks the AST with a current-scope cursor and rewrites Ambiguous nodes
 // in place when lookup finds enough information to commit to one of the
@@ -19,3 +20,14 @@ void resolve_ambiguous(SymbolTable& st, Node& root);
 // `is_dependent`. Substitution / instantiation use this marker to
 // find what to rewrite without re-doing lookups.
 void mark_dependent_names(SymbolTable& st, Node& root);
+
+// Slice 2.5 — run `mark_dependent_names` on the TU root AND every
+// non-pruned instance body in `registry`. `materialize_one` already
+// does a single pass per instance at materialisation time, but
+// references to *other* instances (e.g.
+// `allocator_traits<allocator<int>>::allocate` inside
+// `vector<int, allocator<int>>`) only become resolvable once both
+// have landed. The bare-root variant above only sees the TU AST and
+// misses the second half.
+void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
+                                          InstanceRegistry& registry);

@@ -1137,17 +1137,29 @@ Instance* materialize_one(const Node& template_decl,
     // When templates appear inside a namespace, the instance should
     // land in the same namespace; deferred.
     //
-    // Member-template instances are a special case: their primary
-    // Declaration sits in a class scope, and the instance's body
-    // references class members (`v` in `template<class T> int
-    // mul(T x) const { return v * x; }`). Park the instance's outer
-    // scope at the enclosing class so name resolution finds class
-    // fields uniformly.
+    // Mirror the primary's owning scope so name resolution at instance
+    // bodies (and qualified-name lookups from other instances looking
+    // for *this* one) finds the new Declaration in the same namespace
+    // / class the source template was declared in.
+    //   - Member templates (primary in a Class scope) → instance
+    //     parks under the enclosing class so member references in
+    //     the body (`v` in `template<T> int mul(T x) { return v*x; }`)
+    //     bind without a qualifier.
+    //   - Namespace-scoped templates (`std::allocator_traits`,
+    //     `std::vector`, …) → instance lands in *that* namespace, so
+    //     a `using` directive (`std::`) or sibling lookups inside
+    //     the namespace find the instance under its canonical name.
+    //     Before this, all instances landed at root, and a
+    //     QualifiedName resolver looking for `allocator_traits
+    //     <allocator<int>>` from inside `vector<int>`'s body
+    //     couldn't walk the std namespace chain to discover it.
+    //   - Anything else (defensive) → root.
     Scope* outer = &st.root();
     if (Declaration* func_decl =
             st.primary_for_template_decl(&template_decl)) {
         if (func_decl->owning_scope
-            && func_decl->owning_scope->kind == ScopeKind::Class) {
+            && (func_decl->owning_scope->kind == ScopeKind::Class
+                || func_decl->owning_scope->kind == ScopeKind::Namespace)) {
             outer = func_decl->owning_scope;
         }
     }
