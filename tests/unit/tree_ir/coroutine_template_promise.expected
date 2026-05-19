@@ -107,7 +107,7 @@
   (Class remove_all_extents<T>
     (Methods ~remove_all_extents<T>))
   (Class coroutine_handle<void>
-    (Methods address from_address done operator() resume destroy ~coroutine_handle<void>))
+    (Methods coroutine_handle<void> address from_address done operator() resume destroy ~coroutine_handle<void>))
   (Class coroutine_handle<noop_coroutine_promise>
     (Methods done operator() resume destroy promise address ~coroutine_handle<noop_coroutine_promise>))
   (Class task<int>
@@ -728,6 +728,9 @@
       (Block
         (Return
           (Placeholder "ambiguous or unresolved name" @16:63)))))
+  (Function coroutine_handle<void>::coroutine_handle<void> constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>))))
   (Function coroutine_handle<void>::address constexpr
     (Returns (Pointer (Void)))
     (Param this (Pointer (Struct coroutine_handle<void>)))

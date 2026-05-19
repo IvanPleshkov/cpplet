@@ -453,6 +453,11 @@ struct Function {
     // semantics are attached yet — destructors aren't invoked on
     // scope exit / `delete` until Phase 5+ wires RAII.
     bool is_destructor = false;
+    // Set on Functions synthesised from `CtorDef` / `CtorDecl`. The
+    // ctor has a hidden `this` first param and returns void.
+    // `lower_var_decl` reads this when picking which Function to
+    // dispatch to for `A a{args}` / `A a(args)` brace / paren-init.
+    bool is_constructor = false;
     // B5: non-throwing exception specification (`noexcept`,
     // `noexcept(true)`, legacy `throw()`). Threaded from
     // `Declaration::is_noexcept` by lowering. The interpreter's

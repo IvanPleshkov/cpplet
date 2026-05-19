@@ -1,0 +1,79 @@
+// User-declared constructors are now collected as IR Functions and
+// invoked for `A a{args}` / `A a(args)` direct-list-init / direct-
+// init shapes. Previously cpplet either tripped "multi-element brace-
+// init not yet supported" (no fields → aggregate failed) or silently
+// did aggregate-style field-by-field assignment (bypassing the ctor's
+// logic and mem-init-list).
+//
+// Pipeline:
+//   * `collect_one_constructor` synthesises an IR `Function*` with a
+//     hidden `this` first param and the source ctor params after.
+//     `is_constructor` flag distinguishes it from regular methods.
+//   * Body lowering picks up the `Block` child of `CtorDef` and
+//     prepends the `MemInitList`'s per-`MemInit(field, expr)` shape
+//     as `this->field = expr;` ExprStmts via
+//     `build_ctor_mem_init_prologue` — so `: x(p*2), y(q+100)` runs
+//     before the user-written body.
+//   * `lower_var_decl` consults the class for a matching ctor before
+//     falling back to aggregate init. When the class has a
+//     user-declared ctor with the right arity, emits
+//     `Block(VarDecl(default a), Call(ctor, &a, args))`. This applies
+//     to brace-init `A a{args}`, paren-init `A a(args)`, and the
+//     single-arg `A a(7)` shape (which the parser folds to
+//     `ParenExpr` rather than `ParenGroup(ArgList)`).
+
+struct A {
+    int x;
+    int y;
+    A() : x(99), y(77) {}
+    A(int p) : x(p), y(0) {}
+    A(int p, int q) : x(p * 2), y(q + 100) {}
+};
+
+struct Body {
+    int v1;
+    int v2;
+    // Body-only init — mem-init-list optional, body runs after.
+    Body(int n) {
+        v1 = n;
+        v2 = n * n;
+    }
+};
+
+struct Pair {
+    int a;
+    int b;
+};
+
+int main() {
+    // Brace-init for class with multiple ctors.
+    A a0{};
+    if (a0.x != 99 || a0.y != 77) return 1;
+    A a1{5};
+    if (a1.x != 5 || a1.y != 0) return 2;
+    A a2{3, 4};
+    if (a2.x != 6 || a2.y != 104) return 3;
+
+    // Paren-init mirror — single-arg form folds through ParenExpr,
+    // multi-arg through ParenGroup(ArgList).
+    A b1(8);
+    if (b1.x != 8 || b1.y != 0) return 4;
+    A b2(10, 20);
+    if (b2.x != 20 || b2.y != 120) return 5;
+
+    // Copy-list-init form.
+    A c1 = {7, 9};
+    if (c1.x != 14 || c1.y != 109) return 6;
+
+    // Ctor with body-only assignments (no mem-init-list).
+    Body d(6);
+    if (d.v1 != 6 || d.v2 != 36) return 7;
+
+    // Aggregate fallback still works when class has no ctors.
+    Pair e{11, 22};
+    if (e.a != 11 || e.b != 22) return 8;
+    Pair f = {33, 44};
+    if (f.a != 33 || f.b != 44) return 9;
+
+    return 0;
+}

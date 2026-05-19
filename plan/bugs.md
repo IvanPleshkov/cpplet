@@ -82,6 +82,7 @@ picker, …) still block.
 
 | # | Root | Locale | Status |
 |---|---|---|---|
+| 91 | User-declared constructors weren't collected as IR Functions — cpplet ignored `CtorDef` / `CtorDecl` in `collect_functions`, so `A a{4, 5}` for `struct A { A(int, int); }` either tripped "multi-element brace-init" (zero-field case) or **silently bypassed the ctor** doing aggregate field-by-field assignment (the user's `A(int p, int q) : x(p*2), y(q+100) {}` saw `x=p` `y=q` instead of `x=p*2` `y=q+100` — a latent correctness bug). Four new pieces: (a) `collect_one_constructor` synthesises a `Function*` with hidden `this` first param + source params, sets `Function::is_constructor` (new flag in [src/ir/ir.h](../src/ir/ir.h)), and schedules body-lowering. (b) `lower_bodies` handles `CtorDef` shape (`NameRef, ParamList, [MemInitList?, Block]`); when the optional `MemInitList` is present, `build_ctor_mem_init_prologue` synthesises one `Assign(FieldAccess(*this, idx), expr)` ExprStmt per `MemInit(field, ArgList(expr))` and prepends them to the lowered Block. `seed_param_var_map` extended to find the ParamList at children[1] for ctors (children[2] for FuncDef). (c) `pick_constructor` matches by arity (`params.size() - 1 == arg_count`, excluding the synth `this`); ambiguous-arity bails. `build_class_ctor_call_block` emits `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args…)))`. (d) `lower_var_decl` now consults the ctor path **before** the aggregate path — per [dcl.init.list]/3.6 a class with user-declared ctors is not an aggregate. Handles brace-init `A a{args}`, copy-list-init `A a = {args}`, paren-init `A a(args)` (multi-arg via `ParenGroup(ArgList)`), single-arg paren-init `A a(7)` (parser folds the lone arg through `ParenExpr`), and empty brace `A a{}` (calls the user default ctor if present). Aggregate fallback still fires when no matching ctor exists. Mem-inits naming a base class are silently skipped — base-class ctor delegation is a separate fix. Test: [`class_ctor_call`](../tests/unit/tree_interp/class_ctor_call.in). One existing tree-ir golden ([coroutine_template_promise](../tests/unit/tree_ir/coroutine_template_promise.expected)) updated to reflect ctors now appearing in dumps. | [src/ir/ir.h](../src/ir/ir.h), [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
 | 90 | `const auto v = {1, 2, 3};` (and any `auto`-deduced `initializer_list` local) hit "multi-element brace-init not yet supported" because the il-var detection in `lower_var_decl` only recognised a bare `TemplateId initializer_list<…>` in the type slot. After `resolve_auto_types` deduces the type, the slot carries a `QualifiedType const` shell, so the check fired against the wrong shape. Fix: peel `QualifiedType` wrappers when probing the type slot, and drop the `v_ptr->type` precondition so the il-var path works even when the concrete `initializer_list<T>` instance wasn't pre-materialised (the runtime cell stays storage-less, but the VarDecl no longer fails). Constexpr / `static_assert` reads still flow through `substitute_constexpr_locals`'s InitList-passthrough — those were already wired up. Test: [`auto_initializer_list`](../tests/unit/tree_interp/auto_initializer_list.in). | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
 | 89 | Multi-dimensional C-array brace-init: `int a[2][3] = {{1,2,3},{4,5,6}};`. `lower_var_decl`'s array-init branch lowered each top-level InitList element via `lower_expr` and assumed a scalar result, so a nested `{1,2,3}` hit "multi-element brace-init not yet supported". Added `emit_array_assigns` helper that recurses when the element type is an array and the source element is an InitList — emits `Assign(Subscript(Subscript(v, k), j), e_kj)` chains for arbitrary rank. Also dropped the `init_list.children.size() >= 2` gate so the per-element loop fires for single-element forms like `int v[3] = {42};` (previously `lower_expr(InitList)` mis-lowered as a scalar `IntConst 42` and the VarDecl tried to store an int into an int[3] cell). Test: [`array_2d_brace_init`](../tests/unit/tree_interp/array_2d_brace_init.in). | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
 | 88 | Class-template argument deduction for the std::array aggregate shape. `std::array data{1, 2, 3}` previously failed with "multi-element brace-init not yet supported" because cpplet ignored the deduction guide and left the VarDecl's type slot unresolved. New semantic pass `apply_ctad` runs between `mark_dependent_names` and `fold_intrinsics` / `instantiate_all`: walks every VarDecl, and when the type slot is a NameRef / QualifiedName pointing at a class-template primary whose body matches `template<class T, NTTP N> struct C { T elems[N]; … };`, deduces `T = infer_type(init[0])` and `N = element-count`, then rewrites the type-slot AST to `TemplateId(head, TemplateArgList(T, N))`. The downstream instantiation pipeline materialises the concrete class from there — no CTAD-specific code is needed in the IR phase. Handles 3/5 of the cppref tests previously stuck on this placeholder; the remaining two use CTAD in expression position (range-for over an InitList of CTAD-deduced classes), which would need a context-aware CTAD pass — deferred. Test: [`std_array_ctad`](../tests/unit/tree_interp/std_array_ctad.in). | [src/semantics/apply_ctad.h](../src/semantics/apply_ctad.h), [src/semantics/apply_ctad.cpp](../src/semantics/apply_ctad.cpp), [src/compiler.cpp](../src/compiler.cpp) | ✅ |
@@ -242,37 +243,39 @@ Closed in this session:
   single-element forms (fix 89)
 - `const auto v = {1, 2, 3}` initializer_list peeling through
   `QualifiedType` (fix 90)
+- **User-declared constructors** — `A a{args}`, `A a(args)`, copy-
+  list-init `A a = {args}`, empty `A a{}` (calls default ctor when
+  present); per [dcl.init.list]/3.6 a class with user ctors is not
+  an aggregate, so ctor-call wins over aggregate init (fix 91 —
+  closed a latent correctness bug where `: x(p*2)` mem-inits were
+  silently replaced by aggregate `x=p`)
 
-Remaining shapes that still hit this placeholder fall into 3 buckets,
-each blocked on a deeper feature:
+Remaining shapes that still hit this placeholder fall into 2
+buckets, both blocked deeper:
 
-1. **std::vector / std::string brace-init** — `std::vector v{3, 1, 4}`,
-   `std::string s{'a','b','c','d'}`. cpplet's `<vector>` / `<string>`
-   declare ctor signatures but all bodies `throw 0`. Even with CTAD
-   wired up, the ctor call would throw. Blocked on a real container
-   implementation.
+1. **std::vector / std::string / std::multimap brace-init** —
+   `std::vector v{3, 1, 4}`, `std::string s{'a','b','c','d'}`.
+   cpplet's `<vector>` / `<string>` declare ctor signatures but all
+   bodies `throw 0`. With the new ctor-call path the ctor IS now
+   selected, but the body throws at runtime. Blocked on a real
+   container implementation. ~9 cppref tests affected.
 
-2. **Class brace-init that selects a non-aggregate constructor** —
-   `A a{4, 5}` where `A` has `A(int, int)` ctor and no data members.
-   `build_class_brace_init_block` returns null (no fields to bind to),
-   and there's no fallback that finds a matching ctor and emits a
-   call. Same gap blocks `A a(4, 5)`; cpplet doesn't emit ctor-call
-   IR for class-typed VarDecls at all. Building this needs ctor-call
-   plumbing in the IR (storage allocation + `Call(ctor, &storage,
-   args)` + handing the storage back to the VarDecl), which doesn't
-   exist yet.
+2. **Class CTAD with constructor-derived guides** —
+   `std::ranges::lazy_split_view outer_view{source, delimiter}`,
+   `std::ranges::drop_while_view{data, pred}` deduce template args
+   from ctor params, not aggregate fields. `apply_ctad` only handles
+   the aggregate single-array-field shape. Generalising needs
+   deduction-guide parsing (the `Tmpl(args…) -> Tmpl<…>;` lines in
+   `std/array` et al. currently parse as raw token siblings) and
+   constructor-based deduction.
 
-3. **Class CTAD with constructor-derived guides** — `std::ranges::
-   drop_while_view{data, pred}` deduces template args from ctor
-   params, not aggregate fields. `apply_ctad` only handles the
-   aggregate single-array-field shape. Generalising needs deduction-
-   guide parsing (the `Tmpl(args…) -> Tmpl<…>;` lines in `std/array`
-   et al. currently parse as raw token siblings) and constructor-
-   based deduction. Same blocker as #2 for the runtime side.
+A third minor case: `std::initializer_list v1 = {1, 2, 3}` (CTAD on
+initializer_list) — the class has private fields with private ctors,
+so neither aggregate-CTAD nor the ctor-call path apply. The standard
+treats `initializer_list<T>` braced-list construction as compiler
+magic; supporting it cleanly needs special-case wiring.
 
-**Affects**: ~14 cppref tests in P1-tree-interp-placeholder. The
-listed three feature gaps would need to land together — partial
-progress on any one in isolation doesn't move tests to pass. ❌
+❌ on the deeper blockers; ✅ on everything else in this category.
 
 ### E. Class member-function pointer parsing (small)
 

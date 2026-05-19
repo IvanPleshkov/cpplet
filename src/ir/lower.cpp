@@ -501,6 +501,9 @@ private:
                             } else if (w->kind == NodeKind::DtorDef
                                        || w->kind == NodeKind::DtorDecl) {
                                 collect_one_destructor(*w, cls, mods);
+                            } else if (w->kind == NodeKind::CtorDef
+                                       || w->kind == NodeKind::CtorDecl) {
+                                collect_one_constructor(*w, cls, mods);
                             }
                         }
                     } else if (c->kind == NodeKind::FuncDef
@@ -509,6 +512,9 @@ private:
                     } else if (c->kind == NodeKind::DtorDef
                                || c->kind == NodeKind::DtorDecl) {
                         collect_one_destructor(*c, cls, {});
+                    } else if (c->kind == NodeKind::CtorDef
+                               || c->kind == NodeKind::CtorDecl) {
+                        collect_one_constructor(*c, cls, {});
                     } else if (c->kind == NodeKind::ClassDecl) {
                         // Nested class — recurse so its methods are
                         // collected against the nested ir::Class.
@@ -853,6 +859,68 @@ private:
     // `~Derived` despite their differing names. No invocation site
     // exists yet (RAII is Phase 5+); this purely wires the vtable
     // annotation for `virtual ~T()`.
+    // Constructor: emit an IR Function with implicit `this` first
+    // param and the ctor's source params after. Body lowering picks
+    // up the MemInitList + Block via `lower_bodies` (CtorDef shape
+    // handled in the function-body dispatcher there). No `this`
+    // synth is needed for the source — the existing
+    // `seed_param_var_map` walk for FuncDef indexes user params at
+    // offset 1 already.
+    void collect_one_constructor(const Node& ctor_ast, Class* owning,
+                                  DeclMods mods) {
+        if (!owning) return;
+        if (ctor_ast.children.size() < 2) return;
+        const Node& params_n = *ctor_ast.children[1];
+        if (params_n.kind != NodeKind::ParamList) return;
+
+        auto fn = std::make_unique<Function>();
+        // Use just the class's bare name — IR dump prefixes the
+        // owning-class name when present, yielding `ClassName::
+        // ClassName` in printouts. Method-list lookups distinguish
+        // ctor from regular methods via `is_constructor`.
+        fn->name = owning->name;
+        fn->return_type = module_->types.void_t();
+        fn->is_constexpr = mods.is_constexpr;
+        fn->is_consteval = mods.is_consteval;
+        fn->is_inline    = mods.is_inline;
+        fn->is_noexcept  = ctor_ast.is_noexcept;
+        fn->is_constructor = true;
+        fn->start_loc = ctor_ast.start_loc;
+        fn->ast_back = &ctor_ast;
+        fn->owning_class = owning;
+
+        // Synth `this` param.
+        auto this_var = std::make_unique<Variable>();
+        this_var->name = st_.intern("this");
+        this_var->type = module_->types.pointer_to(
+            module_->types.struct_of(owning));
+        this_var->start_loc = ctor_ast.start_loc;
+        this_var->ast_back = &ctor_ast;
+        fn->params.push_back(std::move(this_var));
+
+        // Source params.
+        for (const auto& pd : params_n.children) {
+            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+            if (pd->children.empty()) continue;
+            auto pv = std::make_unique<Variable>();
+            pv->type = lower_type(*pd->children[0]);
+            pv->start_loc = pd->start_loc;
+            pv->ast_back = pd.get();
+            if (pd->children.size() >= 2 && pd->children[1]
+                && pd->children[1]->kind == NodeKind::NameRef) {
+                pv->name = pd->children[1]->text;
+            }
+            fn->params.push_back(std::move(pv));
+        }
+
+        fn_ast_to_ir_.emplace(&ctor_ast, fn.get());
+        if (ctor_ast.kind == NodeKind::CtorDef) {
+            pending_bodies_.push_back({fn.get(), &ctor_ast, owning});
+        }
+        owning->methods.push_back(fn.get());
+        module_->functions.push_back(std::move(fn));
+    }
+
     void collect_one_destructor(const Node& dtor_ast, Class* owning,
                                 DeclMods mods) {
         if (!owning) return;
@@ -1608,6 +1676,7 @@ private:
 
             const Node& fn_ast = *job.fn_ast;
             const Node* body_ast = nullptr;
+            const Node* mem_init_list = nullptr;
             if (fn_ast.kind == NodeKind::FuncDef
                 && fn_ast.children.size() >= 4) {
                 body_ast = fn_ast.children[3].get();
@@ -1616,6 +1685,21 @@ private:
                 // `DtorDef` is `(NameRef, Block)` — no return-type or
                 // ParamList children. Body sits at index 1.
                 body_ast = fn_ast.children[1].get();
+            } else if (fn_ast.kind == NodeKind::CtorDef) {
+                // `CtorDef` shape: `(NameRef, ParamList,
+                // [MemInitList?, Block])`. Pick the Block child and
+                // capture the optional `MemInitList` sibling so the
+                // body lowering can prepend per-mem-init assigns
+                // (`: x(p*2), y(q+1)` → `this->x = p*2; this->y =
+                // q+1;`) before the user-written ctor body runs.
+                for (const auto& c : fn_ast.children) {
+                    if (!c) continue;
+                    if (c->kind == NodeKind::MemInitList) {
+                        mem_init_list = c.get();
+                    } else if (c->kind == NodeKind::Block) {
+                        body_ast = c.get();
+                    }
+                }
             }
             if (!body_ast) continue;  // decl-only
 
@@ -1623,15 +1707,113 @@ private:
             current_scope_ = st_.scope_for(&fn_ast);
             block_locals_.clear();
             temp_counter_ = 0;
-            job.fn->body = lower_stmt(*body_ast);
+            IrNodePtr body = lower_stmt(*body_ast);
+            if (mem_init_list && body
+                && body->kind == IrKind::Block
+                && job.owning) {
+                IrNodePtr prologue =
+                    build_ctor_mem_init_prologue(*mem_init_list, *job.fn);
+                if (prologue) {
+                    // Splice the prologue's children to the front of
+                    // the body Block so the mem-init assigns run
+                    // before the ctor body. Both are Blocks; we
+                    // merge to avoid an extra scope-frame.
+                    std::vector<IrNodePtr> merged;
+                    merged.reserve(prologue->children.size()
+                                     + body->children.size());
+                    for (auto& c : prologue->children) {
+                        merged.push_back(std::move(c));
+                    }
+                    for (auto& c : body->children) {
+                        merged.push_back(std::move(c));
+                    }
+                    body->children = std::move(merged);
+                }
+            }
+            job.fn->body = std::move(body);
         }
+    }
+
+    // Build a Block holding one `Assign(FieldAccess(*this, idx), expr)`
+    // ExprStmt per `MemInit(field_name, ArgList(expr))` in the
+    // ctor's mem-init-list. Mem-inits that name a base class (rather
+    // than a data member) are skipped — base-class ctor delegation
+    // isn't wired up yet; the body still runs but inherited subobject
+    // init falls back to default_value (a known gap, separate fix).
+    IrNodePtr build_ctor_mem_init_prologue(const Node& mem_init_list,
+                                             const Function& fn) {
+        Class* cls = fn.owning_class;
+        if (!cls) return nullptr;
+        Variable* this_param = fn.params.empty()
+                                  ? nullptr : fn.params.front().get();
+        if (!this_param) return nullptr;
+        auto block = make_node(IrKind::Block, mem_init_list);
+        for (const auto& c : mem_init_list.children) {
+            if (!c || c->kind != NodeKind::MemInit) continue;
+            if (c->children.size() < 2) continue;
+            const Node& name_n = *c->children[0];
+            const Node& args_n = *c->children[1];
+            if (name_n.kind != NodeKind::NameRef) continue;
+            // Find the field by name in the class's own fields.
+            std::uint32_t field_idx = UINT32_MAX;
+            TypePtr field_type;
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                if (i < cls->field_origin.size()
+                    && cls->field_origin[i] != cls) continue;
+                if (cls->fields[i].name == name_n.text) {
+                    field_idx = static_cast<std::uint32_t>(i);
+                    field_type = cls->fields[i].type;
+                    break;
+                }
+            }
+            if (field_idx == UINT32_MAX) continue;
+            // ArgList → first expression. C++ allows multiple args
+            // for class-typed fields invoking a ctor (`: p(a, b)`);
+            // V1 only handles a single expression. Multi-arg mem-
+            // inits to class-typed fields land as a placeholder via
+            // the empty-children fall-through.
+            if (args_n.kind != NodeKind::ArgList
+                || args_n.children.empty()
+                || !args_n.children[0]) continue;
+            const Node& init_expr = *args_n.children[0];
+            auto rhs = to_rvalue(lower_expr(init_expr));
+            if (!rhs) continue;
+            // `*this` lvalue → field access.
+            auto this_ref = make_node(IrKind::VarRef, *c);
+            this_ref->var_ref = this_param;
+            this_ref->type = this_param->type;
+            auto deref = make_node(IrKind::UnaryOp, *c);
+            deref->un_op = UnOp::Deref;
+            deref->type = module_->types.struct_of(cls);
+            deref->children.push_back(std::move(this_ref));
+            auto fa = make_node(IrKind::FieldAccess, *c);
+            fa->class_ref = cls;
+            fa->field_index = field_idx;
+            fa->type = field_type;
+            fa->children.push_back(std::move(deref));
+            auto assign = make_node(IrKind::Assign, *c);
+            assign->type = field_type;
+            assign->children.push_back(std::move(fa));
+            assign->children.push_back(std::move(rhs));
+            auto stmt = make_node(IrKind::ExprStmt, *c);
+            stmt->children.push_back(std::move(assign));
+            block->children.push_back(std::move(stmt));
+        }
+        return block;
     }
 
     void seed_param_var_map(Function& fn, const Node& fn_ast) {
         // Dtors carry no ParamList in the AST — only `this` (synthesised
         // in IR), no user params to seed. Skip cleanly.
         if (fn_ast.kind == NodeKind::DtorDef) return;
-        const Node& params_n = *fn_ast.children[2];
+        // CtorDef shape: `(NameRef, ParamList, …)` — ParamList at
+        // children[1]. FuncDef: `(ReturnType, NameRef, ParamList, …)`
+        // — ParamList at children[2].
+        std::size_t pl_idx =
+            (fn_ast.kind == NodeKind::CtorDef
+              || fn_ast.kind == NodeKind::CtorDecl) ? 1 : 2;
+        if (pl_idx >= fn_ast.children.size()) return;
+        const Node& params_n = *fn_ast.children[pl_idx];
         // Skip synth `this` (param 0 for methods).
         const std::size_t fn_param_offset = (fn.owning_class ? 1 : 0);
         std::size_t i = 0;
@@ -2755,6 +2937,27 @@ private:
             && v_ptr->type->class_def
             && n.children.size() >= 3
             && n.children[2]
+            && n.children[2]->kind == NodeKind::InitList) {
+            // Empty brace `A a{}` — value-init. If the class has a
+            // user-declared default ctor, call it; otherwise leave
+            // the default-init VarDecl alone (storage already zeroed
+            // via `default_value`).
+            if (n.children[2]->children.empty()) {
+                if (auto block = build_class_ctor_call_block(
+                        n, v_ptr, *n.children[2])) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
+                // Fall through to the generic VarDecl emission below.
+            }
+        }
+        if (v_ptr->type
+            && v_ptr->type->kind == TypeKind::Struct
+            && v_ptr->type->class_def
+            && n.children.size() >= 3
+            && n.children[2]
             && n.children[2]->kind == NodeKind::InitList
             && !n.children[2]->children.empty()) {
             // `Pair p{Pair{3,4}}` — a single-element InitList whose
@@ -2777,8 +2980,66 @@ private:
                 }
             }
             if (!copy_init_single) {
+                // [dcl.init.list]/3.6: aggregate init is only valid
+                // when T is an aggregate — and "aggregate" excludes
+                // any class with a user-declared / user-provided
+                // constructor. So when a matching ctor exists for
+                // this arity, prefer the ctor-call path; only fall
+                // back to aggregate when no user ctor matches.
+                // `A(int p, int q) : x(p*2), y(q+100) {}` followed by
+                // `A a{4, 5}` previously did aggregate (assigning
+                // 4 / 5 directly into the fields) — silently
+                // bypassing the ctor's logic. Now the matching
+                // ctor runs and the user gets `x=8, y=105`.
+                if (auto block = build_class_ctor_call_block(
+                        n, v_ptr, *n.children[2])) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
                 if (auto block =
                         build_class_brace_init_block(n, v_ptr, *n.children[2])) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
+            }
+        }
+        // Paren-init for class types: `A a(8, 9);` parses as
+        // `VarDecl(A, a, ParenGroup(ArgList(...)))`; `A a(7);`
+        // (single arg) folds to `VarDecl(A, a, ParenExpr(IntegerLit
+        // 7))` because the unary-paren rule fires before arg-list
+        // can wrap. Both shapes need to land on the ctor-call path.
+        if (v_ptr->type
+            && v_ptr->type->kind == TypeKind::Struct
+            && v_ptr->type->class_def
+            && n.children.size() >= 3
+            && n.children[2]) {
+            const Node* init = n.children[2].get();
+            // ArgList nested inside ParenGroup — `A a(8, 9)`.
+            if (init->kind == NodeKind::ParenGroup
+                && !init->children.empty()
+                && init->children[0]
+                && init->children[0]->kind == NodeKind::ArgList) {
+                if (auto block = build_class_ctor_call_block(
+                        n, v_ptr, *init->children[0])) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
+            } else if (init->kind == NodeKind::ParenExpr
+                        && !init->children.empty()
+                        && init->children[0]) {
+                // Single-arg `A a(7)` folds the inner expression as a
+                // `ParenExpr`. The helper expects a node whose
+                // children are the call args, so reuse the
+                // ParenExpr's children list — its single child IS the
+                // sole argument.
+                if (auto block = build_class_ctor_call_block(
+                        n, v_ptr, *init)) {
                     if (!block_locals_.empty()) {
                         block_locals_.back().push_back(v_ptr);
                     }
@@ -2955,6 +3216,77 @@ private:
     // index walks the class's own data members in source order.
     // Returns null if anything looks unhandled — caller falls back
     // to the regular var-decl lowering (which emits a placeholder).
+    // Pick a constructor of `cls` whose declared params match
+    // `arg_count`. Default arguments make `params.size() - defaults`
+    // ≤ arg_count ≤ params.size() viable; for V1 we just match exact
+    // arity. Returns nullptr when no unique ctor matches.
+    Function* pick_constructor(Class* cls, std::size_t arg_count) {
+        Function* match = nullptr;
+        for (Function* m : cls->methods) {
+            if (!m->is_constructor) continue;
+            if (m->owning_class != cls) continue;
+            // Param count excludes the synth `this` (first param).
+            const std::size_t user_params = m->params.size() >= 1
+                                              ? m->params.size() - 1
+                                              : 0;
+            if (user_params != arg_count) continue;
+            if (match) return nullptr;  // ambiguous; bail
+            match = m;
+        }
+        return match;
+    }
+
+    // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
+    // when `cls` has a user-declared ctor with matching arity. Returns
+    // nullptr when no ctor is found — caller falls through to the
+    // existing aggregate / placeholder paths. `args_holder` is the
+    // node carrying the call-side argument children (an `InitList` for
+    // `A a{4, 5}`, an `ArgList` for `A a(4, 5)`).
+    IrNodePtr build_class_ctor_call_block(const Node& var_decl_ast,
+                                           Variable* v_ptr,
+                                           const Node& args_holder) {
+        Class* cls = v_ptr->type ? v_ptr->type->class_def : nullptr;
+        if (!cls) return nullptr;
+        // Filter out designated-init shapes — those still want
+        // aggregate semantics ([dcl.init.aggr]/3).
+        for (const auto& c : args_holder.children) {
+            if (c && c->kind == NodeKind::DesignatedInit) return nullptr;
+        }
+        std::size_t arg_count = 0;
+        for (const auto& c : args_holder.children) {
+            if (c) ++arg_count;
+        }
+        Function* ctor = pick_constructor(cls, arg_count);
+        if (!ctor) return nullptr;
+        auto block = make_node(IrKind::Block, var_decl_ast);
+        // 1) Bare default-init VarDecl.
+        auto vd = make_node(IrKind::VarDecl, var_decl_ast);
+        vd->var_ref = v_ptr;
+        block->children.push_back(std::move(vd));
+        // 2) Call(ctor, &a, args...).
+        auto var_ref = make_node(IrKind::VarRef, var_decl_ast);
+        var_ref->var_ref = v_ptr;
+        var_ref->type = v_ptr->type;
+        auto this_addr = make_node(IrKind::UnaryOp, var_decl_ast);
+        this_addr->un_op = UnOp::AddrOf;
+        this_addr->type = module_->types.pointer_to(v_ptr->type);
+        this_addr->children.push_back(std::move(var_ref));
+        auto call = make_node(IrKind::Call, var_decl_ast);
+        call->callee = ctor;
+        call->type = ctor->return_type;
+        call->children.push_back(std::move(this_addr));
+        for (const auto& c : args_holder.children) {
+            if (!c) continue;
+            auto arg_ir = to_rvalue(lower_expr(*c));
+            if (!arg_ir) return nullptr;
+            call->children.push_back(std::move(arg_ir));
+        }
+        auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
+        stmt->children.push_back(std::move(call));
+        block->children.push_back(std::move(stmt));
+        return block;
+    }
+
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast,
                                              Variable* v_ptr,
                                              const Node& init_list) {
