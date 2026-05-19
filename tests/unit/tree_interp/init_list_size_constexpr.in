@@ -1,0 +1,34 @@
+// `auto x = {literals};` deduces `std::initializer_list<T>` and is
+// usable inside `static_assert` for `.size()` queries. cpplet doesn't
+// yet synthesize backing storage for an IL at the IR level, so the
+// runtime VarDecl is a no-op for these locals; the compile-time
+// path is special-cased instead:
+//
+//   * `infer_type(InitList)` for the multi-element shape returns
+//     `TemplateId(initializer_list, T)` where T is the element type.
+//
+//   * `substitute_constexpr_locals` forwards the raw InitList as the
+//     value when the variable's declared type is `initializer_list<T>`
+//     (the IL has no class layout the interpreter can default-init).
+//
+//   * `lower_call_expr` short-circuits `il.size()` to the element
+//     count and `il.begin()` / `il.end()` to integer indices off it,
+//     so `il.end() - il.begin()` and similar arithmetic land on
+//     IntConsts the static_assert evaluator can fold.
+//
+// Runtime use of these locals still hits placeholders — the
+// limitation surfaces at the read site, not at compile-time. The
+// goal here is to let `static_assert` walls in cppreference snippets
+// not eat the whole pipeline before the test even reaches main().
+
+#include <initializer_list>
+
+int main() {
+    constexpr static auto il = {1, 2, 3, 4, 5};
+    static_assert(il.size() == 5);
+    static_assert(il.end() - il.begin() == 5);
+
+    constexpr static auto pi = {3, 1, 4, 1, 5, 9, 2};
+    static_assert(pi.size() == 7);
+    return 0;
+}

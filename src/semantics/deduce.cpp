@@ -391,6 +391,23 @@ NodePtr infer_type(const Node& expr,
                 && expr.children.size() == 1) {
                 NodePtr o = infer_type(*expr.children[0], st, scope);
                 if (!o) return nullptr;
+                // `*ptr` → pointee type. ArrayType decays to its
+                // element type via the same path (`*arr` indexes the
+                // first element). Required for function-template arg
+                // deduction against shapes like `pred(*first)` where
+                // the call site needs the deref's value type to
+                // deduce the predicate's template parameter.
+                if (expr.punct_id == PunctuatorId::Star) {
+                    if (o->kind == NodeKind::PointerType
+                        && !o->children.empty()) {
+                        return deep_copy(*o->children[0]);
+                    }
+                    if (o->kind == NodeKind::ArrayType
+                        && !o->children.empty()) {
+                        return deep_copy(*o->children[0]);
+                    }
+                    return nullptr;
+                }
                 int r = rank_of(*o);
                 if (r < 0) return nullptr;
                 // Integer promotions apply to unary +/- / ~ on narrow
@@ -464,16 +481,52 @@ NodePtr infer_type(const Node& expr,
                 return infer_type(*expr.children[0], st, scope);
             }
             return nullptr;
-        case NodeKind::InitList:
+        case NodeKind::InitList: {
             // Direct-list-init `auto p{X}` (C++17): a single-element
-            // InitList deduces the element's type. Multi-element forms
-            // would deduce `std::initializer_list<T>` and are
-            // ill-formed for the `auto x{...}` shape under C++17 —
-            // leaving them unhandled (return nullptr) is correct.
+            // InitList deduces the element's type.
             if (expr.children.size() == 1 && expr.children[0]) {
                 return infer_type(*expr.children[0], st, scope);
             }
-            return nullptr;
+            // Multi-element copy-list-init (`auto x = {a, b, c}`):
+            // the standard says this deduces `std::initializer_list<T>`
+            // where `T` is the common element type. We can't tell
+            // copy-list-init (`=`) from direct-list-init (`{...}`)
+            // here — both produce the same `InitList` AST — but
+            // direct-list-init with multiple elements is ill-formed
+            // for `auto` under C++17, so accepting it as
+            // `initializer_list<T>` is consistent: the only legal
+            // shape that reaches here matches that interpretation.
+            //
+            // We synthesize a `TemplateId(NameRef("initializer_list"),
+            // T)` carrying the element type — downstream lookups
+            // (qualified-name in `std`, lower-var-decl) recognise the
+            // shape via `text == "initializer_list"`. The element
+            // type is inferred from the first element; mixed-type
+            // lists fall back to the first element's type and rely
+            // on the parser's brace-init coercion.
+            if (expr.children.empty()) return nullptr;
+            const Node* first = expr.children[0].get();
+            if (!first) return nullptr;
+            NodePtr elem_t = infer_type(*first, st, scope);
+            if (!elem_t) return nullptr;
+            auto tid = std::make_unique<Node>();
+            tid->kind = NodeKind::TemplateId;
+            tid->start_loc = expr.start_loc;
+            tid->end_loc = expr.end_loc;
+            auto head = std::make_unique<Node>();
+            head->kind = NodeKind::NameRef;
+            head->text = "initializer_list";
+            head->start_loc = expr.start_loc;
+            head->end_loc = expr.start_loc;
+            tid->children.push_back(std::move(head));
+            auto args = std::make_unique<Node>();
+            args->kind = NodeKind::TemplateArgList;
+            args->start_loc = expr.start_loc;
+            args->end_loc = expr.end_loc;
+            args->children.push_back(std::move(elem_t));
+            tid->children.push_back(std::move(args));
+            return tid;
+        }
         case NodeKind::MemberAccess: {
             // `obj.field` / `ptr->field`. If member-call resolution
             // annotated the inner NameRef with a function decl,

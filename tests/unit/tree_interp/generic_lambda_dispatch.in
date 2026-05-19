@@ -1,0 +1,65 @@
+// Generic lambdas (`[](auto x){…}`) — the parse + sema halves
+// already synthesized a closure class with a templated `operator()`,
+// but the IR side had three gaps that kept them from running:
+//
+//   1. `LambdaExpr` had no case in `lower_expr`; non-generic lambdas
+//      already worked at compile-time only. Lowering now emits a
+//      `Construct(closure_class)` prvalue — fields default-init,
+//      captures still NYI.
+//
+//   2. `int arr[] = {…}` size-deduced arrays weren't being typed —
+//      `lower_type(ArrayType)` requires an explicit size child, so
+//      the local stayed at `?` and any subscript / element-init
+//      bailed. `lower_var_decl` now lifts the count from the InitList.
+//
+//   3. `infer_type` for `UnaryOp Deref` on a pointer / array fell
+//      into the integer-promotion branch and returned null — the
+//      template picker couldn't deduce `T` from `pred(*first)`, so
+//      callable-object dispatch on a generic-lambda predicate inside
+//      a function template (the canonical `std::count_if`-style
+//      shape) failed. Now `*p` yields the pointee type, which closes
+//      the loop on generic-lambda + iterator-pair templates.
+
+template<class It, class Pred>
+constexpr int count_if(It first, It last, Pred pred) {
+    int n = 0;
+    for (; first != last; ++first) {
+        if (pred(*first)) ++n;
+    }
+    return n;
+}
+
+template<class It, class T>
+constexpr int count_eq(It first, It last, T value) {
+    int n = 0;
+    for (; first != last; ++first) {
+        if (*first == value) ++n;
+    }
+    return n;
+}
+
+int main() {
+    // Size-deduced local array — lowering picks the count from the
+    // 10-element InitList.
+    int arr[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+
+    // Generic lambda predicate — deduced through `Pred`, then
+    // `operator()<int>` instantiated on demand at the call site.
+    auto even = [](auto x) { return x % 2 == 0; };
+    auto pos5 = [](auto x) { return x > 5; };
+
+    const int c_even = count_if(arr + 0, arr + 10, even);
+    const int c_pos5 = count_if(arr + 0, arr + 10, pos5);
+    if (c_even != 5) return 1;
+    if (c_pos5 != 5) return 2;
+
+    // Non-generic lambda predicate — should still work.
+    auto threes = [](int x) { return x % 3 == 0; };
+    if (count_if(arr + 0, arr + 10, threes) != 3) return 3;
+
+    // No-lambda baseline — confirms the `*p` infer_type fix didn't
+    // regress the simpler comparison case.
+    if (count_eq(arr + 0, arr + 10, 4) != 1) return 4;
+
+    return 0;
+}

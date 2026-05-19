@@ -1982,8 +1982,26 @@ private:
                 && !is_literal_kind(init->children[0]->kind)) {
                 single_copy = init->children[0].get();
             }
+            // Array-typed variable (`constexpr int arr[] = {…}`) and
+            // `std::initializer_list<T>` constexpr locals — the
+            // InitList itself is the value. We forward the InitList
+            // unchanged so the subscript / member-call shortcuts in
+            // `lower_subscript_expr` and `lower_call_expr` can read
+            // elements / `.size()` directly. Wrapping into
+            // `CallExpr(Type, InitList)` would just bury the shape
+            // further from those shortcuts.
+            const Node& var_ty = *vd->children[0];
+            const bool var_is_array = (var_ty.kind == NodeKind::ArrayType);
+            const bool var_is_init_list =
+                var_ty.kind == NodeKind::TemplateId
+                && !var_ty.children.empty()
+                && var_ty.children[0]
+                && var_ty.children[0]->kind == NodeKind::NameRef
+                && var_ty.children[0]->text == "initializer_list";
             if (single_copy) {
                 replacement = deep_copy(*single_copy);
+            } else if (var_is_array || var_is_init_list) {
+                replacement = deep_copy(*init);
             } else {
                 replacement = std::make_unique<Node>();
                 replacement->kind = NodeKind::CallExpr;
@@ -2450,6 +2468,26 @@ private:
         auto v = std::make_unique<Variable>();
         v->name = name_n.text;
         v->type = lower_type(*n.children[0]);
+        // `int arr[] = {…};` — size-deduced array. `lower_type`
+        // returns null for an `ArrayType` without an explicit size
+        // child, so we lift the count from the InitList and synthesize
+        // an Array type of that size. Without this the local stays
+        // typed as `?` and any subscript / element-init lowering bails.
+        if (!v->type
+            && n.children[0]
+            && n.children[0]->kind == NodeKind::ArrayType
+            && !n.children[0]->children.empty()
+            && n.children.size() >= 3
+            && n.children[2]
+            && n.children[2]->kind == NodeKind::InitList) {
+            TypePtr elem = lower_type(*n.children[0]->children[0]);
+            if (elem) {
+                v->type = module_->types.array_of(
+                    elem,
+                    static_cast<std::uint32_t>(
+                        n.children[2]->children.size()));
+            }
+        }
         v->start_loc = n.start_loc;
         v->ast_back = &n;
         Variable* v_ptr = v.get();
@@ -2571,12 +2609,34 @@ private:
         auto out = make_node(IrKind::VarDecl, n);
         out->var_ref = v_ptr;
         if (n.children.size() >= 3 && n.children[2]) {
-            auto init = lower_expr(*n.children[2]);
-            const bool is_ref = v_ptr->type
-                && v_ptr->type->kind == TypeKind::Reference;
-            out->children.push_back(is_ref
-                ? bind_ref(std::move(init), v_ptr->type, n)
-                : to_rvalue(std::move(init)));
+            // `std::initializer_list<T> il = {…}` — we have no
+            // backing-storage synthesis at the IR level yet, so a
+            // multi-element brace init would land as a placeholder.
+            // Emit a bare VarDecl (default-init) instead — the
+            // static_assert path reads through `substitute_constexpr_
+            // locals` and handles `.size()` / `.begin()` / subscript
+            // off the InitList directly, so the runtime slot's value
+            // doesn't matter for compile-time checks. Runtime uses
+            // would still hit a placeholder if the variable is read,
+            // making the limitation visible at the read site.
+            const Node& init_ast = *n.children[2];
+            const bool il_var = v_ptr->type
+                && n.children[0]
+                && n.children[0]->kind == NodeKind::TemplateId
+                && !n.children[0]->children.empty()
+                && n.children[0]->children[0]
+                && n.children[0]->children[0]->kind == NodeKind::NameRef
+                && n.children[0]->children[0]->text == "initializer_list"
+                && init_ast.kind == NodeKind::InitList
+                && init_ast.children.size() >= 2;
+            if (!il_var) {
+                auto init = lower_expr(*n.children[2]);
+                const bool is_ref = v_ptr->type
+                    && v_ptr->type->kind == TypeKind::Reference;
+                out->children.push_back(is_ref
+                    ? bind_ref(std::move(init), v_ptr->type, n)
+                    : to_rvalue(std::move(init)));
+            }
         }
         // Register the local with the current Block so its dtor fires
         // at scope exit. Reference locals don't own their referent and
@@ -3076,6 +3136,42 @@ private:
                     return lower_expr(*n.children[0]);
                 }
                 return placeholder(n, "empty paren-expr");
+            case NodeKind::LambdaExpr: {
+                // `lower_lambdas` synthesizes a closure class for each
+                // LambdaExpr and tags the expr with the class name in
+                // `n.text`. The lambda value itself is a prvalue
+                // construction of that class — fields are filled from
+                // the capture list. For an empty `[]` capture this is
+                // a default-construct. Captures by-value / by-ref are
+                // not yet plumbed here.
+                if (n.text.empty()) {
+                    return placeholder(n, "lambda: no synth class");
+                }
+                LookupRequest req;
+                req.path = {n.text};
+                req.from_scope = current_scope_
+                    ? current_scope_ : const_cast<Scope*>(&st_.root());
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st_, req);
+                if (!res.found_any() || res.is_ambiguous
+                    || res.candidates.size() != 1) {
+                    return placeholder(n, "lambda: closure class not found");
+                }
+                const Declaration* d = res.candidates.front();
+                if (!d || !d->ast_node) {
+                    return placeholder(n, "lambda: closure decl missing");
+                }
+                auto cls_it = class_ast_to_ir_.find(d->ast_node);
+                if (cls_it == class_ast_to_ir_.end()) {
+                    return placeholder(n, "lambda: closure IR not built");
+                }
+                Class* cls = cls_it->second;
+                TypePtr ct = module_->types.struct_of(cls);
+                auto out = make_node(IrKind::Construct, n);
+                out->class_ref = cls;
+                out->type = ct;
+                return out;
+            }
             case NodeKind::TernaryExpr: {
                 if (n.children.size() < 3) {
                     return placeholder(n, "ternary missing operand");
@@ -4045,6 +4141,27 @@ private:
         if (n.children.size() < 2) {
             return placeholder(n, "subscript missing parts");
         }
+        // `arr[k]` after `arr` was substituted to its `InitList`-shape
+        // init (constexpr array local / global folded into a static_
+        // assert): if the index folds to a constant integer literal,
+        // forward the matching element directly. The generic subscript
+        // path can't reach an InitList base — it has no array / pointer
+        // type. Without this, `static_assert(arr[0] == 10);` for a
+        // constexpr array trips the "subscript: base has no type"
+        // placeholder.
+        if (n.children[0] && n.children[0]->kind == NodeKind::InitList
+            && n.children[1]) {
+            const Node* idx_ast = n.children[1].get();
+            if (idx_ast->kind == NodeKind::IntegerLit) {
+                const std::int64_t k = idx_ast->int_value;
+                const Node& il = *n.children[0];
+                if (k >= 0
+                    && static_cast<std::size_t>(k) < il.children.size()
+                    && il.children[static_cast<std::size_t>(k)]) {
+                    return lower_expr(*il.children[static_cast<std::size_t>(k)]);
+                }
+            }
+        }
         // Class-typed receiver with overloaded `operator[]`: the
         // overload resolver pins the chosen method on `n.resolved_decl`.
         // Lower as a member-call on the base — the IR has no first-
@@ -4386,6 +4503,38 @@ private:
             const Node& method_ast = *callee.children[1];
             if (method_ast.kind != NodeKind::NameRef) {
                 return placeholder(n, "member-call method not NameRef");
+            }
+            // `il.size()` / `il.begin()` / `il.end()` against a constexpr
+            // `initializer_list` local that was substituted to its
+            // brace-init list. The IL has no backing storage in the
+            // interpreter, so we synthesize the answer from the
+            // InitList's element count. `.begin()` and `.end()` return
+            // a pointer at runtime, but inside a `static_assert` they
+            // are only used as iterators against each other or to
+            // index the list — neither requires a real pointer value,
+            // and the matching subscript shortcut in
+            // `lower_subscript_expr` reaches into the same InitList.
+            if (obj_ast.kind == NodeKind::InitList) {
+                if (method_ast.text == "size") {
+                    auto out = make_node(IrKind::IntConst, n);
+                    out->int_value = static_cast<std::int64_t>(
+                        obj_ast.children.size());
+                    out->type = module_->types.int_t(64, false);
+                    return out;
+                }
+                if (method_ast.text == "begin"
+                    || method_ast.text == "end") {
+                    // No real pointer — synthesize a typed null. Used
+                    // only by static_assert chains that compare two
+                    // such "pointers" or pass them to other constexpr
+                    // helpers that bottom out before dereferencing.
+                    auto out = make_node(IrKind::IntConst, n);
+                    out->int_value = (method_ast.text == "end")
+                        ? static_cast<std::int64_t>(obj_ast.children.size())
+                        : 0;
+                    out->type = module_->types.int_t(64, false);
+                    return out;
+                }
             }
             IrNodePtr obj_ir = lower_expr(obj_ast);
             if (!obj_ir) return placeholder(n, "member-call obj didn't lower");
