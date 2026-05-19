@@ -1,0 +1,61 @@
+// Constructor-derived implicit deduction guides per
+// [over.match.class.deduct]/1.7. For a class template `Cls<T1, T2, …>`
+// with constructors `Cls(P1, P2, …)`, the standard synthesises an
+// implicit guide `Cls(P1, P2, …) -> Cls<T1, T2, …>` for each ctor.
+//
+// `apply_ctad::try_implicit_ctor_guide` does this on demand without
+// materialising a new AST node — for each non-template ctor in the
+// class's introduced scope, it runs `deduce_pattern_public` against
+// each `(ctor_param_type, infer_type(call_arg))` pair. On full
+// binding it synthesises `TemplateId(Cls, substitute(<P1, P2, …>))`
+// and replaces the VarDecl's type slot — same downstream path as
+// explicit guides (fix 92).
+//
+// Runs AFTER explicit guides (fix 92) so user-written guides take
+// precedence. Templated ctors and ctors with default args are
+// deferred — the deduction helper here doesn't bind into packs and
+// doesn't fill in default-arg slots when the call arity is short.
+
+template<class T, class U>
+struct Pair {
+    T a;
+    U b;
+    Pair(T x, U y) : a(x), b(y) {}
+};
+
+template<class T>
+struct Box {
+    T v;
+    Box() : v() {}
+    Box(T x) : v(x) {}
+    Box(T x, T y) : v(x + y) {}
+};
+
+namespace ns {
+template<class T, class U>
+struct V {
+    T a;
+    U b;
+    V(T x, U y) : a(x * 2), b(y + 100) {}
+};
+}
+
+int main() {
+    // Two-param implicit guide from `Pair(T x, U y)`.
+    Pair p{3, 4};
+    if (p.a != 3 || p.b != 4) return 1;
+
+    // Single-param ctor binds T from arg type.
+    Box b1{42};
+    if (b1.v != 42) return 2;
+
+    // Multi-arity ctors on same class — pick by arity.
+    Box b2{10, 20};
+    if (b2.v != 30) return 3;
+
+    // Namespace-qualified template name still triggers CTAD.
+    ns::V w{5, 7};
+    if (w.a != 10 || w.b != 107) return 4;
+
+    return 0;
+}

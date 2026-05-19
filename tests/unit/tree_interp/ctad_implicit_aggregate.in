@@ -1,0 +1,45 @@
+// Aggregate-deduction candidate per [over.match.class.deduct]/1.8.
+// For a class template with no user-declared ctors (or with ctors
+// none of which match the call's arity), cpplet synthesises an
+// implicit guide from the class's public data members in declaration
+// order: each member's type acts as a positional "param" pattern
+// against `infer_type(call_arg_i)`.
+//
+// `try_implicit_aggregate_guide` runs LAST in the apply_ctad pipeline,
+// after explicit guides (fix 92) and ctor-derived implicit guides
+// (fix 93). The std::array `T[N]` shape stays on the bespoke
+// array-shape fallback because the `1 + sizeof...(U)` arithmetic in
+// its explicit guide can't be folded by the substitute path.
+
+template<class T>
+struct Box { T v; };
+
+template<class T, class U>
+struct Pair { T a; U b; };
+
+namespace ns {
+template<class A, class B, class C>
+struct Triple { A x; B y; C z; };
+}
+
+int main() {
+    // Single-field aggregate template — `Box<T>{v}` deduces T from
+    // the lone arg.
+    Box b{42};
+    if (b.v != 42) return 1;
+
+    // Multi-field positional match — each arg infers its
+    // corresponding member's template-param binding.
+    Pair p{3, 7};
+    if (p.a != 3 || p.b != 7) return 2;
+
+    // Namespace-qualified aggregate template, 3 params.
+    ns::Triple t{10, 20, 30};
+    if (t.x != 10 || t.y != 20 || t.z != 30) return 3;
+
+    // Explicit-args still works alongside.
+    Pair<int, int> q{5, 9};
+    if (q.a != 5 || q.b != 9) return 4;
+
+    return 0;
+}

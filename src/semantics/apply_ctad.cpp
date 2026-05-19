@@ -96,15 +96,48 @@ bool match_array_shape(const Declaration& primary,
 // isn't a name-shape, doesn't resolve, or resolves to a non-class.
 const Declaration* resolved_class_template_primary(const Node& type_n) {
     const Declaration* d = nullptr;
+    const Declaration* leaf_d = nullptr;
     if (type_n.kind == NodeKind::NameRef) {
         d = type_n.resolved_decl;
     } else if (type_n.kind == NodeKind::QualifiedName
                 && !type_n.children.empty()
                 && type_n.children.back()) {
         d = type_n.resolved_decl;
-        if (!d) d = type_n.children.back()->resolved_decl;
+        leaf_d = type_n.children.back()->resolved_decl;
     } else {
         return nullptr;
+    }
+    // Prefer the leaf-NameRef binding when the QN-level one is missing
+    // or is a non-template alias (e.g. `std::pmr::vector` using-alias).
+    if (!d || !d->is_template) {
+        if (leaf_d && leaf_d->is_template) d = leaf_d;
+    }
+    // Specialisation → walk to primary.
+    if (d && d->kind == DeclKind::Type && !d->is_template
+        && d->specialization_of) {
+        d = d->specialization_of;
+    }
+    // Forward-decl / friend-class / multi-path-#include fallback: a
+    // class template may have several `Declaration`s registered for
+    // the same name in the same scope — e.g. an inner `friend class
+    // vector;` adds a non-template entry, or a partial-spec body
+    // contributes a duplicate. The resolver's pinned decl can latch
+    // onto whichever one came first, and that one's `is_template`
+    // flag may never have been flipped by `register_template_decl`.
+    // Walk the owning scope's same-name hits and pick the first one
+    // that IS marked as a class template.
+    if (d && d->kind == DeclKind::Type && !d->is_template
+        && d->owning_scope) {
+        const auto* hits = d->owning_scope->find_direct(d->name);
+        if (hits) {
+            for (const Declaration* cand : *hits) {
+                if (cand && cand->is_template
+                    && cand->kind == DeclKind::Type) {
+                    d = cand;
+                    break;
+                }
+            }
+        }
     }
     if (!d) return nullptr;
     if (d->kind != DeclKind::Type) return nullptr;
@@ -214,6 +247,270 @@ NodePtr try_apply_guide(SymbolTable& st,
     return std::move(sr.tree);
 }
 
+// Constructor-derived implicit deduction guide per
+// [over.match.class.deduct]/1.7. For each non-template constructor of
+// the class template `primary`, the standard synthesises an implicit
+// guide whose template-param list mirrors the class's, whose params
+// mirror the ctor's, and whose result is `Cls<class_params…>`. Here
+// we don't materialise a new AST DeductionGuide node — we run the
+// deduction against the ctor's params directly and synthesise the
+// resulting TemplateId.
+//
+// Templated ctors (`template<class It> vec(It, It)`) and ctors with
+// default-arg fall-through are deferred for V1.
+NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
+                                  const Declaration& primary,
+                                  const Node& args_holder) {
+    const Node* td = primary.template_decl_node;
+    if (!td || td->kind != NodeKind::TemplateDecl) return nullptr;
+    if (td->children.empty()) return nullptr;
+    const Node& tpl_params = *td->children[0];
+    if (tpl_params.kind != NodeKind::TemplateParamList) return nullptr;
+    if (tpl_params.children.empty()) return nullptr;
+
+    // Collect class-template param names. Skip pack params for now
+    // (pack deduction needs the SubstitutionPackMap overload).
+    std::unordered_set<std::string_view> param_names;
+    for (const auto& p : tpl_params.children) {
+        if (!p) continue;
+        if (p->is_pack) return nullptr;
+        const Node* nm = param_name(*p);
+        if (!nm) return nullptr;
+        param_names.insert(nm->text);
+    }
+
+    if (!primary.introduced_scope) return nullptr;
+    // For class templates, `introduced_scope` is the TemplateParams
+    // scope; the class body scope is a child of it. Walk children to
+    // find the actual class scope so we can look up ctors.
+    Scope* class_scope = primary.introduced_scope;
+    if (class_scope->kind == ScopeKind::TemplateParams) {
+        Scope* found = nullptr;
+        for (Scope* c : class_scope->children) {
+            if (c && c->kind == ScopeKind::Class) {
+                found = c;
+                break;
+            }
+        }
+        if (!found) return nullptr;
+        class_scope = found;
+    }
+    if (class_scope->kind != ScopeKind::Class) return nullptr;
+    const auto* hits = class_scope->find_direct(primary.name);
+    if (!hits) return nullptr;
+
+    std::size_t arg_count = 0;
+    for (const auto& c : args_holder.children) {
+        if (c) ++arg_count;
+    }
+
+    for (const Declaration* ctor_decl : *hits) {
+        if (!ctor_decl || !ctor_decl->ast_node) continue;
+        const Node& ctor_ast = *ctor_decl->ast_node;
+        if (ctor_ast.kind != NodeKind::CtorDecl
+            && ctor_ast.kind != NodeKind::CtorDef) continue;
+        if (ctor_ast.children.size() < 2) continue;
+        const Node& pl = *ctor_ast.children[1];
+        if (pl.kind != NodeKind::ParamList) continue;
+
+        // Templated ctors (wrapped by a `TemplateDecl` sibling)
+        // would carry their own template params — the Declaration's
+        // `is_template` flag flips for those. We can handle non-
+        // template ctors in V1; the templated form needs combined
+        // class+ctor param binding which the simple deduction path
+        // doesn't expose.
+        if (ctor_decl->is_template) continue;
+
+        // Collect ctor params and arity-match.
+        std::vector<const Node*> ctor_params;
+        for (const auto& c : pl.children) {
+            if (c && c->kind == NodeKind::ParamDecl) {
+                ctor_params.push_back(c.get());
+            }
+        }
+        if (ctor_params.size() != arg_count) continue;
+
+        // Deduce each (ctor_param_type, infer_type(call_arg)) pair.
+        SubstitutionMap mapping;
+        std::vector<NodePtr> owned;
+        std::size_t k = 0;
+        bool ok = true;
+        for (std::size_t i = 0; i < ctor_params.size(); ++i) {
+            const Node* pd = ctor_params[i];
+            if (!pd || pd->children.empty()) { ok = false; break; }
+            const Node& param_type = *pd->children[0];
+            const Node* arg = nullptr;
+            std::size_t cur = 0;
+            for (const auto& c : args_holder.children) {
+                if (!c) continue;
+                if (cur == k) { arg = c.get(); break; }
+                ++cur;
+            }
+            if (!arg) { ok = false; break; }
+            NodePtr arg_type = infer_type(*arg, st, scope);
+            if (!arg_type) { ok = false; break; }
+            owned.push_back(std::move(arg_type));
+            if (!deduce_pattern_public(param_type, *owned.back(),
+                                          param_names, mapping, owned,
+                                          /*strict_partial_spec=*/false)) {
+                ok = false;
+                break;
+            }
+            ++k;
+        }
+        if (!ok) continue;
+        // Every class template param must have been bound — otherwise
+        // we'd build `Cls<unbound, …>` which the instantiator can't
+        // materialise.
+        bool all_bound = true;
+        for (auto nm : param_names) {
+            if (!mapping.count(nm)) { all_bound = false; break; }
+        }
+        if (!all_bound) continue;
+
+        // Synthesise the result TemplateId: `Cls<param1, param2, …>`
+        // with each param NameRef marked `is_dependent` so substitute
+        // picks it up; then substitute the mapping to flatten to
+        // concrete args.
+        auto raw_args = std::make_unique<Node>();
+        raw_args->kind = NodeKind::TemplateArgList;
+        for (const auto& p : tpl_params.children) {
+            if (!p) continue;
+            const Node* nm = param_name(*p);
+            if (!nm) continue;
+            auto nr = std::make_unique<Node>();
+            nr->kind = NodeKind::NameRef;
+            nr->text = nm->text;
+            nr->is_dependent = true;
+            raw_args->children.push_back(std::move(nr));
+        }
+        SubstitutionResult sr = substitute(*raw_args, mapping);
+        if (!sr.ok || !sr.tree) continue;
+
+        auto head = std::make_unique<Node>();
+        head->kind = NodeKind::NameRef;
+        head->text = primary.name;
+        head->resolved_decl = const_cast<Declaration*>(&primary);
+
+        auto tid = std::make_unique<Node>();
+        tid->kind = NodeKind::TemplateId;
+        tid->children.push_back(std::move(head));
+        tid->children.push_back(std::move(sr.tree));
+        return tid;
+    }
+    return nullptr;
+}
+
+// Aggregate-deduction candidate per [over.match.class.deduct]/1.8.
+// For an aggregate class template with public data members, treat
+// each member's type as a positional "param" and match against the
+// call args. Generalises the previous `T[N]`-only fallback to any
+// per-field shape.
+//
+// Limitations carried over from V1: pack data members and member
+// types involving NTTP arithmetic are still rejected.
+NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
+                                      const Declaration& primary,
+                                      const Node& args_holder) {
+    const Node* td = primary.template_decl_node;
+    if (!td || td->kind != NodeKind::TemplateDecl) return nullptr;
+    if (td->children.size() < 2) return nullptr;
+    const Node& tpl_params = *td->children[0];
+    if (tpl_params.kind != NodeKind::TemplateParamList) return nullptr;
+    if (tpl_params.children.empty()) return nullptr;
+
+    std::unordered_set<std::string_view> param_names;
+    for (const auto& p : tpl_params.children) {
+        if (!p) continue;
+        if (p->is_pack) return nullptr;
+        const Node* nm = param_name(*p);
+        if (!nm) return nullptr;
+        param_names.insert(nm->text);
+    }
+
+    const Node& cls = *td->children[1];
+    if (cls.kind != NodeKind::ClassDecl) return nullptr;
+    const Node* body = first_child_of_kind(cls, NodeKind::ClassBody);
+    if (!body) return nullptr;
+
+    // Collect own data fields (VarDecls). Skip nested ClassDecls,
+    // function decls/defs, ctor/dtor decls, type aliases, etc.
+    // Designated-init args bind by member name, so we'd need a
+    // different path; reject for now.
+    std::vector<const Node*> field_types;
+    for (const auto& c : body->children) {
+        if (!c) continue;
+        if (c->kind != NodeKind::VarDecl) continue;
+        if (c->children.empty()) continue;
+        field_types.push_back(c->children[0].get());
+    }
+    if (field_types.empty()) return nullptr;
+
+    std::size_t arg_count = 0;
+    for (const auto& c : args_holder.children) {
+        if (c) ++arg_count;
+    }
+    if (arg_count != field_types.size()) return nullptr;
+    for (const auto& c : args_holder.children) {
+        if (c && c->kind == NodeKind::DesignatedInit) return nullptr;
+    }
+
+    SubstitutionMap mapping;
+    std::vector<NodePtr> owned;
+    std::size_t k = 0;
+    for (std::size_t i = 0; i < field_types.size(); ++i) {
+        const Node* ft = field_types[i];
+        if (!ft) return nullptr;
+        const Node* arg = nullptr;
+        std::size_t cur = 0;
+        for (const auto& c : args_holder.children) {
+            if (!c) continue;
+            if (cur == k) { arg = c.get(); break; }
+            ++cur;
+        }
+        if (!arg) return nullptr;
+        NodePtr arg_type = infer_type(*arg, st, scope);
+        if (!arg_type) return nullptr;
+        owned.push_back(std::move(arg_type));
+        if (!deduce_pattern_public(*ft, *owned.back(),
+                                     param_names, mapping, owned,
+                                     /*strict_partial_spec=*/false)) {
+            return nullptr;
+        }
+        ++k;
+    }
+    // All class-template params must bind.
+    for (auto nm : param_names) {
+        if (!mapping.count(nm)) return nullptr;
+    }
+
+    auto raw_args = std::make_unique<Node>();
+    raw_args->kind = NodeKind::TemplateArgList;
+    for (const auto& p : tpl_params.children) {
+        if (!p) continue;
+        const Node* nm = param_name(*p);
+        if (!nm) continue;
+        auto nr = std::make_unique<Node>();
+        nr->kind = NodeKind::NameRef;
+        nr->text = nm->text;
+        nr->is_dependent = true;
+        raw_args->children.push_back(std::move(nr));
+    }
+    SubstitutionResult sr = substitute(*raw_args, mapping);
+    if (!sr.ok || !sr.tree) return nullptr;
+
+    auto head = std::make_unique<Node>();
+    head->kind = NodeKind::NameRef;
+    head->text = primary.name;
+    head->resolved_decl = const_cast<Declaration*>(&primary);
+
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->children.push_back(std::move(head));
+    tid->children.push_back(std::move(sr.tree));
+    return tid;
+}
+
 void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     if (var_decl.children.size() < 3) return;
     if (!var_decl.children[0] || !var_decl.children[2]) return;
@@ -236,7 +533,29 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
         }
     }
 
-    // 2) Aggregate single-array-field fallback (covers std::array
+    // 2) Constructor-derived implicit guides per
+    //    [over.match.class.deduct]/1.7 — synthesise a guide from
+    //    each non-template ctor and try to deduce against the call.
+    if (NodePtr deduced = try_implicit_ctor_guide(st, scope, *d,
+                                                     *args_holder)) {
+        var_decl.children[0] = std::move(deduced);
+        return;
+    }
+
+    // 3) Aggregate-deduction candidate per
+    //    [over.match.class.deduct]/1.8. Only runs for brace-init,
+    //    matching the call args against the class's public data
+    //    members in declaration order. Skipped when explicit guides
+    //    or ctor-based implicit guides already produced a match.
+    if (is_brace) {
+        if (NodePtr deduced = try_implicit_aggregate_guide(
+                st, scope, *d, *args_holder)) {
+            var_decl.children[0] = std::move(deduced);
+            return;
+        }
+    }
+
+    // 3) Aggregate single-array-field fallback (covers std::array
     //    even when its explicit guide uses `1 + sizeof...(U)` which
     //    the simple deduction-substitution path above can't fold).
     if (is_brace) {
