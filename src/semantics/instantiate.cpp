@@ -1095,7 +1095,21 @@ Instance* materialize_one(const Node& template_decl,
     // lived in — for this slice templates live at file scope (Root).
     // When templates appear inside a namespace, the instance should
     // land in the same namespace; deferred.
+    //
+    // Member-template instances are a special case: their primary
+    // Declaration sits in a class scope, and the instance's body
+    // references class members (`v` in `template<class T> int
+    // mul(T x) const { return v * x; }`). Park the instance's outer
+    // scope at the enclosing class so name resolution finds class
+    // fields uniformly.
     Scope* outer = &st.root();
+    if (Declaration* func_decl =
+            st.primary_for_template_decl(&template_decl)) {
+        if (func_decl->owning_scope
+            && func_decl->owning_scope->kind == ScopeKind::Class) {
+            outer = func_decl->owning_scope;
+        }
+    }
 
     // Rewrite the wrapped declaration's name slot to a plain NameRef
     // carrying the canonical mangled name. This serves two purposes:

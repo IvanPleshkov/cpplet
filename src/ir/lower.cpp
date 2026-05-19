@@ -651,7 +651,75 @@ private:
             return;
         }
         std::string_view fn_name;
-        if (name_n.kind == NodeKind::NameRef) {
+        // Member-template instance: the instantiator rewrites the
+        // FuncDef name to a flat NameRef carrying the mangled
+        // canonical name (e.g. `C::mul<int>`). The original
+        // out-of-line branch above wants a `QualifiedName` shape —
+        // instances don't fit that, so handle them here by parsing
+        // the `ClassName::` prefix out of the name and routing to
+        // the same per-class collection path the in-line member
+        // walk uses. Without this the instance Function gets no
+        // `owning_class` set; later member-call lowering can't find
+        // it via `find_method` on the class.
+        if (!owning && name_n.kind == NodeKind::NameRef) {
+            // Member-template instance: the instantiator rewrites the
+            // FuncDef name to a flat NameRef carrying the mangled
+            // canonical name (e.g. `C::mul<int>`). Parse the
+            // `ClassName::` prefix and route to the per-class
+            // collection path so the method gets `owning_class` set
+            // and a synthesised `this` parameter.
+            //
+            // Restrictions:
+            //   - class prefix must be a BARE name (no `<…>`) — the
+            //     instantiator canonicalises templated-class member
+            //     instances with the primary's bare name even when
+            //     the receiver is a specialisation
+            //     (`probe::operator()<int,int>` for `probe<void>`),
+            //     so attaching the method there would put it on
+            //     the wrong IR class.
+            //   - the looked-up class must be non-template — same
+            //     reason.
+            //   - the class must already have a same-named method
+            //     registered (the in-class template). When it does
+            //     this confirms the in-class shape exists; we then
+            //     skip attaching a second copy (the call path in
+            //     lower_call_expr finds the existing template
+            //     method, then upgrades to the instance via
+            //     `method_ast.resolved_decl`'s `fn_ast_to_ir_` hit).
+            //   - the method-name part of the mangled instance
+            //     name (`mul<int>`) has the `<…>` stripped to find
+            //     the source name (`mul`).
+            auto pos = name_n.text.find("::");
+            if (pos != std::string_view::npos
+                && name_n.text.substr(0, pos).find('<')
+                     == std::string_view::npos) {
+                std::string_view class_part = name_n.text.substr(0, pos);
+                std::string_view method_part = name_n.text.substr(pos + 2);
+                LookupRequest cr;
+                cr.path = {class_part};
+                cr.from_scope = current_scope_
+                    ? current_scope_ : &st_.root();
+                cr.kind = LookupKind::Ordinary;
+                LookupResult cres = lookup(st_, cr);
+                Class* mclass = nullptr;
+                if (cres.found_any() && !cres.is_ambiguous
+                    && cres.candidates.size() == 1) {
+                    const Declaration* cd = cres.candidates.front();
+                    if (cd->kind == DeclKind::Type
+                        && !cd->is_template
+                        && cd->ast_node) {
+                        auto it = class_ast_to_ir_.find(cd->ast_node);
+                        if (it != class_ast_to_ir_.end()) mclass = it->second;
+                    }
+                }
+                if (mclass) {
+                    const_cast<Node&>(name_n).text = method_part;
+                    collect_one_function(fn_ast, mclass, mods);
+                    return;
+                }
+            }
+            fn_name = name_n.text;
+        } else if (name_n.kind == NodeKind::NameRef) {
             fn_name = name_n.text;
         } else if (name_n.kind == NodeKind::OperatorName) {
             // Synthesise a stable spelling for the IR — backends use
@@ -4970,6 +5038,31 @@ private:
                     lower_call_args(n, *out, /*this_arg=*/nullptr);
                     return out;
                 }
+                // Receiver variable found but its type couldn't be
+                // lowered (e.g. `ns::probe<>` for which TemplateId
+                // lookup falls short). The method has owning_class
+                // set so it expects `this`, but we have nothing
+                // typed to point at. Fall back to the unbound-`this`
+                // shape — the body must not actually dereference
+                // `this` for this to be valid; the
+                // tree-interp `call()` path nulls the slot in that
+                // case and continues. Required by callable-object
+                // dispatch when receiver-type lowering hasn't caught
+                // up to the templated-class shape.
+                if (recv_var) {
+                    auto var_ref = make_node(IrKind::VarRef, n);
+                    var_ref->var_ref = recv_var;
+                    var_ref->type = recv_var->type;
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->children.push_back(std::move(var_ref));
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = target;
+                    out->type = target->return_type;
+                    out->children.push_back(std::move(this_addr));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
             }
             auto out = make_node(IrKind::Call, n);
             out->callee = target;
@@ -5046,9 +5139,26 @@ private:
             // work for the std-container tests because their
             // bodies all `throw 0` regardless of which overload is
             // picked.
+            // Member-template instances are stored on the class
+            // with their full mangled name (e.g. `mul<int>`), so
+            // looking them up by the source text (`mul`) misses.
+            // Prefer the resolved_decl pinning when present —
+            // `resolve_member_call` instantiated the template and
+            // pinned the concrete spec onto the method NameRef.
+            Function* method = nullptr;
             bool ambiguous = false;
-            Function* method = find_method(cls, method_ast.text, ambiguous,
-                                            /*receiver_is_const=*/false);
+            if (method_ast.resolved_decl
+                && method_ast.resolved_decl->ast_node) {
+                auto it = fn_ast_to_ir_.find(
+                    method_ast.resolved_decl->ast_node);
+                if (it != fn_ast_to_ir_.end()) {
+                    method = it->second;
+                }
+            }
+            if (!method) {
+                method = find_method(cls, method_ast.text, ambiguous,
+                                      /*receiver_is_const=*/false);
+            }
             if (ambiguous) {
                 emit_ambiguous_member(n, *cls, method_ast.text);
                 return placeholder(n, "ambiguous member call");

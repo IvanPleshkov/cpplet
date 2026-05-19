@@ -1512,7 +1512,10 @@ const Node& strip_pointer(const Node& t) {
 //
 // The picked Declaration is annotated on the method-NameRef child
 // (the lowest-level name) so the dump shows `(NameRef foo -> foo@…)`.
-void resolve_member_call(SymbolTable& st, Node& member_access, Scope* scope,
+void resolve_member_call(SymbolTable& st,
+                          InstanceRegistry& registry,
+                          Diagnostics& diagnostics,
+                          Node& member_access, Scope* scope,
                           const Node& args) {
     if (member_access.kind != NodeKind::MemberAccess) return;
     if (member_access.children.size() != 2) return;
@@ -1555,13 +1558,23 @@ void resolve_member_call(SymbolTable& st, Node& member_access, Scope* scope,
         args_v.reserve(args.children.size());
         for (const auto& c : args.children) args_v.push_back(c.get());
     }
-    // Member-function templates aren't materialised on demand from
-    // this path yet; drop them so pick_best stays concrete-only here.
-    member_fns = drop_templates(member_fns);
+    // pick_best handles both concrete and template Declarations,
+    // routing template candidates through `rank_template_candidate`
+    // for argument-driven deduction. The instantiator side
+    // (`materialise_pick`) then materialises the concrete instance
+    // and threads `owning_class` through so the method's body sees
+    // `this` in lower_call_expr.
+    // pick_best handles both concrete and template Declarations,
+    // routing template candidates through `rank_template_candidate`
+    // for argument-driven deduction. The instantiator side
+    // (`materialise_pick`) then materialises the concrete instance
+    // and threads `owning_class` through so the method's body sees
+    // `this` in lower_call_expr.
     if (member_fns.empty()) return;
     PickResult pick = pick_best(member_fns, args_v, st, scope);
-    if (pick.concrete) {
-        method.resolved_decl = pick.concrete;
+    if (const Declaration* picked = materialise_pick(pick, st, registry,
+                                                       diagnostics)) {
+        method.resolved_decl = picked;
     }
 }
 
@@ -1755,7 +1768,7 @@ void walk(SymbolTable& st,
         Node& callee = *node.children[0];
         const Node& args = *node.children[1];
         if (callee.kind == NodeKind::MemberAccess) {
-            resolve_member_call(st, callee, here, args);
+            resolve_member_call(st, registry, diagnostics, callee, here, args);
             // Mirror the resolution onto the CallExpr so `infer_type`
             // reads the picked function's return type uniformly via
             // `expr.resolved_decl`. Chained calls (`a.foo().bar()`)

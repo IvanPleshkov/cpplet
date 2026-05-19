@@ -1,0 +1,58 @@
+// Member function templates that reference enclosing-class state.
+//
+// Previously `c.mul(5)` where `mul` is `template<class T> int
+// mul(T x) const { return v * x; }` would fail at "method not
+// found" because:
+//
+//   * `resolve_member_call` dropped template candidates via
+//     `drop_templates`, so the member-template was never picked
+//     and never instantiated.
+//
+//   * Even when the template did materialise (through other paths),
+//     the resulting `Function` had no `owning_class` set — the
+//     instance is a fresh `FuncDef` at root, and `collect_one_function`
+//     defaults `owning` to null for `Root` FuncDefs.
+//
+// The fix:
+//
+//   * `resolve_member_call` now keeps template candidates and runs
+//     them through `pick_best` / `materialise_pick`, the same path
+//     free-function templates use.
+//
+//   * `materialize_one` parks member-template instances under the
+//     enclosing class scope (`outer = primary->owning_scope`) so
+//     name resolution in the substituted body finds class fields.
+//
+//   * `collect_one_function` recognises the mangled `ClassName::
+//     method<…>` shape on a NameRef name, looks up the class, and
+//     recurses with `owning_class` set so the IR `Function` gets a
+//     synthesised `this` parameter.
+//
+//   * `lower_call_expr`'s member-access path prefers the
+//     instance's `Function*` via `method_ast.resolved_decl ->
+//     fn_ast_to_ir_` over a name-based `find_method` lookup, so
+//     callers reach the instance even though its IR name carries
+//     the `<args>` suffix that `find_method` matches verbatim.
+
+struct C {
+    int v = 10;
+
+    template<class T>
+    constexpr int mul(T x) const { return v * x; }
+
+    template<class T>
+    constexpr int add(T x) const { return v + x; }
+};
+
+constexpr C c;
+static_assert(c.mul(5) == 50);
+static_assert(c.add(7) == 17);
+
+// Different T binding.
+static_assert(c.mul(3) == 30);
+
+int main() {
+    if (c.mul(5) != 50) return 1;
+    if (c.add(7) != 17) return 2;
+    return 0;
+}
