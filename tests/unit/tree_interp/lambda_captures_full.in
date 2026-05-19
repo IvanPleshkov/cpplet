@@ -1,0 +1,105 @@
+// Lambda captures — the second matrix. Covers the cases that the
+// initial `lambda_captures_matrix.in` left out:
+//
+//   [=, &b] / [&, x]  — mixed default-and-explicit; the parser
+//                       previously bailed on the comma after the
+//                       default marker. Lambda-expr now flips
+//                       `expect_entry` to false after consuming
+//                       `=` or `&` so the next `,` works as a
+//                       separator.
+//
+//   [*this]           — C++17 by-value capture of the enclosing
+//                       object. Parser folds `UnaryOp(*, this)` as
+//                       a Capture with `keyword_id=This` and
+//                       `is_pack=true`. `bind_capture_types`
+//                       resolves the field to the value type (not
+//                       a pointer) and the body rewriter uses `.`
+//                       on the synthesized outer-obj access. IR
+//                       Construct dereferences `this_var_` so the
+//                       outer object copies into the closure's
+//                       field.
+//
+//   nested ref-capture inside another lambda — `[..., &y]` looks
+//                       up `y` in the outer closure's class scope
+//                       and emits `&(this->y)` (auto-deref of the
+//                       ref field happens at the read site).
+//
+//   higher-order / capture-by-struct / capture-array — sanity
+//                       checks that the prvalue path back from a
+//                       function works after my Construct rewrites.
+
+struct S {
+    int v;
+    int w;
+    constexpr int via_star_this() const {
+        auto f = [*this]() { return v + w; };
+        return f();
+    }
+    int counter_via_lambda() const {
+        // Lambda inside method, mixing `this` capture and a local
+        // ref-capture — exercises both ref kinds in one closure.
+        int sum = 0;
+        auto add = [this, &sum]() { sum = v + w; };
+        add();
+        return sum;
+    }
+};
+
+constexpr int mixed_default_value() {
+    int a = 3, b = 7;
+    auto f = [=, &b]() { b = b + 1; return a + b; };
+    return f();   // 3 + 8 = 11
+}
+
+constexpr int mixed_default_ref() {
+    int a = 1, b = 2;
+    auto f = [&, a]() { return a + b; };  // a by-value, b by-ref
+    return f();   // 1 + 2 = 3
+}
+
+int nested_ref() {
+    int x = 5, y = 7;
+    auto outer = [x, &y]() {
+        auto inner = [x, &y]() { y = y + 1; return x + y; };
+        int r = inner();
+        return r * 10 + y;   // (5 + 8) * 10 + 8 = 138
+    };
+    int got = outer();
+    return got * 10 + y;     // 138 * 10 + 8 = 1388
+}
+
+// Higher-order: lambda returning a lambda.
+auto make_adder(int n) {
+    return [n](int x) { return x + n; };
+}
+
+struct Pt { int x; int y; };
+
+int main() {
+    // [*this]
+    constexpr S s{10, 32};
+    static_assert(s.via_star_this() == 42);
+    if (s.counter_via_lambda() != 42) return 1;
+
+    // Mixed default + explicit
+    static_assert(mixed_default_value() == 11);
+    static_assert(mixed_default_ref() == 3);
+
+    // Nested + ref capture across a lambda boundary
+    if (nested_ref() != 1388) return 2;
+
+    // Higher-order
+    auto add5 = make_adder(5);
+    if (add5(3) != 8) return 3;
+
+    // Struct + array captures (sanity)
+    Pt p{3, 4};
+    auto dsq = [p]() { return p.x * p.x + p.y * p.y; };
+    if (dsq() != 25) return 4;
+
+    int arr[3] = {1, 2, 3};
+    auto sum_arr = [&arr]() { return arr[0] + arr[1] + arr[2]; };
+    if (sum_arr() != 6) return 5;
+
+    return 0;
+}

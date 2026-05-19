@@ -1,0 +1,58 @@
+// C++20 pack capture `[xs...]` for a lambda inside a function
+// template. The original closure class lives at root with NO fields
+// — we don't know N at lower-lambdas time. After substitution, the
+// `[xs...]` Capture expands in-place into N NameRef children whose
+// resolved_decl points at the instance's pack-expanded function
+// params. `instantiate.cpp::synthesize_pack_capture_closures` then
+// runs and:
+//
+//   * Mints a fresh per-instance closure class
+//     `__lambda_X_<seq>` with N concrete fields (named after the
+//     expanded NameRefs and typed by their source ParamDecl types).
+//   * Builds a Class scope, registers Declarations for each field,
+//     and registers the `operator()` Function on that scope along
+//     with its Function+Block sub-scopes so body lowering finds
+//     `current_scope_` non-null.
+//   * Copies the LambdaExpr's substituted body into the closure's
+//     `operator()` body and retargets each pack-source NameRef in
+//     it from "outer param" to "closure field". The fold expression
+//     `(vs + ...)` is already expanded to `vs_0 + vs_1 + ...` by
+//     this point, so the retarget lands the NameRefs on the new
+//     fields and `lower_name_ref`'s class-member path emits
+//     `this->vs_N`.
+//   * Retypes the surrounding VarDecl's type slot from the
+//     original closure name to the per-instance one, and clears the
+//     stale `operator()` pin on call-sites so callable-object
+//     dispatch re-binds against the new class.
+//
+// The parser marks pack-source Captures with `punct_id = Ellipsis`
+// so downstream passes can tell them apart from init-captures
+// (`[v = x]`), which also produce two-NameRef Capture shapes after
+// expansion of the init expression.
+
+template<class... Ts>
+constexpr int sum_via_lambda(Ts... vs) {
+    auto f = [vs...]() { return (vs + ...); };
+    return f();
+}
+
+template<class... Ts>
+constexpr int product_via_lambda(Ts... vs) {
+    auto f = [vs...]() { return (vs * ...); };
+    return f();
+}
+
+template<class... Ts>
+constexpr int count_args(Ts... vs) {
+    auto f = [vs...]() { return sizeof...(vs); };
+    return f();
+}
+
+int main() {
+    static_assert(sum_via_lambda(1, 2, 3, 4, 5) == 15);
+    static_assert(product_via_lambda(2, 3, 4) == 24);
+    static_assert(count_args(10, 20, 30, 40) == 4);
+    // Single-element pack — exercises the N=1 edge.
+    static_assert(sum_via_lambda(42) == 42);
+    return 0;
+}

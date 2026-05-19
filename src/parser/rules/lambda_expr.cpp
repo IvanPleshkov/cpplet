@@ -182,18 +182,49 @@ public:
         auto capture_list = fresh(NodeKind::CaptureList, *bg, *bg);
         const auto& bg_children = bg->children;
         std::size_t k = 0;
-        // Detect `[=]` / `[&]` defaults: single sole entry of that punct.
-        if (bg_children.size() == 1) {
-            const Node& only = *bg_children[0];
-            if (is_punct(&only, PunctuatorId::Assign)) {
+        // Detect a leading default-capture marker. The sole-entry
+        // shapes `[=]` and `[&]` are the simple cases; the mixed
+        // forms `[=, …]` and `[&, …]` use the same first-position
+        // marker with explicit captures trailing after a comma
+        // ([expr.prim.lambda.capture]/3). For the bare-`&` case we
+        // require a following `,` so we don't snag the leading `&`
+        // of a by-ref capture `[&x]` (which we still parse as one
+        // entry below).
+        bool consumed_default = false;
+        if (!bg_children.empty()) {
+            const Node& first = *bg_children[0];
+            if (is_punct(&first, PunctuatorId::Assign)) {
                 capture_list->punct_id = PunctuatorId::Assign;
                 k = 1;
-            } else if (is_punct(&only, PunctuatorId::Amp)) {
-                capture_list->punct_id = PunctuatorId::Amp;
-                k = 1;
+                consumed_default = true;
+            } else if (is_punct(&first, PunctuatorId::Amp)) {
+                // Bare `&` as the first entry is the default-ref
+                // marker iff it stands alone or is immediately
+                // followed by a `,`. If the next token is a NameRef
+                // or other expression-starter, the `&` is the
+                // ref-capture prefix of an explicit entry (`[&x]` /
+                // `[&x, &y]`) — leave it for the loop below.
+                if (bg_children.size() == 1) {
+                    capture_list->punct_id = PunctuatorId::Amp;
+                    k = 1;
+                    consumed_default = true;
+                } else if (bg_children.size() >= 2
+                           && is_punct(bg_children[1].get(),
+                                        PunctuatorId::Comma)) {
+                    capture_list->punct_id = PunctuatorId::Amp;
+                    k = 1;
+                    consumed_default = true;
+                }
             }
         }
-        bool expect_entry = (k < bg_children.size());
+        // After consuming a leading `=` / `&` default marker the
+        // next token (if any) must be a `,` separating the explicit
+        // captures that follow. `expect_entry` flips to `false` so the
+        // comma drives us into the loop's "now expect an entry"
+        // branch instead of being rejected as a leading comma.
+        bool expect_entry = consumed_default
+            ? false
+            : (k < bg_children.size());
         while (k < bg_children.size()) {
             const Node* x = bg_children[k].get();
             if (is_punct(x, PunctuatorId::Comma)) {
@@ -222,6 +253,43 @@ public:
                 // expr fires. Accept either form for the `[this]`
                 // capture.
                 cap->keyword_id = KeywordId::This;
+                ++k;
+            } else if (x->kind == NodeKind::UnaryOp
+                       && x->punct_id == PunctuatorId::Star
+                       && !x->children.empty()
+                       && (x->children[0]->kind == NodeKind::ThisExpr
+                            || is_kw(x->children[0].get(),
+                                      KeywordId::This))) {
+                // C++17 `[*this]` — by-value capture of the
+                // enclosing object. The unary-prefix rule has
+                // already folded `*` + `this` into a `UnaryOp(Star,
+                // ThisExpr)`. We tag the Capture so downstream
+                // passes can tell it apart from `[this]`: same
+                // `keyword_id = This` but `is_pack = true` repurposes
+                // the by-ref flag to mean "by-value object" here
+                // (mirrors how `is_pack` overloads to "by-ref" on a
+                // named capture — both shapes set `is_pack` only
+                // for the non-default reading of the capture).
+                cap->keyword_id = KeywordId::This;
+                cap->is_pack = true;
+                ++k;
+            } else if (x->kind == NodeKind::PackExpansion
+                       && !x->children.empty()
+                       && x->children[0]->kind == NodeKind::NameRef) {
+                // C++20 pack capture `[xs...]` / `[&xs...]`.
+                // pack-expansion rule already folded `xs...` into a
+                // `PackExpansion(NameRef xs)`. The Capture holds it
+                // verbatim as `children[0]`. After substitution the
+                // pack expands in-place inside the Capture (one
+                // NameRef per pack element); `synthesize_pack_lambda`
+                // in `instantiate.cpp` then materialises a per-
+                // instance closure class with the right field count.
+                // We mark the Capture with `punct_id = Ellipsis` so
+                // downstream passes can tell pack captures apart
+                // from init captures (which also produce two-NameRef
+                // Capture shapes after expansion of init exprs).
+                cap->punct_id = PunctuatorId::Ellipsis;
+                cap->children.push_back(deep_copy(*x));
                 ++k;
             } else if (x->kind == NodeKind::NameRef) {
                 cap->children.push_back(deep_copy(*x));

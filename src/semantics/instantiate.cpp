@@ -10,8 +10,12 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <cstdio>
 #include <deque>
+#include <functional>
 #include <ostream>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace {
@@ -391,6 +395,411 @@ Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth) {
 
 namespace {
 
+// Type slot of a variable-like Declaration's AST node. Returns null
+// when the ast_node isn't a VarDecl / ParamDecl shape, or when the
+// type slot is missing.
+const Node* var_type_slot(const Declaration* d) {
+    if (!d || !d->ast_node) return nullptr;
+    if (d->ast_node->kind != NodeKind::VarDecl
+        && d->ast_node->kind != NodeKind::ParamDecl
+        && d->ast_node->kind != NodeKind::FieldDecl) {
+        return nullptr;
+    }
+    if (d->ast_node->children.empty()) return nullptr;
+    return d->ast_node->children[0].get();
+}
+
+// Walk a subtree and replace any NameRef whose `text` matches a key
+// in `field_map` AND whose `resolved_decl` is one of the parameter
+// declarations the closure captured-by-pack, with the corresponding
+// closure-field Declaration. Skips nested LambdaExprs (their own
+// captures live in a different closure class). Used to retarget the
+// substituted body of a pack-capture lambda away from the outer
+// function's params and onto the new closure's fields.
+void retarget_pack_body(
+        Node& n,
+        const std::unordered_map<std::string_view, Declaration*>& field_map,
+        const std::unordered_set<const Declaration*>& source_params) {
+    if (n.kind == NodeKind::LambdaExpr) return;
+    if (n.kind == NodeKind::NameRef) {
+        auto it = field_map.find(n.text);
+        if (it != field_map.end()
+            && n.resolved_decl
+            && source_params.count(n.resolved_decl)) {
+            n.resolved_decl = it->second;
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) retarget_pack_body(*c, field_map, source_params);
+    }
+}
+
+// Collect every multi-NameRef Capture node in a substituted
+// LambdaExpr. Each such Capture came from a `[xs...]` pack whose
+// substitution expanded the pattern in-place. We treat them as a
+// single "pack group" of captures for the closure synthesis.
+void collect_pack_groups(
+        const Node& capture_list,
+        std::vector<const Node*>& out) {
+    if (capture_list.kind != NodeKind::CaptureList) return;
+    for (const auto& cap : capture_list.children) {
+        if (!cap) continue;
+        if (cap->keyword_id == KeywordId::This) continue;
+        // Pack captures carry `punct_id = Ellipsis` (set by the
+        // lambda-expr parser when it sees `xs...`). After
+        // substitution the original PackExpansion(NameRef) child is
+        // replaced by N NameRef children, but the punct_id sticks.
+        if (cap->punct_id != PunctuatorId::Ellipsis) continue;
+        bool all_names = true;
+        for (const auto& c : cap->children) {
+            if (!c || c->kind != NodeKind::NameRef) {
+                all_names = false;
+                break;
+            }
+        }
+        if (all_names && !cap->children.empty()) {
+            out.push_back(cap.get());
+        }
+    }
+}
+
+// Synthesize a per-instance closure class for one pack-capture
+// LambdaExpr. The instance tree already has the substituted body
+// (the `(xs + ...)` fold is expanded; `xs` names point at outer
+// function params). We mint a fresh class, build VarDecl fields
+// matching the expanded capture, register Declarations in a
+// freshly-made class scope, and re-target the body's NameRefs at
+// the new fields so the lower-pass synthesises `this->vs_N`
+// accesses uniformly.
+//
+// Returns true when the LambdaExpr was rewritten, false otherwise.
+bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
+                              int& fresh_id) {
+    if (le.text.empty()) return false;
+    if (le.children.empty()
+        || le.children[0]->kind != NodeKind::CaptureList) return false;
+    Node& caps = *le.children[0];
+
+    std::vector<const Node*> pack_groups;
+    collect_pack_groups(caps, pack_groups);
+    if (pack_groups.empty()) return false;
+
+    // Gather all field-NameRefs from the pack groups in order. The
+    // resolved_decl on each names the source function param that
+    // provides this slot's value at construct time.
+    struct CapEntry {
+        std::string_view name;
+        Declaration* src_decl;
+    };
+    std::vector<CapEntry> entries;
+    for (const Node* grp : pack_groups) {
+        for (const auto& nm : grp->children) {
+            if (!nm || nm->kind != NodeKind::NameRef) continue;
+            if (!nm->resolved_decl) return false;
+            entries.push_back({nm->text,
+                                const_cast<Declaration*>(nm->resolved_decl)});
+        }
+    }
+    if (entries.empty()) return false;
+
+    // Mint a fresh class name unique per pack-lambda instance.
+    std::string raw = std::string(le.text) + "_" + std::to_string(fresh_id++);
+    std::string_view class_name = st.intern(raw);
+
+    // Synthesize the ClassDecl/ClassBody/FuncDef tree. The
+    // operator() body is the LambdaExpr's existing body — already
+    // pack-expanded by substitution.
+    auto class_decl = std::make_unique<Node>();
+    class_decl->kind = NodeKind::ClassDecl;
+    class_decl->keyword_id = KeywordId::Struct;
+    class_decl->start_loc = le.start_loc;
+    class_decl->end_loc = le.end_loc;
+
+    auto name_n = std::make_unique<Node>();
+    name_n->kind = NodeKind::NameRef;
+    name_n->text = class_name;
+    name_n->start_loc = le.start_loc;
+    name_n->end_loc = le.end_loc;
+    class_decl->children.push_back(std::move(name_n));
+
+    auto body = std::make_unique<Node>();
+    body->kind = NodeKind::ClassBody;
+    body->keyword_id = KeywordId::Struct;
+    body->start_loc = le.start_loc;
+    body->end_loc = le.end_loc;
+
+    // Build a class scope so name lookup inside the operator() body
+    // finds the fields by name. We register Declarations onto this
+    // scope directly; scope_builder doesn't see synthesized
+    // post-instantiation classes.
+    Scope* class_scope = st.make_scope(ScopeKind::Class,
+                                         &st.root(),
+                                         class_decl.get());
+    st.bind_node_scope(class_decl.get(), class_scope);
+
+    // One VarDecl field per capture entry, named identically. Type
+    // slot is a deep-copy of the source param's declared type.
+    std::unordered_map<std::string_view, Declaration*> field_map;
+    // Look up each capture name in the enclosing function's
+    // ParamList — the source-of-truth for the type and a stable
+    // Declaration to add to `source_params` for the body retarget.
+    // We accept any ascending scope walk from the lambda site, but
+    // the immediate ParamList is where pack-expanded param decls
+    // live.
+    auto find_param_in_root = [&](std::string_view nm,
+                                    const Node*& out_type,
+                                    Declaration*& out_decl) -> bool {
+        // BFS for a FuncDef ancestor containing this name in its
+        // ParamList. The root passed here is the instance tree (a
+        // FuncDef); checking it directly is enough.
+        std::function<bool(const Node&)> walk_param =
+            [&](const Node& node) -> bool {
+            if (node.kind == NodeKind::FuncDef
+                && node.children.size() >= 3) {
+                const Node& pl = *node.children[2];
+                if (pl.kind == NodeKind::ParamList) {
+                    for (const auto& pd : pl.children) {
+                        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                        if (pd->children.size() < 2) continue;
+                        const Node& nm_n = *pd->children[1];
+                        if (nm_n.kind != NodeKind::NameRef) continue;
+                        if (nm_n.text != nm) continue;
+                        out_type = pd->children[0].get();
+                        // ParamDecl is the AST. We need the matching
+                        // Declaration in scope. The instance's scope
+                        // for the FuncDef has Variable decls for
+                        // each param.
+                        if (Scope* fs = st.scope_for(&node)) {
+                            const auto* found = fs->find_direct(nm);
+                            if (found) {
+                                for (Declaration* d : *found) {
+                                    if (d->ast_node == pd.get()) {
+                                        out_decl = d;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        return true;
+                    }
+                }
+            }
+            for (const auto& c : node.children) {
+                if (c && walk_param(*c)) return true;
+            }
+            return false;
+        };
+        return walk_param(root);
+    };
+    std::unordered_set<const Declaration*> source_params;
+    for (const CapEntry& e : entries) {
+        const Node* src_type = nullptr;
+        Declaration* src_decl_real = nullptr;
+        if (!find_param_in_root(e.name, src_type, src_decl_real)
+            || !src_type) {
+            return false;
+        }
+        if (src_decl_real) source_params.insert(src_decl_real);
+        // Also include the entry's stale resolved_decl in case the
+        // body's NameRefs still carry it.
+        if (e.src_decl) source_params.insert(e.src_decl);
+
+        auto vd = std::make_unique<Node>();
+        vd->kind = NodeKind::VarDecl;
+        vd->start_loc = le.start_loc;
+        vd->end_loc = le.end_loc;
+        vd->children.push_back(deep_copy(*src_type));
+        auto fn = std::make_unique<Node>();
+        fn->kind = NodeKind::NameRef;
+        fn->text = e.name;
+        fn->start_loc = le.start_loc;
+        fn->end_loc = le.end_loc;
+        vd->children.push_back(std::move(fn));
+
+        Declaration* fd = st.make_declaration(e.name, DeclKind::Variable,
+                                                 class_scope, vd.get());
+        field_map[e.name] = fd;
+        body->children.push_back(std::move(vd));
+    }
+
+    // Pull the body out of the LambdaExpr so we can repoint it onto
+    // the closure fields and reuse it as `operator()`'s body. The
+    // LambdaExpr's structure stays — its body slot becomes an empty
+    // Block so the source AST keeps its arity, but lowering reads
+    // the closure class's operator() body anyway.
+    NodePtr op_body;
+    if (!le.children.empty() && le.children.back()
+        && le.children.back()->kind == NodeKind::Block) {
+        op_body = deep_copy(*le.children.back());
+    }
+    if (!op_body) return false;
+
+    // `source_params` is already populated above (instance ParamDecl
+    // Declarations + each entry's stale resolved_decl, when set).
+    retarget_pack_body(*op_body, field_map, source_params);
+
+    // operator(): (auto-return-type, OperatorName "()", ParamList, Body).
+    auto op_fd = std::make_unique<Node>();
+    op_fd->kind = NodeKind::FuncDef;
+    op_fd->keyword_id = KeywordId::Const;   // closure operator() is const
+                                              // by default (no `mutable`).
+    op_fd->start_loc = le.start_loc;
+    op_fd->end_loc = le.end_loc;
+    auto ret_t = std::make_unique<Node>();
+    ret_t->kind = NodeKind::BuiltinType;
+    ret_t->keyword_id = KeywordId::Auto;
+    ret_t->start_loc = le.start_loc;
+    ret_t->end_loc = le.end_loc;
+    op_fd->children.push_back(std::move(ret_t));
+    auto op_name = std::make_unique<Node>();
+    op_name->kind = NodeKind::OperatorName;
+    op_name->punct_id = PunctuatorId::LeftParen;
+    op_name->start_loc = le.start_loc;
+    op_name->end_loc = le.end_loc;
+    op_fd->children.push_back(std::move(op_name));
+    auto pl = std::make_unique<Node>();
+    pl->kind = NodeKind::ParamList;
+    pl->start_loc = le.start_loc;
+    pl->end_loc = le.end_loc;
+    op_fd->children.push_back(std::move(pl));
+    op_fd->children.push_back(std::move(op_body));
+    body->children.push_back(std::move(op_fd));
+
+    // Grab the operator() pointer BEFORE moving `body` into the
+    // class decl — `body` is invalidated by the move.
+    Node* op_fd_for_decl = nullptr;
+    for (auto& c : body->children) {
+        if (c && c->kind == NodeKind::FuncDef) op_fd_for_decl = c.get();
+    }
+
+    class_decl->children.push_back(std::move(body));
+
+    // Register the class Declaration on root so qualified-name /
+    // ordinary lookup of the closure name succeeds. We also keep
+    // the ClassDecl AST in root.children so `collect_classes` in
+    // the IR pass picks it up alongside source-level classes.
+    Declaration* cls_decl_obj = st.make_declaration(
+        class_name, DeclKind::Type, &st.root(), class_decl.get());
+    cls_decl_obj->introduced_scope = class_scope;
+    class_scope->owning_decl = cls_decl_obj;
+
+    // Register an operator() Declaration in the class scope. The
+    // body uses unqualified `f(...)` which resolves to `f`'s class
+    // `operator()` via the callable-object dispatch — that path
+    // walks the closure's class scope, so the method has to be
+    // registered there for IR lookup.
+    if (op_fd_for_decl) {
+        st.make_declaration(st.intern("operator()"),
+                             DeclKind::Function,
+                             class_scope, op_fd_for_decl);
+        // The lowering of operator()'s body reads `current_scope_`
+        // via `scope_for(fn_ast)` — without a bound scope it falls
+        // through to a "no enclosing scope" placeholder. Build a
+        // Function scope hanging off the class scope and a Block
+        // scope inside that for the body, mirroring what
+        // scope_builder does for normal methods.
+        Scope* fn_scope = st.make_scope(ScopeKind::Function,
+                                          class_scope, op_fd_for_decl);
+        st.bind_node_scope(op_fd_for_decl, fn_scope);
+        if (op_fd_for_decl->children.size() >= 4
+            && op_fd_for_decl->children.back()
+            && op_fd_for_decl->children.back()->kind
+                 == NodeKind::Block) {
+            Node* block = op_fd_for_decl->children.back().get();
+            Scope* block_scope = st.make_scope(ScopeKind::Block,
+                                                 fn_scope, block);
+            st.bind_node_scope(block, block_scope);
+        }
+    }
+
+    // Move the ClassDecl into root so the IR collector visits it.
+    root.children.push_back(std::move(class_decl));
+
+    // Repoint the LambdaExpr at the per-instance class.
+    le.text = class_name;
+    return true;
+}
+
+void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
+    // Counter shared across the whole instance: per-lambda fresh
+    // suffix prevents collisions when the same pack lambda template
+    // is instantiated multiple times.
+    static int fresh_id = 0;
+    // Walk a copy-list of pointers — `synthesize_for_lambda` adds
+    // ClassDecls to `root.children`, and mutating during iteration
+    // is unsafe. We scan first into `pending`, then process.
+    std::vector<Node*> pending;
+    std::function<void(Node&)> visit = [&](Node& n) {
+        if (n.kind == NodeKind::LambdaExpr) {
+            if (!n.children.empty()
+                && n.children[0]
+                && n.children[0]->kind == NodeKind::CaptureList) {
+                std::vector<const Node*> packs;
+                collect_pack_groups(*n.children[0], packs);
+                if (!packs.empty()) pending.push_back(&n);
+            }
+        }
+        for (auto& c : n.children) {
+            if (c) visit(*c);
+        }
+    };
+    visit(root);
+    for (Node* le : pending) {
+        std::string_view old_text = le->text;
+        bool r = synthesize_for_lambda(*le, st, st.root().ast_node
+                                  ? const_cast<Node&>(*st.root().ast_node)
+                                  : root,
+                                fresh_id);
+        if (r) {
+            // Update any NameRef in the tree whose text was the OLD
+            // closure name to the new per-instance class name. The
+            // type slot of the enclosing VarDecl was set by
+            // `resolve_auto` during the original pass to the
+            // synthesized closure class name; we rewrite it here so
+            // the IR lowering creates a local of the right struct
+            // type. We restrict to NameRefs pinned at a `Type`
+            // declaration to avoid touching expression-position uses.
+            //
+            // Then clear `resolved_decl` on call-callee NameRefs that
+            // point at the original closure's `operator()`. The
+            // callable-object dispatch in `lower_call_expr` finds
+            // the new closure's `operator()` through the receiver
+            // variable's type — which we've just retyped to the
+            // per-instance class. Leaving the stale pin causes
+            // dispatch to bind the OLD operator() body, which has
+            // the un-expanded pack reference.
+            std::string_view new_text = le->text;
+            std::function<void(Node&)> retype = [&](Node& n) {
+                if (n.kind == NodeKind::NameRef && n.text == old_text) {
+                    if (n.resolved_decl
+                        && n.resolved_decl->kind == DeclKind::Type) {
+                        n.text = new_text;
+                    }
+                }
+                if (n.kind == NodeKind::CallExpr
+                    && !n.children.empty() && n.children[0]) {
+                    Node& callee = *n.children[0];
+                    if (callee.kind == NodeKind::NameRef
+                        && callee.resolved_decl
+                        && callee.resolved_decl->kind == DeclKind::Function
+                        && callee.resolved_decl->owning_scope
+                        && callee.resolved_decl->owning_scope->kind
+                             == ScopeKind::Class) {
+                        Declaration* owner =
+                            callee.resolved_decl->owning_scope->owning_decl;
+                        if (owner && owner->name == old_text) {
+                            callee.resolved_decl = nullptr;
+                            n.resolved_decl = nullptr;
+                        }
+                    }
+                }
+                for (auto& c : n.children) if (c) retype(*c);
+            };
+            retype(root);
+        }
+    }
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -704,6 +1113,17 @@ Instance* materialize_one(const Node& template_decl,
     // template's resolver hadn't seen.
     resolve_ambiguous(st, *inst->tree);
     mark_dependent_names(st, *inst->tree);
+
+    // C++20 pack-capture lambdas — per-instance closure synthesis.
+    // The original closure class lives at root with no fields (we
+    // didn't know N at lower-lambdas time). After this substitution
+    // the `[xs...]` Capture has expanded to a Capture node with N
+    // NameRef children (each pointing at a function param of this
+    // instance). The LambdaExpr's body is similarly expanded. We
+    // now synthesize a per-instance closure class with N concrete
+    // fields, repoint the body's NameRefs at those fields, and
+    // retag the LambdaExpr.
+    synthesize_pack_capture_closures(st, *inst->tree);
 
     return inst;
 }

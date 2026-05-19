@@ -105,6 +105,11 @@ Node* find_operator_def(Node& classbody) {
 struct BodyRewriter {
     const Scope* outer_class_scope;
     std::string_view this_field_name;  // usually "__this"
+    // `[*this]` capture: the field stores the object BY VALUE, so
+    // member accesses use `.` (the outer-this expression `this->
+    // __this` is already an lvalue object). For `[this]` the field
+    // is a pointer and we keep using `->`.
+    bool star_this = false;
 
     bool is_outer_member(std::string_view name) const {
         if (!outer_class_scope) return false;
@@ -119,11 +124,11 @@ struct BodyRewriter {
         return false;
     }
 
-    // Build `this->__this` — a MemberAccess(ThisExpr, NameRef __this)
-    // node carrying the same source location as `loc_src`. The inner
-    // ThisExpr means the closure's `this`; the resulting expression
-    // dereferences `__this` (a pointer field) to give the outer this.
-    NodePtr make_this_to_outer(const Node& loc_src) {
+    // Build the expression for "the outer object". For `[this]`
+    // capture this is `this->__this` (pointer field); for `[*this]`
+    // it's still `this->__this` — the difference shows up at the
+    // SECOND level (member access uses `.` vs `->`).
+    NodePtr make_outer_obj(const Node& loc_src) {
         auto this_expr = std::make_unique<Node>();
         this_expr->kind = NodeKind::ThisExpr;
         this_expr->start_loc = loc_src.start_loc;
@@ -153,13 +158,29 @@ struct BodyRewriter {
         // Class declarations inside the body (rare) — leave alone.
         if (node->kind == NodeKind::ClassDecl) return;
 
-        // `this` → `this->__this` (still a pointer; nothing else
-        // changes about its use).
+        // `this` → outer-this. For `[this]` capture the result is a
+        // pointer (the field is `EnclosingClass*`); for `[*this]`
+        // the user wrote `this`, which by the standard then refers
+        // to a pointer to the captured object copy — semantically
+        // `&(this->__this)`. We synthesize that explicitly for
+        // `[*this]` and just the bare outer access for `[this]`.
         if (node->kind == NodeKind::ThisExpr) {
-            node = make_this_to_outer(*node);
+            NodePtr inner = make_outer_obj(*node);
+            if (star_this) {
+                auto addr = std::make_unique<Node>();
+                addr->kind = NodeKind::UnaryOp;
+                addr->punct_id = PunctuatorId::Amp;
+                addr->start_loc = node->start_loc;
+                addr->end_loc = node->end_loc;
+                addr->children.push_back(std::move(inner));
+                node = std::move(addr);
+            } else {
+                node = std::move(inner);
+            }
             return;
         }
-        // NameRef matching an outer-class member → `this->__this->name`.
+        // NameRef matching an outer-class member → `outer-obj.name`
+        // or `outer-obj->name` depending on capture kind.
         if (node->kind == NodeKind::NameRef
             && is_outer_member(node->text)) {
             auto name_copy = std::make_unique<Node>();
@@ -167,10 +188,13 @@ struct BodyRewriter {
             name_copy->text = node->text;
             name_copy->start_loc = node->start_loc;
             name_copy->end_loc = node->end_loc;
-            auto outer_this = make_this_to_outer(*node);
+            auto outer_this = make_outer_obj(*node);
             auto ma = std::make_unique<Node>();
             ma->kind = NodeKind::MemberAccess;
-            ma->punct_id = PunctuatorId::Arrow;
+            // `[this]` stores a pointer — use `->`.
+            // `[*this]` stores the object — use `.`.
+            ma->punct_id = star_this ? PunctuatorId::Dot
+                                      : PunctuatorId::Arrow;
             ma->start_loc = node->start_loc;
             ma->end_loc = node->end_loc;
             ma->children.push_back(std::move(outer_this));
@@ -390,13 +414,16 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
 
     const Node& caps = *le.children[0];
 
-    // Track whether `[this]` is in the capture list — only then is
-    // body rewriting necessary, and the inner `__this` field exists.
+    // Track whether `[this]` / `[*this]` is in the capture list —
+    // only then is body rewriting necessary, and the inner `__this`
+    // field exists.
     bool has_this_cap = false;
+    bool star_this_cap = false;
     const Scope* outer_class_scope = nullptr;
     for (const auto& cap_ptr : caps.children) {
         if (cap_ptr->keyword_id == KeywordId::This) {
             has_this_cap = true;
+            star_this_cap = cap_ptr->is_pack;
             const Scope* cls = enclosing;
             while (cls && cls->kind != ScopeKind::Class) cls = cls->parent;
             outer_class_scope = cls;
@@ -420,9 +447,16 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (field_idx >= classbody.children.size()) break;
         Node& field = *classbody.children[field_idx];
         ++field_idx;
-        // `[this]` capture: resolve the `__this` field's type to a
-        // pointer to the closest enclosing Class scope (when one
-        // exists). Synthesises `EnclosingClass* __this;`.
+        // `[this]` / `[*this]` capture: resolve the `__this` field's
+        // type to the closest enclosing Class scope. The two shapes
+        // differ in the field's value category:
+        //   `[this]`  → `EnclosingClass* __this;`  (pointer)
+        //   `[*this]` → `EnclosingClass  __this;`  (value-copy of
+        //                                          the object;
+        //                                          C++17)
+        // Distinguished by `cap.is_pack` — the parser sets it to
+        // true for the `*this` form so we can route here without
+        // a separate keyword_id.
         if (cap.keyword_id == KeywordId::This) {
             const Scope* cls = enclosing;
             while (cls && cls->kind != ScopeKind::Class) cls = cls->parent;
@@ -437,12 +471,18 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             name->text = cls_name.text;
             name->start_loc = field.start_loc;
             name->end_loc = field.end_loc;
-            auto ptr = std::make_unique<Node>();
-            ptr->kind = NodeKind::PointerType;
-            ptr->start_loc = field.start_loc;
-            ptr->end_loc = field.end_loc;
-            ptr->children.push_back(std::move(name));
-            field.children[0] = std::move(ptr);
+            if (cap.is_pack) {
+                // `[*this]` — store the object by value.
+                field.children[0] = std::move(name);
+            } else {
+                // `[this]` — store a pointer.
+                auto ptr = std::make_unique<Node>();
+                ptr->kind = NodeKind::PointerType;
+                ptr->start_loc = field.start_loc;
+                ptr->end_loc = field.end_loc;
+                ptr->children.push_back(std::move(name));
+                field.children[0] = std::move(ptr);
+            }
             continue;
         }
         if (cap.children.empty()) continue;
@@ -473,7 +513,7 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     if (has_this_cap && outer_class_scope) {
         if (Node* op_def = find_operator_def(classbody)) {
             if (op_def->children.size() >= 4 && op_def->children.back()) {
-                BodyRewriter rw{outer_class_scope, "__this"};
+                BodyRewriter rw{outer_class_scope, "__this", star_this_cap};
                 rw.rewrite(op_def->children.back());
             }
         }

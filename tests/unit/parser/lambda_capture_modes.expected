@@ -83,33 +83,30 @@
               (BinaryOp =
                 (NameRef a)
                 (NameRef b))))))
-      (BuiltinType auto)
-      (NameRef default_value_except)
-      (TokenPunct =)
-      (BracketGroup
-        (TokenPunct =)
-        (TokenPunct ,)
-        (UnaryOp &
-          (NameRef b)))
-      (ParenGroup)
-      (Block
-        (ExprStmt
-          (BinaryOp =
-            (NameRef b)
-            (NameRef a))))
-      (TokenPunct ;)
-      (BuiltinType auto)
-      (NameRef default_ref_except)
-      (TokenPunct =)
-      (BracketGroup
-        (TokenPunct &)
-        (TokenPunct ,)
-        (NameRef a))
-      (ParenGroup)
-      (Block
-        (ReturnStmt
-          (NameRef a)))
-      (TokenPunct ;)
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef default_value_except)
+        (LambdaExpr
+          (CaptureList =
+            (Capture &
+              (NameRef b)))
+          (ParamList)
+          (Block
+            (ExprStmt
+              (BinaryOp =
+                (NameRef b)
+                (NameRef a))))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef default_ref_except)
+        (LambdaExpr
+          (CaptureList &
+            (Capture
+              (NameRef a)))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef a)))))
       (VarDecl
         (BuiltinType auto)
         (NameRef init_capture)

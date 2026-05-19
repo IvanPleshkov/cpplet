@@ -182,6 +182,23 @@ private:
                 }
                 return;
             }
+            case NodeKind::FuncDef: {
+                // Recurse into the body so post-instantiation synth
+                // classes (e.g. per-instance pack-capture closures
+                // dropped into the function body by
+                // `synthesize_pack_capture_closures`) get collected
+                // alongside source-level ones.
+                if (n.children.size() >= 4 && n.children.back()) {
+                    collect_classes(*n.children.back());
+                }
+                return;
+            }
+            case NodeKind::Block: {
+                for (const auto& c : n.children) {
+                    if (c) collect_classes(*c);
+                }
+                return;
+            }
             default:
                 return;
         }
@@ -503,6 +520,18 @@ private:
             case NodeKind::FuncDef:
             case NodeKind::FuncDecl:
                 collect_one_function(n, nullptr, {});
+                // Walk into the FuncDef body so post-instantiation
+                // synth ClassDecls (e.g. per-instance pack-capture
+                // closures) get their methods collected too.
+                if (n.kind == NodeKind::FuncDef
+                    && n.children.size() >= 4 && n.children.back()) {
+                    collect_functions(*n.children.back());
+                }
+                return;
+            case NodeKind::Block:
+                for (const auto& c : n.children) {
+                    if (c) collect_functions(*c);
+                }
                 return;
             default:
                 return;
@@ -3199,11 +3228,88 @@ private:
                         if (!cap_ptr) continue;
                         const Node& cap = *cap_ptr;
                         if (filled >= own_field_count) break;
+                        // C++20 pack capture: after pack expansion
+                        // a single Capture holds N NameRef children
+                        // (`vs_0`, `vs_1`, … from the original
+                        // `[vs...]`). Each maps to a separate closure
+                        // field. Lower one Construct arg per child
+                        // by VarRef on the outer-named variable.
+                        // The per-instance closure synthesis in
+                        // `instantiate.cpp` paired field names with
+                        // these NameRef texts.
+                        //
+                        // Disambiguator vs init-captures `[v = x]`
+                        // (also two-NameRef Capture shape): for an
+                        // init-capture the first child is the
+                        // field-name NameRef pinned at the closure
+                        // class's own field Declaration. Pack
+                        // expansion leaves NameRefs pointing at
+                        // outer-scope Variable decls instead, so
+                        // checking `children[0]->resolved_decl`'s
+                        // owning scope tells the two apart.
+                        // The parser marks pack-source Captures with
+                        // `punct_id = Ellipsis`; that survives the
+                        // substitution that expands `xs...` into N
+                        // NameRef children, so we can spot pack
+                        // captures even after expansion.
+                        if (cap.keyword_id != KeywordId::This
+                            && cap.punct_id == PunctuatorId::Ellipsis
+                            && cap.children.size() >= 1
+                            && std::all_of(cap.children.begin(),
+                                            cap.children.end(),
+                                            [](const NodePtr& p) {
+                                                return p && p->kind
+                                                    == NodeKind::NameRef;
+                                            })) {
+                            for (const auto& nm_ptr : cap.children) {
+                                if (filled >= own_field_count) break;
+                                if (!nm_ptr) continue;
+                                const Node& nm = *nm_ptr;
+                                Variable* outer_var = nullptr;
+                                if (current_scope_) {
+                                    for (Scope* s = current_scope_;
+                                         s != nullptr; s = s->parent) {
+                                        const auto* decls =
+                                            s->find_direct(nm.text);
+                                        if (!decls) continue;
+                                        for (Declaration* dd : *decls) {
+                                            if (dd->kind != DeclKind::Variable)
+                                                continue;
+                                            if (dd->owning_scope
+                                                && dd->owning_scope->kind
+                                                     == ScopeKind::Class)
+                                                continue;
+                                            auto it = var_map_.find(dd);
+                                            if (it != var_map_.end()) {
+                                                outer_var = it->second;
+                                                break;
+                                            }
+                                        }
+                                        if (outer_var) break;
+                                    }
+                                }
+                                if (outer_var) {
+                                    auto vr = make_node(IrKind::VarRef, n);
+                                    vr->var_ref = outer_var;
+                                    vr->type = outer_var->type;
+                                    out->children.push_back(
+                                        to_rvalue(std::move(vr)));
+                                } else {
+                                    out->children.push_back(nullptr);
+                                }
+                                ++filled;
+                            }
+                            continue;
+                        }
                         if (cap.keyword_id == KeywordId::This) {
                             // Outer this — emit a VarRef rvalue on
                             // the current method's `this_var_`. If
                             // we're not inside a method, leave the
                             // slot null (Construct uses default-init).
+                            // `[*this]` (cap.is_pack true) wants the
+                            // OBJECT, not the pointer; we deref the
+                            // outer-this pointer to land on the
+                            // value.
                             // Nested-lambda case: when the enclosing
                             // method's `this` is itself a closure
                             // (`this_var_` points at an outer
@@ -3264,8 +3370,28 @@ private:
                                 auto vr = make_node(IrKind::VarRef, n);
                                 vr->var_ref = this_var_;
                                 vr->type = this_var_->type;
-                                out->children.push_back(
-                                    to_rvalue(std::move(vr)));
+                                if (cap.is_pack
+                                    && this_var_->type
+                                    && this_var_->type->kind
+                                         == TypeKind::Pointer
+                                    && this_var_->type->pointee) {
+                                    // `[*this]` — store the object
+                                    // by value. Deref the outer-this
+                                    // pointer so the construct arg is
+                                    // the lvalue object, which
+                                    // `to_rvalue` then copies into the
+                                    // closure's field.
+                                    auto deref = make_node(IrKind::UnaryOp, n);
+                                    deref->un_op = UnOp::Deref;
+                                    deref->type = this_var_->type->pointee;
+                                    deref->children.push_back(
+                                        to_rvalue(std::move(vr)));
+                                    out->children.push_back(
+                                        to_rvalue(std::move(deref)));
+                                } else {
+                                    out->children.push_back(
+                                        to_rvalue(std::move(vr)));
+                                }
                             } else {
                                 out->children.push_back(nullptr);
                             }
@@ -3324,8 +3450,16 @@ private:
                         // chain starting at the lambda's enclosing
                         // scope and pick the first Variable
                         // declaration in our var_map.
+                        //
+                        // Nested-lambda twist: when this lambda is
+                        // being constructed inside another lambda's
+                        // `operator()`, the outer's locals don't
+                        // exist anymore — only the outer closure's
+                        // fields do. We synthesize `this->field` as
+                        // the source instead of `VarRef(outer_var)`.
                         if (current_scope_) {
-                            Variable* outer_var = nullptr;
+                            IrNodePtr src_lvalue;
+                            TypePtr src_type;
                             for (Scope* s = current_scope_; s != nullptr;
                                  s = s->parent) {
                                 const auto* decls = s->find_direct(cap_name.text);
@@ -3333,24 +3467,81 @@ private:
                                 bool stopped = false;
                                 for (Declaration* dd : *decls) {
                                     if (dd->kind != DeclKind::Variable) continue;
-                                    // Skip the closure's own capture field
-                                    // — those live in a Class scope.
                                     if (dd->owning_scope
                                         && dd->owning_scope->kind
-                                             == ScopeKind::Class) continue;
+                                             == ScopeKind::Class) {
+                                        // Found in an enclosing
+                                        // closure class — read the
+                                        // field through `this`. Only
+                                        // applies when `this_var_`
+                                        // points at this very class.
+                                        if (!this_var_ || !this_var_->type
+                                            || this_var_->type->kind
+                                                 != TypeKind::Pointer
+                                            || !this_var_->type->pointee
+                                            || this_var_->type->pointee->kind
+                                                 != TypeKind::Struct) continue;
+                                        Class* this_cls =
+                                            this_var_->type->pointee->class_def;
+                                        if (!this_cls) continue;
+                                        // Confirm `this_cls` corresponds
+                                        // to the class scope holding
+                                        // this declaration.
+                                        auto cit = class_ast_to_ir_.find(
+                                            dd->owning_scope->ast_node);
+                                        if (cit == class_ast_to_ir_.end()
+                                            || cit->second != this_cls) continue;
+                                        // Find the field index by name.
+                                        std::size_t fidx = SIZE_MAX;
+                                        TypePtr ftype;
+                                        for (std::size_t i = 0;
+                                             i < this_cls->fields.size(); ++i) {
+                                            if (i < this_cls->field_origin.size()
+                                                && this_cls->field_origin[i]
+                                                     != this_cls) continue;
+                                            if (this_cls->fields[i].name
+                                                  == cap_name.text) {
+                                                fidx = i;
+                                                ftype = this_cls->fields[i].type;
+                                                break;
+                                            }
+                                        }
+                                        if (fidx == SIZE_MAX) continue;
+                                        auto self_ref = make_node(IrKind::VarRef, n);
+                                        self_ref->var_ref = this_var_;
+                                        self_ref->type = this_var_->type;
+                                        auto deref = make_node(IrKind::UnaryOp, n);
+                                        deref->un_op = UnOp::Deref;
+                                        deref->type = this_var_->type->pointee;
+                                        deref->children.push_back(
+                                            to_rvalue(std::move(self_ref)));
+                                        auto fa = make_node(IrKind::FieldAccess, n);
+                                        fa->class_ref = this_cls;
+                                        fa->field_index =
+                                            static_cast<std::uint32_t>(fidx);
+                                        fa->type = ftype;
+                                        fa->children.push_back(std::move(deref));
+                                        src_lvalue = std::move(fa);
+                                        src_type = ftype;
+                                        stopped = true;
+                                        break;
+                                    }
                                     auto it = var_map_.find(dd);
                                     if (it != var_map_.end()) {
-                                        outer_var = it->second;
+                                        Variable* outer_var = it->second;
+                                        auto vr = make_node(IrKind::VarRef, n);
+                                        vr->var_ref = outer_var;
+                                        vr->type = outer_var->type;
+                                        src_lvalue = std::move(vr);
+                                        src_type = outer_var->type;
                                         stopped = true;
                                         break;
                                     }
                                 }
                                 if (stopped) break;
                             }
-                            if (outer_var) {
-                                auto vr = make_node(IrKind::VarRef, n);
-                                vr->var_ref = outer_var;
-                                vr->type = outer_var->type;
+                            if (src_lvalue) {
+                                IrNodePtr vr = std::move(src_lvalue);
                                 // By-ref capture (`[&x]`) — bind the
                                 // closure's reference field to the
                                 // outer variable's storage. `bind_ref`
