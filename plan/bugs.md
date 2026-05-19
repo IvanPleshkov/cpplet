@@ -82,6 +82,8 @@ picker, …) still block.
 
 | # | Root | Locale | Status |
 |---|---|---|---|
+| 90 | `const auto v = {1, 2, 3};` (and any `auto`-deduced `initializer_list` local) hit "multi-element brace-init not yet supported" because the il-var detection in `lower_var_decl` only recognised a bare `TemplateId initializer_list<…>` in the type slot. After `resolve_auto_types` deduces the type, the slot carries a `QualifiedType const` shell, so the check fired against the wrong shape. Fix: peel `QualifiedType` wrappers when probing the type slot, and drop the `v_ptr->type` precondition so the il-var path works even when the concrete `initializer_list<T>` instance wasn't pre-materialised (the runtime cell stays storage-less, but the VarDecl no longer fails). Constexpr / `static_assert` reads still flow through `substitute_constexpr_locals`'s InitList-passthrough — those were already wired up. Test: [`auto_initializer_list`](../tests/unit/tree_interp/auto_initializer_list.in). | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 89 | Multi-dimensional C-array brace-init: `int a[2][3] = {{1,2,3},{4,5,6}};`. `lower_var_decl`'s array-init branch lowered each top-level InitList element via `lower_expr` and assumed a scalar result, so a nested `{1,2,3}` hit "multi-element brace-init not yet supported". Added `emit_array_assigns` helper that recurses when the element type is an array and the source element is an InitList — emits `Assign(Subscript(Subscript(v, k), j), e_kj)` chains for arbitrary rank. Also dropped the `init_list.children.size() >= 2` gate so the per-element loop fires for single-element forms like `int v[3] = {42};` (previously `lower_expr(InitList)` mis-lowered as a scalar `IntConst 42` and the VarDecl tried to store an int into an int[3] cell). Test: [`array_2d_brace_init`](../tests/unit/tree_interp/array_2d_brace_init.in). | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
 | 88 | Class-template argument deduction for the std::array aggregate shape. `std::array data{1, 2, 3}` previously failed with "multi-element brace-init not yet supported" because cpplet ignored the deduction guide and left the VarDecl's type slot unresolved. New semantic pass `apply_ctad` runs between `mark_dependent_names` and `fold_intrinsics` / `instantiate_all`: walks every VarDecl, and when the type slot is a NameRef / QualifiedName pointing at a class-template primary whose body matches `template<class T, NTTP N> struct C { T elems[N]; … };`, deduces `T = infer_type(init[0])` and `N = element-count`, then rewrites the type-slot AST to `TemplateId(head, TemplateArgList(T, N))`. The downstream instantiation pipeline materialises the concrete class from there — no CTAD-specific code is needed in the IR phase. Handles 3/5 of the cppref tests previously stuck on this placeholder; the remaining two use CTAD in expression position (range-for over an InitList of CTAD-deduced classes), which would need a context-aware CTAD pass — deferred. Test: [`std_array_ctad`](../tests/unit/tree_interp/std_array_ctad.in). | [src/semantics/apply_ctad.h](../src/semantics/apply_ctad.h), [src/semantics/apply_ctad.cpp](../src/semantics/apply_ctad.cpp), [src/compiler.cpp](../src/compiler.cpp) | ✅ |
 | 86 | Member function templates referencing enclosing-class state — `struct C { int v; template<class T> int mul(T x) const { return v*x; } };` followed by `c.mul(5)` failed with "method not found". Three coupled fixes: (a) `resolve_member_call` no longer `drop_templates` on member-fn candidates — runs them through `pick_best` / `materialise_pick`, the same path free-function templates use. (b) `materialize_one` parks member-template instances under the enclosing class scope (`outer = primary->owning_scope` when the primary is owned by a Class) so name resolution in the substituted body finds class fields. (c) `collect_one_function` recognises mangled `ClassName::method<…>` NameRefs, looks up the class, and recurses with `owning_class` set so the IR `Function` gets a synthesised `this` parameter. (d) `lower_call_expr`'s member-access path prefers the instance's `Function*` via `method_ast.resolved_decl → fn_ast_to_ir_` over the name-based `find_method` (the instance carries the `<args>` suffix that `find_method` won't match). Test: [`member_template_with_class_state`](../tests/unit/tree_interp/member_template_with_class_state.in). | [src/semantics/overload.cpp](../src/semantics/overload.cpp), [src/semantics/instantiate.cpp](../src/semantics/instantiate.cpp), [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
 | 87 | Brace-elision for aggregates with a single own data member of array type ([dcl.init.aggr]/16). `std::array<int, 3>{1, 2, 3}` is the canonical case — `std::array` has one field `T elems[N]`, and the flat form is shorthand for `array{ {1, 2, 3} }`. Before the fix, cpplet's three class-init paths each treated the outer braces as positional fill against the single field and rejected element 1 as non-convertible to `int[3]`. Fixed in all three: (a) `build_class_brace_init_block` for local `VarDecl` — emits per-element `Subscript(FieldAccess(v, fld), k) = e_k` assigns when the single field is an array. (b) `lower_class_construct` for prvalues / `substitute_constexpr_locals` `CallExpr(Type, InitList)` shape — wraps the elements as an inner `Construct(array, …)` then outer `Construct(class, inner)`. (c) `lower_global_initializers` for namespace-scope globals — same inner/outer Construct wrap. (d) Nested-array-field init in `build_class_brace_init_block`'s per-element loop — the canonical doubly-braced `array{{1,2,3}}` previously hit "multi-element brace-init not yet supported" because the inner `{1,2,3}` was lowered as a stand-alone expression; now expanded element-wise into the field's array slots. Paired with a subscript-resolver fallback in `lower_subscript_expr`: `try_member_operator` bails on TemplateId-typed receivers, so `arr[0]` on `std::array<int, 3>` arrived with `resolved_decl` unset. Class-receiver branch added that mirrors `lower_call_expr`'s member-access path — `find_method(probe->class_def, "operator[]")` when the base type is `Struct`. Test: [`std_array_brace_elision`](../tests/unit/tree_interp/std_array_brace_elision.in). | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
@@ -231,24 +233,46 @@ call, run name lookup (with ADL on the substituted arg types) and
 check at least one candidate's constraints satisfy. Affects: ~6–8
 tests. ❌
 
-### D. Multi-element brace-init as a stand-alone expression (small but loud)
+### D. Multi-element brace-init — remaining holes after sweep
 
-`std::ranges::drop_while_view{data, [](int x){…}}`,
-`std::zip_view{a, b}`, etc. — class brace-init **as an expression
-value** (not VarDecl, not constexpr-substituted) still hits
-"multi-element brace-init not yet supported" because `lower_expr`'s
-`InitList` case only handles the single-element shape.
+Closed in this session:
+- Aggregate VarDecl, prvalue, and global paths (fix 87, brace-elision)
+- std::array CTAD (fix 88, aggregate single-array-field shape)
+- Multi-dim C-array `int a[N][M] = {{…},{…}}` and `int v[N] = {x}`
+  single-element forms (fix 89)
+- `const auto v = {1, 2, 3}` initializer_list peeling through
+  `QualifiedType` (fix 90)
 
-Aggregate cases routed through `lower_var_decl`, `lower_class_construct`
-(prvalues / constexpr-substituted), `lower_global_initializers` are
-all already wired up, including [dcl.init.aggr]/16 brace-elision for
-`std::array{1,2,3}`-shaped flat init lists (fix 87).
+Remaining shapes that still hit this placeholder fall into 3 buckets,
+each blocked on a deeper feature:
 
-**Path forward**: when `lower_expr` sees a bare `InitList` whose
-parent context implies a class type (auto-deduced VarDecl init,
-function-arg position with a class param type, copy-init RHS), look
-up the contextual `class_def` and route through `lower_class_construct`.
-Affects ~5 tests in the cppref placeholder bucket. ❌
+1. **std::vector / std::string brace-init** — `std::vector v{3, 1, 4}`,
+   `std::string s{'a','b','c','d'}`. cpplet's `<vector>` / `<string>`
+   declare ctor signatures but all bodies `throw 0`. Even with CTAD
+   wired up, the ctor call would throw. Blocked on a real container
+   implementation.
+
+2. **Class brace-init that selects a non-aggregate constructor** —
+   `A a{4, 5}` where `A` has `A(int, int)` ctor and no data members.
+   `build_class_brace_init_block` returns null (no fields to bind to),
+   and there's no fallback that finds a matching ctor and emits a
+   call. Same gap blocks `A a(4, 5)`; cpplet doesn't emit ctor-call
+   IR for class-typed VarDecls at all. Building this needs ctor-call
+   plumbing in the IR (storage allocation + `Call(ctor, &storage,
+   args)` + handing the storage back to the VarDecl), which doesn't
+   exist yet.
+
+3. **Class CTAD with constructor-derived guides** — `std::ranges::
+   drop_while_view{data, pred}` deduces template args from ctor
+   params, not aggregate fields. `apply_ctad` only handles the
+   aggregate single-array-field shape. Generalising needs deduction-
+   guide parsing (the `Tmpl(args…) -> Tmpl<…>;` lines in `std/array`
+   et al. currently parse as raw token siblings) and constructor-
+   based deduction. Same blocker as #2 for the runtime side.
+
+**Affects**: ~14 cppref tests in P1-tree-interp-placeholder. The
+listed three feature gaps would need to land together — partial
+progress on any one in isolation doesn't move tests to pass. ❌
 
 ### E. Class member-function pointer parsing (small)
 

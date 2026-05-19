@@ -1,0 +1,44 @@
+// Multi-dimensional C-array brace-init: `int a[2][3] = {{1,2,3},{4,5,6}};`.
+//
+// Previously the array-init branch in `lower_var_decl` lowered each
+// top-level element via `lower_expr` and assumed the result was the
+// scalar that gets assigned into the matching slot. For nested
+// InitList elements this hit "multi-element brace-init not yet
+// supported" because the inner `{1,2,3}` lowers to a bare InitList
+// that lower_expr doesn't know how to materialise into a value.
+//
+// Fix: when the array's elem_type is itself an array AND the source
+// element is an InitList, recurse via `emit_array_assigns` — emits
+// `Assign(Subscript(Subscript(v, k), j), e_kj)` ExprStmts for each
+// inner slot. Generalises to arbitrary dimensions; trailing missing
+// elements get zero-initialised by the slot's `default_value`.
+
+int main() {
+    int a[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    if (a[0][0] != 1) return 1;
+    if (a[0][2] != 3) return 2;
+    if (a[1][0] != 4) return 3;
+    if (a[1][2] != 6) return 4;
+
+    // Trailing missing elements: row 1 and row 2 default-init to 0.
+    int b[3][2] = {{7, 8}};
+    if (b[0][0] != 7 || b[0][1] != 8) return 5;
+    if (b[1][0] != 0 || b[1][1] != 0) return 6;
+    if (b[2][0] != 0 || b[2][1] != 0) return 7;
+
+    // 3-D shape.
+    int c[2][2][2] = {{{1, 2}, {3, 4}}, {{5, 6}, {7, 8}}};
+    if (c[0][0][0] != 1) return 8;
+    if (c[0][1][1] != 4) return 9;
+    if (c[1][0][0] != 5) return 10;
+    if (c[1][1][1] != 8) return 11;
+
+    // Single-element top-level — previously also tripped the "multi-
+    // element" check because it required size >= 2 to fire the
+    // per-element loop. Now the loop fires for any InitList init.
+    int d[3] = {42};
+    if (d[0] != 42) return 12;
+    if (d[1] != 0 || d[2] != 0) return 13;
+
+    return 0;
+}

@@ -2627,6 +2627,75 @@ private:
         return out;
     }
 
+    // Append per-element assignment IR for an array-typed lvalue prefix
+    // `lhs_prefix` (e.g. `Subscript(VarRef(v), k)`). When `elem_ast` is
+    // itself an `InitList` and `elem_type` is an array, recurse —
+    // emits nested `Subscript(Subscript(v, k), j) = e_kj` for 2D / N-D
+    // C-array brace-init like `int a[2][3] = {{1,2,3},{4,5,6}};`.
+    // Otherwise builds an `Assign(lhs_prefix, lower_expr(elem_ast))`
+    // ExprStmt.
+    void emit_array_assigns(IrNode& block,
+                              const Node& elem_ast,
+                              IrNodePtr lhs_prefix,
+                              TypePtr elem_type,
+                              const Node& src) {
+        if (elem_ast.kind == NodeKind::InitList
+            && elem_type
+            && elem_type->kind == TypeKind::Array) {
+            TypePtr inner_type = elem_type->array.elem;
+            const std::uint32_t inner_len = elem_type->array.size;
+            // Save lhs_prefix's IR layout so we can reproduce it per
+            // sub-index. `lhs_prefix` is consumed once; subsequent
+            // siblings re-build via the helper.
+            auto build_prefix = [&]() -> IrNodePtr {
+                // Deep-clone the Subscript/VarRef chain. Tree-IR nodes
+                // own their children, so a structural clone is needed.
+                std::function<IrNodePtr(const IrNode&)> clone =
+                    [&](const IrNode& n) -> IrNodePtr {
+                    auto out = make_node(n.kind, src);
+                    out->type = n.type;
+                    out->var_ref = n.var_ref;
+                    out->callee = n.callee;
+                    out->class_ref = n.class_ref;
+                    out->field_index = n.field_index;
+                    out->int_value = n.int_value;
+                    out->float_value = n.float_value;
+                    out->un_op = n.un_op;
+                    out->bin_op = n.bin_op;
+                    for (auto& c : n.children) {
+                        if (c) out->children.push_back(clone(*c));
+                    }
+                    return out;
+                };
+                return clone(*lhs_prefix);
+            };
+            for (std::size_t j = 0;
+                 j < elem_ast.children.size() && j < inner_len; ++j) {
+                const Node* sub_ast = elem_ast.children[j].get();
+                if (!sub_ast) continue;
+                auto subscript = make_node(IrKind::Subscript, src);
+                subscript->type = inner_type;
+                subscript->children.push_back(build_prefix());
+                auto idx = make_node(IrKind::IntConst, src);
+                idx->int_value = static_cast<std::int64_t>(j);
+                idx->type = module_->types.int_t(32, true);
+                subscript->children.push_back(std::move(idx));
+                emit_array_assigns(block, *sub_ast,
+                                    std::move(subscript), inner_type, src);
+            }
+            return;
+        }
+        auto rhs = to_rvalue(lower_expr(elem_ast));
+        if (!rhs) return;
+        auto assign = make_node(IrKind::Assign, src);
+        assign->type = elem_type;
+        assign->children.push_back(std::move(lhs_prefix));
+        assign->children.push_back(std::move(rhs));
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(std::move(assign));
+        block.children.push_back(std::move(stmt));
+    }
+
     IrNodePtr lower_var_decl(const Node& n) {
         if (n.children.size() < 2) return placeholder(n, "var-decl missing parts");
         const Node& name_n = *n.children[1];
@@ -2717,18 +2786,15 @@ private:
                 }
             }
         }
-        // Multi-element brace-init for arrays: `int v[3] = {1, 2, 3};`.
-        // Same desugar pattern as the class case — emit a Block with a
-        // default-init VarDecl followed by per-element Assigns through
-        // `IrKind::Subscript`. Single-element InitList already
-        // collapses via `lower_expr(InitList)`; the multi-element
-        // shape is the gap.
+        // Multi-element brace-init for arrays: `int v[3] = {1, 2, 3};`,
+        // including nested forms like `int v[2][3] = {{1,2,3},{4,5,6}};`
+        // and trailing-elision shapes like `int v[3][2] = {{1,2}};`
+        // (missing elements zero-init via `default_value`).
         if (v_ptr->type
             && v_ptr->type->kind == TypeKind::Array
             && n.children.size() >= 3
             && n.children[2]
-            && n.children[2]->kind == NodeKind::InitList
-            && n.children[2]->children.size() >= 2) {
+            && n.children[2]->kind == NodeKind::InitList) {
             const Node& init_list = *n.children[2];
             auto block = make_node(IrKind::Block, n);
             // 1. Default-init VarDecl — gives us the array's storage.
@@ -2741,35 +2807,32 @@ private:
             //    zero-inits all slots, so we only emit assigns for
             //    elements actually present.
             TypePtr elem_type = v_ptr->type->array.elem;
+            // Build a `Subscript(VarRef(v), k)` lvalue prefix for
+            // each top-level element. Nested InitList → recursive
+            // subscript chain handled by `emit_array_assigns`.
+            auto make_var_ref = [&]() {
+                auto vr = make_node(IrKind::VarRef, n);
+                vr->var_ref = v_ptr;
+                vr->type = v_ptr->type;
+                return vr;
+            };
             for (std::size_t k = 0;
                  k < init_list.children.size()
                   && k < v_ptr->type->array.size;
                  ++k) {
                 const Node* elem_ast = init_list.children[k].get();
                 if (!elem_ast) continue;
-                auto rhs = to_rvalue(lower_expr(*elem_ast));
-                if (!rhs) continue;
                 auto subscript = make_node(IrKind::Subscript, n);
                 subscript->type = elem_type;
-                {
-                    auto vr = make_node(IrKind::VarRef, n);
-                    vr->var_ref = v_ptr;
-                    vr->type = v_ptr->type;
-                    subscript->children.push_back(std::move(vr));
-                }
+                subscript->children.push_back(make_var_ref());
                 {
                     auto idx_const = make_node(IrKind::IntConst, n);
                     idx_const->int_value = static_cast<std::int64_t>(k);
                     idx_const->type = module_->types.int_t(32, true);
                     subscript->children.push_back(std::move(idx_const));
                 }
-                auto assign = make_node(IrKind::Assign, n);
-                assign->type = elem_type;
-                assign->children.push_back(std::move(subscript));
-                assign->children.push_back(std::move(rhs));
-                auto stmt = make_node(IrKind::ExprStmt, n);
-                stmt->children.push_back(std::move(assign));
-                block->children.push_back(std::move(stmt));
+                emit_array_assigns(*block, *elem_ast,
+                                    std::move(subscript), elem_type, n);
             }
             return block;
         }
@@ -2788,13 +2851,22 @@ private:
             // would still hit a placeholder if the variable is read,
             // making the limitation visible at the read site.
             const Node& init_ast = *n.children[2];
-            const bool il_var = v_ptr->type
-                && n.children[0]
-                && n.children[0]->kind == NodeKind::TemplateId
-                && !n.children[0]->children.empty()
-                && n.children[0]->children[0]
-                && n.children[0]->children[0]->kind == NodeKind::NameRef
-                && n.children[0]->children[0]->text == "initializer_list"
+            // Peel `const` / `volatile` wrapper to find the
+            // underlying `TemplateId initializer_list<…>` — `auto`
+            // deduction adds a `QualifiedType const` shell, but the
+            // backing-storage gap is the same either way.
+            const Node* ty_probe = n.children[0].get();
+            while (ty_probe
+                    && ty_probe->kind == NodeKind::QualifiedType
+                    && !ty_probe->children.empty()) {
+                ty_probe = ty_probe->children[0].get();
+            }
+            const bool il_var = ty_probe
+                && ty_probe->kind == NodeKind::TemplateId
+                && !ty_probe->children.empty()
+                && ty_probe->children[0]
+                && ty_probe->children[0]->kind == NodeKind::NameRef
+                && ty_probe->children[0]->text == "initializer_list"
                 && init_ast.kind == NodeKind::InitList
                 && init_ast.children.size() >= 2;
             if (!il_var) {

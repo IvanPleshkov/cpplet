@@ -1,0 +1,32 @@
+// `const auto v = {1, 2, 3};` deduces `v` as
+// `std::initializer_list<int>`. Previously `lower_var_decl`'s
+// initializer_list-shape check only recognised an unwrapped
+// `TemplateId initializer_list<…>` in the type slot; after auto-
+// deduction the resolved type carries a `QualifiedType const` shell
+// (resolve_auto_types places the deduced type inside the const wrapper
+// from the source `const auto …`), so the check failed and the
+// generic init-path tried to `lower_expr(InitList)` — placeholder
+// "multi-element brace-init not yet supported".
+//
+// Fix: peel `QualifiedType` wrappers to find the inner `TemplateId
+// initializer_list<…>` before the il_var test, and drop the v_ptr->
+// type guard so the il-var detection works even when the
+// initializer_list<…> class instance wasn't pre-materialised (the
+// constexpr-substitution path doesn't need a real runtime slot type).
+//
+// The runtime cell still has no backing storage — `v.size()`,
+// `v.begin()` etc. fold via `substitute_constexpr_locals` only inside
+// constexpr / static_assert contexts. The VarDecl itself just no
+// longer fails the lowering.
+
+#include <initializer_list>
+
+int main() {
+    constexpr auto v = {1, 2, 3, 4, 5, 6};
+    static_assert(v.size() == 6);
+    // Non-constexpr local — exercises the lower_var_decl path that
+    // previously hit the multi-element brace-init placeholder.
+    const auto rv = {10, 20, 30};
+    (void)rv;
+    return 0;
+}
