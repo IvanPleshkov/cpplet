@@ -696,6 +696,14 @@ int Compiler::dump_resolved_ast() {
     // --dump-instantiations.
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
+    // Init-capture fields in hoisted closure classes can't resolve
+    // outer locals through their own scope chain. After the first
+    // overload-resolve pass has pinned the LambdaExpr's CaptureList
+    // init NameRefs in the original site, mirror those pins onto
+    // the closure-field's deep-copied init slot so the next
+    // `resolve_auto` can infer the field's type properly (covers
+    // `[v = std::move(obj)]` with class-typed `obj`).
+    sync_closure_init_resolutions(st, *root);
     resolve_auto_types(st, *root);
     // Auto-chain settling: each extra (resolve_overloads,
     // resolve_auto_types) pair lets one more `auto = obj.method()`
@@ -800,6 +808,7 @@ int Compiler::dump_instantiations() {
     semantics::evaluate_if_constexpr(*root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
+    sync_closure_init_resolutions(st, *root);
     resolve_auto_types(st, *root);
     // Auto-chain settling: each extra (resolve_overloads,
     // resolve_auto_types) pair lets one more `auto = obj.method()`
@@ -908,6 +917,7 @@ int Compiler::dump_instance_symbols() {
     semantics::evaluate_if_constexpr(*root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
+    sync_closure_init_resolutions(st, *root);
     resolve_auto_types(st, *root);
     // Auto-chain settling: each extra (resolve_overloads,
     // resolve_auto_types) pair lets one more `auto = obj.method()`
@@ -1197,6 +1207,7 @@ int Compiler::execute() {
     semantics::evaluate_if_constexpr(*root);
     resolve_auto_types(st, *root);
     resolve_overloads(st, registry, diagnostics_, *root);
+    sync_closure_init_resolutions(st, *root);
     resolve_auto_types(st, *root);
     // Auto-chain settling: each extra (resolve_overloads,
     // resolve_auto_types) pair lets one more `auto = obj.method()`

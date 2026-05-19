@@ -492,8 +492,28 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         Declaration* src_decl;
     };
     std::vector<CapEntry> entries;
+    // Pack-init capture (`[args = vs...]`) shape detector — first
+    // child is a NameRef-of-closure-field (Class-scope Variable),
+    // and the remaining children are the pack-expanded values.
+    // Ordinary pack capture (`[xs...]`) has all children referring
+    // to outer locals / function params instead. We track the field
+    // name when the shape is pack-init so the body's `args...`
+    // expansions can be substituted with the synth field names.
+    // Pack-init Captures (`[args = vs...]`) carry a non-empty
+    // `text` field set by the parser — that's the user-written
+    // pack name. Pack-capture (`[xs...]`) leaves `text` empty.
+    // We use it both to skip the leading field-name NameRef when
+    // collecting source params AND as the pack name to expand in
+    // the operator() body further down.
+    std::string_view pack_init_field_name;
     for (const Node* grp : pack_groups) {
-        for (const auto& nm : grp->children) {
+        std::size_t start = 0;
+        if (!grp->text.empty()) {
+            pack_init_field_name = grp->text;
+            start = 1;
+        }
+        for (std::size_t i = start; i < grp->children.size(); ++i) {
+            const auto& nm = grp->children[i];
             if (!nm || nm->kind != NodeKind::NameRef) continue;
             if (!nm->resolved_decl) return false;
             entries.push_back({nm->text,
@@ -604,6 +624,20 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // body's NameRefs still carry it.
         if (e.src_decl) source_params.insert(e.src_decl);
 
+        // For pack-init capture (`[args = vs...]`) the body refers
+        // to the pack via the field name (`args`), not the
+        // expanded value names — so we name closure fields with a
+        // synthesized "args_N" pattern and remember them on the
+        // side for the body-substitution step below.
+        std::string field_name_storage;
+        std::string_view field_name = e.name;
+        if (!pack_init_field_name.empty()) {
+            field_name_storage =
+                std::string(pack_init_field_name) + "_"
+                + std::to_string(field_map.size());
+            field_name = st.intern(field_name_storage);
+        }
+
         auto vd = std::make_unique<Node>();
         vd->kind = NodeKind::VarDecl;
         vd->start_loc = le.start_loc;
@@ -611,14 +645,21 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         vd->children.push_back(deep_copy(*src_type));
         auto fn = std::make_unique<Node>();
         fn->kind = NodeKind::NameRef;
-        fn->text = e.name;
+        fn->text = field_name;
         fn->start_loc = le.start_loc;
         fn->end_loc = le.end_loc;
         vd->children.push_back(std::move(fn));
 
-        Declaration* fd = st.make_declaration(e.name, DeclKind::Variable,
+        Declaration* fd = st.make_declaration(field_name,
+                                                 DeclKind::Variable,
                                                  class_scope, vd.get());
-        field_map[e.name] = fd;
+        field_map[field_name] = fd;
+        if (pack_init_field_name.empty()) {
+            // Map source-param-name → field decl for body retarget.
+            // Pack-init doesn't use this — body refs go through the
+            // pack-substitution below.
+            field_map[e.name] = fd;
+        }
         body->children.push_back(std::move(vd));
     }
 
@@ -636,7 +677,53 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
 
     // `source_params` is already populated above (instance ParamDecl
     // Declarations + each entry's stale resolved_decl, when set).
-    retarget_pack_body(*op_body, field_map, source_params);
+    // For pure pack-capture, we retarget NameRefs that point at
+    // outer-param Declarations to the matching closure-field decl.
+    // For pack-init capture the body refers to the pack by the
+    // field name (`args...`), so we run a substitute pass instead
+    // — passing `args → [args_0, args_1, …]` so the FoldExpr expands
+    // into one BinaryOp chain.
+    if (pack_init_field_name.empty()) {
+        retarget_pack_body(*op_body, field_map, source_params);
+    } else {
+        // Build pack_mapping for the field-name → [field-NameRef nodes].
+        // The substitute machinery walks the FoldExpr and produces a
+        // BinaryOp chain over the per-iter substituted pack_side.
+        SubstitutionMap empty_map;
+        empty_map[pack_init_field_name] = nullptr;  // marker so
+                                                       // NameRef path
+                                                       // recognises
+                                                       // pack
+        SubstitutionPackMap pack_map;
+        std::vector<NodePtr> nameref_storage;
+        std::vector<const Node*> field_refs;
+        nameref_storage.reserve(field_map.size());
+        for (auto& [fn, fd] : field_map) {
+            (void)fd;
+            // Skip the synonym entries we added for non-pack-init
+            // paths. For pack-init only `args_N`-style synth names
+            // are real fields.
+            // Generate a NameRef pinned at the field's Declaration so
+            // the lower-pass class-field path emits `this->args_N`.
+            auto nr = std::make_unique<Node>();
+            nr->kind = NodeKind::NameRef;
+            nr->text = fn;
+            nr->resolved_decl = fd;
+            nr->start_loc = le.start_loc;
+            nr->end_loc = le.end_loc;
+            field_refs.push_back(nr.get());
+            nameref_storage.push_back(std::move(nr));
+        }
+        pack_map[pack_init_field_name] = field_refs;
+        SubstitutionResult sr = substitute(*op_body, empty_map, pack_map);
+        if (sr.ok && sr.tree) {
+            op_body = std::move(sr.tree);
+        }
+        // Keep nameref_storage alive long enough for the substituted
+        // body to deep-copy the references. The substitute walk
+        // deep-copies the pattern per iteration, so the references
+        // are no longer needed after substitute returns.
+    }
 
     // operator(): (auto-return-type, OperatorName "()", ParamList, Body).
     auto op_fd = std::make_unique<Node>();

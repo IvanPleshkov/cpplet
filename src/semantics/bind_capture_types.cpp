@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -535,4 +536,119 @@ void walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
 
 void bind_capture_types(SymbolTable& st, Node& root) {
     walk(root, root, &st.root(), st);
+}
+
+namespace {
+
+// Parallel-walk helper: copy `resolved_decl` from `src` onto `dst`
+// for every NameRef whose text matches and whose corresponding slot
+// in `dst` is currently unresolved. Skips nested LambdaExprs (those
+// have their own pairing). The two trees are expected to be
+// structurally identical (both produced by `deep_copy` of the same
+// source expression).
+void sync_resolved_decls(const Node& src, Node& dst) {
+    if (src.kind == NodeKind::LambdaExpr || dst.kind == NodeKind::LambdaExpr) {
+        return;
+    }
+    if (src.kind == NodeKind::NameRef && dst.kind == NodeKind::NameRef
+        && src.text == dst.text && src.resolved_decl
+        && !dst.resolved_decl) {
+        dst.resolved_decl = src.resolved_decl;
+    }
+    const std::size_t n = std::min(src.children.size(), dst.children.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        if (src.children[i] && dst.children[i]) {
+            sync_resolved_decls(*src.children[i], *dst.children[i]);
+        }
+    }
+}
+
+void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
+                       SymbolTable& st) {
+    if (le.text.empty()) return;
+    if (le.children.empty()
+        || le.children[0]->kind != NodeKind::CaptureList) return;
+    Node& caps = *le.children[0];
+
+    Node* closure = find_closure_class(root, le.text);
+    if (!closure || closure->children.size() < 2) return;
+    Node& classbody = *closure->children[1];
+    if (classbody.kind != NodeKind::ClassBody) return;
+
+    // Pair each Capture with the matching closure-field VarDecl by
+    // iteration order — same pairing `bind_capture_types` already
+    // relies on.
+    std::size_t field_idx = 0;
+    for (auto& cap_ptr : caps.children) {
+        if (!cap_ptr) continue;
+        Node& cap = *cap_ptr;
+        while (field_idx < classbody.children.size()
+               && classbody.children[field_idx]->kind != NodeKind::VarDecl) {
+            ++field_idx;
+        }
+        if (field_idx >= classbody.children.size()) break;
+        Node& field = *classbody.children[field_idx];
+        ++field_idx;
+        // Init-capture only (`cap.children.size() >= 2` with the
+        // second child being the init expression). The field has
+        // shape `VarDecl(Type, Name, Init)` — `children[2]` is its
+        // own deep-copy of the init we need to sync from `cap`.
+        if (cap.children.size() < 2) continue;
+        if (field.children.size() < 3) continue;
+        if (!cap.children[1] || !field.children[2]) continue;
+        sync_resolved_decls(*cap.children[1], *field.children[2]);
+
+        // Infer the field's type from the LAMBDA's CaptureList init
+        // expression, using the LAMBDA'S enclosing scope (where the
+        // outer locals referenced in the init are visible). The
+        // closure-class side can't do this on its own — the class is
+        // hoisted to root and its scope chain doesn't include
+        // enclosing-function locals. Splice the inferred type into
+        // the field if it's still auto-shaped or a stale dependent
+        // pin from an earlier `resolve_auto` pass.
+        if (NodePtr inferred = infer_type(*cap.children[1], st, enclosing)) {
+            // Apply the same "decay" rule resolve_auto uses for
+            // bare `auto`: strip top-level reference, leave the
+            // value type. Mirrors `decay_auto_inference` without
+            // exporting that helper.
+            if (inferred->kind == NodeKind::ReferenceType
+                && !inferred->children.empty()) {
+                inferred = deep_copy(*inferred->children[0]);
+            }
+            Node& field_type = *field.children[0];
+            const bool is_auto =
+                field_type.kind == NodeKind::BuiltinType
+                && field_type.keyword_id == KeywordId::Auto;
+            const bool is_ref_auto =
+                field_type.kind == NodeKind::ReferenceType
+                && !field_type.children.empty()
+                && field_type.children[0]->kind == NodeKind::BuiltinType
+                && field_type.children[0]->keyword_id == KeywordId::Auto;
+            const bool is_dep_name =
+                field_type.kind == NodeKind::NameRef
+                && field_type.is_dependent;
+            if (is_auto || is_dep_name) {
+                field.children[0] = std::move(inferred);
+            } else if (is_ref_auto) {
+                field.children[0]->children[0] = std::move(inferred);
+            }
+        }
+    }
+}
+
+void sync_walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
+    if (n.kind == NodeKind::LambdaExpr) {
+        sync_for_lambda(n, root, current, st);
+    }
+    Scope* child = current;
+    if (Scope* s = st.scope_for(&n)) child = s;
+    for (auto& c : n.children) {
+        if (c) sync_walk(*c, root, child, st);
+    }
+}
+
+}  // namespace
+
+void sync_closure_init_resolutions(SymbolTable& st, Node& root) {
+    sync_walk(root, root, &st.root(), st);
 }

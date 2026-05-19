@@ -1,0 +1,59 @@
+// Init-capture with `std::move` on a CLASS-typed object.
+//
+// The closure's `auto` field type is deduced from the init via
+// `infer_type` on the CallExpr to `std::move`. Two pieces had to
+// align for class-typed targets:
+//
+//   * `infer_type` for `CallExpr` whose `resolved_decl` is a
+//     function template now runs `deduce_template_args` on the
+//     call args and substitutes the deduced types into the
+//     return-type pattern. Without this `std::move<T>(T&)` would
+//     leave `T&&` un-substituted; `auto` decay then dropped the
+//     reference but kept `T` as a dependent NameRef in the field's
+//     type slot.
+//
+//   * `sync_closure_init_resolutions` mirrors `resolved_decl` pins
+//     from the LambdaExpr's CaptureList init (correctly resolved in
+//     the enclosing scope) onto the closure-field's deep-copied
+//     init expression. The closure class lives at root, so its own
+//     scope chain can't see enclosing-function locals; without the
+//     sync the field's `outer` NameRef stayed unresolved and
+//     `infer_type` on the arg couldn't deduce `T`.
+//
+//   * The QualifiedName-callee branch of `infer_type` only treats a
+//     QualifiedName as a TYPE when its `resolved_decl` is a Type /
+//     TypeAlias. Without that gate, `std::move(x)` was misread as a
+//     functional-cast prvalue and the inferred type came back as
+//     the literal name `std::move`.
+
+namespace std {
+    template<class T>
+    constexpr T&& move(T& x) { return static_cast<T&&>(x); }
+}
+
+struct Holder {
+    int v;
+    constexpr Holder(int x) : v(x) {}
+    constexpr Holder(Holder&& other) : v(other.v) {}
+};
+
+constexpr int via_lambda() {
+    Holder outer{42};
+    auto f = [captured = std::move(outer)]() { return captured.v; };
+    return f();
+}
+
+constexpr int multiple_class_moves() {
+    Holder a{10};
+    Holder b{20};
+    auto f = [aa = std::move(a), bb = std::move(b)]() {
+        return aa.v + bb.v;
+    };
+    return f();
+}
+
+int main() {
+    static_assert(via_lambda() == 42);
+    static_assert(multiple_class_moves() == 30);
+    return 0;
+}

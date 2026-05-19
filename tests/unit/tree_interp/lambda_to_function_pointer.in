@@ -1,0 +1,43 @@
+// C++11 captureless-lambda → function-pointer conversion.
+// `[](args) { body }` with an empty capture list is implicitly
+// convertible to `R(*)(args)`. cpplet handles the conversion in
+// two spots, both gated on a closure class with zero fields:
+//
+//   * `lower_var_decl`: when the destination is a fn-pointer type
+//     and the init is a closure lvalue / Construct prvalue, emit a
+//     `FuncAddr` aimed at the closure's `operator()`.
+//
+//   * `lower_call_args`: when a param wants a fn-pointer and the
+//     arg is a closure of the right shape, do the same conversion
+//     at the call site so passing a lambda directly to a
+//     fn-pointer-taking function works.
+//
+// The tree interpreter's indirect-call path then prepends a null
+// `this` Value when the underlying Function is a method (the
+// captureless body never reads `this`, so the null sits unused).
+//
+// This is the canonical C-API bridging shape: lambdas used as
+// callbacks for `qsort`, signal handlers, FFI thunks, etc.
+
+int apply(int (*fp)(int, int), int a, int b) {
+    return fp(a, b);
+}
+
+int main() {
+    // Assign to a local fn-pointer variable.
+    auto add = [](int x, int y) { return x + y; };
+    auto mul = [](int x, int y) { return x * y; };
+    int (*fp1)(int, int) = add;
+    int (*fp2)(int, int) = mul;
+    if (fp1(3, 4) != 7) return 1;
+    if (fp2(3, 4) != 12) return 2;
+
+    // Pass a closure lvalue to a fn-pointer-taking function.
+    if (apply(add, 5, 6) != 11) return 3;
+    if (apply(mul, 5, 6) != 30) return 4;
+
+    // Pass an inline lambda prvalue directly — Construct → FuncAddr.
+    if (apply([](int x, int y) { return x - y; }, 10, 3) != 7) return 5;
+
+    return 0;
+}

@@ -1487,6 +1487,19 @@ Value Interpreter::eval_call(const IrNode& n) {
         if (!target || !*target) fail(n, "indirect call through null fn-ptr");
         std::vector<Value> args;
         args.reserve(n.children.size() - 1);
+        // Captureless lambda → function-pointer: the FuncAddr came
+        // from a closure method (operator()), which carries a
+        // synthesized `this` first param. The conversion site only
+        // ever feeds non-`this` args (lambda body has no captures
+        // and thus can't deref `this`), so we prepend a null Value
+        // for the `this` slot. The body's lowered IR doesn't read
+        // `this`, so the null sits unused.
+        if ((*target)->owning_class
+            && !(*target)->params.empty()
+            && (*target)->params[0]
+            && (*target)->params[0]->name == "this") {
+            args.push_back(Value{});  // null `this`
+        }
         for (std::size_t i = 1; i < n.children.size(); ++i) {
             if (n.children[i]) args.push_back(rvalue(*n.children[i]));
         }

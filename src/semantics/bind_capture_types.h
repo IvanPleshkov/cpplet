@@ -21,3 +21,19 @@ class SymbolTable;
 // Init-captures (`[v = expr]`) are left for M5's resolve_auto to
 // handle from the initializer.
 void bind_capture_types(SymbolTable& st, Node& root);
+
+// Sync resolved_decl pins from each LambdaExpr's CaptureList init
+// expressions onto the matching closure-class field's init slot. The
+// closure class lives at root (hoisted by `lower_lambdas`), so its
+// field's init NameRefs can't resolve in their own scope chain —
+// names that referenced enclosing-function locals stay unresolved.
+// The LambdaExpr's CaptureList init is structurally identical
+// (both are deep-copies of the source) and lives at the original
+// site, where `mark_dependent_names` resolves NameRefs correctly.
+// We walk the two in parallel and copy each NameRef's resolved_decl
+// over so `resolve_auto`'s subsequent infer_type pass on the field
+// sees the same bindings — needed for `[v = std::move(obj)]`
+// shapes where `obj` is an enclosing local.
+//
+// Run AFTER `mark_dependent_names` so the source pins exist.
+void sync_closure_init_resolutions(SymbolTable& st, Node& root);

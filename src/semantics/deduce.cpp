@@ -4,6 +4,7 @@
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
 #include <unordered_set>
@@ -279,7 +280,37 @@ NodePtr infer_type(const Node& expr,
                 if ((fn.kind == NodeKind::FuncDef
                      || fn.kind == NodeKind::FuncDecl)
                     && !fn.children.empty()) {
-                    return deep_copy(*fn.children[0]);
+                    NodePtr ret = deep_copy(*fn.children[0]);
+                    // When the callee is a function template, the
+                    // raw return type still mentions the template's
+                    // params (`T&&` for `std::move<T>`, etc.). Run
+                    // deduction from the call args and substitute the
+                    // template params in the return type, so callers
+                    // (e.g. `auto v = std::move(obj)` in an init-
+                    // capture) see the resolved type instead of the
+                    // dependent placeholder.
+                    if (expr.resolved_decl->is_template
+                        && expr.resolved_decl->template_decl_node
+                        && expr.children.size() >= 2
+                        && expr.children[1]) {
+                        const Node& call_args = *expr.children[1];
+                        if (call_args.kind == NodeKind::ArgList) {
+                            SubstitutionMap m;
+                            SubstitutionPackMap mp;
+                            std::vector<NodePtr> storage;
+                            if (deduce_template_args(
+                                    *expr.resolved_decl->template_decl_node,
+                                    call_args, st, scope,
+                                    m, mp, storage)) {
+                                SubstitutionResult sr =
+                                    substitute(*ret, m, mp);
+                                if (sr.ok && sr.tree) {
+                                    return std::move(sr.tree);
+                                }
+                            }
+                        }
+                    }
+                    return ret;
                 }
             }
             // Brace-init / functional-cast prvalue: `CallExpr(Type,
@@ -293,10 +324,25 @@ NodePtr infer_type(const Node& expr,
                 && expr.children[0]
                 && expr.children[1]) {
                 const Node& callee_n = *expr.children[0];
+                // A QualifiedName / NameRef callee names a TYPE only
+                // when its `resolved_decl` is a Type / TypeAlias.
+                // Without this gate, calls to a *function* through a
+                // QualifiedName (e.g. `std::move(x)`) were treated as
+                // functional-cast prvalues and `infer_type` returned
+                // the callee NameRef itself instead of the function's
+                // return type — leaving downstream `auto`-deduction
+                // for `[v = std::move(obj)]` with the literal name
+                // `std::move` in the field's type slot.
+                auto qname_is_type = [](const Node& n) -> bool {
+                    if (!n.resolved_decl) return false;
+                    return n.resolved_decl->kind == DeclKind::Type
+                        || n.resolved_decl->kind == DeclKind::TypeAlias;
+                };
                 const bool callee_is_type =
                     callee_n.kind == NodeKind::TemplateId
                     || callee_n.kind == NodeKind::BuiltinType
-                    || callee_n.kind == NodeKind::QualifiedName
+                    || (callee_n.kind == NodeKind::QualifiedName
+                        && qname_is_type(callee_n))
                     || (callee_n.kind == NodeKind::NameRef
                         && callee_n.resolved_decl
                         && (callee_n.resolved_decl->kind == DeclKind::Type

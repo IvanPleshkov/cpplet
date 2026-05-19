@@ -299,6 +299,24 @@ public:
                     const Node* init = (k + 1 < bg_children.size())
                         ? bg_children[k + 1].get() : nullptr;
                     if (!init || !is_expr_kind(init->kind)) return {};
+                    // C++20 init-capture pack: `[args = expr...]`.
+                    // The init is a PackExpansion; mark the Capture
+                    // so `synthesize_pack_capture_closures` knows to
+                    // synthesise one field per pack element rather
+                    // than treating it as an ordinary init-capture.
+                    // We use BOTH markers: `punct_id = Ellipsis`
+                    // matches the pack-capture form, AND
+                    // `text = field-name` records the user-written
+                    // pack name so downstream passes can build
+                    // `<name>_0`, `<name>_1`, … fields and substitute
+                    // body references via pack_mapping.
+                    if (init->kind == NodeKind::PackExpansion) {
+                        cap->punct_id = PunctuatorId::Ellipsis;
+                        if (!cap->children.empty()
+                            && cap->children[0]->kind == NodeKind::NameRef) {
+                            cap->text = cap->children[0]->text;
+                        }
+                    }
                     cap->children.push_back(deep_copy(*init));
                     k += 2;
                 }
@@ -309,6 +327,16 @@ public:
                 // Init-capture `a = expr` parsed by binary-op rule
                 // before lambda-expr fires. Unpack it into name + init.
                 cap->children.push_back(deep_copy(*x->children[0]));
+                // C++20 init-capture pack: `[args = expr...]`.
+                // Same handling as in the explicit-`=` branch above —
+                // mark the Capture so downstream synthesis recognises
+                // the pack-init shape. Stash the pack name on
+                // `cap.text` so substitute knows which name to expand
+                // in the operator() body.
+                if (x->children[1]->kind == NodeKind::PackExpansion) {
+                    cap->punct_id = PunctuatorId::Ellipsis;
+                    cap->text = x->children[0]->text;
+                }
                 cap->children.push_back(deep_copy(*x->children[1]));
                 ++k;
             } else if (x->kind == NodeKind::BinaryOp

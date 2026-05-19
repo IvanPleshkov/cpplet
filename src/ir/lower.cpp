@@ -2660,6 +2660,56 @@ private:
                 && init_ast.children.size() >= 2;
             if (!il_var) {
                 auto init = lower_expr(*n.children[2]);
+                // Captureless lambda → function pointer conversion
+                // (C++11). When the destination is a `Pointer(Function)`
+                // and the source is a closure-class lvalue whose
+                // operator() body doesn't depend on `this` (no
+                // captures, no `[*this]`), the standard provides an
+                // implicit conversion to a static function pointer.
+                // The IR-side trick is simple: take the closure's
+                // operator() function as a `FuncAddr`. The call site
+                // routes through the function-pointer call path,
+                // which lower_call_expr emits without a `this` arg —
+                // matching what the captureless body expects.
+                if (v_ptr->type
+                    && v_ptr->type->kind == TypeKind::Pointer
+                    && v_ptr->type->pointee
+                    && v_ptr->type->pointee->kind == TypeKind::Function
+                    && init && init->type
+                    && init->type->kind == TypeKind::Struct
+                    && init->type->class_def
+                    && (init->kind == IrKind::VarRef
+                         || init->kind == IrKind::Construct)) {
+                    Class* cls = init->type->class_def;
+                    if (cls->fields.empty()) {
+                        // Captureless — find the operator() method
+                        // and emit its address.
+                        bool ambig = false;
+                        Function* method = find_method(
+                            cls, std::string_view("operator()"),
+                            ambig, /*receiver_is_const=*/false);
+                        if (method) {
+                            auto out_addr = make_node(IrKind::FuncAddr, n);
+                            out_addr->callee = method;
+                            // Build the function-pointer type: same
+                            // return / param shape as the method
+                            // (minus `this`).
+                            std::vector<TypePtr> param_types;
+                            for (std::size_t i = 1;
+                                 i < method->params.size(); ++i) {
+                                if (method->params[i]) {
+                                    param_types.push_back(
+                                        method->params[i]->type);
+                                }
+                            }
+                            TypePtr fn_t = module_->types.function_of(
+                                method->return_type, param_types);
+                            out_addr->type =
+                                module_->types.pointer_to(fn_t);
+                            init = std::move(out_addr);
+                        }
+                    }
+                }
                 const bool is_ref = v_ptr->type
                     && v_ptr->type->kind == TypeKind::Reference;
                 out->children.push_back(is_ref
@@ -3261,7 +3311,18 @@ private:
                                                 return p && p->kind
                                                     == NodeKind::NameRef;
                                             })) {
-                            for (const auto& nm_ptr : cap.children) {
+                            // Pack-init capture (`[args = vs...]`)
+                            // also has Ellipsis punct_id but with a
+                            // leading field-name NameRef. The parser
+                            // stashes the pack name on `cap.text`
+                            // for pack-init Captures; we skip the
+                            // first child in that case and use the
+                            // remaining children as Construct args.
+                            std::size_t start_idx =
+                                cap.text.empty() ? 0 : 1;
+                            for (std::size_t ci = start_idx;
+                                 ci < cap.children.size(); ++ci) {
+                                const auto& nm_ptr = cap.children[ci];
                                 if (filled >= own_field_count) break;
                                 if (!nm_ptr) continue;
                                 const Node& nm = *nm_ptr;
@@ -5125,6 +5186,43 @@ private:
                 }
             }
             auto lowered = lower_expr(*a);
+            // Captureless lambda → function-pointer conversion at
+            // the argument site. Mirrors the same conversion in
+            // `lower_var_decl`: when the param wants a
+            // `Pointer(Function)` and the arg is a closure lvalue
+            // with no fields, emit the closure's `operator()` as a
+            // FuncAddr instead of the struct value. Indirect-call
+            // dispatch then routes args directly to the body.
+            TypePtr param_ptr_type = nullptr;
+            if (callee && pidx < callee->params.size()) {
+                const Variable* p = callee->params[pidx].get();
+                if (p && p->type
+                    && p->type->kind == TypeKind::Pointer
+                    && p->type->pointee
+                    && p->type->pointee->kind == TypeKind::Function) {
+                    param_ptr_type = p->type;
+                }
+            }
+            if (param_ptr_type && lowered && lowered->type
+                && lowered->type->kind == TypeKind::Struct
+                && lowered->type->class_def
+                && lowered->type->class_def->fields.empty()
+                && (lowered->kind == IrKind::VarRef
+                     || lowered->kind == IrKind::Construct)) {
+                Class* cls = lowered->type->class_def;
+                bool ambig = false;
+                Function* method = find_method(
+                    cls, std::string_view("operator()"),
+                    ambig, /*receiver_is_const=*/false);
+                if (method) {
+                    auto out_addr = make_node(IrKind::FuncAddr, *a);
+                    out_addr->callee = method;
+                    out_addr->type = param_ptr_type;
+                    call_out.children.push_back(std::move(out_addr));
+                    ++i;
+                    continue;
+                }
+            }
             if (ref_type) {
                 call_out.children.push_back(
                     bind_ref(std::move(lowered), ref_type, *a));

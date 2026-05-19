@@ -1,0 +1,43 @@
+// C++20 pack init-capture `[args = vs...]`. Different from the
+// pure pack-capture `[xs...]` covered by `lambda_pack_capture.in`:
+// here the user-written pack NAME (`args`) is what the body refers
+// to, while the INIT expression is the pack-expansion `vs...`.
+//
+// The parser marks the Capture with `punct_id = Ellipsis` AND
+// records the pack name on `cap.text`. After substitution the
+// PackExpansion inside the Capture expands to N value NameRefs,
+// leaving the Capture with [field_name, val_0, val_1, …, val_{N-1}]
+// shape. `synthesize_pack_capture_closures` mints fresh closure
+// fields `args_0`, `args_1`, …, `args_{N-1}` of the matching types
+// and runs `substitute` on the operator() body with
+// `pack_map = { "args" → [NameRef args_0, …, NameRef args_{N-1}] }`
+// so the body's `(args + ...)` fold expands into a chain of binary
+// ops referencing the new fields. The IR Construct path then
+// supplies one value per closure field, skipping the leading
+// field-name NameRef on Captures whose `cap.text` is non-empty.
+
+template<class... Ts>
+constexpr int sum_via_init_pack(Ts... vs) {
+    auto f = [args = vs...]() { return (args + ...); };
+    return f();
+}
+
+template<class... Ts>
+constexpr int product_via_init_pack(Ts... vs) {
+    auto f = [items = vs...]() { return (items * ...); };
+    return f();
+}
+
+template<class... Ts>
+constexpr int count_args_init(Ts... vs) {
+    auto f = [packed = vs...]() { return sizeof...(packed); };
+    return f();
+}
+
+int main() {
+    static_assert(sum_via_init_pack(1, 2, 3, 4, 5) == 15);
+    static_assert(product_via_init_pack(2, 3, 4) == 24);
+    static_assert(sum_via_init_pack(42) == 42);   // N=1 edge.
+    static_assert(count_args_init(10, 20, 30, 40) == 4);
+    return 0;
+}

@@ -1,0 +1,43 @@
+// Init-capture with `std::move` and other non-trivial init
+// expressions. The closure field's `auto` type is deduced from the
+// init via `resolve_auto`, and the IR Construct passes the init
+// rvalue into the field slot.
+//
+// Caveat: this works for non-class types (where the move template's
+// return type `T&&` deduces cleanly to the underlying primitive)
+// and for direct-value inits like `[s = y * 3]`. Class-typed
+// std::move targets are still limited by deeper template return-type
+// substitution work that lives in `resolve_auto`'s infer_type
+// pipeline.
+
+namespace std {
+    template<class T>
+    constexpr T&& move(T& x) { return static_cast<T&&>(x); }
+}
+
+int main() {
+    // Init capture by-value with std::move on an int.
+    int x = 42;
+    auto f = [v = std::move(x)]() { return v; };
+    if (f() != 42) return 1;
+
+    // Init capture with a computed expression (no move).
+    int y = 5;
+    auto g = [s = y * 3]() { return s; };
+    if (g() != 15) return 2;
+
+    // Mixed: by-value init via move + by-ref init.
+    int a = 10;
+    int b = 20;
+    auto h = [aa = std::move(a), &bb = b]() {
+        bb = bb + 1;
+        return aa + bb;
+    };
+    int r1 = h();  // aa=10 (copied), bb=21 (incremented through ref)
+    int r2 = h();  // aa=10, bb=22
+    if (r1 != 31) return 3;
+    if (r2 != 32) return 4;
+    if (b != 22) return 5;
+
+    return 0;
+}
