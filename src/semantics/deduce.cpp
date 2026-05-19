@@ -253,7 +253,15 @@ NodePtr infer_type(const Node& expr,
                 && expr.punct_id == PunctuatorId::Amp
                 && expr.children.size() == 1) {
                 NodePtr inner_ty = infer_type(*expr.children[0], st, scope);
-                if (inner_ty && inner_ty->kind == NodeKind::FunctionType) {
+                if (inner_ty) {
+                    // `&x` yields a pointer to the operand's type
+                    // (function pointer for free functions, ordinary
+                    // pointer for any other Type). Without this branch
+                    // function-template deduction against a pointer
+                    // parameter (`template<class T> f(T*)` called as
+                    // `f(&x)`) failed because the deduced arg type
+                    // came back as the BuiltinType of `x` rather than
+                    // a PointerType wrapping it.
                     auto ptr = std::make_unique<Node>();
                     ptr->kind = NodeKind::PointerType;
                     ptr->start_loc = expr.start_loc;
@@ -395,6 +403,53 @@ NodePtr infer_type(const Node& expr,
                 NodePtr l = infer_type(*expr.children[0], st, scope);
                 NodePtr r = infer_type(*expr.children[1], st, scope);
                 if (!l || !r) return nullptr;
+                // Pointer arithmetic — `p + i`, `p - i`, `p - q`:
+                //   ptr + int      → ptr
+                //   int + ptr      → ptr
+                //   ptr - int      → ptr
+                //   ptr - ptr      → ptrdiff_t (modelled as `int` here)
+                // Arrays decay to pointers in this context per
+                // [conv.array]/1, so `arr + 0` and `arr - 0` produce a
+                // pointer to the array's element type. Without this
+                // function-template deduction against an iterator-
+                // shaped param (`template<class It> f(It, It)` called
+                // as `f(arr + 0, arr + 3)`) saw both args as
+                // un-inferable and rejected the candidate.
+                auto as_pointer = [](NodePtr&& t) -> NodePtr {
+                    if (!t) return nullptr;
+                    if (t->kind == NodeKind::PointerType) return std::move(t);
+                    if (t->kind == NodeKind::ArrayType
+                        && !t->children.empty()) {
+                        auto ptr = std::make_unique<Node>();
+                        ptr->kind = NodeKind::PointerType;
+                        ptr->start_loc = t->start_loc;
+                        ptr->end_loc = t->end_loc;
+                        ptr->children.push_back(deep_copy(*t->children[0]));
+                        return ptr;
+                    }
+                    return nullptr;
+                };
+                if (expr.punct_id == PunctuatorId::Plus
+                    || expr.punct_id == PunctuatorId::Minus) {
+                    NodePtr lp = as_pointer(deep_copy(*l));
+                    NodePtr rp = as_pointer(deep_copy(*r));
+                    if (lp && rp) {
+                        // ptr - ptr → integer
+                        if (expr.punct_id == PunctuatorId::Minus) {
+                            auto it = std::make_unique<Node>();
+                            it->kind = NodeKind::BuiltinType;
+                            it->keyword_id = KeywordId::Int;
+                            it->start_loc = expr.start_loc;
+                            it->end_loc = expr.end_loc;
+                            return it;
+                        }
+                        // ptr + ptr is ill-formed; fall through.
+                    } else if (lp) {
+                        return lp;
+                    } else if (rp && expr.punct_id == PunctuatorId::Plus) {
+                        return rp;
+                    }
+                }
                 int lr = rank_of(*l);
                 int rr = rank_of(*r);
                 if (lr < 0 || rr < 0) return nullptr;

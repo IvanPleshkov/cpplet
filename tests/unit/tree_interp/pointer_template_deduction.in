@@ -1,0 +1,60 @@
+// Function-template deduction against a pointer parameter — the
+// `template<class T> f(T*)` shape called as `f(&x)` and the
+// iterator-pair shape `template<class It> f(It, It)` called as
+// `f(arr + 0, arr + 3)`. Two gaps in `infer_type` were preventing
+// `pick_best` from ranking the candidate:
+//
+//   * `infer_type(&x)` only returned a `PointerType` for the
+//     function-pointer special case (`&fn` where `fn` is a free
+//     function — wraps the inferred `FunctionType` in `PointerType`).
+//     For ordinary `&x` against a variable, the operand's type
+//     (e.g. `int`) was returned as-is — so deduction matched
+//     `T*` against `int` and failed. Now every successful AddrOf
+//     wraps the inner type in `PointerType`.
+//
+//   * `infer_type` on `BinaryOp(+, arr, IntegerLit)` returned null
+//     because the BinaryOp handling only knew the numeric-rank path
+//     and `rank_of(ArrayType)` is `-1`. Now pointer arithmetic
+//     (`ptr+int`, `int+ptr`, `ptr-int`, `ptr-ptr`) is recognised:
+//     arrays decay to pointers, and the result type is the pointer
+//     (or `int` for `ptr-ptr`). This unlocks deduction against
+//     iterator-shaped templates over raw arrays.
+
+template<class T>
+constexpr int deref_v(T* p) { return static_cast<int>(*p); }
+
+template<class It>
+constexpr int count_iter(It first, It last) {
+    int n = 0;
+    for (; first != last; ++first) ++n;
+    return n;
+}
+
+template<class It>
+constexpr int sum_iter(It first, It last) {
+    int s = 0;
+    for (; first != last; ++first) s += *first;
+    return s;
+}
+
+int main() {
+    int x = 42;
+    // Deduced from `&x`.
+    if (deref_v(&x) != 42) return 1;
+    // Explicit template arg.
+    if (deref_v<int>(&x) != 42) return 2;
+
+    // Pointer arithmetic — array decays, deduce-iterator-pair shape.
+    int arr[5] = {10, 20, 30, 40, 50};
+    if (count_iter(arr + 0, arr + 5) != 5) return 3;
+    if (count_iter(arr + 2, arr + 5) != 3) return 4;
+
+    if (sum_iter(arr + 0, arr + 5) != 150) return 5;
+
+    // ptr - ptr → integer distance.
+    int* a = arr;
+    int* b = arr + 3;
+    if (b - a != 3) return 6;
+
+    return 0;
+}
