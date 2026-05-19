@@ -756,6 +756,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current);
 // just never participates in CTAD.
 void register_deduction_guide(SymbolTable& st, const Node& dg, Scope* parent) {
     if (dg.children.size() < 3) return;
+    const Node& tpl_params = *dg.children[0];
     const Node& result_tid = *dg.children[2];
     if (result_tid.kind != NodeKind::TemplateId
         || result_tid.children.empty()) return;
@@ -763,6 +764,37 @@ void register_deduction_guide(SymbolTable& st, const Node& dg, Scope* parent) {
     if (head.kind != NodeKind::NameRef) return;
     if (head.text.empty()) return;
     if (!parent) return;
+    // Build a TemplateParams scope under `parent` so the guide's
+    // `T` / `U` references inside its ArgList and result TemplateId
+    // resolve to `TemplateParam` Declarations. Without this,
+    // `mark_dependent_names` can't flag them as `is_dependent`, and
+    // `substitute` in `apply_ctad::try_apply_guide` won't replace
+    // them with the deduced types.
+    Scope* tparam_scope = st.make_scope(ScopeKind::TemplateParams,
+                                          parent, &dg);
+    st.bind_node_scope(&dg, tparam_scope);
+    if (tpl_params.kind == NodeKind::TemplateParamList) {
+        for (const auto& p : tpl_params.children) {
+            if (!p) continue;
+            const Node* name_node = nullptr;
+            if (p->kind == NodeKind::TemplateTypeParam) {
+                if (!p->children.empty()) {
+                    name_node = p->children[0].get();
+                }
+            } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+                if (p->children.size() >= 2) {
+                    name_node = p->children[1].get();
+                }
+            }
+            if (!name_node || name_node->kind != NodeKind::NameRef) continue;
+            if (name_node->text.empty()) continue;
+            Declaration* pd = st.make_declaration(name_node->text,
+                                                   DeclKind::TemplateParam,
+                                                   tparam_scope, p.get());
+            pd->location = p->start_loc;
+            pd->is_dependent = true;
+        }
+    }
     const auto* hits = parent->find_direct(head.text);
     if (!hits) return;
     for (Declaration* d : *hits) {

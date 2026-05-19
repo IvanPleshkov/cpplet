@@ -177,6 +177,13 @@ const Node* call_args_of_init(const Node& init_n, bool& is_brace) {
 // Returns the substituted result TemplateId on success (transferring
 // ownership of the deduced TemplateId AST to the caller), null on any
 // shape mismatch / failed deduction.
+//
+// Pack-aware: a single pack template param + a trailing
+// `PackExpansion(NameRef pack)` in the guide's ArgList absorb the
+// tail of the call. After substitute, the result TemplateArgList may
+// contain `BinaryOp` / `SizeofPack` shapes referencing the pack;
+// `fold_template_arg_constants` (next pass) folds those to concrete
+// IntegerLits.
 NodePtr try_apply_guide(SymbolTable& st,
                          const Scope* scope,
                          const Node& guide,
@@ -188,34 +195,64 @@ NodePtr try_apply_guide(SymbolTable& st,
     if (tpl_params.kind != NodeKind::TemplateParamList) return nullptr;
     if (gparams.kind != NodeKind::ArgList) return nullptr;
     if (result_tid.kind != NodeKind::TemplateId) return nullptr;
-    // Collect param names — used to filter what `deduce_pattern_public`
-    // is allowed to bind. Skip packs for now; deducing into a pack
-    // requires `SubstitutionPackMap` plumbing that the single-pattern
-    // helper doesn't expose.
+
+    // Collect template-param names; identify the (at most one) pack
+    // template param.
     std::unordered_set<std::string_view> param_names;
+    std::string_view pack_param;
     for (const auto& p : tpl_params.children) {
         if (!p) continue;
-        if (p->is_pack) return nullptr;  // packs unsupported here
         const Node* nm = param_name(*p);
         if (!nm) continue;
+        if (p->is_pack) {
+            if (!pack_param.empty()) return nullptr;  // multi-pack
+            pack_param = nm->text;
+        }
         param_names.insert(nm->text);
     }
-    // Arity check.
+
+    // Locate a pack `PackExpansion(NameRef pack)` in the guide's
+    // ArgList. V1 supports it only at the trailing slot (the
+    // common shape for variadic guides). Mid-list packs would need
+    // greedier matching; skip.
+    int pack_idx = -1;
+    for (std::size_t i = 0; i < gparams.children.size(); ++i) {
+        const Node* p = gparams.children[i].get();
+        if (!p) continue;
+        if (p->kind == NodeKind::PackExpansion
+            && !p->children.empty()
+            && p->children[0]
+            && p->children[0]->kind == NodeKind::NameRef
+            && p->children[0]->text == pack_param) {
+            pack_idx = static_cast<int>(i);
+        }
+    }
+    if (pack_idx >= 0
+        && static_cast<std::size_t>(pack_idx) + 1
+            != gparams.children.size()) {
+        return nullptr;  // pack must be trailing
+    }
+
     std::size_t arg_count = 0;
     for (const auto& c : args_holder.children) {
         if (c) ++arg_count;
     }
-    std::size_t param_count = 0;
-    for (const auto& p : gparams.children) {
-        if (p) ++param_count;
+    const bool has_pack = pack_idx >= 0;
+    if (!has_pack) {
+        if (arg_count != gparams.children.size()) return nullptr;
+    } else {
+        if (arg_count < static_cast<std::size_t>(pack_idx)) return nullptr;
     }
-    if (arg_count != param_count) return nullptr;
-    // Deduce. Each guide param is a type-shape node; pair it with
-    // `infer_type(arg)` of the call-side arg.
+
     SubstitutionMap mapping;
+    SubstitutionPackMap pack_mapping;
     std::vector<NodePtr> owned;
     std::size_t k = 0;
-    for (std::size_t i = 0; i < gparams.children.size(); ++i) {
+    // Leading non-pack guide params.
+    for (std::size_t i = 0;
+         i < (has_pack
+                ? static_cast<std::size_t>(pack_idx)
+                : gparams.children.size()); ++i) {
         const Node* gparam = gparams.children[i].get();
         if (!gparam) continue;
         const Node* arg = nullptr;
@@ -236,13 +273,24 @@ NodePtr try_apply_guide(SymbolTable& st,
         }
         ++k;
     }
-    // Substitute into the result TemplateId. The result references
-    // the guide's template params; we need to mark them as
-    // `is_dependent` for `substitute` to find them. The guide AST
-    // already has `is_dependent` flagged on its dependent NameRefs
-    // via mark_dependent_names (it walks all NameRefs whose
-    // resolved_decl is a TemplateParam).
-    SubstitutionResult sr = substitute(result_tid, mapping);
+    // Pack absorbs the tail.
+    if (has_pack) {
+        std::vector<const Node*> pack_elements;
+        std::size_t cur = 0;
+        for (const auto& c : args_holder.children) {
+            if (!c) continue;
+            if (cur >= k) {
+                NodePtr arg_type = infer_type(*c, st, scope);
+                if (!arg_type) return nullptr;
+                pack_elements.push_back(arg_type.get());
+                owned.push_back(std::move(arg_type));
+            }
+            ++cur;
+        }
+        pack_mapping[pack_param] = std::move(pack_elements);
+    }
+
+    SubstitutionResult sr = substitute(result_tid, mapping, pack_mapping);
     if (!sr.ok || !sr.tree) return nullptr;
     return std::move(sr.tree);
 }

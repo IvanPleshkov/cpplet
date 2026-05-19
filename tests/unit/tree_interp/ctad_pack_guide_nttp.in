@@ -1,0 +1,43 @@
+// Explicit deduction guides that use pack args + NTTP arithmetic in
+// the result, e.g. std::array's `template<class T, class... U> array(T,
+// U...) -> array<T, 1 + sizeof...(U)>`. Two pieces had to land:
+//
+//   * `scope_builder::register_deduction_guide` now creates a
+//     `ScopeKind::TemplateParams` scope hosting the guide's
+//     `TemplateParamList`. Each param becomes a `TemplateParam`
+//     Declaration with `is_dependent=true` so `mark_dependent_names`
+//     flips the guide's `NameRef T` / `NameRef U` uses to
+//     `is_dependent=true`. Without the scope, those NameRefs
+//     resolved nowhere and `substitute` couldn't replace them.
+//
+//   * `apply_ctad::try_apply_guide` extended with pack-aware
+//     matching: it identifies a trailing `PackExpansion(NameRef U)`
+//     in the guide's `ArgList`, deduces leading non-pack params
+//     per-arg, then absorbs the tail args into
+//     `SubstitutionPackMap[U]`. The pack-aware `substitute` overload
+//     expands `PackExpansion(U)` in the result `TemplateArgList`
+//     and folds `sizeof...(U)` to `IntegerLit(N)`. Any surviving
+//     `1 + IntegerLit(N)` shapes are then collapsed by
+//     `fold_template_arg_constants` (which runs right after
+//     `apply_ctad` in the compile pipeline). So `std::array{1, 2,
+//     3, 4, 5}` correctly deduces `std::array<int, 5>`.
+
+#include <array>
+
+int main() {
+    // NTTP arithmetic in result: `1 + sizeof...(U)` with U pack
+    // varying from empty to multi-element.
+    std::array a1{42};
+    if (a1[0] != 42) return 1;
+    if (a1.size() != 1) return 2;
+
+    std::array a3{10, 20, 30};
+    if (a3[0] != 10 || a3[2] != 30) return 3;
+    if (a3.size() != 3) return 4;
+
+    std::array a5{1, 2, 3, 4, 5};
+    if (a5[4] != 5) return 5;
+    if (a5.size() != 5) return 6;
+
+    return 0;
+}
