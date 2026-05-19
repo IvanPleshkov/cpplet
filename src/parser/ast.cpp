@@ -124,6 +124,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::ThrowExpr:      return "ThrowExpr";
         case NodeKind::EnumDecl:     return "EnumDecl";
         case NodeKind::Enumerator:   return "Enumerator";
+        case NodeKind::DeductionGuide: return "DeductionGuide";
         case NodeKind::TemplateDecl: return "TemplateDecl";
         case NodeKind::TemplateParamList: return "TemplateParamList";
         case NodeKind::TemplateTypeParam: return "TemplateTypeParam";

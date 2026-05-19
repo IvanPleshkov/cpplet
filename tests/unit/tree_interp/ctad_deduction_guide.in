@@ -1,0 +1,72 @@
+// C++17 explicit class-template argument deduction guides. Cpplet now
+// parses, attaches, and applies them in `apply_ctad`:
+//
+//   * Parser rule `deduction-guide` folds the 4-sibling raw shape
+//     (`TemplateParamList, CallExpr(Name, ArgList), ->,
+//     ExprStmt(TemplateId)`) into a `DeductionGuide` AST node whose
+//     children are (TemplateParamList, ArgList of param types,
+//     result TemplateId).
+//   * `scope_builder::register_deduction_guide` walks the result
+//     TemplateId's head, looks the class up by name in the
+//     enclosing scope, and pushes the guide onto the class
+//     Declaration's `deduction_guides` list.
+//   * `apply_ctad::try_apply_guide` runs `deduce_pattern_public` on
+//     each (guide_param_type, infer_type(call_arg)) pair against the
+//     guide's TemplateParamList names. On success it substitutes the
+//     mapping into the guide's result TemplateId and replaces the
+//     VarDecl's type slot.
+//
+// The aggregate single-array-field path (used by std::array's
+// `1 + sizeof...(U)` guide that the simple substitution path can't
+// fold) still lives as a fallback.
+
+template<class T, class U>
+struct Pair {
+    T first;
+    U second;
+};
+template<class T, class U>
+Pair(T, U) -> Pair<T, U>;
+
+template<class T, class U>
+struct PWithCtor {
+    T a;
+    U b;
+    PWithCtor(T x, U y) : a(x * 2), b(y + 100) {}
+};
+template<class T, class U>
+PWithCtor(T, U) -> PWithCtor<T, U>;
+
+namespace ns {
+template<class T>
+struct Box {
+    T v;
+};
+template<class T>
+Box(T) -> Box<T>;
+}
+
+int main() {
+    // Brace-init CTAD on aggregate template.
+    Pair p{3, 4};
+    if (p.first != 3 || p.second != 4) return 1;
+
+    // Different deduced types from positional element types.
+    Pair p2{42, 'a'};
+    if (p2.first != 42 || p2.second != 'a') return 2;
+
+    // CTAD + user-declared ctor with mem-init: ctor's logic must
+    // run (a = x*2, b = y+100), not aggregate init.
+    PWithCtor q{5, 7};
+    if (q.a != 10 || q.b != 107) return 3;
+
+    // CTAD through qualified name + namespace-scoped guide.
+    ns::Box b{99};
+    if (b.v != 99) return 4;
+
+    // Explicit-args form bypasses CTAD entirely.
+    Pair<int, int> e{1, 2};
+    if (e.first != 1 || e.second != 2) return 5;
+
+    return 0;
+}

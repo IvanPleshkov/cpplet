@@ -7438,18 +7438,15 @@
                         (MemberAccess .
                           (NameRef p)
                           (NameRef second)))))))))))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T1))
-        (TemplateTypeParam class
-          (NameRef T2)))
-      (CallExpr
-        (NameRef pair)
+      (DeductionGuide
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T1))
+          (TemplateTypeParam class
+            (NameRef T2)))
         (ArgList
           (NameRef T1)
-          (NameRef T2)))
-      (TokenPunct ->)
-      (ExprStmt
+          (NameRef T2))
         (TemplateId
           (NameRef pair)
           (TemplateArgList

@@ -354,6 +354,14 @@ std::vector<RulePtr> spike_rules() {
     // FuncDef. Sits next to the other top-level declaration rules so
     // the inner decl has been classified by the time we see it.
     rules.push_back(make_template_decl_rule());
+    // `deduction-guide` recognises the C++17 explicit guide shape
+    // (`template<...> Tmpl(params) -> Tmpl<...>;`). The leading
+    // `TemplateParamList` already exists as a folded sibling at this
+    // point (template-param-list rule ran earlier); the rule
+    // consumes that + the CallExpr + `->` + result TemplateId/ExprStmt.
+    // Must sit after `template-decl` so the regular `template<...>
+    // class/function` shapes win when they apply.
+    rules.push_back(make_deduction_guide_rule());
 
     // `namespace-decl` runs at the same level as the other top-level
     // constructors. Its body's inner declarations form first (under

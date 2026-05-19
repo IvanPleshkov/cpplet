@@ -39,6 +39,7 @@ RulePtr make_template_id_typed_rule();
 RulePtr make_template_id_ambig_rule();
 RulePtr make_template_param_list_rule();
 RulePtr make_template_decl_rule();
+RulePtr make_deduction_guide_rule();
 RulePtr make_template_for_stmt_rule();
 RulePtr make_member_access_rule();
 RulePtr make_paren_expr_rule();

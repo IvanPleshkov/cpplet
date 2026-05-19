@@ -194,6 +194,14 @@ struct Declaration {
     // class.
     std::vector<Declaration*> hidden_friends;
 
+    // C++17 explicit class-template argument deduction guides
+    // attached to a class-template primary. Each entry is the
+    // `DeductionGuide` AST node parsed by the `deduction-guide` rule
+    // — owned by the AST, so the Declaration only stores back-
+    // pointers. `apply_ctad` walks this list when picking template
+    // args for `Tmpl name{…}` / `Tmpl name(…)` shapes.
+    std::vector<const Node*> deduction_guides;
+
     // B3 (coroutines): true when this function's body contains any
     // `co_await` / `co_yield` / `co_return` (recursive search, NOT
     // descending into nested lambdas). Set by scope_builder after

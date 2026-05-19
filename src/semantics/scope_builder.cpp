@@ -747,6 +747,32 @@ void visit(SymbolTable& st, const Node& node, Scope* current);
 // (wrapped by a TemplateDecl); this function handles only the inner
 // shape — the wrapping template-params scope is built by
 // register_template_decl.
+// Attach a `DeductionGuide` AST node to its target class-template's
+// Declaration. Children: (TemplateParamList, ArgList of guide params,
+// result TemplateId). The result TemplateId's head NameRef names the
+// class — we look it up in `parent` and append to its
+// `deduction_guides` list. Unresolvable targets (forward decls in
+// other namespaces, name typos, …) are silently dropped — the guide
+// just never participates in CTAD.
+void register_deduction_guide(SymbolTable& st, const Node& dg, Scope* parent) {
+    if (dg.children.size() < 3) return;
+    const Node& result_tid = *dg.children[2];
+    if (result_tid.kind != NodeKind::TemplateId
+        || result_tid.children.empty()) return;
+    const Node& head = *result_tid.children[0];
+    if (head.kind != NodeKind::NameRef) return;
+    if (head.text.empty()) return;
+    if (!parent) return;
+    const auto* hits = parent->find_direct(head.text);
+    if (!hits) return;
+    for (Declaration* d : *hits) {
+        if (d->kind != DeclKind::Type) continue;
+        if (!d->is_template) continue;
+        d->deduction_guides.push_back(&dg);
+        return;
+    }
+}
+
 void register_concept_decl(SymbolTable& st, const Node& cd, Scope* parent) {
     if (cd.children.size() < 2) return;
     const Node& name_n = *cd.children[0];
@@ -1237,6 +1263,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             return;
         case NodeKind::ConceptDecl:
             register_concept_decl(st, node, current);
+            return;
+        case NodeKind::DeductionGuide:
+            register_deduction_guide(st, node, current);
             return;
         case NodeKind::LambdaExpr:
             register_lambda_expr(st, node, current);

@@ -210,6 +210,13 @@ enum class NodeKind {
     Enumerator,    // `Name [= Expr]` inside EnumDecl. Children = (NameRef, [Expr]?).
 
     // Templates (slice 1 — parser-only).
+    DeductionGuide, // `template<…> Tmpl(args) -> Tmpl<…>;` — a C++17
+                    // explicit class-template argument deduction guide.
+                    // Children = (TemplateParamList, ArgList of guide
+                    // param-type NameRefs/types, TemplateId result).
+                    // `apply_ctad` consumes these when picking an
+                    // instantiation for `Tmpl name{call_args}` / `Tmpl
+                    // name(call_args)` shapes.
     TemplateDecl,         // `template <params> <decl>`. Children = (TemplateParamList, decl).
     TemplateParamList,    // comma-separated TemplateTypeParam / TemplateNonTypeParam.
     TemplateTypeParam,    // `typename T` / `class T` [`= default-type`]. keyword_id records typename vs class.
