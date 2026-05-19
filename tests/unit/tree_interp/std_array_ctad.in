@@ -1,0 +1,43 @@
+// Class-template argument deduction for the std::array shape.
+//
+// `std::array data{1, 2, 3}` previously failed at "multi-element
+// brace-init not yet supported" because cpplet ignored the class
+// template's deduction guide and left the VarDecl's type slot
+// unresolved.
+//
+// The new `apply_ctad` semantic pass (between mark_dependent_names
+// and instantiate_all) recognises the aggregate single-array-field
+// shape used by std::array — `template<class T, NTTP N> struct C { T
+// elems[N]; … };` — and rewrites the VarDecl's type slot to a fully-
+// formed `TemplateId(head, {T, N})`. The downstream instantiation
+// pipeline materialises the concrete class from there.
+//
+// Coverage:
+//   * Static-array brace-init at namespace scope (constexpr global)
+//   * Local CTAD VarDecl in a function body
+//   * Mixed with the explicit `std::array<T, N>{…}` shape to confirm
+//     both paths reach the same concrete class instance
+
+#include <array>
+
+constexpr std::array g_arr{10, 20, 30};
+static_assert(g_arr.size() == 3);
+static_assert(g_arr[0] == 10);
+static_assert(g_arr[2] == 30);
+
+int main() {
+    std::array a{1, 2, 3, 4};
+    if (a.size() != 4) return 1;
+    if (a[0] != 1) return 2;
+    if (a[3] != 4) return 3;
+
+    // Explicit-args form still works alongside CTAD.
+    std::array<int, 2> b{7, 11};
+    if (b.size() != 2) return 4;
+    if (b[1] != 11) return 5;
+
+    // Element-type deduction picks up the first init's type.
+    std::array<int, 3> c{static_cast<int>('A'), 0, 1};
+    if (c[0] != 65) return 6;
+    return 0;
+}

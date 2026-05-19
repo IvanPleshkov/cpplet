@@ -78,7 +78,15 @@ through many tests but don't immediately flip them to passing
 because downstream layers (class object support, partial-spec
 picker, …) still block.
 
-### 2026-05-18 (this session)
+### 2026-05-19
+
+| # | Root | Locale | Status |
+|---|---|---|---|
+| 88 | Class-template argument deduction for the std::array aggregate shape. `std::array data{1, 2, 3}` previously failed with "multi-element brace-init not yet supported" because cpplet ignored the deduction guide and left the VarDecl's type slot unresolved. New semantic pass `apply_ctad` runs between `mark_dependent_names` and `fold_intrinsics` / `instantiate_all`: walks every VarDecl, and when the type slot is a NameRef / QualifiedName pointing at a class-template primary whose body matches `template<class T, NTTP N> struct C { T elems[N]; … };`, deduces `T = infer_type(init[0])` and `N = element-count`, then rewrites the type-slot AST to `TemplateId(head, TemplateArgList(T, N))`. The downstream instantiation pipeline materialises the concrete class from there — no CTAD-specific code is needed in the IR phase. Handles 3/5 of the cppref tests previously stuck on this placeholder; the remaining two use CTAD in expression position (range-for over an InitList of CTAD-deduced classes), which would need a context-aware CTAD pass — deferred. Test: [`std_array_ctad`](../tests/unit/tree_interp/std_array_ctad.in). | [src/semantics/apply_ctad.h](../src/semantics/apply_ctad.h), [src/semantics/apply_ctad.cpp](../src/semantics/apply_ctad.cpp), [src/compiler.cpp](../src/compiler.cpp) | ✅ |
+| 86 | Member function templates referencing enclosing-class state — `struct C { int v; template<class T> int mul(T x) const { return v*x; } };` followed by `c.mul(5)` failed with "method not found". Three coupled fixes: (a) `resolve_member_call` no longer `drop_templates` on member-fn candidates — runs them through `pick_best` / `materialise_pick`, the same path free-function templates use. (b) `materialize_one` parks member-template instances under the enclosing class scope (`outer = primary->owning_scope` when the primary is owned by a Class) so name resolution in the substituted body finds class fields. (c) `collect_one_function` recognises mangled `ClassName::method<…>` NameRefs, looks up the class, and recurses with `owning_class` set so the IR `Function` gets a synthesised `this` parameter. (d) `lower_call_expr`'s member-access path prefers the instance's `Function*` via `method_ast.resolved_decl → fn_ast_to_ir_` over the name-based `find_method` (the instance carries the `<args>` suffix that `find_method` won't match). Test: [`member_template_with_class_state`](../tests/unit/tree_interp/member_template_with_class_state.in). | [src/semantics/overload.cpp](../src/semantics/overload.cpp), [src/semantics/instantiate.cpp](../src/semantics/instantiate.cpp), [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+| 87 | Brace-elision for aggregates with a single own data member of array type ([dcl.init.aggr]/16). `std::array<int, 3>{1, 2, 3}` is the canonical case — `std::array` has one field `T elems[N]`, and the flat form is shorthand for `array{ {1, 2, 3} }`. Before the fix, cpplet's three class-init paths each treated the outer braces as positional fill against the single field and rejected element 1 as non-convertible to `int[3]`. Fixed in all three: (a) `build_class_brace_init_block` for local `VarDecl` — emits per-element `Subscript(FieldAccess(v, fld), k) = e_k` assigns when the single field is an array. (b) `lower_class_construct` for prvalues / `substitute_constexpr_locals` `CallExpr(Type, InitList)` shape — wraps the elements as an inner `Construct(array, …)` then outer `Construct(class, inner)`. (c) `lower_global_initializers` for namespace-scope globals — same inner/outer Construct wrap. (d) Nested-array-field init in `build_class_brace_init_block`'s per-element loop — the canonical doubly-braced `array{{1,2,3}}` previously hit "multi-element brace-init not yet supported" because the inner `{1,2,3}` was lowered as a stand-alone expression; now expanded element-wise into the field's array slots. Paired with a subscript-resolver fallback in `lower_subscript_expr`: `try_member_operator` bails on TemplateId-typed receivers, so `arr[0]` on `std::array<int, 3>` arrived with `resolved_decl` unset. Class-receiver branch added that mirrors `lower_call_expr`'s member-access path — `find_method(probe->class_def, "operator[]")` when the base type is `Struct`. Test: [`std_array_brace_elision`](../tests/unit/tree_interp/std_array_brace_elision.in). | [src/ir/lower.cpp](../src/ir/lower.cpp) | ✅ |
+
+### 2026-05-18
 
 | # | Root | Locale | Status |
 |---|---|---|---|
@@ -223,16 +231,24 @@ call, run name lookup (with ADL on the substituted arg types) and
 check at least one candidate's constraints satisfy. Affects: ~6–8
 tests. ❌
 
-### D. Multi-element brace-init in constexpr context (small but loud)
+### D. Multi-element brace-init as a stand-alone expression (small but loud)
 
-`std::array a{'A', 'B', 'C'}` and similar give "multi-element
-brace-init not yet supported". Pops up in the std-container
-samples (P1-uninit set). 10 tests.
+`std::ranges::drop_while_view{data, [](int x){…}}`,
+`std::zip_view{a, b}`, etc. — class brace-init **as an expression
+value** (not VarDecl, not constexpr-substituted) still hits
+"multi-element brace-init not yet supported" because `lower_expr`'s
+`InitList` case only handles the single-element shape.
 
-**Path forward**: aggregate-initialise a constexpr struct into a
-synthetic `Materialize`-style temp at IR time, then field-access
-on it. Partial support exists for class types in lower_var_decl
-but only for the per-field assignment path.
+Aggregate cases routed through `lower_var_decl`, `lower_class_construct`
+(prvalues / constexpr-substituted), `lower_global_initializers` are
+all already wired up, including [dcl.init.aggr]/16 brace-elision for
+`std::array{1,2,3}`-shaped flat init lists (fix 87).
+
+**Path forward**: when `lower_expr` sees a bare `InitList` whose
+parent context implies a class type (auto-deduced VarDecl init,
+function-arg position with a class param type, copy-init RHS), look
+up the contextual `class_def` and route through `lower_class_construct`.
+Affects ~5 tests in the cppref placeholder bucket. ❌
 
 ### E. Class member-function pointer parsing (small)
 
