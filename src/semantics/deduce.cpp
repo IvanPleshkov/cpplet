@@ -464,6 +464,16 @@ NodePtr infer_type(const Node& expr,
                 return infer_type(*expr.children[0], st, scope);
             }
             return nullptr;
+        case NodeKind::InitList:
+            // Direct-list-init `auto p{X}` (C++17): a single-element
+            // InitList deduces the element's type. Multi-element forms
+            // would deduce `std::initializer_list<T>` and are
+            // ill-formed for the `auto x{...}` shape under C++17 —
+            // leaving them unhandled (return nullptr) is correct.
+            if (expr.children.size() == 1 && expr.children[0]) {
+                return infer_type(*expr.children[0], st, scope);
+            }
+            return nullptr;
         case NodeKind::MemberAccess: {
             // `obj.field` / `ptr->field`. If member-call resolution
             // annotated the inner NameRef with a function decl,

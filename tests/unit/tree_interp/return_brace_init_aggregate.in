@@ -1,0 +1,35 @@
+// `return {a, b};` for a function returning a class type T is
+// implicit aggregate-init of T. The generic `lower_expr(InitList)`
+// path couldn't see the target type, so multi-element returns were
+// emitting placeholders. `lower_return` now spots this shape and
+// routes through `lower_class_construct` with the function's return
+// type, mirroring what an explicit `T{a, b}` would do at the call
+// site.
+
+struct MonthDay {
+    int m;
+    int d;
+    constexpr int month() const { return m; }
+    constexpr int day() const { return d; }
+};
+
+constexpr MonthDay make_md(int m, int d) {
+    return {m, d};
+}
+
+template<class T>
+constexpr T make_t(int a, int b) {
+    return {a, b};
+}
+
+int main() {
+    constexpr auto md = make_md(7, 15);
+    static_assert(md.month() == 7);
+    static_assert(md.day() == 15);
+
+    constexpr auto md2 = make_t<MonthDay>(11, 30);
+    static_assert(md2.month() == 11);
+    static_assert(md2.day() == 30);
+
+    return 0;
+}

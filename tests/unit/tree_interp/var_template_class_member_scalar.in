@@ -1,0 +1,25 @@
+// Variable template that resolves `Cls<args>::scalar_member` where
+// the class member is a non-`value` integer constant. The
+// fold-variable-templates pass historically only handled `Cls::value`
+// shapes; the generic `try_inline_class_member` path now lets any
+// static integer member compose with a variable template.
+
+template<int N>
+struct Holder {
+    static constexpr int num = N;
+    static constexpr int den = N + 1;
+};
+
+template<int N>
+constexpr int holder_num = Holder<N>::num;
+
+template<int N>
+constexpr int holder_den = Holder<N>::den;
+
+int main() {
+    static_assert(holder_num<42> == 42);
+    static_assert(holder_den<42> == 43);
+    static_assert(holder_num<0> == 0);
+    static_assert(holder_den<0> == 1);
+    return 0;
+}

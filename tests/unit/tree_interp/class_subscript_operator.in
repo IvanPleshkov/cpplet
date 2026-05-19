@@ -1,0 +1,33 @@
+// `obj[idx]` on a class with `operator[]` was unsupported in the IR
+// lowering — `lower_subscript_expr` only knew about Array / Pointer
+// bases. Overload resolution already pins the chosen method on the
+// `SubscriptExpr` node, so the lowering now consults that and emits a
+// `Call(method, &recv, idx)` shape, materialising the receiver if
+// it's a class prvalue.
+
+struct Box {
+    int a;
+    int b;
+    int c;
+    constexpr int operator[](int i) const {
+        if (i == 0) return a;
+        if (i == 1) return b;
+        return c;
+    }
+};
+
+constexpr Box make_box() { return Box{10, 20, 30}; }
+
+int main() {
+    constexpr Box bx{10, 20, 30};
+    static_assert(bx[0] == 10);
+    static_assert(bx[1] == 20);
+    static_assert(bx[2] == 30);
+
+    // Prvalue receiver: `make_box()[0]` — must materialise before the
+    // synthesized `&this`.
+    static_assert(make_box()[0] == 10);
+    static_assert(make_box()[2] == 30);
+
+    return 0;
+}

@@ -1916,7 +1916,6 @@ private:
         const Declaration* d = cond.resolved_decl;
         if (!d) return;
         if (d->kind != DeclKind::Variable) return;
-        if (!d->is_constexpr) return;
         if (!d->ast_node) return;
         if (in_progress.count(d)) return;
         // The Declaration's `ast_node` points at the inner VarDecl
@@ -1930,18 +1929,69 @@ private:
             init = vd->children[2].get();
         }
         if (!init) return;
+        // Accept `constexpr` variables outright. For non-`constexpr`
+        // locals, also accept `const T x = …` when the type carries a
+        // `const` qualifier — the standard makes a const-qualified
+        // integral or class-typed variable initialised with a constant
+        // expression itself a constant expression, and we rely on the
+        // recursive substitution to fold whatever sub-expressions the
+        // init refers to. Without this, in-body `const X x{…};
+        // static_assert(x == …);` patterns trip the interpreter's
+        // "uninitialised variable" guard.
+        if (!d->is_constexpr) {
+            const Node* ty = vd->children.empty() ? nullptr
+                                                  : vd->children[0].get();
+            bool type_is_const = false;
+            if (ty && ty->kind == NodeKind::QualifiedType
+                && ty->keyword_id == KeywordId::Const) {
+                type_is_const = true;
+            }
+            if (!type_is_const) return;
+        }
         NodePtr replacement;
         // Brace-init shape (`Type name{args}`) — the init slot is a
         // raw `InitList`, which isn't a stand-alone expression. Wrap
         // it back into a `CallExpr(Type, InitList)` so downstream
-        // lowering routes through the class-construct path.
+        // lowering routes through the class-construct path. Single-
+        // element copy-init (`Type p{Type{…}}` after auto-deduction)
+        // is a special case: the element itself is the value, so
+        // unwrap and forward it as the replacement.
         if (init->kind == NodeKind::InitList) {
-            replacement = std::make_unique<Node>();
-            replacement->kind = NodeKind::CallExpr;
-            replacement->start_loc = init->start_loc;
-            replacement->end_loc = init->end_loc;
-            replacement->children.push_back(deep_copy(*vd->children[0]));
-            replacement->children.push_back(deep_copy(*init));
+            // Single-element direct-list-init: `T x{Y}`. In C++17 this
+            // is copy-init when Y's type matches T (or converts to it),
+            // and aggregate-init filling T's first field when it
+            // doesn't. We can't ask the type system here, so use a
+            // syntactic heuristic — a literal in the element slot is
+            // almost always aggregate init (`Wrap w{5}` filling `.a`),
+            // while a non-literal expression is almost always copy
+            // init (`auto md{July/15}`, `auto p{Pair{3,4}}`,
+            // `auto q = f()`). For literals, keep the aggregate
+            // wrapping; for any other shape, forward the element
+            // directly. The aggregate-vs-copy distinction matters
+            // because the wrapper changes the `.member` lookup target.
+            auto is_literal_kind = [](NodeKind k) {
+                return k == NodeKind::IntegerLit
+                    || k == NodeKind::FloatLit
+                    || k == NodeKind::CharLit
+                    || k == NodeKind::StringLit
+                    || k == NodeKind::BoolLit
+                    || k == NodeKind::NullPtrLit;
+            };
+            const Node* single_copy = nullptr;
+            if (init->children.size() == 1 && init->children[0]
+                && !is_literal_kind(init->children[0]->kind)) {
+                single_copy = init->children[0].get();
+            }
+            if (single_copy) {
+                replacement = deep_copy(*single_copy);
+            } else {
+                replacement = std::make_unique<Node>();
+                replacement->kind = NodeKind::CallExpr;
+                replacement->start_loc = init->start_loc;
+                replacement->end_loc = init->end_loc;
+                replacement->children.push_back(deep_copy(*vd->children[0]));
+                replacement->children.push_back(deep_copy(*init));
+            }
         } else {
             replacement = deep_copy(*init);
         }
@@ -2306,8 +2356,23 @@ private:
         // state.
         auto out = make_node(IrKind::Return, n);
         if (!n.children.empty() && n.children[0]) {
-            auto expr = lower_expr(*n.children[0]);
+            // Brace-elided return: `return {a, b};` against a function
+            // returning a class type T is aggregate-init of T. The
+            // generic InitList lowering can't reach the return type,
+            // so route through `lower_class_construct` with the
+            // function's class return type when the operand is a
+            // multi-element InitList.
             TypePtr ret_t = current_fn_ ? current_fn_->return_type : nullptr;
+            const Node& operand = *n.children[0];
+            IrNodePtr expr;
+            if (operand.kind == NodeKind::InitList
+                && operand.children.size() >= 2
+                && ret_t && ret_t->kind == TypeKind::Struct
+                && ret_t->class_def) {
+                expr = lower_class_construct(operand, ret_t->class_def, ret_t);
+            } else {
+                expr = lower_expr(operand);
+            }
             if (ret_t && ret_t->kind == TypeKind::Reference) {
                 // Return-by-reference: yield the bound storage as a
                 // `Value*`, mirroring how reference parameters are
@@ -2417,12 +2482,33 @@ private:
             && n.children[2]
             && n.children[2]->kind == NodeKind::InitList
             && !n.children[2]->children.empty()) {
-            if (auto block =
-                    build_class_brace_init_block(n, v_ptr, *n.children[2])) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
+            // `Pair p{Pair{3,4}}` — a single-element InitList whose
+            // element is already of the variable's struct type is
+            // copy-initialisation, not aggregate init. Without this
+            // guard we'd try to assign the Pair element to field 0
+            // (an int) and silently produce wrong IR. Probe the
+            // element by lowering it: its type is the most reliable
+            // signal we have. If it matches the variable's class, fall
+            // through to the generic init path so the value flows
+            // through `to_rvalue` and copy-constructs `p`.
+            bool copy_init_single = false;
+            const Node& il = *n.children[2];
+            if (il.children.size() == 1 && il.children[0]) {
+                IrNodePtr probe = lower_expr(*il.children[0]);
+                if (probe && probe->type
+                    && probe->type->kind == TypeKind::Struct
+                    && probe->type->class_def == v_ptr->type->class_def) {
+                    copy_init_single = true;
                 }
-                return block;
+            }
+            if (!copy_init_single) {
+                if (auto block =
+                        build_class_brace_init_block(n, v_ptr, *n.children[2])) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
             }
         }
         // Multi-element brace-init for arrays: `int v[3] = {1, 2, 3};`.
@@ -3958,6 +4044,41 @@ private:
     IrNodePtr lower_subscript_expr(const Node& n) {
         if (n.children.size() < 2) {
             return placeholder(n, "subscript missing parts");
+        }
+        // Class-typed receiver with overloaded `operator[]`: the
+        // overload resolver pins the chosen method on `n.resolved_decl`.
+        // Lower as a member-call on the base — the IR has no first-
+        // class subscript-operator node, so we route through the same
+        // `Call(method, &this, idx)` shape used for `a.foo(idx)`.
+        if (n.resolved_decl && n.resolved_decl->ast_node) {
+            const Node& fn_ast = *n.resolved_decl->ast_node;
+            if ((fn_ast.kind == NodeKind::FuncDef
+                  || fn_ast.kind == NodeKind::FuncDecl)
+                && n.resolved_decl->owning_scope
+                && n.resolved_decl->owning_scope->kind == ScopeKind::Class) {
+                auto it = fn_ast_to_ir_.find(&fn_ast);
+                if (it != fn_ast_to_ir_.end()) {
+                    Function* method = it->second;
+                    IrNodePtr recv = lower_expr(*n.children[0]);
+                    IrNodePtr arg  = to_rvalue(lower_expr(*n.children[1]));
+                    if (!recv || !arg) {
+                        return placeholder(n, "subscript: child didn't lower");
+                    }
+                    recv = materialize_if_class_prvalue(std::move(recv), n);
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    if (recv->type) {
+                        this_addr->type = module_->types.pointer_to(recv->type);
+                    }
+                    this_addr->children.push_back(std::move(recv));
+                    auto call = make_node(IrKind::Call, n);
+                    call->callee = method;
+                    call->type = method->return_type;
+                    call->children.push_back(std::move(this_addr));
+                    call->children.push_back(std::move(arg));
+                    return call;
+                }
+            }
         }
         IrNodePtr base = lower_expr(*n.children[0]);
         IrNodePtr idx  = to_rvalue(lower_expr(*n.children[1]));

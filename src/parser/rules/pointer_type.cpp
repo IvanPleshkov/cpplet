@@ -147,18 +147,23 @@ public:
                 case PunctuatorId::Assign:
                 case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
-                // `::` after the name means we're in a qualified
-                // declarator: `int* Class::method(...)` and friends.
-                // The pointer-type fold leaves the bare NameRef
-                // behind for qualified-name to combine into a
-                // QualifiedName.
-                case PunctuatorId::ScopeResolution:
                 // `:` after the name covers two cases:
                 //   - range-based for `for (T* x : range)`
                 //   - bit-field declarator `T* p : Width` (rare)
                 // Both are unambiguous declarator contexts.
                 case PunctuatorId::Colon:
                     right_ok = true;
+                    break;
+                // `::` after the name means we're in a qualified
+                // declarator: `int* Class::method(...)` and friends.
+                // The pointer-type fold leaves the bare NameRef
+                // behind for qualified-name to combine into a
+                // QualifiedName. Only valid at decl-scope — inside a
+                // ParenGroup, `Type * Name :: Name` is overwhelmingly
+                // an expression (`a * b::c`), not a qualified
+                // declarator, so defer there.
+                case PunctuatorId::ScopeResolution:
+                    if (p.kind != NodeKind::ParenGroup) right_ok = true;
                     break;
                 default:
                     break;

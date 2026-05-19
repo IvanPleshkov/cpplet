@@ -250,6 +250,12 @@ struct TargetMaps {
     // get rewritten with TARGET-after-substitution.
     std::unordered_map<std::string_view, const Node*> alias_templates;
     std::unordered_map<std::string_view, const Node*> type_aliases;
+    // All class templates by leaf name, regardless of value-alias /
+    // type-alias classification. Used by the generic-member fold
+    // (`Tmpl<args>::scalar_member` where `scalar_member` is a
+    // `static constexpr` field with a literal initialiser) so traits
+    // like `std::ratio<3, 4>::num` can collapse to `3` at fold time.
+    std::unordered_map<std::string_view, const Node*> class_templates;
     // Optional SymbolTable handle used by the value-alias fold to
     // call `select_specialization`. Null disables the spec-picker
     // step — the fold then collapses through the primary template
@@ -317,6 +323,17 @@ void collect_templates(const Node& n, TargetMaps& out) {
                         == out.type_alias_classes.end()) {
                     out.type_alias_classes[nm] = &n;
                 }
+            }
+            // Generic class-template registry. Drives the
+            // `Tmpl<args>::static_constexpr_member` fold; only the
+            // primary template is recorded so specialisations don't
+            // overwrite the entry (the inline-folder picks specs via
+            // `select_specialization` separately).
+            std::string_view nm = class_decl_name(*cd);
+            if (!nm.empty()
+                && out.class_templates.find(nm)
+                    == out.class_templates.end()) {
+                out.class_templates[nm] = &n;
             }
         }
     }
@@ -595,6 +612,98 @@ NodePtr try_inline_value_alias(
     return inline_value_alias_expr(*head, qname, maps);
 }
 
+// Generic `Tmpl<args>::scalar_member` fold. Sibling of
+// `try_inline_value_alias` for the case where the leaf name is not
+// `value` — covers traits like `std::ratio<3, 4>::num` /
+// `std::tuple_size<T>::value`-shaped members under other names. The
+// leaf must reach a `static constexpr T <leaf-name> = EXPR;` field
+// in the class body (or its picked specialisation) for the fold to
+// fire; missing-member / non-literal-init cases stay as a placeholder
+// at lower-time so unmodelled corners surface visibly.
+NodePtr try_inline_class_member(
+    const Node& qname,
+    const TargetMaps& maps) {
+    if (qname.kind != NodeKind::QualifiedName) return nullptr;
+    if (qname.children.size() < 2) return nullptr;
+    const Node& leaf = *qname.children.back();
+    if (leaf.kind != NodeKind::NameRef) return nullptr;
+    const Node* head_raw = qname.children[qname.children.size() - 2].get();
+    if (!head_raw) return nullptr;
+    // Peel `using` aliases on a bare-NameRef head one hop.
+    if (head_raw->kind == NodeKind::NameRef) {
+        auto it = maps.type_aliases.find(head_raw->text);
+        if (it != maps.type_aliases.end()) head_raw = it->second;
+    }
+    if (!head_raw || head_raw->kind != NodeKind::TemplateId) return nullptr;
+    if (head_raw->children.size() < 2) return nullptr;
+    const Node& head = *head_raw;
+    std::string_view tmpl_nm = template_id_name(head);
+    if (tmpl_nm.empty()) return nullptr;
+    auto it = maps.class_templates.find(tmpl_nm);
+    if (it == maps.class_templates.end()) return nullptr;
+    const Node* primary_tdecl = it->second;
+    const Node* body_tdecl = primary_tdecl;
+    SpecMatch spec_match;
+    if (maps.st) {
+        Declaration* primary =
+            maps.st->primary_for_template_decl(primary_tdecl);
+        if (primary && head.children.size() >= 2
+            && head.children[1]
+            && head.children[1]->kind == NodeKind::TemplateArgList) {
+            std::vector<const Node*> requested;
+            for (const auto& c : head.children[1]->children) {
+                requested.push_back(c.get());
+            }
+            spec_match = select_specialization(*maps.st, *primary, requested);
+            if (spec_match.spec && spec_match.spec->ast_node) {
+                body_tdecl = spec_match.spec->ast_node;
+            }
+        }
+    }
+    const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
+    if (!cd) return nullptr;
+    // Walk the class body for a matching `static constexpr T <leaf> = …`
+    // member. The DeclModifierList wraps `static` / `constexpr`; the
+    // wrapped VarDecl owns the init.
+    const Node* init = nullptr;
+    for (const auto& c : cd->children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : c->children) {
+            if (!member) continue;
+            const Node* probe = member.get();
+            if (probe->kind == NodeKind::DeclModifierList
+                && !probe->children.empty()) {
+                probe = probe->children.back().get();
+                if (!probe) continue;
+            }
+            if (probe->kind != NodeKind::VarDecl) continue;
+            if (probe->children.size() < 3) continue;
+            const Node& name = *probe->children[1];
+            if (name.kind != NodeKind::NameRef
+                || name.text != leaf.text) continue;
+            init = probe->children[2].get();
+            break;
+        }
+        if (init) break;
+    }
+    if (!init) return nullptr;
+    // Substitute the template params with the request's args. Reuse
+    // build_mapping which already fills defaults and supports the
+    // partial-spec mapping when one was chosen.
+    SubstitutionMap mapping;
+    if (body_tdecl != primary_tdecl && !spec_match.spec_mapping.empty()) {
+        mapping = std::move(spec_match.spec_mapping);
+    } else if (!build_mapping(*primary_tdecl, head, mapping)) {
+        return nullptr;
+    }
+    SubstitutionPackMap pack_map;
+    SubstitutionResult sub = substitute(*init, mapping, pack_map);
+    if (!sub.ok || !sub.tree) return nullptr;
+    sub.tree->start_loc = qname.start_loc;
+    sub.tree->end_loc = qname.end_loc;
+    return std::move(sub.tree);
+}
+
 // Resolve a syntactic "head" into the TemplateId of a known type-alias
 // class. Accepts the TemplateId directly, or a NameRef that re-targets
 // onto one via a `using` alias.
@@ -849,6 +958,19 @@ void rewrite(Node& n, const TargetMaps& maps) {
                     continue;
                 }
             }
+            // 2c) Generic `Cls<args>::scalar_member` — any class
+            // template with a `static constexpr T name = EXPR;`
+            // member, where `name` is the qualified-leaf. Handles
+            // traits like `std::ratio<N, D>::num` /
+            // `std::numeric_limits<int>::digits` that don't fit the
+            // value-alias / type-alias shapes above.
+            if (child->kind == NodeKind::QualifiedName) {
+                if (auto inlined = try_inline_class_member(*child, maps)) {
+                    n.children[i] = std::move(inlined);
+                    changed = true;
+                    continue;
+                }
+            }
             // 3) `Cls<args>()` value-init temp on a value-alias class —
             // collapses to the same `value` expression as path (2).
             if (child->kind == NodeKind::CallExpr) {
@@ -883,7 +1005,8 @@ void fold_variable_templates(Node& root, const SymbolTable* st) {
     if (maps.var_templates.empty()
         && maps.value_alias_classes.empty()
         && maps.type_alias_classes.empty()
-        && maps.alias_templates.empty()) {
+        && maps.alias_templates.empty()
+        && maps.class_templates.empty()) {
         return;
     }
     rewrite(root, maps);

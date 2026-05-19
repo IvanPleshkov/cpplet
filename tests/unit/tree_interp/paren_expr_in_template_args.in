@@ -1,0 +1,52 @@
+// Parser regression: a parenthesised expression containing a `<`
+// comparison sits as a single template argument. The `(...)` keeps the
+// inner `<` from confusing template-id-typed's depth tracker, but a
+// secondary issue blocked the fold:
+//
+//   pointer-type would fire on `[QualifiedName, *, NameRef, ::]`
+//   thinking it was a qualified declarator `int* Cls::method`. Inside a
+//   `ParenGroup` that interpretation is essentially never right —
+//   the contents must be an expression — so the `Type * Name :: Name`
+//   shape there is overwhelmingly `a * b::c` (binary-mul). Now the
+//   pointer-type rule defers in that context.
+//
+// Exercises both shapes used by `<ratio>`'s comparison templates:
+// `Cls<R1, R2> : bool_constant<(R1::num * R2::den < R2::num * R1::den)>`
+// and the matching variable-template alias `Cls_v`.
+//
+// Without the fix, the base-spec's `<` and `>` got picked up by the
+// generic binary-op rule, leaving the class declaration in a dangling
+// state and any downstream `Cls<...>::value` substitution failed.
+
+template<bool B>
+struct bool_constant {
+    static constexpr bool value = B;
+};
+
+template<int N, int D>
+struct ratio {
+    static constexpr int num = N;
+    static constexpr int den = D;
+};
+
+template<class R1, class R2>
+struct ratio_less
+    : bool_constant<(R1::num * R2::den < R2::num * R1::den)> {};
+
+template<class R1, class R2>
+constexpr bool ratio_less_v = ratio_less<R1, R2>::value;
+
+template<class R1, class R2>
+struct ratio_greater
+    : bool_constant<(R2::num * R1::den < R1::num * R2::den)> {};
+
+template<class R1, class R2>
+constexpr bool ratio_greater_v = ratio_greater<R1, R2>::value;
+
+int main() {
+    static_assert(ratio_less_v<ratio<1, 2>, ratio<3, 4>>);
+    static_assert(!ratio_less_v<ratio<3, 4>, ratio<1, 2>>);
+    static_assert(ratio_greater_v<ratio<3, 4>, ratio<1, 2>>);
+    static_assert(!ratio_greater_v<ratio<1, 2>, ratio<3, 4>>);
+    return 0;
+}

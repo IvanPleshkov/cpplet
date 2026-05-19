@@ -1,0 +1,29 @@
+// `const T x = expr;` used in a body-local `static_assert` must
+// fold like a `constexpr` local, even when the variable isn't marked
+// `constexpr` explicitly. The standard makes a const-qualified
+// variable initialised with a constant expression itself usable as
+// a constant expression, and several cppreference snippets rely on
+// this (e.g. `const auto ext = std::extent<int['*']>{};
+// static_assert(ext == 42);`).
+//
+// The interpreter evaluates static_assert outside the function's
+// runtime flow, so a runtime VarRef to a stack slot would read an
+// uninitialised value. `substitute_constexpr_locals` was guarded on
+// `is_constexpr`; it now also accepts `const T x` (with `T` carrying
+// a `Const` `QualifiedType`).
+
+constexpr int square(int x) { return x * x; }
+
+int main() {
+    const int a = 10;
+    const int b = a + 5;
+    const int c = a * b;
+    static_assert(a == 10);
+    static_assert(b == 15);
+    static_assert(c == 150);
+
+    const int n = 7;
+    const int sq = square(n);
+    static_assert(sq == 49);
+    return 0;
+}

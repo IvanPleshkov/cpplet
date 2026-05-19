@@ -1,0 +1,38 @@
+// `constexpr auto x{Y};` where Y is already a class prvalue should
+// resolve `auto` to Y's type and copy-initialise `x` from Y — not
+// aggregate-init Y's value into x's first field. Three pieces had to
+// line up:
+//
+//   1. `infer_type(InitList{single})` — auto deduction looks through
+//      a one-element brace-init to find the element's type.
+//
+//   2. `lower_var_decl` brace-init guard — when the variable's type
+//      is a struct and the single element is already of that struct
+//      type, fall through to the generic init path (copy-construct)
+//      instead of routing through positional aggregate-init.
+//
+//   3. `substitute_constexpr_locals` — for compile-time evaluation
+//      inside `static_assert(p.method())`, the substitution unwraps
+//      the InitList to the element directly when the variable and
+//      element share the class name, so the inlined value is the
+//      element itself (a single prvalue) rather than an aggregate
+//      `CallExpr(Type, InitList{elem})`.
+
+struct Pair {
+    int a;
+    int b;
+    constexpr int sum() const { return a + b; }
+};
+
+int main() {
+    // Single-element InitList whose element is `Pair{…}` — auto
+    // deduces Pair, lowering copy-constructs.
+    constexpr auto p{Pair{3, 4}};
+    static_assert(p.sum() == 7);
+
+    // Direct equal-init form should keep working.
+    constexpr auto q = Pair{10, 20};
+    static_assert(q.sum() == 30);
+
+    return 0;
+}

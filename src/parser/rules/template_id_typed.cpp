@@ -160,6 +160,16 @@ public:
                     // so the template-id reading is unambiguous.
                     case PunctuatorId::LogicalAnd:
                     case PunctuatorId::LogicalOr:
+                    // Equality / relational that can't start an Expr:
+                    // `Tmpl<X> == Y`, `Tmpl<X> != Y`, `Tmpl<X> <= Y`,
+                    // `Tmpl<X> >= Y`. None of `==`, `!=`, `<=`, `>=`
+                    // can lead an expression, so the trailing `>`
+                    // can't be parsed as a greater-than in any reading
+                    // — the template-id interpretation is forced.
+                    case PunctuatorId::Equal:
+                    case PunctuatorId::NotEqual:
+                    case PunctuatorId::LessEqual:
+                    case PunctuatorId::GreaterEqual:
                         unambig_trailing = true;
                         break;
                     default:
