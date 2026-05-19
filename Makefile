@@ -11,12 +11,17 @@ SRCS := $(shell find $(SRC_DIR) -name '*.cpp')
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 
-.PHONY: all clean test
+.PHONY: all clean test test-unit test-std
 
 all: $(TARGET)
 
-test: $(TARGET)
+test: test-unit test-std
+
+test-unit: $(TARGET)
 	tests/run-unit.sh
+
+test-std: $(TARGET)
+	tests/run-std.sh
 
 $(TARGET): $(OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $^

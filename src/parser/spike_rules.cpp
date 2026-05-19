@@ -71,6 +71,15 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_designated_init_rule());
 
     rules.push_back(make_qualified_type_const_rule());
+    // `access-spec` MUST precede `pointer-type` (and the unary-prefix
+    // cluster): a class-body member like `T* p;` sitting right after
+    // `private :` would otherwise see the raw colon to the left,
+    // pointer-type's "no operator-punct to the left" guard would
+    // bail, and unary-prefix would then grab the `*` as a deref
+    // before pointer-type ever runs again. Folding `private :` into
+    // an AccessSpec first leaves a non-operator left-context for
+    // pointer-type to see.
+    rules.push_back(make_access_spec_rule());
     // `member-pointer-type` MUST precede `pointer-type`: it absorbs
     // the `Class :: *` chunk that pointer-type would otherwise see
     // (after qualified-name folds `Class::Member` away from us).
@@ -312,7 +321,6 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_enum_decl_rule());
     rules.push_back(make_base_spec_rule());
     rules.push_back(make_class_decl_rule());
-    rules.push_back(make_access_spec_rule());
     rules.push_back(make_ctor_decl_rule());
     rules.push_back(make_ctor_def_rule());
     rules.push_back(make_dtor_decl_rule());

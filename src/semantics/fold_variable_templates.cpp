@@ -817,6 +817,28 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     const Node* tdecl = it->second;
     const Node* ad = alias_decl_from_template(*tdecl);
     if (!ad || ad->children.size() < 2) return nullptr;
+    // Confirm the user's head actually resolves to *this* alias. The
+    // alias_templates map is keyed by bare name, so a primary class
+    // template that shares its identifier with a same-named alias
+    // (`std::vector` vs `std::pmr::vector`) collides here. Without
+    // this check, `std::vector<int>` would get rewritten through the
+    // pmr alias body and pick up `polymorphic_allocator<int>` as
+    // its second arg.
+    const Node& head = *tid.children[0];
+    const Declaration* head_decl = nullptr;
+    if (head.kind == NodeKind::NameRef) {
+        head_decl = head.resolved_decl;
+    } else if (head.kind == NodeKind::QualifiedName) {
+        head_decl = head.resolved_decl;
+        if (!head_decl
+            && !head.children.empty()
+            && head.children.back()) {
+            head_decl = head.children.back()->resolved_decl;
+        }
+    }
+    if (head_decl && head_decl->ast_node && head_decl->ast_node != ad) {
+        return nullptr;
+    }
     const Node* target = ad->children[1].get();
     SubstitutionMap mapping;
     if (!build_mapping(*tdecl, tid, mapping)) return nullptr;

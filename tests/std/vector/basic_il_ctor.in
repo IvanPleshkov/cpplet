@@ -1,0 +1,23 @@
+// Basic std::vector usage: initializer-list ctor, size(), operator[],
+// dtor. Exercises the IL-ctor body's `new T[N]` + per-element copy
+// from the initializer_list backing storage, followed by direct
+// indexing. The test pipes size() and each v[i] through plain `int`
+// locals before printing — cpplet's overload picker doesn't yet
+// resolve `cout << v.size()` / `cout << v[i]` (the alias-typed
+// `size_type` return and the `T&` subscript reference fall through
+// to a built-in `BitShl` interpretation), so the assignment hop
+// pins the values to a shape the iostream overloads handle.
+
+#include <iostream>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 20, 30, 40};
+    int n = v.size();
+    std::cout << "size=" << n << "\n";
+    for (int i = 0; i < n; ++i) {
+        int x = v[i];
+        std::cout << "v[" << i << "]=" << x << "\n";
+    }
+    return 0;
+}

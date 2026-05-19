@@ -10,7 +10,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
-#include <cstdio>
+#include <algorithm>
 #include <deque>
 #include <functional>
 #include <ostream>
@@ -172,7 +172,13 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         (pack_idx == SIZE_MAX) ? 0
                                  : (params.children.size() - pack_idx - 1);
     if (pack_idx == SIZE_MAX) {
-        if (params.children.size() != args.children.size()) return false;
+        // Short arg-lists are accepted when the missing tail params
+        // all carry defaults (`vector<int>` against `template<class
+        // T, class A = allocator<T>>`). The default expressions get
+        // substituted with the head bindings built below and stored
+        // back into the same TemplateArgList so downstream passes
+        // see the full arg list.
+        if (args.children.size() > params.children.size()) return false;
     } else {
         if (args.children.size() < head_count + tail_count) return false;
     }
@@ -185,12 +191,47 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         }
         return nullptr;
     };
+    auto param_default = [](const Node& p) -> const Node* {
+        if (p.kind == NodeKind::TemplateTypeParam
+            && p.children.size() >= 2) return p.children[1].get();
+        if (p.kind == NodeKind::TemplateNonTypeParam
+            && p.children.size() >= 3) return p.children[2].get();
+        return nullptr;
+    };
 
     // Head positions.
-    for (std::size_t i = 0; i < head_count; ++i) {
+    const std::size_t bound_head =
+        (pack_idx == SIZE_MAX)
+            ? std::min(head_count, args.children.size())
+            : head_count;
+    for (std::size_t i = 0; i < bound_head; ++i) {
         const Node* name_node = param_name(*params.children[i]);
         if (!name_node || name_node->kind != NodeKind::NameRef) return false;
         out[name_node->text] = args.children[i].get();
+    }
+    // Fill missing trailing args from per-param defaults (no-pack case).
+    // The default may reference earlier params (`allocator<T>` after T
+    // bound), so each fill runs through `substitute` with the mapping
+    // built so far. Substituted nodes are appended to the template-id's
+    // TemplateArgList so subsequent passes (lower, canonicalize) see
+    // the full arg list. The TemplateId is the source AST node, so we
+    // intentionally const_cast to mutate the children vector.
+    if (pack_idx == SIZE_MAX && bound_head < params.children.size()) {
+        Node& mut_args =
+            const_cast<Node&>(*template_id.children[1]);
+        for (std::size_t i = bound_head; i < params.children.size(); ++i) {
+            const Node* name_node = param_name(*params.children[i]);
+            if (!name_node || name_node->kind != NodeKind::NameRef) return false;
+            const Node* defv = param_default(*params.children[i]);
+            if (!defv) return false;
+            SubstitutionResult sub = substitute(*defv, out, out_packs);
+            if (!sub.ok || !sub.tree) return false;
+            sub.tree->start_loc = template_id.start_loc;
+            sub.tree->end_loc = template_id.end_loc;
+            mut_args.children.push_back(std::move(sub.tree));
+            out[name_node->text] =
+                mut_args.children.back().get();
+        }
     }
     // Tail positions: last `tail_count` params bind to last
     // `tail_count` args.

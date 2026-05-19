@@ -878,6 +878,28 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     const Node* args_holder = call_args_of_init(init_n, is_brace);
     if (!args_holder) return;
     if (args_holder->children.empty()) return;
+    // CTAD fires only when the declared type omits template arguments
+    // (`vector v{…}`) or supplies an empty `<>` list. If the user wrote
+    // `vector<int> v{…}`, the missing trailing args are filled from the
+    // primary template's defaults — not deduced from the init — so
+    // bailing out here keeps the type the user wrote verbatim.
+    {
+        const Node* tid = nullptr;
+        if (type_n.kind == NodeKind::TemplateId) {
+            tid = &type_n;
+        } else if (type_n.kind == NodeKind::QualifiedName
+                   && !type_n.children.empty()
+                   && type_n.children.back()
+                   && type_n.children.back()->kind == NodeKind::TemplateId) {
+            tid = type_n.children.back().get();
+        }
+        if (tid && tid->children.size() >= 2
+            && tid->children[1]
+            && tid->children[1]->kind == NodeKind::TemplateArgList
+            && !tid->children[1]->children.empty()) {
+            return;
+        }
+    }
     const Declaration* d = resolved_class_template_primary(type_n);
     if (!d) return;
 
