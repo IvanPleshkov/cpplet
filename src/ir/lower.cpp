@@ -3468,7 +3468,7 @@ private:
             block->children.push_back(std::move(vd));
         }
 
-        // 7. `Call(ctor, &user, __il_obj)`.
+        // 7. `Call(ctor, &user, __il_obj, <defaults>...)`.
         {
             auto user_vr = make_node(IrKind::VarRef, var_decl_ast);
             user_vr->var_ref = v_ptr;
@@ -3485,6 +3485,67 @@ private:
             call->type = ctor->return_type;
             call->children.push_back(std::move(this_addr));
             call->children.push_back(to_rvalue(std::move(il_vr)));
+            // Trailing default args: the ctor's params after `this`
+            // and `il` may have default initializers (`vector(IL<T>,
+            // const Allocator& a = Allocator())`). pick_il_constructor
+            // accepted the candidate on shape alone — we need to
+            // materialise each default here, otherwise the callee
+            // body reads from an unbound param slot. Mirrors the
+            // general-call default-fill path further down in this
+            // file.
+            if (ctor->ast_back
+                && ctor->ast_back->children.size() >= 2) {
+                // ParamList slot differs by node shape:
+                //   FuncDef/FuncDecl: children = (Type, Name, ParamList, …)
+                //   CtorDef/CtorDecl: children = (Name, ParamList, …)
+                std::size_t pl_idx = SIZE_MAX;
+                if (ctor->ast_back->kind == NodeKind::FuncDef
+                    || ctor->ast_back->kind == NodeKind::FuncDecl) {
+                    pl_idx = 2;
+                } else if (ctor->ast_back->kind == NodeKind::CtorDef
+                           || ctor->ast_back->kind == NodeKind::CtorDecl) {
+                    pl_idx = 1;
+                }
+                const Node* pl_p = (pl_idx < ctor->ast_back->children.size())
+                                      ? ctor->ast_back->children[pl_idx].get()
+                                      : nullptr;
+                if (pl_p && pl_p->kind == NodeKind::ParamList) {
+                    const Node& pl = *pl_p;
+                    std::vector<const Node*> param_decls;
+                    for (const auto& c : pl.children) {
+                        if (c && c->kind == NodeKind::ParamDecl) {
+                            param_decls.push_back(c.get());
+                        }
+                    }
+                    // The implicit `this` slot lives at
+                    // `ctor->params[0]`; user-visible params start
+                    // at index 1 in the IR but index 0 in the AST
+                    // ParamList. We've supplied the IL arg (AST idx
+                    // 0) above; fill from AST idx 1 onward.
+                    for (std::size_t k = 1; k < param_decls.size(); ++k) {
+                        const Node* pd = param_decls[k];
+                        if (!pd || pd->children.size() < 3 || !pd->children[2]) break;
+                        const Node& init_ast = *pd->children[2];
+                        const std::size_t pidx = k + 1;  // +1 for `this`
+                        TypePtr ref_type = nullptr;
+                        if (pidx < ctor->params.size()) {
+                            const Variable* p = ctor->params[pidx].get();
+                            if (p && p->type
+                                && p->type->kind == TypeKind::Reference) {
+                                ref_type = p->type;
+                            }
+                        }
+                        auto lowered = lower_expr(init_ast);
+                        if (!lowered) break;
+                        if (ref_type) {
+                            call->children.push_back(
+                                bind_ref(std::move(lowered), ref_type, init_ast));
+                        } else {
+                            call->children.push_back(to_rvalue(std::move(lowered)));
+                        }
+                    }
+                }
+            }
             auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
             stmt->children.push_back(std::move(call));
             block->children.push_back(std::move(stmt));

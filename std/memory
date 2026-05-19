@@ -51,17 +51,29 @@ struct allocator {
     using propagate_on_container_move_assignment = true_type;
     using is_always_equal = true_type;
 
-    constexpr allocator() noexcept = default;
-    constexpr allocator(const allocator&) noexcept = default;
+    constexpr allocator() noexcept {}
+    constexpr allocator(const allocator&) noexcept {}
     template<class U> constexpr allocator(const allocator<U>&) noexcept {}
-    constexpr ~allocator() = default;
+    constexpr ~allocator() {}
 
     // https://en.cppreference.com/w/cpp/memory/allocator/allocate
-    [[nodiscard]] constexpr T* allocate(size_t n) { throw 0; }
+    //
+    // cpplet model: the standard's `allocate` returns uninitialized
+    // storage for `n` Ts. cpplet's tree-interp has no separate
+    // uninitialized-memory bucket — every heap cell is already a
+    // valid `Value` of its element type. `new T[n]` produces exactly
+    // such a contiguous run, so we use it as the allocation primitive
+    // and let `construct` / `destroy` (further down) layer the
+    // initialise / destroy semantics on top.
+    [[nodiscard]] constexpr T* allocate(size_t n) { return new T[n]; }
     // https://en.cppreference.com/w/cpp/memory/allocator/allocate_at_least
     [[nodiscard]] constexpr allocation_result<T*> allocate_at_least(size_t n) { throw 0; }
     // https://en.cppreference.com/w/cpp/memory/allocator/deallocate
-    constexpr void deallocate(T* p, size_t n) { throw 0; }
+    //
+    // cpplet's `delete[]` walks per-cell dtors and (V1) leaks the
+    // backing block. The size argument is ignored — cpplet tracks
+    // the allocation length on the heap entry itself.
+    constexpr void deallocate(T* p, size_t) { delete[] p; }
 };
 
 // https://en.cppreference.com/w/cpp/memory/allocation_result
@@ -93,16 +105,42 @@ struct allocator_traits {
     template<class T> using rebind_traits = allocator_traits<rebind_alloc<T>>;
 
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/allocate
-    [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n) { throw 0; }
-    [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n, const_void_pointer hint) { throw 0; }
+    //
+    // Forward to `a.allocate(n)`. The full standard signature opts
+    // into a SFINAE pick between `a.allocate(n)` and
+    // `a.allocate(n, hint)`; the simpler unconditional forward is
+    // enough for the containers cpplet currently exercises and
+    // sidesteps the metafunction machinery (`std::__has_allocate_hint`
+    // and friends) that an SFINAE pick would need.
+    [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n) {
+        return a.allocate(n);
+    }
+    [[nodiscard]] static constexpr pointer allocate(Alloc& a, size_type n, const_void_pointer) {
+        return a.allocate(n);
+    }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/allocate_at_least
     [[nodiscard]] static constexpr allocation_result<pointer, size_type> allocate_at_least(Alloc& a, size_type n) { throw 0; }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/deallocate
-    static constexpr void deallocate(Alloc& a, pointer p, size_type n) { throw 0; }
+    static constexpr void deallocate(Alloc& a, pointer p, size_type n) {
+        a.deallocate(p, n);
+    }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/construct
-    template<class T, class... Args> static constexpr void construct(Alloc& a, T* p, Args&&... args) { throw 0; }
+    //
+    // The standard wording requires placement-new on raw storage
+    // (`::new ((void*)p) T(forward<Args>(args)...)`). cpplet's
+    // tree-interp has no raw uninitialized cell — `allocate`
+    // already produced default-constructed Ts — so the practical
+    // V1 equivalent is to overwrite the cell with the constructed
+    // value. Single-arg copy/move case is the only shape vector
+    // currently invokes; richer Args... lowering can land alongside
+    // the eventual placement-new IR.
+    template<class T, class Arg> static constexpr void construct(Alloc&, T* p, const Arg& arg) {
+        *p = arg;
+    }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
-    template<class T> static constexpr void destroy(Alloc& a, T* p) { throw 0; }
+    template<class T> static constexpr void destroy(Alloc&, T* p) {
+        p->~T();
+    }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/max_size
     static constexpr size_type max_size(const Alloc& a) noexcept { throw 0; }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/select_on_container_copy_construction

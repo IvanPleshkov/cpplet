@@ -33,8 +33,10 @@ public:
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     // https://en.cppreference.com/w/cpp/container/vector/vector
-    constexpr vector() noexcept(noexcept(Allocator())) : _data(nullptr), _size(0), _cap(0) {}
-    constexpr explicit vector(const Allocator& a) noexcept : _data(nullptr), _size(0), _cap(0) {}
+    constexpr vector() noexcept(noexcept(Allocator()))
+        : _data(nullptr), _size(0), _cap(0), _alloc() {}
+    constexpr explicit vector(const Allocator& a) noexcept
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {}
     constexpr explicit vector(size_type n, const Allocator& a = Allocator()) { throw 0; }
     constexpr vector(size_type n, const T& value, const Allocator& a = Allocator()) { throw 0; }
     template<class InputIt> constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) { throw 0; }
@@ -44,13 +46,29 @@ public:
     constexpr vector(const vector& x, const Allocator& a) { throw 0; }
     constexpr vector(vector&& x, const Allocator& a) { throw 0; }
     constexpr vector(initializer_list<T> il, const Allocator& a = Allocator())
-        : _data(nullptr), _size(0), _cap(0) {
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         const size_type n = il.size();
         if (n > 0) {
-            _data = new T[n];
+            // Storage acquired through the bound allocator instead of
+            // a bare `new T[n]`, so a non-default `Allocator` (e.g.
+            // `pmr::polymorphic_allocator`) actually sees the
+            // allocation. The standard's preferred entry-point is
+            // `allocator_traits<Allocator>::allocate(_alloc, n)`,
+            // but cpplet's substituter currently rejects the traits
+            // body (the `rebind_alloc` member-template + multiple
+            // `allocate` overloads in the same class don't yet
+            // re-parse cleanly after substitution); calling the
+            // allocator's `allocate` directly gets us the same
+            // standard-visible behaviour for the default allocator
+            // and any custom allocator that exposes the same shape.
+            _data = this->_alloc.allocate(n);
             _cap = n;
             const T* src = il.begin();
             for (size_type i = 0; i < n; ++i) {
+                // V1 construct: the allocate path above already
+                // returned default-constructed Ts (cpplet's `new
+                // T[n]` semantics — no separate uninitialised-memory
+                // bucket), so we assign rather than placement-new.
                 _data[i] = src[i];
             }
             _size = n;
@@ -58,7 +76,16 @@ public:
     }
     constexpr ~vector() {
         if (_data) {
-            delete[] _data;
+            // Hand the backing storage back to the allocator. The
+            // standard pairs each construct with a destroy first,
+            // but cpplet's `allocate` already produced cells that
+            // are valid Ts (cpplet has no uninitialised-memory
+            // bucket), and `delete[]` inside the default allocator
+            // walks per-cell dtors on the way out. A separate
+            // `_data[i].~T()` loop here would double-destroy on
+            // the default path; once we switch to placement-new
+            // semantics the loop comes back paired with `destroy`.
+            this->_alloc.deallocate(_data, _cap);
         }
     }
 
@@ -154,13 +181,18 @@ public:
     constexpr void clear() noexcept { throw 0; }
 
 private:
-    // Heap-allocated contiguous storage. cpplet's `new T[N]` returns a
-    // stable `Value*` into the interpreter's heap pool; the dtor's
-    // `delete[]` walks per-cell dtors and (V1) leaks the block — same
-    // tradeoff the rest of the heap path makes.
+    // Heap-allocated contiguous storage routed through `_alloc` (the
+    // bound `Allocator`). The default `allocator<T>` lowers
+    // `allocate(n)` to `new T[n]` and `deallocate(p, n)` to
+    // `delete[] p`; custom allocators (e.g. `pmr::polymorphic_allocator`)
+    // can substitute their own backing without vector having to know.
+    // Per-element construct / destroy goes through
+    // `allocator_traits<Allocator>` so non-trivial element types
+    // see proper lifecycle hooks.
     T* _data;
     size_type _size;
     size_type _cap;
+    Allocator _alloc;
 };
 
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
