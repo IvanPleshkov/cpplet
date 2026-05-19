@@ -1,0 +1,74 @@
+// `[this]`-capture for lambdas: outer-class members and `this`
+// inside the lambda body must route through the captured outer
+// `this` pointer. Three pieces had to line up to make this work
+// end-to-end:
+//
+//   1. `bind_capture_types` walks the closure's `operator()` body
+//      and rewrites:
+//        outer_member   → this->__this->outer_member
+//        this           → this->__this
+//        this->member   → this->__this->member       (receiver only)
+//      Nested `LambdaExpr` aren't descended — each lambda owns its
+//      own rewrite pass.
+//
+//   2. `lower_lambdas` walks children BEFORE the parent so inner
+//      LambdaExprs get their synth-class tag (`n.text`) populated
+//      before the outer lambda's body is deep-copied into its own
+//      closure. Without this, nested `LambdaExpr` instances inside
+//      a deep-copied body had `n.text == ""` and tripped the
+//      "lambda: no synth class" placeholder.
+//
+//   3. `lower_expr(LambdaExpr)` Construct fills the closure's
+//      `__this` field. For a `[this]`-capture inside a regular
+//      method, the value is `this_var_` directly. For a nested
+//      `[this]` inside another `[this]`-capturing lambda, the
+//      enclosing `this_var_` IS a closure pointer carrying its own
+//      `__this`; the IR forwards `this->__this` so the inner field
+//      receives the user-visible outer this rather than the outer
+//      closure pointer.
+//
+// The cases below cover the canonical shapes that appear in
+// cppreference snippets (constexpr method body launching a lambda
+// that reads / computes via members).
+
+struct Box {
+    int v;
+    int w;
+
+    constexpr int double_v() const {
+        auto f = [this]() { return v * 2; };
+        return f();
+    }
+
+    // Explicit `this->` access inside the lambda.
+    constexpr int sum() const {
+        auto f = [this]() { return this->v + this->w; };
+        return f();
+    }
+
+    // Member function called from inside the lambda.
+    constexpr int triple(int x) const { return x * 3; }
+    constexpr int triple_v() const {
+        auto f = [this](int x) { return triple(x); };
+        return f(v);
+    }
+
+    // Nested lambdas — both capture `this`. The inner lambda's
+    // `[this]` must reach the user's Box, not the outer closure.
+    constexpr int chained() const {
+        auto outer = [this]() {
+            auto inner = [this]() { return v; };
+            return inner() + v;
+        };
+        return outer();
+    }
+};
+
+int main() {
+    constexpr Box b{21, 7};
+    if (b.double_v() != 42) return 1;
+    if (b.sum() != 28) return 2;
+    if (b.triple_v() != 63) return 3;
+    if (b.chained() != 42) return 4;
+    return 0;
+}

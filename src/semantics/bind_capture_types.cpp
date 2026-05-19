@@ -69,6 +69,133 @@ bool splice_capture_type(Node& field_type, const Node& outer_type) {
     return false;
 }
 
+// Find the closure's `operator()` FuncDef inside the ClassBody. The
+// operator may be wrapped by a `TemplateDecl` (C++20 explicit-tparams
+// lambdas) and/or a `DeclModifierList` (`static` call-operator from
+// C++23 P1169). Returns null when the shape is unexpected.
+Node* find_operator_def(Node& classbody) {
+    for (auto& c : classbody.children) {
+        if (!c) continue;
+        Node* candidate = c.get();
+        if (candidate->kind == NodeKind::DeclModifierList
+            && !candidate->children.empty()) {
+            candidate = candidate->children.back().get();
+        }
+        if (candidate && candidate->kind == NodeKind::TemplateDecl
+            && !candidate->children.empty()) {
+            candidate = candidate->children.back().get();
+        }
+        if (candidate && candidate->kind == NodeKind::FuncDef) {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+// Rewrite the closure's `operator()` body to route outer-member
+// references through the captured `this` pointer. After this pass:
+//
+//   member             → this->__this->member       (NameRef rewrite)
+//   this               → this->__this                (ThisExpr rewrite)
+//   this->member       → this->__this->member        (MemberAccess inner)
+//
+// Where `this` is the closure's implicit receiver and `__this` is the
+// synth field holding the outer class' `this` pointer. Nested
+// LambdaExpr aren't descended — they carry their own capture rules.
+struct BodyRewriter {
+    const Scope* outer_class_scope;
+    std::string_view this_field_name;  // usually "__this"
+
+    bool is_outer_member(std::string_view name) const {
+        if (!outer_class_scope) return false;
+        const auto* hit = outer_class_scope->find_direct(name);
+        if (!hit) return false;
+        for (const Declaration* d : *hit) {
+            if (d->kind == DeclKind::Variable
+                || d->kind == DeclKind::Function) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Build `this->__this` — a MemberAccess(ThisExpr, NameRef __this)
+    // node carrying the same source location as `loc_src`. The inner
+    // ThisExpr means the closure's `this`; the resulting expression
+    // dereferences `__this` (a pointer field) to give the outer this.
+    NodePtr make_this_to_outer(const Node& loc_src) {
+        auto this_expr = std::make_unique<Node>();
+        this_expr->kind = NodeKind::ThisExpr;
+        this_expr->start_loc = loc_src.start_loc;
+        this_expr->end_loc = loc_src.end_loc;
+        auto field = std::make_unique<Node>();
+        field->kind = NodeKind::NameRef;
+        field->text = this_field_name;
+        field->start_loc = loc_src.start_loc;
+        field->end_loc = loc_src.end_loc;
+        auto ma = std::make_unique<Node>();
+        ma->kind = NodeKind::MemberAccess;
+        ma->punct_id = PunctuatorId::Arrow;
+        ma->start_loc = loc_src.start_loc;
+        ma->end_loc = loc_src.end_loc;
+        ma->children.push_back(std::move(this_expr));
+        ma->children.push_back(std::move(field));
+        return ma;
+    }
+
+    void rewrite(NodePtr& node) {
+        if (!node) return;
+        // Don't descend into nested LambdaExpr — that lambda has its
+        // own capture machinery and any rewrites here would
+        // double-substitute its body when the inner closure's body
+        // gets visited.
+        if (node->kind == NodeKind::LambdaExpr) return;
+        // Class declarations inside the body (rare) — leave alone.
+        if (node->kind == NodeKind::ClassDecl) return;
+
+        // `this` → `this->__this` (still a pointer; nothing else
+        // changes about its use).
+        if (node->kind == NodeKind::ThisExpr) {
+            node = make_this_to_outer(*node);
+            return;
+        }
+        // NameRef matching an outer-class member → `this->__this->name`.
+        if (node->kind == NodeKind::NameRef
+            && is_outer_member(node->text)) {
+            auto name_copy = std::make_unique<Node>();
+            name_copy->kind = NodeKind::NameRef;
+            name_copy->text = node->text;
+            name_copy->start_loc = node->start_loc;
+            name_copy->end_loc = node->end_loc;
+            auto outer_this = make_this_to_outer(*node);
+            auto ma = std::make_unique<Node>();
+            ma->kind = NodeKind::MemberAccess;
+            ma->punct_id = PunctuatorId::Arrow;
+            ma->start_loc = node->start_loc;
+            ma->end_loc = node->end_loc;
+            ma->children.push_back(std::move(outer_this));
+            ma->children.push_back(std::move(name_copy));
+            node = std::move(ma);
+            return;
+        }
+        // QualifiedName: skip rewrites — explicit `OtherCls::member`
+        // doesn't go through this-capture.
+        if (node->kind == NodeKind::QualifiedName) return;
+        // MemberAccess: only rewrite the receiver (children[0]).
+        // The NameRef at children[1] is the *field name* — a member-
+        // name is never a stand-alone reference and must stay a bare
+        // NameRef so member lookup can read it. `this->v` becomes
+        // `(this->__this)->v` via receiver-only rewrite.
+        if (node->kind == NodeKind::MemberAccess) {
+            if (!node->children.empty()) {
+                rewrite(node->children[0]);
+            }
+            return;
+        }
+        for (auto& c : node->children) rewrite(c);
+    }
+};
+
 void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
                          SymbolTable& st) {
     if (le.text.empty()) return;
@@ -80,6 +207,20 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     if (!closure || closure->children.size() < 2) return;
     Node& classbody = *closure->children[1];
     if (classbody.kind != NodeKind::ClassBody) return;
+
+    // Track whether `[this]` is in the capture list — only then is
+    // body rewriting necessary, and the inner `__this` field exists.
+    bool has_this_cap = false;
+    const Scope* outer_class_scope = nullptr;
+    for (const auto& cap_ptr : caps.children) {
+        if (cap_ptr->keyword_id == KeywordId::This) {
+            has_this_cap = true;
+            const Scope* cls = enclosing;
+            while (cls && cls->kind != ScopeKind::Class) cls = cls->parent;
+            outer_class_scope = cls;
+            break;
+        }
+    }
 
     // Iterate capture / field pairs in registration order. We laid
     // them out parallel in `lower_lambdas` (one field per capture
@@ -137,6 +278,22 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             field.children[0] = deep_copy(*outer_t);
         } else {
             splice_capture_type(field_type, *outer_t);
+        }
+    }
+
+    // `[this]`-capture: rewrite the operator() body so outer-class
+    // member references and `this` route through the `__this` field.
+    // The closure's `this` is a pointer to itself; outer-class members
+    // must be reached via `this->__this->member`. Without this pass,
+    // the body's `v` (where `v` is an enclosing-class member) doesn't
+    // resolve, and `this->v` looks up `v` on the closure (where it
+    // doesn't exist).
+    if (has_this_cap && outer_class_scope) {
+        if (Node* op_def = find_operator_def(classbody)) {
+            if (op_def->children.size() >= 4 && op_def->children.back()) {
+                BodyRewriter rw{outer_class_scope, "__this"};
+                rw.rewrite(op_def->children.back());
+            }
         }
     }
 }

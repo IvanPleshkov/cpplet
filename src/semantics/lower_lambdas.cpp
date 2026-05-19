@@ -300,6 +300,15 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
 
 void walk(Node& n, SymbolTable& st, int& next_id,
            std::vector<NodePtr>& synth_classes) {
+    // Process children first so nested LambdaExprs get their synth
+    // class tag (`n.text`) BEFORE we deep-copy this node's body. The
+    // outer lambda's `build_closure_class` deep-copies its body into
+    // the closure's `operator()`; if the inner LambdaExpr inside that
+    // body still had an empty text at copy-time, the deep-copy lands
+    // un-tagged and `lower_expr(LambdaExpr)` later trips on it.
+    for (auto& c : n.children) {
+        if (c) walk(*c, st, next_id, synth_classes);
+    }
     if (n.kind == NodeKind::LambdaExpr && n.text.empty()) {
         std::string raw = "__lambda_" + std::to_string(next_id++);
         std::string_view name = st.intern(raw);
@@ -309,9 +318,6 @@ void walk(Node& n, SymbolTable& st, int& next_id,
             n.text = name;
             synth_classes.push_back(std::move(cd));
         }
-    }
-    for (auto& c : n.children) {
-        if (c) walk(*c, st, next_id, synth_classes);
     }
 }
 
