@@ -139,9 +139,34 @@ const Declaration* resolved_class_template_primary(const Node& type_n) {
             }
         }
     }
+    // If the pinned Declaration is still non-template but its AST
+    // is a ClassDecl that lives inside a TemplateDecl wrapper,
+    // promote it: scope_builder's `register_template_decl` may have
+    // failed to flip the `is_template` flag (multi-include /
+    // friend-class quirks in std headers), but the AST shape is
+    // unambiguous and `template_decl_node` should still be set when
+    // the binding ran on the right Declaration. Synthesise a view
+    // through `template_decl_node` regardless.
+    if (d && d->kind == DeclKind::Type && !d->is_template
+        && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl
+        && !d->template_decl_node && d->owning_scope) {
+        // Search for ANY Type Declaration with the same name whose
+        // `template_decl_node` IS set — that's the primary template
+        // entry, even if is_template wasn't flipped.
+        const auto* hits = d->owning_scope->find_direct(d->name);
+        if (hits) {
+            for (const Declaration* cand : *hits) {
+                if (cand && cand->kind == DeclKind::Type
+                    && cand->template_decl_node) {
+                    d = cand;
+                    break;
+                }
+            }
+        }
+    }
     if (!d) return nullptr;
     if (d->kind != DeclKind::Type) return nullptr;
-    if (!d->is_template) return nullptr;
+    if (!d->is_template && !d->template_decl_node) return nullptr;
     return d;
 }
 
@@ -361,22 +386,32 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
     // Collect class-template param names. A pack-typed param
     // (`class... Ts`) is recorded separately so the result-build
     // step can emit a `PackExpansion(NameRef Ts)` in the result
-    // TemplateArgList rather than a flat NameRef.
+    // TemplateArgList rather than a flat NameRef. Params with
+    // default-args (`template<class T, class A = allocator<T>>`)
+    // are tracked but not required to bind during deduction — the
+    // result builder substitutes the default if no deduced value
+    // is available.
     std::unordered_set<std::string_view> class_param_names;
+    std::unordered_set<std::string_view> class_param_has_default;
     std::string_view class_pack_param;  // empty when no class pack
     for (const auto& p : tpl_params.children) {
         if (!p) continue;
         const Node* nm = param_name(*p);
         if (!nm) return nullptr;
         if (p->is_pack) {
-            // Cpplet's deduction helpers support a single pack name
-            // via the pack-mapping side-table. Multiple class pack
-            // params are unusual outside variadic alias templates;
-            // bail until we add multi-pack support.
             if (!class_pack_param.empty()) return nullptr;
             class_pack_param = nm->text;
         }
         class_param_names.insert(nm->text);
+        // Default-arg detection. Schemas (see scope_builder
+        // TemplateParamList sweep):
+        //   TemplateTypeParam    children: (NameRef) or (NameRef, default-type)
+        //   TemplateNonTypeParam children: (Type, NameRef) or (Type, NameRef, default-expr)
+        const std::size_t expected =
+            (p->kind == NodeKind::TemplateTypeParam) ? 1 : 2;
+        if (p->children.size() > expected) {
+            class_param_has_default.insert(nm->text);
+        }
     }
 
     if (!primary.introduced_scope) return nullptr;
@@ -655,6 +690,9 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
             if (nm == class_pack_param) {
                 if (!pack_mapping.count(nm)) { all_bound = false; break; }
             } else if (!mapping.count(nm)) {
+                // Default-arg params don't need to be deduced — the
+                // result builder will leave them as the default.
+                if (class_param_has_default.count(nm)) continue;
                 all_bound = false; break;
             }
         }
@@ -665,13 +703,23 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         // in the bound type). The single pack param becomes a
         // `PackExpansion(NameRef pack_name)` so `substitute`'s pack
         // overload expands it to N concrete args from
-        // `pack_mapping[pack_name]`.
+        // `pack_mapping[pack_name]`. Trailing default-arg params
+        // that weren't deduced are omitted — downstream
+        // `canonicalize_template_id_with_defaults` (lower_type's
+        // default-arg-fill fallback) will plug in the default when
+        // looking up the instance.
         auto raw_args = std::make_unique<Node>();
         raw_args->kind = NodeKind::TemplateArgList;
         for (const auto& p : tpl_params.children) {
             if (!p) continue;
             const Node* nm = param_name(*p);
             if (!nm) continue;
+            if (class_param_has_default.count(nm->text)
+                && !mapping.count(nm->text)
+                && nm->text != class_pack_param) {
+                // Skip — let default-arg fill at lower_type time.
+                continue;
+            }
             auto nr = std::make_unique<Node>();
             nr->kind = NodeKind::NameRef;
             nr->text = nm->text;

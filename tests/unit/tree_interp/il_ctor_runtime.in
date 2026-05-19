@@ -1,0 +1,68 @@
+// Runtime synthesis of `initializer_list<E>` values for brace-init
+// ctor calls. Per [over.match.list]/1, `Cls c{e0, e1, …}` prefers a
+// constructor taking a single `initializer_list<E>` over per-element
+// matching. cpplet now lowers this by:
+//
+//   * `pick_il_constructor` walks the class's ctors and finds one
+//     whose first non-default param has IR type
+//     `Struct(initializer_list<E>)`. Recognised by the canonical
+//     prefix `initializer_list<` on the IL class instance's name.
+//
+//   * `build_il_ctor_call_block` synthesises a Block:
+//       VarDecl(__il_arr : E[N])
+//       per k: Assign(Subscript(__il_arr, k), elem_k)
+//       VarDecl(__il_obj : initializer_list<E>)
+//       Assign(__il_obj.begin_, &__il_arr[0])
+//       Assign(__il_obj.size_, N)
+//       VarDecl(user_local)
+//       ExprStmt(Call(ctor, &user_local, __il_obj))
+//     The hidden array + IL object live as locals in the enclosing
+//     function — same lifetime model as compiler-temp materialisation.
+//
+// `lower_var_decl` tries this path before the regular ctor-call path,
+// matching the standard's overload-resolution preference.
+
+#include <initializer_list>
+
+template<class T>
+struct Sum {
+    int total;
+    int count;
+    Sum(std::initializer_list<T> il) : total(0), count(0) {
+        for (auto it = il.begin(); it != il.end(); ++it) {
+            total += static_cast<int>(*it);
+            ++count;
+        }
+    }
+};
+
+template<class T>
+struct Max {
+    T value;
+    Max(std::initializer_list<T> il) : value() {
+        bool first = true;
+        for (auto it = il.begin(); it != il.end(); ++it) {
+            if (first || *it > value) {
+                value = *it;
+                first = false;
+            }
+        }
+    }
+};
+
+int main() {
+    // Sum 1..5 via IL ctor; expect 15, count 5.
+    Sum<int> s{1, 2, 3, 4, 5};
+    if (s.total != 15) return 1;
+    if (s.count != 5) return 2;
+
+    // Single-element brace.
+    Sum<int> one{42};
+    if (one.total != 42 || one.count != 1) return 3;
+
+    // Max of values.
+    Max<int> m{3, 7, 1, 9, 4};
+    if (m.value != 9) return 4;
+
+    return 0;
+}
