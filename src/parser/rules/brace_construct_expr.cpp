@@ -121,7 +121,15 @@ public:
                     case PunctuatorId::Pipe:
                     case PunctuatorId::Caret:
                     case PunctuatorId::LeftShift:
-                    case PunctuatorId::RightShift:
+                    // `>>` (RightShift) excluded for the same reason
+                    // as `>` / `>=`: it doubles as the template-arg-list
+                    // closer `Foo<A<int>>`. Accepting it here lets
+                    // `bce` fire on `Foo<A<int>> v{init}` BEFORE the
+                    // inner `A<int>` template-id-typed has folded,
+                    // eating `v{init}` as `CallExpr(v, InitList)` and
+                    // orphaning the outer template-id. The legitimate
+                    // `x >> T{...}` shape is rare and the parser still
+                    // folds it via binary-op on a later iteration.
                     case PunctuatorId::LogicalAnd:
                     case PunctuatorId::LogicalOr:
                     case PunctuatorId::Less:

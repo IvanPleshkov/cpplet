@@ -1,0 +1,62 @@
+// Two coupled fixes that together let CTAD + class templates with
+// default args reach the IR's class instance:
+//
+//   1. Parser: `brace-construct-expr` previously accepted `>>`
+//      (RightShift) as an expression-introducer punctuator. That
+//      let it fire on `Foo<A<int>> v{init}` BEFORE the inner
+//      `A<int>` template-id-typed folded, eating `v{init}` as
+//      `CallExpr(v, InitList)` and orphaning the outer template-
+//      id. Now `>>` is excluded — the same reasoning as `>` / `>=`
+//      (it's the template-arg-list closer).
+//
+//   2. Semantics: `apply_ctad` was emitting a partial
+//      `TemplateArgList` when a class-template default arg wasn't
+//      explicitly deduced (e.g. `Allocator = allocator<T>` in
+//      `vector`). Downstream `build_mapping` requires
+//      `args.size() == params.size()` for non-pack templates, so a
+//      1-arg `vector<int>` couldn't bind against the 2-param
+//      primary and the instance never materialised. Apply_ctad now
+//      emits the default-arg expression itself (deep-copied from
+//      the primary's TemplateParamList entry) for any deduced-by-
+//      default class param, then `substitute` rewrites `T`s in it
+//      with the actual deduced bindings.
+//
+// Together these mean a class template with default args reachable
+// via deduction — std::vector, std::basic_string, std::array (which
+// also gets aggregate-array fallback), custom containers — now reaches
+// the IR layer with a fully-bound class instance. The runtime body
+// may still throw / fail, but the type machinery is correct.
+
+template<class T> struct Alloc { T storage; };
+
+template<class T, class A = Alloc<T>>
+struct Vec {
+    T head;
+    A bag;
+    Vec(T t) : head(t), bag() {}
+};
+
+template<class T>
+struct Cell {
+    T elem;
+    Cell(T x) : elem(x) {}
+};
+
+// CTAD on `Vec` should deduce T from arg 0 and bind A to the default
+// `Alloc<T>` after substitute.
+int main() {
+    Vec<int, Alloc<int>> v_explicit{42};   // Triggers brace-init
+                                            // parsing fix above.
+    if (v_explicit.head != 42) return 1;
+
+    // CTAD path: Vec v{42} deduces Vec<int, Alloc<int>>.
+    Vec v{99};
+    if (v.head != 99) return 2;
+
+    // Simpler single-param template — confirms regular CTAD still
+    // works in the path that emits all-deduced args (no defaults).
+    Cell c{7};
+    if (c.elem != 7) return 3;
+
+    return 0;
+}

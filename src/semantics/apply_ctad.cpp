@@ -701,13 +701,14 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         // Synthesise the result TemplateId `Cls<param1, param2, …>`.
         // Non-pack params land as `NameRef name` (substitute swaps
         // in the bound type). The single pack param becomes a
-        // `PackExpansion(NameRef pack_name)` so `substitute`'s pack
-        // overload expands it to N concrete args from
-        // `pack_mapping[pack_name]`. Trailing default-arg params
-        // that weren't deduced are omitted — downstream
-        // `canonicalize_template_id_with_defaults` (lower_type's
-        // default-arg-fill fallback) will plug in the default when
-        // looking up the instance.
+        // `PackExpansion(NameRef pack_name)`. For non-deduced
+        // default-arg class params we emit the default expression
+        // itself (taken from the param's TemplateParamList entry)
+        // so `instantiate_all`'s `build_mapping` — which requires
+        // `args.size() == params.size()` — sees a full arg list.
+        // Without this `vector<int>` from CTAD against a primary
+        // `template<class T, class Allocator = allocator<T>>` would
+        // fail to instantiate (1 arg vs 2 params).
         auto raw_args = std::make_unique<Node>();
         raw_args->kind = NodeKind::TemplateArgList;
         for (const auto& p : tpl_params.children) {
@@ -717,7 +718,15 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
             if (class_param_has_default.count(nm->text)
                 && !mapping.count(nm->text)
                 && nm->text != class_pack_param) {
-                // Skip — let default-arg fill at lower_type time.
+                // Emit the default-arg expression. Schemas:
+                //   TemplateTypeParam children: (NameRef, default-type)
+                //   TemplateNonTypeParam children: (Type, NameRef, default-expr)
+                std::size_t def_idx =
+                    (p->kind == NodeKind::TemplateTypeParam) ? 1 : 2;
+                if (def_idx < p->children.size() && p->children[def_idx]) {
+                    raw_args->children.push_back(
+                        deep_copy(*p->children[def_idx]));
+                }
                 continue;
             }
             auto nr = std::make_unique<Node>();
