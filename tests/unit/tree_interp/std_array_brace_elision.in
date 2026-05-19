@@ -1,0 +1,47 @@
+// Brace-elision per [dcl.init.aggr]/16: an aggregate class with a
+// single own data member that is itself an aggregate (here `T elems[N]`)
+// accepts a flat brace-init list as shorthand for the doubly-braced
+// form, so `std::array<int, 3>{1, 2, 3}` means `array{ {1, 2, 3} }`.
+//
+// Before this change cpplet treated the outer `{1, 2, 3}` as
+// positional fill against `array`'s fields (one), which failed because
+// `1` is not convertible to `int[3]`. The fix wraps the elements as
+// the array field's nested init in three places that all materialise
+// class-typed brace-inits:
+//   * `build_class_brace_init_block` for local VarDecls
+//   * `lower_class_construct` for prvalues / substituted constexpr
+//     locals routed through `substitute_constexpr_locals`
+//   * `lower_global_initializers` for namespace-scope globals
+//
+// The companion subscript change in `lower_subscript_expr` adds a
+// class-receiver fallback that finds `operator[]` by name on the
+// receiver's class when the resolver couldn't pin a `resolved_decl`
+// (the resolver bails on TemplateId-typed receivers like
+// `std::array<int, 3>`). Without that, `a[0]` on a `std::array` would
+// hit "subscript: base is not array or pointer".
+
+#include <array>
+
+constexpr std::array<int, 3> g_arr{10, 20, 30};
+static_assert(g_arr[0] == 10);
+static_assert(g_arr[1] == 20);
+static_assert(g_arr[2] == 30);
+static_assert(g_arr.size() == 3);
+static_assert(*g_arr.begin() == 10);
+static_assert(*(g_arr.end() - 1) == 30);
+
+int main() {
+    std::array<int, 3> a{1, 2, 3};
+    if (a[0] != 1) return 1;
+    if (a[1] != 2) return 2;
+    if (a[2] != 3) return 3;
+    int sum = 0;
+    for (int v : a) sum += v;
+    if (sum != 6) return 4;
+    // Doubly-braced form must still work — brace-elision is opt-in
+    // shorthand, not a replacement for the canonical shape.
+    std::array<int, 2> b{{7, 11}};
+    if (b[0] != 7) return 5;
+    if (b[1] != 11) return 6;
+    return 0;
+}

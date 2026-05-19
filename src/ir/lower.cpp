@@ -1051,14 +1051,52 @@ private:
                 && gv->type->kind == TypeKind::Struct
                 && gv->type->class_def
                 && init_ast.kind == NodeKind::InitList) {
+                Class* cls = gv->type->class_def;
+                // Brace-elision ([dcl.init.aggr]/16): if the class
+                // has exactly one own data member of array type and
+                // the init list isn't already wrapped in a nested
+                // brace, wrap the elements as the array's init.
+                // Mirrors the local-VarDecl path.
+                std::size_t own_count = 0;
+                TypePtr single_field_type;
+                for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                    if (i < cls->field_origin.size()
+                        && cls->field_origin[i] == cls) {
+                        if (own_count == 0) {
+                            single_field_type = cls->fields[i].type;
+                        }
+                        ++own_count;
+                    }
+                }
+                const bool elision =
+                    own_count == 1
+                    && single_field_type
+                    && single_field_type->kind == TypeKind::Array
+                    && init_ast.children.size() >= 1
+                    && (init_ast.children.size() > 1
+                         || (init_ast.children[0]
+                              && init_ast.children[0]->kind
+                                  != NodeKind::InitList));
                 auto out = make_node(IrKind::Construct, init_ast);
-                out->class_ref = gv->type->class_def;
+                out->class_ref = cls;
                 out->type = gv->type;
-                for (const auto& e : init_ast.children) {
-                    if (!e) continue;
-                    auto ir = to_rvalue(lower_expr(*e));
-                    if (!ir) continue;
-                    out->children.push_back(std::move(ir));
+                if (elision) {
+                    auto inner = make_node(IrKind::Construct, init_ast);
+                    inner->type = single_field_type;
+                    for (const auto& e : init_ast.children) {
+                        if (!e) continue;
+                        auto ir = to_rvalue(lower_expr(*e));
+                        if (!ir) continue;
+                        inner->children.push_back(std::move(ir));
+                    }
+                    out->children.push_back(std::move(inner));
+                } else {
+                    for (const auto& e : init_ast.children) {
+                        if (!e) continue;
+                        auto ir = to_rvalue(lower_expr(*e));
+                        if (!ir) continue;
+                        out->children.push_back(std::move(ir));
+                    }
                 }
                 gv->init = std::move(out);
                 continue;
@@ -1215,10 +1253,43 @@ private:
         if (!cls) return nullptr;
         // Index args by own-field position.
         std::size_t own_count = 0;
+        TypePtr single_field_type;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
             if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
+                if (own_count == 0) single_field_type = cls->fields[i].type;
                 ++own_count;
             }
+        }
+        // Brace-elision ([dcl.init.aggr]/16): when the class has
+        // exactly one own data member of array type and the init
+        // list isn't already wrapped in a nested brace-init, treat
+        // each top-level element as one array slot. Mirrors the
+        // VarDecl-side path in `build_class_brace_init_block`.
+        // Required by `std::array{1, 2, 3}`-style prvalues that flow
+        // through `substitute_constexpr_locals` (which wraps multi-
+        // element InitLists as `CallExpr(Type, InitList)`).
+        if (own_count == 1
+            && single_field_type
+            && single_field_type->kind == TypeKind::Array
+            && init_list.children.size() >= 1
+            && (init_list.children.size() > 1
+                 || (init_list.children[0]
+                      && init_list.children[0]->kind != NodeKind::InitList))) {
+            // Build a `Construct` whose single child is an inner
+            // Construct of the array.
+            auto inner = make_node(IrKind::Construct, init_list);
+            inner->type = single_field_type;
+            for (const auto& elem : init_list.children) {
+                if (!elem) continue;
+                auto val_ir = to_rvalue(lower_expr(*elem));
+                if (!val_ir) return nullptr;
+                inner->children.push_back(std::move(val_ir));
+            }
+            auto out = make_node(IrKind::Construct, init_list);
+            out->class_ref = cls;
+            out->type = cls_type;
+            out->children.push_back(std::move(inner));
+            return out;
         }
         std::vector<IrNodePtr> arg_irs(own_count);
         auto own_idx_by_name = [&](std::string_view nm) -> std::size_t {
@@ -2855,6 +2926,26 @@ private:
             return false;
         };
 
+        // Count own (non-base) fields up-front so we can detect the
+        // brace-elision shape: a class with exactly one own data
+        // member that itself is an aggregate (array / nested struct)
+        // accepts `{e0, e1, e2, …}` as shorthand for `{ {e0, e1, e2,
+        // …} }` ([dcl.init.aggr]/16). std::array is the canonical
+        // case — single `T elems[N]` field, and users write
+        // `array{1, 2, 3}` instead of the doubled-brace form.
+        std::size_t own_field_count = 0;
+        std::size_t elision_field_idx = SIZE_MAX;
+        TypePtr elision_field_type;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (i < cls->field_origin.size()
+                && cls->field_origin[i] != cls) continue;
+            if (own_field_count == 0) {
+                elision_field_idx = i;
+                elision_field_type = cls->fields[i].type;
+            }
+            ++own_field_count;
+        }
+
         auto block = make_node(IrKind::Block, var_decl_ast);
         block->type = nullptr;
 
@@ -2863,6 +2954,58 @@ private:
         auto vd_node = make_node(IrKind::VarDecl, var_decl_ast);
         vd_node->var_ref = v_ptr;
         block->children.push_back(std::move(vd_node));
+
+        // Brace-elision: own_field_count == 1, the single field is
+        // an array, and the init-list has more than one element (the
+        // already-canonical `array{ {1, 2, 3} }` form has a single
+        // InitList child that the generic per-element loop below
+        // handles via the nested-init path the caller may invoke).
+        if (own_field_count == 1
+            && elision_field_type
+            && elision_field_type->kind == TypeKind::Array
+            && init_list.children.size() >= 1
+            && (init_list.children.size() > 1
+                 || (init_list.children[0]
+                      && init_list.children[0]->kind != NodeKind::InitList))) {
+            // Emit per-element array-subscript Assigns into the
+            // class's single array field. Layout:
+            //   Assign Subscript(FieldAccess(v, idx), k) = e_k
+            const std::uint32_t arr_len = elision_field_type->array.size;
+            TypePtr elem_type = elision_field_type->array.elem;
+            for (std::size_t k = 0;
+                 k < init_list.children.size() && k < arr_len; ++k) {
+                const Node* elem = init_list.children[k].get();
+                if (!elem) continue;
+                auto var_ref = make_node(IrKind::VarRef, *elem);
+                var_ref->var_ref = v_ptr;
+                var_ref->type = v_ptr->type;
+                auto fa = make_node(IrKind::FieldAccess, *elem);
+                fa->class_ref = cls;
+                fa->field_index =
+                    static_cast<std::uint32_t>(elision_field_idx);
+                fa->type = elision_field_type;
+                fa->children.push_back(std::move(var_ref));
+                auto subscript = make_node(IrKind::Subscript, *elem);
+                subscript->type = elem_type;
+                subscript->children.push_back(std::move(fa));
+                {
+                    auto idx_const = make_node(IrKind::IntConst, *elem);
+                    idx_const->int_value = static_cast<std::int64_t>(k);
+                    idx_const->type = module_->types.int_t(32, true);
+                    subscript->children.push_back(std::move(idx_const));
+                }
+                auto value_ir = to_rvalue(lower_expr(*elem));
+                if (!value_ir) return nullptr;
+                auto assign = make_node(IrKind::Assign, *elem);
+                assign->type = elem_type;
+                assign->children.push_back(std::move(subscript));
+                assign->children.push_back(std::move(value_ir));
+                auto stmt = make_node(IrKind::ExprStmt, *elem);
+                stmt->children.push_back(std::move(assign));
+                block->children.push_back(std::move(stmt));
+            }
+            return block;
+        }
 
         // 2) Per-element Assigns.
         for (std::size_t k = 0; k < init_list.children.size(); ++k) {
@@ -2896,6 +3039,50 @@ private:
             fa->field_index = static_cast<std::uint32_t>(field_idx);
             fa->type = field_type;
             fa->children.push_back(std::move(var_ref));
+
+            // Nested array-field init: `T xs[N]` field with an
+            // `InitList` value. Expand element-wise as
+            // `Subscript(FieldAccess(v, i), k) = value_ast[k]`
+            // so the per-slot assignment flows through Subscript
+            // (the IR has no class-level array-Assign).
+            if (value_ast->kind == NodeKind::InitList
+                && field_type
+                && field_type->kind == TypeKind::Array) {
+                const std::uint32_t arr_len = field_type->array.size;
+                TypePtr arr_elem_type = field_type->array.elem;
+                for (std::size_t kk = 0;
+                     kk < value_ast->children.size() && kk < arr_len;
+                     ++kk) {
+                    const Node* el = value_ast->children[kk].get();
+                    if (!el) continue;
+                    auto vr2 = make_node(IrKind::VarRef, *el);
+                    vr2->var_ref = v_ptr;
+                    vr2->type = v_ptr->type;
+                    auto fa2 = make_node(IrKind::FieldAccess, *el);
+                    fa2->class_ref = cls;
+                    fa2->field_index =
+                        static_cast<std::uint32_t>(field_idx);
+                    fa2->type = field_type;
+                    fa2->children.push_back(std::move(vr2));
+                    auto subs = make_node(IrKind::Subscript, *el);
+                    subs->type = arr_elem_type;
+                    subs->children.push_back(std::move(fa2));
+                    auto idx_const = make_node(IrKind::IntConst, *el);
+                    idx_const->int_value = static_cast<std::int64_t>(kk);
+                    idx_const->type = module_->types.int_t(32, true);
+                    subs->children.push_back(std::move(idx_const));
+                    auto val_ir = to_rvalue(lower_expr(*el));
+                    if (!val_ir) return nullptr;
+                    auto assn = make_node(IrKind::Assign, *el);
+                    assn->type = arr_elem_type;
+                    assn->children.push_back(std::move(subs));
+                    assn->children.push_back(std::move(val_ir));
+                    auto st = make_node(IrKind::ExprStmt, *el);
+                    st->children.push_back(std::move(assn));
+                    block->children.push_back(std::move(st));
+                }
+                continue;
+            }
 
             auto value_ir = to_rvalue(lower_expr(*value_ast));
             if (!value_ir) return nullptr;
@@ -4772,6 +4959,31 @@ private:
             // address) — the FieldAccess-like array form keeps the
             // base as an lvalue.
             base = to_rvalue(std::move(base));
+        } else if (probe->kind == TypeKind::Struct && probe->class_def) {
+            // Class-typed receiver: `try_member_operator` in the
+            // resolver bails on TemplateId-typed receivers (e.g.
+            // `std::array<int, 3>`), so `n.resolved_decl` may be
+            // unset. Mirror lower_call_expr's member-access path —
+            // find `operator[]` by name on the receiver's class.
+            bool ambig = false;
+            if (Function* method =
+                    find_method(probe->class_def, "operator[]", ambig,
+                                 /*receiver_is_const=*/false)) {
+                base = materialize_if_class_prvalue(std::move(base), n);
+                auto this_addr = make_node(IrKind::UnaryOp, n);
+                this_addr->un_op = UnOp::AddrOf;
+                if (base->type) {
+                    this_addr->type = module_->types.pointer_to(base->type);
+                }
+                this_addr->children.push_back(std::move(base));
+                auto call = make_node(IrKind::Call, n);
+                call->callee = method;
+                call->type = method->return_type;
+                call->children.push_back(std::move(this_addr));
+                call->children.push_back(std::move(idx));
+                return call;
+            }
+            return placeholder(n, "subscript: base is not array or pointer");
         } else {
             return placeholder(n, "subscript: base is not array or pointer");
         }
