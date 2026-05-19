@@ -310,14 +310,24 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
     if (tpl_params.kind != NodeKind::TemplateParamList) return nullptr;
     if (tpl_params.children.empty()) return nullptr;
 
-    // Collect class-template param names. Skip pack params for now
-    // (pack deduction needs the SubstitutionPackMap overload).
+    // Collect class-template param names. A pack-typed param
+    // (`class... Ts`) is recorded separately so the result-build
+    // step can emit a `PackExpansion(NameRef Ts)` in the result
+    // TemplateArgList rather than a flat NameRef.
     std::unordered_set<std::string_view> class_param_names;
+    std::string_view class_pack_param;  // empty when no class pack
     for (const auto& p : tpl_params.children) {
         if (!p) continue;
-        if (p->is_pack) return nullptr;
         const Node* nm = param_name(*p);
         if (!nm) return nullptr;
+        if (p->is_pack) {
+            // Cpplet's deduction helpers support a single pack name
+            // via the pack-mapping side-table. Multiple class pack
+            // params are unusual outside variadic alias templates;
+            // bail until we add multi-pack support.
+            if (!class_pack_param.empty()) return nullptr;
+            class_pack_param = nm->text;
+        }
         class_param_names.insert(nm->text);
     }
 
@@ -363,18 +373,23 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         // `(int, double)` and bind both T and U. After deduction we
         // only check that every CLASS param is bound.
         std::unordered_set<std::string_view> param_names = class_param_names;
+        std::string_view ctor_pack_param;
         if (ctor_decl->is_template && ctor_decl->template_decl_node) {
             const Node& ctor_td = *ctor_decl->template_decl_node;
             if (!ctor_td.children.empty()
                 && ctor_td.children[0]->kind == NodeKind::TemplateParamList) {
-                bool has_pack = false;
+                bool multi_pack = false;
                 for (const auto& p : ctor_td.children[0]->children) {
                     if (!p) continue;
-                    if (p->is_pack) { has_pack = true; break; }
                     const Node* nm = param_name(*p);
-                    if (nm) param_names.insert(nm->text);
+                    if (!nm) continue;
+                    if (p->is_pack) {
+                        if (!ctor_pack_param.empty()) { multi_pack = true; break; }
+                        ctor_pack_param = nm->text;
+                    }
+                    param_names.insert(nm->text);
                 }
-                if (has_pack) continue;  // pack ctors deferred
+                if (multi_pack) continue;
             }
         }
 
@@ -400,6 +415,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         }
 
         SubstitutionMap mapping;
+        SubstitutionPackMap pack_mapping;
         std::vector<NodePtr> owned;
         bool ok = false;
 
@@ -455,14 +471,61 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         }
 
         if (!ok) {
-            // Per-element matching: arity must equal the ctor's param
-            // count (V1 doesn't fill in default-arg slots in CTAD).
-            if (ctor_params.size() != arg_count) continue;
-            mapping.clear();
-            owned.clear();
-            std::size_t k = 0;
-            ok = true;
+            // Determine if there's a pack ParamDecl. ParamDecl is
+            // pack-typed when `is_pack=true`; per cpplet's parser
+            // its type child is the bare param name (e.g. `Ts`).
+            // Identify a pack ParamDecl. Two AST shapes:
+            //   1. `Ts... vals` — ParamDecl(is_pack=true) with
+            //      children (NameRef Ts, NameRef vals).
+            //   2. `Ts...` (anonymous) — ParamDecl(is_pack=false)
+            //      with children (PackExpansion(NameRef Ts)).
+            // In both cases we want to know which class- or ctor-
+            // template pack name the param matches against.
+            int pack_idx = -1;
+            const Node* pack_type_pattern = nullptr;
             for (std::size_t i = 0; i < ctor_params.size(); ++i) {
+                const Node* pd = ctor_params[i];
+                if (!pd) continue;
+                if (pd->is_pack && !pd->children.empty()) {
+                    pack_idx = static_cast<int>(i);
+                    pack_type_pattern = pd->children[0].get();
+                    break;
+                }
+                if (!pd->children.empty()
+                    && pd->children[0]
+                    && pd->children[0]->kind == NodeKind::PackExpansion
+                    && !pd->children[0]->children.empty()) {
+                    pack_idx = static_cast<int>(i);
+                    pack_type_pattern = pd->children[0]->children[0].get();
+                    break;
+                }
+            }
+            // Arity rules:
+            //   - No pack: ctor_params.size() must equal arg_count.
+            //   - With pack: non-pack params take 1 arg each; pack
+            //     absorbs whatever's left (0 or more). The leading
+            //     non-pack count is `pack_idx`, trailing
+            //     non-pack count is `ctor_params.size() - pack_idx - 1`.
+            //     V1 doesn't yet support trailing non-pack params
+            //     after a pack — bail out there.
+            const bool has_pack = pack_idx >= 0;
+            if (!has_pack) {
+                if (ctor_params.size() != arg_count) continue;
+            } else {
+                if (static_cast<std::size_t>(pack_idx) + 1
+                    != ctor_params.size()) continue;
+                if (arg_count < static_cast<std::size_t>(pack_idx)) continue;
+            }
+            mapping.clear();
+            pack_mapping.clear();
+            owned.clear();
+            ok = true;
+            // 1. Per-arg matching for the leading non-pack params.
+            std::size_t k = 0;
+            for (std::size_t i = 0;
+                 i < (has_pack
+                        ? static_cast<std::size_t>(pack_idx)
+                        : ctor_params.size()); ++i) {
                 const Node* pd = ctor_params[i];
                 if (!pd || pd->children.empty()) { ok = false; break; }
                 const Node& param_type = *pd->children[0];
@@ -485,23 +548,76 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                 }
                 ++k;
             }
+            // 2. Pack-deduce the trailing args against the pack
+            //    param's pattern. For `Ts... vals` the pattern is
+            //    the bare `Ts` (per cpplet's parser); we infer each
+            //    remaining arg's type and store the deep-copied
+            //    type subtree in `pack_mapping[pattern_name]`.
+            //    Pattern names that AREN'T already bound here are
+            //    introduced — this binds both class pack params
+            //    (`template<class... Ts>`) and ctor pack params.
+            if (ok && has_pack && pack_type_pattern) {
+                // Determine the pack-name to bind. The pattern is
+                // the type subtree of the pack ParamDecl (e.g.
+                // `NameRef Ts` for `Ts... vals` or `Ts` inside the
+                // `PackExpansion` wrapper for anonymous `Ts...`).
+                // The bound name is `Ts` itself — match against the
+                // class- or ctor-pack name we collected earlier.
+                std::string_view pack_name;
+                if (pack_type_pattern->kind == NodeKind::NameRef) {
+                    pack_name = pack_type_pattern->text;
+                }
+                // Validate the name matches a known pack template
+                // param. If not, this guide isn't a simple pack
+                // shape we can model.
+                if (pack_name.empty()
+                    || (pack_name != class_pack_param
+                         && pack_name != ctor_pack_param)) {
+                    ok = false;
+                } else {
+                    std::vector<const Node*> pack_elements;
+                    std::size_t cur = 0;
+                    for (const auto& c : args_holder.children) {
+                        if (!c) continue;
+                        if (cur >= k) {
+                            NodePtr arg_type =
+                                infer_type(*c, st, scope);
+                            if (!arg_type) { ok = false; break; }
+                            pack_elements.push_back(arg_type.get());
+                            owned.push_back(std::move(arg_type));
+                        }
+                        ++cur;
+                    }
+                    if (ok) {
+                        pack_mapping[pack_name] = std::move(pack_elements);
+                    }
+                }
+            }
         }
         if (!ok) continue;
         // Every CLASS-template param must have been bound — the ctor's
         // own params can stay unbound (they vanish in the result
         // `Cls<class_params…>`). When a class param is unbound the
         // ctor signature didn't mention it, so this guide isn't
-        // viable; skip and try the next ctor.
+        // viable; skip and try the next ctor. Pack params count as
+        // bound when they have a `pack_mapping` entry (possibly
+        // zero-length, e.g. `Tuple{}` with the empty pack).
         bool all_bound = true;
         for (auto nm : class_param_names) {
-            if (!mapping.count(nm)) { all_bound = false; break; }
+            if (nm == class_pack_param) {
+                if (!pack_mapping.count(nm)) { all_bound = false; break; }
+            } else if (!mapping.count(nm)) {
+                all_bound = false; break;
+            }
         }
         if (!all_bound) continue;
 
-        // Synthesise the result TemplateId: `Cls<param1, param2, …>`
-        // with each param NameRef marked `is_dependent` so substitute
-        // picks it up; then substitute the mapping to flatten to
-        // concrete args.
+        // Synthesise the result TemplateId `Cls<param1, param2, …>`.
+        // Non-pack params land as `NameRef name` (substitute swaps
+        // in the bound type). The single pack param becomes a
+        // `PackExpansion(NameRef pack_name)` so `substitute`'s pack
+        // overload expands it to N concrete args from
+        // `pack_mapping[pack_name]`.
         auto raw_args = std::make_unique<Node>();
         raw_args->kind = NodeKind::TemplateArgList;
         for (const auto& p : tpl_params.children) {
@@ -512,9 +628,16 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
             nr->kind = NodeKind::NameRef;
             nr->text = nm->text;
             nr->is_dependent = true;
-            raw_args->children.push_back(std::move(nr));
+            if (p->is_pack) {
+                auto pe = std::make_unique<Node>();
+                pe->kind = NodeKind::PackExpansion;
+                pe->children.push_back(std::move(nr));
+                raw_args->children.push_back(std::move(pe));
+            } else {
+                raw_args->children.push_back(std::move(nr));
+            }
         }
-        SubstitutionResult sr = substitute(*raw_args, mapping);
+        SubstitutionResult sr = substitute(*raw_args, mapping, pack_mapping);
         if (!sr.ok || !sr.tree) continue;
 
         auto head = std::make_unique<Node>();

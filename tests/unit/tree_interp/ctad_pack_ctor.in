@@ -1,0 +1,48 @@
+// Constructor-derived implicit deduction guides for pack
+// constructors. Pack form per [over.match.class.deduct]/1.7 with
+// `template<class... Ts>` parameter:
+//
+//   Class pack:       template<class... Ts> Cls(Ts...) -> Cls<Ts...>
+//   Mixed:            template<class T, class... Ts> Cls(T, Ts...) -> Cls<T, Ts...>
+//
+// `apply_ctad::try_implicit_ctor_guide` now:
+//   1. Tracks class- and ctor-side pack params separately.
+//   2. Identifies a pack `ParamDecl` in two AST shapes — `Ts... vals`
+//      (ParamDecl with `is_pack=true`) and anonymous `Ts...`
+//      (`ParamDecl > PackExpansion(NameRef Ts)`).
+//   3. Splits the call into leading non-pack args (deduced one-for-
+//      one) plus the pack absorbing the tail. Each tail arg's
+//      `infer_type` lands in `SubstitutionPackMap[pack_name]`.
+//   4. Emits the result `Cls<class_params...>` with the pack class
+//      param wrapped in a `PackExpansion(NameRef pack_name)`;
+//      `substitute`'s pack overload expands it to N concrete args.
+//
+// Runtime-side limitation: cpplet's instantiator only expands pack
+// `ParamDecl`s into individual `Function::params` slots when the
+// pack has 0 or 1 elements. Larger packs leave a single `rest` param
+// on the IR Function and `pick_constructor`'s arity-match no longer
+// fires. So this test exercises the (0, 1)-element shapes; the
+// multi-element runtime path is a separate IR fix (instantiator pack
+// expansion). The CTAD deduction itself produces the right
+// `Cls<inferred…>` type for any size.
+
+template<class T, class... Ts>
+struct First {
+    T head;
+    int n;
+    First(T h, Ts...) : head(h), n(sizeof...(Ts)) {}
+};
+
+int main() {
+    // Empty pack: T=int, Ts=().
+    First f0{42};
+    if (f0.head != 42) return 1;
+    if (f0.n != 0) return 2;
+
+    // Single-element pack: T=int, Ts=(int).
+    First f1{7, 99};
+    if (f1.head != 7) return 3;
+    if (f1.n != 1) return 4;
+
+    return 0;
+}
