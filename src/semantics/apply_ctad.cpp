@@ -248,19 +248,61 @@ NodePtr try_apply_guide(SymbolTable& st,
 }
 
 // Constructor-derived implicit deduction guide per
-// [over.match.class.deduct]/1.7. For each non-template constructor of
-// the class template `primary`, the standard synthesises an implicit
-// guide whose template-param list mirrors the class's, whose params
-// mirror the ctor's, and whose result is `Cls<class_params…>`. Here
-// we don't materialise a new AST DeductionGuide node — we run the
-// deduction against the ctor's params directly and synthesise the
-// resulting TemplateId.
+// [over.match.class.deduct]/1.7. For each constructor of the class
+// template `primary`, the standard synthesises an implicit guide:
 //
-// Templated ctors (`template<class It> vec(It, It)`) and ctors with
-// default-arg fall-through are deferred for V1.
+//   Non-template ctor:
+//     template<class_params…> Cls(ctor_params…) -> Cls<class_params…>
+//
+//   Templated ctor `template<U…> Cls(ctor_params…)`:
+//     template<class_params…, U…> Cls(ctor_params…) -> Cls<class_params…>
+//
+// We don't materialise a new AST DeductionGuide node — we run the
+// deduction against the ctor's params directly and synthesise the
+// resulting TemplateId. The result references only the class
+// template's params; the ctor's own params drop out after deduction.
+//
+// Templated ctors are viable only when every class-template param is
+// deducible from the ctor's signature (e.g. `T` in `Cls(T, U)` deduces
+// from the first arg). `std::vector(InputIt, InputIt)` — where `T` is
+// the class param and `InputIt` is the ctor param — is NOT viable
+// here because `T` never appears in the ctor signature; only an
+// explicit deduction guide bridges that case.
+// Build a synthetic `initializer_list<E>` Node where `E` is the type
+// of the first element in a brace-init args list. Used by the
+// initializer-list-ctor matching path below: per [over.match.list]/1,
+// brace-init prefers a ctor taking a single `initializer_list<T>`
+// param over per-element matching. We treat the braced args as one
+// virtual arg of type `initializer_list<common_element_type>`. For V1
+// "common element type" = `infer_type(args[0])` — heterogeneous
+// braces would need [common_type] but cppref tests use homogeneous
+// lists.
+NodePtr synth_init_list_type(SymbolTable& st, const Scope* scope,
+                               const Node& args_holder) {
+    for (const auto& c : args_holder.children) {
+        if (!c) continue;
+        NodePtr elem_t = infer_type(*c, st, scope);
+        if (!elem_t) return nullptr;
+        auto head = std::make_unique<Node>();
+        head->kind = NodeKind::NameRef;
+        head->text = "initializer_list";
+        head->is_dependent = false;
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::TemplateArgList;
+        args->children.push_back(std::move(elem_t));
+        auto tid = std::make_unique<Node>();
+        tid->kind = NodeKind::TemplateId;
+        tid->children.push_back(std::move(head));
+        tid->children.push_back(std::move(args));
+        return tid;
+    }
+    return nullptr;
+}
+
 NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                                   const Declaration& primary,
-                                  const Node& args_holder) {
+                                  const Node& args_holder,
+                                  bool is_brace) {
     const Node* td = primary.template_decl_node;
     if (!td || td->kind != NodeKind::TemplateDecl) return nullptr;
     if (td->children.empty()) return nullptr;
@@ -270,13 +312,13 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
 
     // Collect class-template param names. Skip pack params for now
     // (pack deduction needs the SubstitutionPackMap overload).
-    std::unordered_set<std::string_view> param_names;
+    std::unordered_set<std::string_view> class_param_names;
     for (const auto& p : tpl_params.children) {
         if (!p) continue;
         if (p->is_pack) return nullptr;
         const Node* nm = param_name(*p);
         if (!nm) return nullptr;
-        param_names.insert(nm->text);
+        class_param_names.insert(nm->text);
     }
 
     if (!primary.introduced_scope) return nullptr;
@@ -313,57 +355,145 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         const Node& pl = *ctor_ast.children[1];
         if (pl.kind != NodeKind::ParamList) continue;
 
-        // Templated ctors (wrapped by a `TemplateDecl` sibling)
-        // would carry their own template params — the Declaration's
-        // `is_template` flag flips for those. We can handle non-
-        // template ctors in V1; the templated form needs combined
-        // class+ctor param binding which the simple deduction path
-        // doesn't expose.
-        if (ctor_decl->is_template) continue;
+        // For a templated ctor, collect the ctor's own param names
+        // and union them into the deduction set. The result type
+        // still references ONLY the class-template params; the ctor
+        // params just give `deduce_pattern_public` extra bindings to
+        // chew on so e.g. `template<U> W(T, U)` can match against
+        // `(int, double)` and bind both T and U. After deduction we
+        // only check that every CLASS param is bound.
+        std::unordered_set<std::string_view> param_names = class_param_names;
+        if (ctor_decl->is_template && ctor_decl->template_decl_node) {
+            const Node& ctor_td = *ctor_decl->template_decl_node;
+            if (!ctor_td.children.empty()
+                && ctor_td.children[0]->kind == NodeKind::TemplateParamList) {
+                bool has_pack = false;
+                for (const auto& p : ctor_td.children[0]->children) {
+                    if (!p) continue;
+                    if (p->is_pack) { has_pack = true; break; }
+                    const Node* nm = param_name(*p);
+                    if (nm) param_names.insert(nm->text);
+                }
+                if (has_pack) continue;  // pack ctors deferred
+            }
+        }
 
-        // Collect ctor params and arity-match.
+        // Collect ctor params; count required (no-default) ones for
+        // arity matching. Params with default args may be omitted at
+        // the call site.
         std::vector<const Node*> ctor_params;
+        std::size_t required_param_count = 0;
         for (const auto& c : pl.children) {
             if (c && c->kind == NodeKind::ParamDecl) {
                 ctor_params.push_back(c.get());
+                // ParamDecl shape: (Type, NameRef?, default-Expr?).
+                // Default-arg detected by a 3rd child OR by a 2nd
+                // child of any kind other than NameRef (anonymous
+                // param with default).
+                const bool has_default =
+                    c->children.size() >= 3
+                    || (c->children.size() == 2
+                         && c->children[1]
+                         && c->children[1]->kind != NodeKind::NameRef);
+                if (!has_default) ++required_param_count;
             }
         }
-        if (ctor_params.size() != arg_count) continue;
 
-        // Deduce each (ctor_param_type, infer_type(call_arg)) pair.
         SubstitutionMap mapping;
         std::vector<NodePtr> owned;
-        std::size_t k = 0;
-        bool ok = true;
-        for (std::size_t i = 0; i < ctor_params.size(); ++i) {
-            const Node* pd = ctor_params[i];
-            if (!pd || pd->children.empty()) { ok = false; break; }
-            const Node& param_type = *pd->children[0];
-            const Node* arg = nullptr;
-            std::size_t cur = 0;
-            for (const auto& c : args_holder.children) {
-                if (!c) continue;
-                if (cur == k) { arg = c.get(); break; }
-                ++cur;
+        bool ok = false;
+
+        // Initializer-list-ctor shortcut per [over.match.list]/1: for
+        // brace-init, prefer a single-param `initializer_list<X>` ctor
+        // over per-element matching. Synthesise a virtual arg of type
+        // `initializer_list<infer_type(brace_args[0])>`, then deduce
+        // the ctor's `initializer_list<X>` param-type against it.
+        if (is_brace && required_param_count <= 1 && !ctor_params.empty()) {
+            const Node* pd0 = ctor_params[0];
+            if (pd0 && !pd0->children.empty()) {
+                const Node& pt = *pd0->children[0];
+                // Peel `const T&` etc. — the ctor param often takes
+                // `initializer_list<T>` by-value, but tolerate
+                // top-level Reference / QualifiedType wrappers too.
+                const Node* probe = &pt;
+                while (probe
+                        && (probe->kind == NodeKind::QualifiedType
+                             || probe->kind == NodeKind::ReferenceType)
+                        && !probe->children.empty()) {
+                    probe = probe->children[0].get();
+                }
+                bool il_head = false;
+                if (probe && probe->kind == NodeKind::TemplateId
+                    && !probe->children.empty()
+                    && probe->children[0]) {
+                    const Node& head = *probe->children[0];
+                    if (head.kind == NodeKind::NameRef
+                        && head.text == "initializer_list") {
+                        il_head = true;
+                    } else if (head.kind == NodeKind::QualifiedName
+                                && !head.children.empty()
+                                && head.children.back()
+                                && head.children.back()->kind == NodeKind::NameRef
+                                && head.children.back()->text == "initializer_list") {
+                        il_head = true;
+                    }
+                }
+                if (il_head) {
+                    NodePtr il_arg_type = synth_init_list_type(st, scope,
+                                                                  args_holder);
+                    if (il_arg_type) {
+                        owned.push_back(std::move(il_arg_type));
+                        if (deduce_pattern_public(pt, *owned.back(),
+                                                     param_names, mapping,
+                                                     owned,
+                                                     /*strict_partial_spec=*/false)) {
+                            ok = true;
+                        }
+                    }
+                }
             }
-            if (!arg) { ok = false; break; }
-            NodePtr arg_type = infer_type(*arg, st, scope);
-            if (!arg_type) { ok = false; break; }
-            owned.push_back(std::move(arg_type));
-            if (!deduce_pattern_public(param_type, *owned.back(),
-                                          param_names, mapping, owned,
-                                          /*strict_partial_spec=*/false)) {
-                ok = false;
-                break;
+        }
+
+        if (!ok) {
+            // Per-element matching: arity must equal the ctor's param
+            // count (V1 doesn't fill in default-arg slots in CTAD).
+            if (ctor_params.size() != arg_count) continue;
+            mapping.clear();
+            owned.clear();
+            std::size_t k = 0;
+            ok = true;
+            for (std::size_t i = 0; i < ctor_params.size(); ++i) {
+                const Node* pd = ctor_params[i];
+                if (!pd || pd->children.empty()) { ok = false; break; }
+                const Node& param_type = *pd->children[0];
+                const Node* arg = nullptr;
+                std::size_t cur = 0;
+                for (const auto& c : args_holder.children) {
+                    if (!c) continue;
+                    if (cur == k) { arg = c.get(); break; }
+                    ++cur;
+                }
+                if (!arg) { ok = false; break; }
+                NodePtr arg_type = infer_type(*arg, st, scope);
+                if (!arg_type) { ok = false; break; }
+                owned.push_back(std::move(arg_type));
+                if (!deduce_pattern_public(param_type, *owned.back(),
+                                              param_names, mapping, owned,
+                                              /*strict_partial_spec=*/false)) {
+                    ok = false;
+                    break;
+                }
+                ++k;
             }
-            ++k;
         }
         if (!ok) continue;
-        // Every class template param must have been bound — otherwise
-        // we'd build `Cls<unbound, …>` which the instantiator can't
-        // materialise.
+        // Every CLASS-template param must have been bound — the ctor's
+        // own params can stay unbound (they vanish in the result
+        // `Cls<class_params…>`). When a class param is unbound the
+        // ctor signature didn't mention it, so this guide isn't
+        // viable; skip and try the next ctor.
         bool all_bound = true;
-        for (auto nm : param_names) {
+        for (auto nm : class_param_names) {
             if (!mapping.count(nm)) { all_bound = false; break; }
         }
         if (!all_bound) continue;
@@ -537,7 +667,8 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     //    [over.match.class.deduct]/1.7 — synthesise a guide from
     //    each non-template ctor and try to deduce against the call.
     if (NodePtr deduced = try_implicit_ctor_guide(st, scope, *d,
-                                                     *args_holder)) {
+                                                     *args_holder,
+                                                     is_brace)) {
         var_decl.children[0] = std::move(deduced);
         return;
     }

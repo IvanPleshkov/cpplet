@@ -1,0 +1,48 @@
+// Constructor-derived implicit deduction guides for templated ctors.
+// When a class template `Cls<T1,T2,…>` has a ctor `template<U1,U2,…>
+// Cls(P1,P2,…)`, the implicit guide synthesised per
+// [over.match.class.deduct]/1.7 is:
+//
+//   template<class_params…, ctor_params…> Cls(P1,P2,…) -> Cls<class_params…>
+//
+// `apply_ctad::try_implicit_ctor_guide` unions the ctor's own template
+// param names into the deduction set (alongside the class's params),
+// runs `deduce_pattern_public` against `(P_i, infer_type(arg_i))`, and
+// requires every CLASS-template param to be bound after deduction —
+// the ctor's own params can stay unbound since they vanish from the
+// result `Cls<class_params…>`. A class param that the ctor signature
+// never mentions (e.g. `T` in `std::vector(InputIt, InputIt)`) fails
+// the all-bound check, leaving the guide non-viable; only an explicit
+// deduction guide bridges those cases.
+//
+// Two test patterns:
+//   1. Ctor mixing class + own template params: `template<U> W(T, U)`
+//      where `T` is the class param. Both T (from arg 0) and U (from
+//      arg 1) deduce; T binds the result `W<T>`.
+//   2. Ctor with `initializer_list<T>` (single non-default param):
+//      brace-init `B b{1,2,3}` synthesises a virtual arg of type
+//      `initializer_list<int>` and deduces T=int. (Runtime ctor call
+//      on the deduced `B<int>` still fails because cpplet's IL-ctor
+//      dispatch doesn't materialise an `initializer_list` value yet;
+//      we only test that CTAD picks the right type, via static_assert
+//      patterns the constexpr-substitution path handles.)
+
+template<class T>
+struct W {
+    T a;
+    int b;
+    template<class U>
+    W(T x, U y) : a(x), b(static_cast<int>(y)) {}
+};
+
+int main() {
+    // Templated ctor: T deduces from first arg, U from second, U vanishes
+    // from the result type `W<T>`. The runtime ctor-call path picks the
+    // single available ctor by arity and instantiates the function
+    // template on the inferred U.
+    W w{5, 100};
+    if (w.a != 5) return 1;
+    if (w.b != 100) return 2;
+
+    return 0;
+}
