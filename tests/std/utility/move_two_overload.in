@@ -1,0 +1,22 @@
+// `std::move(x)` correctly produces an xvalue when the call site has
+// only two competing overloads (`T&` + `T&&`, no `const T&`).
+// The three-overload variant (with `const T&`) hits CB-11 and is
+// covered separately in move_dispatch.in.
+
+#include <utility>
+
+int observe(int&)  { return 1; }
+int observe(int&&) { return 3; }
+
+int main() {
+    int a = 0;
+    // Bare lvalue → `observe(int&)`.
+    if (observe(a) != 1) return 1;
+    // `std::move(a)` → xvalue → `observe(int&&)`.
+    if (observe(std::move(a)) != 3) return 2;
+    // A literal is a prvalue → `observe(int&&)` without help.
+    if (observe(42) != 3) return 3;
+    // `std::move(literal)` should still bind to `int&&`.
+    if (observe(std::move(42)) != 3) return 4;
+    return 0;
+}

@@ -1,0 +1,54 @@
+// CB-6 — right shift on an unsigned integer must be logical, not
+// arithmetic. The tree-interp stores every integer payload as
+// `std::int64_t`, so `unsigned int(-1)` lands in the cell as `-1`
+// (all-bits-set int64). The previous `BitShr` handler did
+// `li >> ri` over `int64_t`, which the host C++ implementation
+// turns into an arithmetic shift — so `mask = -1; mask >>= 1`
+// kept `mask == -1` forever. The classic
+// `while (mask) { ++n; mask >>= 1; }` bit-width loop on an
+// unsigned `T` then hung indefinitely.
+//
+// Fix in `eval_bin_op`'s `BitShr` branch reads the LHS operand's
+// type. When it's an unsigned Int, mask the value into the type's
+// declared bit-width, do a uint64 logical shift, then re-mask the
+// result so the storage stays inside the type's range. Signed
+// types keep the int64 arithmetic-shift path.
+//
+// Coverage:
+//   * `unsigned int(-1) >> 1` produces the standard `0x7FFFFFFF`,
+//   * the bit-width loop terminates at 32 / 64 ticks for `unsigned
+//     int` / `unsigned long long`,
+//   * signed `int` shift keeps the arithmetic-shift behaviour
+//     (negative LHS stays negative — host-defined but stable).
+
+template<class T>
+constexpr int compute_width(T x) noexcept {
+    T mask = T(-1);
+    int n = 0;
+    while (mask) { ++n; mask = mask >> 1; }
+    return n;
+}
+
+int main() {
+    {
+        unsigned int v = 0;
+        if (compute_width(v) != 32) return 1;
+    }
+    {
+        unsigned long long w = 0;
+        if (compute_width(w) != 64) return 2;
+    }
+    {
+        // Direct one-step shift, no loop.
+        unsigned int m = static_cast<unsigned int>(-1);
+        if ((m >> 1) != 0x7FFFFFFFu) return 3;
+        if ((m >> 31) != 1u) return 4;
+    }
+    {
+        // Signed shift retains arithmetic-shift semantics: -1 >> 1
+        // stays at -1 on the cpplet interp (matches GCC / clang).
+        int s = -1;
+        if ((s >> 1) != -1) return 5;
+    }
+    return 0;
+}

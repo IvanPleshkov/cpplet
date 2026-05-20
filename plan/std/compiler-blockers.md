@@ -20,11 +20,12 @@ code until the upstream compiler session lifts the limitation.
 | [CB-3](#cb-3--static-method-on-explicit-class-template-specialisation-via-include) | `S<T>::method()` when `S<T>` is an explicit spec reached through `#include` | high |
 | [CB-4](#cb-4--numeric_limitstdigits-through-a-template-parameter-returns-the-primary-template-value) | `numeric_limits<T>::digits` from inside a template fn returns the primary's `0`, not the specialisation's value | high |
 | [CB-5](#cb-5--sizeoft-for-a-template-parameter-inside-a-function-body-is-unresolved) | `sizeof(T)` inside a template fn body → "type unresolved" | high |
-| [CB-6](#cb-6--t-1--1-loop-on-unsigned-template-parameter-hangs) | `T(-1) >> 1` loop with unsigned template parameter hangs (sign-extension on the right shift?) | high |
+| [CB-6](#cb-6--t-1--1-loop-on-unsigned-template-parameter-hangs) | ✅ ~~`T(-1) >> 1` loop with unsigned template parameter hangs (sign-extension on the right shift?)~~ — landed | high |
 | [CB-7](#cb-7--free-function-template-called-with-an-explicit-template-argument) | ✅ ~~`f<T>(args)` — explicit template arg in a function call — never dispatches~~ — landed | **critical** |
 | [CB-8](#cb-8--forwarding-via-static_castt-loses-the-argument-value) | ✅ ~~`static_cast<T&&>(x)` in a forwarding template loses the actual value (returns 0)~~ — landed | **critical** |
 | [CB-9](#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload) | ✅ ~~`f(static_cast<X&&>(lvalue))` picks the `X&` overload instead of `X&&` — rvalue category not propagated to overload resolution~~ — landed | high |
 | [CB-10](#cb-10--template-function-returning-t-doesnt-carry-xvalue-category-at-the-call-site) | ✅ ~~`f(my_move(x))` where `my_move` is a template returning `T&&` picks the `f(int&)` overload — concrete-return-type version picks `f(int&&)` correctly~~ — landed (`std::move` path; `std::forward` still gated on alias-template-in-param-type) | **critical** |
+| [CB-11](#cb-11--trait-wrapped-rvalue-ref-return-doesnt-prefer-t-over-const-t-overload) | `f(my_move(x))` returning `remove_reference_t<T>&&` picks `const int&` over `int&&` when both overloads exist — pure `T&&` return type works | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -176,26 +177,48 @@ bit-width of `T` inside a template function — neither
 
 ## CB-6 — `T(-1) >> 1` loop on unsigned template parameter hangs
 
+**Status: ✅ landed.** Root cause was the tree-interp's `BitShr`
+handler in
+[`src/backends/tree_interp/tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp):
+every integer Value's payload is `std::int64_t`, and `li >> ri` over
+that compiles to a host arithmetic right shift. `unsigned int(-1)`
+stored as `-1` then arithmetic-shifted produces `-1` forever, hanging
+any `while (mask) mask >>= 1` bit-width loop on an unsigned `T`.
+
+Fix reads the LHS operand's type. When it's an unsigned Int, the
+handler now (a) masks the int64 payload into the type's declared bit-
+width (so `unsigned int -1` becomes `0xFFFFFFFF` instead of
+`0xFFFFFFFFFFFFFFFF`), (b) runs a logical `uint64` shift, (c) re-masks
+the result so storage stays inside the type. Signed types keep the
+host int64 arithmetic-shift behaviour (the language leaves it
+implementation-defined; cpplet picks arithmetic to match GCC / clang).
+
+Pinned by
+[`tests/unit/tree_interp/unsigned_right_shift.in`](../../tests/unit/tree_interp/unsigned_right_shift.in).
+
+**Repro (now passes, returns 32 for `unsigned int`, 64 for
+`unsigned long long`):**
+
 ```cpp
 template<class T>
-constexpr int compute_width(T) noexcept {
+constexpr int compute_width(T x) noexcept {
     T mask = T(-1);
     int n = 0;
-    while (mask) { ++n; mask = mask >> 1; }   // never terminates
+    while (mask) { ++n; mask = mask >> 1; }
     return n;
 }
 int main() {
     unsigned int v = 0;
-    return compute_width(v);
+    return compute_width(v);   // returns 32
 }
 ```
 
-The interpreter never exits. Plausible cause: `T(-1)` materialises as a
-signed value internally (or the right-shift takes the signed
-arithmetic-shift path), so `mask` stays `-1` after each iteration.
-
-**Blocks:** the "compute bit width by shifting `-1`" fallback that would
-otherwise replace CB-4 / CB-5 for `<bit>`.
+The "compute bit width by shifting `-1`" idiom is now usable as a
+fallback for `<bit>` functions when [CB-4](#cb-4) / [CB-5](#cb-5) keep
+the `numeric_limits` / `sizeof(T)` paths blocked. **Caveat:** the
+repro requires the template's param to be named (`T x`, not `T)`) —
+unnamed-parameter function templates currently don't deduce; that's a
+separate parser / picker gap.
 
 ## CB-7 — Free function template called with an explicit template argument
 
@@ -419,6 +442,62 @@ overload picker correctly modelling the post-call category.
 - Any custom `move`-equivalent / xvalue-producing template helper
   (the most common pattern in modern C++ libraries).
 
+## CB-11 — Trait-wrapped rvalue-ref return doesn't prefer `T&&` over `const T&` overload
+
+```cpp
+#include <type_traits>
+template<class T>
+std::remove_reference_t<T>&& my_move(T&& t) noexcept {
+    return static_cast<std::remove_reference_t<T>&&>(t);
+}
+
+int f(const int&) { return 2; }
+int f(int&&)      { return 3; }
+
+int main() {
+    int x = 0;
+    return f(my_move(x));   // expected 3 (xvalue → int&&), gets 2 (const int&)
+}
+```
+
+`my_move(x)` returns `remove_reference_t<int&>&&` = `int&&`. The call
+result should be an xvalue and the picker should prefer `f(int&&)` over
+`f(const int&)` per overload-resolution rules.
+
+Empirical:
+
+- Two overloads only (`f(int&)` + `f(int&&)`) → picker correctly
+  selects `f(int&&)` after CB-10. ✅
+- Three overloads (`f(int&)` + `f(const int&)` + `f(int&&)`) → picker
+  selects `f(int&)` for `my_move(x)`. ❌
+- Two overloads (`f(const int&)` + `f(int&&)`) → picker selects
+  `f(const int&)` for `my_move(x)`. ❌
+- **The plain `T&&` return type variant** (no trait wrap) works:
+  `template<class T> T&& mv_pure(T& t)` + same call site → picks
+  `f(int&&)` correctly. ✅
+
+So the broken edge is specifically: trait-wrapped (`remove_reference_t<T>&&`
+or `typename remove_reference<T>::type&&`) return type + multiple
+overloads including a `const T&` competitor.
+
+`std::move` uses exactly this trait-wrapped form per the standard, so
+the bug surfaces every time `std::move(x)` is passed to a function with
+both `const T&` and `T&&` overloads — which is **the** common
+modern-C++ shape (containers, optional, expected, every move-aware
+sink).
+
+A second symptom: `std::forward<T>(x)` inside another template body
+still fails with "call target unresolved" (different error mode than
+CB-11 wrong-overload, may be the same root cause manifesting earlier
+in the dispatch).
+
+**Blocks:**
+
+- `std::move(x)` to any move-and-copy-overloaded sink (e.g.
+  `vector::push_back(const T&)` vs `vector::push_back(T&&)`).
+- `std::forward<T>(x)` inside user-template bodies.
+- Any container's emplace path that resolves through `std::move`.
+
 ---
 
 ## Severity grouping
@@ -426,10 +505,11 @@ overload picker correctly modelling the post-call category.
 **Critical (blocks majority of std):**
 - CB-7 ✅ landed
 - CB-8 ✅ landed
-- CB-10 — template function returning `T&&` doesn't drive xvalue category → `std::move` / `std::forward` mis-route every overload pick
+- CB-10 ✅ landed
+- CB-11 — trait-wrapped `T&&` return mis-resolves against `const T&` overload → `std::move` / `std::forward` to typical move-or-copy sinks still broken
 
 **High (blocks specific large surfaces):**
-- CB-1 — `T()` value-init for primitives → all `length`-style char_traits, default-fill containers
+- CB-1 ✅ landed
 - CB-3 — static-method on specialisation via `#include` → direct user-side `Traits::*` access
 - CB-4 + CB-5 + CB-6 — bit-width of `T` inside template → all of `<bit>`
 - CB-9 ✅ landed

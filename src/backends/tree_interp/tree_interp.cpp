@@ -1457,7 +1457,37 @@ Value Interpreter::eval_bin_op(BinOp op, const IrNode& n) {
         case BinOp::BitOr:  out.payload = li | ri; return out;
         case BinOp::BitXor: out.payload = li ^ ri; return out;
         case BinOp::BitShl: out.payload = li << ri; return out;
-        case BinOp::BitShr: out.payload = li >> ri; return out;
+        case BinOp::BitShr: {
+            // Right shift: when the LHS type is an unsigned integer,
+            // do a logical (zero-fill) shift over the type's
+            // bit-width; the implicit `std::int64_t` storage cpplet
+            // uses for every integer payload would otherwise
+            // arithmetic-shift `(unsigned int)-1` (stored as int64
+            // `-1`) and produce a fixed `-1` forever, hanging any
+            // `T mask = T(-1); while (mask) mask >>= 1;` loop on
+            // unsigned `T`. Signed `T` keeps the int64
+            // arithmetic-shift behaviour (the language leaves it
+            // implementation-defined; cpplet picks arithmetic to
+            // match GCC / clang).
+            const Type* lhs_t = l.type ? l.type : n.type;
+            const bool lhs_unsigned =
+                lhs_t && lhs_t->kind == TypeKind::Int
+                && !lhs_t->int_.sgn;
+            if (lhs_unsigned) {
+                const std::uint8_t bits = lhs_t->int_.bits
+                    ? lhs_t->int_.bits : 64;
+                const std::uint64_t mask = (bits >= 64)
+                    ? ~std::uint64_t{0}
+                    : ((std::uint64_t{1} << bits) - 1);
+                const std::uint64_t lu =
+                    static_cast<std::uint64_t>(li) & mask;
+                out.payload = static_cast<std::int64_t>(
+                    (lu >> ri) & mask);
+            } else {
+                out.payload = li >> ri;
+            }
+            return out;
+        }
         default: fail(n, "unhandled binary op");
     }
 }
