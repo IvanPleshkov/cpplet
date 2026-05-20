@@ -1,0 +1,35 @@
+// Pin the positive-side answers of our internal allocator member-
+// detection concepts against `std::allocator<int>`. These are the
+// concepts the `allocator_traits<Alloc>::*` body dispatches on:
+//   - `__has_allocate_at_least` gates whether traits forwards to
+//     `a.allocate_at_least(n)` or builds the fallback
+//     `{a.allocate(n), n}`. `std::allocator<int>` exposes
+//     `allocate_at_least`, so the concept is TRUE.
+//
+// We don't assert the FALSE-side detections (`__has_allocate_hint`,
+// `__has_max_size`, `__has_socc`) because cpplet's `requires {
+// a.method(extra_arg); }` evaluator doesn't arity-check the call —
+// so a concept that asks "does Alloc accept these many args?" can
+// fire-positive on an Alloc that has the method with a different
+// arity. The traits' `allocate(a, n, hint)` overload defensively
+// discards the hint in the fall-through branch, so the V1 false-
+// positive doesn't propagate to wrong runtime behaviour.
+
+#include <iostream>
+#include <memory>
+
+static_assert(std::__detail::__has_allocate_at_least<std::allocator<int>>);
+
+// Hand-rolled member-detection concept against the same allocator
+// — exercises cpplet's `requires { … }` end-to-end at static-assert
+// time, on a `std::`-namespaced template instance.
+template<class A>
+concept user_has_allocate_at_least =
+    requires(A& a, unsigned long n) { a.allocate_at_least(n); };
+
+static_assert(user_has_allocate_at_least<std::allocator<int>>);
+
+int main() {
+    std::cout << "ok\n";
+    return 0;
+}
