@@ -104,6 +104,42 @@ bool has_dependent(const Node& subtree) {
     return false;
 }
 
+// True when every leaf NameRef in `subtree` resolves to a CONCRETE
+// (non-`TemplateParam`) Declaration. Unlike `has_dependent`'s cached
+// flag (which `substitute` inherits verbatim from the dependent
+// primary source — and so stays TRUE even after every NameRef has
+// been substituted), this re-derives dependency from the live
+// `resolved_decl` pin. Unresolved NameRefs are conservatively
+// treated as dependent — they may name a still-bound template
+// param that the resolver hasn't pinned yet. Critical for
+// post-instantiate scans on substituted bodies: a TemplateId like
+// `alloc_size_type<allocator<int>>` materialised inside the
+// `allocator_traits<allocator<int>>` instance still carries the
+// stale `is_dependent` flag, but its NameRef leaves all resolve
+// to concrete classes — so this check queues the inner
+// instantiation correctly.
+bool args_are_concrete(const Node& subtree) {
+    if (subtree.kind == NodeKind::NameRef) {
+        // `is_dependent` on a leaf NameRef is the reliable signal:
+        // the resolver sets it at template-DEFINITION scope for
+        // names that bind to template parameters, and `substitute`
+        // REPLACES such leaves wholesale (deep-copying the mapping's
+        // target, which carries `is_dependent=false`). Surviving
+        // dependent leaves in a substituted subtree therefore
+        // accurately mark unresolved template-param references.
+        if (subtree.is_dependent) return false;
+        if (subtree.resolved_decl
+            && subtree.resolved_decl->kind == DeclKind::TemplateParam) {
+            return false;
+        }
+        return true;
+    }
+    for (const auto& c : subtree.children) {
+        if (!args_are_concrete(*c)) return false;
+    }
+    return true;
+}
+
 // Pull the template-name from a TemplateId's first child.
 std::string_view template_name_of(const Node& template_id) {
     if (template_id.children.empty()) return {};
@@ -183,17 +219,37 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         if (args.children.size() < head_count + tail_count) return false;
     }
 
+    // For a `TemplateTypeParam`, the parser leaves out the NameRef
+    // child when the source spelled an UNNAMED parameter (e.g.
+    // `template<class A, class = void>` — the second param has
+    // children = [BuiltinType(void)] with only the default, no
+    // name). Detect this shape so `param_default` can still find
+    // the default-arg slot for short arg-lists. `param_name`
+    // returns null for unnamed params — the substitution path
+    // skips them (nothing to bind in the SubstitutionMap, the
+    // default just gets carried through into the canonical
+    // TemplateArgList).
     auto param_name = [](const Node& p) -> const Node* {
         if (p.kind == NodeKind::TemplateTypeParam) {
-            if (!p.children.empty()) return p.children[0].get();
+            if (!p.children.empty()
+                && p.children[0]->kind == NodeKind::NameRef) {
+                return p.children[0].get();
+            }
         } else if (p.kind == NodeKind::TemplateNonTypeParam) {
             if (p.children.size() >= 2) return p.children[1].get();
         }
         return nullptr;
     };
     auto param_default = [](const Node& p) -> const Node* {
-        if (p.kind == NodeKind::TemplateTypeParam
-            && p.children.size() >= 2) return p.children[1].get();
+        if (p.kind == NodeKind::TemplateTypeParam) {
+            // Named-with-default: [NameRef, default]. Unnamed
+            // -with-default: [default].
+            if (p.children.size() >= 2) return p.children[1].get();
+            if (p.children.size() == 1
+                && p.children[0]->kind != NodeKind::NameRef) {
+                return p.children[0].get();
+            }
+        }
         if (p.kind == NodeKind::TemplateNonTypeParam
             && p.children.size() >= 3) return p.children[2].get();
         return nullptr;
@@ -206,7 +262,13 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             : head_count;
     for (std::size_t i = 0; i < bound_head; ++i) {
         const Node* name_node = param_name(*params.children[i]);
-        if (!name_node || name_node->kind != NodeKind::NameRef) return false;
+        if (!name_node) {
+            // Unnamed param (`template<class A, class = void>`) —
+            // nothing to bind in the SubstitutionMap, but the arg
+            // still contributes to the canonical name. Skip.
+            continue;
+        }
+        if (name_node->kind != NodeKind::NameRef) return false;
         out[name_node->text] = args.children[i].get();
     }
     // Fill missing trailing args from per-param defaults (no-pack case).
@@ -221,7 +283,6 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             const_cast<Node&>(*template_id.children[1]);
         for (std::size_t i = bound_head; i < params.children.size(); ++i) {
             const Node* name_node = param_name(*params.children[i]);
-            if (!name_node || name_node->kind != NodeKind::NameRef) return false;
             const Node* defv = param_default(*params.children[i]);
             if (!defv) return false;
             SubstitutionResult sub = substitute(*defv, out, out_packs);
@@ -229,8 +290,13 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             sub.tree->start_loc = template_id.start_loc;
             sub.tree->end_loc = template_id.end_loc;
             mut_args.children.push_back(std::move(sub.tree));
-            out[name_node->text] =
-                mut_args.children.back().get();
+            // Unnamed param — nothing to bind in the
+            // SubstitutionMap, but the synthesised arg still
+            // contributes to the canonical TemplateArgList.
+            if (name_node && name_node->kind == NodeKind::NameRef) {
+                out[name_node->text] =
+                    mut_args.children.back().get();
+            }
         }
     }
     // Tail positions: last `tail_count` params bind to last
@@ -241,7 +307,8 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         for (std::size_t k = 0; k < tail_count; ++k) {
             const Node* name_node =
                 param_name(*params.children[pack_idx + 1 + k]);
-            if (!name_node || name_node->kind != NodeKind::NameRef) return false;
+            if (!name_node) continue;
+            if (name_node->kind != NodeKind::NameRef) return false;
             out[name_node->text] = args.children[tail_arg_base + k].get();
         }
     }
@@ -281,9 +348,23 @@ void scan_for_requests(const Node& n,
         const std::string_view nm = template_name_of(n);
         auto it = templates.find(nm);
         if (it != templates.end()) {
-            // Skip dependent args — those will be queued after the
-            // outer template gets instantiated.
-            if (!has_dependent(*n.children[1])) {
+            // Two-track dependency check. The cached `is_dependent`
+            // flag fast-paths the common case where the template id
+            // sits at template-definition scope (its args carry
+            // template-param NameRefs the resolver flagged
+            // `is_dependent=true`). When the cached flag claims
+            // dependency, fall back to the live `args_are_concrete`
+            // check: `substitute` inherits the flag verbatim from
+            // the dependent primary source, so a fully-substituted
+            // TemplateId would otherwise never enqueue its inner
+            // instantiation request. With the live fallback,
+            // instances reachable only through nested type-alias
+            // chains (e.g. `allocator_traits<…>::size_type` →
+            // `__detail::alloc_size_type<allocator<int>>::type`)
+            // materialise alongside the outer instance.
+            const bool cached_dep = has_dependent(*n.children[1]);
+            const bool ok = !cached_dep || args_are_concrete(*n.children[1]);
+            if (ok) {
                 queue.push_back(Request{it->second, &n, nullptr, depth});
             }
         }
@@ -388,17 +469,29 @@ NodePtr synth_template_id(const Node& template_decl,
 
     // Emit args in TemplateParamList order so canonical spelling is
     // stable across runs. For pack template params, the pack's
-    // elements expand inline as separate args.
+    // elements expand inline as separate args. For UNNAMED params
+    // (`template<class A, class = void>` — the second has no
+    // NameRef child, only the default-type), fall back to the
+    // param's default-type expression directly: there's nothing
+    // in `mapping` to look up, but the canonical spelling still
+    // needs the position filled.
     const Node& params = *template_decl.children[0];
     for (const auto& p : params.children) {
         const Node* name_node = nullptr;
+        const Node* unnamed_default = nullptr;
         if (p->kind == NodeKind::TemplateTypeParam) {
-            if (!p->children.empty()) name_node = p->children[0].get();
+            if (!p->children.empty()) {
+                if (p->children[0]->kind == NodeKind::NameRef) {
+                    name_node = p->children[0].get();
+                } else {
+                    unnamed_default = p->children[0].get();
+                }
+            }
         } else if (p->kind == NodeKind::TemplateNonTypeParam) {
             if (p->children.size() >= 2) name_node = p->children[1].get();
         }
-        if (!name_node) continue;
-        if (p->is_pack) {
+        if (!name_node && !unnamed_default) continue;
+        if (p->is_pack && name_node) {
             auto pit = pack_mapping.find(name_node->text);
             if (pit == pack_mapping.end()) continue;  // empty pack
             for (const Node* elem : pit->second) {
@@ -406,9 +499,19 @@ NodePtr synth_template_id(const Node& template_decl,
             }
             continue;
         }
-        auto it = mapping.find(name_node->text);
-        if (it == mapping.end()) return nullptr;
-        args->children.push_back(deep_copy(*it->second));
+        if (name_node) {
+            auto it = mapping.find(name_node->text);
+            if (it == mapping.end()) return nullptr;
+            args->children.push_back(deep_copy(*it->second));
+        } else {
+            // Substitute through the mapping in case the unnamed
+            // param's default references earlier named params.
+            SubstitutionPackMap empty_packs;
+            SubstitutionResult sub =
+                substitute(*unnamed_default, mapping, empty_packs);
+            if (!sub.ok || !sub.tree) return nullptr;
+            args->children.push_back(std::move(sub.tree));
+        }
     }
     tid->children.push_back(std::move(args));
     return tid;

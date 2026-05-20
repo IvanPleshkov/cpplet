@@ -1,0 +1,73 @@
+// Variadic `allocator_traits<A>::construct(a, p, args...)` — the
+// standard-shape `template<class T, class... Args>` member template
+// now compiles and dispatches to the chosen "constructor" of `T`.
+// cpplet's V1 narrowing vs the standard:
+//
+//   * `Args... args` (by-value pack) in the param list rather than
+//     `Args&&... args` — the overload picker still resolves multi-
+//     arg calls; value categories collapse to copy.
+//   * The body uses `*p = T(args...)` (functional-cast prvalue +
+//     assignment) instead of the standard's
+//     `::new ((void*)p) T(forward<Args>(args)...)`. For
+//     aggregate / brace-initable Ts the field-zip semantics line
+//     up with positional ctor calls. User-declared ctors with
+//     side-effects in the body would need IR-level CtorCall
+//     emission — separate work.
+//
+// This test pins:
+//   * Multi-arg `construct(a, p, 10, 20)` on a struct with positional
+//     `Point(int, int)`.
+//   * Single-arg `construct(a, p, 7)` on a builtin `T = int`
+//     (routes through the new BuiltinType functional-cast lowering).
+//   * Zero-arg `construct(a, p)` on an aggregate — zero-inits
+//     each field.
+
+#include <iostream>
+#include <memory>
+
+struct Point {
+    int x;
+    int y;
+    Point(int a, int b) : x(a), y(b) {}
+};
+
+struct Pair {
+    int first;
+    int second;
+};
+
+int main() {
+    // Builtin T — single-arg functional cast.
+    {
+        std::allocator<int> a;
+        int* p = std::allocator_traits<std::allocator<int>>::allocate(a, 1);
+        std::allocator_traits<std::allocator<int>>::construct(a, p, 7);
+        int v = *p;
+        std::cout << "int(7): " << v << "\n";
+        std::allocator_traits<std::allocator<int>>::deallocate(a, p, 1);
+    }
+
+    // Class T with positional ctor — two-arg construct.
+    {
+        std::allocator<Point> a;
+        Point* p = std::allocator_traits<std::allocator<Point>>::allocate(a, 1);
+        std::allocator_traits<std::allocator<Point>>::construct(a, p, 10, 20);
+        int x = p->x;
+        int y = p->y;
+        std::cout << "Point(10,20): " << x << " " << y << "\n";
+        std::allocator_traits<std::allocator<Point>>::destroy(a, p);
+        std::allocator_traits<std::allocator<Point>>::deallocate(a, p, 1);
+    }
+
+    // Aggregate T — zero-arg construct zero-inits fields.
+    {
+        std::allocator<Pair> a;
+        Pair* p = std::allocator_traits<std::allocator<Pair>>::allocate(a, 1);
+        std::allocator_traits<std::allocator<Pair>>::construct(a, p);
+        int f = p->first;
+        int s = p->second;
+        std::cout << "Pair(): " << f << " " << s << "\n";
+        std::allocator_traits<std::allocator<Pair>>::deallocate(a, p, 1);
+    }
+    return 0;
+}

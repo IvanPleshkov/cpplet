@@ -1,0 +1,33 @@
+// Template-instance alias chase: `using T = allocator_traits<…>;
+// T::allocate(a, n)` now resolves end-to-end. Two interlocking
+// fixes make it work:
+//
+//   1. The instantiator's `scan_for_requests` no longer trusts the
+//      `is_dependent` cached flag verbatim — it falls back to a
+//      live `args_are_concrete` check so fully-substituted nested
+//      TemplateIds (`__detail::alloc_size_type<allocator<int>, void>`,
+//      etc.) materialise alongside the outer instance. Builds the
+//      chain of inner instances needed to resolve `T::size_type`.
+//
+//   2. `conversion_rank` peels `using` / `typedef` aliases on the
+//      param-type side, including `Cls<args>::member`-shaped
+//      QualifiedNames (via `resolve_qname_member` + canonical-name
+//      lookup) and `decltype(sizeof(…))` typedefs (synthesised to
+//      `unsigned long`). The chain `allocator_traits<…>::size_type`
+//      → `__detail::alloc_size_type<…>::type` → `A::size_type` →
+//      `size_t` → `unsigned long` unwraps so an `int` arg ranks
+//      against a `size_type` param.
+
+#include <iostream>
+#include <memory>
+
+int main() {
+    std::allocator<int> a;
+    using T = std::allocator_traits<std::allocator<int>>;
+    int* p = T::allocate(a, 1);
+    *p = 99;
+    int v = *p;
+    std::cout << v << "\n";
+    T::deallocate(a, p, 1);
+    return 0;
+}

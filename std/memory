@@ -295,16 +295,24 @@ struct allocator_traits {
     // — placement-new `::new ((void*)p) T(forward<Args>(args)...)`,
     // with `a.construct(p, args...)` opt-in if Alloc provides it.
     //
-    // cpplet V1: `allocate` returns cells already valid as T (no
-    // separate uninitialised-memory bucket), so the practical
-    // equivalent of placement-new is assignment. Multi-`Args` full
-    // forwarding is on the list once perfect-forwarding through a
-    // member template stabilises; today the only call shape is
-    // single-arg copy-init from vector's IL ctor.
-    template<class T, class Arg>
-    static constexpr void construct(Alloc& a, T* p, const Arg& arg) {
+    // cpplet V1 narrowings vs the standard:
+    //   * `allocate` returns cells already valid as T (no separate
+    //     uninitialised-memory bucket), so we use assignment from a
+    //     functional-cast prvalue instead of placement-new — same
+    //     end state on the cell for copy/move-assignable Ts.
+    //   * `Args... args` (by-value pack) in place of the standard
+    //     `Args&&... args` perfect-forwarding pack: cpplet's
+    //     overload picker doesn't yet handle forwarding-reference
+    //     packs at the call site. The by-value pack still
+    //     dispatches to T's chosen constructor — value categories
+    //     just collapse to "copy" rather than the standard's
+    //     `T(forward<Args>(args)...)`.
+    //   * `a.construct(p, args...)` opt-in (when Alloc provides it)
+    //     is deferred — currently we always use the default body.
+    template<class T, class... Args>
+    static constexpr void construct(Alloc& a, T* p, Args... args) {
         (void)a;
-        *p = arg;
+        *p = T(args...);
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
     //

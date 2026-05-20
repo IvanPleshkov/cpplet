@@ -6045,6 +6045,69 @@ private:
             return out;
         }
 
+        // Functional-cast / value-init through a builtin type:
+        // `int(x)` → cast x to int. `int()` → zero-initialise int.
+        // Surfaces in `allocator_traits::construct<int, int>` as
+        // `*p = int(args_0)`, the cpplet-V1 stand-in for
+        // placement-new of a builtin T.
+        if (callee.kind == NodeKind::BuiltinType) {
+            TypePtr target_type = lower_type(callee);
+            if (target_type
+                && n.children.size() >= 2
+                && n.children[1]
+                && n.children[1]->kind == NodeKind::ArgList) {
+                const Node& args = *n.children[1];
+                if (args.children.empty()) {
+                    // Value-init: zero of target type.
+                    if (target_type->kind == TypeKind::Float) {
+                        auto z = make_node(IrKind::FloatConst, n);
+                        z->float_value = 0.0;
+                        z->type = target_type;
+                        return z;
+                    }
+                    if (target_type->kind == TypeKind::Bool) {
+                        auto z = make_node(IrKind::BoolConst, n);
+                        z->bool_value = false;
+                        z->type = target_type;
+                        return z;
+                    }
+                    auto z = make_node(IrKind::IntConst, n);
+                    z->int_value = 0;
+                    z->type = target_type;
+                    return z;
+                }
+                if (args.children.size() == 1 && args.children[0]) {
+                    IrNodePtr inner =
+                        to_rvalue(lower_expr(*args.children[0]));
+                    if (!inner) {
+                        return placeholder(n,
+                            "functional-cast operand didn't lower");
+                    }
+                    const bool target_is_fp =
+                        target_type->kind == TypeKind::Float;
+                    const bool target_is_int =
+                        target_type->kind == TypeKind::Int
+                        || target_type->kind == TypeKind::Bool;
+                    const bool inner_is_fp =
+                        inner->type
+                        && inner->type->kind == TypeKind::Float;
+                    const bool inner_is_int =
+                        inner->type
+                        && (inner->type->kind == TypeKind::Int
+                             || inner->type->kind == TypeKind::Bool);
+                    if ((target_is_fp && inner_is_int)
+                        || (target_is_int && inner_is_fp)) {
+                        auto cv = make_node(IrKind::Convert, n);
+                        cv->type = target_type;
+                        cv->children.push_back(std::move(inner));
+                        return cv;
+                    }
+                    inner->type = target_type;
+                    return inner;
+                }
+            }
+        }
+
         // Member call: callee is MemberAccess; punct_id is `.` or `->`.
         if (callee.kind == NodeKind::MemberAccess) {
             if (callee.children.size() < 2) {

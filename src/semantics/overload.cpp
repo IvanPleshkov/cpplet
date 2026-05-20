@@ -740,9 +740,37 @@ const Declaration* resolve_qname_member(const Node& qname,
     return nullptr;
 }
 
+// Synthesise a `BuiltinType(unsigned long)` node so the peel chain
+// can terminate at `decltype(sizeof(...))` (the canonical
+// `std::size_t` typedef). Owned by the caller; the static lifetime
+// is fine for ranking purposes — `conversion_rank` only inspects
+// the kind / keyword payload.
+const Node* size_t_builtin_node() {
+    static Node node = []() {
+        Node n;
+        n.kind = NodeKind::BuiltinType;
+        n.keyword_id = KeywordId::Int;
+        n.type_modifiers = kTypeModUnsigned | kTypeModLong;
+        return n;
+    }();
+    return &node;
+}
+
 const Node* alias_target_type(const Node& n,
                                 SymbolTable& st,
                                 const Scope* scope) {
+    // `decltype(sizeof(…))` terminates at `size_t` (= `unsigned
+    // long`). Recognise this shape so the alias-chain peel can
+    // unwrap typedef `size_t = decltype(sizeof(0))` down to the
+    // underlying integer type — without it the peel ends at the
+    // unspecifiable `DecltypeExpr` and `conversion_rank` can't
+    // compare an `int` arg against a `size_t` param.
+    if (n.kind == NodeKind::DecltypeExpr
+        && !n.children.empty()
+        && n.children[0]
+        && n.children[0]->kind == NodeKind::SizeofExpr) {
+        return size_t_builtin_node();
+    }
     // QualifiedName(..., NameRef member) — resolve the chain
     // through canonical-name lookup to land on the underlying
     // type-alias declaration.
