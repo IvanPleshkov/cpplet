@@ -620,6 +620,7 @@ NodePtr try_inline_value_alias(
 // in the class body (or its picked specialisation) for the fold to
 // fire; missing-member / non-literal-init cases stay as a placeholder
 // at lower-time so unmodelled corners surface visibly.
+bool any_dependent_name_ref(const Node& n);  // defined below
 NodePtr try_inline_class_member(
     const Node& qname,
     const TargetMaps& maps) {
@@ -637,6 +638,18 @@ NodePtr try_inline_class_member(
     if (!head_raw || head_raw->kind != NodeKind::TemplateId) return nullptr;
     if (head_raw->children.size() < 2) return nullptr;
     const Node& head = *head_raw;
+    // Bail when the head's args still reference a dependent template
+    // parameter (a NameRef with `is_dependent` set). Otherwise
+    // `select_specialization` can't pick the matching explicit /
+    // partial spec and we'd silently fold to the primary template's
+    // member value — `numeric_limits<T>::digits` inside `width<T>()`
+    // would collapse to the primary's `0` instead of the spec's
+    // bit-width. Defer the fold: it re-fires after instantiation
+    // substitutes the dependent NameRef with the concrete type.
+    if (head.children.size() >= 2 && head.children[1]
+        && any_dependent_name_ref(*head.children[1])) {
+        return nullptr;
+    }
     std::string_view tmpl_nm = template_id_name(head);
     if (tmpl_nm.empty()) return nullptr;
     auto it = maps.class_templates.find(tmpl_nm);

@@ -1,0 +1,13 @@
+// Default-constructed string_view has null data, zero size, and is
+// empty per [string.view.cons].
+
+#include <string_view>
+
+int main() {
+    std::string_view sv;
+    if (!sv.empty()) return 1;
+    if (sv.size() != 0) return 2;
+    if (sv.length() != 0) return 3;
+    if (sv.data() != nullptr) return 4;
+    return 0;
+}

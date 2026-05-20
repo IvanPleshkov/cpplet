@@ -65,6 +65,21 @@ public:
                 rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
                 return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
             }
+            // `sizeof(NameRef)` — the standard treats the parens as
+            // unambiguously closing the sizeof argument regardless of
+            // whether the name denotes a type or a value (both
+            // interpretations agree on "size of the named entity's
+            // type"). Claim the ParenGroup here before
+            // `cast-unary-ambig` can fold a trailing `*` / `&` into a
+            // C-style cast ambiguity (which collapses
+            // `sizeof(T) * 8` into `sizeof((T) * 8)` with an unfoldable
+            // operand at lower time).
+            if (inner.kind == NodeKind::NameRef) {
+                auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
+                rep->keyword_id = k->keyword_id;
+                rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+            }
         }
         // `sizeof <unary-operand>` without parens — `sizeof x`,
         // `sizeof *p`, etc. Only allowed for `sizeof`, not `alignof`

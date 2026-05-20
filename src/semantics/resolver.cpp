@@ -46,20 +46,51 @@ bool spell_canonical(const Node& n, std::string& out) {
             return true;
         }
         case NodeKind::BuiltinType: {
-            // Use the same names the instantiator's `spell_arg`
-            // emits so canonical strings line up across the two
-            // spellers (`vector<int>`, `Box<long>`, etc.).
-            switch (n.keyword_id) {
-                case KeywordId::Void:    out += "void";   return true;
-                case KeywordId::Bool:    out += "bool";   return true;
-                case KeywordId::Int:     out += "int";    return true;
-                case KeywordId::Char:    out += "char";   return true;
-                case KeywordId::Float:   out += "float";  return true;
-                case KeywordId::Double:  out += "double"; return true;
-                case KeywordId::Long:    out += "long";   return true;
-                case KeywordId::Short:   out += "short";  return true;
-                default: return false;
+            // Must match instantiate.cpp's `spell` so canonical names
+            // line up: `unsigned int` becomes `"unsigned int"`, not
+            // `"int"`. Dropping the modifier collapsed every signed/
+            // unsigned/long pair onto the same lookup key, making the
+            // resolver pick the first registered instance regardless
+            // of signedness — e.g. `numeric_limits<unsigned int>::digits`
+            // bound to `numeric_limits<int>`'s `digits = 31` instead
+            // of the unsigned spec's `32`.
+            auto kw_text = [](KeywordId k) -> std::string_view {
+                switch (k) {
+                    case KeywordId::Void:    return "void";
+                    case KeywordId::Bool:    return "bool";
+                    case KeywordId::Int:     return "int";
+                    case KeywordId::Char:    return "char";
+                    case KeywordId::Float:   return "float";
+                    case KeywordId::Double:  return "double";
+                    case KeywordId::Long:    return "long";
+                    case KeywordId::Short:   return "short";
+                    case KeywordId::Char8T:  return "char8_t";
+                    case KeywordId::Char16T: return "char16_t";
+                    case KeywordId::Char32T: return "char32_t";
+                    case KeywordId::WCharT:  return "wchar_t";
+                    default:                 return {};
+                }
+            };
+            const std::string_view base = kw_text(n.keyword_id);
+            if (base.empty()) return false;
+            const std::uint8_t m = n.type_modifiers;
+            if (m == 0) {
+                out.append(base.data(), base.size());
+                return true;
             }
+            bool first = true;
+            auto emit = [&](std::string_view s) {
+                if (!first) out += ' ';
+                out.append(s.data(), s.size());
+                first = false;
+            };
+            if (m & kTypeModUnsigned) emit("unsigned");
+            else if (m & kTypeModSigned) emit("signed");
+            if (m & kTypeModShort) emit("short");
+            if (m & kTypeModLongLong) emit("long long");
+            else if (m & kTypeModLong) emit("long");
+            emit(base);
+            return true;
         }
         case NodeKind::PointerType:
             if (n.children.empty()

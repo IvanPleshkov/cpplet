@@ -1,0 +1,25 @@
+// `std::numeric_limits<T>::digits` resolved through a function-template
+// parameter must pick the specialisation matching the requested T —
+// not the same-keyword/different-modifier neighbour. The signed-vs-
+// unsigned split is the canonical case: `numeric_limits<int>::digits`
+// is 31, `numeric_limits<unsigned int>::digits` is 32. Regression for
+// the resolver's QualifiedName canonical-spelling losing the
+// `type_modifiers` bit, which collapsed both lookups onto
+// `numeric_limits<int>` (whichever spec was registered first).
+
+#include <limits>
+
+template<class T>
+constexpr int digits_of() {
+    return std::numeric_limits<T>::digits;
+}
+
+int main() {
+    if (digits_of<int>() != 31) return 1;
+    if (digits_of<unsigned int>() != 32) return 2;
+    if (digits_of<short>() != 15) return 3;
+    if (digits_of<unsigned short>() != 16) return 4;
+    if (digits_of<long long>() != 63) return 5;
+    if (digits_of<unsigned long long>() != 64) return 6;
+    return 0;
+}

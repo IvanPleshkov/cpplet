@@ -18,8 +18,8 @@ code until the upstream compiler session lifts the limitation.
 | [CB-1](#cb-1--value-initialisation-of-a-primitive-via-a-using-alias) | ✅ ~~`T()` value-init for primitive through `using char_type = char;`~~ — landed | high |
 | [CB-2](#cb-2--c-style-cast-around-a-member-call-on-a-class-template-instance) | `(int)obj.method()` cast around member call | medium |
 | [CB-3](#cb-3--static-method-on-explicit-class-template-specialisation-via-include) | ✅ ~~`S<T>::method()` when `S<T>` is an explicit spec reached through `#include`~~ — landed (alias-routed forms; direct `std::char_traits<char>::*` already worked) | high |
-| [CB-4](#cb-4--numeric_limitstdigits-through-a-template-parameter-returns-the-primary-template-value) | `numeric_limits<T>::digits` from inside a template fn returns the primary's `0`, not the specialisation's value | high |
-| [CB-5](#cb-5--sizeoft-for-a-template-parameter-inside-a-function-body-is-unresolved) | `sizeof(T)` inside a template fn body → "type unresolved" | high |
+| [CB-4](#cb-4--numeric_limitstdigits-through-a-template-parameter-returns-the-primary-template-value) | ✅ ~~`numeric_limits<T>::digits` from inside a template fn returns the primary's `0`, not the specialisation's value~~ — landed | high |
+| [CB-5](#cb-5--sizeoft-for-a-template-parameter-inside-a-function-body-is-unresolved) | ✅ ~~`sizeof(T)` inside a template fn body → "type unresolved"~~ — landed (parser-side; `sizeof(T)` now claims the parens before `cast-unary-ambig`) | high |
 | [CB-6](#cb-6--t-1--1-loop-on-unsigned-template-parameter-hangs) | ✅ ~~`T(-1) >> 1` loop with unsigned template parameter hangs (sign-extension on the right shift?)~~ — landed | high |
 | [CB-7](#cb-7--free-function-template-called-with-an-explicit-template-argument) | ✅ ~~`f<T>(args)` — explicit template arg in a function call — never dispatches~~ — landed | **critical** |
 | [CB-8](#cb-8--forwarding-via-static_castt-loses-the-argument-value) | ✅ ~~`static_cast<T&&>(x)` in a forwarding template loses the actual value (returns 0)~~ — landed | **critical** |
@@ -31,6 +31,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-14](#cb-14--using-alias-to-template-instance-blocks-aliased-static-method-dispatch) | ✅ ~~`using T = std::char_traits<char>; T::length("hi")` fails ("call target unresolved") even though direct `std::char_traits<char>::length("hi")` works — type-alias-to-template-instance doesn't carry through to qualified static lookup~~ — landed (covered by [CB-3](#cb-3)'s path-based fallback in `alias_target_scope`) | medium |
 | [CB-15](#cb-15--tinteger-functional-conversion-inside-template-control-flow) | `T(1)` / `T(0)` inside a template fn's `if` / `while` condition: "unsupported statement kind". Body-position `T(literal)` works; condition-position fails | high |
 | [CB-16](#cb-16--wide-string-literals-l-not-supported-in-tree-interp) | `L"abc"` wide string literals: any access on the pointed-to data trips "unsupported statement kind". Blocks every `<string>`/`<string_view>`/`<format>` test of the `wchar_t` family | medium |
+| [CB-17](#cb-17--subscript-on-field-declared-via-using-alias-to-pointer-type) | `const_pointer data_; … data_[pos];` where `using const_pointer = const value_type*;` reports "subscript: base has no type" — alias-typed pointer field isn't peeled at subscript time | **critical** |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -164,6 +165,33 @@ the user actually has.
 
 ## CB-4 — `numeric_limits<T>::digits` through a template parameter returns the primary template value
 
+**Status: ✅ landed.** Root cause was in
+[`src/semantics/resolver.cpp`](../../src/semantics/resolver.cpp)'s
+`spell_canonical` for `BuiltinType`: it dropped the
+`type_modifiers` bitmask, so a `TemplateId` head
+`numeric_limits<unsigned int>` and `numeric_limits<int>` both spelled
+as `"numeric_limits<int>"`. The QualifiedName lookup against the
+namespace scope (where the instantiator registers each instance under
+its full canonical name — `instantiate.cpp`'s `spell` *does* honour
+the modifier bits) then collapsed onto whichever int-keyword instance
+the registry was holding first, and `::digits` resolved to the wrong
+specialisation's `static constexpr int`.
+
+Fix aligns `spell_canonical` with the instantiator's `spell`: emit
+`unsigned`/`signed`/`short`/`long`/`long long` ahead of the base
+keyword when the corresponding bit is set. Char-family extended
+types (`char8_t`, `char16_t`, `char32_t`, `wchar_t`) get their
+spellings too so the same trap can't bite for `numeric_limits<char32_t>`
+vs `numeric_limits<unsigned int>` lookups going forward.
+
+Pinned by
+[`tests/std/limits/digits_via_template_param.in`](../../tests/std/limits/digits_via_template_param.in)
+which checks the signed/unsigned int + signed/unsigned short +
+signed/unsigned long long pairs all resolve to their respective
+specialisations' values.
+
+**Repro (now passes):**
+
 ```cpp
 #include <limits>
 template<class T>
@@ -171,24 +199,43 @@ int width() {
     return std::numeric_limits<T>::digits;
 }
 int main() {
-    // numeric_limits<unsigned>::digits is 32 per <limits>, but the
-    // call below returns 0 — the primary template's default.
+    // numeric_limits<unsigned>::digits is 32 per <limits>; pre-fix
+    // this returned 31 (the int specialisation, picked up via the
+    // canonical-spelling collision).
     return width<unsigned>();
 }
 ```
 
-Direct access (`return std::numeric_limits<unsigned>::digits;`) returns
-32. The failure surfaces only when the access is template-dependent.
-
-**Blocks:** Every `<bit>` function (`countl_zero`, `bit_width`,
-`bit_ceil`, …) — the standard body needs the bit-width of `T` and the
-spec consistently uses `numeric_limits<T>::digits` to obtain it.
-
 ## CB-5 — `sizeof(T)` for a template parameter inside a function body is unresolved
+
+**Status: ✅ landed.** Parser-side fix in
+[`src/parser/rules/sizeof_expr.cpp`](../../src/parser/rules/sizeof_expr.cpp)
+plus a rule-order tweak in
+[`src/parser/spike_rules.cpp`](../../src/parser/spike_rules.cpp).
+
+Root cause: `sizeof(T) * 8` parsed as `sizeof( (T) * 8 )`. The
+`cast-unary-ambig` rule ran *before* `sizeof` in the priority list
+and matched `[ParenGroup{NameRef}, *, expr]` greedily, folding
+`(T) * 8` into an `Ambiguous { CastExpr, BinaryOp }`. `sizeof` then
+saw `sizeof <Ambiguous>` and consumed it as the unary-operand form,
+leaving the operand's type unresolved at lower time.
+
+Fix bumps the `sizeof` rule's priority *above* `cast-unary-ambig` and
+extends it to claim `sizeof(NameRef)` as a `SizeofExpr` over the inner
+NameRef — the standard reading regardless of whether the name denotes
+a type or a value. The trailing `*` / `&` then folds as a normal
+binary operator on the `SizeofExpr` result.
+
+Pinned by
+[`tests/unit/tree_interp/sizeof_template_param_times_lit.in`](../../tests/unit/tree_interp/sizeof_template_param_times_lit.in)
+(named-parameter form — the unnamed-parameter deduction caveat from
+CB-6 still applies).
+
+**Repro (now passes — returns 32):**
 
 ```cpp
 template<class T>
-constexpr int compute(T) noexcept {
+constexpr int compute(T x) noexcept {
     constexpr int width = sizeof(T) * 8;
     return width;
 }
@@ -197,17 +244,6 @@ int main() {
     return compute(v);
 }
 ```
-
-Tree-interp output:
-
-```
-cpplet: tree-interp: placeholder hit: sizeof: type unresolved (at 3:27)
-```
-
-Combined with [CB-4](#cb-4), this leaves **no way** to express the
-bit-width of `T` inside a template function — neither
-`numeric_limits<T>::digits` nor `sizeof(T) * CHAR_BIT` is usable. All of
-`<bit>` is blocked on this pair.
 
 ## CB-6 — `T(-1) >> 1` loop on unsigned template parameter hangs
 
@@ -248,11 +284,12 @@ int main() {
 ```
 
 The "compute bit width by shifting `-1`" idiom is now usable as a
-fallback for `<bit>` functions when [CB-4](#cb-4) / [CB-5](#cb-5) keep
-the `numeric_limits` / `sizeof(T)` paths blocked. **Caveat:** the
-repro requires the template's param to be named (`T x`, not `T)`) —
-unnamed-parameter function templates currently don't deduce; that's a
-separate parser / picker gap.
+fallback for `<bit>` functions. As of CB-4 ✅ and CB-5 ✅ the direct
+`numeric_limits<T>::digits` and `sizeof(T) * CHAR_BIT` paths also
+work, so the `-1`-shift idiom is no longer the only option.
+**Caveat:** the repro requires the template's param to be named
+(`T x`, not `T)`) — unnamed-parameter function templates currently
+don't deduce; that's a separate parser / picker gap.
 
 ## CB-7 — Free function template called with an explicit template argument
 
@@ -590,7 +627,9 @@ int main() {
 **High (blocks specific large surfaces):**
 - CB-1 ✅ landed
 - CB-3 — static-method on specialisation via `#include` → direct user-side `Traits::*` access
-- CB-4 + CB-5 + CB-6 — bit-width of `T` inside template → all of `<bit>`
+- CB-4 ✅ landed
+- CB-5 ✅ landed
+- CB-6 ✅ landed
 - CB-9 ✅ landed
 
 **Medium (idiomatic test-side, workaround via local var possible):**
@@ -601,15 +640,16 @@ int main() {
 | Header | Blocked by |
 |--------|-----------|
 | `<string_view>` | CB-1 (Traits::length body), CB-3 (direct Traits use) — see [string_view.md](string_view.md) |
-| `<bit>` | CB-4 + CB-5 + CB-6 (cannot express bit width of T) — see [bit.md](bit.md) |
+| `<bit>` | CB-4 ✅ + CB-5 ✅ + CB-6 ✅ — bit-width-of-T idiom fully unblocked; see [bit.md](bit.md) |
 | `<utility>` | CB-7 ✅, CB-8 ✅, CB-9 ✅; CB-10 still blocks `std::move` / `std::forward` based dispatch tests — see [utility.md](utility.md) |
 | `<memory>` (smart pointers) | CB-7 ✅; CB-10 blocks emplace / forward chains |
 | `<vector>::emplace_back` / `<vector>::push_back(T&&)` | CB-10 (move-overload pick after `std::move`) |
 | `<tuple>`, `<variant>`, `<array>` | CB-7 ✅ (`get<I>`) |
 
-After CB-10, the remaining work is CB-1 (unlocks `<string_view>`),
-CB-4/5/6 (unlocks `<bit>`), CB-3 (direct `char_traits` testing), CB-2
-(idiomatic cast-around-member-call test shapes).
+After CB-10, the remaining work is CB-3 (direct `char_traits`
+testing) and CB-2 (idiomatic cast-around-member-call test shapes);
+CB-1 ✅, CB-4 ✅, CB-5 ✅, CB-6 ✅ have all landed, so `<string_view>`
+and `<bit>` are unblocked on the compiler side.
 
 ## CB-13 — C-style cast to `unsigned char` in a comparison expression
 
@@ -720,3 +760,50 @@ subscript / iteration over the pointed-to data trips
 - `char_traits<wchar_t>::*` / `<char8_t>` / `<char16_t>` / `<char32_t>`
   behavioural tests that need string-literal inputs.
 - Any `<string>` / `<string_view>` test of the wide-char family.
+
+## CB-17 — Subscript on field declared via using-alias to pointer type
+
+```cpp
+template<class C>
+class V {
+public:
+    using value_type = C;
+    using const_pointer = const value_type*;
+private:
+    const_pointer data_;          // alias-typed pointer field
+public:
+    constexpr V(const C* s) : data_(s) {}
+    constexpr const C& op(unsigned long pos) const {
+        return data_[pos];        // "subscript: base has no type"
+    }
+};
+int main() {
+    V<char> v("hi");
+    return v.op(0);               // expected 'h' (104)
+}
+```
+
+Tree-interp output:
+
+```
+cpplet: tree-interp: placeholder hit: subscript: base has no type
+```
+
+Repro narrowed: if `data_` is declared with the **concrete** type
+`const C*`, the subscript works (returns 104). If declared with a
+`using` alias that resolves to `const C*`, the type-resolution at
+subscript time doesn't peel the alias and reports "base has no type".
+
+**Blocks:**
+
+- `basic_string_view::operator[]`, `::at`, `::front`, `::back` —
+  all read `data_[pos]` and `data_` is typed `const_pointer`.
+- Any std container that follows the `using pointer = …; pointer p_;`
+  pattern (which is **every** standard container per the
+  AllocatorAwareContainer requirements).
+- Effectively every read access in the std library that goes through
+  an alias-typed pointer field.
+
+This is on the critical path for `<string_view>`, `<string>`,
+`<vector>::operator[]`, `<array>::operator[]`, etc. After CB-1 / CB-3
+landed, this is the next gate for `<string_view>`-style use.

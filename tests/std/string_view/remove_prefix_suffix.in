@@ -1,0 +1,21 @@
+// `remove_prefix(n)` advances the data pointer by n and shrinks size by n.
+// `remove_suffix(n)` just shrinks size by n.
+
+#include <string_view>
+
+int main() {
+    std::string_view sv("hello", 5);
+    sv.remove_prefix(2);
+    if (sv.size() != 3) return 1;
+    const char* d = sv.data();
+    if (d[0] != 'l') return 2;
+    if (d[2] != 'o') return 3;
+
+    std::string_view sv2("hello", 5);
+    sv2.remove_suffix(2);
+    if (sv2.size() != 3) return 4;
+    const char* d2 = sv2.data();
+    if (d2[0] != 'h') return 5;
+    if (d2[2] != 'l') return 6;
+    return 0;
+}

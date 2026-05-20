@@ -105,6 +105,13 @@ std::vector<RulePtr> spike_rules() {
     // as single children rather than raw `Pattern + Ellipsis` pairs.
     rules.push_back(make_pack_expansion_rule());
 
+    // `sizeof` runs ahead of `cast-unary-ambig` so `sizeof(T) * 8`
+    // claims the `(T)` as the sizeof operand instead of letting
+    // `cast-unary-ambig` fold `(T) * 8` into a cast ambiguity (which
+    // would leave sizeof with an unresolved cast-typed operand at
+    // lower time). See [tests/std/limits/digits_via_template_param.in]
+    // and CB-5 for the regression context.
+    rules.push_back(make_sizeof_rule());
     // Cast/grouping shape rules. `cast-unary-ambig` MUST precede
     // `paren-expr` and `unary-prefix`: otherwise one of them
     // unilaterally commits to a single interpretation of `(a) * b`,
@@ -193,10 +200,9 @@ std::vector<RulePtr> spike_rules() {
     // alongside the unary cluster.
     rules.push_back(make_new_expr_rule());
     rules.push_back(make_delete_expr_rule());
-    // `sizeof` consumes the keyword + a paren wrapper; runs after
-    // paren-expr so the inner has already been lifted when it's an
-    // expression.
-    rules.push_back(make_sizeof_rule());
+    // `sizeof` is registered at higher priority above (ahead of
+    // `cast-unary-ambig`) so it can claim `sizeof(NameRef)` before a
+    // trailing `*` / `&` gets pulled into a C-style cast ambiguity.
     // `^^operand` is registered at higher priority above (before
     // `template-id-typed`) so splicer formation reaches
     // `template-id-typed` before it scans.

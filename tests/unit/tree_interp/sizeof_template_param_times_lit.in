@@ -1,0 +1,24 @@
+// `sizeof(T) * 8` for a template parameter `T` inside a function-
+// template body must compute `(sizeof T) * 8`, not be mis-parsed as
+// `sizeof((T) * 8)` — the C-style cast ambiguity (`(T) *operand`)
+// would otherwise swallow the `* 8`, leaving sizeof with an
+// unresolvable cast-typed operand at lower time. Pinned because every
+// `<bit>` function (`countl_zero`, `bit_width`, …) routes through the
+// `sizeof(T) * CHAR_BIT` idiom for the parameter's bit width when
+// `numeric_limits<T>::digits` isn't available.
+
+// The deduced parameter is named (`T x`) because cpplet's deduction
+// path currently requires named function-template parameters; see the
+// caveat under CB-6 in plan/std/compiler-blockers.md.
+template<class T>
+constexpr int width_bits(T x) noexcept {
+    return sizeof(T) * 8;
+}
+
+int main() {
+    unsigned int u = 0;
+    if (width_bits(u) != 32) return 1;
+    char c = 0;
+    if (width_bits(c) != 8) return 2;
+    return 0;
+}

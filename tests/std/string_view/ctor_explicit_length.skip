@@ -1,1 +1,0 @@
-Member calls on `std::string_view` instances ("member-call on non-class type" — class-template instance member dispatch gap). Tracked alongside the string_view blockers in plan/std/compiler-blockers.md / plan/std/bugs.md "A. Class object support in tree-interp".

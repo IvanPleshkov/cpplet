@@ -5473,6 +5473,20 @@ private:
                         && (type_decl_of(op)->kind == DeclKind::Type
                              || type_decl_of(op)->kind == DeclKind::TypeAlias)) {
                         operand_type = lower_type(op);
+                    } else if (op.kind == NodeKind::BuiltinType
+                               || op.kind == NodeKind::TemplateId
+                               || op.kind == NodeKind::PointerType
+                               || op.kind == NodeKind::ReferenceType
+                               || op.kind == NodeKind::ArrayType
+                               || op.kind == NodeKind::QualifiedType) {
+                        // Post-substitution sizeof shape: `sizeof(T)`
+                        // inside a template body parses as
+                        // `SizeofExpr(NameRef T)`, then substitute
+                        // rewrites the NameRef into the bound type's
+                        // AST — BuiltinType, TemplateId, etc. The
+                        // operand is a type, not an expression, so
+                        // route through `lower_type` directly.
+                        operand_type = lower_type(op);
                     } else {
                         IrNodePtr operand_ir = lower_expr(op);
                         if (operand_ir) operand_type = operand_ir->type;
