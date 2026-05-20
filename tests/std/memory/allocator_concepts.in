@@ -1,28 +1,29 @@
-// Pin the answers of our internal allocator member-detection
-// concepts against `std::allocator<int>`. These are the concepts
-// the `allocator_traits<Alloc>::*` body dispatches on via
-// `if constexpr`. We only pin the positive-side here; negative-
-// side cases are recorded in plan/std/memory.md as cpplet
-// limitations:
+// Pin both positive- and negative-side answers of the internal
+// allocator member-detection concepts against `std::allocator<int>`.
+// These are the concepts the `allocator_traits<Alloc>::*` body
+// dispatches on via `if constexpr`:
 //
-//   - cpplet's `requires { a.X(args...); }` evaluator does not
-//     arity-check `args`. `__has_allocate_hint<allocator<int>>`
-//     is therefore TRUE even though `allocator<int>::allocate`
-//     takes one argument.
-//   - The same evaluator name-looks-up `X` rather than doing
-//     class-member lookup on `decltype(a)`. As soon as another
-//     class in the TU has a method named `X`, the concept fires
-//     positive regardless of `a`. Pulling `<memory_resource>`
-//     (transitively, via `<string>` / `<iostream>`) injects
-//     `select_on_container_copy_construction` and `max_size`,
-//     so `__has_socc` / `__has_max_size` flip to TRUE here
-//     even though `allocator<int>` has neither.
+//   - `__has_allocate_at_least` (TRUE)  — allocator exposes it
+//   - `__has_allocate_hint`     (FALSE) — allocator has `allocate(n)`
+//                                          (1-arg); concept asks
+//                                          about `allocate(n, hint)`
+//                                          (2-arg). Arity-checked.
+//   - `__has_max_size`          (FALSE) — no `max_size` member.
+//                                          Class-member lookup
+//                                          (not global name lookup),
+//                                          so `polymorphic_allocator`'s
+//                                          `max_size` reachable via
+//                                          `<memory_resource>` ←
+//                                          `<string>` ← `<iostream>`
+//                                          doesn't pollute the
+//                                          result.
+//   - `__has_socc`              (FALSE) — same shape as `__has_max_size`.
 //
-// As a result the traits' negative-side fallbacks
-// (`numeric_limits::max() / sizeof(T)` for `max_size`, `return
-// rhs` for `select_on_container_copy_construction`) are
-// currently dead code in this TU. They re-engage in TUs that
-// don't reach `<memory_resource>`.
+// `<iostream>` is included here on purpose: it transitively pulls
+// `<memory_resource>` through `<string>`, which used to flip the
+// FALSE-side concepts to TRUE in cpplet's earlier name-lookup-based
+// `requires` evaluator. The static_asserts below regression-pin
+// the fixed shape.
 
 #include <iostream>
 #include <memory>
@@ -30,14 +31,27 @@
 // Positive: method exists with matching arity.
 static_assert(std::__detail::__has_allocate_at_least<std::allocator<int>>);
 
-// Hand-rolled member-detection concept against the same
-// allocator — exercises cpplet's `requires { … }` end-to-end at
-// static-assert time, on a `std::`-namespaced template instance.
+// Negatives. Written as `== false` rather than `!concept` because
+// `<iostream>` brings `operator!(const __istream&)` into scope, and
+// while cpplet's overload resolution now reliably picks the builtin
+// `!` for `bool` operands, the `== false` form is symmetric with
+// the positive case and self-documenting.
+static_assert(std::__detail::__has_allocate_hint<std::allocator<int>> == false);
+static_assert(std::__detail::__has_max_size<std::allocator<int>>      == false);
+static_assert(std::__detail::__has_socc<std::allocator<int>>          == false);
+
+// Hand-rolled member-detection concept against the same allocator —
+// exercises cpplet's `requires { … }` end-to-end at static-assert
+// time, on a `std::`-namespaced template instance.
 template<class A>
 concept user_has_allocate_at_least =
     requires(A& a, unsigned long n) { a.allocate_at_least(n); };
 
 static_assert(user_has_allocate_at_least<std::allocator<int>>);
+
+// Plain struct that has no `allocate_at_least` — must be FALSE.
+struct NoAAL {};
+static_assert(user_has_allocate_at_least<NoAAL> == false);
 
 int main() {
     std::cout << "ok\n";

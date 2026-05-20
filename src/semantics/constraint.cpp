@@ -16,6 +16,102 @@
 
 namespace {
 
+// Chase a class Declaration to one that carries a body scope.
+// Forward declarations (`template<class T> class allocator;` in
+// `<iosfwd>`) land in the same `by_name` bucket as the definition
+// but have `introduced_scope == nullptr`. The resolver may pin a
+// `NameRef` to either, and any check that reads `introduced_scope`
+// must hop to the definition before walking members — otherwise
+// concept body-introspection (member-lookup, etc.) defaults to the
+// permissive "no scope, fall through" branch and reports the wrong
+// satisfaction value.
+const Declaration* canonical_class_decl(const Declaration* d) {
+    if (!d) return nullptr;
+    if (d->introduced_scope) return d;
+    if (!d->owning_scope) return d;
+    if (const auto* bucket = d->owning_scope->find_direct(d->name)) {
+        for (Declaration* other : *bucket) {
+            if (other == d) continue;
+            if (other->kind == d->kind && other->introduced_scope) {
+                return other;
+            }
+        }
+    }
+    return d;
+}
+
+// Resolve a type-shape node (the substituted receiver type after
+// `peel_ref_cv` + the TemplateId / pointer peels) to its class
+// Declaration. Walks every reachable shape:
+//   - `NameRef`                              → resolved_decl or lookup
+//   - `TemplateId(NameRef, …)`               → NameRef's resolved_decl
+//   - `QualifiedName(NS, …, NameRef)`        → trailing leaf's pin
+//   - `QualifiedName(NS, …, TemplateId(NR))` → leaf-Template's NR pin
+// Without the last shape, fully-qualified `std::allocator<int>`
+// receivers in a concept body slipped past the member-lookup gate
+// because `QualifiedName.children.back()->resolved_decl` returns
+// null for a trailing `TemplateId` (the resolver pins the inner
+// `NameRef`, not the TemplateId wrapper).
+const Declaration* resolve_class_decl_for_concept(const Node& base,
+                                                    SymbolTable& st,
+                                                    const Scope* eval_scope) {
+    const Declaration* cls = base.resolved_decl;
+    if (!cls && base.kind == NodeKind::TemplateId
+        && !base.children.empty() && base.children[0]) {
+        cls = base.children[0]->resolved_decl;
+    }
+    if (!cls && base.kind == NodeKind::QualifiedName
+        && !base.children.empty() && base.children.back()) {
+        const Node& leaf = *base.children.back();
+        cls = leaf.resolved_decl;
+        if (!cls && leaf.kind == NodeKind::TemplateId
+            && !leaf.children.empty() && leaf.children[0]) {
+            cls = leaf.children[0]->resolved_decl;
+        }
+    }
+    if (!cls && eval_scope) {
+        std::vector<std::string_view> path;
+        auto add_leaf_name = [&](const Node& n) {
+            if (n.kind == NodeKind::NameRef) {
+                path.push_back(n.text);
+            } else if (n.kind == NodeKind::TemplateId
+                       && !n.children.empty()
+                       && n.children[0]->kind == NodeKind::NameRef) {
+                path.push_back(n.children[0]->text);
+            }
+        };
+        if (base.kind == NodeKind::NameRef) {
+            path.push_back(base.text);
+        } else if (base.kind == NodeKind::TemplateId
+                   && !base.children.empty()
+                   && base.children[0]->kind == NodeKind::NameRef) {
+            path.push_back(base.children[0]->text);
+        } else if (base.kind == NodeKind::QualifiedName) {
+            for (const auto& c : base.children) {
+                if (c) add_leaf_name(*c);
+            }
+        }
+        if (!path.empty()) {
+            LookupRequest req;
+            req.path = std::move(path);
+            req.from_scope = const_cast<Scope*>(eval_scope);
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (res.found_any() && !res.is_ambiguous
+                && res.candidates.size() == 1) {
+                cls = res.candidates.front();
+            } else if (res.found_any()) {
+                // Multiple candidates (forward decl + definition);
+                // canonical_class_decl will pick the one with a body.
+                for (const Declaration* d : res.candidates) {
+                    if (d->kind == DeclKind::Type) { cls = d; break; }
+                }
+            }
+        }
+    }
+    return canonical_class_decl(cls);
+}
+
 // Structural equality on AST subtrees. Compares the kind plus all
 // payload fields that matter for atomic constraints (text for
 // NameRefs, keyword / punct identifiers, integer values), then
@@ -615,25 +711,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                     if (base
                         && (base->kind == NodeKind::NameRef
                              || base->kind == NodeKind::QualifiedName)) {
-                        const Declaration* cls = base->resolved_decl;
-                        if (!cls
-                            && base->kind == NodeKind::QualifiedName
-                            && !base->children.empty()
-                            && base->children.back()) {
-                            cls = base->children.back()->resolved_decl;
-                        }
-                        if (!cls && base->kind == NodeKind::NameRef
-                            && eval_scope) {
-                            LookupRequest req;
-                            req.path = {base->text};
-                            req.from_scope = const_cast<Scope*>(eval_scope);
-                            req.kind = LookupKind::Ordinary;
-                            LookupResult res = lookup(st, req);
-                            if (res.found_any() && !res.is_ambiguous
-                                && res.candidates.size() == 1) {
-                                cls = res.candidates.front();
-                            }
-                        }
+                        const Declaration* cls =
+                            resolve_class_decl_for_concept(*base, st, eval_scope);
                         if (cls && cls->kind == DeclKind::Type
                             && cls->introduced_scope) {
                             // For class templates the
@@ -658,6 +737,104 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 member_scope->find_direct(nm);
                             if (!hit || hit->empty()) return false;
                         }
+                    }
+                }
+            }
+        }
+        // `recv.method(args...)` member-call shape — verify some
+        // overload of `method` matches the call's arg count. Without
+        // this, a `requires { a.allocate(n, hint); }` clause matching
+        // a class that only has a 1-arg `allocate(n)` fires positive
+        // because the bare member-name check below only confirms the
+        // name exists. Arity is the cheapest signal that
+        // distinguishes member-detection probes by signature shape.
+        if (e.kind == NodeKind::CallExpr
+            && e.children.size() == 2
+            && e.children[0]
+            && e.children[0]->kind == NodeKind::MemberAccess
+            && e.children[0]->children.size() == 2
+            && e.children[0]->children[1]
+            && e.children[0]->children[1]->kind == NodeKind::NameRef
+            && e.children[1]
+            && e.children[1]->kind == NodeKind::ArgList) {
+            const Node& mem = *e.children[0];
+            const Node& method_ref = *mem.children[1];
+            NodePtr recv_ty =
+                infer_type(*mem.children[0], st, eval_scope);
+            if (!recv_ty
+                && mem.children[0]->kind == NodeKind::NamedCast
+                && !mem.children[0]->children.empty()
+                && mem.children[0]->children[0]) {
+                recv_ty = deep_copy(*mem.children[0]->children[0]);
+            }
+            if (recv_ty) {
+                const Node* base = peel_ref_cv(recv_ty.get());
+                if (mem.punct_id == PunctuatorId::Arrow
+                    && base && base->kind == NodeKind::PointerType
+                    && !base->children.empty()) {
+                    base = peel_ref_cv(base->children[0].get());
+                }
+                if (base && base->kind == NodeKind::TemplateId
+                    && !base->children.empty()
+                    && base->children[0]) {
+                    base = base->children[0].get();
+                }
+                if (base
+                    && (base->kind == NodeKind::NameRef
+                         || base->kind == NodeKind::QualifiedName)) {
+                    const Declaration* cls =
+                        resolve_class_decl_for_concept(*base, st, eval_scope);
+                    if (cls && cls->kind == DeclKind::Type
+                        && cls->introduced_scope) {
+                        const Scope* member_scope = cls->introduced_scope;
+                        if (member_scope->kind
+                                == ScopeKind::TemplateParams) {
+                            for (Scope* c : member_scope->children) {
+                                if (c && c->kind == ScopeKind::Class) {
+                                    member_scope = c;
+                                    break;
+                                }
+                            }
+                        }
+                        const auto* hit =
+                            member_scope->find_direct(method_ref.text);
+                        if (!hit || hit->empty()) return false;
+                        const int n_args =
+                            static_cast<int>(e.children[1]->children.size());
+                        bool any_match = false;
+                        for (const Declaration* d : *hit) {
+                            if (d->kind != DeclKind::Function) continue;
+                            if (!d->ast_node) continue;
+                            const Node& fn = *d->ast_node;
+                            if (fn.kind != NodeKind::FuncDef
+                                && fn.kind != NodeKind::FuncDecl) continue;
+                            if (fn.children.size() < 3) continue;
+                            const Node& pl = *fn.children[2];
+                            if (pl.kind != NodeKind::ParamList) continue;
+                            int pc = 0;
+                            int pc_min = 0;
+                            bool variadic = false;
+                            for (const auto& p : pl.children) {
+                                if (!p) continue;
+                                if (p->kind == NodeKind::ParamDecl) {
+                                    if (p->is_pack) variadic = true;
+                                    ++pc;
+                                    const bool has_default =
+                                        p->children.size() >= 3;
+                                    if (!has_default) pc_min = pc;
+                                }
+                            }
+                            if (variadic) {
+                                if (n_args >= pc - 1) {
+                                    any_match = true;
+                                    break;
+                                }
+                            } else if (n_args >= pc_min && n_args <= pc) {
+                                any_match = true;
+                                break;
+                            }
+                        }
+                        if (!any_match) return false;
                     }
                 }
             }
@@ -722,28 +899,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && base->kind != NodeKind::QualifiedName) {
                 return true;
             }
-            // Resolve the type name to its class Declaration via
-            // its pinned `resolved_decl` (set by
-            // `mark_dependent_names`) or, failing that, by an
-            // ordinary lookup from the enclosing scope.
-            const Declaration* cls = base->resolved_decl;
-            if (!cls
-                && base->kind == NodeKind::QualifiedName
-                && !base->children.empty()
-                && base->children.back()) {
-                cls = base->children.back()->resolved_decl;
-            }
-            if (!cls && base->kind == NodeKind::NameRef && eval_scope) {
-                LookupRequest req;
-                req.path = {base->text};
-                req.from_scope = const_cast<Scope*>(eval_scope);
-                req.kind = LookupKind::Ordinary;
-                LookupResult res = lookup(st, req);
-                if (res.found_any() && !res.is_ambiguous
-                    && res.candidates.size() == 1) {
-                    cls = res.candidates.front();
-                }
-            }
+            // Resolve the type name to its class Declaration. Pinned
+            // `resolved_decl` slots / ordinary lookup / TemplateId
+            // peeling / forward-decl-to-definition chase all sit
+            // inside `resolve_class_decl_for_concept` so the three
+            // member-existence call sites below stay in sync.
+            const Declaration* cls =
+                resolve_class_decl_for_concept(*base, st, eval_scope);
             if (!cls || cls->kind != DeclKind::Type
                 || !cls->introduced_scope) {
                 return true;
@@ -820,25 +982,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                         && (base->kind == NodeKind::NameRef
                              || base->kind == NodeKind::QualifiedName)
                         && leaf && !leaf->text.empty()) {
-                        const Declaration* cls = base->resolved_decl;
-                        if (!cls
-                            && base->kind == NodeKind::QualifiedName
-                            && !base->children.empty()
-                            && base->children.back()) {
-                            cls = base->children.back()->resolved_decl;
-                        }
-                        if (!cls && base->kind == NodeKind::NameRef
-                            && eval_scope) {
-                            LookupRequest req;
-                            req.path = {base->text};
-                            req.from_scope = const_cast<Scope*>(eval_scope);
-                            req.kind = LookupKind::Ordinary;
-                            LookupResult res = lookup(st, req);
-                            if (res.found_any() && !res.is_ambiguous
-                                && res.candidates.size() == 1) {
-                                cls = res.candidates.front();
-                            }
-                        }
+                        const Declaration* cls =
+                            resolve_class_decl_for_concept(*base, st, eval_scope);
                         if (cls && cls->kind == DeclKind::Type
                             && cls->introduced_scope) {
                             const Scope* member_scope =
