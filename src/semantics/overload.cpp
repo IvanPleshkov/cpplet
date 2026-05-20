@@ -933,8 +933,19 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             if (t.kind != NodeKind::TemplateId) return nullptr;
             if (t.children.size() < 2) return nullptr;
             const Node& head = *t.children[0];
-            if (head.kind != NodeKind::NameRef) return nullptr;
-            const Declaration* d = head.resolved_decl;
+            // Accept both `NameRef alias_template` and
+            // `QualifiedName ns::alias_template` heads — the
+            // resolved_decl pin lives on the leaf NameRef in the
+            // QualifiedName case.
+            const Declaration* d = nullptr;
+            if (head.kind == NodeKind::NameRef) {
+                d = head.resolved_decl;
+            } else if (head.kind == NodeKind::QualifiedName
+                       && !head.children.empty()
+                       && head.children.back()) {
+                d = head.resolved_decl;
+                if (!d) d = head.children.back()->resolved_decl;
+            }
             if (!d || !d->ast_node) return nullptr;
             if (d->ast_node->kind != NodeKind::UsingAliasDecl) return nullptr;
             if (!d->template_decl_node) return nullptr;
@@ -1193,9 +1204,31 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 ? 0
                 : kSubRefBindInvalid;
         }
-        return conversion_rank(arg_type, *p.children[0],
-                                st, scope, param_scope, allow_udc)
-                + penalty;
+        int inner = conversion_rank(arg_type, *p.children[0],
+                                     st, scope, param_scope, allow_udc);
+        // CB-11 tiebreaker: when the inner comparison fell back to
+        // `kRankConversion` (the alias-template-TemplateId fallback
+        // — the opaque-type case where we can't tell if `arg` and
+        // `pointee` would actually match), charge a 1-tick extra
+        // on `const T&` binding a non-lvalue. Without this, both
+        // `f(const T&)` and `f(T&&)` tie at the fallback rank for
+        // `f(my_move(x))`-style calls (alias-wrapped xvalue
+        // return) and source order silently picks `f(const T&)`.
+        // The standard preference is `f(T&&)` for an xvalue per
+        // [over.ics.rank]/3.3.
+        //
+        // Confined to the fallback case so concrete-typed overload
+        // pairs (e.g. `operator==(weak_ordering, weak_ordering) =
+        // default` vs anything in the same scope) keep their
+        // existing ranks — wider const-lref penalty broke the
+        // iostream / std-array tests by promoting body-less synth
+        // operators over body-having `const T&` overloads.
+        if (inner == kRankConversion
+            && param_const_lvalue_ref
+            && !arg_is_lvalue) {
+            inner += 1;
+        }
+        return inner + penalty;
     }
     // Peel a single ReferenceType wrapper off the arg side too. With M4
     // structured-binding reference semantics, a `auto& [a, b] = arr;`

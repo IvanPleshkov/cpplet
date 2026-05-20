@@ -1,1 +1,0 @@
-CB-3 — `std::char_traits<char>::length(...)` static call via explicit class-template specialisation reached through `#include` doesn't dispatch in tree-interp. Once the call routes, CB-1 may surface inside the body (`char_type()` value-init). See plan/std/compiler-blockers.md.

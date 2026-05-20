@@ -1,0 +1,13 @@
+// `std::has_single_bit(x)` — true iff x is a power of two.
+#include <bit>
+int main() {
+    unsigned int z = 0u, a = 1u, b = 2u, c = 3u, d = 4u, msb = 0x80000000u, all = 0xFFFFFFFFu;
+    if (std::has_single_bit(z)) return 1;
+    if (!std::has_single_bit(a)) return 2;
+    if (!std::has_single_bit(b)) return 3;
+    if (std::has_single_bit(c)) return 4;
+    if (!std::has_single_bit(d)) return 5;
+    if (!std::has_single_bit(msb)) return 6;
+    if (std::has_single_bit(all)) return 7;
+    return 0;
+}

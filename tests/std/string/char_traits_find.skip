@@ -1,1 +1,1 @@
-CB-3 — `std::char_traits<char>::find(...)` static call via explicit specialisation through `#include` doesn't dispatch. See plan/std/compiler-blockers.md#cb-3.
+CB-13 — `char_traits<char>::find` body uses `eq(s[i], a)`, which uses `(unsigned char)c1 == (unsigned char)c2`. See plan/std/compiler-blockers.md#cb-13.

@@ -57,6 +57,12 @@ bool spell_type_canonical(const Node& n, std::string& out) {
     }
 }
 
+// Forward decl — `alias_target_scope` falls back to walk_chain when
+// the resolver didn't pin the alias body's class-template head.
+const std::vector<Declaration*>* walk_chain(const Scope* from,
+                                             std::string_view name,
+                                             bool& ambiguous_out);
+
 // Chase a Declaration that names a type-alias (`using T = …;` or
 // `typedef … T;`) to the underlying class Declaration's
 // `introduced_scope`. Aliases have `introduced_scope == nullptr`
@@ -106,6 +112,84 @@ Scope* alias_target_scope(const Declaration* d) {
         if (!tgt_decl && head.kind == NodeKind::QualifiedName
             && !head.children.empty() && head.children.back()) {
             tgt_decl = pinned(*head.children.back());
+        }
+        // Fallback: when the resolver didn't pin the head (multi-
+        // candidate primary-plus-specs in std headers leave the
+        // QualifiedName head's leaf NameRef unbound), walk the
+        // alias's own owning_scope chain to find the template.
+        // Required so `using T = std::char_traits<char>;
+        // T::length(...)` can find the `char_traits` template
+        // through `std::` without a pre-pinned hit on the alias
+        // body.
+        if (!tgt_decl && d->owning_scope) {
+            // Build the head's path. QualifiedName carries the full
+            // chain (`std`, `char_traits`); NameRef gives the bare
+            // leaf.
+            std::vector<std::string_view> path;
+            if (head.kind == NodeKind::QualifiedName) {
+                for (const auto& c : head.children) {
+                    if (!c || c->kind != NodeKind::NameRef) {
+                        path.clear();
+                        break;
+                    }
+                    path.push_back(c->text);
+                }
+            } else if (head.kind == NodeKind::NameRef) {
+                path.push_back(head.text);
+            }
+            // Multi-component lookup: walk_chain to find the first
+            // component (typically a namespace), then step into each
+            // subsequent scope via `find_direct`.
+            if (!path.empty()) {
+                bool ambiguous_dummy = false;
+                const Scope* cur_scope = nullptr;
+                const auto* first = walk_chain(
+                    d->owning_scope, path[0], ambiguous_dummy);
+                if (first) {
+                    for (const Declaration* cand : *first) {
+                        if (!cand) continue;
+                        Scope* cs = cand->introduced_scope;
+                        if (!cs && (cand->kind == DeclKind::Type
+                                     || cand->kind == DeclKind::TypeAlias)) {
+                            // Skip non-scope-bearing first matches —
+                            // they can't continue the chain.
+                            continue;
+                        }
+                        if (path.size() == 1) {
+                            if (cand->kind == DeclKind::Type
+                                && cand->is_template) {
+                                tgt_decl = cand;
+                                break;
+                            }
+                            continue;
+                        }
+                        cur_scope = cs;
+                        if (cur_scope) break;
+                    }
+                }
+                for (std::size_t i = 1;
+                     i < path.size() && cur_scope && !tgt_decl; ++i) {
+                    const auto* hit = cur_scope->find_direct(path[i]);
+                    if (!hit) break;
+                    const Scope* next = nullptr;
+                    for (const Declaration* cand : *hit) {
+                        if (!cand) continue;
+                        if (i + 1 == path.size()) {
+                            if (cand->kind == DeclKind::Type
+                                && cand->is_template) {
+                                tgt_decl = cand;
+                                break;
+                            }
+                            continue;
+                        }
+                        if (cand->introduced_scope) {
+                            next = cand->introduced_scope;
+                            break;
+                        }
+                    }
+                    cur_scope = next;
+                }
+            }
         }
     }
     if (!tgt_decl) return nullptr;

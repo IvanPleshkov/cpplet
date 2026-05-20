@@ -1,0 +1,9 @@
+// `std::byteswap(x)` reverses the order of bytes in `x`.
+#include <bit>
+int main() {
+    unsigned int big = 0x12345678u, zero = 0u, ff = 0xFFu;
+    if (std::byteswap(big) != 0x78563412u) return 1;
+    if (std::byteswap(zero) != 0u) return 2;
+    if (std::byteswap(ff) != 0xFF000000u) return 3;
+    return 0;
+}

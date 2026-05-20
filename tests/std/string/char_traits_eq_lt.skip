@@ -1,1 +1,0 @@
-CB-3 — `T::eq` / `T::lt` are static calls on the explicit `char_traits<char>` specialisation reached through `#include <string>`; tree-interp can't dispatch them. See plan/std/compiler-blockers.md#cb-3.

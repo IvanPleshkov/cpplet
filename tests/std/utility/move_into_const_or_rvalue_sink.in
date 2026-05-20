@@ -1,0 +1,22 @@
+// `std::move(x)` must drive xvalue category through to the picker even
+// when the call site has a `const T&` competitor — this is the
+// canonical "move into a container's push_back / emplace / ctor"
+// shape, where the picker has to prefer `T&&` over `const T&` so the
+// move overload wins.
+
+#include <utility>
+
+int observe(const int&) { return 2; }
+int observe(int&&)      { return 3; }
+
+int main() {
+    int a = 7;
+    // Bare lvalue → only `const int&` viable → 2.
+    if (observe(a) != 2) return 1;
+    // `std::move(a)` → xvalue → `int&&` wins → 3.
+    if (observe(std::move(a)) != 3) return 2;
+    // Prvalue → `int&&` wins directly → 3.
+    if (observe(42) != 3) return 3;
+    if (observe(std::move(42)) != 3) return 4;
+    return 0;
+}

@@ -6,17 +6,15 @@
 #include <string>
 
 int main() {
-    using T = std::char_traits<wchar_t>;
+    if (std::char_traits<wchar_t>::length(L"") != 0) return 1;
+    if (std::char_traits<wchar_t>::length(L"abc") != 3) return 2;
 
-    if (T::length(L"") != 0) return 1;
-    if (T::length(L"abc") != 3) return 2;
-
-    if (T::compare(L"xyz", L"xyz", 3) != 0) return 3;
-    if (T::compare(L"xyz", L"xy0", 3) <= 0) return 4;  // 'z' > '0'
+    if (std::char_traits<wchar_t>::compare(L"xyz", L"xyz", 3) != 0) return 3;
+    if (std::char_traits<wchar_t>::compare(L"xyz", L"xy0", 3) <= 0) return 4;
 
     const wchar_t* s = L"world";
-    if (T::find(s, 5, L'r') != s + 2) return 5;
-    if (T::find(s, 5, L'q') != nullptr) return 6;
+    if (std::char_traits<wchar_t>::find(s, 5, L'r') != s + 2) return 5;
+    if (std::char_traits<wchar_t>::find(s, 5, L'q') != nullptr) return 6;
 
     return 0;
 }

@@ -1,0 +1,11 @@
+// `std::countr_one(x)` returns the number of consecutive 1-bits in
+// `x`, starting from the LSB.
+#include <bit>
+int main() {
+    unsigned int zero = 0u, one = 1u, lo3 = 7u, all = 0xFFFFFFFFu;
+    if (std::countr_one(zero) != 0) return 1;
+    if (std::countr_one(one) != 1) return 2;
+    if (std::countr_one(lo3) != 3) return 3;
+    if (std::countr_one(all) != 32) return 4;
+    return 0;
+}

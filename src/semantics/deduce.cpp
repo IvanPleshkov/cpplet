@@ -1047,6 +1047,39 @@ bool deduce_pattern(const Node& pattern,
         return true;
     }
 
+    // Alias-template TemplateId pattern: `remove_reference_t<T>&`
+    // and friends. cpplet doesn't materialise the underlying
+    // class instance (`remove_reference<int>`) eagerly, so we
+    // can't resolve `typename ::type` at deduce time — but we
+    // also can't reject the candidate: that would make every
+    // `std::forward<T>(x)` / `my_forward<T>(x)` call dispatch
+    // fail at the picker. Accept the pattern as a wildcard
+    // match here; downstream `rank_template_candidate` runs
+    // `conversion_rank` against the substituted pattern, which
+    // already has the alias-template peel + fallback that
+    // landed for CB-10 / CB-11. The post-deduction rank step is
+    // the one that actually ranks the candidates.
+    if (pattern.kind == NodeKind::TemplateId
+        && pattern.children.size() >= 2
+        && pattern.children[0]) {
+        const Node& head = *pattern.children[0];
+        const Declaration* head_decl = nullptr;
+        if (head.kind == NodeKind::NameRef) {
+            head_decl = head.resolved_decl;
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty()
+                   && head.children.back()) {
+            head_decl = head.resolved_decl;
+            if (!head_decl) {
+                head_decl = head.children.back()->resolved_decl;
+            }
+        }
+        if (head_decl && head_decl->ast_node
+            && head_decl->ast_node->kind == NodeKind::UsingAliasDecl
+            && head_decl->template_decl_node) {
+            return true;
+        }
+    }
     // Pattern is a non-template type — match must be structural.
     return types_equal(pattern, arg);
 }

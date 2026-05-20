@@ -5,21 +5,20 @@
 #include <string>
 
 int main() {
-    using T = std::char_traits<char>;
     const char* s = "world";
 
-    const char* p = T::find(s, 5, 'r');
+    const char* p = std::char_traits<char>::find(s, 5, 'r');
     if (p != s + 2) return 1;
 
-    const char* q = T::find(s, 5, 'z');
+    const char* q = std::char_traits<char>::find(s, 5, 'z');
     if (q != nullptr) return 2;
 
     // Bound respects the requested length, even if `ch` would appear later.
-    const char* r = T::find(s, 2, 'r');   // 'r' is at index 2, not in [0,2)
+    const char* r = std::char_traits<char>::find(s, 2, 'r');
     if (r != nullptr) return 3;
 
     // Searching an empty range yields nullptr regardless of `ch`.
-    const char* empty = T::find(s, 0, 'w');
+    const char* empty = std::char_traits<char>::find(s, 0, 'w');
     if (empty != nullptr) return 4;
 
     return 0;

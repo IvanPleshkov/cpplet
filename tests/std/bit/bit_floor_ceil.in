@@ -1,0 +1,19 @@
+// `bit_floor(x)` — largest power of 2 ≤ x.
+// `bit_ceil(x)` — smallest power of 2 ≥ x.
+#include <bit>
+int main() {
+    unsigned int z = 0u, a = 1u, b = 2u, c = 3u, ten = 10u, dd = 255u, ee = 256u;
+    if (std::bit_floor(z) != 0u) return 1;
+    if (std::bit_floor(a) != 1u) return 2;
+    if (std::bit_floor(b) != 2u) return 3;
+    if (std::bit_floor(c) != 2u) return 4;
+    if (std::bit_floor(ten) != 8u) return 5;
+    if (std::bit_floor(dd) != 128u) return 6;
+    if (std::bit_ceil(z) != 1u) return 7;
+    if (std::bit_ceil(a) != 1u) return 8;
+    if (std::bit_ceil(b) != 2u) return 9;
+    if (std::bit_ceil(c) != 4u) return 10;
+    if (std::bit_ceil(ten) != 16u) return 11;
+    if (std::bit_ceil(ee) != 256u) return 12;
+    return 0;
+}

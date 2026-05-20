@@ -1,0 +1,14 @@
+// `std::popcount(x)` returns the number of 1-bits in the unsigned
+// value `x`.
+
+#include <bit>
+
+int main() {
+    unsigned int zero = 0u, one = 1u, lo = 0xFu, hi = 0xF0u, all = 0xFFFFu;
+    if (std::popcount(zero) != 0) return 1;
+    if (std::popcount(one) != 1) return 2;
+    if (std::popcount(lo) != 4) return 3;
+    if (std::popcount(hi) != 4) return 4;
+    if (std::popcount(all) != 16) return 5;
+    return 0;
+}

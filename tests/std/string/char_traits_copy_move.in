@@ -1,47 +1,40 @@
 // `std::char_traits<char>::copy(dest, src, n)` copies `n` characters
 // from `src` to `dest`, returning `dest`. `move(...)` is the
 // memmove-equivalent: behaves correctly even when the two ranges
-// overlap.
+// overlap. `assign(p, n, c)` fills p[0..n) with c.
 
 #include <string>
 
 int main() {
-    using T = std::char_traits<char>;
     char buf[8] = {0};
-
-    // Basic copy: "hello" into buf.
-    T::copy(buf, "hello", 5);
+    std::char_traits<char>::copy(buf, "hello", 5);
     if (buf[0] != 'h') return 1;
     if (buf[4] != 'o') return 2;
-    if (buf[5] != 0)   return 3;  // unaffected
+    if (buf[5] != 0)   return 3;
 
-    // assign(p, n, c): fill p[0..n) with c.
     char fill_buf[4] = {0};
-    T::assign(fill_buf, 3, 'x');
+    std::char_traits<char>::assign(fill_buf, 3, 'x');
     if (fill_buf[0] != 'x') return 4;
     if (fill_buf[1] != 'x') return 5;
     if (fill_buf[2] != 'x') return 6;
     if (fill_buf[3] != 0)   return 7;
 
-    // move with non-overlapping ranges behaves like copy.
     char src[4] = {'a', 'b', 'c', 'd'};
     char dst[4] = {0};
-    T::move(dst, src, 4);
+    std::char_traits<char>::move(dst, src, 4);
     if (dst[0] != 'a') return 8;
     if (dst[3] != 'd') return 9;
 
-    // move forward-overlap: shifting "abcdefg" left by one into the
-    // same buffer (dest = src - 1) must yield "bcdefgg" (last cell
-    // untouched). Standard guarantees this works regardless of which
-    // direction the overlap goes.
+    // Forward-overlap: shift "abcdefg" left by one into the same
+    // buffer (dest = src - 1) → "bcdefgg".
     char overlap[8] = {'a', 'b', 'c', 'd', 'e', 'f', 'g', 0};
-    T::move(overlap, overlap + 1, 6);
+    std::char_traits<char>::move(overlap, overlap + 1, 6);
     if (overlap[0] != 'b') return 10;
     if (overlap[5] != 'g') return 11;
 
-    // move backward-overlap: shift right by one.
+    // Backward-overlap: shift right by one → "aabcdef".
     char overlap2[8] = {'a', 'b', 'c', 'd', 'e', 'f', 'g', 0};
-    T::move(overlap2 + 1, overlap2, 6);
+    std::char_traits<char>::move(overlap2 + 1, overlap2, 6);
     if (overlap2[0] != 'a') return 12;
     if (overlap2[1] != 'a') return 13;
     if (overlap2[6] != 'f') return 14;

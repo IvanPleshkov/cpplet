@@ -1,0 +1,53 @@
+// CB-11 — trait-wrapped rvalue-ref return type
+// (`remove_reference_t<T>&&`) must prefer `T&&` over `const T&`
+// when both overloads are in the candidate set for the call result.
+//
+// Before the fix, `f(my_move(x))` with three overloads
+// (`f(T&)`, `f(const T&)`, `f(T&&)`) picked `f(const T&)` instead
+// of `f(T&&)`. Root cause: the deep `conversion_rank` recursion on
+// the alias-template TemplateId (`remove_reference_t<int&>`) can't
+// resolve the underlying class instance (cpplet doesn't eagerly
+// materialise templates referenced only through alias bodies), so
+// it falls back to `kRankConversion` for BOTH candidates and the
+// ref-binding penalty above (zero for both `const T&` and `T&&`
+// when binding to a non-lvalue) leaves them tied. Source order
+// then silently picks `f(const T&)`.
+//
+// Fix in `conversion_rank`'s ReferenceType-param branch: when the
+// inner recursion returns exactly `kRankConversion` (the alias-
+// template fallback signal), charge a 1-tick extra on `const T&`
+// binding a non-lvalue arg. This restores the standard's
+// [over.ics.rank]/3.3 preference for direct `T&&` bind without
+// affecting concrete-typed overload pairs (broader cv-adjust on
+// the const-lref path would otherwise promote body-less synth
+// operators like `compare`'s defaulted `operator==` over body-
+// having `const T&` overloads — gated to the fallback case keeps
+// existing tests stable).
+
+#include <utility>
+
+int f1(int&) { return 1; }
+int f1(int&&) { return 3; }
+
+int f2(const int&) { return 2; }
+int f2(int&&)      { return 3; }
+
+int f3(int&)       { return 1; }
+int f3(const int&) { return 2; }
+int f3(int&&)      { return 3; }
+
+int main() {
+    int x = 0;
+    // CB-10 territory (no `const T&` competitor).
+    if (f1(std::move(x)) != 3) return 1;
+    // CB-11 — without the tiebreaker, picker silently chose `f2(const int&)`.
+    if (f2(std::move(x)) != 3) return 2;
+    // Full triple — `std::move(x)` is an xvalue → `f3(int&&)` wins.
+    if (f3(std::move(x)) != 3) return 3;
+    // Plain lvalue: `f1`/`f3` route to `int&`; `f2` routes to
+    // `const int&` (the only one that binds an lvalue).
+    if (f1(x) != 1) return 4;
+    if (f2(x) != 2) return 5;
+    if (f3(x) != 1) return 6;
+    return 0;
+}

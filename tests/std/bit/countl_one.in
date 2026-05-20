@@ -1,0 +1,11 @@
+// `std::countl_one(x)` returns the number of consecutive 1-bits in
+// `x`, starting from the MSB.
+#include <bit>
+int main() {
+    unsigned int zero = 0u, all = 0xFFFFFFFFu, hi4 = 0xF0000000u, msb = 0x80000000u;
+    if (std::countl_one(zero) != 0) return 1;
+    if (std::countl_one(all) != 32) return 2;
+    if (std::countl_one(hi4) != 4) return 3;
+    if (std::countl_one(msb) != 1) return 4;
+    return 0;
+}

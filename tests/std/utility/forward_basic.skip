@@ -1,1 +1,0 @@
-CB-11 — `std::forward<T>(x)` inside a template body fails with "call target unresolved"; the trait-wrapped `remove_reference_t<T>&` parameter type blocks dispatch the same way the return-type variant blocks rvalue category propagation. See plan/std/compiler-blockers.md#cb-11.

@@ -1,1 +1,0 @@
-CB-11 — `std::move(a)` returns `remove_reference_t<T>&&` via a trait, and the picker mis-routes that to `observe(int&)` (or `observe(const int&)`) instead of `observe(int&&)` when the const-lvalue-ref overload is also a candidate. See plan/std/compiler-blockers.md#cb-11. (Two-overload simpler version PASSes — see move_two_overload.in.)

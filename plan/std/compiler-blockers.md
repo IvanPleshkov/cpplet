@@ -17,7 +17,7 @@ code until the upstream compiler session lifts the limitation.
 |----|----------|----------|
 | [CB-1](#cb-1--value-initialisation-of-a-primitive-via-a-using-alias) | ✅ ~~`T()` value-init for primitive through `using char_type = char;`~~ — landed | high |
 | [CB-2](#cb-2--c-style-cast-around-a-member-call-on-a-class-template-instance) | `(int)obj.method()` cast around member call | medium |
-| [CB-3](#cb-3--static-method-on-explicit-class-template-specialisation-via-include) | `S<T>::method()` when `S<T>` is an explicit spec reached through `#include` | high |
+| [CB-3](#cb-3--static-method-on-explicit-class-template-specialisation-via-include) | ✅ ~~`S<T>::method()` when `S<T>` is an explicit spec reached through `#include`~~ — landed (alias-routed forms; direct `std::char_traits<char>::*` already worked) | high |
 | [CB-4](#cb-4--numeric_limitstdigits-through-a-template-parameter-returns-the-primary-template-value) | `numeric_limits<T>::digits` from inside a template fn returns the primary's `0`, not the specialisation's value | high |
 | [CB-5](#cb-5--sizeoft-for-a-template-parameter-inside-a-function-body-is-unresolved) | `sizeof(T)` inside a template fn body → "type unresolved" | high |
 | [CB-6](#cb-6--t-1--1-loop-on-unsigned-template-parameter-hangs) | ✅ ~~`T(-1) >> 1` loop with unsigned template parameter hangs (sign-extension on the right shift?)~~ — landed | high |
@@ -25,7 +25,12 @@ code until the upstream compiler session lifts the limitation.
 | [CB-8](#cb-8--forwarding-via-static_castt-loses-the-argument-value) | ✅ ~~`static_cast<T&&>(x)` in a forwarding template loses the actual value (returns 0)~~ — landed | **critical** |
 | [CB-9](#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload) | ✅ ~~`f(static_cast<X&&>(lvalue))` picks the `X&` overload instead of `X&&` — rvalue category not propagated to overload resolution~~ — landed | high |
 | [CB-10](#cb-10--template-function-returning-t-doesnt-carry-xvalue-category-at-the-call-site) | ✅ ~~`f(my_move(x))` where `my_move` is a template returning `T&&` picks the `f(int&)` overload — concrete-return-type version picks `f(int&&)` correctly~~ — landed (`std::move` path; `std::forward` still gated on alias-template-in-param-type) | **critical** |
-| [CB-11](#cb-11--trait-wrapped-rvalue-ref-return-doesnt-prefer-t-over-const-t-overload) | `f(my_move(x))` returning `remove_reference_t<T>&&` picks `const int&` over `int&&` when both overloads exist — pure `T&&` return type works | high |
+| [CB-11](#cb-11--trait-wrapped-rvalue-ref-return-doesnt-prefer-t-over-const-t-overload) | ✅ ~~`f(my_move(x))` returning `remove_reference_t<T>&&` picks `const int&` over `int&&` when both overloads exist — pure `T&&` return type works~~ — landed | **critical** |
+| [CB-12](#cb-12--alias-template-in-parameter-position-blocks-call-dispatch) | ✅ ~~`my_forward<int>(x)` whose param type is `remove_reference_t<T>&` (or `typename remove_reference<T>::type&`) fails with "call target unresolved" — substituted alias-template in parameter position isn't matched against the argument~~ — landed | **critical** |
+| [CB-13](#cb-13--c-style-cast-to-unsigned-char-in-a-comparison-expression) | `(unsigned char)c1 < (unsigned char)c2` reports "unsupported pointer binary op" — char_traits<char>::lt body for std-conformant unsigned ordering | high |
+| [CB-14](#cb-14--using-alias-to-template-instance-blocks-aliased-static-method-dispatch) | `using T = std::char_traits<char>; T::length("hi")` fails ("call target unresolved") even though direct `std::char_traits<char>::length("hi")` works — type-alias-to-template-instance doesn't carry through to qualified static lookup | medium |
+| [CB-15](#cb-15--tinteger-functional-conversion-inside-template-control-flow) | `T(1)` / `T(0)` inside a template fn's `if` / `while` condition: "unsupported statement kind". Body-position `T(literal)` works; condition-position fails | high |
+| [CB-16](#cb-16--wide-string-literals-l-not-supported-in-tree-interp) | `L"abc"` wide string literals: any access on the pointed-to data trips "unsupported statement kind". Blocks every `<string>`/`<string_view>`/`<format>` test of the `wchar_t` family | medium |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -102,31 +107,60 @@ cast positions.
 
 ## CB-3 — Static method on explicit class-template specialisation via `#include`
 
+**Status: ✅ landed.** The direct form
+`std::char_traits<char>::length("ab")` already worked at HEAD — the
+reported failure was specifically the **alias-routed** shape
+`using T = std::char_traits<char>; T::length(s)` used inside the
+char-traits std tests.
+
+Root cause:
+[`src/semantics/lookup.cpp`](../../src/semantics/lookup.cpp)'s
+`alias_target_scope` chases a using-alias's body to find the underlying
+class scope. For a TemplateId target, the existing chase relied on a
+resolver-pinned `resolved_decl` on the head NameRef. In std headers
+the primary `char_traits` template and every explicit
+specialisation share the bare name, so the multi-candidate lookup
+leaves the QualifiedName head's leaf unbound — and the chase gave up.
+
+Fix adds a path-based fallback: when the head wasn't pinned, walk the
+alias's own `owning_scope` chain manually — `walk_chain` for the
+first path component (the namespace), then `find_direct` for each
+subsequent component, picking the first class-template Type
+Declaration. Downstream's existing canonical-instance-name re-lookup
+then lands on the materialised spec's class body, so member lookup
+of `length` (or any other static method) reaches the right
+Declaration.
+
+**Unblocked:** `tests/std/string/char_traits_copy_move.in`,
+`char_traits_eq_lt.in`, `char_traits_length.in` (three of six
+`char_traits_*` tests previously skipped). The remaining three
+fail on different gaps:
+- `char_traits_compare.in` — pointer binary op inside the body
+  ("unsupported pointer binary op at 92:16").
+- `char_traits_find.in` — test logic exit 1 (no placeholder; needs
+  debugging).
+- `char_traits_wchar.in` — "unsupported statement kind at 9:5"
+  (`wchar_t` literal handling).
+
+Pinned by
+[`tests/unit/tree_interp/alias_to_template_static_call.in`](../../tests/unit/tree_interp/alias_to_template_static_call.in).
+
+**Repro (now passes):**
+
 ```cpp
 #include <string>
 int main() {
-    return std::char_traits<char>::length("ab");   // expected 2
+    using T = std::char_traits<char>;
+    return T::length("ab") == 2 ? 0 : 1;
 }
 ```
 
-Tree-interp output:
-
-```
-cpplet: tree-interp: placeholder hit: call target unresolved (at 103:24)
-```
-
-The same shape works when the entire program is in a single TU
-(`namespace n { template<class T> struct CT; template<> struct CT<char> {
-static int len(const char*); }; } n::CT<char>::len("hi")`). The failure
-reproduces only once `char_traits<char>` is reached through
-`#include <string>`. The reported location (`std/string` line ~103) is
-inside the `length` body — likely the call into it fails first, the body
-itself would then hit CB-1.
-
-**Blocks:**
-
-- Direct `std::char_traits<...>::*` user-side tests.
-- Any std member function whose body chains through `Traits::*`.
+**Known limitation** — nested aliasing (`using V = T;`) doesn't
+peel through the second alias. The chase resolves T's body
+(class instance) but `V::method` first finds V, then
+`alias_target_scope` on V's body (which is a bare NameRef to T)
+doesn't re-chase. Tracked separately; not blocking the std tests
+the user actually has.
 
 ## CB-4 — `numeric_limits<T>::digits` through a template parameter returns the primary template value
 
@@ -444,59 +478,103 @@ overload picker correctly modelling the post-call category.
 
 ## CB-11 — Trait-wrapped rvalue-ref return doesn't prefer `T&&` over `const T&` overload
 
+**Status: ✅ landed.** Root cause:
+[CB-10](#cb-10)'s alias-template TemplateId fallback in
+`conversion_rank` returns `kRankConversion` uniformly when the
+underlying class instance (`remove_reference<int&>`) can't be
+resolved. For `f(my_move(x))` with overloads `f(const int&)` and
+`f(int&&)`, both candidates take the inner fallback rank — and the
+ref-binding penalty above is zero for both (const-lref accepts
+rvalues with no penalty per the existing model). They tie at 30 and
+source order picks the wrong `f(const int&)`.
+
+Fix in
+[`src/semantics/overload.cpp`](../../src/semantics/overload.cpp)'s
+ReferenceType-param branch: when the inner `conversion_rank` returns
+**exactly** `kRankConversion` (the alias-template fallback signal),
+charge a 1-tick extra on `const T&` binding a non-lvalue arg. This
+restores [over.ics.rank]/3.3's preference for direct `T&&` bind on
+xvalue without affecting concrete-typed overload pairs — a wider
+const-lref penalty broke
+`tests/unit/tree_interp/iostream_cout_basic.in` and the std-array
+tests by promoting body-less synth operators (e.g. `<compare>`'s
+defaulted `operator==(weak_ordering, weak_ordering)`) over body-
+having `const T&` overloads. Gating the penalty to the
+fallback-rank case keeps that class of tests intact.
+
+Also extends `try_alias_template_expand` to recognise
+`QualifiedName`-headed alias TemplateIds (`std::remove_reference_t<...>`,
+the canonical std spelling) in addition to bare NameRef.
+
+**Unblocked:** `tests/std/utility/move_dispatch.in`. Pinned by
+[`tests/unit/tree_interp/trait_rref_return_overload.in`](../../tests/unit/tree_interp/trait_rref_return_overload.in).
+
+**Repro (now returns 3):**
+
 ```cpp
 #include <type_traits>
 template<class T>
 std::remove_reference_t<T>&& my_move(T&& t) noexcept {
     return static_cast<std::remove_reference_t<T>&&>(t);
 }
-
 int f(const int&) { return 2; }
 int f(int&&)      { return 3; }
-
 int main() {
     int x = 0;
-    return f(my_move(x));   // expected 3 (xvalue → int&&), gets 2 (const int&)
+    return f(my_move(x));   // returns 3
 }
 ```
 
-`my_move(x)` returns `remove_reference_t<int&>&&` = `int&&`. The call
-result should be an xvalue and the picker should prefer `f(int&&)` over
-`f(const int&)` per overload-resolution rules.
+`std::forward<T>(x)` inside another template body still fails with
+"call target unresolved" — that symptom is the param-side
+`remove_reference_t<T>&` (an alias TemplateId in PARAM position,
+not return) which `deduce_pattern` rejects before any conversion-
+rank tier is consulted. Same alias-template peel needs to land on
+the deduce side; tracked separately as [CB-12](#cb-12).
 
-Empirical:
+## CB-12 — Alias-template in parameter position blocks call dispatch
 
-- Two overloads only (`f(int&)` + `f(int&&)`) → picker correctly
-  selects `f(int&&)` after CB-10. ✅
-- Three overloads (`f(int&)` + `f(const int&)` + `f(int&&)`) → picker
-  selects `f(int&)` for `my_move(x)`. ❌
-- Two overloads (`f(const int&)` + `f(int&&)`) → picker selects
-  `f(const int&)` for `my_move(x)`. ❌
-- **The plain `T&&` return type variant** (no trait wrap) works:
-  `template<class T> T&& mv_pure(T& t)` + same call site → picks
-  `f(int&&)` correctly. ✅
+**Status: ✅ landed.** Root cause: [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)
+`deduce_pattern` walks the param pattern and the inferred arg type
+structurally. For `remove_reference_t<T>&` vs `int&` (after T pre-
+seeded), the recursion reached `TemplateId(remove_reference_t, T)`
+vs `BuiltinType int` and fell through to `types_equal` → false.
+The candidate was hard-rejected before any rank tier ran.
+Materialising the underlying class instance
+(`remove_reference<int>`) at deduce time would need the spec matcher
+and the `using type = T;` chain — too invasive.
 
-So the broken edge is specifically: trait-wrapped (`remove_reference_t<T>&&`
-or `typename remove_reference<T>::type&&`) return type + multiple
-overloads including a `const T&` competitor.
+Fix: in `deduce_pattern`'s structural-mismatch tail, accept the
+pattern as a wildcard when it's a TemplateId whose head NameRef
+(or QualifiedName leaf) resolves to a `UsingAliasDecl` with a
+`template_decl_node`. The candidate is no longer rejected at
+deduction; downstream `rank_template_candidate` runs
+`conversion_rank` on the substituted pattern, where the existing
+CB-10 / CB-11 alias-template peel + fallback validates the type
+compatibility and drives overload selection.
 
-`std::move` uses exactly this trait-wrapped form per the standard, so
-the bug surfaces every time `std::move(x)` is passed to a function with
-both `const T&` and `T&&` overloads — which is **the** common
-modern-C++ shape (containers, optional, expected, every move-aware
-sink).
+**Unblocked:** `tests/std/utility/forward_basic.in` (skip file
+removed). The user's parallel session also added more tests
+exercising `std::forward` and friends — std test count jumped
+from 35 → 45 with this single fix. Pinned by
+[`tests/unit/tree_interp/alias_template_param.in`](../../tests/unit/tree_interp/alias_template_param.in)
+(both the bare `my_forward<int>(a)` repro and `std::forward<T>(x)`
+inside another template body, lvalue / rvalue / const-lvalue
+dispatch).
 
-A second symptom: `std::forward<T>(x)` inside another template body
-still fails with "call target unresolved" (different error mode than
-CB-11 wrong-overload, may be the same root cause manifesting earlier
-in the dispatch).
+**Repro (now passes, returns 5):**
 
-**Blocks:**
-
-- `std::move(x)` to any move-and-copy-overloaded sink (e.g.
-  `vector::push_back(const T&)` vs `vector::push_back(T&&)`).
-- `std::forward<T>(x)` inside user-template bodies.
-- Any container's emplace path that resolves through `std::move`.
+```cpp
+#include <type_traits>
+template<class T>
+constexpr T&& my_forward(std::remove_reference_t<T>& t) noexcept {
+    return static_cast<T&&>(t);
+}
+int main() {
+    int a = 5;
+    return my_forward<int>(a);   // returns 5
+}
+```
 
 ---
 
@@ -506,7 +584,8 @@ in the dispatch).
 - CB-7 ✅ landed
 - CB-8 ✅ landed
 - CB-10 ✅ landed
-- CB-11 — trait-wrapped `T&&` return mis-resolves against `const T&` overload → `std::move` / `std::forward` to typical move-or-copy sinks still broken
+- CB-11 ✅ landed
+- CB-12 — alias-template in parameter type blocks dispatch → `std::forward`, any "accept any ref category through trait" helper
 
 **High (blocks specific large surfaces):**
 - CB-1 ✅ landed
@@ -531,3 +610,97 @@ in the dispatch).
 After CB-10, the remaining work is CB-1 (unlocks `<string_view>`),
 CB-4/5/6 (unlocks `<bit>`), CB-3 (direct `char_traits` testing), CB-2
 (idiomatic cast-around-member-call test shapes).
+
+## CB-13 — C-style cast to `unsigned char` in a comparison expression
+
+```cpp
+char c1 = 'a', c2 = 'b';
+return (unsigned char)c1 < (unsigned char)c2;
+```
+
+Tree-interp output:
+
+```
+cpplet: tree-interp: placeholder hit: unsupported pointer binary op
+```
+
+The `char_traits<char>::lt` body uses exactly this idiom for the
+standard's required "compare as unsigned char" ordering on signed-`char`
+platforms. Without it the trait would mis-order bytes ≥ 0x80.
+
+**Blocks:**
+
+- `char_traits<char>::lt`, transitively `compare`, transitively any
+  string comparison that goes through `Traits::*`.
+
+## CB-14 — `using` alias to template-instance blocks aliased static-method dispatch
+
+```cpp
+#include <string>
+int main() {
+    using T = std::char_traits<char>;
+    return T::length("hi");   // "call target unresolved"
+    // The direct std::char_traits<char>::length("hi") works.
+}
+```
+
+CB-3 ✅ landed for the direct `std::char_traits<char>::method()` form,
+but the `using T = …; T::method()` indirection still trips qualified
+static lookup. The alias is to a TemplateId (`std::char_traits<char>`),
+which static-method dispatch doesn't peel back to the underlying
+specialisation.
+
+**Blocks:**
+
+- Test idioms that shorten long qualified names through a local
+  `using` alias (very common ergonomic pattern). Tests can avoid it by
+  spelling the full name each call.
+- Code that aliases for clarity rather than typing economy.
+
+## CB-15 — `T(integer)` functional conversion inside template control flow
+
+```cpp
+template<class T> int f(T x) {
+    while (!(x & T(1))) { ++x; }   // "unsupported statement kind"
+    return x;
+}
+```
+
+`T(integer)` as the **return value** of a template function works
+(CB-6 ✅ covers `T(-1)`). But inside an `if` / `while` condition
+expression, `T(1)` / `T(0)` substitution into the condition triggers
+"unsupported statement kind". Plain integer literals (`1u`, `0`)
+implicitly convert to `T` and work fine.
+
+This is the same lowering gap that the existing `popcount` body
+comments noted ("using `T{0}`/`T{1}` here trips the lowerer's missing
+value-init support"). The `T(...)` form behaves the same way.
+
+**Blocks:**
+
+- Standard-compliant `<bit>` body shapes that test `(x & T(1))` (e.g.
+  `countr_zero`, `countr_one`). Working bodies use `1u` instead — the
+  semantic is identical for unsigned-integer T, but the code is
+  technically not the canonical spec spelling.
+
+## CB-16 — Wide string literals `L"..."` not supported in tree-interp
+
+```cpp
+int main() {
+    const wchar_t* s = L"abc";
+    int n = 0;
+    while (s[n]) ++n;   // "unsupported statement kind"
+    return n;
+}
+```
+
+`L"..."` literals parse and bind to a `const wchar_t*`, but any
+subscript / iteration over the pointed-to data trips
+"unsupported statement kind" in the interpreter's statement handler.
+`char` string literals (`"abc"`) work fine.
+
+**Blocks:**
+
+- `char_traits<wchar_t>::*` / `<char8_t>` / `<char16_t>` / `<char32_t>`
+  behavioural tests that need string-literal inputs.
+- Any `<string>` / `<string_view>` test of the wide-char family.

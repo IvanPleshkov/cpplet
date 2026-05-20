@@ -1,0 +1,14 @@
+// `std::bit_width(x)` returns the number of bits needed to represent
+// `x`: 0 if x==0, otherwise floor(log2(x))+1.
+#include <bit>
+int main() {
+    unsigned int z = 0u, a = 1u, b = 2u, c = 3u, d = 255u, e = 256u, f = 0xFFFFFFFFu;
+    if (std::bit_width(z) != 0) return 1;
+    if (std::bit_width(a) != 1) return 2;
+    if (std::bit_width(b) != 2) return 3;
+    if (std::bit_width(c) != 2) return 4;
+    if (std::bit_width(d) != 8) return 5;
+    if (std::bit_width(e) != 9) return 6;
+    if (std::bit_width(f) != 32) return 7;
+    return 0;
+}

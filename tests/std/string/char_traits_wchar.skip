@@ -1,1 +1,1 @@
-CB-3 — `std::char_traits<wchar_t>::*` static calls via explicit specialisation through `#include` don't dispatch. See plan/std/compiler-blockers.md#cb-3.
+CB-16 — `L"abc"` wide string literal access trips "unsupported statement kind" in tree-interp. Blocks every `char_traits<wchar_t>` behavioural test that needs a string literal input. See plan/std/compiler-blockers.md#cb-16.

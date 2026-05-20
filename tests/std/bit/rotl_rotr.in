@@ -1,0 +1,19 @@
+// `rotl(x, n)` rotates left, `rotr(x, n)` rotates right by `n` bits.
+// Each is implemented as the standard `(x << r) | (x >> (bits - r))`
+// shape. Correctness depends on the shift truncating to T's bit-width
+// on overflow — for `unsigned int x` that means `x << 28` of `0x10`
+// must wrap to 0, not extend to `0x1_0000_0000`.
+
+#include <bit>
+
+int main() {
+    unsigned int one = 1u;
+    if (std::rotl(one, 4) != 16u) return 1;
+    unsigned int sixteen = 16u;
+    if (std::rotr(sixteen, 4) != 1u) return 2;
+    if (std::rotl(0x12345678u, 0) != 0x12345678u) return 3;
+    if (std::rotr(0x12345678u, 0) != 0x12345678u) return 4;
+    if (std::rotl(0x80000000u, 1) != 1u) return 5;
+    if (std::rotr(1u, 1) != 0x80000000u) return 6;
+    return 0;
+}

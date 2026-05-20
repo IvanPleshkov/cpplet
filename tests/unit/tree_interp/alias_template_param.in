@@ -1,0 +1,70 @@
+// CB-12 — alias-template TemplateId in a function template's
+// parameter position. Without the fix, `my_forward<int>(x)` (and
+// every `std::forward<T>(x)` call) failed at the picker with
+// "call target unresolved" because `deduce_pattern`'s structural
+// match couldn't compare `remove_reference_t<T>` (a TemplateId
+// pointing at a using-alias-template) against the arg's
+// concrete type.
+//
+// Root cause: deduce_pattern walks the param pattern and the
+// inferred arg type structurally. For `remove_reference_t<int>&`
+// vs `int` (after T pre-seeded to int), the recursion landed at
+// `TemplateId(remove_reference_t, ...)` vs `BuiltinType int` and
+// fell through to `types_equal` — false → candidate rejected
+// before any rank tier ran. cpplet doesn't materialise the
+// underlying class instance (`remove_reference<int>`) eagerly,
+// so resolving the alias at deduce time would require running
+// the spec matcher and the `using type = T;` chain — too
+// invasive for this gap.
+//
+// Fix: in `deduce_pattern`'s structural-mismatch tail, accept the
+// pattern as a wildcard when it's a TemplateId whose head NameRef
+// (or QualifiedName leaf) resolves to a `UsingAliasDecl` with a
+// `template_decl_node`. The post-deduction `rank_template_candidate`
+// then runs `conversion_rank` on the substituted pattern, where
+// the existing CB-10 / CB-11 alias-template peel + fallback
+// validates the type compatibility and drives overload selection.
+// Net effect: the candidate is no longer hard-rejected at
+// deduction; ranking takes over.
+//
+// Coverage:
+//   * the canonical CB-12 repro (`my_forward<int>(a)`),
+//   * `std::forward<T>(x)` inside another function template,
+//   * the std `forward_basic.in` lvalue / const-lvalue / rvalue
+//     dispatch (unblocked from .skip).
+
+#include <utility>
+
+template<class T>
+constexpr T&& my_forward(std::remove_reference_t<T>& t) noexcept {
+    return static_cast<T&&>(t);
+}
+
+int observe(int&)       { return 1; }
+int observe(const int&) { return 2; }
+int observe(int&&)      { return 3; }
+
+template<class T>
+int probe(T&& x) {
+    return observe(std::forward<T>(x));
+}
+
+int main() {
+    int a = 5;
+    // Top-level CB-12 repro.
+    if (my_forward<int>(a) != 5) return 1;
+
+    // std::forward inside a template body (the canonical
+    // perfect-forwarding pattern). T deduced to `int&` from
+    // lvalue → forward returns int& → observe(int&).
+    if (probe(a) != 1) return 2;
+
+    // Rvalue arg → T = int → forward returns int&& →
+    // observe(int&&).
+    if (probe(42) != 3) return 3;
+
+    // const-lvalue arg.
+    const int b = 7;
+    if (probe(b) != 2) return 4;
+    return 0;
+}
