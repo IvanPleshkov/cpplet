@@ -1,0 +1,23 @@
+// Range-for over `std::vector<int>` — the iterator-typedef aliases
+// (`iterator = pointer = typename allocator_traits<Alloc>::pointer`)
+// resolve to `T*` and the desugar-range-for pass picks `begin()` /
+// `end()` to drive the loop. No code changes needed in <vector>; this
+// is a smoke for the existing surface end-to-end.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4};
+    int sum = 0;
+    for (int x : v) sum += x;
+    if (sum != 10) return 1;
+
+    // Const-reference binding through `const auto&` — exercises the
+    // const_iterator overload of begin()/end() too.
+    int sum2 = 0;
+    const std::vector<int>& cv = v;
+    for (const auto& x : cv) sum2 += x;
+    if (sum2 != 10) return 2;
+
+    return 0;
+}

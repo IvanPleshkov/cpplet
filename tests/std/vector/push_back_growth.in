@@ -1,0 +1,49 @@
+// `std::vector<int>::push_back` end-to-end through the geometric-growth
+// path: empty → cap 1 → cap 2 → cap 4 → cap 8, observed through
+// `capacity()` and `size()` between pushes. Exercises:
+//
+//   * The fresh `_grow_storage` private helper (new buffer through
+//     `allocator_traits<Alloc>::allocate`, per-element migration via
+//     `construct`+`destroy`, old-buffer release via `deallocate`).
+//   * Implicit-`this` resolution for the bare `_grow_storage(...)`
+//     call inside `push_back`'s body — the IR lowerer now synthesises
+//     `this` from the enclosing method's `this` param when the callee
+//     names a sibling method of the same class. Without that, the
+//     callee saw a null receiver and tripped a null-deref the moment
+//     it touched `_alloc`.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    if (!v.empty()) return 1;
+    if (v.size() != 0) return 2;
+    if (v.capacity() != 0) return 3;
+
+    v.push_back(10);
+    if (v.size() != 1 || v.capacity() < 1) return 10;
+    if (v[0] != 10) return 11;
+
+    v.push_back(20);
+    if (v.size() != 2 || v.capacity() < 2) return 20;
+    if (v[0] != 10 || v[1] != 20) return 21;
+
+    v.push_back(30);
+    v.push_back(40);
+    if (v.size() != 4 || v.capacity() < 4) return 40;
+    if (v[0] != 10 || v[1] != 20 || v[2] != 30 || v[3] != 40) return 41;
+
+    // Eighth push triggers a final reallocation under the geometric
+    // schedule (cap 4 → 8). Verify migration preserved every prior
+    // element.
+    v.push_back(50);
+    v.push_back(60);
+    v.push_back(70);
+    v.push_back(80);
+    if (v.size() != 8) return 80;
+    int expected[8] = {10, 20, 30, 40, 50, 60, 70, 80};
+    for (int i = 0; i < 8; ++i) {
+        if (v[i] != expected[i]) return 100 + i;
+    }
+    return 0;
+}

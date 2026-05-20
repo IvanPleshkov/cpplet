@@ -124,7 +124,9 @@ public:
     constexpr void resize(size_type sz) { throw 0; }
     constexpr void resize(size_type sz, const T& c) { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/reserve
-    constexpr void reserve(size_type n) { throw 0; }
+    constexpr void reserve(size_type n) {
+        if (n > _cap) _grow_storage(n);
+    }
     // https://en.cppreference.com/w/cpp/container/vector/shrink_to_fit
     constexpr void shrink_to_fit() { throw 0; }
 
@@ -148,12 +150,26 @@ public:
     // https://en.cppreference.com/w/cpp/container/vector/emplace_back
     template<class... Args> constexpr reference emplace_back(Args&&... args) { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/push_back
-    constexpr void push_back(const T& x) { throw 0; }
-    constexpr void push_back(T&& x) { throw 0; }
+    //
+    // Standard has both `const T&` and `T&&` overloads. cpplet V1
+    // doesn't materially distinguish copy from move at the IR level,
+    // and a separate `push_back(T&&)` declaration trips the receiver
+    // lookup's "multiple subobjects" guard (resolver doesn't yet
+    // collapse two same-name methods at the same class scope into
+    // one overload set on `obj.push_back(x)` form). Single `const T&`
+    // covers both call sites until the resolver fix lands.
+    constexpr void push_back(const T& x) {
+        if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+        allocator_traits<Allocator>::construct(_alloc, _data + _size, x);
+        ++_size;
+    }
     // https://en.cppreference.com/w/cpp/container/vector/append_range
     template<class R> constexpr void append_range(R&& rg) { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/pop_back
-    constexpr void pop_back() { throw 0; }
+    constexpr void pop_back() {
+        --_size;
+        allocator_traits<Allocator>::destroy(_alloc, _data + _size);
+    }
 
     // https://en.cppreference.com/w/cpp/container/vector/emplace
     template<class... Args> constexpr iterator emplace(const_iterator pos, Args&&... args) { throw 0; }
@@ -171,9 +187,39 @@ public:
     // https://en.cppreference.com/w/cpp/container/vector/swap
     constexpr void swap(vector& x) noexcept { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/clear
-    constexpr void clear() noexcept { throw 0; }
+    constexpr void clear() noexcept {
+        for (size_type i = 0; i < _size; ++i) {
+            allocator_traits<Allocator>::destroy(_alloc, _data + i);
+        }
+        _size = 0;
+    }
 
 private:
+    // Reallocates storage to capacity `new_cap` (which must be ≥ _size),
+    // migrating live elements via construct+destroy through the traits
+    // so non-trivial T sees proper lifecycle hooks. Old storage is
+    // released through the bound allocator. push_back's geometric
+    // growth and reserve()'s exact-fit both route through this.
+    constexpr void _grow_storage(size_type new_cap) {
+        T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
+        // Migrate + tear down in one pass so the for-init `i` scope
+        // appears exactly once. cpplet's scope-builder collapses
+        // sibling for-init scopes into the enclosing function scope,
+        // making a repeated `for (size_type i = 0; ...)` look like a
+        // double-declaration of `i` rather than two independent
+        // loop variables.
+        for (size_type i = 0; i < _size; ++i) {
+            allocator_traits<Allocator>::construct(
+                _alloc, new_data + i, _data[i]);
+            allocator_traits<Allocator>::destroy(_alloc, _data + i);
+        }
+        if (_data) {
+            allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
+        }
+        _data = new_data;
+        _cap = new_cap;
+    }
+
     // Heap-allocated contiguous storage routed through `_alloc` (the
     // bound `Allocator`). The default `allocator<T>` lowers
     // `allocate(n)` to `new T[n]` and `deallocate(p, n)` to

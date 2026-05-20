@@ -1,0 +1,33 @@
+// `reserve(n)` widens capacity to at-least `n` without changing
+// `size`. Subsequent push_backs up to the reserved capacity do NOT
+// trigger reallocation, so the `data()` pointer stays stable —
+// captured before the push_back loop, it should still equal `data()`
+// after. (`data()` returns a raw `T*` directly; `&v[0]` would route
+// through `operator[]`'s reference return, which the cpplet V1
+// interp's `&` operator doesn't yet bridge.)
+
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.reserve(8);
+    if (v.size() != 0) return 1;
+    if (v.capacity() < 8) return 2;
+
+    v.push_back(42);
+    int* p0 = v.data();
+
+    // Eight pushes total fit within the reserved capacity; the
+    // backing buffer should not move.
+    for (int i = 1; i < 8; ++i) v.push_back(i * 10);
+    if (v.size() != 8) return 3;
+    if (v.data() != p0) return 4;
+    if (v.capacity() < 8) return 5;
+
+    // Re-reserving with a smaller value is a no-op.
+    int cap_before = v.capacity();
+    v.reserve(2);
+    if (v.capacity() != cap_before) return 6;
+
+    return 0;
+}

@@ -1,6 +1,8 @@
 # `<vector>`
 
-**Status:** 🟡 partial — IL-ctor + read-side accessors + dtor go end-to-end through `allocator_traits`.
+**Status:** 🟡 partial — IL-ctor, read-side accessors, range-for, the
+write-side `push_back` / `pop_back` / `clear` / `reserve` quartet,
+plus the dtor all go end-to-end through `allocator_traits`.
 
 Per-element construct/destroy + storage acquisition all route through
 the bound `Allocator` (not bare `new T[N]`) per [vector.cons]. The
@@ -12,6 +14,10 @@ custom Allocator is observed through the standard hooks.
 | Test | Exercises |
 |------|-----------|
 | [`tests/std/vector/basic_il_ctor.in`](../../tests/std/vector/basic_il_ctor.in) | `std::vector<int>{10,20,30,40}` initializer-list ctor, `size()`, `operator[]`, dtor — printed via `std::cout` so each value is visible in the golden |
+| [`tests/std/vector/range_for.in`](../../tests/std/vector/range_for.in) | `for (int x : v)` desugar through the iterator typedefs (`iterator = pointer = typename allocator_traits<Alloc>::pointer`) — both non-const and `const auto&` over a `const vector&` |
+| [`tests/std/vector/push_back_growth.in`](../../tests/std/vector/push_back_growth.in) | Geometric-growth path (cap 0→1→2→4→8), element preservation across reallocations, implicit-`this` dispatch on the bare `_grow_storage(...)` call from inside `push_back` |
+| [`tests/std/vector/pop_back_clear.in`](../../tests/std/vector/pop_back_clear.in) | `pop_back` (size−1, traits-driven destroy), `clear` (mass destroy, capacity preserved), buffer reuse after clear |
+| [`tests/std/vector/reserve.in`](../../tests/std/vector/reserve.in) | `reserve(n)` widens capacity, push_backs within the reserved range don't reallocate (verified by `data()` pointer stability), shrinking reserve is a no-op |
 
 Real (non-`throw 0;`) bodies in the header:
 
@@ -21,12 +27,14 @@ Real (non-`throw 0;`) bodies in the header:
 - `begin() / end() / cbegin() / cend()` — both const and non-const overloads.
 - `empty()`, `size()`, `capacity()`, `data()`.
 - `operator[]` (const + non-const), `at()` (with bounds check throwing on overflow), `front()`, `back()`.
+- `push_back(const T&)`, `pop_back()`, `clear()`, `reserve(n)` — all routed through the private `_grow_storage(new_cap)` helper for the migration path.
 
 ## Known gaps
 
 | Gap | Blocker / next step |
 |-----|---------------------|
-| All write-side APIs (`push_back`, `emplace_back`, `insert`, `erase`, `clear`, `resize`, `reserve`, `assign`, `pop_back`) | Need growable-storage path: a second allocation + element migration. Element migration depends on a real `allocator_traits::construct` (currently V1-narrowed). |
+| Remaining write-side APIs (`emplace_back`, `insert`, `erase`, `resize`, `assign`) | Same growable-storage substrate is now in place via `_grow_storage`; these are mostly variations on the migration loop plus arg-forwarding (emplace_back needs the variadic `construct<Args...>` path that the memory tests already pin). |
+| `push_back(T&&)` rvalue overload | Resolver sees two `push_back` overloads at the same class scope and rejects member lookup as "ambiguous member — multiple subobjects" (mis-applied diagnostic). Single `const T&` covers both call sites for V1; restoring the `&&` overload needs the receiver-class lookup to collapse same-name-different-signature methods into one overload set before the subobject-ambiguity guard fires. |
 | Copy / move ctor + assignment | Same growable-path machinery; also needs `allocator_traits::select_on_container_copy_construction` for the COCC rule |
 | `swap` | Trivial once member field swap is wired; gated on the same allocator-propagation flags |
 | Iterator types | Defined as raw `pointer` / `const_pointer` via traits — accessors return them and they work as pointers. Real `reverse_iterator` plumbing needs `<iterator>` first |
@@ -55,8 +63,17 @@ C++23 surface points where the V1 narrows visibly:
   [`src/parser/rules/multi_decl.cpp`](../../src/parser/rules/multi_decl.cpp);
   if a new method-shape regresses to "ParenGroup with raw tokens" in
   `--dump-instantiations`, it's likely the same parser corner.
-- Unqualified member access on a class field inside a method body
-  needs `this->_alloc.foo()` rather than `_alloc.foo()` — see vector's
-  IL ctor / dtor for the workaround pattern. Fix is on the parser
-  agenda; until then **document the `this->` requirement in every new
-  body** that calls through a class-typed field.
+- Sibling `for (size_type i = 0; ...) { ... }` loops in the same
+  method body confuse the scope-builder — both `i` declarations land
+  in the enclosing function scope rather than the per-loop init
+  scope, so the bare `i` reference in the condition becomes
+  ambiguous. Workaround for now: fuse adjacent loops (see
+  `_grow_storage`'s combined construct+destroy pass) or use distinct
+  loop-variable names. Fix path: scope-builder should open a new
+  Block-scope for each `for-init-statement` per [stmt.for]/1.
+- Taking the address of an `operator[]` result (`int* p = &v[0];`)
+  trips the tree-interp's "non-reference call used as lvalue" check
+  — `&` on a method-returning-`T&` doesn't bridge to a raw `T*` yet.
+  Workaround: `v.data()` returns the pointer directly. Fix path: the
+  IR lowerer needs to mark methods declared with a reference return
+  type as producing an lvalue so `&` can take their address.

@@ -6450,6 +6450,29 @@ private:
                     lower_call_args(n, *out, /*this_arg=*/nullptr);
                     return out;
                 }
+                // Implicit-`this` call from inside another method body:
+                // `m()` resolves to a method of the enclosing class
+                // and there's no shadowing variable in scope. The
+                // standard contract is identical to `this->m()`. Use
+                // the current method's `this` param as the receiver.
+                // Without this, IR emits a bare `Call(method, args)`
+                // and the tree-interp leaves `this` null, surfacing
+                // as a null-deref the moment the callee touches a
+                // field. Required for any std-lib class with a
+                // method-calls-method internal split (vector's
+                // `push_back` → `_grow_storage` is the trigger).
+                if (this_var_ && current_class_
+                    && target->owning_class == current_class_) {
+                    auto var_ref = make_node(IrKind::VarRef, n);
+                    var_ref->var_ref = this_var_;
+                    var_ref->type = this_var_->type;
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = target;
+                    out->type = target->return_type;
+                    out->children.push_back(to_rvalue(std::move(var_ref)));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
             }
             auto out = make_node(IrKind::Call, n);
             out->callee = target;
