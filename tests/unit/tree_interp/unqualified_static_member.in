@@ -1,0 +1,43 @@
+// Unqualified reference to a `static constexpr` (or `static const`)
+// class member from inside another member fn of the same class must
+// fold to its literal init, the same way the qualified
+// (`X::npos`) shape already did. Pre-fix, `lower_name_ref`'s
+// `DeclKind::Variable` branch handled local / global / instance-
+// field cases but fell through to "ambiguous or unresolved name"
+// when the Variable was class-scoped with no per-instance storage
+// (static const / static constexpr).
+//
+// Fix mirrors `lower_qualified_name`'s existing literal-init fold:
+// when `d->is_constexpr` and the init is `IntegerLit` / `BoolLit` /
+// `FloatLit`, emit the corresponding IR constant directly. Same
+// scope-handling already exposed via `X::npos`.
+//
+// Exercises non-template and template class shapes, plus int /
+// bool / float literal kinds.
+
+class Plain {
+public:
+    using size_type = unsigned long;
+    static constexpr size_type npos = 42;
+    static constexpr bool flag = true;
+    static constexpr double pi = 3.14;
+    constexpr size_type ret_npos() const { return npos; }
+    constexpr bool ret_flag() const { return flag; }
+    constexpr double ret_pi() const { return pi; }
+};
+
+template<class T>
+class Tmpl {
+public:
+    static constexpr int sentinel = 7;
+    constexpr int ret_sentinel() const { return sentinel; }
+};
+
+int main() {
+    Plain p;
+    if (p.ret_npos() != 42u) return 1;
+    if (!p.ret_flag()) return 2;
+    Tmpl<char> t;
+    if (t.ret_sentinel() != 7) return 3;
+    return 0;
+}

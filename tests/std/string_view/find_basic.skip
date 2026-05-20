@@ -1,1 +1,1 @@
-CB-21 — `a.find('l')` mis-routes to `find(const CharT*, …)` over `find(CharT, …)` (class-vs-pointer gap in class-template member overload resolution). See plan/std/compiler-blockers.md#cb-21.
+CB-24 — `return npos;` inside `find(CharT)` body hits unqualified-static-member lookup gap. Match-found path works; no-match path returns npos and faults. See plan/std/compiler-blockers.md#cb-24.

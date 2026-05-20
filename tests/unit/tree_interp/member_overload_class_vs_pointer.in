@@ -1,0 +1,64 @@
+// Member-call dispatch must prefer the structurally-matching
+// parameter when arity + const-ness leave two overloads tied —
+// canonical `<string_view>` shape `foo(basic_string_view)` vs
+// `foo(const CharT*)` and `find(CharT)` vs `find(const CharT*)`.
+//
+// Pre-fix, `find_method`'s `pick_by_const` returned the LAST
+// `const`-method in the candidate list when the receiver was
+// non-const and both candidates were `const` (fallback-bucket
+// overwrite, no ambiguity recorded). The lower-side ambig
+// tiebreak — already arity- and ref-kind-aware — therefore never
+// ran. Two fixes:
+//   - `pick_by_const` now marks "multiple fallback candidates" as
+//     ambiguous so the picker hands off to the tiebreak.
+//   - The tiebreak now scores by structural type compatibility
+//     (exact int / struct match wins; class-or-scalar arg against
+//     a pointer param scores a hard penalty). Lower each arg once
+//     to read its IR type; compare against each candidate's
+//     parameter type, peeling references.
+//
+// Two same-arity, all-const candidates with different param-type
+// shapes — pre-fix returns whichever sorted last in the method
+// list; post-fix the canonical class-vs-pointer / int-vs-pointer
+// split selects the right one.
+
+template<class CharT>
+class W {
+public:
+    constexpr W() {}
+    constexpr int foo(W o) const { return 1; }
+    constexpr int foo(const CharT* s) const { return 2; }
+    using size_type = int;
+    constexpr size_type find(CharT c, size_type pos = 0) const { return 7; }
+    constexpr size_type find(const CharT* s, size_type pos = 0) const { return 9; }
+};
+
+// Three-way overload set: same arity, same const, all three params
+// distinct in shape (class / scalar / pointer). The arg-type score
+// has to pick the structurally-exact match in each branch.
+template<class T>
+class Three {
+public:
+    constexpr Three() {}
+    constexpr int dispatch(Three o) const { return 100; }
+    constexpr int dispatch(T c) const { return 200; }
+    constexpr int dispatch(const T* s) const { return 300; }
+};
+
+int main() {
+    W<char> a;
+    W<char> b;
+    if (a.foo(b) != 1) return 1;     // class-vs-pointer: pick foo(W).
+    if (a.foo("hi") != 2) return 2;  // pointer arg picks foo(const char*).
+    char c = 'x';
+    if (a.find(c) != 7) return 3;    // char-vs-pointer: pick find(char).
+    if (a.find("hi") != 9) return 4; // pointer arg picks find(const char*).
+
+    Three<char> t1;
+    Three<char> t2;
+    char d = 'z';
+    if (t1.dispatch(t2) != 100) return 5;
+    if (t1.dispatch(d) != 200) return 6;
+    if (t1.dispatch("z") != 300) return 7;
+    return 0;
+}

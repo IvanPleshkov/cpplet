@@ -36,6 +36,22 @@ public:
             && op->punct_id != PunctuatorId::MinusMinus
             && op->punct_id != PunctuatorId::Tilde) return {};
         if (!operand || !is_expr_kind(operand->kind)) return {};
+        // Postfix binds tighter than unary prefix — `!fn(args)` is
+        // `!(fn(args))`, not `(!fn)(args)`. When the slot after
+        // `operand` is a ParenGroup / ParenExpr (call / paren) or a
+        // BracketGroup (subscript), defer so func-call / subscript
+        // can fold the postfix chain first; unary fires on the
+        // resulting Expr on the next pass. Same precedence rule that
+        // `cast-builtin` applies (CB-2). Without it, the AST for
+        // `!eq(arr[0], 0)` shape-up as `CallExpr(UnaryOp(!, eq), …)`
+        // because unary-logical-sign fired before func-call could
+        // assemble its `ArgList` and claim the call.
+        const Node* after = peek(p, i, 2);
+        if (after && (after->kind == NodeKind::ParenGroup
+                       || after->kind == NodeKind::ParenExpr
+                       || after->kind == NodeKind::BracketGroup)) {
+            return {};
+        }
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {

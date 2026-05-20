@@ -1,1 +1,0 @@
-CB-16 — `L"abc"` wide string literal access trips "unsupported statement kind" in tree-interp. Blocks every `char_traits<wchar_t>` behavioural test that needs a string literal input. See plan/std/compiler-blockers.md#cb-16.

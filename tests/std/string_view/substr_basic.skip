@@ -1,1 +1,1 @@
-CB-22 — return-by-value of a class with a non-`int` primitive field loses class identity (`b = a.substr(...); b.size();`). See plan/std/compiler-blockers.md#cb-22.
+CB-25 — `b = a.substr(0, 2); b.size()` returns 0 (multi-field return-by-value zeros fields). See plan/std/compiler-blockers.md#cb-25.

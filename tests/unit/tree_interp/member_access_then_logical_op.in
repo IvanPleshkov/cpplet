@@ -1,0 +1,49 @@
+// `o.member && expr` / `o.member & expr` / `o.member * expr` must
+// parse as `((o.member) <op> expr)`, not steal the RHS NameRef into
+// a reference / pointer declarator. Pre-fix the ReferenceType /
+// PointerType parser rules fired on `[NameRef, &|&&|*, NameRef,
+// ParenGroup]` regardless of left context, so the slice
+// `o . v_ && helper ()` saw `v_ &&` as a ReferenceType-with-rvalue-
+// ref and ate the `&&`, leaving member-access without a NameRef
+// RHS to fold. The surrounding `return` then never matched its
+// expression slot and the whole statement bubbled up as
+// "unsupported statement kind".
+//
+// Fix in both rules: defer the declarator interpretation when the
+// LEFT sibling is `.` or `->` — postfix member-access is always
+// expression context, never a declarator. Member-access (priority
+// 153) then claims `o.v_` and binary-op (priority 275) folds the
+// `&&` / `&` / `*` against the result.
+//
+// Covers the canonical `<string_view>::starts_with(sv)` body shape
+// `size_ >= sv.size_ && compare(...) == 0` (logical and), plus the
+// `&` / `*` analogues so the guard catches all postfix-then-op
+// shapes the rules look at.
+
+struct Box {
+    int v_;
+    constexpr int helper() const { return v_; }
+};
+
+constexpr bool and_form(Box a, Box b) {
+    return a.v_ >= b.v_ && a.helper() == b.helper();
+}
+
+constexpr int bitand_form(Box a, Box b) {
+    return (a.v_ & b.v_) + (b.helper() & a.v_);
+}
+
+constexpr int mul_form(Box a, Box b) {
+    return a.v_ * b.v_ + a.helper() * 2;
+}
+
+int main() {
+    Box a{5};
+    Box b{5};
+    if (!and_form(a, b)) return 1;
+    // 5 & 5 = 5; helper() & v_ = 5 & 5 = 5; sum = 10
+    if (bitand_form(a, b) != 10) return 2;
+    // 5*5 + 5*2 = 35
+    if (mul_form(a, b) != 35) return 3;
+    return 0;
+}

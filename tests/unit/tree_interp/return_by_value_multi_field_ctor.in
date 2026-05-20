@@ -1,0 +1,56 @@
+// `return T(args)` inside a `T::method()` body must pick the
+// constructor that matches the call's argument types — NOT
+// the resolver-pinned `target` blindly.
+//
+// CB-22 introduced the `target->is_constructor` routing
+// (allocate fresh temp, emit `Construct` with the picked ctor
+// instead of threading the enclosing method's `this`). The first
+// landing trusted `target` as the ctor to call. That worked for
+// classes with a single user ctor (CB-22's repro), because there
+// was only one candidate anyway. For classes with **multiple
+// ctors** (a typical default `X()` + `X(args)` pairing), the
+// resolver-pinned `target` is the wrong overload: it was pinned
+// when the resolver saw the `NameRef X` callee, before the
+// callee's arg list disambiguated. The wrong ctor (default `X()`
+// with arity 1 = `this` only) was called with the full arg pack;
+// the body did nothing, and the temp stayed default-initialised,
+// returning a zero-filled value.
+//
+// Fix re-picks the ctor at lower time via `pick_constructor`
+// (matches by arity + parameter-type score), falling back to the
+// generic `!target` path when no candidate fits.
+
+class TwoInt {
+public:
+    int a_;
+    int b_;
+    constexpr TwoInt() : a_(0), b_(0) {}
+    constexpr TwoInt(int a, int b) : a_(a), b_(b) {}
+    constexpr int sum() const { return a_ + b_; }
+    constexpr TwoInt make() const { return TwoInt(3, 4); }
+    constexpr TwoInt copy_self() const { return TwoInt(a_, b_); }
+};
+
+class SVLike {
+public:
+    const char* data_;
+    unsigned long size_;
+    constexpr SVLike() : data_(nullptr), size_(0) {}
+    constexpr SVLike(const char* d, unsigned long s) : data_(d), size_(s) {}
+    constexpr unsigned long size() const { return size_; }
+    constexpr SVLike take(unsigned long n) const { return SVLike(data_, n); }
+};
+
+int main() {
+    // Multi-int-field with non-trivial ctor pick from a member fn.
+    TwoInt a(1, 2);
+    TwoInt b = a.make();
+    if (b.sum() != 7) return 1;
+    TwoInt c = a.copy_self();
+    if (c.sum() != 3) return 2;
+    // The std::string_view shape (`const char*` + `unsigned long`).
+    SVLike s("hello", 5);
+    SVLike t = s.take(2);
+    if (t.size() != 2u) return 3;
+    return 0;
+}

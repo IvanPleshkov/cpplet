@@ -1,1 +1,1 @@
-CB-20 — `v_ >= o.v_ && method()` parse gap (left operand of `&&` is `own_field <cmp> param_field`). See plan/std/compiler-blockers.md#cb-20.
+CB-25 — `starts_with(basic_string_view sv)` body chains through `substr(...).compare(...)` which returns a zero-initialised string_view (multi-field RVO gap). See plan/std/compiler-blockers.md#cb-25.

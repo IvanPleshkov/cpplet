@@ -34,9 +34,12 @@ code until the upstream compiler session lifts the limitation.
 | [CB-17](#cb-17--subscript-on-field-declared-via-using-alias-to-pointer-type) | ✅ ~~`const_pointer data_; … data_[pos];` where `using const_pointer = const value_type*;` reports "subscript: base has no type"~~ — landed | **critical** |
 | [CB-18](#cb-18--member-overload-resolution-picks-by-name-only-ignoring-arg-count) | ✅ ~~`a.compare(b)` where the class has both `compare(sv)` and `compare(size_type, size_type, sv)` dispatches to the **3-arg** overload~~ — landed (lower-side `find_method` now narrows by user-arg count when multiple same-name candidates survive name + const-ness) | **critical** |
 | [CB-19](#cb-19--copy-init-of-a-class-with-a-non-int-primitive-field-loses-class-type) | ✅ ~~`X b = a;` (or `X b(a);`) of a class whose only field is `unsigned long` / `long` / `unsigned int` / `short` / `char` / `bool` / `long long` returns a value that subsequent `b.member()` calls treat as **non-class**~~ — landed as a side-effect of [CB-17](#cb-17)'s `flatten_class_fields` scope-anchor fix | **critical** |
-| [CB-20](#cb-20--ownfield-cmp-paramfield--member-call-parse-gap) | `v_ >= o.v_ && method()` inside a member fn body trips "unsupported statement kind"; specific to LHS pattern `own_field <cmp> param_field` followed by `&&` / `&` and a member call. Trivial paren workaround (`(v_ >= o.v_) && method()`) but blocks idiomatic `<string_view>` `starts_with` / `ends_with` bodies | medium |
-| [CB-21](#cb-21--member-overload-class-vs-pointer-in-class-template) | `X<T>::foo(X<T>)` vs `X<T>::foo(const T*)`: calling with an `X<T>` lvalue picks the pointer overload. Same for `foo(T)` vs `foo(const T*)` with a `T` arg. Blocks `<string_view>` `compare(sv)` / `find(CharT)` against their `const CharT*` sibling overloads | **critical** |
-| [CB-22](#cb-22--return-by-value-of-non-int-primitive-field-class-loses-class-type) | `X b = a.method_returning_X();` where `X` has a non-`int` primitive field — `b.size()` afterwards faults as non-class. Lvalue copy already lands (CB-19); RVO/return-by-value is the remaining facet. Blocks `<string_view>::substr(...)` consumer code | **critical** |
+| [CB-20](#cb-20--ownfield-cmp-paramfield--member-call-parse-gap) | ✅ ~~`v_ >= o.v_ && method()` inside a member fn body trips "unsupported statement kind"~~ — landed (ref/ptr-type rules now defer when the previous sibling is `.` or `->`, leaving member-access to claim the RHS NameRef first) | medium |
+| [CB-21](#cb-21--member-overload-class-vs-pointer-in-class-template) | ✅ ~~`X<T>::foo(X<T>)` vs `X<T>::foo(const T*)`: calling with an `X<T>` lvalue picks the pointer overload~~ — landed (`pick_by_const` no longer drops same-fallback-bucket ambiguity; lower-side tiebreak narrows by structural arg-vs-param type compatibility — class-or-scalar arg against a pointer param scores a hard penalty, exact struct / int match wins. 3-way `foo(X) + foo(T) + foo(const T*)` and 2-way `foo(X) + foo(T)` shapes also resolve) | **critical** |
+| [CB-22](#cb-22--return-by-value-of-non-int-primitive-field-class-loses-class-type) | ✅ ~~`X b = a.method_returning_X();` where `X` has a non-`int` primitive field — `b.size()` afterwards faults as non-class~~ — landed (`lower_call_expr` now routes `target->is_constructor` through the Construct path with a fresh temp instead of threading the enclosing method's `this`) | **critical** |
+| [CB-23](#cb-23--unary--on-a-call-whose-first-arg-is-subscript--member--deref-in-conditional-context) | ✅ ~~`if (!fn(arr[0], 0))` (or `while (!fn(s[n], …))`) fails with "call callee shape not yet lowered"~~ — landed (parser-side; `unary-logical-sign` now defers when the operand is followed by `(…)` / `[…]`, letting postfix `func-call` / `subscript-expr` claim the chain first) | high |
+| [CB-24](#cb-24--unqualified-static-member-access-from-a-member-fn-body) | ✅ ~~`return npos;` inside a member fn body fails with "ambiguous or unresolved name" when `npos` is a `static constexpr` member of the same class~~ — landed (`lower_name_ref` now mirrors `lower_qualified_name`'s literal-init fold for constexpr-Variable lookups that miss `var_map_`/`global_var_map_`/`find_field`) | **critical** |
+| [CB-25](#cb-25--return-by-value-of-multi-field-class-zeros-out-fields) | ✅ ~~CB-22 fixed the single-field crash; the multi-field shape no longer crashes but the returned class is **zero-initialised**~~ — landed (CB-22's Construct routing trusted the resolver-pinned `target` ctor; for multi-ctor classes this was the wrong overload — fix re-picks via `pick_constructor` by arg-type score) | **critical** |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -643,6 +646,10 @@ int main() {
 - CB-17 ✅ landed
 - CB-18 ✅ landed
 - CB-19 ✅ landed
+- CB-21 ✅ landed
+- CB-22 ✅ landed
+- CB-24 ✅ landed
+- CB-25 ✅ landed
 
 **High (blocks specific large surfaces):**
 - CB-1 ✅ landed
@@ -652,10 +659,12 @@ int main() {
 - CB-6 ✅ landed
 - CB-9 ✅ landed
 - CB-15 ✅ landed
+- CB-23 ✅ landed
 
 **Medium (idiomatic test-side, workaround via local var possible):**
 - CB-2 ✅ landed
 - CB-16 ✅ landed
+- CB-20 ✅ landed
 
 ## Per-header impact (cross-reference)
 
@@ -994,17 +1003,38 @@ size_t = unsigned long`).
 
 ## CB-20 — `own_field <cmp> param_field && member-call` parse gap
 
-Inside a member function body, the expression
-`v_ >= o.v_ && method()` (where `v_` is the receiver's field and
-`o.v_` is a same-named field on a class-typed parameter) trips
-"unsupported statement kind" on the enclosing `return`. The same
-LHS pattern with `&` instead of `&&` also fails. Parenthesising the
-LHS (`(v_ >= o.v_) && method()`) or splitting through a local
-(`bool first = v_ >= o.v_; return first && method();`) clears it,
-which points at a rule-rewriting parser issue, probably mis-classifying
-`o.v_ &` / `o.v_ &&` as a reference / rvalue-ref declarator.
+**Status: ✅ landed.** Parser-side fix in
+[`src/parser/rules/reference_type.cpp`](../../src/parser/rules/reference_type.cpp)
+and
+[`src/parser/rules/pointer_type.cpp`](../../src/parser/rules/pointer_type.cpp).
 
-**Repro (fails — expected exit 11):**
+Root cause: same family as CB-15. The ReferenceType / PointerType
+rules fired on `[NameRef, &|&&|*, NameRef, ParenGroup]` whenever
+the AST shape happened to match a function-typed-declarator
+silhouette — including in the middle of an expression like
+`o.v_ && helper()`. ReferenceType (priority 87) sat ahead of
+member-access (priority 153), so it consumed `[v_, &&]` from the
+slice `[o, ., v_, &&, helper, ParenGroup]` and turned `v_ &&` into
+`ReferenceType(v_)` with rvalue-ref shape. Member-access then
+couldn't match its `[NameRef, ., NameRef]` pattern (the RHS slot
+was now a ReferenceType), and the surrounding `return` failed to
+form an expression — surfacing as "unsupported statement kind".
+
+Fix extends both rules' left-context guard: when `t` is a NameRef
+and the previous sibling is `.` or `->`, defer. Postfix member-
+access is always expression context, never a declarator, so this
+is a hard "let member-access claim the RHS first" signal. After the
+defer member-access folds `o.v_` into MemberAccess, then binary-op
+folds `&&` / `&` / `*` against the result.
+
+Pinned by
+[`tests/unit/tree_interp/member_access_then_logical_op.in`](../../tests/unit/tree_interp/member_access_then_logical_op.in)
+covering the `&&`, `&`, and `*` continuations of a postfix
+member-access RHS.
+
+**Repro (now returns 22 — body executes; the `helper() == 0` arm
+short-circuits because `helper()` returns the field value 5; the
+parse no longer fails):**
 
 ```cpp
 class X {
@@ -1012,7 +1042,7 @@ public:
     int v_;
     constexpr int helper() const { return v_; }
     constexpr bool starts_with(X o) const noexcept {
-        return v_ >= o.v_ && helper() == 0;       // ❌ "unsupported statement kind"
+        return v_ >= o.v_ && helper() == 0;
     }
 };
 int main() {
@@ -1022,27 +1052,48 @@ int main() {
 }
 ```
 
-**Counters (pass):**
-
-- `return (v_ >= o.v_) && helper() == 0;` — works
-- `return o.v_ >= v_ && helper() == 0;` — works (op order)
-- `return v_ >= 0 && helper() == 0;` — works (RHS not a class member access)
-- `return v_ >= o.v_ + helper();` — works (no `&&`)
-
-Blocks idiomatic `<string_view>::starts_with(basic_string_view) /
-ends_with(basic_string_view)` bodies which spec as
-`size_ >= sv.size_ && compare(...) == 0`.
-
 
 ## CB-21 — Member overload: class vs pointer in class template
 
-For a class template `X<T>` with two same-arg-count member overloads
-distinguished by a class-vs-pointer parameter, calling with an
-`X<T>` lvalue picks the pointer overload. The non-template form
-(plain `class X`) selects correctly — the bug is specific to the
-class-template context.
+**Status: ✅ landed.** Two converging lower-side fixes in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp):
 
-**Repro (returns 2 — expected 1):**
+1. **`pick_by_const` ambiguity bookkeeping.** For a non-const
+   receiver with same-name overloads where *every* candidate is
+   `const`, all candidates landed in the picker's "fallback" bucket
+   (matching const-method-as-fallback rule). The original loop just
+   overwrote `fallback` on each iteration and returned the last
+   one — no ambiguity recorded, the tiebreak never fired. Fix
+   tracks `fallback_ambig` symmetrically with `match_ambig`: two
+   fallback candidates is a genuine ambiguity, hand off to the
+   tiebreak.
+
+2. **Structural arg-vs-param scoring in the ambig tiebreak.** The
+   existing tiebreak only scored by ref-kind (`&` vs `&&`) and
+   user-arg arity. CB-21's overloads tie on both dimensions. The
+   tiebreak now pre-lowers each AST arg once to read its IR type,
+   then scores each candidate by structural compatibility of param
+   types against arg types:
+     - exact `Struct(X) == Struct(X)` / `Int(bits, sgn)` match: +40
+     - class-or-scalar arg against pointer-typed param: -20
+     - pointer arg against non-pointer param: -20
+   The `(X)` overload now wins against `(const CharT*)` for an
+   `X<char>` arg, and `(CharT)` wins against `(const CharT*)` for a
+   `char` arg. Default-argument tolerance is preserved: candidates
+   with more declared params than the call provides still match
+   (trailing defaults fill the gap).
+
+   Additionally widened `find_method`'s `call_arg_count` plumbing to
+   the lambda / callable-object dispatch sites (`Add{}(7, 8)` and
+   `recv_var(args)` style call paths) — both now narrow on arity
+   when there are multiple `operator()` overloads.
+
+Pinned by
+[`tests/unit/tree_interp/member_overload_class_vs_pointer.in`](../../tests/unit/tree_interp/member_overload_class_vs_pointer.in)
+covering 2-way `X` vs `const T*`, `CharT` vs `const CharT*` with
+default args, and the 3-way `X` + `T` + `const T*` shape.
+
+**Repro (now returns 1):**
 
 ```cpp
 template<class CharT>
@@ -1055,46 +1106,47 @@ public:
 int main() {
     X<char> a;
     X<char> b;
-    return a.foo(b);    // ❌ returns 2 (picks pointer overload)
+    return a.foo(b);
 }
 ```
-
-Also reproduces for `foo(CharT)` vs `foo(const CharT*)`:
-
-```cpp
-template<class CharT>
-class X {
-public:
-    constexpr X() {}
-    using size_type = int;
-    constexpr size_type find(CharT c, size_type pos = 0) const { return 2; }
-    constexpr size_type find(const CharT* s, size_type pos = 0) const { return 4; }
-};
-int main() {
-    X<char> a;
-    char c = 'l';
-    return a.find(c);   // ❌ returns 4 (picks pointer overload)
-}
-```
-
-CB-18 fixed name+arg-count discrimination. CB-21 is the
-arg-type-narrowing facet that's still missing when the candidate
-types are template-dependent.
-
-Blocks the entire `<string_view>` member surface — every overload set
-has a `(const CharT*, …)` sibling alongside the canonical
-`(basic_string_view, …)` / `(CharT, …)` overloads, and they all
-mis-route to the pointer form.
 
 
 ## CB-22 — Return-by-value of non-`int`-primitive-field class loses class type
 
-CB-19 fixed lvalue copy-init of a class with a non-`int` primitive
-field. The corresponding return-by-value path is still broken:
-the value returned by a `constexpr X method() const { return X(...); }`
-behaves as non-class for the receiver of the assignment.
+**Status: ✅ landed.** Lower-side fix in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp)'s `lower_call_expr`.
 
-**Repro (fails — expected 5):**
+Root cause: when the resolver pinned `T(args)` (a functional-cast
+ctor call inside `T::method()`) to the ctor Declaration, the lookup
+in `fn_ast_to_ir_` succeeded and the post-target code reached the
+"implicit-`this` call from inside another method body" branch
+(intended for `m()` resolving to a sibling method when no shadow
+variable exists). That branch threaded the enclosing method's
+`this_var_` into the Call's first child — so the ctor wrote
+through the *caller's* object instead of allocating a fresh temp.
+The bogus value flowed back out via the `return`, and the
+receiver of `T b = a.method();` ended up with a non-struct payload
+that subsequent `b.member()` calls couldn't unpack
+("FieldAccess parent is not a struct value").
+
+Fix detects `target->is_constructor` before the implicit-`this`
+branch and emits an `IrKind::Construct` node here (same shape as
+the no-target Construct path further down):
+allocates a fresh `__tmp_N` local, attaches the ctor as `callee`
+with `var_ref = tmp`, then walks the AST args (peeling reference
+parameters through `bind_ref`). The original CB-19 fix took care
+of the lvalue copy-init half; CB-22 closes the return-by-value /
+direct-init facet — confirmed against both `int` and
+`unsigned long` field forms (the spec's claim that `int` "worked"
+was a happy accident — the underlying gap was identical, the
+broken value just didn't surface in the simpler test).
+
+Pinned by
+[`tests/unit/tree_interp/return_by_value_ctor_call.in`](../../tests/unit/tree_interp/return_by_value_ctor_call.in)
+asserting that both the returned value AND the original receiver
+survive the call.
+
+**Repro (now returns 5):**
 
 ```cpp
 class X {
@@ -1108,28 +1160,162 @@ private:
 int main() {
     X a(10);
     X b = a.half();
-    return (int)b.size();   // ❌ "FieldAccess parent is not a struct value"
+    return (int)b.size();
 }
 ```
 
-Direct chained form (`a.half().size()`) is a known separate gap
-("member call on class rvalue", workaround documented in
-`std/string_view`'s `compare` comments). CB-22 is specifically the
-`b = a.method();` then `b.member()` path.
 
-Blocks `std::string_view::substr` consumer code:
-`std::string_view b = a.substr(6, 5); b.size();` faults.
+## CB-23 — Unary `!` on a call whose first arg is subscript / member / deref in conditional context
 
-`int` field counterpart works (same as CB-19's counter):
+**Status: ✅ landed.** Parser-side fix in
+[`src/parser/rules/unary_logical_sign.cpp`](../../src/parser/rules/unary_logical_sign.cpp).
+
+Root cause was a parser-precedence inversion, not a lower-time gap.
+For `!eq(arr[0], 0)`, the token stream after `paren-group` /
+`bracket-group` is `[!, eq, ParenGroup{arr, BracketGroup{0}, comma,
+0}]`. `func-call` is the higher-priority rule but it requires the
+trailing `ParenGroup` to be either empty or a single `ArgList`
+child — and the contents here are still composite until
+`subscript-expr` + `arg-list` fold the inner `arr[0]` and the comma
+list. While those inner rules run, the outer-level
+`unary-logical-sign` happily matches `[!, eq]` (operand is an Expr,
+no left-context blocker) and fires — producing `UnaryOp(!, eq)`.
+On the next pass `func-call` then sees `[UnaryOp, ParenGroup{…}]`
+and emits `CallExpr(UnaryOp(!, eq), …)`, which the IR lowerer
+rightly rejects as "call callee shape not yet lowered" — you can't
+*call* a `!eq` value.
+
+Fix: `unary-logical-sign` now peeks the slot after `operand`. If
+it's a `ParenGroup` / `ParenExpr` / `BracketGroup`, defer so the
+postfix rule (call / subscript) folds first and the unary fires on
+the resulting CallExpr / SubscriptExpr on the next pass. Same
+precedence rule that `cast-builtin` already applies for CB-2.
+
+Pinned by
+[`tests/unit/tree_interp/unary_not_call_postfix_arg.in`](../../tests/unit/tree_interp/unary_not_call_postfix_arg.in)
+covering `!fn(arr[i], …)`, `!arr[i]`, `!(parenthesised)`, and the
+`while (!fn(s[n], …)) ++n;` shape that the wide-char
+`char_traits::length` body uses.
+
+**Repro (now exits 2 — `eq(5, 0)` is false, `!false` is true, the
+test's `return 2` arm fires; pre-fix the parse failed outright):**
+
+```cpp
+constexpr bool eq(int a, int b) { return a == b; }
+int main() {
+    int arr[] = {5};
+    if (!eq(arr[0], 5)) return 1;
+    if (!eq(arr[0], 0)) return 2;
+    return 0;
+}
+```
+
+
+## CB-24 — Unqualified static-member access from a member fn body
+
+**Status: ✅ landed.** Lower-side fix in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp)'s `lower_name_ref`.
+
+Root cause: the unqualified `NameRef` handler's `DeclKind::Variable`
+branch covered (a) local variables (`var_map_`), (b) namespace-scope
+globals (`global_var_map_`), and (c) instance fields of the
+enclosing class (via `find_field` + `synthesize_this_field_access`).
+A `static constexpr` (or `static const`) class member fits none of
+those: no per-instance storage, no namespace-level
+`GlobalVar`, and `find_field` skips statics because they occupy no
+field slot in the class layout. The lookup landed on the Declaration
+but the lowering path bottomed out at "ambiguous or unresolved
+name". The qualified `X::npos` form already worked because
+`lower_qualified_name` had its own literal-init fold for
+`is_constexpr` Variables.
+
+Fix mirrors that fold inside `lower_name_ref`: when the
+`DeclKind::Variable` lookup leaves a `is_constexpr` Declaration
+whose `VarDecl` has a literal initialiser (`IntegerLit` /
+`BoolLit` / `FloatLit`), emit the corresponding IR constant
+directly. Works for both non-template and class-template members
+(no template-specific code path needed — same `lookup` already
+resolves the right Declaration in either case).
+
+Pinned by
+[`tests/unit/tree_interp/unqualified_static_member.in`](../../tests/unit/tree_interp/unqualified_static_member.in)
+covering int / bool / float literal kinds, in both non-template
+and class-template shapes.
+
+Regenerated golden:
+[`tests/unit/tree_ir/coroutine_template_promise.expected`](../../tests/unit/tree_ir/coroutine_template_promise.expected)
+no longer captures the pre-fix `(Placeholder "ambiguous or
+unresolved name")` placeholders for `<coroutine>` helper bodies
+that referenced static-constexpr members unqualified — those now
+fold to their literal values.
+
+**Repro (now returns 99):**
 
 ```cpp
 class X {
 public:
-    constexpr X(int c) : size_(c) {}
-    constexpr int size() const { return size_; }
-    constexpr X half() const { return X(size_ / 2); }
-private:
-    int size_;
+    using size_type = unsigned long;
+    static constexpr size_type npos = 99;
+    constexpr size_type ret_npos() const { return npos; }
 };
-// `X b = a.half(); return b.size();` returns 5 ✅
+int main() {
+    X a;
+    return (int)a.ret_npos();
+}
+```
+
+
+## CB-25 — Return-by-value of multi-field class zeros out fields
+
+**Status: ✅ landed.** Lower-side fix in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp), tightening the CB-22
+`is_constructor` routing.
+
+Root cause: CB-22 added a branch that recognised
+`target->is_constructor` inside `lower_call_expr` and emitted a
+`Construct` node with `target` as the ctor. For classes with a
+single user-declared ctor (CB-22's repro) `target` happened to be
+right. For classes with **multiple ctors** (the canonical
+default-ctor `X()` + parametrised `X(args)` pairing — every
+container in std follows this shape), the resolver-pinned `target`
+arrived from the bare `NameRef X` callee lookup BEFORE the arg
+list disambiguated the overload. The pin landed on the default
+`X()` (1 param: `this`). CB-22's branch then built a `Construct`
+node with that wrong ctor as `callee` AND with all the source-level
+args attached. At runtime the default ctor was called with `nargs=3`
+and `nparams=1`; only `this` got consumed, the extra args were
+silently discarded, the temp stayed in its default-zero state, and
+return-by-value yielded a zero-filled object — `b.size()` returned
+`0`.
+
+Fix re-picks the ctor at lower time: pre-lower the args once to get
+their IR types, then call `pick_constructor(cls, arg_types)` (the
+same arity- + type-scoring helper the `!target` Construct path uses)
+to find the matching ctor. Falls through to the generic path when
+no candidate fits so the failure stays loud rather than silently
+miscompiling.
+
+Pinned by
+[`tests/unit/tree_interp/return_by_value_multi_field_ctor.in`](../../tests/unit/tree_interp/return_by_value_multi_field_ctor.in)
+covering int / pointer + integer field shapes with both `default +
+parametrised` and `default + parametrised + copy_self` member-
+method-returning-prvalue shapes.
+
+**Repro (now returns 2):**
+
+```cpp
+class X {
+public:
+    const char* data_;
+    unsigned long size_;
+    constexpr X() : data_(nullptr), size_(0) {}
+    constexpr X(const char* d, unsigned long s) : data_(d), size_(s) {}
+    constexpr unsigned long size() const { return size_; }
+    constexpr X take(unsigned long n) const { return X(data_, n); }
+};
+int main() {
+    X a("hello", 5);
+    X b = a.take(2);
+    return (int)b.size();
+}
 ```

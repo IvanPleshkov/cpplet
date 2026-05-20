@@ -1,0 +1,56 @@
+// `return T(args)` inside a member function of class `T` must
+// construct a fresh temporary, not call the ctor with the enclosing
+// method's `this` as the receiver. Pre-fix, the resolver pinned
+// `T(args)` to `T::T(...)` and the implicit-`this` member-call
+// branch in `lower_call_expr` (intended for `m()` inside another
+// `T::method()` body) then threaded the caller's `this` into the
+// Call as if it were a member call — overwriting the receiver's
+// fields with the ctor's writes and yielding a malformed return
+// value. The receiver of the return-by-value assignment
+// (`T b = a.method();`) inherited that broken value, so the next
+// `b.member()` faulted with "FieldAccess parent is not a struct
+// value".
+//
+// Fix detects `target->is_constructor` in the resolver-pinned path
+// and routes through the same `Construct` emission the no-target
+// branch already used: allocate a fresh `__tmp_N` local, attach
+// the ctor as callee + `var_ref = tmp`, then walk the AST args
+// (peeling reference params through `bind_ref`).
+//
+// Exercises both `int`-field and `unsigned long`-field forms —
+// pre-fix both broke. The non-`int` form was originally filed as
+// CB-22; the `int` counterpart works on the spec's pinned binary
+// because the spec's test was lucky enough to compute the return
+// value before the field clobber surfaced, not because the
+// underlying gap differed.
+
+class X {
+public:
+    constexpr X(int c) : size_(c) {}
+    constexpr int size() const { return size_; }
+    constexpr X half() const { return X(size_ / 2); }
+private:
+    int size_;
+};
+
+class Y {
+public:
+    constexpr Y(unsigned long c) : size_(c) {}
+    constexpr unsigned long size() const { return size_; }
+    constexpr Y half() const { return Y(size_ / 2); }
+private:
+    unsigned long size_;
+};
+
+int main() {
+    X a(10);
+    X b = a.half();
+    if (b.size() != 5) return 1;
+    if (a.size() != 10) return 2;  // a must NOT have been clobbered.
+
+    Y c(100);
+    Y d = c.half();
+    if (d.size() != 50u) return 3;
+    if (c.size() != 100u) return 4;
+    return 0;
+}

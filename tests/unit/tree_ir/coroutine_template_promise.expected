@@ -775,13 +775,13 @@
     (Body
       (Block
         (Return
-          (Placeholder "ambiguous or unresolved name" @16:63)))))
+          (IntConst 0)))))
   (Function integral_constant<size_t, 1>::operator() constexpr
     (Param this (Pointer (Struct integral_constant<size_t, 1>)))
     (Body
       (Block
         (Return
-          (Placeholder "ambiguous or unresolved name" @16:63)))))
+          (IntConst 1)))))
   (Function coroutine_handle<void>::coroutine_handle<void> constexpr
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>))))

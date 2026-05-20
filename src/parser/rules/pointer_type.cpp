@@ -137,6 +137,15 @@ public:
                     || prev->keyword_id == KeywordId::Case)) {
                 return {};
             }
+            // Member-access continuation: `o.v_ * helper()` —
+            // the NameRef is the RHS slot of an in-flight `.` /
+            // `->`, not a pointer declarator. Defer so member-
+            // access (priority 153) can claim it before pointer-
+            // type (priority 87) does.
+            if (prev && (is_punct(prev, PunctuatorId::Dot)
+                          || is_punct(prev, PunctuatorId::Arrow))) {
+                return {};
+            }
         }
 
         const Node* term = peek(p, i, 3);

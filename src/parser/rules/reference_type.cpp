@@ -104,12 +104,22 @@ public:
         if (!name || name->kind != NodeKind::NameRef) return {};
         // Same expression-context guard as pointer-type: `NameRef &
         // NameRef ;` after `return` / `case` is bitwise-AND, not a
-        // reference declarator.
+        // reference declarator. Also defer when the previous sibling
+        // is a member-access / arrow punctuator (`.` / `->`) — the
+        // NameRef is the right-hand side of an in-flight member
+        // access (`o.v_ && helper()`), which member-access will
+        // claim on its priority turn; firing here would steal the
+        // NameRef before member-access has a chance, leaving the
+        // surrounding expression in an unparseable shape.
         if (t->kind == NodeKind::NameRef && i > 0) {
             const Node* prev = peek(p, i, -1);
             if (prev && prev->kind == NodeKind::TokenKw
                 && (prev->keyword_id == KeywordId::Return
                     || prev->keyword_id == KeywordId::Case)) {
+                return {};
+            }
+            if (prev && (is_punct(prev, PunctuatorId::Dot)
+                          || is_punct(prev, PunctuatorId::Arrow))) {
                 return {};
             }
         }

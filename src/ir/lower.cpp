@@ -5746,6 +5746,45 @@ private:
                         return synthesize_this_field_access(n, path);
                     }
                 }
+                // `static constexpr` (or `static const`) class member
+                // referenced UNQUALIFIED from inside another member fn
+                // body — `return npos;` inside `X::find()` where `X`
+                // declares `static constexpr size_type npos = -1;`.
+                // The variable isn't in `var_map_` (no per-instance
+                // storage) or `global_var_map_` (it's class-scoped),
+                // and `find_field` skips statics (they don't occupy a
+                // field slot in the layout). Same literal-init fold
+                // the QualifiedName path uses for `X::npos`.
+                if (d->is_constexpr && d->ast_node) {
+                    const Node* vd = d->ast_node;
+                    const Node* init = nullptr;
+                    if (vd->kind == NodeKind::VarDecl
+                        && vd->children.size() >= 3
+                        && vd->children[2]) {
+                        init = vd->children[2].get();
+                    }
+                    if (init) {
+                        if (init->kind == NodeKind::IntegerLit) {
+                            auto out = make_node(IrKind::IntConst, n);
+                            out->int_value = init->int_value;
+                            out->type = module_->types.int_t(32, true);
+                            return out;
+                        }
+                        if (init->kind == NodeKind::BoolLit) {
+                            auto out = make_node(IrKind::BoolConst, n);
+                            out->bool_value =
+                                (init->keyword_id == KeywordId::True);
+                            out->type = module_->types.bool_t();
+                            return out;
+                        }
+                        if (init->kind == NodeKind::FloatLit) {
+                            auto out = make_node(IrKind::FloatConst, n);
+                            out->float_value = init->float_value;
+                            out->type = module_->types.float_t(64);
+                            return out;
+                        }
+                    }
+                }
             }
             // Function name in expression position — function-to-
             // pointer decay per [conv.func]. Yields a `FuncAddr`
@@ -6557,29 +6596,36 @@ private:
             if (hits.size() == 1) return hits.front();
             Function* match = nullptr;
             Function* fallback = nullptr;
+            bool match_ambig = false;
+            bool fallback_ambig = false;
             for (Function* m : hits) {
                 const bool m_const = m->is_const_method;
                 if (m_const == receiver_is_const) {
-                    if (match) {
-                        // Two equally-const overloads of the same
-                        // arity / signature — genuine ambiguity.
-                        out_ambiguous = true;
-                        return nullptr;
-                    }
-                    match = m;
-                } else if (!m_const && !receiver_is_const) {
-                    // Non-const receiver + non-const candidate
-                    // already handled by the `m_const ==
-                    // receiver_is_const` branch above; nothing to
-                    // do here.
+                    if (match) match_ambig = true;
+                    else match = m;
                 } else if (m_const && !receiver_is_const) {
                     // Non-const receiver may fall back to a const
-                    // overload only when no non-const match exists.
-                    fallback = m;
+                    // overload. Multiple fallback candidates is
+                    // also a genuine ambiguity — without this the
+                    // picker returned whichever overload sorted
+                    // last in the class's method list, surfacing as
+                    // a wrong-overload dispatch for class-template
+                    // member sets where every overload is `const`
+                    // (`<string_view>`'s `compare` / `find` /
+                    // `starts_with`).
+                    if (fallback) fallback_ambig = true;
+                    else fallback = m;
                 }
             }
-            if (match) return match;
-            return fallback;
+            if (match) {
+                if (match_ambig) { out_ambiguous = true; return nullptr; }
+                return match;
+            }
+            if (fallback) {
+                if (fallback_ambig) { out_ambiguous = true; return nullptr; }
+                return fallback;
+            }
+            return nullptr;
         };
 
         // Match `call_arg_count` against the method's user-visible
@@ -7051,10 +7097,17 @@ private:
                         && recv_var->type->class_def) {
                         Class* cls = recv_var->type->class_def;
                         bool ambiguous = false;
+                        int operator_arg_count = -1;
+                        if (n.children.size() >= 2 && n.children[1]
+                            && n.children[1]->kind == NodeKind::ArgList) {
+                            operator_arg_count = static_cast<int>(
+                                n.children[1]->children.size());
+                        }
                         Function* method = find_method(cls,
                                                         std::string_view("operator()"),
                                                         ambiguous,
-                                                        /*receiver_is_const=*/false);
+                                                        /*receiver_is_const=*/false,
+                                                        operator_arg_count);
                         if (method) {
                             auto var_ref = make_node(IrKind::VarRef, n);
                             var_ref->var_ref = recv_var;
@@ -7374,6 +7427,87 @@ private:
                     lower_call_args(n, *out, /*this_arg=*/nullptr);
                     return out;
                 }
+                // Constructor disguised as a call-by-class-name —
+                // `return X(size_ / 2);` inside an `X::method()`
+                // body resolves to `X::X(...)`. The implicit-`this`
+                // path below would mis-thread the enclosing method's
+                // `this` as the ctor's receiver, ending up writing
+                // through the caller's object instead of allocating
+                // a new temp. Emit a Construct node here that
+                // allocates a fresh local temp and calls the ctor
+                // on it — same shape the `!target` Construct branch
+                // below uses for the no-resolver-pin case.
+                //
+                // Re-pick the ctor by arg types (don't trust the
+                // resolver-pinned `target`): for a class with
+                // multiple ctors the resolver may have landed on
+                // the default ctor (`X()`) for a 0-arg name
+                // reference, and `target` would carry that even
+                // when the call has 2+ args. `pick_constructor`
+                // narrows by arity AND by parameter-type score.
+                if (target && target->is_constructor && current_fn_
+                    && target->owning_class
+                    && n.children.size() >= 2 && n.children[1]
+                    && (n.children[1]->kind == NodeKind::ArgList
+                         || n.children[1]->kind == NodeKind::InitList)) {
+                    Class* tcls = target->owning_class;
+                    TypePtr tcls_t = module_->types.struct_of(tcls);
+                    const Node& args = *n.children[1];
+                    std::vector<IrNodePtr> arg_irs;
+                    std::vector<TypePtr> arg_types;
+                    arg_irs.reserve(args.children.size());
+                    arg_types.reserve(args.children.size());
+                    bool args_ok = true;
+                    for (const auto& c : args.children) {
+                        if (!c) continue;
+                        IrNodePtr ir = lower_expr(*c);
+                        if (!ir) { args_ok = false; break; }
+                        arg_types.push_back(ir->type);
+                        arg_irs.push_back(std::move(ir));
+                    }
+                    Function* picked = nullptr;
+                    if (args_ok) {
+                        picked = pick_constructor(tcls, arg_types);
+                    }
+                    if (picked) {
+                        auto var = std::make_unique<Variable>();
+                        std::string nm = "__tmp_";
+                        nm.append(std::to_string(temp_counter_++));
+                        var->name = st_.intern(nm);
+                        var->type = tcls_t;
+                        var->start_loc = n.start_loc;
+                        var->ast_back = &n;
+                        Variable* tmp = var.get();
+                        current_fn_->locals.push_back(std::move(var));
+                        if (!block_locals_.empty()) {
+                            block_locals_.back().push_back(tmp);
+                        }
+                        auto cn = make_node(IrKind::Construct, n);
+                        cn->class_ref = tcls;
+                        cn->callee = picked;
+                        cn->var_ref = tmp;
+                        cn->type = tcls_t;
+                        for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+                            TypePtr ref_t = nullptr;
+                            const std::size_t pidx = i + 1;
+                            if (pidx < picked->params.size()) {
+                                const Variable* pv = picked->params[pidx].get();
+                                if (pv && pv->type
+                                    && pv->type->kind == TypeKind::Reference) {
+                                    ref_t = pv->type;
+                                }
+                            }
+                            if (ref_t) {
+                                cn->children.push_back(
+                                    bind_ref(std::move(arg_irs[i]), ref_t, n));
+                            } else {
+                                cn->children.push_back(
+                                    to_rvalue(std::move(arg_irs[i])));
+                            }
+                        }
+                        return cn;
+                    }
+                }
                 // Implicit-`this` call from inside another method body:
                 // `m()` resolves to a method of the enclosing class
                 // and there's no shadowing variable in scope. The
@@ -7622,18 +7756,55 @@ private:
                     if (m->owning_class != cls) continue;
                     hits.push_back(m);
                 }
-                if (!hits.empty() && hits.size() == args_ast.children.size() + 1
-                                       - args_ast.children.size()) {
-                    // unreachable filter — kept simple below
+                // Pre-lower each arg once so we can ask its IR type
+                // for type-based discrimination (class vs pointer,
+                // int vs pointer). The pre-lower is read-only — the
+                // real call-args lowering further down still owns
+                // emit-side state. Costs one extra IR walk per
+                // ambiguous candidate set; worth it because the
+                // alternative ("same arity, same const-ness, same
+                // ref-kind binding") tiebreak loses the canonical
+                // `(X) vs (const CharT*)` case in class-template
+                // member overload sets — every `<string_view>`
+                // method dispatches against its `(const CharT*)`
+                // sibling otherwise.
+                std::vector<TypePtr> arg_types;
+                arg_types.reserve(args_ast.children.size());
+                for (const auto& a : args_ast.children) {
+                    if (!a) { arg_types.push_back(nullptr); continue; }
+                    IrNodePtr lowered = lower_expr(*a);
+                    arg_types.push_back(lowered ? lowered->type : nullptr);
                 }
-                // Score each candidate against the AST args.
+                auto types_structurally_match =
+                    [](const Type* a, const Type* b) -> bool {
+                    if (!a || !b) return false;
+                    if (a->kind != b->kind) return false;
+                    if (a->kind == TypeKind::Struct) {
+                        return a->class_def == b->class_def;
+                    }
+                    if (a->kind == TypeKind::Int) {
+                        return a->int_.bits == b->int_.bits
+                               && a->int_.sgn == b->int_.sgn;
+                    }
+                    if (a->kind == TypeKind::Pointer
+                        || a->kind == TypeKind::Reference) {
+                        return a->pointee == b->pointee;
+                    }
+                    return a == b;
+                };
+                // Score each candidate against the AST args. Accept
+                // candidates whose declared user-param count is at
+                // least the call's arg count — trailing default
+                // arguments fill the gap. The arity-matches lambda
+                // in find_method enforces the same; we only have to
+                // mirror the upper bound here.
                 Function* best = nullptr;
                 int best_score = -1;
                 bool best_ambig = false;
                 for (Function* m : hits) {
                     const std::size_t user_param_count = m->params.size() >= 1
                         ? m->params.size() - 1 : 0;
-                    if (user_param_count != args_ast.children.size()) continue;
+                    if (user_param_count < args_ast.children.size()) continue;
                     int sum = 0;
                     bool reject = false;
                     for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
@@ -7663,6 +7834,35 @@ private:
                         if (!param_is_rref && arg_is_lvalue) sum += 10;
                         else if (param_is_rref && !arg_is_lvalue) sum += 10;
                         else sum += 5;
+                        // Type-shape compatibility. Exact struct or
+                        // int match scores big; class-or-scalar arg
+                        // against a pointer param scores a hard
+                        // penalty (overwhelmingly a different
+                        // overload's win condition). References to
+                        // the same pointee count as exact.
+                        const Type* at = arg_types[i];
+                        const Type* pt = pv ? pv->type : nullptr;
+                        const Type* pt_peeled = pt;
+                        if (pt_peeled
+                            && pt_peeled->kind == TypeKind::Reference
+                            && pt_peeled->pointee) {
+                            pt_peeled = pt_peeled->pointee;
+                        }
+                        if (at && pt_peeled) {
+                            if (types_structurally_match(at, pt_peeled)) {
+                                sum += 40;
+                            } else if ((at->kind == TypeKind::Struct
+                                         || at->kind == TypeKind::Int
+                                         || at->kind == TypeKind::Float
+                                         || at->kind == TypeKind::Bool)
+                                       && pt_peeled->kind
+                                              == TypeKind::Pointer) {
+                                sum -= 20;
+                            } else if (at->kind == TypeKind::Pointer
+                                       && pt_peeled->kind != TypeKind::Pointer) {
+                                sum -= 20;
+                            }
+                        }
                     }
                     if (reject) continue;
                     if (sum > best_score) {
@@ -7763,10 +7963,17 @@ private:
                 && recv_ir->type->class_def) {
                 Class* cls = recv_ir->type->class_def;
                 bool ambiguous = false;
+                int op_arg_count = -1;
+                if (n.children.size() >= 2 && n.children[1]
+                    && n.children[1]->kind == NodeKind::ArgList) {
+                    op_arg_count = static_cast<int>(
+                        n.children[1]->children.size());
+                }
                 Function* method = find_method(cls,
                                                 std::string_view("operator()"),
                                                 ambiguous,
-                                                /*receiver_is_const=*/false);
+                                                /*receiver_is_const=*/false,
+                                                op_arg_count);
                 if (method) {
                     recv_ir = materialize_if_class_prvalue(std::move(recv_ir), n);
                     auto this_addr = make_node(IrKind::UnaryOp, n);

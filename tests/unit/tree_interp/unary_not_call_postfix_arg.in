@@ -1,0 +1,48 @@
+// Unary `!` must bind to the FULL postfix chain — `!fn(args)`,
+// `!arr[i]`, `!(expr)` all parse as `!(rhs)`, NEVER as `(!rhs)(args)`
+// / `(!arr)[i]` / `(!())(...)`. Postfix `()` / `[]` outrank prefix
+// `!` per the standard precedence table.
+//
+// Pre-fix, the parser folded `!eq` first (unary-logical-sign at
+// position 0 fires before func-call's `[NameRef, ParenGroup]` can
+// assemble its ArgList — and `func-call` itself defers when the
+// `ParenGroup` doesn't yet contain a single `ArgList` child, which
+// is the case whenever the call's args are still composite). The
+// resulting `CallExpr(UnaryOp(!, eq), …)` hit the lower-side
+// "call callee shape not yet lowered" placeholder.
+//
+// Fix in `unary-logical-sign`: when the slot after `operand` is a
+// ParenGroup / ParenExpr / BracketGroup (call / paren / subscript
+// shape forming), defer. The matching postfix rule folds first,
+// then unary fires on the resulting Expr.
+
+constexpr bool eq(int a, int b) { return a == b; }
+
+int main() {
+    int arr[] = {5, 0, 7};
+    // `!eq(arr[i], ...)` — call with a subscript first arg.
+    if (!eq(arr[0], 5)) return 1;   // false → skip
+    if (!eq(arr[0], 0)) {            // true → enter
+        if (arr[1] != 0) return 2;
+    } else {
+        return 3;
+    }
+    // `!arr[i]` — subscript inside `!`.
+    if (!arr[1]) {
+        if (arr[1] != 0) return 4;
+    } else {
+        return 5;
+    }
+    // `!(expr)` — parenthesised inner expression.
+    if (!(arr[0] == 0)) {
+        // enter
+    } else {
+        return 6;
+    }
+    // `while (!eq(...))` — loop-condition form (the original
+    // CB-23 std use-case: `char_traits<wchar_t>::length` body).
+    int n = 0;
+    while (!eq(arr[n], 0)) ++n;
+    if (n != 1) return 7;
+    return 0;
+}
