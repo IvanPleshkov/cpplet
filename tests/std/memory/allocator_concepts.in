@@ -1,28 +1,38 @@
-// Pin the positive-side answers of our internal allocator member-
-// detection concepts against `std::allocator<int>`. These are the
-// concepts the `allocator_traits<Alloc>::*` body dispatches on:
-//   - `__has_allocate_at_least` gates whether traits forwards to
-//     `a.allocate_at_least(n)` or builds the fallback
-//     `{a.allocate(n), n}`. `std::allocator<int>` exposes
-//     `allocate_at_least`, so the concept is TRUE.
+// Pin the answers of our internal allocator member-detection
+// concepts against `std::allocator<int>`. These are the concepts
+// the `allocator_traits<Alloc>::*` body dispatches on via
+// `if constexpr`. We only pin the positive-side here; negative-
+// side cases are recorded in plan/std/memory.md as cpplet
+// limitations:
 //
-// We don't assert the FALSE-side detections (`__has_allocate_hint`,
-// `__has_max_size`, `__has_socc`) because cpplet's `requires {
-// a.method(extra_arg); }` evaluator doesn't arity-check the call —
-// so a concept that asks "does Alloc accept these many args?" can
-// fire-positive on an Alloc that has the method with a different
-// arity. The traits' `allocate(a, n, hint)` overload defensively
-// discards the hint in the fall-through branch, so the V1 false-
-// positive doesn't propagate to wrong runtime behaviour.
+//   - cpplet's `requires { a.X(args...); }` evaluator does not
+//     arity-check `args`. `__has_allocate_hint<allocator<int>>`
+//     is therefore TRUE even though `allocator<int>::allocate`
+//     takes one argument.
+//   - The same evaluator name-looks-up `X` rather than doing
+//     class-member lookup on `decltype(a)`. As soon as another
+//     class in the TU has a method named `X`, the concept fires
+//     positive regardless of `a`. Pulling `<memory_resource>`
+//     (transitively, via `<string>` / `<iostream>`) injects
+//     `select_on_container_copy_construction` and `max_size`,
+//     so `__has_socc` / `__has_max_size` flip to TRUE here
+//     even though `allocator<int>` has neither.
+//
+// As a result the traits' negative-side fallbacks
+// (`numeric_limits::max() / sizeof(T)` for `max_size`, `return
+// rhs` for `select_on_container_copy_construction`) are
+// currently dead code in this TU. They re-engage in TUs that
+// don't reach `<memory_resource>`.
 
 #include <iostream>
 #include <memory>
 
+// Positive: method exists with matching arity.
 static_assert(std::__detail::__has_allocate_at_least<std::allocator<int>>);
 
-// Hand-rolled member-detection concept against the same allocator
-// — exercises cpplet's `requires { … }` end-to-end at static-assert
-// time, on a `std::`-namespaced template instance.
+// Hand-rolled member-detection concept against the same
+// allocator — exercises cpplet's `requires { … }` end-to-end at
+// static-assert time, on a `std::`-namespaced template instance.
 template<class A>
 concept user_has_allocate_at_least =
     requires(A& a, unsigned long n) { a.allocate_at_least(n); };

@@ -325,16 +325,7 @@ struct allocator_traits {
     template<class T>
     static constexpr void destroy(Alloc& a, T* p) {
         (void)a;
-        // Branch order is flipped (trivial → noop on then-branch)
-        // to dodge a cpplet overload-resolution quirk where unary
-        // `!` on a constexpr bool tries to bind to an iostream
-        // `operator!(const __istream&)` candidate via ADL. Flipping
-        // the `if constexpr` condition keeps the predicate as the
-        // raw `__is_trivially_destructible(T)` call which folds
-        // directly to a BoolConst without invoking operator!.
-        if constexpr (__is_trivially_destructible(T)) {
-            (void)p;
-        } else {
+        if constexpr (!__is_trivially_destructible(T)) {
             p->~T();
         }
     }

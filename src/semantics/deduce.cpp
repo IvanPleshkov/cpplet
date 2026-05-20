@@ -304,6 +304,28 @@ NodePtr infer_type(const Node& expr,
                     return ptr;
                 }
             }
+            // Compiler intrinsics fold to literals only AFTER the
+            // resolver has run, but their return type is fixed by
+            // name. Recognise the prefix here so `infer_type` returns
+            // the right BuiltinType during the resolver walk —
+            // otherwise `!__is_trivially_destructible(T)` ends up
+            // with an un-typed operand, `rank_args_vec` skips its
+            // conversion check, and any in-scope `operator!`
+            // candidate (e.g. iostream's `operator!(const __istream&)`)
+            // wins by default.
+            if (expr.kind == NodeKind::CallExpr
+                && !expr.children.empty()
+                && expr.children[0]
+                && expr.children[0]->kind == NodeKind::NameRef) {
+                std::string_view callee = expr.children[0]->text;
+                auto starts_with = [&](std::string_view pfx) {
+                    return callee.size() >= pfx.size()
+                        && callee.compare(0, pfx.size(), pfx) == 0;
+                };
+                if (starts_with("__is_") || starts_with("__has_")) {
+                    return make_builtin(KeywordId::Bool, expr);
+                }
+            }
             // If overload resolution has already picked a target for
             // this expression, use the picked function's declared
             // return type as the expression's value type. Enables
