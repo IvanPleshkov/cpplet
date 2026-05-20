@@ -17,3 +17,8 @@ cpplet-stage2
 # Pin lives in the script (DEFAULT_REF).
 /tests/clang/
 /unicode/
+
+# std/ workspace for the parallel session: pinned compiler binary +
+# scratch builds. Updated only when the user signals the upstream
+# compiler is ready. Never tracked.
+/.work-std/

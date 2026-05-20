@@ -161,6 +161,7 @@ NodePtr deep_copy(const Node& node) {
     out->is_final = node.is_final;
     out->is_pure_virtual = node.is_pure_virtual;
     out->is_destructor_name = node.is_destructor_name;
+    out->is_rewritten_eq = node.is_rewritten_eq;
     // C++ [temp.dep.candidate] / [temp.res]: non-dependent names in a
     // template are looked up at template definition time (phase-1) and
     // that binding is stable across instantiation. Preserve the

@@ -2207,6 +2207,56 @@ std::string_view op_name_for_punct(PunctuatorId p) {
     }
 }
 
+// Is the operand's static type a class (`struct`/`class`) rather
+// than a builtin? Used by the C++20 `!=` rewrite to skip the
+// `operator==` retry for `int != int` and other builtin pairs
+// where the standard's rewrite doesn't apply.
+bool operand_is_class_typed(const Node& expr, SymbolTable& st,
+                             const Scope* scope) {
+    NodePtr t = infer_type(expr, st, scope);
+    if (!t) return false;
+    const Node* probe = t.get();
+    // Peel `ReferenceType` / `QualifiedType` wrappers to reach
+    // the leaf NameRef / TemplateId / BuiltinType.
+    while (probe
+           && (probe->kind == NodeKind::ReferenceType
+                || probe->kind == NodeKind::QualifiedType
+                || probe->kind == NodeKind::PointerType)) {
+        if (probe->children.empty() || !probe->children[0]) return false;
+        probe = probe->children[0].get();
+    }
+    if (!probe) return false;
+    if (probe->kind == NodeKind::BuiltinType) return false;
+    if (probe->kind != NodeKind::NameRef
+        && probe->kind != NodeKind::TemplateId
+        && probe->kind != NodeKind::QualifiedName) return false;
+    // For NameRef / QualifiedName resolve via lookup and check
+    // the Declaration's kind. TemplateId we accept as class-typed
+    // (it's almost always a class template instance — the picker
+    // can still filter mismatched candidates later).
+    if (probe->kind == NodeKind::TemplateId) return true;
+    std::vector<std::string_view> path;
+    if (probe->kind == NodeKind::NameRef) {
+        path.push_back(probe->text);
+    } else {
+        for (const auto& c : probe->children) {
+            if (c->kind != NodeKind::NameRef) return false;
+            path.push_back(c->text);
+        }
+    }
+    if (path.empty()) return false;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return false;
+    for (const Declaration* d : res.candidates) {
+        if (d->kind == DeclKind::Type) return true;
+    }
+    return false;
+}
+
 // Try a member-operator lookup: if `args[0]` has a class type, look
 // up `name` inside that class's introduced scope and run pick_best
 // against args[1..] (since `this` is the implicit first argument).
@@ -2289,7 +2339,51 @@ void resolve_operator(SymbolTable& st,
         }
     }
 
-    if (functions.empty()) return;
+    if (functions.empty()) {
+        // C++20 [over.match.oper]/9 — rewritten candidate: if `!=`
+        // found no viable operator, retry with `==` and have the IR
+        // lowerer wrap the result with `!`. Gated on at least one
+        // operand being class-typed — builtin `int != int` etc.
+        // resolve through the builtin `BinaryOp Ne` and shouldn't
+        // pay for an `operator==` lookup (pick_best instantiates
+        // candidates as part of scoring; spuriously triggering it
+        // on every builtin `!=` inside std headers explodes the
+        // template-instance set).
+        if (op_node.punct_id == PunctuatorId::NotEqual
+            && args.size() == 2
+            && operand_is_class_typed(*args[0], st, scope)) {
+            if (const Declaration* mem_eq =
+                    try_member_operator(st, args, scope, "operator==")) {
+                op_node.resolved_decl = mem_eq;
+                op_node.is_rewritten_eq = true;
+                return;
+            }
+            LookupRequest eq_req;
+            eq_req.path = {"operator=="};
+            eq_req.from_scope = scope;
+            eq_req.kind = LookupKind::Ordinary;
+            LookupResult eq_res = lookup(st, eq_req);
+            auto eq_fns = filter_functions(eq_res);
+            if (adl_allowed(eq_res)) {
+                auto assoc = associated_entities(args, st, scope);
+                auto adl = adl_lookup_functions("operator==",
+                                                 assoc.namespaces,
+                                                 assoc.classes);
+                if (!adl.empty()) {
+                    eq_fns = dedupe_by_ast_node(eq_fns, adl);
+                }
+            }
+            if (!eq_fns.empty()) {
+                PickResult eq_pick = pick_best(eq_fns, args, st, scope);
+                if (const Declaration* picked = materialise_pick(
+                        eq_pick, st, registry, diagnostics)) {
+                    op_node.resolved_decl = picked;
+                    op_node.is_rewritten_eq = true;
+                }
+            }
+        }
+        return;
+    }
     PickResult pick = pick_best(functions, args, st, scope);
     if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
         op_node.resolved_decl = picked;

@@ -16,7 +16,10 @@
 set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-CPPLET="${REPO_ROOT}/cpplet"
+# Override with `CPPLET=/path/to/binary tests/run-std.sh` to test against
+# a pinned binary (e.g. `.work-std/cpplet` for parallel sessions). Falls
+# back to the repo's freshly-built binary otherwise.
+CPPLET="${CPPLET:-${REPO_ROOT}/cpplet}"
 cd "${REPO_ROOT}"
 STD_DIR="tests/std"
 

@@ -588,6 +588,15 @@ struct Node {
     // name. Mirrors how `Capture::is_pack` marks by-reference
     // captures without needing a separate AST kind.
     bool is_destructor_name = false;
+    // C++20 [over.match.oper]/9: set on a `BinaryOp !=` node when
+    // overload resolution found no viable `operator!=` candidate but
+    // did find a viable `operator==`. `resolved_decl` then points to
+    // the picked `==` function and the IR lowerer wraps the call's
+    // result with `LogicalNot` to materialise `!(a == b)`. The flag
+    // travels through `deep_copy` and `substitute` so template
+    // instantiations preserve the rewrite without re-running
+    // resolve_operator on the substituted node.
+    bool is_rewritten_eq = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

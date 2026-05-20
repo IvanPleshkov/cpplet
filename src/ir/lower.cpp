@@ -5843,6 +5843,18 @@ private:
             auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
             if (it != fn_ast_to_ir_.end()) {
                 if (auto call = lower_overloaded_bin_op(n, it->second)) {
+                    // C++20 [over.match.oper]/9 rewritten candidate:
+                    // `a != b` with no viable `operator!=` but a
+                    // viable `operator==` lowers as `!(a == b)`. The
+                    // resolver pinned the `==` function and set
+                    // `is_rewritten_eq`; we wrap the call here.
+                    if (n.is_rewritten_eq) {
+                        auto not_node = make_node(IrKind::UnaryOp, n);
+                        not_node->un_op = UnOp::LogicalNot;
+                        not_node->type = module_->types.bool_t();
+                        not_node->children.push_back(std::move(call));
+                        return not_node;
+                    }
                     return call;
                 }
             }
