@@ -41,10 +41,42 @@ public:
     constexpr vector(size_type n, const T& value, const Allocator& a = Allocator()) { throw 0; }
     template<class InputIt> constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) { throw 0; }
     template<class R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator());
-    constexpr vector(const vector& x) { throw 0; }
-    constexpr vector(vector&& x) noexcept { throw 0; }
-    constexpr vector(const vector& x, const Allocator& a) { throw 0; }
-    constexpr vector(vector&& x, const Allocator& a) { throw 0; }
+    // The param type is spelled `vector<T, Allocator>` rather than
+    // the bare injected class name `vector` — cpplet's substitution
+    // doesn't rewrite the unqualified `vector` to the current
+    // instance, so the param type would lower to `Reference(nullptr)`
+    // and `x._alloc` / `x._size` access on it would fail at runtime.
+    constexpr vector(const vector<T, Allocator>& x)
+        : _data(nullptr), _size(0), _cap(0),
+          _alloc(allocator_traits<Allocator>::
+                 select_on_container_copy_construction(x._alloc)) {
+        const size_type n = x._size;
+        if (n > 0) {
+            _data = allocator_traits<Allocator>::allocate(_alloc, n);
+            _cap = n;
+            // Read each source element via a `const T*` so the
+            // deduced `construct<T, Args...>` instantiation matches
+            // the IL ctor's (`construct<T, const T>`) — sharing the
+            // existing instance avoids a second variadic-construct
+            // queue pass that scan_for_requests doesn't yet trigger
+            // for the copy-ctor body.
+            const T* src = x._data;
+            for (size_type i = 0; i < n; ++i) {
+                allocator_traits<Allocator>::construct(
+                    _alloc, _data + i, src[i]);
+            }
+            _size = n;
+        }
+    }
+    constexpr vector(vector<T, Allocator>&& x) noexcept
+        : _data(x._data), _size(x._size), _cap(x._cap),
+          _alloc(static_cast<Allocator&&>(x._alloc)) {
+        x._data = nullptr;
+        x._size = 0;
+        x._cap = 0;
+    }
+    constexpr vector(const vector<T, Allocator>& x, const Allocator& a) { throw 0; }
+    constexpr vector(vector<T, Allocator>&& x, const Allocator& a) { throw 0; }
     constexpr vector(initializer_list<T> il, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         const size_type n = il.size();

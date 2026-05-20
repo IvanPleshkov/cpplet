@@ -3682,6 +3682,152 @@ private:
         return match;
     }
 
+    // Per-arg compatibility score against a ctor's user param at
+    // index `param_idx` (skipping the synth `this`). Higher = better.
+    // Returns -1 to reject (param's type is known and incompatible).
+    int ctor_param_score(const Function& ctor,
+                          std::size_t param_idx,
+                          const TypePtr& arg_type) {
+        if (param_idx + 1 >= ctor.params.size()) return -1;
+        const Variable& pv = *ctor.params[param_idx + 1];
+        TypePtr pt = pv.type;
+        // Peel one level of reference on BOTH sides: `const T&` /
+        // `T&&` params bind to a T arg, and an arg coming from a
+        // ref-returning expression (`static_cast<T&&>(x)`) carries
+        // a `Reference` type slot that we likewise need to peel
+        // before comparing.
+        if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+        TypePtr at = arg_type;
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        // The param type didn't lower (carries the class instance's
+        // own self-reference, e.g. `const vector&` inside `vector`,
+        // where lower_type returns `Reference(nullptr)`). Fall back
+        // to AST inspection: read the param-decl's type AST and look
+        // for a NameRef matching the arg's class / BuiltinType
+        // matching the arg's builtin kind.
+        if (!pt && pv.ast_back
+            && !pv.ast_back->children.empty()
+            && pv.ast_back->children[0]) {
+            const Node* pty = pv.ast_back->children[0].get();
+            // Peel QualifiedType (const / volatile) + ReferenceType.
+            while (pty && (pty->kind == NodeKind::QualifiedType
+                           || pty->kind == NodeKind::ReferenceType)) {
+                if (pty->children.empty()) break;
+                pty = pty->children[0].get();
+            }
+            if (!pty) return 1;
+            if (pty->kind == NodeKind::NameRef && at
+                && at->kind == TypeKind::Struct
+                && at->class_def) {
+                std::string_view cn = at->class_def->name;
+                // Same leaf identifier or matching full-instance
+                // name prefix (`vector<int, allocator<int>>` vs
+                // `vector`). NameRef text is the unsubstituted
+                // primary's identifier; compare its prefix.
+                if (cn.size() >= pty->text.size()
+                    && cn.substr(0, pty->text.size()) == pty->text) {
+                    return 90;
+                }
+                return -1;
+            }
+            if (pty->kind == NodeKind::BuiltinType && at
+                && (at->kind == TypeKind::Int
+                    || at->kind == TypeKind::Float
+                    || at->kind == TypeKind::Bool)) {
+                return 50;
+            }
+            // Conservative: param-type AST in a shape we don't yet
+            // analyze (PointerType, TemplateId, etc.). Accept with
+            // low score so unambiguous matches still win.
+            return 1;
+        }
+        if (!pt) return 1;
+        if (!at) return 1;
+        // Both lowered. Compare structurally.
+        if (pt->kind == TypeKind::Struct
+            && at->kind == TypeKind::Struct
+            && pt->class_def
+            && pt->class_def == at->class_def) {
+            // Disambiguate copy vs move ctor: cpplet's IR collapses
+            // both `T&` and `T&&` to `TypeKind::Reference`, so we
+            // peek the param-decl AST's `ReferenceType.punct_id` to
+            // tell lvalue-ref (`&` = `Amp`) from rvalue-ref (`&&` =
+            // `LogicalAnd`). The arg's value category isn't tracked
+            // by the IR either; preferring lvalue-ref param matches
+            // the C++ rule for the common lvalue-arg case, and
+            // rvalue-arg call sites can still be supported once
+            // value-category tracking lands.
+            bool is_rvalue_ref = false;
+            if (pv.ast_back
+                && !pv.ast_back->children.empty()
+                && pv.ast_back->children[0]) {
+                const Node* pty = pv.ast_back->children[0].get();
+                if (pty && pty->kind == NodeKind::ReferenceType
+                    && pty->punct_id == PunctuatorId::LogicalAnd) {
+                    is_rvalue_ref = true;
+                }
+            }
+            // Detect xvalue / rref-producing arg: the un-peeled
+            // arg type is `Reference(Struct)`, signalling a
+            // `static_cast<T&&>(...)` or a ref-returning call's
+            // result. In that case prefer the move ctor; otherwise
+            // (plain Struct lvalue) prefer the copy ctor.
+            const bool arg_is_rref = arg_type
+                && arg_type->kind == TypeKind::Reference;
+            if (is_rvalue_ref) {
+                return arg_is_rref ? 110 : 80;
+            }
+            return arg_is_rref ? 90 : 100;
+        }
+        if (pt->kind == TypeKind::Struct
+            && at->kind != TypeKind::Struct) {
+            return -1;
+        }
+        if (at->kind == TypeKind::Struct
+            && pt->kind != TypeKind::Struct) {
+            return -1;
+        }
+        // Both builtin / pointer — trust the builtin conversion path.
+        if (pt->kind == at->kind) return 60;
+        return 30;
+    }
+
+    // Type-aware ctor pick. Filters by arg count then scores each
+    // candidate against the supplied arg types; picks the strict
+    // best. Falls back to the arity-only variant when arg_types is
+    // empty (no type info available at the call site).
+    Function* pick_constructor(Class* cls,
+                                const std::vector<TypePtr>& arg_types) {
+        Function* best = nullptr;
+        int best_score = -1;
+        bool ambiguous = false;
+        for (Function* m : cls->methods) {
+            if (!m->is_constructor) continue;
+            if (m->owning_class != cls) continue;
+            const std::size_t user_params = m->params.size() >= 1
+                                              ? m->params.size() - 1
+                                              : 0;
+            if (user_params != arg_types.size()) continue;
+            int sum = 0;
+            bool reject = false;
+            for (std::size_t i = 0; i < arg_types.size(); ++i) {
+                int s = ctor_param_score(*m, i, arg_types[i]);
+                if (s < 0) { reject = true; break; }
+                sum += s;
+            }
+            if (reject) continue;
+            if (sum > best_score) {
+                best = m;
+                best_score = sum;
+                ambiguous = false;
+            } else if (sum == best_score) {
+                ambiguous = true;
+            }
+        }
+        if (ambiguous) return nullptr;
+        return best;
+    }
+
     // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
     // when `cls` has a user-declared ctor with matching arity. Returns
     // nullptr when no ctor is found — caller falls through to the
@@ -3990,18 +4136,34 @@ private:
         for (const auto& c : args_holder.children) {
             if (c && c->kind == NodeKind::DesignatedInit) return nullptr;
         }
-        std::size_t arg_count = 0;
+        // Lower args once up-front (un-decayed) so we can both type-
+        // rank the candidate ctors and reuse the IR nodes for the
+        // call. Bail on null lowerings to mirror the previous
+        // arg-eval guard.
+        std::vector<IrNodePtr> arg_irs;
+        std::vector<TypePtr>   arg_types;
         for (const auto& c : args_holder.children) {
-            if (c) ++arg_count;
+            if (!c) continue;
+            IrNodePtr ir = lower_expr(*c);
+            if (!ir) return nullptr;
+            arg_types.push_back(ir->type);
+            arg_irs.push_back(std::move(ir));
         }
-        Function* ctor = pick_constructor(cls, arg_count);
+        // Type-aware picker: filters by arity AND scores each
+        // candidate's param types against the lowered arg types,
+        // so `H b(a)` with `H(int)` + `H(const H&)` ctors picks the
+        // copy ctor (the only one whose first param matches `H`)
+        // rather than bailing on "two same-arity matches".
+        Function* ctor = pick_constructor(cls, arg_types);
         if (!ctor) return nullptr;
         auto block = make_node(IrKind::Block, var_decl_ast);
         // 1) Bare default-init VarDecl.
         auto vd = make_node(IrKind::VarDecl, var_decl_ast);
         vd->var_ref = v_ptr;
         block->children.push_back(std::move(vd));
-        // 2) Call(ctor, &a, args...).
+        // 2) Call(ctor, &a, args...). Per-arg: bind_ref when the
+        //    corresponding param's IR type is Reference (copy / move
+        //    ctor param), else to_rvalue. Mirrors `lower_call_args`.
         auto var_ref = make_node(IrKind::VarRef, var_decl_ast);
         var_ref->var_ref = v_ptr;
         var_ref->type = v_ptr->type;
@@ -4013,11 +4175,23 @@ private:
         call->callee = ctor;
         call->type = ctor->return_type;
         call->children.push_back(std::move(this_addr));
-        for (const auto& c : args_holder.children) {
-            if (!c) continue;
-            auto arg_ir = to_rvalue(lower_expr(*c));
-            if (!arg_ir) return nullptr;
-            call->children.push_back(std::move(arg_ir));
+        for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+            TypePtr ref_type = nullptr;
+            const std::size_t pidx = i + 1;  // +1 for synth `this`
+            if (pidx < ctor->params.size()) {
+                const Variable* p = ctor->params[pidx].get();
+                if (p && p->type
+                    && p->type->kind == TypeKind::Reference) {
+                    ref_type = p->type;
+                }
+            }
+            if (ref_type) {
+                call->children.push_back(
+                    bind_ref(std::move(arg_irs[i]), ref_type,
+                              var_decl_ast));
+            } else {
+                call->children.push_back(to_rvalue(std::move(arg_irs[i])));
+            }
         }
         auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
         stmt->children.push_back(std::move(call));
@@ -4536,9 +4710,25 @@ private:
                 if (n.children.size() < 2) {
                     return placeholder(n, "cast: missing parts");
                 }
+                TypePtr target_type = lower_type(*n.children[0]);
+                // Reference target (`static_cast<T&&>(lvalue)` /
+                // `static_cast<const T&>(lvalue)`): the result is a
+                // bound reference, not a value read. Route the
+                // operand through `bind_ref` so the IR carries an
+                // honest `Value*` payload (AddrOf of the lvalue) —
+                // the move ctor's reference param needs this to
+                // mean "share storage with the source", not "copy
+                // the source's value".
+                if (target_type
+                    && target_type->kind == TypeKind::Reference) {
+                    IrNodePtr operand_lv = lower_expr(*n.children[1]);
+                    if (!operand_lv) {
+                        return placeholder(n, "cast: operand didn't lower");
+                    }
+                    return bind_ref(std::move(operand_lv), target_type, n);
+                }
                 IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
                 if (!inner) return placeholder(n, "cast: operand didn't lower");
-                TypePtr target_type = lower_type(*n.children[0]);
                 if (!target_type) return inner;
                 const bool target_is_fp =
                     target_type->kind == TypeKind::Float;

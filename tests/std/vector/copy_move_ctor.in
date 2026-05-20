@@ -1,0 +1,52 @@
+// `std::vector<int>` copy & move ctor dispatch + deep-copy semantics.
+//
+// Two compiler-side pieces converged for this to work:
+//
+//   * IR lowerer's `pick_constructor` is now type-aware: when
+//     `arg_count` matches multiple ctors at the same arity, it
+//     scores each candidate's param type against the lowered arg
+//     type and prefers the one whose first param is `T&` over
+//     `T&&` (matches the C++ lvalue-arg rule). Without this,
+//     `vector<int> b(a);` either fell back to byte-wise struct
+//     copy (when pick_constructor bailed on ambiguity) or dispatched
+//     to the wrong ctor.
+//
+//   * Ctor-call arg binding in `build_class_ctor_call_block` now
+//     uses `bind_ref` for Reference-typed params, mirroring
+//     `lower_call_args`. Without this, the copy ctor's `const T&`
+//     param received a struct VALUE instead of a Value* pointing
+//     at the source — every field read inside the body hit
+//     uninitialised-reference.
+
+#include <vector>
+
+int main() {
+    std::vector<int> a;
+    a.push_back(10);
+    a.push_back(20);
+    a.push_back(30);
+
+    // Copy ctor — fresh storage, independent capacity.
+    std::vector<int> b(a);
+    if (b.size() != 3) return 1;
+    if (b[0] != 10 || b[1] != 20 || b[2] != 30) return 2;
+
+    // Mutating `a` must not affect `b` (deep copy).
+    a.push_back(99);
+    if (b.size() != 3) return 3;
+    if (b[2] != 30) return 4;
+
+    // Mutating `b` must not affect `a`.
+    b[0] = 55;
+    if (a[0] != 10) return 5;
+
+    // Move ctor — transfers storage; source is left empty / null.
+    std::vector<int> c(static_cast<std::vector<int>&&>(b));
+    if (c.size() != 3) return 6;
+    if (c[0] != 55) return 7;
+    if (b.size() != 0) return 8;
+    if (b.capacity() != 0) return 9;
+    if (b.data() != nullptr) return 10;
+
+    return 0;
+}

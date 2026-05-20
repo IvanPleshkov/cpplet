@@ -9,6 +9,14 @@ the bound `Allocator` (not bare `new T[N]`) per [vector.cons]. The
 default allocator hits `new T[N]` / `delete[]` under the hood; a
 custom Allocator is observed through the standard hooks.
 
+**One compiler-side correctness blocker remains** (see [Known
+gaps](#known-gaps) #1 below): `==` / `<=>` on class types doesn't
+route through user-defined operators. Class-typed VarDecl copy /
+move dispatch landed — see the copy-move ctor row in [What works](#what-works-test-backed).
+The remaining blocker affects every class in the codebase, not just
+vector — it's listed here because vector is the natural surface
+where it surfaces first.
+
 ## What works (test-backed)
 
 | Test | Exercises |
@@ -18,6 +26,7 @@ custom Allocator is observed through the standard hooks.
 | [`tests/std/vector/push_back_growth.in`](../../tests/std/vector/push_back_growth.in) | Geometric-growth path (cap 0→1→2→4→8), element preservation across reallocations, implicit-`this` dispatch on the bare `_grow_storage(...)` call from inside `push_back` |
 | [`tests/std/vector/pop_back_clear.in`](../../tests/std/vector/pop_back_clear.in) | `pop_back` (size−1, traits-driven destroy), `clear` (mass destroy, capacity preserved), buffer reuse after clear |
 | [`tests/std/vector/reserve.in`](../../tests/std/vector/reserve.in) | `reserve(n)` widens capacity, push_backs within the reserved range don't reallocate (verified by `data()` pointer stability), shrinking reserve is a no-op |
+| [`tests/std/vector/copy_move_ctor.in`](../../tests/std/vector/copy_move_ctor.in) | Copy ctor (deep-copy through `allocator_traits::allocate` + per-element `construct`) and move ctor (storage transfer, source nulled). End-to-end through the type-aware `pick_constructor` (copy vs move arg disambiguation via lvalue / rvalue-ref param + arg's IR ref type tag) |
 
 Real (non-`throw 0;`) bodies in the header:
 
@@ -28,21 +37,31 @@ Real (non-`throw 0;`) bodies in the header:
 - `empty()`, `size()`, `capacity()`, `data()`.
 - `operator[]` (const + non-const), `at()` (with bounds check throwing on overflow), `front()`, `back()`.
 - `push_back(const T&)`, `pop_back()`, `clear()`, `reserve(n)` — all routed through the private `_grow_storage(new_cap)` helper for the migration path.
+- `vector(const vector& x)` — copy ctor: `select_on_container_copy_construction` on the allocator, fresh allocation via `allocate(_alloc, n)`, per-element `construct` from `x._data`. Deep-copy semantics.
+- `vector(vector&& x) noexcept` — move ctor: transfer `_data` / `_size` / `_cap` / `_alloc` and null `x`. Constant-time, no allocation.
 
 ## Known gaps
 
-| Gap | Blocker / next step |
-|-----|---------------------|
-| Remaining write-side APIs (`emplace_back`, `insert`, `erase`, `resize`, `assign`) | Same growable-storage substrate is now in place via `_grow_storage`; these are mostly variations on the migration loop plus arg-forwarding (emplace_back needs the variadic `construct<Args...>` path that the memory tests already pin). |
+Compiler-side blockers (vector code is mostly ready; the resolver / IR
+lowerer needs to land these first):
+
+| Gap | Compiler blocker |
+|-----|------------------|
+| ✅ ~~Copy / move ctor dispatch~~ — landed | Three compiler-side fixes: (1) `pick_constructor` is now type-aware — when multiple ctors match by arity, each candidate's param types are scored against the lowered arg types, so `H b(a)` with both `H(int)` and `H(const H&)` ctors picks the copy ctor. (2) `build_class_ctor_call_block` uses `bind_ref` for Reference-typed params, mirroring `lower_call_args` — copy ctor's `const T&` param receives a `Value*` instead of a struct value. (3) NamedCast lowering for Reference target types (`static_cast<T&&>(lvalue)`) routes through `bind_ref` so the result carries an honest `Value*` payload — required for move-ctor dispatch on xvalues. Pinned by [`tests/std/vector/copy_move_ctor.in`](../../tests/std/vector/copy_move_ctor.in). Caveat: the class-template self-reference param type (`const vector&` inside `vector<T, Allocator>`) lowers to `Reference(nullptr)` because cpplet's substitution doesn't yet expand the injected class name — std/vector writes the full `vector<T, Allocator>` instead. |
+| 🔥 **`operator==` / `operator<=>` for class types** | `a == b` for two `vector<int>` instances lowers to `(BinaryOp Eq (LValueToRValue (VarRef a)) (LValueToRValue (VarRef b)))` — raw struct equality, never the user-defined free-function `operator==` template. Currently returns `true` for any two same-shape structs (the equality body's `throw 0;` is unreachable). Same family of fix as #1: at lowering time, when both operands are class-typed, look up a viable `operator==` / `operator<=>` overload and dispatch. |
 | `push_back(T&&)` rvalue overload | Resolver sees two `push_back` overloads at the same class scope and rejects member lookup as "ambiguous member — multiple subobjects" (mis-applied diagnostic). Single `const T&` covers both call sites for V1; restoring the `&&` overload needs the receiver-class lookup to collapse same-name-different-signature methods into one overload set before the subobject-ambiguity guard fires. |
-| Copy / move ctor + assignment | Same growable-path machinery; also needs `allocator_traits::select_on_container_copy_construction` for the COCC rule |
-| `swap` | Trivial once member field swap is wired; gated on the same allocator-propagation flags |
-| Iterator types | Defined as raw `pointer` / `const_pointer` via traits — accessors return them and they work as pointers. Real `reverse_iterator` plumbing needs `<iterator>` first |
-| `max_size()`, `shrink_to_fit()`, `get_allocator()` | `throw 0;` |
-| `range`-aware ctors (C++23 `from_range_t`) | Needs `<ranges>` work first |
-| `vector<bool>` specialization | Class body present, all methods `throw 0;` — the bit-packed implementation is a separate sub-project |
-| Comparison ops + non-member `erase` / `erase_if` | `throw 0;` |
-| `formatter` specialisation | `throw 0;` |
+| `at(n)` const + non-const overloads | Same "multiple subobjects" trap as `push_back(T&&)` if both overloads coexist. cpplet currently keeps only one of each accessor for this reason. |
+| `emplace_back<Args...>(args...)` | Surfaces as `tree-interp: placeholder hit: method not found` at the call site. The variadic-template member function isn't materialised on `v.emplace_back(...)`. Same machinery as `allocator_traits<…>::construct<T, Args...>` (which works); needs to extend to method calls on `this`-receiver. |
+| Reverse iterators (`rbegin`/`rend` + `crbegin`/`crend`) | Defined as `std::reverse_iterator<iterator>`. Need to verify the `<iterator>` template actually instantiates end-to-end (`operator*` / `operator++` / `operator--` / `operator+` etc.). Probably a separate slice of compile-time work for the wrapper class. |
+| Remaining write-side APIs (`insert`, `erase`, `resize`, `assign`) | Same growable-storage substrate is now in place via `_grow_storage`. These are mostly variations on the migration loop — the compiler doesn't block them once the above are in. |
+| `swap` | Member field swap path. Mostly body work now that copy / move ctor dispatch lands; plus `allocator_traits` propagation flags. |
+| `operator= ` (copy / move assign) | Same dispatch family as copy / move ctor — once `pick_constructor`'s type-aware logic generalises to `pick_method` for operator-resolution, the assign overloads slot in. Body work is largely identical to ctor (destroy then copy / move). |
+| `max_size()`, `shrink_to_fit()`, `get_allocator()` | Body-only work, no compiler block. |
+| `range`-aware ctors (C++23 `from_range_t`) | Needs `<ranges>` work first. |
+| `vector<bool>` specialization | Class body present, all methods `throw 0;` — the bit-packed implementation is a separate sub-project. |
+| Non-member `erase` / `erase_if` | Body-only work; will use the above-fixed `==`/iterator machinery. |
+| `formatter` specialisation | `throw 0;`. Needs `<format>` work. |
+| `hash<vector<…>>` | `throw 0;`. Needs the wider `hash` infrastructure. |
 
 ## Standards notes
 
