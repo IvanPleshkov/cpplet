@@ -152,9 +152,25 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
         return parts;
     }
     if (callee.kind == NodeKind::TemplateId
-        && !callee.children.empty()
-        && callee.children[0]->kind == NodeKind::NameRef) {
-        return {callee.children[0]->text};
+        && !callee.children.empty()) {
+        const Node& head = *callee.children[0];
+        // `f<args>(call_args)` — unqualified function template name.
+        if (head.kind == NodeKind::NameRef) {
+            return {head.text};
+        }
+        // `n::f<args>(call_args)` — qualified function template name.
+        // Walk the QualifiedName components into the path so
+        // `resolve_callee`'s `lookup` descends namespaces before
+        // searching for the function template by its bare name.
+        if (head.kind == NodeKind::QualifiedName) {
+            std::vector<std::string_view> parts;
+            parts.reserve(head.children.size());
+            for (const auto& c : head.children) {
+                if (!c || c->kind != NodeKind::NameRef) return {};
+                parts.push_back(c->text);
+            }
+            return parts;
+        }
     }
     return {};
 }
@@ -947,7 +963,19 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (da && dp && da->ast_node && da->ast_node == dp->ast_node
             && a.children[1] && p.children[1]
             && types_equal(*a.children[1], *p.children[1])) {
-            return kRankCvAdjust;
+            // Distinguish exact match from cv-adjust match: if the
+            // OUTER types (before strip_const) agree on top-level
+            // const-ness, this is an exact match. Otherwise charge
+            // the cv-adjust tick so a `const T&` overload doesn't
+            // tie with `T&` on a non-const lvalue arg.
+            const bool arg_has_const =
+                (arg_type.kind == NodeKind::QualifiedType
+                 && arg_type.keyword_id == KeywordId::Const);
+            const bool param_has_const =
+                (param_type.kind == NodeKind::QualifiedType
+                 && param_type.keyword_id == KeywordId::Const);
+            return arg_has_const == param_has_const ? kRankExact
+                                                     : kRankCvAdjust;
         }
     }
     if (a.kind == NodeKind::PointerType && p.kind == NodeKind::PointerType
@@ -1230,6 +1258,13 @@ int rank_template_candidate(const Declaration& cand,
     // from the call args. Non-deducible NTTPs (`f<0>(x)` where `I`
     // is a `template<int I>` param) MUST be supplied this way —
     // deduction can't recover them from the call args.
+    // Reject the candidate up front when the explicit-arg kind
+    // doesn't match the template-param kind (`f<0>` against a
+    // `template<class T>` overload, or `f<int>` against
+    // `template<int N>`). Without this, by-type overloads of a
+    // function template stay viable for an explicit non-type arg,
+    // tie the rank with the by-index overloads, and the picker
+    // gives up on ambiguity.
     if (explicit_template_args
         && explicit_template_args->kind == NodeKind::TemplateArgList
         && template_decl.children.size() >= 1
@@ -1239,19 +1274,35 @@ int rank_template_candidate(const Declaration& cand,
         for (const auto& tp : tps.children) {
             if (filled >= explicit_template_args->children.size()) break;
             const Node* name_node = nullptr;
-            if (tp->kind == NodeKind::TemplateTypeParam
-                && !tp->children.empty()) {
+            const bool tp_is_type = (tp->kind == NodeKind::TemplateTypeParam);
+            const bool tp_is_value =
+                (tp->kind == NodeKind::TemplateNonTypeParam);
+            if (tp_is_type && !tp->children.empty()) {
                 name_node = tp->children[0].get();
-            } else if (tp->kind == NodeKind::TemplateNonTypeParam
-                       && tp->children.size() >= 2) {
+            } else if (tp_is_value && tp->children.size() >= 2) {
                 name_node = tp->children[1].get();
+            }
+            const Node& arg =
+                *explicit_template_args->children[filled];
+            // Kind check: type slot wants a type-shaped node;
+            // value slot wants an integer-literal-shaped node.
+            if (tp_is_type) {
+                if (arg.kind == NodeKind::IntegerLit
+                    || arg.kind == NodeKind::BoolLit
+                    || arg.kind == NodeKind::FloatLit
+                    || arg.kind == NodeKind::CharLit) {
+                    return kRankIncompat;
+                }
+            } else if (tp_is_value) {
+                if (arg.kind == NodeKind::BuiltinType) {
+                    return kRankIncompat;
+                }
             }
             if (!name_node || name_node->kind != NodeKind::NameRef) {
                 ++filled;
                 continue;
             }
-            out_mapping[name_node->text] =
-                explicit_template_args->children[filled].get();
+            out_mapping[name_node->text] = &arg;
             ++filled;
         }
     }

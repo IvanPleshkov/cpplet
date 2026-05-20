@@ -1,1 +1,1 @@
-CB-7 — explicit template argument on `std::get<0>(...)` doesn't dispatch. See plan/std/compiler-blockers.md#cb-7.
+CB-9 — `f(static_cast<X&&>(lvalue))` mis-routes to the `X&` overload instead of `X&&`. Once that lands, `std::get<0>(static_cast<pair&&>(p))` will reach the rvalue-ref overload. See plan/std/compiler-blockers.md#cb-9.

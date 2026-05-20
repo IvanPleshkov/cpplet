@@ -1,1 +1,0 @@
-CB-7 — `std::get<int>(p)` and `std::get<double>(p)` both rely on explicit template arguments. See plan/std/compiler-blockers.md#cb-7.

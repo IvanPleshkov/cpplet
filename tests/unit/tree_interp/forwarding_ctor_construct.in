@@ -1,0 +1,55 @@
+// CB-8 — perfect-forwarding via `static_cast<T&&>(x)` into a class
+// prvalue `T(args)` in an expression position.
+//
+// Before the fix, `T(args)` in expression position always routed
+// through `lower_class_construct` (aggregate-init). When `T` has a
+// user-declared ctor matching the args, the aggregate path stuffed
+// each forwarded `static_cast<U&&>(x)` reference value directly into
+// the corresponding field slot — so an `int` field ended up with a
+// `Value*` payload instead of the underlying int, and `p.first`
+// read back as 0.
+//
+// The lowering now probes for a viable user ctor first via
+// `pick_constructor`. When found (and the ctor has a body — implicit
+// default ctors keep falling through to aggregate-init), it emits a
+// `Construct` node carrying `callee` (the picked ctor) plus a fresh
+// temp `var_ref`. The tree-interp default-inits the temp, runs the
+// ctor with `&temp` as `this`, and yields the temp's value.
+//
+// The args' Reference→by-value coercion peels one `AddrOf` layer
+// when the ctor's matching param is non-reference — without it the
+// `static_cast<int&&>(t)` result (an `AddrOf(VarRef t)` of type
+// `Reference(int)`) would arrive at the by-value `int a` param as
+// a `Value*` payload.
+
+namespace n {
+
+template<class T1, class T2>
+struct P {
+    T1 first;
+    T2 second;
+    constexpr P(T1 a, T2 b) : first(a), second(b) {}
+};
+
+template<class T1, class T2>
+constexpr P<T1, T2> make_p(T1&& t, T2&& u) {
+    return P<T1, T2>(static_cast<T1&&>(t), static_cast<T2&&>(u));
+}
+
+}
+
+int main() {
+    auto p = n::make_p(7, 99);
+    if (p.first != 7) return 1;
+    if (p.second != 99) return 2;
+
+    // Second call to exercise temp slot reuse.
+    auto q = n::make_p(123, 456);
+    if (q.first != 123) return 3;
+    if (q.second != 456) return 4;
+
+    // Both temps are still live: confirm `p` survived `q`'s
+    // construction (the per-call temp doesn't alias `p`).
+    if (p.first != 7) return 5;
+    return 0;
+}

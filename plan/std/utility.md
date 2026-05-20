@@ -6,22 +6,21 @@ to compiler limitations. See
 [compiler-blockers.md](compiler-blockers.md) for the unified blocker
 list.
 
-## Done (correct, blocked from runtime testing)
+## Done (CB-7 landed — 4 of 5 `get` overloads tested)
 
-The following stubs were replaced with standard-compliant bodies, but
-each runtime test trips a compiler blocker so they sit unverified:
+The following stubs were replaced with standard-compliant bodies. With
+CB-7 fixed, 4 of 5 are exercised by `tests/std/utility/` and pass:
 
-- `get<I>(const pair<T1, T2>&&)` — const-rvalue overload, `if constexpr (I == 0)` branch
-- `get<T>(pair<U, V>&)` — by-type with `static_assert(is_same_v<T,U> != is_same_v<T,V>)`
-- `get<T>(const pair<U, V>&)` — same shape, const
-- `get<T>(pair<U, V>&&)` — rvalue variant
-- `get<T>(const pair<U, V>&&)` — const-rvalue variant
+- ✅ `get<I>(pair<T1, T2>&)` index, lvalue — `tests/std/utility/get_by_index_basic.in`
+- ✅ `get<I>(const pair<T1, T2>&)` index, const-lvalue — `tests/std/utility/get_by_index_const.in`
+- ✅ `get<T>(pair<U, V>&)` by-type, lvalue — `tests/std/utility/get_by_type_basic.in`
+- ✅ `get<T>(const pair<U, V>&)` by-type, const-lvalue — `tests/std/utility/get_by_type_const.in`
+- 🚧 `get<I>(pair<T1, T2>&&)` rvalue — blocked on [CB-9](compiler-blockers.md#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload):
+  `static_cast<pair&&>(p)` mis-routes to the lvalue overload.
 
-All five depend on calling sites of the form `std::get<X>(p)`. That
-syntax — free function template with explicit template argument —
-trips [CB-7](compiler-blockers.md#cb-7--free-function-template-called-with-an-explicit-template-argument).
-The bodies will start working once CB-7 is fixed; no std-side change
-needed.
+By-type uses a `static_assert(is_same_v<T,U> != is_same_v<T,V>,
+"...")` to enforce that exactly one of `U`, `V` matches `T`, per
+[pairs.spec]/13-14.
 
 ## Still stub
 

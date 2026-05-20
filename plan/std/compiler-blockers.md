@@ -21,8 +21,9 @@ code until the upstream compiler session lifts the limitation.
 | [CB-4](#cb-4--numeric_limitstdigits-through-a-template-parameter-returns-the-primary-template-value) | `numeric_limits<T>::digits` from inside a template fn returns the primary's `0`, not the specialisation's value | high |
 | [CB-5](#cb-5--sizeoft-for-a-template-parameter-inside-a-function-body-is-unresolved) | `sizeof(T)` inside a template fn body → "type unresolved" | high |
 | [CB-6](#cb-6--t-1--1-loop-on-unsigned-template-parameter-hangs) | `T(-1) >> 1` loop with unsigned template parameter hangs (sign-extension on the right shift?) | high |
-| [CB-7](#cb-7--free-function-template-called-with-an-explicit-template-argument) | `f<T>(args)` — explicit template arg in a function call — never dispatches | **critical** |
-| [CB-8](#cb-8--forwarding-via-static_castt-loses-the-argument-value) | `static_cast<T&&>(x)` in a forwarding template loses the actual value (returns 0) | **critical** |
+| [CB-7](#cb-7--free-function-template-called-with-an-explicit-template-argument) | ✅ ~~`f<T>(args)` — explicit template arg in a function call — never dispatches~~ — landed | **critical** |
+| [CB-8](#cb-8--forwarding-via-static_castt-loses-the-argument-value) | ✅ ~~`static_cast<T&&>(x)` in a forwarding template loses the actual value (returns 0)~~ — landed | **critical** |
+| [CB-9](#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload) | `f(static_cast<X&&>(lvalue))` picks the `X&` overload instead of `X&&` — rvalue category not propagated to overload resolution | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -186,78 +187,129 @@ otherwise replace CB-4 / CB-5 for `<bit>`.
 
 ## CB-7 — Free function template called with an explicit template argument
 
+**Status: ✅ landed.** Three converging fixes in
+[`src/semantics/overload.cpp`](../../src/semantics/overload.cpp):
+
+1. `callee_path` previously bailed on `TemplateId(QualifiedName, ArgList)`
+   callees — it only knew how to walk `TemplateId(NameRef, ArgList)`.
+   Extended to also accept `QualifiedName` heads and emit each
+   component as a path entry so `resolve_callee`'s `lookup` descends
+   namespaces before searching for the function template by its bare
+   name.
+
+2. `conversion_rank`'s `TemplateId`-vs-`TemplateId` comparison branch
+   used to return `kRankCvAdjust` unconditionally — exact-spelling and
+   cv-different matches both bucketed to the same rank. Now compares
+   the OUTER (pre-strip) cv-qualification of both sides: equal const-
+   ness returns `kRankExact`, otherwise `kRankCvAdjust`. Without this,
+   `n::at<0>(p)` against the (`pair&`, `const pair&`) overload pair
+   tied at the rank tier and the picker bailed on partial-ordering
+   ambiguity.
+
+3. `rank_template_candidate`'s explicit-template-arg pre-seed now
+   rejects candidates whose param-kind doesn't match the arg-kind
+   (`f<0>` against `template<class T>` — IntegerLit-into-TypeParam) by
+   returning `kRankIncompat` up front. Without this, every by-type
+   `get<T, U, V>` overload stayed viable for `get<0>(p)` and tied
+   with the by-index ones at the best rank.
+
+**Unblocked tests:** `tests/std/utility/get_by_index_basic.in`,
+`get_by_index_const.in`, `get_by_type_basic.in`, `get_by_type_const.in`
+(four tests previously gated by a `.skip` marker). Pinned by
+[`tests/unit/tree_interp/explicit_template_args_callee.in`](../../tests/unit/tree_interp/explicit_template_args_callee.in).
+
+**Repro (now passes):**
+
 ```cpp
 namespace n {
 template<class T> constexpr T identity(T x) noexcept { return x; }
 }
 int main() {
     int x = 7;
-    return n::identity<int>(x);   // EXPLICIT template arg fails
-    // return n::identity(x);     // implicit deduction works
+    return n::identity<int>(x);   // returns 7
 }
 ```
 
-Tree-interp output:
-
-```
-cpplet: tree-interp: placeholder hit: call target unresolved (at 6:12)
-```
-
-Implicit deduction (`n::identity(x)`) returns `7`. The same call with an
-explicit template argument (`n::identity<int>(x)`) never dispatches.
-
-**Blocks (critical, affects almost every std header):**
-
-- `std::get<I>(p)` / `std::get<T>(p)` — pair, tuple, array, variant
-- `std::forward<T>(x)` — pervasive
-- `std::move<T>(x)` (rare, usually implicit)
-- `std::make_unique<T>(args...)`, `std::make_shared<T>(args...)`
-- `std::launder<T>(p)`, `std::bit_cast<T>(x)`
-- Almost every factory function in `<memory>` / `<utility>` / `<bit>`
+**Still gated on rvalue-forwarding / CB-8:**
+`tests/std/utility/get_by_index_rvalue.in` still requires
+`static_cast<T&&>` perfect-forwarding to work end-to-end.
 
 This single blocker prevents writing tests for **most** std features.
 Highest-impact item on the list.
 
 ## CB-8 — Forwarding via `static_cast<T&&>(x)` loses the argument value
 
+**Status: ✅ landed.** Root cause was the lowering of `T(args)` in
+expression position. Two convergent fixes:
+
+1. [`src/ir/lower.cpp`](../../src/ir/lower.cpp): `lower_call_expr`'s
+   class-construct branch (`T{args}` / `T(args)` callee names a class
+   type) always routed through `lower_class_construct` (aggregate-
+   init), which stuffs each lowered arg directly into the
+   corresponding field slot. With forwarding args of type
+   `Reference(int)` (the `static_cast<int&&>(t)` result is an
+   `AddrOf(VarRef t)` carrying a Reference type) the int field ended
+   up with a `Value*` payload — `p.first` read back as 0.
+   The branch now probes for a viable user-declared ctor via
+   `pick_constructor(cls, arg_types)`. When found AND the ctor's
+   `ast_back` is a `CtorDef` (not a `= default` / `CtorDecl`), it
+   emits a `Construct` carrying `class_ref`, the picked ctor as
+   `callee`, and a fresh temp `var_ref`. The implicit / defaulted
+   ctor case (e.g. `allocator<T>()`) falls through to aggregate-init
+   to avoid a "no body" trap.
+
+2. [`src/backends/tree_interp/tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp):
+   `IrKind::Construct` evaluator now branches on `callee != nullptr`.
+   The new ctor-init path default-inits the temp slot, builds a
+   `this`-pointer Value from `&slot`, evaluates each child as a Value
+   and calls the ctor, then yields the (now-initialised) slot value.
+   Aggregate-init keeps the existing field-zip behaviour.
+
+The arg-passing into a non-Reference ctor param also gets a one-step
+Reference-peel: a `Reference`-typed `AddrOf(lvalue)` arg unwraps to
+the inner lvalue before `to_rvalue` so the by-value ctor param sees
+an int, not a `Value*` payload.
+
+**Unblocked:** `tests/std/utility/get_by_index_basic.in`,
+`get_by_index_const.in`, `get_by_type_basic.in`,
+`get_by_type_const.in` continue to pass (CB-7 + CB-8 jointly).
+`get_by_index_rvalue.in` still gated on CB-9 (rvalue category on
+`static_cast<X&&>(lvalue)` not propagated through overload picker).
+Pinned by
+[`tests/unit/tree_interp/forwarding_ctor_construct.in`](../../tests/unit/tree_interp/forwarding_ctor_construct.in).
+
+## CB-9 — `static_cast<T&&>` on an lvalue doesn't pick the `T&&` overload
+
 ```cpp
-namespace n {
-template<class T1, class T2>
-struct P { T1 first; T2 second; constexpr P(T1 a, T2 b) : first(a), second(b) {} };
-template<class T1, class T2>
-constexpr P<T1, T2> make_p(T1&& t, T2&& u) {
-    return P<T1, T2>(static_cast<T1&&>(t), static_cast<T2&&>(u));
-}
-}
+struct S { int x; };
+int f(S&)        { return 1; }
+int f(S&&)       { return 3; }
 int main() {
-    auto p = n::make_p(7, 99);
-    return p.first;   // expected 7, gets 0
+    S s{42};
+    return f(static_cast<S&&>(s));   // expected 3 (rvalue), gets 1 (lvalue)
 }
 ```
 
-`make_p` returns a `P` whose `first` is **0**, not the passed-in `7`.
-The same pattern with by-value parameters (no `T&&` + `static_cast`)
-returns `7` correctly:
+Overload resolution picks `f(S&)` instead of `f(S&&)`. A genuine
+temporary (`f(S{42})`) correctly selects `S&&`, so the broken edge is
+specifically the **`static_cast<X&&>(lvalue) → rvalue` value-category
+propagation** through the overload picker. `std::move(x)` reduces to
+exactly this `static_cast` per [func.require], so every move-aware
+overload that's reached via `std::move` is currently mis-resolved to
+the lvalue alternative.
 
-```cpp
-template<class T1, class T2>
-constexpr P<T1, T2> make_p(T1 t, T2 u) {   // ← by value
-    return P<T1, T2>(t, u);
-}
-```
+Distinct from [CB-8](#cb-8): CB-8 corrupts the value during forwarding,
+CB-9 picks the wrong overload to begin with.
 
-That confirms the loss happens inside the `T&& → static_cast<T&&>`
-forwarding chain itself.
+**Blocks:**
 
-**Blocks (critical):**
-
-- `std::make_pair(a, b)` — observed exact failure
-- Anything using `std::forward` (which is exactly this static_cast)
-- All emplace-style functions across `<memory>`, `<vector>`, `<list>`,
-  `<map>`, etc.
-
-Together with [CB-7](#cb-7), forwarding is fundamentally broken in the
-tree-interp, which gates the vast majority of std value-passing paths.
+- `std::get<I>(pair&&)` / `std::get<T>(pair&&)` test paths — the
+  rvalue-ref overload exists in `<utility>` but `std::get<0>(static_cast<P&&>(p))`
+  is mis-routed to the lvalue overload (which has the same return type
+  but advertises a different value category).
+- `std::move`-driven path selection everywhere — `vector::push_back(T&&)`
+  vs `(const T&)`, `optional::value() &&` vs `() const&`, every
+  emplace-vs-copy decision in containers.
 
 ---
 
@@ -271,6 +323,7 @@ tree-interp, which gates the vast majority of std value-passing paths.
 - CB-1 — `T()` value-init for primitives → all `length`-style char_traits, default-fill containers
 - CB-3 — static-method on specialisation via `#include` → direct user-side `Traits::*` access
 - CB-4 + CB-5 + CB-6 — bit-width of `T` inside template → all of `<bit>`
+- CB-9 — `static_cast<T&&>(lvalue)` overload picking → every `std::move`-driven dispatch
 
 **Medium (idiomatic test-side, workaround via local var possible):**
 - CB-2 — C-style cast around member call
@@ -281,7 +334,7 @@ tree-interp, which gates the vast majority of std value-passing paths.
 |--------|-----------|
 | `<string_view>` | CB-1 (Traits::length body), CB-3 (direct Traits use) — see [string_view.md](string_view.md) |
 | `<bit>` | CB-4 + CB-5 + CB-6 (cannot express bit width of T) — see [bit.md](bit.md) |
-| `<utility>` | CB-7 (`get<I>`, `get<T>`, `make_pair` is partially impacted by CB-8) — see [utility.md](utility.md) |
+| `<utility>` | CB-7 ✅ landed (4 of 5 `get<I>`/`get<T>` tests now pass), CB-9 (rvalue overloads), CB-8 (`make_pair` value loss) — see [utility.md](utility.md) |
 | `<memory>` (smart pointers) | CB-7 (`make_unique<T>`, `make_shared<T>`), CB-8 (emplace, in_place) |
 | `<vector>::emplace_back` / `<vector>::push_back(T&&)` | CB-8 |
 | `<tuple>`, `<variant>`, `<array>` | CB-7 (`get<I>`) |

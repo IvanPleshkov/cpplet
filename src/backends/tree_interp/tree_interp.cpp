@@ -1250,6 +1250,34 @@ Value Interpreter::rvalue(const IrNode& n) {
             // one element; trailing missing elements default-init.
             // Used by namespace-scope `constexpr int arr[3] = {1, 2,
             // 3};` so the global cell holds a ValueList payload.
+            //
+            // Ctor-init prvalue: when `callee` and `var_ref` are
+            // both set, the children are ctor args (not field
+            // values). Allocate the temp slot, default-init it,
+            // call the ctor with `&slot` as `this`, then yield the
+            // slot's value. Required for `T(args)` in expression
+            // position where T has a matching user-declared ctor —
+            // see the ctor-call branch in `lower_call_expr` for
+            // the `static_cast<T&&>` perfect-forwarding repro.
+            if (n.class_ref && n.callee && n.var_ref) {
+                Value init = default_value(n.type, this);
+                auto [it, _] = cur().env.insert_or_assign(
+                    n.var_ref, std::move(init));
+                Value* slot = &it->second;
+                // Build the ctor's arg list: this-pointer + ctor args.
+                std::vector<Value> args;
+                args.reserve(1 + n.children.size());
+                Value this_v;
+                this_v.type = n.type;
+                this_v.payload = slot;
+                args.push_back(std::move(this_v));
+                for (const auto& c : n.children) {
+                    if (!c) continue;
+                    args.push_back(rvalue(*c));
+                }
+                call(*n.callee, args);
+                return *slot;
+            }
             Value v;
             v.type = n.type;
             ValueList fields;
