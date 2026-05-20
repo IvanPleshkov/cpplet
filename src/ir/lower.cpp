@@ -6870,6 +6870,80 @@ private:
                 method = find_method(cls, method_ast.text, ambiguous,
                                       /*receiver_is_const=*/false);
             }
+            // Ambiguity tiebreak: when two same-name methods exist
+            // at the same const-ness (e.g. `push_back(const T&)` +
+            // `push_back(T&&)`), the resolver may pin
+            // `method_ast.resolved_decl` on the PRIMARY template's
+            // overload but the substituted instance's methods carry
+            // a different `ast_node` — so `fn_ast_to_ir_` misses
+            // and `find_method` reports the pair as ambiguous.
+            // Lower the call's args here and rank each candidate by
+            // its first user-param's ref kind (`&` vs `&&`) against
+            // the arg's value category to pick the right
+            // post-substitution method.
+            if (ambiguous && n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::ArgList) {
+                const Node& args_ast = *n.children[1];
+                std::vector<Function*> hits;
+                for (Function* m : cls->methods) {
+                    if (m->name != method_ast.text) continue;
+                    if (m->owning_class != cls) continue;
+                    hits.push_back(m);
+                }
+                if (!hits.empty() && hits.size() == args_ast.children.size() + 1
+                                       - args_ast.children.size()) {
+                    // unreachable filter — kept simple below
+                }
+                // Score each candidate against the AST args.
+                Function* best = nullptr;
+                int best_score = -1;
+                bool best_ambig = false;
+                for (Function* m : hits) {
+                    const std::size_t user_param_count = m->params.size() >= 1
+                        ? m->params.size() - 1 : 0;
+                    if (user_param_count != args_ast.children.size()) continue;
+                    int sum = 0;
+                    bool reject = false;
+                    for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
+                        const Node* a = args_ast.children[i].get();
+                        if (!a) { reject = true; break; }
+                        const bool arg_is_lvalue =
+                            (a->kind == NodeKind::NameRef
+                              || a->kind == NodeKind::MemberAccess
+                              || a->kind == NodeKind::SubscriptExpr
+                              || a->kind == NodeKind::ThisExpr);
+                        const Variable* pv = m->params[i + 1].get();
+                        bool param_is_rref = false;
+                        if (pv && pv->ast_back
+                            && !pv->ast_back->children.empty()
+                            && pv->ast_back->children[0]) {
+                            const Node* pty = pv->ast_back->children[0].get();
+                            if (pty && pty->kind == NodeKind::ReferenceType
+                                && pty->punct_id == PunctuatorId::LogicalAnd) {
+                                param_is_rref = true;
+                            }
+                        }
+                        // `T&&` doesn't bind to lvalue arg.
+                        if (param_is_rref && arg_is_lvalue) {
+                            reject = true; break;
+                        }
+                        // Prefer matching value-category.
+                        if (!param_is_rref && arg_is_lvalue) sum += 10;
+                        else if (param_is_rref && !arg_is_lvalue) sum += 10;
+                        else sum += 5;
+                    }
+                    if (reject) continue;
+                    if (sum > best_score) {
+                        best = m; best_score = sum; best_ambig = false;
+                    } else if (sum == best_score) {
+                        best_ambig = true;
+                    }
+                }
+                if (best && !best_ambig) {
+                    method = best;
+                    ambiguous = false;
+                }
+            }
             if (ambiguous) {
                 emit_ambiguous_member(n, *cls, method_ast.text);
                 return placeholder(n, "ambiguous member call");

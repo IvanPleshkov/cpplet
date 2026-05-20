@@ -182,15 +182,18 @@ public:
     // https://en.cppreference.com/w/cpp/container/vector/emplace_back
     template<class... Args> constexpr reference emplace_back(Args&&... args) { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/push_back
-    //
-    // Standard has both `const T&` and `T&&` overloads. cpplet V1
-    // doesn't materially distinguish copy from move at the IR level,
-    // and a separate `push_back(T&&)` declaration trips the receiver
-    // lookup's "multiple subobjects" guard (resolver doesn't yet
-    // collapse two same-name methods at the same class scope into
-    // one overload set on `obj.push_back(x)` form). Single `const T&`
-    // covers both call sites until the resolver fix lands.
     constexpr void push_back(const T& x) {
+        if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+        allocator_traits<Allocator>::construct(_alloc, _data + _size, x);
+        ++_size;
+    }
+    constexpr void push_back(T&& x) {
+        // cpplet V1 doesn't materially distinguish copy from move
+        // at the IR level — the body shape mirrors the const-T&
+        // overload. The picker routes `v.push_back(rvalue)` here
+        // (rvref param + rvalue arg beats const-lvref by
+        // `[over.match.best]/2.5.5`) so the right user-facing
+        // surface is exposed.
         if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
         allocator_traits<Allocator>::construct(_alloc, _data + _size, x);
         ++_size;

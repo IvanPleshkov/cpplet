@@ -1060,7 +1060,6 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // ([dcl.init.ref]/5 disallows dropping cv-qualifiers), so
         // the inner conversion_rank call must see it to charge the
         // cv-adjust hit.
-        constexpr int kSubRefBindMismatch = 1;
         constexpr int kSubRefBindInvalid  = 100;
         const Node& pointee = *p.children[0];
         const bool param_is_rvalue_ref =
@@ -1071,7 +1070,16 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             && pointee.keyword_id == KeywordId::Const;
         int penalty = 0;
         if (param_is_rvalue_ref && arg_is_lvalue) {
-            penalty = kSubRefBindMismatch;
+            // `T&&` doesn't bind to lvalue args ([dcl.init.ref]/5).
+            // Treat as invalid so a sibling `f(const T&)` cleanly
+            // wins the lvalue case in an overload set that pairs
+            // `f(const T&)` with `f(T&&)`. The previous penalty of
+            // 1 left the && candidate ranking lower than its const-
+            // & sibling whenever the const-& side incurred even a
+            // single cv-adjust hit (e.g. `int n; f(n);` with the
+            // `int n` arg ranking `kRankCvAdjust=10` against the
+            // const-T& side vs. only `1` against the T&& side).
+            penalty = kSubRefBindInvalid;
         } else if (!param_is_rvalue_ref && !arg_is_lvalue) {
             penalty = param_const_lvalue_ref
                 ? 0
@@ -1951,15 +1959,36 @@ void resolve_member_call(SymbolTable& st,
     const Node& base = (member_access.punct_id == PunctuatorId::Arrow)
                         ? strip_pointer(*recv_type)
                         : *recv_type;
-    if (base.kind != NodeKind::NameRef) {
-        // Trivially-typed pseudo-destructor (`p->~int()` after
-        // substitution). No class scope to walk; leave
-        // `resolved_decl` null and let the lowerer emit a no-op.
-        return;
+    // Extract the lookup path. For a `vector<int>` receiver the
+    // recv_type is a `TemplateId` whose head names the primary
+    // template — possibly qualified (`std::vector`). For a `NameRef`
+    // receiver (non-template class) the name IS the lookup. Other
+    // shapes (trivially-typed pseudo-destructor `p->~int()`, etc.)
+    // leave resolved_decl null and let the lowerer emit a no-op.
+    std::vector<std::string_view> class_path;
+    auto collect_path = [&class_path](const Node& n) {
+        if (n.kind == NodeKind::NameRef) {
+            class_path.push_back(n.text);
+        } else if (n.kind == NodeKind::QualifiedName) {
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::NameRef) {
+                    class_path.push_back(c->text);
+                }
+            }
+        }
+    };
+    if (base.kind == NodeKind::NameRef
+        || base.kind == NodeKind::QualifiedName) {
+        collect_path(base);
+    } else if (base.kind == NodeKind::TemplateId
+               && !base.children.empty()
+               && base.children[0]) {
+        collect_path(*base.children[0]);
     }
+    if (class_path.empty()) return;
 
     LookupRequest class_req;
-    class_req.path = {base.text};
+    class_req.path = class_path;
     class_req.from_scope = scope;
     class_req.kind = LookupKind::Ordinary;
     LookupResult class_res = lookup(st, class_req);
@@ -1968,15 +1997,27 @@ void resolve_member_call(SymbolTable& st,
     const Declaration* class_d = class_res.candidates.front();
     if (class_d->kind != DeclKind::Type) return;
     if (!class_d->introduced_scope) return;
+    // For class templates, `introduced_scope` is the TemplateParams
+    // wrapper — the actual member scope is the Class child. Mirror
+    // the walk in `infer_type` / `deduce.cpp`.
+    const Scope* class_scope = class_d->introduced_scope;
+    if (class_scope->kind != ScopeKind::Class) {
+        for (const Scope* c : class_scope->children) {
+            if (c && c->kind == ScopeKind::Class) {
+                class_scope = c;
+                break;
+            }
+        }
+    }
 
     // For a pseudo-destructor call, the receiver-class name is what
     // the dtor and ctor share — same `by_name` bucket. Use the
     // class name itself when the marker is set; otherwise the
     // method NameRef's text.
     std::string_view lookup_name = is_dtor_call
-        ? base.text
+        ? class_path.back()
         : method.text;
-    const auto* hit = class_d->introduced_scope->find_direct(lookup_name);
+    const auto* hit = class_scope->find_direct(lookup_name);
     if (!hit || hit->empty()) return;
     std::vector<const Declaration*> member_fns;
     std::unordered_set<const Node*> seen;
