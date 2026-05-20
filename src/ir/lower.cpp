@@ -2032,6 +2032,45 @@ private:
             case NodeKind::QualifiedName: {
                 const Declaration* d = resolve_class_decl(t);
                 if (!d || !d->ast_node) return nullptr;
+                // Chase `using` / `typedef` aliases to the target
+                // type expression. `B b;` where
+                // `using B = AT::rebind_alloc<long>` resolves
+                // `B` to the alias Declaration whose ast_node is a
+                // `UsingAliasDecl`; without this chase the
+                // `class_ast_to_ir_` lookup misses (only
+                // `ClassDecl` AST is registered there). Bounded
+                // depth-4 loop handles short alias chains; cycles
+                // are blocked by checking that the next target's
+                // ast_node differs from the current.
+                int chase = 0;
+                while (d && d->ast_node
+                       && (d->ast_node->kind == NodeKind::UsingAliasDecl
+                            || d->ast_node->kind == NodeKind::TypedefDecl)
+                       && chase < 4) {
+                    const Node& ad = *d->ast_node;
+                    const Node* tgt = nullptr;
+                    if (ad.kind == NodeKind::UsingAliasDecl
+                        && ad.children.size() >= 2) {
+                        tgt = ad.children[1].get();
+                    } else if (ad.kind == NodeKind::TypedefDecl
+                               && ad.children.size() >= 2) {
+                        tgt = ad.children[0].get();
+                    }
+                    if (!tgt) break;
+                    // Recurse into the target — handles TemplateId
+                    // / built-in / pointer / array shapes uniformly
+                    // through lower_type's other cases.
+                    if (tgt->kind != NodeKind::NameRef
+                        && tgt->kind != NodeKind::QualifiedName) {
+                        return lower_type(*tgt);
+                    }
+                    const Declaration* next = resolve_class_decl(*tgt);
+                    if (!next || !next->ast_node) return nullptr;
+                    if (next->ast_node == d->ast_node) break;
+                    d = next;
+                    ++chase;
+                }
+                if (!d || !d->ast_node) return nullptr;
                 auto it = class_ast_to_ir_.find(d->ast_node);
                 if (it == class_ast_to_ir_.end()) return nullptr;
                 return a.struct_of(it->second);
@@ -5188,6 +5227,56 @@ private:
             }
         }
         if (n.punct_id == PunctuatorId::Assign) {
+            // Special case: `*p = T(args...)` where T is a class
+            // type with a user-declared ctor matching the arg
+            // count. Substitute lowering of the assignment with a
+            // direct ctor call `T::T(p, args...)` so the user-
+            // declared ctor body fires (with its side-effects and
+            // mem-init list). Used by
+            // `allocator_traits::construct<T,Args...>` whose body
+            // is exactly `*p = T(args...)` — without this special
+            // case the RHS routes through `lower_class_construct`,
+            // which builds an aggregate-init Construct value and
+            // skips user-defined initialisation logic.
+            const Node& lhs = *n.children[0];
+            const Node& rhs = *n.children[1];
+            if (lhs.kind == NodeKind::UnaryOp
+                && lhs.punct_id == PunctuatorId::Star
+                && lhs.children.size() == 1
+                && rhs.kind == NodeKind::CallExpr
+                && rhs.children.size() == 2
+                && rhs.children[0]
+                && rhs.children[1]
+                && rhs.children[1]->kind == NodeKind::ArgList) {
+                TypePtr cls_type = lower_type(*rhs.children[0]);
+                if (cls_type
+                    && cls_type->kind == TypeKind::Struct
+                    && cls_type->class_def) {
+                    const Node& args = *rhs.children[1];
+                    Function* ctor =
+                        pick_constructor(cls_type->class_def,
+                                           args.children.size());
+                    if (ctor) {
+                        IrNodePtr ptr =
+                            to_rvalue(lower_expr(*lhs.children[0]));
+                        if (ptr) {
+                            auto call = make_node(IrKind::Call, n);
+                            call->callee = ctor;
+                            call->type = ctor->return_type;
+                            call->children.push_back(std::move(ptr));
+                            bool ok = true;
+                            for (const auto& a : args.children) {
+                                if (!a) continue;
+                                auto arg_ir =
+                                    to_rvalue(lower_expr(*a));
+                                if (!arg_ir) { ok = false; break; }
+                                call->children.push_back(std::move(arg_ir));
+                            }
+                            if (ok) return call;
+                        }
+                    }
+                }
+            }
             auto out = make_node(IrKind::Assign, n);
             out->children.push_back(lower_expr(*n.children[0]));
             out->children.push_back(to_rvalue(lower_expr(*n.children[1])));

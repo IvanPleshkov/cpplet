@@ -297,20 +297,21 @@ struct allocator_traits {
     //
     // cpplet V1 narrowings vs the standard:
     //   * `allocate` returns cells already valid as T (no separate
-    //     uninitialised-memory bucket), so we use assignment from a
-    //     functional-cast prvalue instead of placement-new — same
-    //     end state on the cell for copy/move-assignable Ts.
-    //   * `Args... args` (by-value pack) in place of the standard
-    //     `Args&&... args` perfect-forwarding pack: cpplet's
-    //     overload picker doesn't yet handle forwarding-reference
-    //     packs at the call site. The by-value pack still
-    //     dispatches to T's chosen constructor — value categories
-    //     just collapse to "copy" rather than the standard's
-    //     `T(forward<Args>(args)...)`.
+    //     uninitialised-memory bucket), so we use the standard-
+    //     equivalent `*p = T(args...)` shape. The IR lowerer
+    //     special-cases `*p = T(args)` to a direct ctor call
+    //     `Call(ctor, p, args...)` when T has a matching user
+    //     ctor, so the user ctor body / mem-inits run in place
+    //     of placement-new.
     //   * `a.construct(p, args...)` opt-in (when Alloc provides it)
     //     is deferred — currently we always use the default body.
+    //   * Standard `std::forward<Args>(args)...` perfect-forwarding
+    //     is omitted; cpplet's V1 doesn't materially distinguish
+    //     between move/copy yet, so a bare `args...` expansion
+    //     preserves the same observable behaviour for the cases
+    //     cpplet exercises.
     template<class T, class... Args>
-    static constexpr void construct(Alloc& a, T* p, Args... args) {
+    static constexpr void construct(Alloc& a, T* p, Args&&... args) {
         (void)a;
         *p = T(args...);
     }

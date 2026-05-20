@@ -36,6 +36,26 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
+        // Forwarding-reference parameter pack: `[Type, &&, ..., Name]`
+        // in a ParenGroup (function param list). The standard
+        // ParamList rule can't recognise the shape because the `&&`
+        // sits between the type and the pack-`...` — its loop
+        // expects an immediate `...` after the type. Fold the
+        // `[Type, &&]` prefix into a ReferenceType here so the
+        // remaining `[..., Name]` matches the existing
+        // `Type ... Name` pack-param shape.
+        if (name && is_punct(name, PunctuatorId::Ellipsis)
+            && p.kind == NodeKind::ParenGroup) {
+            const Node* after_ellipsis = peek(p, i, 3);
+            if (after_ellipsis
+                && after_ellipsis->kind == NodeKind::NameRef) {
+                auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+                rep->punct_id = amp->punct_id;
+                rep->children.push_back(std::move(p.children[i]));
+                return {index_alive_offset(p, i, 1) + 1 - i,
+                        std::move(rep)};
+            }
+        }
         // Name-less reference type: `[Type, &, terminator]` covers
         // `using A = int&;`, template-arg `vector<int&>`, and
         // similar bare-type contexts.

@@ -36,6 +36,17 @@ struct Pair {
     int second;
 };
 
+// User-declared ctor with a side-effecting body. Before the IR
+// CtorCall path landed, this would not fire — `lower_class_construct`
+// would zip args into fields and skip the body. With the
+// `*p = T(args...)` → `Call(ctor, p, args...)` rewrite in
+// `lower_binary_op`, the ctor body runs.
+struct WithBody {
+    int value;
+    int marker;
+    WithBody(int v) : value(v) { marker = 137; }
+};
+
 int main() {
     // Builtin T — single-arg functional cast.
     {
@@ -68,6 +79,19 @@ int main() {
         int s = p->second;
         std::cout << "Pair(): " << f << " " << s << "\n";
         std::allocator_traits<std::allocator<Pair>>::deallocate(a, p, 1);
+    }
+
+    // User-declared ctor with body — both mem-init AND body fire.
+    {
+        std::allocator<WithBody> a;
+        WithBody* p =
+            std::allocator_traits<std::allocator<WithBody>>::allocate(a, 1);
+        std::allocator_traits<std::allocator<WithBody>>::construct(a, p, 55);
+        int v = p->value;
+        int m = p->marker;
+        std::cout << "WithBody(55): " << v << " " << m << "\n";
+        std::allocator_traits<std::allocator<WithBody>>::destroy(a, p);
+        std::allocator_traits<std::allocator<WithBody>>::deallocate(a, p, 1);
     }
     return 0;
 }

@@ -1160,11 +1160,27 @@ Instance* materialize_one(const Node& template_decl,
                     new_children.push_back(std::move(pd_ptr));
                     continue;
                 }
-                const Node& pack_type = *pd.children[0];
-                if (pack_type.kind != NodeKind::NameRef) {
+                const Node& pack_type_raw = *pd.children[0];
+                // Forwarding-reference / lvalue-reference param pack:
+                // `Args&&... args` / `Args&... args`. Peel the
+                // outer ReferenceType so the pack-name lookup hits
+                // the inner template-param name; we re-wrap each
+                // generated per-element ParamDecl's type back in a
+                // ReferenceType below so the picker / IR see the
+                // expected `T_i &` / `T_i &&` shape per slot.
+                const Node* pack_type_ptr = &pack_type_raw;
+                const Node* pack_ref_wrap = nullptr;
+                if (pack_type_ptr->kind == NodeKind::ReferenceType
+                    && !pack_type_ptr->children.empty()) {
+                    pack_ref_wrap = pack_type_ptr;
+                    pack_type_ptr = pack_type_ptr->children[0].get();
+                }
+                if (!pack_type_ptr
+                    || pack_type_ptr->kind != NodeKind::NameRef) {
                     new_children.push_back(std::move(pd_ptr));
                     continue;
                 }
+                const Node& pack_type = *pack_type_ptr;
                 auto pit = effective_pack_mapping.find(pack_type.text);
                 if (pit == effective_pack_mapping.end()) {
                     new_children.push_back(std::move(pd_ptr));
@@ -1184,7 +1200,17 @@ Instance* materialize_one(const Node& template_decl,
                     npd->start_loc = pd.start_loc;
                     npd->end_loc = pd.end_loc;
                     // Concrete type (deep-copy from pack_mapping element).
-                    npd->children.push_back(deep_copy(*elements[e]));
+                    NodePtr elem_type = deep_copy(*elements[e]);
+                    if (pack_ref_wrap) {
+                        auto ref = std::make_unique<Node>();
+                        ref->kind = NodeKind::ReferenceType;
+                        ref->punct_id = pack_ref_wrap->punct_id;
+                        ref->start_loc = pack_ref_wrap->start_loc;
+                        ref->end_loc = pack_ref_wrap->end_loc;
+                        ref->children.push_back(std::move(elem_type));
+                        elem_type = std::move(ref);
+                    }
+                    npd->children.push_back(std::move(elem_type));
                     // Fresh identifier `<func_pack_name>_<i>`.
                     if (!func_pack_name.empty()) {
                         std::string fresh_str;

@@ -1172,9 +1172,29 @@ bool deduce_template_args(const Node& template_decl,
     if (pack_param_idx != SIZE_MAX) {
         const Node& pd = *param_decls[pack_param_idx];
         if (pd.children.empty()) return false;
-        const Node& pack_param_type = *pd.children[0];
-        if (pack_param_type.kind != NodeKind::NameRef) return false;
-        const std::string_view pack_name = pack_param_type.text;
+        // Accept both `Args... args` (bare NameRef param type) and
+        // `Args&&... args` / `Args&... args` (forwarding /
+        // lvalue-reference pack). For the reference forms, peel the
+        // outer `ReferenceType` to land on the inner pack template
+        // name. The per-element binding still goes through
+        // `infer_type` on the call arg — for forwarding-ref packs
+        // we don't yet apply the per-arg `T = T&` / `T = T`
+        // reference-collapsing rule from [temp.deduct.call]/3; that
+        // matters for proper preservation of value categories
+        // (move vs. copy) but doesn't change which overload is
+        // viable.
+        const Node* pack_param_type = pd.children[0].get();
+        bool pack_via_ref = false;
+        if (pack_param_type
+            && pack_param_type->kind == NodeKind::ReferenceType
+            && !pack_param_type->children.empty()) {
+            pack_param_type = pack_param_type->children[0].get();
+            pack_via_ref = true;
+        }
+        if (!pack_param_type
+            || pack_param_type->kind != NodeKind::NameRef) return false;
+        (void)pack_via_ref;
+        const std::string_view pack_name = pack_param_type->text;
         if (!pack_template_names.count(pack_name)) return false;
 
         std::vector<const Node*>& pack_list = out_pack_mapping[pack_name];
