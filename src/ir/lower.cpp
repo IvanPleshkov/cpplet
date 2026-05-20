@@ -4853,13 +4853,37 @@ private:
                 return out;
             }
             case NodeKind::StringLit: {
-                // `"hello"` — `text` is already lex-decoded (escapes
-                // resolved, adjacent literals concatenated). Type is
-                // `Pointer(QualifiedType(const, char))`; the interp
-                // materialises a heap block of byte cells on first eval.
+                // `"hello"` / `L"hello"` / `u"hello"` / `U"hello"` /
+                // `u8"hello"`. `text` is already lex-decoded (escapes
+                // resolved, adjacent literals concatenated) and
+                // stored as raw little-endian bytes — one byte per
+                // code unit for char / u8, two bytes for char16_t,
+                // four bytes for wchar_t (our chosen width) / char32_t.
+                // The element type comes from the source prefix
+                // stashed on `keyword_id` (see `wrap_token_as_node`
+                // and the `string-literal` rule).
+                int char_bits = 8;
+                bool char_is_signed = true;
+                switch (n.keyword_id) {
+                    case KeywordId::WCharT:  char_bits = 32; char_is_signed = true;  break;
+                    case KeywordId::Char32T: char_bits = 32; char_is_signed = false; break;
+                    case KeywordId::Char16T: char_bits = 16; char_is_signed = false; break;
+                    case KeywordId::Char8T:  char_bits = 8;  char_is_signed = false; break;
+                    case KeywordId::Char:
+                    default:                 char_bits = 8;  char_is_signed = true;  break;
+                }
                 auto out = make_node(IrKind::StringConst, n);
                 out->text = n.text;
-                TypePtr char_t = module_->types.int_t(8, true);
+                // Stash the element width on the IR node so the
+                // tree-interp's `StringConst` materialiser knows
+                // how many lex bytes to fold into each cell. Reuse
+                // `field_index` (an existing uint32_t scratch slot
+                // on IrNode) for the bit-width; the materialiser
+                // checks the pointee's `int_.bits` first when set
+                // and falls back to this when the type lookup
+                // misses (defensive).
+                out->field_index = static_cast<std::uint32_t>(char_bits);
+                TypePtr char_t = module_->types.int_t(char_bits, char_is_signed);
                 out->type = module_->types.pointer_to(char_t);
                 return out;
             }

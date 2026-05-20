@@ -1,1 +1,1 @@
-CB-18 — `find('l')` mis-routes to `find(basic_string_view, …)`. See plan/std/compiler-blockers.md#cb-18.
+CB-21 — `a.find('l')` mis-routes to `find(const CharT*, …)` over `find(CharT, …)` (class-vs-pointer gap in class-template member overload resolution). See plan/std/compiler-blockers.md#cb-21.

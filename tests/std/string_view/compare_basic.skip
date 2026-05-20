@@ -1,1 +1,1 @@
-CB-18 — member overload resolution picks 3-arg `compare(pos, n, sv)` over 1-arg `compare(sv)`. See plan/std/compiler-blockers.md#cb-18.
+CB-21 — `a.compare(b)` with `b: string_view` mis-routes to the `compare(const CharT*)` overload (class-vs-pointer gap in class-template member overload resolution). See plan/std/compiler-blockers.md#cb-21.

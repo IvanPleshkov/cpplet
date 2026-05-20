@@ -1,0 +1,54 @@
+// Copy-init / direct-init of a class whose only field is a non-`int`
+// primitive (`unsigned long`, `short`, `long long`, `char`, `bool`,
+// …) must yield a value of the same class type — subsequent
+// `b.member()` calls must dispatch as ordinary member calls, not
+// trip "member-call on non-class type".
+//
+// Pre-fix, the class instance lost its struct type during copy-init
+// because `flatten_class_fields` lowered each field's declared type
+// with `current_scope_` unset (root-scope lookup never resolved the
+// alias / typedef chain), the field type came back null, and the
+// copy-ctor pick downstream had nothing to bind to. The CB-17 scope-
+// anchor fix in `flatten_class_fields` lifted the gap for any
+// primitive (`int` was the only one that didn't trip a lookup
+// because of an unrelated fast path). The CB-2 cast-around-postfix
+// fix kept `(int)b.size()` style exits parsing correctly. The CB-18
+// arity-aware member-call picker eliminated the wrong-overload
+// dispatch that would have surfaced as `b.size()` faulting on
+// uninitialised args once the type itself was readable.
+//
+// This test pins the full matrix of primitive field types listed in
+// the original CB-19 spec — every one fails identically pre-fix and
+// passes post-fix.
+
+struct S_ulong  { unsigned long      v; constexpr S_ulong (unsigned long      c) : v(c) {} constexpr unsigned long      get() const { return v; } };
+struct S_long   { long               v; constexpr S_long  (long               c) : v(c) {} constexpr long               get() const { return v; } };
+struct S_uint   { unsigned int       v; constexpr S_uint  (unsigned int       c) : v(c) {} constexpr unsigned int       get() const { return v; } };
+struct S_short  { short              v; constexpr S_short (short              c) : v(c) {} constexpr short              get() const { return v; } };
+struct S_char   { char               v; constexpr S_char  (char               c) : v(c) {} constexpr char               get() const { return v; } };
+struct S_bool   { bool               v; constexpr S_bool  (bool               c) : v(c) {} constexpr bool               get() const { return v; } };
+struct S_ll     { long long          v; constexpr S_ll    (long long          c) : v(c) {} constexpr long long          get() const { return v; } };
+struct S_ull    { unsigned long long v; constexpr S_ull   (unsigned long long c) : v(c) {} constexpr unsigned long long get() const { return v; } };
+struct S_ushort { unsigned short     v; constexpr S_ushort(unsigned short     c) : v(c) {} constexpr unsigned short     get() const { return v; } };
+struct S_uchar  { unsigned char      v; constexpr S_uchar (unsigned char      c) : v(c) {} constexpr unsigned char      get() const { return v; } };
+
+int main() {
+    // Copy-init shape `T b = a;` for each primitive field type.
+    S_ulong  a1(7u);    S_ulong  b1 = a1;  if (b1.get() != 7u)  return 1;
+    S_long   a2(7);     S_long   b2 = a2;  if (b2.get() != 7)   return 2;
+    S_uint   a3(7u);    S_uint   b3 = a3;  if (b3.get() != 7u)  return 3;
+    S_short  a4(7);     S_short  b4 = a4;  if (b4.get() != 7)   return 4;
+    S_char   a5('A');   S_char   b5 = a5;  if (b5.get() != 'A') return 5;
+    S_bool   a6(true);  S_bool   b6 = a6;  if (!b6.get())       return 6;
+    S_ll     a7(99);    S_ll     b7 = a7;  if (b7.get() != 99)  return 7;
+    S_ull    a8(99u);   S_ull    b8 = a8;  if (b8.get() != 99u) return 8;
+    S_ushort a9(99);    S_ushort b9 = a9;  if (b9.get() != 99)  return 9;
+    S_uchar  a10('Z');  S_uchar  b10 = a10; if (b10.get() != 'Z') return 10;
+
+    // Direct-init shape `T b(a);` — same dispatch path, separate
+    // pre-fix breakage to lock down.
+    S_ulong  c1(a1);  if (c1.get() != 7u)  return 11;
+    S_short  c4(a4);  if (c4.get() != 7)   return 14;
+    S_ll     c7(a7);  if (c7.get() != 99)  return 17;
+    return 0;
+}

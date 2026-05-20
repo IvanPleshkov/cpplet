@@ -30,10 +30,13 @@ code until the upstream compiler session lifts the limitation.
 | [CB-13](#cb-13--c-style-cast-to-unsigned-char-in-a-comparison-expression) | ✅ ~~`(unsigned char)c1 < (unsigned char)c2` reports "unsupported pointer binary op" — char_traits<char>::lt body for std-conformant unsigned ordering~~ — landed | high |
 | [CB-14](#cb-14--using-alias-to-template-instance-blocks-aliased-static-method-dispatch) | ✅ ~~`using T = std::char_traits<char>; T::length("hi")` fails ("call target unresolved") even though direct `std::char_traits<char>::length("hi")` works — type-alias-to-template-instance doesn't carry through to qualified static lookup~~ — landed (covered by [CB-3](#cb-3)'s path-based fallback in `alias_target_scope`) | medium |
 | [CB-15](#cb-15--tinteger-functional-conversion-inside-template-control-flow) | ✅ ~~`T(1)` / `T(0)` inside a template fn's `if` / `while` condition: "unsupported statement kind"~~ — landed (parser-side; ref/ptr-type rules defer to expression interpretation for NameRef-typed bases inside non-multi-param ParenGroups) | high |
-| [CB-16](#cb-16--wide-string-literals-l-not-supported-in-tree-interp) | `L"abc"` wide string literals: any access on the pointed-to data trips "unsupported statement kind". Blocks every `<string>`/`<string_view>`/`<format>` test of the `wchar_t` family | medium |
+| [CB-16](#cb-16--wide-string-literals-l-not-supported-in-tree-interp) | ✅ ~~`L"abc"` wide string literals: any access on the pointed-to data trips "unsupported statement kind"~~ — landed (parser-side type-keyword family + element-width-aware StringConst materialiser) | medium |
 | [CB-17](#cb-17--subscript-on-field-declared-via-using-alias-to-pointer-type) | ✅ ~~`const_pointer data_; … data_[pos];` where `using const_pointer = const value_type*;` reports "subscript: base has no type"~~ — landed | **critical** |
 | [CB-18](#cb-18--member-overload-resolution-picks-by-name-only-ignoring-arg-count) | ✅ ~~`a.compare(b)` where the class has both `compare(sv)` and `compare(size_type, size_type, sv)` dispatches to the **3-arg** overload~~ — landed (lower-side `find_method` now narrows by user-arg count when multiple same-name candidates survive name + const-ness) | **critical** |
-| [CB-19](#cb-19--copy-init-of-a-class-with-a-non-int-primitive-field-loses-class-type) | `X b = a;` (or `X b(a);`) of a class whose only field is `unsigned long` / `long` / `unsigned int` / `short` / `char` / `bool` / `long long` returns a value that subsequent `b.member()` calls treat as **non-class** ("member-call on non-class type"). Plain `int` fields work fine. Blocks `<string_view>` copy semantics (`size_type = size_t`) and any chained `substr(...).method()` style usage | **critical** |
+| [CB-19](#cb-19--copy-init-of-a-class-with-a-non-int-primitive-field-loses-class-type) | ✅ ~~`X b = a;` (or `X b(a);`) of a class whose only field is `unsigned long` / `long` / `unsigned int` / `short` / `char` / `bool` / `long long` returns a value that subsequent `b.member()` calls treat as **non-class**~~ — landed as a side-effect of [CB-17](#cb-17)'s `flatten_class_fields` scope-anchor fix | **critical** |
+| [CB-20](#cb-20--ownfield-cmp-paramfield--member-call-parse-gap) | `v_ >= o.v_ && method()` inside a member fn body trips "unsupported statement kind"; specific to LHS pattern `own_field <cmp> param_field` followed by `&&` / `&` and a member call. Trivial paren workaround (`(v_ >= o.v_) && method()`) but blocks idiomatic `<string_view>` `starts_with` / `ends_with` bodies | medium |
+| [CB-21](#cb-21--member-overload-class-vs-pointer-in-class-template) | `X<T>::foo(X<T>)` vs `X<T>::foo(const T*)`: calling with an `X<T>` lvalue picks the pointer overload. Same for `foo(T)` vs `foo(const T*)` with a `T` arg. Blocks `<string_view>` `compare(sv)` / `find(CharT)` against their `const CharT*` sibling overloads | **critical** |
+| [CB-22](#cb-22--return-by-value-of-non-int-primitive-field-class-loses-class-type) | `X b = a.method_returning_X();` where `X` has a non-`int` primitive field — `b.size()` afterwards faults as non-class. Lvalue copy already lands (CB-19); RVO/return-by-value is the remaining facet. Blocks `<string_view>::substr(...)` consumer code | **critical** |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -639,7 +642,7 @@ int main() {
 - CB-12 — alias-template in parameter type blocks dispatch → `std::forward`, any "accept any ref category through trait" helper
 - CB-17 ✅ landed
 - CB-18 ✅ landed
-- CB-19 — copy-init of class with non-`int` primitive field loses class type → `<string_view>` copy semantics
+- CB-19 ✅ landed
 
 **High (blocks specific large surfaces):**
 - CB-1 ✅ landed
@@ -652,6 +655,7 @@ int main() {
 
 **Medium (idiomatic test-side, workaround via local var possible):**
 - CB-2 ✅ landed
+- CB-16 ✅ landed
 
 ## Per-header impact (cross-reference)
 
@@ -664,14 +668,16 @@ int main() {
 | `<vector>::emplace_back` / `<vector>::push_back(T&&)` | CB-10 (move-overload pick after `std::move`) |
 | `<tuple>`, `<variant>`, `<array>` | CB-7 ✅ (`get<I>`) |
 
-After CB-10, the remaining work is CB-3 (direct `char_traits`
-testing); CB-1 ✅, CB-2 ✅, CB-4 ✅, CB-5 ✅, CB-6 ✅, CB-15 ✅,
-CB-17 ✅, CB-18 ✅ have all landed, so `<string_view>`, `<bit>`,
-alias-typed-pointer container reads, and overloaded-member dispatch
-are unblocked on the compiler side. The remaining critical-path
-blocker is CB-19 (copy-init of class with non-`int` primitive field
-loses class type) — gates `<string_view>` copy semantics on
-`size_type = size_t`.
+After CB-10, the remaining critical work is the new CB-20 / CB-21 /
+CB-22 surface (member-body parse gap, class-vs-pointer member
+overload tie, return-by-value of non-`int` primitive field class).
+CB-1 ✅, CB-2 ✅, CB-4 ✅, CB-5 ✅, CB-6 ✅, CB-15 ✅, CB-16 ✅,
+CB-17 ✅, CB-18 ✅, CB-19 ✅ have all landed, so `<string_view>`
+copy semantics, alias-typed-pointer container reads, overloaded-
+member dispatch, wide-char string-literal indexing, and the `<bit>`
+body shapes are unblocked on the compiler side. CB-3 (direct
+`char_traits` testing) is still open as a high-severity item but no
+longer on the critical path.
 
 ## CB-13 — C-style cast to `unsigned char` in a comparison expression
 
@@ -779,25 +785,55 @@ int main() {
 
 ## CB-16 — Wide string literals `L"..."` not supported in tree-interp
 
+**Status: ✅ landed.** Two converging gaps:
+
+1. **Type-keyword family:**
+   [`src/parser/rule_helpers.h`](../../src/parser/rule_helpers.h)'s
+   `is_type_kw` / `is_primary_type_kw` didn't list `wchar_t` /
+   `char8_t` / `char16_t` / `char32_t`. So `const wchar_t* s = …`
+   never folded into a `BuiltinType wchar_t`; the parser left
+   `TokenKw const` + `TokenKw wchar_t` as orphan children and the
+   surrounding decl rules failed to form a VarDecl, surfacing as
+   "unsupported statement kind" at lower time. Fix adds the four
+   extended-char keywords to both helpers.
+
+2. **Element-width-aware StringConst materialisation:**
+   `wrap_token_as_node`
+   ([`src/parser/ast.cpp`](../../src/parser/ast.cpp)) and the
+   `string-literal` rule
+   ([`src/parser/rules/string_literal.cpp`](../../src/parser/rules/string_literal.cpp))
+   now stash the source-level prefix on the StringLit's `keyword_id`
+   slot (one of `Char` / `Char8T` / `Char16T` / `Char32T` /
+   `WCharT`). `lower_type`'s StringLit case
+   ([`src/ir/lower.cpp`](../../src/ir/lower.cpp)) picks an int width
+   from that keyword (8 / 16 / 32 bits) and stashes the bit-width on
+   the IR node's `field_index`. The tree-interp's `StringConst`
+   handler
+   ([`src/backends/tree_interp/tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp))
+   folds `bits/8` lex-bytes into each cell payload (little-endian,
+   matching the lexer's `append_le` encoding) instead of allocating
+   one cell per byte. Subscripts on a `L"…"` / `u"…"` / `U"…"`
+   literal now step through code units, not zero-padding bytes.
+
+Pinned by
+[`tests/unit/tree_interp/wide_string_literal.in`](../../tests/unit/tree_interp/wide_string_literal.in)
+covering all four prefix families.
+The previously-skipped golden
+[`tests/unit/parser/raw_string_variants.expected`](../../tests/unit/parser/raw_string_variants.expected)
+was regenerated — `uR"(…)"` / `UR"(…)"` / `LR"(…)"` / `u8R"(…)"`
+now bind to their proper char-element pointer types instead of
+falling apart into orphan tokens.
+
+**Repro (now returns 3):**
+
 ```cpp
 int main() {
     const wchar_t* s = L"abc";
     int n = 0;
-    while (s[n]) ++n;   // "unsupported statement kind"
+    while (s[n]) ++n;
     return n;
 }
 ```
-
-`L"..."` literals parse and bind to a `const wchar_t*`, but any
-subscript / iteration over the pointed-to data trips
-"unsupported statement kind" in the interpreter's statement handler.
-`char` string literals (`"abc"`) work fine.
-
-**Blocks:**
-
-- `char_traits<wchar_t>::*` / `<char8_t>` / `<char16_t>` / `<char32_t>`
-  behavioural tests that need string-literal inputs.
-- Any `<string>` / `<string_view>` test of the wide-char family.
 
 ## CB-17 — Subscript on field declared via using-alias to pointer type
 
@@ -913,24 +949,29 @@ int main() {
 
 ## CB-19 — Copy-init of a class with a non-`int` primitive field loses class type
 
-When a class has a primitive field of any type *other than `int`*
-(`unsigned long`, `long`, `unsigned int`, `short`, `char`, `bool`,
-`long long`, `unsigned long long`, `unsigned short`, `unsigned char`),
-a copy-init from another instance yields a value that subsequent
-member calls treat as a non-class — `b.size()` faults with
-"member-call on non-class type".
+**Status: ✅ landed as a side-effect of CB-17.** No separate fix was
+needed — the same `flatten_class_fields` `current_scope_` anchor that
+unblocked alias-typed pointer fields also fixed primitive-field
+lowering for `unsigned long` / `long` / `short` / `char` / `bool` /
+`long long` / `unsigned long long` / `unsigned short` /
+`unsigned char` / `unsigned int`. Pre-fix, those multi-keyword
+builtin types failed to resolve at field-layout time because
+`lower_type` was called without a scope anchor; the field's IR type
+came back null, and the copy-ctor's argument binding then lost the
+class identity. Plain `int` was the only primitive that escaped the
+trap (the BuiltinType→type lowering hit a fast path that doesn't
+consult `current_scope_`).
 
-Both `X b = a;` (copy-init) and `X b(a);` (direct-init from another
-class object) fail the same way. The implicit copy constructor and an
-explicit user-provided `X(const X&) = default` / `X(const X& o) :
-size_(o.size_) {}` all reproduce.
+The downstream symptom — `b.size()` reporting
+"member-call on non-class type" after `X b = a;` — disappears
+because `b`'s IR type is now `Struct(X)` instead of null.
 
-Direct-init from non-`X` arguments (`X a(7);`) is unaffected — the
-issue is specific to constructing one `X` from another `X`.
+Pinned by
+[`tests/unit/tree_interp/copy_init_non_int_primitive_field.in`](../../tests/unit/tree_interp/copy_init_non_int_primitive_field.in)
+covering all 10 primitive field types listed in the original spec, in
+both `T b = a;` and `T b(a);` shapes.
 
-`int` fields are the only primitive type that passes.
-
-**Repro (fails — expected 7):**
+**Repro (now returns 0):**
 
 ```cpp
 class X {
@@ -942,30 +983,153 @@ private:
 };
 int main() {
     X a(7);
-    X b = a;          // copy-init
-    return (int)b.size();  // ❌ "member-call on non-class type"
+    X b = a;
+    return (int)b.size() == 7 ? 0 : 1;
 }
 ```
 
-**Counter (passes):**
+This unblocks `<string_view>` copy semantics directly (`size_type =
+size_t = unsigned long`).
+
+
+## CB-20 — `own_field <cmp> param_field && member-call` parse gap
+
+Inside a member function body, the expression
+`v_ >= o.v_ && method()` (where `v_` is the receiver's field and
+`o.v_` is a same-named field on a class-typed parameter) trips
+"unsupported statement kind" on the enclosing `return`. The same
+LHS pattern with `&` instead of `&&` also fails. Parenthesising the
+LHS (`(v_ >= o.v_) && method()`) or splitting through a local
+(`bool first = v_ >= o.v_; return first && method();`) clears it,
+which points at a rule-rewriting parser issue, probably mis-classifying
+`o.v_ &` / `o.v_ &&` as a reference / rvalue-ref declarator.
+
+**Repro (fails — expected exit 11):**
+
+```cpp
+class X {
+public:
+    int v_;
+    constexpr int helper() const { return v_; }
+    constexpr bool starts_with(X o) const noexcept {
+        return v_ >= o.v_ && helper() == 0;       // ❌ "unsupported statement kind"
+    }
+};
+int main() {
+    X a{5};
+    X b{5};
+    return a.starts_with(b) ? 11 : 22;
+}
+```
+
+**Counters (pass):**
+
+- `return (v_ >= o.v_) && helper() == 0;` — works
+- `return o.v_ >= v_ && helper() == 0;` — works (op order)
+- `return v_ >= 0 && helper() == 0;` — works (RHS not a class member access)
+- `return v_ >= o.v_ + helper();` — works (no `&&`)
+
+Blocks idiomatic `<string_view>::starts_with(basic_string_view) /
+ends_with(basic_string_view)` bodies which spec as
+`size_ >= sv.size_ && compare(...) == 0`.
+
+
+## CB-21 — Member overload: class vs pointer in class template
+
+For a class template `X<T>` with two same-arg-count member overloads
+distinguished by a class-vs-pointer parameter, calling with an
+`X<T>` lvalue picks the pointer overload. The non-template form
+(plain `class X`) selects correctly — the bug is specific to the
+class-template context.
+
+**Repro (returns 2 — expected 1):**
+
+```cpp
+template<class CharT>
+class X {
+public:
+    constexpr X() {}
+    constexpr int foo(X o) const { return 1; }
+    constexpr int foo(const CharT* s) const { return 2; }
+};
+int main() {
+    X<char> a;
+    X<char> b;
+    return a.foo(b);    // ❌ returns 2 (picks pointer overload)
+}
+```
+
+Also reproduces for `foo(CharT)` vs `foo(const CharT*)`:
+
+```cpp
+template<class CharT>
+class X {
+public:
+    constexpr X() {}
+    using size_type = int;
+    constexpr size_type find(CharT c, size_type pos = 0) const { return 2; }
+    constexpr size_type find(const CharT* s, size_type pos = 0) const { return 4; }
+};
+int main() {
+    X<char> a;
+    char c = 'l';
+    return a.find(c);   // ❌ returns 4 (picks pointer overload)
+}
+```
+
+CB-18 fixed name+arg-count discrimination. CB-21 is the
+arg-type-narrowing facet that's still missing when the candidate
+types are template-dependent.
+
+Blocks the entire `<string_view>` member surface — every overload set
+has a `(const CharT*, …)` sibling alongside the canonical
+`(basic_string_view, …)` / `(CharT, …)` overloads, and they all
+mis-route to the pointer form.
+
+
+## CB-22 — Return-by-value of non-`int`-primitive-field class loses class type
+
+CB-19 fixed lvalue copy-init of a class with a non-`int` primitive
+field. The corresponding return-by-value path is still broken:
+the value returned by a `constexpr X method() const { return X(...); }`
+behaves as non-class for the receiver of the assignment.
+
+**Repro (fails — expected 5):**
+
+```cpp
+class X {
+public:
+    constexpr X(unsigned long c) : size_(c) {}
+    constexpr unsigned long size() const { return size_; }
+    constexpr X half() const { return X(size_ / 2); }
+private:
+    unsigned long size_;
+};
+int main() {
+    X a(10);
+    X b = a.half();
+    return (int)b.size();   // ❌ "FieldAccess parent is not a struct value"
+}
+```
+
+Direct chained form (`a.half().size()`) is a known separate gap
+("member call on class rvalue", workaround documented in
+`std/string_view`'s `compare` comments). CB-22 is specifically the
+`b = a.method();` then `b.member()` path.
+
+Blocks `std::string_view::substr` consumer code:
+`std::string_view b = a.substr(6, 5); b.size();` faults.
+
+`int` field counterpart works (same as CB-19's counter):
 
 ```cpp
 class X {
 public:
     constexpr X(int c) : size_(c) {}
     constexpr int size() const { return size_; }
+    constexpr X half() const { return X(size_ / 2); }
 private:
     int size_;
 };
-int main() {
-    X a(7);
-    X b = a;
-    return b.size();  // ✅ returns 7
-}
+// `X b = a.half(); return b.size();` returns 5 ✅
 ```
-
-Blocks `<string_view>` copy semantics directly — `size_type = size_t
-= unsigned long`. Every `std::string_view b = a;` or `b = sv.substr(...)`
-exits the value's class identity. Tests can paper over this by using
-direct construction at every step (no `b = a`), but standard ergonomics
-require copy assignment / return-by-value of class types.

@@ -1,1 +1,1 @@
-CB-19 — `b = a.substr(...)` returns a value whose subsequent member calls hit the non-`int`-field copy-init gap. See plan/std/compiler-blockers.md#cb-19.
+CB-22 — return-by-value of a class with a non-`int` primitive field loses class identity (`b = a.substr(...); b.size();`). See plan/std/compiler-blockers.md#cb-22.

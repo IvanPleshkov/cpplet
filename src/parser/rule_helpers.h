@@ -160,6 +160,10 @@ inline bool is_type_kw(KeywordId k) {
     switch (k) {
         case KeywordId::Int:
         case KeywordId::Char:
+        case KeywordId::Char8T:
+        case KeywordId::Char16T:
+        case KeywordId::Char32T:
+        case KeywordId::WCharT:
         case KeywordId::Bool:
         case KeywordId::Void:
         case KeywordId::Auto:
@@ -202,6 +206,10 @@ inline bool is_primary_type_kw(KeywordId k) {
     switch (k) {
         case KeywordId::Int:
         case KeywordId::Char:
+        case KeywordId::Char8T:
+        case KeywordId::Char16T:
+        case KeywordId::Char32T:
+        case KeywordId::WCharT:
         case KeywordId::Bool:
         case KeywordId::Void:
         case KeywordId::Auto:

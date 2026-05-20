@@ -205,6 +205,21 @@ NodePtr wrap_token_as_node(const Token& token) {
             const auto& lc = std::get<LiteralContent>(token.payload);
             node->text = lc.content;
             node->ud_suffix = lc.ud_suffix;
+            // Stash the prefix as a builtin-char-type keyword so
+            // downstream passes (lower_type / StringConst lowering)
+            // can pick the right element width without re-parsing
+            // the source. `None` ≡ char (Default Char), `L` ≡
+            // wchar_t, `u8` ≡ char (UTF-8 is byte-sized), `u` ≡
+            // char16_t, `U` ≡ char32_t. The narrow-encoding default
+            // matches C++ where unprefixed `"…"` and `u8"…"` are
+            // both byte-element arrays.
+            switch (lc.prefix) {
+                case LiteralPrefix::L:  node->keyword_id = KeywordId::WCharT;  break;
+                case LiteralPrefix::u:  node->keyword_id = KeywordId::Char16T; break;
+                case LiteralPrefix::U:  node->keyword_id = KeywordId::Char32T; break;
+                case LiteralPrefix::u8: node->keyword_id = KeywordId::Char8T;  break;
+                default:                node->keyword_id = KeywordId::Char;    break;
+            }
             break;
         }
         case TokenKind::CharacterLiteral: {
@@ -212,6 +227,13 @@ NodePtr wrap_token_as_node(const Token& token) {
             const auto& lc = std::get<LiteralContent>(token.payload);
             node->text = lc.content;
             node->ud_suffix = lc.ud_suffix;
+            switch (lc.prefix) {
+                case LiteralPrefix::L:  node->keyword_id = KeywordId::WCharT;  break;
+                case LiteralPrefix::u:  node->keyword_id = KeywordId::Char16T; break;
+                case LiteralPrefix::U:  node->keyword_id = KeywordId::Char32T; break;
+                case LiteralPrefix::u8: node->keyword_id = KeywordId::Char8T;  break;
+                default:                node->keyword_id = KeywordId::Char;    break;
+            }
             break;
         }
         case TokenKind::EndOfFile:

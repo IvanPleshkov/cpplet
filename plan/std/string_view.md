@@ -63,21 +63,20 @@ behaviours pass tests; others sit behind CB-18 / CB-19.
 
 | Blocker | Effect |
 |---------|--------|
-| [CB-18](compiler-blockers.md#cb-18--member-overload-resolution-picks-by-name-only-ignoring-arg-count) | Every overloaded member name in `<string_view>` mis-routes. `a.compare(b)` picks the 3-arg overload; `a.starts_with('h')` picks the `sv` overload; `a.find('l')` picks the `sv` overload. Tests pinned at [`compare_basic`](../../tests/std/string_view/compare_basic.skip) / [`starts_with_basic`](../../tests/std/string_view/starts_with_basic.skip) / [`find_basic`](../../tests/std/string_view/find_basic.skip). |
-| [CB-19](compiler-blockers.md#cb-19--copy-init-of-a-class-with-a-non-int-primitive-field-loses-class-type) | `std::string_view b = a;` and `b = a.substr(...)` lose class identity on the receiver because `size_type = size_t = unsigned long`. Pinned at [`copy_init`](../../tests/std/string_view/copy_init.skip) / [`substr_basic`](../../tests/std/string_view/substr_basic.skip). |
+| [CB-20](compiler-blockers.md#cb-20--ownfield-cmp-paramfield--member-call-parse-gap) | `starts_with` / `ends_with` `(basic_string_view)` bodies spec as `size_ >= sv.size_ && compare(...) == 0` — parses fine in main, faults inside the member fn. Pinned at [`starts_with_basic`](../../tests/std/string_view/starts_with_basic.skip). |
+| [CB-21](compiler-blockers.md#cb-21--member-overload-class-vs-pointer-in-class-template) | `a.compare(sv)` mis-routes to `compare(const CharT*)`; `a.find('c')` mis-routes to `find(const CharT*, …)`. Pinned at [`compare_basic`](../../tests/std/string_view/compare_basic.skip) / [`find_basic`](../../tests/std/string_view/find_basic.skip). |
+| [CB-22](compiler-blockers.md#cb-22--return-by-value-of-non-int-primitive-field-class-loses-class-type) | `b = a.substr(...)` loses class identity because `size_type = size_t`. Lvalue copy works (CB-19); return-by-value is the remaining facet. Pinned at [`substr_basic`](../../tests/std/string_view/substr_basic.skip). |
 | [CB-16](compiler-blockers.md#cb-16--wide-string-literals-l-not-supported-in-tree-interp) | `wstring_view` tests can't even feed a `L"..."` literal. |
 
-## Plan once CB-18 / CB-19 land
+## Plan once CB-20 / CB-21 / CB-22 land
 
-1. **CB-19** unblocks `string_view b = a;` and the substr-chain form
-   `a.substr(...).method()`. Activate `copy_init` and `substr_basic`.
-2. **CB-18** unblocks the `compare` / `starts_with` / `ends_with` /
-   `contains` / `find` overload sets. Activate `compare_basic`,
-   `starts_with_basic`, `find_basic`. Add an `ends_with_basic` clone.
-3. Fill `rfind` / `find_first_of` / `find_last_of` /
+1. **CB-22** unblocks the substr-chain form `b = a.substr(...); b.method();`. Activate `substr_basic`.
+2. **CB-21** unblocks the `compare(sv)` / `find(CharT)` / `starts_with(CharT)` overloads. Activate `compare_basic`, `find_basic`. Add an `ends_with_basic` clone.
+3. **CB-20** unblocks the canonical `starts_with` / `ends_with` `(basic_string_view)` bodies (or rewrite with parens — minor).
+4. Fill `rfind` / `find_first_of` / `find_last_of` /
    `find_first_not_of` / `find_last_not_of` bodies (4 each × 5 = 20
    functions, ~50 LoC total — mechanical, mirror the existing `find`
    core). Add a single test per family.
-4. Implement free `operator==` and `operator<=>` once
+5. Implement free `operator==` and `operator<=>` once
    `<compare>::strong_ordering` is more than a placeholder.
-5. Implement `hash` specialisations (FNV-1a, ~10 LoC).
+6. Implement `hash` specialisations (FNV-1a, ~10 LoC).

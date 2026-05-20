@@ -1,0 +1,52 @@
+// Wide / Unicode string-literal prefixes (`L"..."`, `u"..."`,
+// `U"..."`, `u8"..."`) must lower to one cell per code unit, not one
+// cell per lex byte. Pre-fix the parser left `const wchar_t* s = L"…"`
+// as orphan `TokenKw const` + `TokenKw wchar_t` tokens (the type
+// keyword family didn't include `wchar_t` / `char8_t` / `char16_t` /
+// `char32_t`) and the tree-interp's StringConst materialiser folded
+// every lex byte into its own cell, so subscripts on a wide literal
+// stepped through padding zero bytes instead of code units. Both
+// gaps land together:
+//   - `rule_helpers.h` is_type_kw / is_primary_type_kw now accept
+//     all four extended char keywords.
+//   - `wrap_token_as_node` and the StringLit rule propagate the
+//     source prefix as a builtin-char keyword on the AST node.
+//   - `lower_type`'s StringLit case picks an int-width matching the
+//     prefix and stashes it on `field_index`.
+//   - tree-interp's `StringConst` case folds `bits/8` bytes into
+//     each cell payload (little-endian, matching the lexer's
+//     encoding choice).
+
+int main() {
+    // L"abc" — 3 wchar_t code units, byte-payload "a\0\0\0b\0\0\0c\0\0\0".
+    const wchar_t* w = L"abc";
+    if (w[0] != L'a') return 1;
+    if (w[1] != L'b') return 2;
+    if (w[2] != L'c') return 3;
+    if (w[3] != 0)    return 4;
+
+    // u"hi" — char16_t, 2-byte cells.
+    const char16_t* u = u"hi";
+    if (u[0] != u'h') return 5;
+    if (u[1] != u'i') return 6;
+    if (u[2] != 0)    return 7;
+
+    // U"AB" — char32_t, 4-byte cells.
+    const char32_t* U = U"AB";
+    if (U[0] != U'A') return 8;
+    if (U[1] != U'B') return 9;
+    if (U[2] != 0)    return 10;
+
+    // u8"ok" — char8_t, byte cells (same encoding as the unprefixed
+    // case but the type is `char8_t`, not `char`).
+    const char8_t* u8 = u8"ok";
+    if (u8[0] != u8'o') return 11;
+    if (u8[1] != u8'k') return 12;
+    if (u8[2] != 0)     return 13;
+
+    // Counting loop on a wide literal — the original CB-16 repro.
+    int n = 0;
+    while (w[n]) ++n;
+    if (n != 3) return 14;
+    return 0;
+}

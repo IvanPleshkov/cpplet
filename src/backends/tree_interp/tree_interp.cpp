@@ -1165,10 +1165,15 @@ Value Interpreter::rvalue(const IrNode& n) {
             return v;
         }
         case IrKind::StringConst: {
-            // Materialise on first eval, cache thereafter. The bytes
-            // live in `string_pool_` (block-shaped heap), one cell per
-            // byte plus a null terminator. Subsequent evals of the
-            // same node return the cached `Value*` to element 0.
+            // Materialise on first eval, cache thereafter. Bytes in
+            // `n.text` are the lex-decoded raw payload, one byte per
+            // code unit for narrow / `u8`, two bytes for `u`, four
+            // bytes for `L` / `U`. Each cell stores ONE code unit —
+            // fold `element_bits / 8` bytes from `n.text` into the
+            // cell's int64 payload (little-endian, matching the
+            // lexer's `append_le`). The element bit-width is stashed
+            // on the IR node's `field_index` slot by `lower_type`;
+            // the pointee's `int_.bits` is the authoritative source.
             auto it = string_pool_index_.find(&n);
             Value* base = nullptr;
             if (it != string_pool_index_.end()) {
@@ -1177,11 +1182,31 @@ Value Interpreter::rvalue(const IrNode& n) {
                 auto cells = std::make_unique<std::vector<Value>>();
                 TypePtr char_t = n.type && n.type->pointee
                                   ? n.type->pointee : nullptr;
-                cells->reserve(n.text.size() + 1);
-                for (unsigned char c : n.text) {
+                int elem_bits = 8;
+                if (char_t && char_t->kind == TypeKind::Int) {
+                    elem_bits = char_t->int_.bits;
+                } else if (n.field_index > 0) {
+                    elem_bits = static_cast<int>(n.field_index);
+                }
+                const std::size_t elem_bytes =
+                    static_cast<std::size_t>(elem_bits / 8);
+                if (elem_bytes == 0 || elem_bytes > 8) {
+                    fail(n, "StringConst: invalid element width");
+                }
+                const std::size_t elem_count =
+                    elem_bytes ? n.text.size() / elem_bytes : 0;
+                cells->reserve(elem_count + 1);
+                for (std::size_t i = 0; i < elem_count; ++i) {
+                    std::uint64_t code = 0;
+                    for (std::size_t b = 0; b < elem_bytes; ++b) {
+                        const std::uint8_t byte =
+                            static_cast<std::uint8_t>(
+                                n.text[i * elem_bytes + b]);
+                        code |= static_cast<std::uint64_t>(byte) << (8 * b);
+                    }
                     Value cell;
                     cell.type = char_t;
-                    cell.payload = static_cast<std::int64_t>(c);
+                    cell.payload = static_cast<std::int64_t>(code);
                     cells->push_back(std::move(cell));
                 }
                 Value term;
