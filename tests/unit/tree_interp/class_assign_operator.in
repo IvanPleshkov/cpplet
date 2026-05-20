@@ -1,0 +1,49 @@
+// Member `operator=` on a non-template class with a `const T&` param
+// where T is the enclosing class. Previously the param's referent
+// type lowered to `Reference(?)` because `resolve_class_decl` looked
+// up `H` starting from the method's Function scope, hit the ctor
+// declarations registered under `H` in the class scope, and stopped
+// — never reaching the enclosing scope where the class type lives.
+// Lookup now skips past scopes whose hits don't include a ClassDecl-
+// shaped Type, mirroring the injected-class-name read in
+// [class.pre]/2 at the type-resolution layer.
+//
+// Coverage:
+//   * user-defined copy-assign body sees the source's fields,
+//   * member operator= is picked over the implicit fallback,
+//   * regular methods with the same param shape (`H::m(const H&)`)
+//     also resolve correctly,
+//   * the operator's return type (`H&`) lowers to a typed reference.
+
+struct H {
+    int v;
+    H(int x) : v(x) {}
+    H(const H& o) : v(o.v + 100) {}
+    void m(const H& o) { v = o.v; }
+    H& operator=(const H& o) { v = o.v + 1000; return *this; }
+};
+
+int main() {
+    H a(5);
+    H b(0);
+
+    // Direct assignment routes through the user-defined op=.
+    b = a;
+    if (b.v != 1005) return 1;
+
+    // Regular method with `const H&` param — separate path through
+    // overload resolution, same param-type lowering.
+    H c(0);
+    c.m(a);
+    if (c.v != 5) return 2;
+
+    // Repeated assignment — the op='s `H&` return is referenced via
+    // a fresh receiver each time.
+    H d(0);
+    d = a;
+    if (d.v != 1005) return 3;
+    d = b;
+    if (d.v != 2005) return 4;
+
+    return 0;
+}

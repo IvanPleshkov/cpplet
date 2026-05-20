@@ -2678,10 +2678,37 @@ private:
     }
 
     const Declaration* resolve_class_decl(const Node& name) {
-        std::vector<std::string_view> path;
+        // Unqualified NameRef: walk the scope chain ourselves so a
+        // class scope's ctor declarations (registered under the
+        // class's own name by `register_ctor_or_dtor`) don't shadow
+        // the class type itself living in the enclosing scope. The
+        // method-body case is the trigger — `current_scope_` is the
+        // method's Function scope, `walk_chain` stops at the inner
+        // class scope on the ctor hit, and the type-filter then
+        // finds nothing. Mirrors the injected-class-name lookup
+        // semantics of [class.pre]/2 at the type-resolution layer
+        // without registering a second Declaration in class_scope
+        // (which would re-enter the template instantiator for self-
+        // referential template bodies and never terminate).
         if (name.kind == NodeKind::NameRef) {
-            path.push_back(name.text);
-        } else if (name.kind == NodeKind::QualifiedName) {
+            const std::string_view nm = name.text;
+            for (const Scope* s = current_scope_ ? current_scope_ : &st_.root();
+                 s; s = s->parent) {
+                const auto* hit = s->find_direct(nm);
+                if (!hit) continue;
+                for (const Declaration* d : *hit) {
+                    if (d->kind == DeclKind::Type
+                        && d->ast_node
+                        && d->ast_node->kind == NodeKind::ClassDecl) {
+                        return d;
+                    }
+                }
+                // Non-type hit at this scope — keep walking upward.
+            }
+            return nullptr;
+        }
+        std::vector<std::string_view> path;
+        if (name.kind == NodeKind::QualifiedName) {
             for (const auto& c : name.children) {
                 if (c->kind != NodeKind::NameRef) return nullptr;
                 path.push_back(c->text);
