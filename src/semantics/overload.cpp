@@ -1626,7 +1626,8 @@ void resolve_callee(SymbolTable& st,
     if (functions.empty()) return;
     const Node* tpl_args = explicit_template_args_of(callee);
     PickResult pick = pick_best(functions, args_v, st, scope, tpl_args);
-    if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
+    const Declaration* picked = materialise_pick(pick, st, registry, diagnostics);
+    if (picked) {
         callee.resolved_decl = picked;
         // For TemplateId callees, also pin `resolved_decl` on the
         // inner NameRef — `lower_call_expr` reads it from there to
@@ -1635,6 +1636,15 @@ void resolve_callee(SymbolTable& st,
             && !callee.children.empty()
             && callee.children[0]->kind == NodeKind::NameRef) {
             callee.children[0]->resolved_decl = picked;
+        }
+        // For QualifiedName callees pin on the leaf NameRef too so
+        // the IR lowerer's `name_node->resolved_decl` path picks
+        // up the binding for chains like `using T = …; T::method`.
+        if (callee.kind == NodeKind::QualifiedName
+            && !callee.children.empty()
+            && callee.children.back()
+            && callee.children.back()->kind == NodeKind::NameRef) {
+            callee.children.back()->resolved_decl = picked;
         }
     }
 }

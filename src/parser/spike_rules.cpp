@@ -89,6 +89,7 @@ std::vector<RulePtr> spike_rules() {
     // `array-type` runs before subscript-expr so `int arr[10];` folds
     // into an ArrayType declarator rather than a subscript expression.
     rules.push_back(make_array_type_rule());
+    rules.push_back(make_template_disambiguator_rule());
     rules.push_back(make_qualified_name_rule());
     // `fold-expr` recognises C++17 fold-expression shapes inside a
     // `ParenGroup`. Must run before `pack-expansion` (which would

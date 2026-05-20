@@ -40,7 +40,21 @@ public:
             && lhs->kind != NodeKind::TemplateId
             && lhs->kind != NodeKind::SpliceExpr) return {};
         if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
-        if (!rhs || rhs->kind != NodeKind::NameRef) return {};
+        // Standard `[lhs, ::, NameRef]` fold OR the multi-segment
+        // shape `[lhs, ::, QualifiedName(...)]` /
+        // `[lhs, ::, TemplateId(...)]` that arises when the right
+        // tail already folded on its own — e.g.
+        // `T::template rebind<U>::other` collapses bottom-up to
+        // `T :: QualifiedName(TemplateId(rebind, U), NameRef other)`
+        // after the template-disambiguator strips the `template`
+        // keyword. Without this branch the outer `T :: …` couldn't
+        // close and downstream uses (using-alias, typename-prefix)
+        // failed to recognise a type slot.
+        if (!rhs) return {};
+        const bool rhs_is_name = rhs->kind == NodeKind::NameRef;
+        const bool rhs_is_qname = rhs->kind == NodeKind::QualifiedName;
+        const bool rhs_is_tid   = rhs->kind == NodeKind::TemplateId;
+        if (!rhs_is_name && !rhs_is_qname && !rhs_is_tid) return {};
 
         auto rep = fresh(NodeKind::QualifiedName, *lhs, *rhs);
         if (lhs->kind == NodeKind::QualifiedName) {
@@ -50,7 +64,15 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[i]));
         }
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+        if (rhs_is_qname) {
+            for (auto& part :
+                    p.children[index_alive_offset(p, i, 2)]->children) {
+                rep->children.push_back(std::move(part));
+            }
+        } else {
+            rep->children.push_back(
+                std::move(p.children[index_alive_offset(p, i, 2)]));
+        }
         return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };

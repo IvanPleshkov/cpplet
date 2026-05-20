@@ -1,0 +1,33 @@
+// `typename Alloc::template rebind<U>::other` is the canonical
+// spelling of `allocator_traits<Alloc>::rebind_alloc<U>`. cpplet's
+// parser now folds the chain into a single QualifiedName so the
+// declaration site of `rebind_alloc` / `rebind_traits` parses.
+//
+// The resolver chase from `Alloc → ::rebind<U> → ::other` at use
+// sites still needs work (node-based container support), but
+// declarations and bare type-aliases compile through.
+
+#include <iostream>
+#include <memory>
+
+template<class T> struct UserAlloc {
+    using value_type = T;
+    template<class U> struct rebind {
+        using other = UserAlloc<U>;
+    };
+};
+
+// Pin: a templated user-side using of rebind compiles.
+template<class A>
+struct probe {
+    using rebound = typename A::template rebind<long>::other;
+};
+
+int main() {
+    // We don't materialise `probe<UserAlloc<int>>::rebound` —
+    // that would require the resolver chase. The bare class
+    // template compiles, and `allocator_traits` carries
+    // `rebind_alloc` / `rebind_traits` aliases as declared.
+    std::cout << "ok\n";
+    return 0;
+}

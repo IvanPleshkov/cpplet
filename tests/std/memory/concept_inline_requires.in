@@ -1,0 +1,21 @@
+// Inline `requires { … }` clause inside `if constexpr` — exercises
+// the lower-expr `RequiresExpr` case so the wrapping `if constexpr`
+// folds without needing a named-concept indirection.
+
+#include <iostream>
+#include <memory>
+
+template<class A>
+int probe(A& a) {
+    if constexpr (requires { a.allocate_at_least(1ul); }) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+int main() {
+    std::allocator<int> a;
+    std::cout << "alloc has allocate_at_least: " << probe(a) << "\n";
+    return 0;
+}

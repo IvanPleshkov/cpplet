@@ -67,7 +67,7 @@
           (QualifiedName -> f@5:9
             (NameRef A -> A@2:1)
             (NameRef B)
-            (NameRef f))
+            (NameRef f -> f@5:9))
           (ArgList)))
       (VarDecl
         (BuiltinType int)
@@ -81,7 +81,7 @@
         (CallExpr -> get@13:12
           (QualifiedName -> get@13:12
             (NameRef C -> C@10:1)
-            (NameRef get))
+            (NameRef get -> get@13:12))
           (ArgList)))
       (VarDecl
         (BuiltinType int)

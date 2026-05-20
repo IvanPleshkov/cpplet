@@ -1,5 +1,6 @@
 #include "semantics/lookup.h"
 
+#include "parser/ast.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -7,6 +8,165 @@ namespace {
 
 bool is_type_decl(const Declaration& d) {
     return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias;
+}
+
+// Spell a type-shape node as its canonical string representation
+// (`allocator_traits<allocator<int>>`) — used to look up the
+// instance Declaration when chasing a using-alias.
+bool spell_type_canonical(const Node& n, std::string& out) {
+    switch (n.kind) {
+        case NodeKind::NameRef:
+            out.append(n.text.data(), n.text.size());
+            return true;
+        case NodeKind::QualifiedName:
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                if (!n.children[i]
+                    || !spell_type_canonical(*n.children[i], out)) return false;
+                if (i + 1 < n.children.size()) out += "::";
+            }
+            return true;
+        case NodeKind::TemplateId: {
+            if (n.children.empty()
+                || !spell_type_canonical(*n.children[0], out)) return false;
+            out += '<';
+            if (n.children.size() >= 2) {
+                const Node& args = *n.children[1];
+                for (std::size_t i = 0; i < args.children.size(); ++i) {
+                    if (i) out += ", ";
+                    if (!args.children[i]
+                        || !spell_type_canonical(*args.children[i], out)) return false;
+                }
+            }
+            out += '>';
+            return true;
+        }
+        case NodeKind::BuiltinType:
+            switch (n.keyword_id) {
+                case KeywordId::Void:    out += "void";   return true;
+                case KeywordId::Bool:    out += "bool";   return true;
+                case KeywordId::Int:     out += "int";    return true;
+                case KeywordId::Char:    out += "char";   return true;
+                case KeywordId::Float:   out += "float";  return true;
+                case KeywordId::Double:  out += "double"; return true;
+                case KeywordId::Long:    out += "long";   return true;
+                case KeywordId::Short:   out += "short";  return true;
+                default: return false;
+            }
+        default:
+            return false;
+    }
+}
+
+// Chase a Declaration that names a type-alias (`using T = …;` or
+// `typedef … T;`) to the underlying class Declaration's
+// `introduced_scope`. Aliases have `introduced_scope == nullptr`
+// (no new lexical scope). The target's `resolved_decl` lands on
+// the primary template Declaration; if the target is a TemplateId
+// we re-look-up the canonical instance name in the primary's
+// owning namespace to land on the materialised instance.
+//
+// Without this chase, qualified-name lookups like `T::allocate`
+// (where `using T = std::allocator_traits<std::allocator<int>>;`)
+// terminate after resolving `T` because the alias has no child
+// scope to step into.
+Scope* alias_target_scope(const Declaration* d) {
+    if (!d || !d->ast_node) return nullptr;
+    const Node& a = *d->ast_node;
+    const Node* target = nullptr;
+    if (a.kind == NodeKind::UsingAliasDecl && a.children.size() >= 2) {
+        target = a.children[1].get();
+    } else if (a.kind == NodeKind::TypedefDecl && a.children.size() >= 2) {
+        target = a.children[0].get();
+    } else {
+        return nullptr;
+    }
+    if (!target) return nullptr;
+    // Step 1 — pin the primary class / type Declaration the target
+    // names. Resolver-pinned hits sit on the leaf NameRef of a
+    // chained QualifiedName or on the TemplateId head's NameRef
+    // (which may itself wrap a QualifiedName like `std::Cls`).
+    auto pinned = [](const Node& n) -> const Declaration* {
+        return n.resolved_decl;
+    };
+    const Declaration* tgt_decl = pinned(*target);
+    if (!tgt_decl && target->kind == NodeKind::QualifiedName
+        && !target->children.empty()
+        && target->children.back()) {
+        const Node& leaf = *target->children.back();
+        tgt_decl = pinned(leaf);
+        if (!tgt_decl && leaf.kind == NodeKind::TemplateId
+            && !leaf.children.empty() && leaf.children[0]) {
+            tgt_decl = pinned(*leaf.children[0]);
+        }
+    }
+    if (!tgt_decl && target->kind == NodeKind::TemplateId
+        && !target->children.empty() && target->children[0]) {
+        const Node& head = *target->children[0];
+        tgt_decl = pinned(head);
+        if (!tgt_decl && head.kind == NodeKind::QualifiedName
+            && !head.children.empty() && head.children.back()) {
+            tgt_decl = pinned(*head.children.back());
+        }
+    }
+    if (!tgt_decl) return nullptr;
+
+    // Step 2 — when the target was a TemplateId, the pinned decl is
+    // typically the primary template (`introduced_scope` is the
+    // TemplateParams wrapper, not the class body). Spell the
+    // TemplateId canonically and re-look-up the instance under
+    // the primary's owning namespace.
+    if (target->kind == NodeKind::TemplateId && tgt_decl->owning_scope) {
+        const Node& head = *target->children[0];
+        const Node* leaf = &head;
+        if (head.kind == NodeKind::QualifiedName
+            && !head.children.empty() && head.children.back()) {
+            leaf = head.children.back().get();
+        }
+        std::string canonical;
+        if (leaf && spell_type_canonical(*leaf, canonical)) {
+            canonical += '<';
+            bool ok = true;
+            if (target->children.size() >= 2) {
+                const Node& args = *target->children[1];
+                for (std::size_t i = 0; i < args.children.size(); ++i) {
+                    if (i) canonical += ", ";
+                    if (!args.children[i]
+                        || !spell_type_canonical(*args.children[i],
+                                                  canonical)) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok) {
+                canonical += '>';
+                if (const auto* bucket =
+                        tgt_decl->owning_scope->find_direct(canonical)) {
+                    for (Declaration* inst : *bucket) {
+                        if (inst && inst->introduced_scope) {
+                            Scope* s = inst->introduced_scope;
+                            // Walk down through TemplateParams to
+                            // the class body so member lookup hits
+                            // the declared methods. Instance decls
+                            // may carry the TemplateParams wrapper
+                            // as `introduced_scope` mirroring primary
+                            // templates.
+                            if (s->kind == ScopeKind::TemplateParams) {
+                                for (Scope* c : s->children) {
+                                    if (c && c->kind == ScopeKind::Class) {
+                                        s = c;
+                                        break;
+                                    }
+                                }
+                            }
+                            return s;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return tgt_decl->introduced_scope;
 }
 
 bool is_value_decl(const Declaration& d) {
@@ -166,12 +326,14 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     // which is a step-7 problem.
     const Scope* current = nullptr;
     for (const Declaration* d : *first) {
-        if (!d->introduced_scope) continue;
-        if (current && current != d->introduced_scope) {
+        Scope* d_scope = d->introduced_scope;
+        if (!d_scope) d_scope = alias_target_scope(d);
+        if (!d_scope) continue;
+        if (current && current != d_scope) {
             result.is_ambiguous = true;
             return result;
         }
-        current = d->introduced_scope;
+        current = d_scope;
     }
     if (!current) return result;  // not a namespace/class
 
@@ -192,12 +354,15 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
         // distinct bodies appear (a structural conflict).
         const Scope* next = nullptr;
         for (const Declaration* d : *hit) {
-            if (!d || !d->introduced_scope) continue;
-            if (next && next != d->introduced_scope) {
+            if (!d) continue;
+            Scope* d_scope = d->introduced_scope;
+            if (!d_scope) d_scope = alias_target_scope(d);
+            if (!d_scope) continue;
+            if (next && next != d_scope) {
                 result.is_ambiguous = true;
                 return result;
             }
-            next = d->introduced_scope;
+            next = d_scope;
         }
         if (!next) return {};
         current = next;

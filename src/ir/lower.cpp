@@ -4847,6 +4847,25 @@ private:
                 }
                 return placeholder(n, "unsupported template-id expr");
             }
+            case NodeKind::RequiresExpr: {
+                // Inline `requires { … }` in an expression slot —
+                // `if constexpr (requires { a.x(); })` etc. The
+                // requires-expression has no template-param mapping
+                // at use site (it stands alone, no outer concept-id
+                // wraps it); evaluate against an empty mapping so
+                // `eval_requires_expr` runs the body's well-
+                // formedness checks against the local scope. The
+                // resulting bool folds into a constant the
+                // surrounding `if constexpr` can branch on.
+                SubstitutionMap empty_m;
+                SubstitutionPackMap empty_p;
+                ConstraintResult cr = evaluate_constraint(
+                    n, empty_m, empty_p, st_, current_scope_);
+                auto out = make_node(IrKind::BoolConst, n);
+                out->bool_value = cr.satisfied;
+                out->type = module_->types.bool_t();
+                return out;
+            }
             default:
                 return placeholder(n, "unsupported expression kind");
         }

@@ -239,21 +239,19 @@ struct allocator_traits {
     [[deprecated]] using is_always_equal =
         typename __detail::alloc_is_always_equal<Alloc>::type;
 #endif
-    // The standard requires
+    // `rebind_alloc<U>` / `rebind_traits<U>` ([allocator.traits.types]):
     //   `rebind_alloc<U> = Alloc::rebind<U>::other`
     //         when `Alloc::rebind<U>::other` is well-formed, else
     //   `Alloc<U, Rest...>` when `Alloc` is `SomeTmpl<T, Rest...>`.
-    // cpplet's parser still chokes on `typename Alloc::template
-    // rebind<U>::other` (the `template` disambiguator + nested
-    // template-id-as-qualifier pattern doesn't fold yet — the
-    // wrapping `using` declaration drops back to raw tokens),
-    // and we don't have the template-template-parameter machinery
-    // for the second branch either. Defer both members: nothing
-    // vector exercises uses `rebind_alloc` / `rebind_traits`
-    // directly, and node-based containers (`list`, `map`) — which
-    // do need them to allocate node types — aren't on the path
-    // yet. Stubs go back in once the parser supports the qualifier
-    // shape.
+    // cpplet's parser now folds the `typename Alloc::template
+    // rebind<U>::other` shape into a single QualifiedName; the
+    // resolver chase from `Alloc → ::rebind<U> → ::other` runs
+    // on demand at the use site. Containers (list / map) that
+    // need a Node-typed rebind will exercise this path.
+    template<class U>
+    using rebind_alloc = typename Alloc::template rebind<U>::other;
+    template<class U>
+    using rebind_traits = allocator_traits<rebind_alloc<U>>;
 
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/allocate
     //

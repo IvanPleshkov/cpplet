@@ -21,6 +21,6 @@
         (CallExpr -> f@2:5
           (QualifiedName -> f@2:5
             (NameRef ns -> ns@1:1)
-            (NameRef f))
+            (NameRef f -> f@2:5))
           (ArgList
             (IntegerLit 5)))))))
