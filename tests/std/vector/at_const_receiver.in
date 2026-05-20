@@ -1,0 +1,36 @@
+// `std::vector<T>::at(n)` const-overload selection on a const
+// receiver. The fix in the IR lowerer's `find_method` call sites
+// (formerly hard-wired to `receiver_is_const=false`) now reads the
+// receiver expression's source-level const-ness via
+// `ast_receiver_is_const` and picks the matching overload — so
+// `const vector<int>& cv; cv.at(0)` routes to the
+// `at(size_type) const` body instead of the non-const one. Both
+// bodies happen to return the same value at present, but the
+// dispatcher must still pick the right one to compile cleanly when
+// the bodies diverge (the const body returns `const_reference`).
+
+#include <vector>
+
+int sum_via_const_at(const std::vector<int>& v) {
+    int s = 0;
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        s += v.at(i);
+    }
+    return s;
+}
+
+int main() {
+    std::vector<int> v;
+    v.push_back(11);
+    v.push_back(22);
+    v.push_back(33);
+
+    // Non-const receiver: picks the non-const `at`.
+    if (v.at(0) != 11) return 1;
+    if (v.at(1) != 22) return 2;
+    if (v.at(2) != 33) return 3;
+
+    // Const reference receiver: picks `at(...) const`.
+    if (sum_via_const_at(v) != 66) return 4;
+    return 0;
+}

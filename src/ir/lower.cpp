@@ -6248,6 +6248,118 @@ private:
         return false;
     }
 
+    // Does the source-level type carried by `decl_ast` (a ParamDecl /
+    // VarDecl / FieldDecl) start with a top-level `const`? Peels one
+    // ReferenceType layer because `const T&` stores const on the
+    // pointee, but the receiver bound through such a reference is
+    // const-qualified for overload-resolution purposes.
+    static bool decl_ast_type_is_const(const Node& decl_ast) {
+        if (decl_ast.children.empty() || !decl_ast.children[0]) return false;
+        const Node* ty = decl_ast.children[0].get();
+        if (ty->kind == NodeKind::ReferenceType) {
+            if (ty->children.empty() || !ty->children[0]) return false;
+            ty = ty->children[0].get();
+        }
+        return ty
+            && ty->kind == NodeKind::QualifiedType
+            && ty->keyword_id == KeywordId::Const;
+    }
+
+    // Pointee-const probe for an AST pointer expression: returns
+    // true when the static type of the pointed-to object carries a
+    // top-level `const`. Used by the `p->method()` shape to decide
+    // whether `*p` resolves to the `T m()` or `T m() const` overload.
+    bool ast_pointer_deref_is_const(const Node& ptr_expr) {
+        if (ptr_expr.kind == NodeKind::ParenExpr
+            && ptr_expr.children.size() == 1
+            && ptr_expr.children[0]) {
+            return ast_pointer_deref_is_const(*ptr_expr.children[0]);
+        }
+        if (ptr_expr.kind == NodeKind::ThisExpr) {
+            // `this->m()` inside a const method — the implicit
+            // `this` is `const T*`, so the pointee is const.
+            return current_fn_ && current_fn_->is_const_method;
+        }
+        if (ptr_expr.kind != NodeKind::NameRef) return false;
+        if (!ptr_expr.resolved_decl
+            || !ptr_expr.resolved_decl->ast_node) return false;
+        const Node& d = *ptr_expr.resolved_decl->ast_node;
+        if (d.children.empty() || !d.children[0]) return false;
+        const Node* ty = d.children[0].get();
+        if (!ty || ty->kind != NodeKind::PointerType) return false;
+        if (ty->children.empty() || !ty->children[0]) return false;
+        const Node* in = ty->children[0].get();
+        return in
+            && in->kind == NodeKind::QualifiedType
+            && in->keyword_id == KeywordId::Const;
+    }
+
+    // Receiver-const probe for the AST-side. The IR strips cv-
+    // qualifiers, so we walk the source-level shape to ask "is this
+    // expression's static type top-level const?" before picking
+    // between the `T foo()` / `T foo() const` overload pair.
+    // Conservative: anything we don't recognise yields non-const,
+    // which keeps existing call sites picking the same non-const
+    // overload they did before this helper landed.
+    bool ast_receiver_is_const(const Node& expr) {
+        switch (expr.kind) {
+            case NodeKind::ParenExpr:
+                return expr.children.size() == 1
+                    && expr.children[0]
+                    && ast_receiver_is_const(*expr.children[0]);
+            case NodeKind::ThisExpr:
+                return current_fn_ && current_fn_->is_const_method;
+            case NodeKind::NameRef:
+                if (expr.resolved_decl && expr.resolved_decl->ast_node) {
+                    return decl_ast_type_is_const(
+                        *expr.resolved_decl->ast_node);
+                }
+                return false;
+            case NodeKind::UnaryOp:
+                // `*p` — pointee const-ness comes from the pointer's
+                // own declared type (`const T*` → const pointee).
+                if (expr.punct_id == PunctuatorId::Star
+                    && expr.children.size() == 1
+                    && expr.children[0]) {
+                    const Node& sub = *expr.children[0];
+                    if (sub.kind == NodeKind::NameRef
+                        && sub.resolved_decl
+                        && sub.resolved_decl->ast_node) {
+                        const Node& d = *sub.resolved_decl->ast_node;
+                        if (!d.children.empty() && d.children[0]) {
+                            const Node* ty = d.children[0].get();
+                            if (ty && ty->kind == NodeKind::PointerType
+                                && !ty->children.empty()
+                                && ty->children[0]) {
+                                const Node* in = ty->children[0].get();
+                                return in
+                                    && in->kind == NodeKind::QualifiedType
+                                    && in->keyword_id == KeywordId::Const;
+                            }
+                        }
+                    }
+                }
+                return false;
+            case NodeKind::MemberAccess:
+                // `x.f` — propagate the base's const-ness (a const
+                // object's non-const data member is still accessed
+                // as const) and union with the field's own declared
+                // type.
+                if (expr.children.size() >= 2
+                    && expr.children[0] && expr.children[1]) {
+                    if (ast_receiver_is_const(*expr.children[0])) return true;
+                    const Node& f = *expr.children[1];
+                    if (f.kind == NodeKind::NameRef
+                        && f.resolved_decl && f.resolved_decl->ast_node) {
+                        return decl_ast_type_is_const(*f.resolved_decl->ast_node);
+                    }
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
     // Same shadowing / ambiguity rules but for methods. Two flat
     // method slots with the same name → ambiguous (covers both the
     // distinct-definitions case and the diamond case where the SAME
@@ -6831,6 +6943,26 @@ private:
                 // `push_back` → `_grow_storage` is the trigger).
                 if (this_var_ && current_class_
                     && target->owning_class == current_class_) {
+                    // Re-pick when the resolved target has a const
+                    // sibling and our enclosing method is const —
+                    // the implicit `this` is `const T*` in that
+                    // case, and the const overload is the well-
+                    // formed pick. The resolver doesn't track this
+                    // today, so do it here. find_method is happy
+                    // with a const receiver picking a non-const
+                    // overload as a last resort (matches the
+                    // `pick_by_const` fallback shape).
+                    if (current_fn_ && current_fn_->is_const_method
+                        && !target->is_const_method) {
+                        bool ambig = false;
+                        if (Function* alt = find_method(
+                                current_class_, target->name, ambig,
+                                /*receiver_is_const=*/true)) {
+                            if (!ambig && alt->is_const_method) {
+                                target = alt;
+                            }
+                        }
+                    }
                     auto var_ref = make_node(IrKind::VarRef, n);
                     var_ref->var_ref = this_var_;
                     var_ref->type = this_var_->type;
@@ -6984,14 +7116,14 @@ private:
             Class* cls = class_of(*obj_ir);
             if (!cls) return placeholder(n, "member-call on non-class type");
 
-            // cpplet's IR strips cv-qualifiers, so we can't reliably
-            // observe the receiver's const-ness here. Default to
-            // "non-const receiver" — that picks the non-const
-            // overload when both `T foo()` and `T foo() const` are
-            // declared. Tests calling on a const receiver still
-            // work for the std-container tests because their
-            // bodies all `throw 0` regardless of which overload is
-            // picked.
+            // Receiver const-ness from the source-level AST — IR
+            // types don't carry cv, so we ask the source. The dot
+            // form (`x.method()`) inspects `obj_ast` directly; the
+            // arrow form (`p->method()`) maps to the pointee's
+            // const-ness via the pointer-deref helper.
+            const bool recv_is_const = (callee.punct_id == PunctuatorId::Arrow)
+                ? ast_pointer_deref_is_const(obj_ast)
+                : ast_receiver_is_const(obj_ast);
             // Member-template instances are stored on the class
             // with their full mangled name (e.g. `mul<int>`), so
             // looking them up by the source text (`mul`) misses.
@@ -7010,7 +7142,7 @@ private:
             }
             if (!method) {
                 method = find_method(cls, method_ast.text, ambiguous,
-                                      /*receiver_is_const=*/false);
+                                      recv_is_const);
             }
             // Ambiguity tiebreak: when two same-name methods exist
             // at the same const-ness (e.g. `push_back(const T&)` +

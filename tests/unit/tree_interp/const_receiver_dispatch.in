@@ -1,0 +1,53 @@
+// When a member-call's receiver is const-qualified, the picker
+// must select the `T foo() const` overload over `T foo()`.
+// Previously, all `find_method` call sites in the IR lowerer passed
+// `receiver_is_const = false`, so the non-const overload always won
+// regardless of the receiver's source-level type. cpplet's IR
+// strips cv-qualifiers, so the fix lives at the AST-side probe
+// (`ast_receiver_is_const` / `ast_pointer_deref_is_const`) — walks
+// the receiver expression's source shape (NameRef → decl type,
+// `*p` → pointee type, `this` → enclosing method's const-ness).
+//
+// Coverage:
+//   * `(const T&) b; b.read()` — dot on a const reference param,
+//   * `const T cb; cb.read()` — dot on a const local,
+//   * `(const T*) p; p->read()` — arrow on a pointer-to-const,
+//   * `this->read()` from a const member function,
+//   * unqualified implicit-this call from a const member function,
+//   * each pair must still pick the non-const overload on its
+//     non-const counterpart.
+
+struct B {
+    int v;
+    B(int x) : v(x) {}
+    int read() { return v + 1000; }
+    int read() const { return v + 2000; }
+
+    int via_explicit_this_const() const { return this->read(); }
+    int via_explicit_this()             { return this->read(); }
+    int via_implicit_this_const() const { return read(); }
+    int via_implicit_this()             { return read(); }
+};
+
+int dot_const(const B& b) { return b.read(); }
+int dot_ref(B& b)         { return b.read(); }
+int arrow_const(const B* p) { return p->read(); }
+int arrow_ptr(B* p)         { return p->read(); }
+
+int main() {
+    B b(5);
+    if (dot_ref(b) != 1005) return 1;
+    if (dot_const(b) != 2005) return 2;
+
+    if (arrow_ptr(&b) != 1005) return 3;
+    if (arrow_const(&b) != 2005) return 4;
+
+    const B cb(7);
+    if (cb.read() != 2007) return 5;
+
+    if (b.via_explicit_this() != 1005) return 6;
+    if (cb.via_explicit_this_const() != 2007) return 7;
+    if (b.via_implicit_this() != 1005) return 8;
+    if (cb.via_implicit_this_const() != 2007) return 9;
+    return 0;
+}
