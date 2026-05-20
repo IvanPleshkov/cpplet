@@ -653,6 +653,176 @@ const Declaration* resolve_class_decl(const Node& t,
     return nullptr;
 }
 
+// Resolve a NameRef / QualifiedName that names a `using` / `typedef`
+// alias to its target type-expression. Returns nullptr if `n` doesn't
+// name an alias (or names a primary class / namespace / variable /
+// not-a-type). Used at the top of `conversion_rank` so an arg /
+// param spelled through a class-scope alias (`size_type` →
+// `unsigned long`) gets compared against the canonical underlying
+// type — without this, `f(allocator_traits<…>::size_type n)` called
+// with a literal `int` arg ranks as incompat because conversion_rank
+// stops at "BuiltinType vs. NameRef".
+// Resolve a `Cls<args>::member` shape (or `ns::Cls::member`) by
+// spelling the head canonically, looking up the materialised
+// instance under its namespace, and then looking up `member` in
+// the instance's class scope. Returns the member Declaration when
+// the chain resolves to a using-alias / typedef.
+const Declaration* resolve_qname_member(const Node& qname,
+                                          SymbolTable& st,
+                                          const Scope* scope) {
+    if (qname.kind != NodeKind::QualifiedName) return nullptr;
+    if (qname.children.size() < 2) return nullptr;
+    const Node& leaf = *qname.children.back();
+    if (leaf.kind != NodeKind::NameRef) return nullptr;
+    // Walk the head (everything except the leaf). The head's
+    // last child may be a TemplateId — we resolve to its
+    // materialised instance via canonical spelling.
+    const Node& head_last = *qname.children[qname.children.size() - 2];
+    const Declaration* head_decl = nullptr;
+    if (head_last.kind == NodeKind::TemplateId
+        && !head_last.children.empty()
+        && head_last.children[0]) {
+        // Look up the canonical instance name in the head-template's
+        // owning namespace.
+        const Node& tmpl_name = *head_last.children[0];
+        const Declaration* primary = tmpl_name.resolved_decl;
+        if (!primary && tmpl_name.kind == NodeKind::QualifiedName
+            && !tmpl_name.children.empty()
+            && tmpl_name.children.back()) {
+            primary = tmpl_name.children.back()->resolved_decl;
+        }
+        if (!primary || !primary->owning_scope) return nullptr;
+        std::string canonical;
+        if (!spell_tid_canonical(head_last, canonical)) return nullptr;
+        if (const auto* bucket =
+                primary->owning_scope->find_direct(canonical)) {
+            for (Declaration* inst : *bucket) {
+                if (inst && inst->introduced_scope) {
+                    head_decl = inst;
+                    break;
+                }
+            }
+        }
+    } else if (head_last.kind == NodeKind::NameRef) {
+        head_decl = head_last.resolved_decl;
+        if (!head_decl) {
+            LookupRequest req;
+            req.path = {head_last.text};
+            req.from_scope = const_cast<Scope*>(scope);
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (res.found_any() && !res.is_ambiguous
+                && !res.candidates.empty()) {
+                head_decl = res.candidates.front();
+            }
+        }
+    }
+    if (!head_decl || !head_decl->introduced_scope) return nullptr;
+    // Walk down through TemplateParams to the class body.
+    const Scope* member_scope = head_decl->introduced_scope;
+    if (member_scope->kind == ScopeKind::TemplateParams) {
+        for (Scope* c : member_scope->children) {
+            if (c && c->kind == ScopeKind::Class) {
+                member_scope = c;
+                break;
+            }
+        }
+    }
+    const auto* bucket = member_scope->find_direct(leaf.text);
+    if (!bucket || bucket->empty()) return nullptr;
+    for (Declaration* d : *bucket) {
+        if (d && d->ast_node
+            && (d->kind == DeclKind::Type
+                 || d->kind == DeclKind::TypeAlias)) {
+            return d;
+        }
+    }
+    return nullptr;
+}
+
+const Node* alias_target_type(const Node& n,
+                                SymbolTable& st,
+                                const Scope* scope) {
+    // QualifiedName(..., NameRef member) — resolve the chain
+    // through canonical-name lookup to land on the underlying
+    // type-alias declaration.
+    if (n.kind == NodeKind::QualifiedName) {
+        if (const Declaration* d = resolve_qname_member(n, st, scope)) {
+            if (d->ast_node) {
+                const Node& ad = *d->ast_node;
+                if (ad.kind == NodeKind::UsingAliasDecl
+                    && ad.children.size() >= 2) {
+                    return ad.children[1].get();
+                }
+                if (ad.kind == NodeKind::TypedefDecl
+                    && ad.children.size() >= 2) {
+                    return ad.children[0].get();
+                }
+            }
+        }
+    }
+    if (n.kind != NodeKind::NameRef
+        && n.kind != NodeKind::QualifiedName) return nullptr;
+    // For an unqualified name, prefer the direct-bucket lookup in
+    // the immediate `scope` over both `resolved_decl` and the
+    // multi-scope `resolve_class_decl` walk. `resolved_decl` is
+    // pinned at template-DEFINITION time and points at the primary
+    // template's alias (whose target still mentions dependent
+    // template params); the immediate class scope of the INSTANCE
+    // has a freshly-built alias decl whose target was substituted
+    // through the mapping. The instance's substituted form is what
+    // `conversion_rank` needs to compare against the concrete
+    // argument type.
+    const Declaration* d = nullptr;
+    if (n.kind == NodeKind::NameRef && scope) {
+        const auto* bucket = scope->find_direct(n.text);
+        if (bucket) {
+            for (Declaration* dd : *bucket) {
+                if (!dd || !dd->ast_node) continue;
+                if (dd->kind != DeclKind::Type
+                    && dd->kind != DeclKind::TypeAlias) continue;
+                const NodeKind ak = dd->ast_node->kind;
+                if (ak == NodeKind::UsingAliasDecl
+                    || ak == NodeKind::TypedefDecl) {
+                    d = dd;
+                    break;
+                }
+            }
+        }
+    }
+    if (!d) {
+        if (n.resolved_decl
+            && (n.resolved_decl->kind == DeclKind::Type
+                 || n.resolved_decl->kind == DeclKind::TypeAlias)
+            && n.resolved_decl->ast_node) {
+            d = n.resolved_decl;
+        } else if (n.kind == NodeKind::QualifiedName
+                   && !n.children.empty()
+                   && n.children.back()
+                   && n.children.back()->resolved_decl
+                   && (n.children.back()->resolved_decl->kind == DeclKind::Type
+                        || n.children.back()->resolved_decl->kind
+                                == DeclKind::TypeAlias)
+                   && n.children.back()->resolved_decl->ast_node) {
+            d = n.children.back()->resolved_decl;
+        } else {
+            d = resolve_class_decl(n, st, scope);
+        }
+    }
+    if (!d || !d->ast_node) return nullptr;
+    if (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias) {
+        return nullptr;
+    }
+    const Node& ad = *d->ast_node;
+    if (ad.kind == NodeKind::UsingAliasDecl && ad.children.size() >= 2) {
+        return ad.children[1].get();
+    }
+    if (ad.kind == NodeKind::TypedefDecl && ad.children.size() >= 2) {
+        return ad.children[0].get();
+    }
+    return nullptr;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
@@ -663,6 +833,47 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     const Node& p = strip_const(param_type);
     if ((&a != &arg_type || &p != &param_type) && types_equal(a, p)) {
         return kRankCvAdjust;
+    }
+    // Side-channel alias peel — runs only when the surface
+    // structural comparison didn't accept the pair. Peels one
+    // level of `using` / `typedef` on either side and re-enters
+    // `conversion_rank` once per peeled side. Depth-guarded so
+    // chained aliases (`size_type` → `__detail::alloc_size_type
+    // <A>::type` → `A::size_type` → `size_t` → `unsigned long`)
+    // unroll without cycles. The peel is intentionally
+    // conservative — it only progresses when `alias_target_type`
+    // returns a strictly different node kind / canonical
+    // spelling than the input.
+    static thread_local int peel_depth = 0;
+    auto progressed = [](const Node& before, const Node& after) {
+        if (before.kind != after.kind) return true;
+        std::string s1, s2;
+        spell_tid_canonical(before, s1);
+        spell_tid_canonical(after, s2);
+        return s1 != s2;
+    };
+    if (peel_depth < 6) {
+        if (const Node* peeled_a =
+                alias_target_type(arg_type, st, scope)) {
+            if (progressed(arg_type, *peeled_a)) {
+                ++peel_depth;
+                int r = conversion_rank(*peeled_a, param_type, st, scope,
+                                          param_scope, allow_udc, arg_is_lvalue);
+                --peel_depth;
+                if (r != kRankIncompat) return r;
+            }
+        }
+        if (const Node* peeled_p =
+                alias_target_type(param_type, st,
+                                    param_scope ? param_scope : scope)) {
+            if (progressed(param_type, *peeled_p)) {
+                ++peel_depth;
+                int r = conversion_rank(arg_type, *peeled_p, st, scope,
+                                          param_scope, allow_udc, arg_is_lvalue);
+                --peel_depth;
+                if (r != kRankIncompat) return r;
+            }
+        }
     }
     // Different spellings, same type: resolve both names through their
     // scope and compare Declarations. Handles the ADL pattern where the

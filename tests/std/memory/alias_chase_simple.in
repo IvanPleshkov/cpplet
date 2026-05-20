@@ -1,0 +1,32 @@
+// `conversion_rank`'s alias-peel + lookup.cpp's `alias_target_scope`
+// chase through `using` / `typedef` declarations when ranking
+// args + chasing `Alias::member` lookups. Simple (single-level)
+// alias chains work end-to-end:
+//
+//   * Non-template class alias used in `T::member` resolution.
+//   * Type alias as a param type that's structurally distinct
+//     from the arg's builtin spelling — `conversion_rank` peels
+//     `MySize` to `unsigned long` and picks up the int→ulong
+//     conversion rank.
+//
+// Deeply-nested chains (e.g. `allocator_traits<…>::size_type` →
+// `__detail::alloc_size_type<A>::type` → `A::size_type` →
+// `size_t`) need an extra layer (post-instantiate canonicalisation
+// or eager member-type substitution) — tracked separately in
+// plan/std/memory.md.
+
+#include <iostream>
+
+struct Stash { static int probe() { return 7; } };
+
+using MyClass = Stash;
+using MySize  = unsigned long;
+
+int probe_arg(MySize n) { return (int)n; }
+
+int main() {
+    int via_alias = MyClass::probe();       // class-alias chase
+    int via_conv  = probe_arg(35);          // int → MySize conv-rank
+    std::cout << via_alias + via_conv << "\n";
+    return 0;
+}
