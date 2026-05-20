@@ -1304,13 +1304,13 @@ int Compiler::execute() {
     }
     try {
         ir::Value result = backend.evaluate(*module->entry, {});
-        // For now we only meaningfully execute programs that return
-        // int — that's all Phase 4 lowering supports for entry-style
-        // mains. Print the value and use it as the process exit code.
+        // Phase 4 lowering only supports int-returning mains. The
+        // returned value is used as the process exit code (clamped
+        // to 0-255). The program's own stdout is the only thing on
+        // stdout — exit code is signalled via `$?` so tests can
+        // assert stdout and exit independently.
         if (auto* i = std::get_if<std::int64_t>(&result.payload)) {
-            std::cout << *i << '\n';
             diagnostics_.emit_to(std::cerr);
-            // Process exit codes are 0-255 by convention; clamp.
             return static_cast<int>(*i) & 0xff;
         }
         diagnostics_.emit_to(std::cerr);

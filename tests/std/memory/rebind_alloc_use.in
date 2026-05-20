@@ -1,0 +1,46 @@
+// `allocator_traits<A>::rebind_alloc<U>` at a USE site — the
+// alias-template body
+//     `typename A::template rebind<U>::other`
+// inlines in place so the resolver sees the concrete inner
+// instance (`UserAlloc<int>::rebind<long>::other` → `UserAlloc<long>`).
+//
+// Three pieces converge:
+//
+//   1. lower_type's TemplateId branch falls back to alias-template
+//      inline expansion when canonical lookup fails — substitutes
+//      the outer class-template params (`Alloc` → `UserAlloc<int>`)
+//      plus the alias's own params (`U` → `long`) and recursively
+//      lowers the substituted body.
+//
+//   2. try_inline_alias_template binds the OUTER class-template
+//      params before the alias's own params for the
+//      `QualifiedName(TemplateId(Outer<…>), NameRef alias)` head
+//      shape, with a class_templates fallback when the outer
+//      head's resolved_decl is null.
+//
+//   3. scope_builder pins `template_decl_node` on UsingAliasDecl
+//      (and TypedefDecl) so the inliner can find the alias
+//      template's primary declaration.
+//
+// Not covered yet: routing through an intermediate `using AT =
+// allocator_traits<…>;` and then writing `AT::rebind_alloc<U>` —
+// the using-alias body's TemplateId resolves at lower_type entry,
+// but the inline machinery doesn't currently peel the
+// NameRef → TemplateId hop from the QualifiedName prefix.
+
+#include <memory>
+
+template<class T> struct UserAlloc {
+    using value_type = T;
+    int tag = 7;
+    template<class U> struct rebind {
+        using other = UserAlloc<U>;
+    };
+};
+
+int main() {
+    using R = std::allocator_traits<UserAlloc<int>>::rebind_alloc<long>;
+    R r;
+    if (r.tag != 7) return 1;
+    return 0;
+}

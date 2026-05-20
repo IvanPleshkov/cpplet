@@ -8,6 +8,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
 #include <cstdint>
@@ -2212,6 +2213,175 @@ private:
                     for (const auto& cls : module_->classes) {
                         if (cls && cls->name == canonical_with_defaults) {
                             return a.struct_of(cls.get());
+                        }
+                    }
+                }
+                // Alias-template inline expansion at use site.
+                // `Cls<X>::alias_template<U>` shape — when the
+                // leaf names an alias template, substitute the
+                // alias body with U bound from this TemplateId's
+                // args AND any outer-class params bound from the
+                // QualifiedName head's TemplateId args (the
+                // alias body typically references the enclosing
+                // class's params). Recursively lowers the
+                // substituted target. Required for
+                // `allocator_traits<A>::rebind_alloc<U>` and
+                // similar member-alias-template use sites.
+                if (t.children.size() >= 2
+                    && t.children[0]
+                    && t.children[0]->kind == NodeKind::QualifiedName) {
+                    const Node& head = *t.children[0];
+                    if (head.children.size() >= 2
+                        && head.children.back()
+                        && head.children.back()->kind == NodeKind::NameRef) {
+                        const Node& leaf = *head.children.back();
+                        const Declaration* leaf_decl = leaf.resolved_decl;
+                        if (leaf_decl && leaf_decl->ast_node
+                            && leaf_decl->ast_node->kind
+                                    == NodeKind::UsingAliasDecl
+                            && leaf_decl->template_decl_node) {
+                            const Node* tdecl_p =
+                                leaf_decl->template_decl_node;
+                            if (tdecl_p->kind == NodeKind::TemplateDecl
+                                && tdecl_p->children.size() >= 2) {
+                                const Node& tdecl = *tdecl_p;
+                                const Node& ad = *leaf_decl->ast_node;
+                                if (ad.children.size() >= 2
+                                    && ad.children[1]) {
+                                    SubstitutionMap mapping;
+                                    // Outer class-template
+                                    // substitution.
+                                    if (head.children.size() >= 2
+                                        && head.children[0]->kind
+                                                == NodeKind::TemplateId
+                                        && head.children[0]->children.size() >= 2) {
+                                        const Node& outer_tid =
+                                            *head.children[0];
+                                        const Node* outer_head =
+                                            outer_tid.children[0].get();
+                                        const Declaration* outer_primary = nullptr;
+                                        if (outer_head) {
+                                            if (outer_head->kind == NodeKind::NameRef) {
+                                                outer_primary = outer_head->resolved_decl;
+                                            } else if (outer_head->kind == NodeKind::QualifiedName) {
+                                                outer_primary = outer_head->resolved_decl;
+                                                if (!outer_primary
+                                                    && !outer_head->children.empty()
+                                                    && outer_head->children.back()) {
+                                                    outer_primary =
+                                                        outer_head->children.back()->resolved_decl;
+                                                }
+                                            }
+                                        }
+                                        // Fallback: ordinary lookup
+                                        // when the resolver didn't
+                                        // pin. The outer_head names
+                                        // a class template living in
+                                        // some namespace scope.
+                                        if (!outer_primary
+                                            && outer_head
+                                            && current_scope_) {
+                                            std::vector<std::string_view> path;
+                                            bool ok = true;
+                                            if (outer_head->kind == NodeKind::NameRef) {
+                                                path.push_back(outer_head->text);
+                                            } else if (outer_head->kind == NodeKind::QualifiedName) {
+                                                for (const auto& c : outer_head->children) {
+                                                    if (c->kind != NodeKind::NameRef) { ok = false; break; }
+                                                    path.push_back(c->text);
+                                                }
+                                            } else {
+                                                ok = false;
+                                            }
+                                            if (ok && !path.empty()) {
+                                                LookupRequest req;
+                                                req.path = std::move(path);
+                                                req.from_scope = current_scope_;
+                                                req.kind = LookupKind::Ordinary;
+                                                LookupResult res = lookup(st_, req);
+                                                if (res.found_any()
+                                                    && !res.is_ambiguous) {
+                                                    for (const Declaration* dd : res.candidates) {
+                                                        if (dd && dd->kind == DeclKind::Type
+                                                            && dd->template_decl_node) {
+                                                            outer_primary = dd;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (outer_primary
+                                            && outer_primary->template_decl_node) {
+                                            const Node& otdecl =
+                                                *outer_primary->template_decl_node;
+                                            if (otdecl.kind == NodeKind::TemplateDecl
+                                                && otdecl.children.size() >= 2) {
+                                                const Node& oparams =
+                                                    *otdecl.children[0];
+                                                const Node& oargs =
+                                                    *outer_tid.children[1];
+                                                if (oparams.kind == NodeKind::TemplateParamList
+                                                    && oargs.kind == NodeKind::TemplateArgList) {
+                                                    for (std::size_t k = 0;
+                                                         k < oparams.children.size()
+                                                            && k < oargs.children.size(); ++k) {
+                                                        const Node& p = *oparams.children[k];
+                                                        const Node* nm_node = nullptr;
+                                                        if (p.kind == NodeKind::TemplateTypeParam
+                                                            && !p.children.empty()
+                                                            && p.children[0]->kind == NodeKind::NameRef) {
+                                                            nm_node = p.children[0].get();
+                                                        } else if (p.kind == NodeKind::TemplateNonTypeParam
+                                                                   && p.children.size() >= 2
+                                                                   && p.children[1]->kind == NodeKind::NameRef) {
+                                                            nm_node = p.children[1].get();
+                                                        }
+                                                        if (!nm_node) continue;
+                                                        mapping[nm_node->text] =
+                                                            oargs.children[k].get();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Alias-template own params.
+                                    const Node& aparams = *tdecl.children[0];
+                                    const Node& aargs = *t.children[1];
+                                    if (aparams.kind == NodeKind::TemplateParamList
+                                        && aargs.kind == NodeKind::TemplateArgList) {
+                                        for (std::size_t k = 0;
+                                             k < aparams.children.size()
+                                                && k < aargs.children.size(); ++k) {
+                                            const Node& p = *aparams.children[k];
+                                            const Node* nm_node = nullptr;
+                                            if (p.kind == NodeKind::TemplateTypeParam
+                                                && !p.children.empty()
+                                                && p.children[0]->kind == NodeKind::NameRef) {
+                                                nm_node = p.children[0].get();
+                                            } else if (p.kind == NodeKind::TemplateNonTypeParam
+                                                       && p.children.size() >= 2
+                                                       && p.children[1]->kind == NodeKind::NameRef) {
+                                                nm_node = p.children[1].get();
+                                            }
+                                            if (!nm_node) continue;
+                                            mapping[nm_node->text] =
+                                                aargs.children[k].get();
+                                        }
+                                    }
+                                    SubstitutionPackMap empty_packs;
+                                    SubstitutionResult sub =
+                                        substitute(*ad.children[1],
+                                                    mapping, empty_packs);
+                                    std::fprintf(stderr, "  substitute ok=%d tree.kind=%d mapping_size=%zu\n",
+                                        sub.ok?1:0,
+                                        sub.tree?(int)sub.tree->kind:-1,
+                                        mapping.size());
+                                    if (sub.ok && sub.tree) {
+                                        return lower_type(*sub.tree);
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -841,6 +841,89 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     }
     const Node* target = ad->children[1].get();
     SubstitutionMap mapping;
+    // Outer-template substitution: when the user wrote
+    // `Cls<X>::alias_template<U>`, the alias body references
+    // `Cls`'s own template params (e.g. `Alloc` in
+    // `using rebind_alloc = typename Alloc::template rebind<U>::other;`
+    // inside `allocator_traits<Alloc>`). Bind those names to the
+    // outer TemplateId's args BEFORE the alias's own param binding
+    // so the substituted target lowers to a fully-concrete chain.
+    // Head shape: QualifiedName(TemplateId(OuterHead, <X>),
+    // NameRef alias_name).
+    if (head.kind == NodeKind::QualifiedName
+        && head.children.size() >= 2
+        && head.children[0]
+        && head.children[0]->kind == NodeKind::TemplateId
+        && head.children[0]->children.size() >= 2) {
+        const Node& outer_tid = *head.children[0];
+        const Node* outer_head_inner = outer_tid.children[0].get();
+        const Declaration* outer_primary = nullptr;
+        if (outer_head_inner) {
+            if (outer_head_inner->kind == NodeKind::NameRef) {
+                outer_primary = outer_head_inner->resolved_decl;
+            } else if (outer_head_inner->kind == NodeKind::QualifiedName
+                       && !outer_head_inner->children.empty()
+                       && outer_head_inner->children.back()) {
+                outer_primary =
+                    outer_head_inner->children.back()->resolved_decl;
+            }
+        }
+        // Fallback: look up the outer template name in
+        // `maps.class_templates` when the resolver hasn't pinned
+        // `resolved_decl` yet. The map is keyed by bare leaf name
+        // (`allocator_traits`), independent of any namespace
+        // prefix the user wrote.
+        const Node* outer_tdecl = nullptr;
+        if (outer_primary && outer_primary->template_decl_node) {
+            outer_tdecl = outer_primary->template_decl_node;
+        } else if (outer_head_inner) {
+            std::string_view outer_nm;
+            if (outer_head_inner->kind == NodeKind::NameRef) {
+                outer_nm = outer_head_inner->text;
+            } else if (outer_head_inner->kind == NodeKind::QualifiedName
+                       && !outer_head_inner->children.empty()
+                       && outer_head_inner->children.back()
+                       && outer_head_inner->children.back()->kind
+                            == NodeKind::NameRef) {
+                outer_nm =
+                    outer_head_inner->children.back()->text;
+            }
+            if (!outer_nm.empty()) {
+                auto it_ct = maps.class_templates.find(outer_nm);
+                if (it_ct != maps.class_templates.end()) {
+                    outer_tdecl = it_ct->second;
+                }
+            }
+        }
+        if (outer_tdecl) {
+            if (outer_tdecl->kind == NodeKind::TemplateDecl
+                && outer_tdecl->children.size() >= 2) {
+                const Node& outer_params = *outer_tdecl->children[0];
+                const Node& outer_args = *outer_tid.children[1];
+                if (outer_params.kind == NodeKind::TemplateParamList
+                    && outer_args.kind == NodeKind::TemplateArgList) {
+                    for (std::size_t i = 0;
+                         i < outer_params.children.size()
+                            && i < outer_args.children.size(); ++i) {
+                        const Node& p = *outer_params.children[i];
+                        const Node* name_node = nullptr;
+                        if (p.kind == NodeKind::TemplateTypeParam
+                            && !p.children.empty()
+                            && p.children[0]->kind == NodeKind::NameRef) {
+                            name_node = p.children[0].get();
+                        } else if (p.kind == NodeKind::TemplateNonTypeParam
+                                   && p.children.size() >= 2
+                                   && p.children[1]->kind == NodeKind::NameRef) {
+                            name_node = p.children[1].get();
+                        }
+                        if (!name_node) continue;
+                        mapping[name_node->text] =
+                            outer_args.children[i].get();
+                    }
+                }
+            }
+        }
+    }
     if (!build_mapping(*tdecl, tid, mapping)) return nullptr;
     SubstitutionResult sub = substitute(*target, mapping);
     if (!sub.ok || !sub.tree) return nullptr;
@@ -904,11 +987,40 @@ void rewrite(Node& n, const TargetMaps& maps) {
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         // The body of a `UsingAliasDecl` is the alias's *definition* —
         // `type_aliases` stores it by pointer so use-site folds can
-        // peel through the alias name. Mutating that slot in place
-        // would dangle every `type_aliases` entry pointing at it
-        // (and isn't needed: use-site fold handles the transitive
-        // chain through `resolve_value_alias_head`).
+        // peel through the alias name. Don't REPLACE the slot
+        // pointer (that would dangle every `type_aliases` entry
+        // pointing at it), but DO recurse into the body so any
+        // nested TemplateId gets a chance to inline through the
+        // standard alias-template / value-alias paths. Specifically
+        // needed for `using B = Cls<X>::alias_template<U>;` where
+        // the alias body's TemplateId needs inlining to recover
+        // the underlying class type.
         if (n.kind == NodeKind::UsingAliasDecl && i == 1) {
+            // When the alias's target is a *member* alias-template
+            // of a class-template instance (`using B = Cls<X>::
+            // alias_template<U>;`), inline the alias body in place
+            // so `instantiate_all` sees the concrete inner class
+            // instance and materialises it. Required for `using
+            // B = AT::rebind_alloc<U>` shapes — the inlined target
+            // carries `UserAlloc<int>::rebind<long>` for scan_for_
+            // requests to queue.
+            //
+            // RESTRICTED to the QualifiedName(TemplateId, …) head
+            // shape. Simple alias-of-alias (`using TrueT =
+            // bool_constant<true>;`) intentionally stays as-is so
+            // the value-alias-fold matcher (which keys off the
+            // `bool_constant` name) keeps firing.
+            if (n.children[i]
+                && n.children[i]->kind == NodeKind::TemplateId
+                && !n.children[i]->children.empty()
+                && n.children[i]->children[0]
+                && n.children[i]->children[0]->kind
+                    == NodeKind::QualifiedName) {
+                if (auto inlined =
+                        try_inline_alias_template(*n.children[i], maps)) {
+                    n.children[i] = std::move(inlined);
+                }
+            }
             continue;
         }
         // Re-attempt at this slot until no rule fires. Variable-

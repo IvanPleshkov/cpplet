@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 #
-# Behavioural tests for cpplet's <std/...> library. Each test is a
-# pair: `<name>.in` (input) + `<name>.expected` (golden stdout).
+# Behavioural tests for cpplet's <std/...> library.
 #
 # Layout: `tests/std/<header>/<test>.in`. The `<header>` directory
 # groups tests by the C++ standard header whose declarations they
-# exercise — `tests/std/vector/` for `<vector>`, `tests/std/array/`
-# for `<array>`, etc. Each test runs through `cpplet --execute -I std`;
-# the runner doesn't need any per-test args file since the standard
-# include path is implicit.
+# exercise (`tests/std/vector/` for `<vector>`, etc.). Each test
+# runs through `cpplet --execute -I std`.
+#
+# Per-test files:
+#   <name>.in        — C++ source (required)
+#   <name>.expected  — golden for combined stdout + stderr (optional;
+#                      absent ≡ assert empty output)
+#   <name>.exit      — expected process exit code (optional; absent ≡ 0)
 #
 set -u
 
@@ -26,23 +29,45 @@ passed=0
 failed=0
 for in_file in "${STD_DIR}"/*/*.in; do
     [[ -f "${in_file}" ]] || continue
-    expected="${in_file%.in}.expected"
     rel="${in_file#${STD_DIR}/}"
-    if [[ ! -f "${expected}" ]]; then
-        echo "SKIP ${rel} (no .expected)"
-        continue
-    fi
+    expected="${in_file%.in}.expected"
+    exit_file="${in_file%.in}.exit"
 
     actual_file="$(mktemp)"
     "${CPPLET}" --execute -I std "${in_file}" > "${actual_file}" 2>&1
+    actual_exit=$?
 
-    if diff -u "${expected}" "${actual_file}" > /dev/null; then
+    expected_exit=0
+    if [[ -f "${exit_file}" ]]; then
+        expected_exit="$(cat "${exit_file}")"
+    fi
+
+    output_ok=1
+    if [[ -f "${expected}" ]]; then
+        if ! diff -u "${expected}" "${actual_file}" > /dev/null; then
+            output_ok=0
+        fi
+    elif [[ -s "${actual_file}" ]]; then
+        output_ok=0
+    fi
+
+    if [[ ${output_ok} -eq 1 && "${actual_exit}" == "${expected_exit}" ]]; then
         echo "PASS ${rel}"
-        ((passed++))
+        passed=$((passed + 1))
     else
         echo "FAIL ${rel}"
-        diff -u "${expected}" "${actual_file}" | sed 's/^/  /'
-        ((failed++))
+        if [[ ${output_ok} -eq 0 ]]; then
+            if [[ -f "${expected}" ]]; then
+                diff -u "${expected}" "${actual_file}" | sed 's/^/  /'
+            else
+                echo "  unexpected output (expected empty):"
+                sed 's/^/    /' "${actual_file}"
+            fi
+        fi
+        if [[ "${actual_exit}" != "${expected_exit}" ]]; then
+            echo "  exit: expected ${expected_exit}, got ${actual_exit}"
+        fi
+        failed=$((failed + 1))
     fi
     rm -f "${actual_file}"
 done

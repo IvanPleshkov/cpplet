@@ -1182,6 +1182,22 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             // Variable template — name slot is children[1].
             if (inner_decl.children.size() >= 2) nm = name_of(*inner_decl.children[1], st);
             break;
+        case NodeKind::UsingAliasDecl:
+            // Alias template — name slot is children[0] (the
+            // NameRef that introduces the alias). Without this
+            // case, the alias's Declaration never gets
+            // `template_decl_node` pinned, so use-site inlining
+            // (`Cls<X>::alias<U>`) can't recover the template's
+            // param list for substitution.
+            if (!inner_decl.children.empty()) nm = name_of(*inner_decl.children[0], st);
+            break;
+        case NodeKind::TypedefDecl:
+            // `typedef …` doesn't take template params per
+            // standard, but cpplet's `typedef`-template handling
+            // mirrors UsingAliasDecl for completeness — name slot
+            // is children[1] (the bare typedef name).
+            if (inner_decl.children.size() >= 2) nm = name_of(*inner_decl.children[1], st);
+            break;
         default:
             break;
     }
