@@ -14,14 +14,18 @@ estimates for the cpplet pace, not days of human-only work.
 
 ## Current state
 
-~35k lines of C++17. 88 parser rule files. 20 semantic modules
+~61k lines of C++17. 97 parser rule files. 31 semantic modules
 plus a Tree IR layer ([`src/ir/`](../src/ir/)) and a tree-walking
 backend ([`src/backends/tree_interp/`](../src/backends/tree_interp/)).
-530 golden tests. cpplet can `--execute` programs end-to-end
-(constexpr eval AND runtime execution route through the same
-backend). Stress test (`tests/stress/graphlib.cpp`, 1112 lines of
-C++) parses with zero loose tokens. Binary ~960 KB (debug-friendly
-flags; release O2 with no asserts smaller).
+755 unit golden tests + 16 std behavioural tests under
+[`tests/std/`](../tests/std/) — the latter compile real programs
+against cpplet's own `std/` headers (vector, memory). cpplet can
+`--execute` programs end-to-end (constexpr eval AND runtime
+execution route through the same backend). C++26 static reflection
+(P2996) is complete across all 16 tiers ([reflection.md](reflection.md)).
+Stress test (`tests/stress/graphlib.cpp`, 1112 lines of C++) parses
+with zero loose tokens. Binary ~1.4 MB (debug-friendly flags;
+release O3 with `-DNDEBUG` and `strip` ~1.0 MB).
 
 ### What's done
 
