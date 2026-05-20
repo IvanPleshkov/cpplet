@@ -1993,9 +1993,17 @@ void resolve_member_call(SymbolTable& st,
     class_req.kind = LookupKind::Ordinary;
     LookupResult class_res = lookup(st, class_req);
     if (!class_res.found_any() || class_res.is_ambiguous) return;
-    if (class_res.candidates.size() != 1) return;
-    const Declaration* class_d = class_res.candidates.front();
-    if (class_d->kind != DeclKind::Type) return;
+    // Pick the first DeclKind::Type candidate. cpplet's `lookup`
+    // surfaces both the canonical Declaration and a "bare-name alias"
+    // pointing at the same underlying template — accepting the
+    // first Type-kind hit lets local class templates `V` (which
+    // surface as size=2) resolve the same way as namespace-qualified
+    // ones (`std::vector`, size=1).
+    const Declaration* class_d = nullptr;
+    for (const Declaration* d : class_res.candidates) {
+        if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+    }
+    if (!class_d) return;
     if (!class_d->introduced_scope) return;
     // For class templates, `introduced_scope` is the TemplateParams
     // wrapper — the actual member scope is the Class child. Mirror
