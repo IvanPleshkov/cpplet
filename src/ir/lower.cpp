@@ -5847,26 +5847,97 @@ private:
                     && cls_type->kind == TypeKind::Struct
                     && cls_type->class_def) {
                     const Node& args = *rhs.children[1];
-                    Function* ctor =
-                        pick_constructor(cls_type->class_def,
-                                           args.children.size());
-                    if (ctor) {
-                        IrNodePtr ptr =
-                            to_rvalue(lower_expr(*lhs.children[0]));
-                        if (ptr) {
-                            auto call = make_node(IrKind::Call, n);
-                            call->callee = ctor;
-                            call->type = ctor->return_type;
-                            call->children.push_back(std::move(ptr));
-                            bool ok = true;
-                            for (const auto& a : args.children) {
-                                if (!a) continue;
-                                auto arg_ir =
-                                    to_rvalue(lower_expr(*a));
-                                if (!arg_ir) { ok = false; break; }
-                                call->children.push_back(std::move(arg_ir));
+                    // Lower args up-front so we can both type-rank
+                    // ctor candidates (`build_class_ctor_call_block`-
+                    // style) and detect the copy-from-same-class
+                    // shape that has no user-declared ctor.
+                    std::vector<IrNodePtr> arg_irs;
+                    std::vector<TypePtr>   arg_types;
+                    bool args_ok = true;
+                    for (const auto& a : args.children) {
+                        if (!a) continue;
+                        IrNodePtr ir = lower_expr(*a);
+                        if (!ir) { args_ok = false; break; }
+                        arg_types.push_back(ir->type);
+                        arg_irs.push_back(std::move(ir));
+                    }
+                    if (args_ok) {
+                        Function* ctor =
+                            pick_constructor(cls_type->class_def, arg_types);
+                        if (ctor) {
+                            IrNodePtr ptr =
+                                to_rvalue(lower_expr(*lhs.children[0]));
+                            if (ptr) {
+                                auto call = make_node(IrKind::Call, n);
+                                call->callee = ctor;
+                                call->type = ctor->return_type;
+                                call->children.push_back(std::move(ptr));
+                                for (std::size_t i = 0;
+                                      i < arg_irs.size(); ++i) {
+                                    TypePtr ref_type = nullptr;
+                                    const std::size_t pidx = i + 1;
+                                    if (pidx < ctor->params.size()) {
+                                        const Variable* pv =
+                                            ctor->params[pidx].get();
+                                        if (pv && pv->type
+                                            && pv->type->kind
+                                                == TypeKind::Reference) {
+                                            ref_type = pv->type;
+                                        }
+                                    }
+                                    if (ref_type) {
+                                        call->children.push_back(
+                                            bind_ref(std::move(arg_irs[i]),
+                                                      ref_type, n));
+                                    } else {
+                                        call->children.push_back(
+                                            to_rvalue(std::move(arg_irs[i])));
+                                    }
+                                }
+                                return call;
                             }
-                            if (ok) return call;
+                        }
+                        // Implicit-copy fallback: `*p = T(arg)` with
+                        // a single arg of the SAME class type and no
+                        // user-declared ctor that matches — emit a
+                        // plain assign `*p = arg`. Mirrors the
+                        // implicit copy-assignment that the language
+                        // would synthesise; required for
+                        // `allocator_traits::construct<P, P>` whose
+                        // body is `*p = T(args...)` where the lone
+                        // `args_0` is itself a `P` (the migration-
+                        // copy path in `vector::_grow_storage` for
+                        // class-typed elements).
+                        // Peel one level of Reference on the arg's
+                        // type — for `args_0: const P&` the param's
+                        // VarRef carries `Reference(Struct P)`, and
+                        // we want the underlying `Struct P` for the
+                        // same-class match.
+                        TypePtr arg_underlying =
+                            (!arg_types.empty() && arg_types[0]
+                              && arg_types[0]->kind == TypeKind::Reference)
+                            ? arg_types[0]->pointee
+                            : (arg_types.empty() ? nullptr : arg_types[0]);
+                        if (arg_irs.size() == 1
+                            && arg_underlying
+                            && arg_underlying->kind == TypeKind::Struct
+                            && arg_underlying->class_def
+                                == cls_type->class_def) {
+                            IrNodePtr ptr_lv =
+                                lower_expr(*lhs.children[0]);
+                            if (ptr_lv) {
+                                auto deref = make_node(IrKind::UnaryOp, n);
+                                deref->un_op = UnOp::Deref;
+                                deref->type = cls_type;
+                                deref->children.push_back(
+                                    to_rvalue(std::move(ptr_lv)));
+                                auto assign = make_node(IrKind::Assign, n);
+                                assign->type = cls_type;
+                                assign->children.push_back(std::move(deref));
+                                assign->children.push_back(
+                                    to_rvalue(std::move(arg_irs[0])));
+                                return assign;
+                            }
                         }
                     }
                 }

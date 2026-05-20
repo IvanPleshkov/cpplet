@@ -43,32 +43,34 @@ struct P {
 
 int main() {
     std::vector<P> v;
-    // Pre-reserve so subsequent emplace_back calls don't trigger
-    // the grow path. The grow's per-element migrate goes through
-    // `construct<P, P>` which lowers `*p = T(args...)` to
-    // aggregate-init when no single-arg ctor matches — known
-    // pre-existing gap for class-typed vectors. Single
-    // emplace_back without grow exercises the variadic-member-
-    // template dispatch end-to-end.
-    v.reserve(4);
 
     // emplace_back with two args directly forwarded to P's ctor.
+    // No reserve — exercises geometric growth through
+    // `_grow_storage`'s per-element migrate via `construct<P, P>`
+    // (the `*p = T(args...)` body's single-arg same-class case now
+    // emits a plain assign, mirroring the standard's implicit
+    // copy-assignment fallback).
     v.emplace_back(3, 4);
     if (v.size() != 1) return 1;
     if (v[0].x != 3 || v[0].y != 4) return 2;
 
-    v.emplace_back(10, 20);
-    v.emplace_back(50, 60);
-    if (v.size() != 3) return 3;
-    if (v[1].x != 10 || v[1].y != 20) return 4;
-    if (v[2].x != 50 || v[2].y != 60) return 5;
+    v.emplace_back(10, 20);   // cap 1→2, migrate v[0]
+    v.emplace_back(50, 60);   // cap 2→4, migrate v[0..1]
+    v.emplace_back(70, 80);
+    v.emplace_back(90, 100);  // cap 4→8, migrate v[0..3]
+    if (v.size() != 5) return 3;
+    if (v[0].x != 3 || v[0].y != 4) return 4;
+    if (v[1].x != 10 || v[1].y != 20) return 5;
+    if (v[2].x != 50 || v[2].y != 60) return 6;
+    if (v[3].x != 70 || v[3].y != 80) return 7;
+    if (v[4].x != 90 || v[4].y != 100) return 8;
 
     // Single-arg ctor case.
     std::vector<int> w;
-    w.reserve(4);
     w.emplace_back(7);
-    if (w.size() != 1) return 6;
-    if (w[0] != 7) return 7;
+    w.emplace_back(11);
+    if (w.size() != 2) return 9;
+    if (w[0] != 7 || w[1] != 11) return 10;
 
     return 0;
 }
