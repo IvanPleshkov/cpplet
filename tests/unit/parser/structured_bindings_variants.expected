@@ -4768,19 +4768,21 @@
               (PointerType
                 (QualifiedType const
                   (NameRef E))))
-            (TokenKw constexpr)
-            (NameRef initializer_list)
-            (ParenGroup)
-            (TokenKw noexcept)
-            (TokenPunct :)
-            (NameRef begin_)
-            (ParenExpr
-              (NullPtrLit))
-            (TokenPunct ,)
-            (NameRef size_)
-            (ParenExpr
-              (IntegerLit 0))
-            (Block)
+            (DeclModifierList
+              (TokenKw constexpr)
+              (CtorDef
+                (NameRef initializer_list)
+                (ParamList)
+                (MemInitList
+                  (MemInit
+                    (NameRef begin_)
+                    (ArgList
+                      (NullPtrLit)))
+                  (MemInit
+                    (NameRef size_)
+                    (ArgList
+                      (IntegerLit 0))))
+                (Block)))
             (DeclModifierList
               (TokenKw constexpr)
               (FuncDef const
@@ -4914,29 +4916,28 @@
           (VarDecl
             (BuiltinType bool)
             (NameRef is_ordered))
-          (TokenKw constexpr)
-          (TokenKw explicit)
-          (NameRef partial_ordering)
-          (ParenGroup
-            (ParamList
-              (ParamDecl
-                (BuiltinType signed char)
-                (NameRef v))
-              (ParamDecl
-                (BuiltinType bool)
-                (NameRef o))))
-          (TokenKw noexcept)
-          (TokenPunct :)
-          (FunctionType
-            (NameRef value)
-            (ParamList
-              (ParamDecl
-                (NameRef v))))
-          (TokenPunct ,)
-          (NameRef is_ordered)
-          (ParenExpr
-            (NameRef o))
-          (Block)
+          (DeclModifierList
+            (TokenKw constexpr)
+            (TokenKw explicit)
+            (CtorDef
+              (NameRef partial_ordering)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType signed char)
+                  (NameRef v))
+                (ParamDecl
+                  (BuiltinType bool)
+                  (NameRef o)))
+              (MemInitList
+                (MemInit
+                  (NameRef value)
+                  (ArgList
+                    (NameRef v)))
+                (MemInit
+                  (NameRef is_ordered)
+                  (ArgList
+                    (NameRef o))))
+              (Block)))
           (AccessSpec public)
           (DeclModifierList
             (TokenKw static)
@@ -5291,20 +5292,21 @@
           (VarDecl
             (BuiltinType signed char)
             (NameRef value))
-          (TokenKw constexpr)
-          (TokenKw explicit)
-          (NameRef weak_ordering)
-          (ParenGroup
-            (ParamList
-              (ParamDecl
-                (BuiltinType signed char)
-                (NameRef v))))
-          (TokenKw noexcept)
-          (TokenPunct :)
-          (NameRef value)
-          (ParenExpr
-            (NameRef v))
-          (Block)
+          (DeclModifierList
+            (TokenKw constexpr)
+            (TokenKw explicit)
+            (CtorDef
+              (NameRef weak_ordering)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType signed char)
+                  (NameRef v)))
+              (MemInitList
+                (MemInit
+                  (NameRef value)
+                  (ArgList
+                    (NameRef v))))
+              (Block)))
           (AccessSpec public)
           (DeclModifierList
             (TokenKw static)
@@ -5588,20 +5590,21 @@
           (VarDecl
             (BuiltinType signed char)
             (NameRef value))
-          (TokenKw constexpr)
-          (TokenKw explicit)
-          (NameRef strong_ordering)
-          (ParenGroup
-            (ParamList
-              (ParamDecl
-                (BuiltinType signed char)
-                (NameRef v))))
-          (TokenKw noexcept)
-          (TokenPunct :)
-          (NameRef value)
-          (ParenExpr
-            (NameRef v))
-          (Block)
+          (DeclModifierList
+            (TokenKw constexpr)
+            (TokenKw explicit)
+            (CtorDef
+              (NameRef strong_ordering)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType signed char)
+                  (NameRef v)))
+              (MemInitList
+                (MemInit
+                  (NameRef value)
+                  (ArgList
+                    (NameRef v))))
+              (Block)))
           (AccessSpec public)
           (DeclModifierList
             (TokenKw static)

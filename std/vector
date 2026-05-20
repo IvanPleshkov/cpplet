@@ -59,11 +59,11 @@ public:
             // `template<class T, class... Args>` member-template
             // form lands once member-template deduction through
             // qualified-name calls is wired up.
-            _data = allocator_traits<Allocator>::allocate(this->_alloc, n);
+            _data = allocator_traits<Allocator>::allocate(_alloc, n);
             _cap = n;
             const T* src = il.begin();
             for (size_type i = 0; i < n; ++i) {
-                allocator_traits<Allocator>::construct(this->_alloc, _data + i, src[i]);
+                allocator_traits<Allocator>::construct(_alloc, _data + i, src[i]);
             }
             _size = n;
         }
@@ -76,9 +76,9 @@ public:
             // contract is to call it through traits so a custom
             // allocator with a `destroy` hook still gets invoked.
             for (size_type i = 0; i < _size; ++i) {
-                allocator_traits<Allocator>::destroy(this->_alloc, _data + i);
+                allocator_traits<Allocator>::destroy(_alloc, _data + i);
             }
-            allocator_traits<Allocator>::deallocate(this->_alloc, _data, _cap);
+            allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
         }
     }
 

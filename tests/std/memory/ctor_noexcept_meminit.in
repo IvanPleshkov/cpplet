@@ -1,0 +1,38 @@
+// Regression: a default ctor with both a `noexcept(noexcept(…))`
+// exception specifier AND a `:` mem-init list used to fail the
+// `mem-init-list` parser rule's look-back. The trailing
+// `_field()` mem-init then re-parsed as a stand-alone CtorDef
+// for a class named `_field`, planting a phantom Function
+// declaration in the enclosing class. Bare-`_field` lookups in
+// sibling ctors hit the phantom, so cpplet's body relied on
+// `this->_field` to dodge ordinary scope lookup.
+//
+// After the parser fix the ctor head folds correctly:
+//   CtorDef
+//     NameRef X
+//     ParamList
+//     MemInitList(…)
+//     Block(…)
+// and `std/vector` can drop the `this->_alloc` workaround in
+// its IL ctor body — exercised through this test's chain.
+
+#include <iostream>
+#include <memory>
+#include <vector>
+
+int main() {
+    // The IL ctor of `std::vector<int>` uses bare `_alloc` to
+    // route through `allocator_traits<…>::allocate(_alloc, n)`.
+    // If the phantom-CtorDef regression returned, this lookup
+    // would surface as "ambiguous or unresolved name".
+    //
+    // Indirect through int locals — cpplet's iostream overload
+    // picker doesn't yet handle `cout << v[i]` directly (the
+    // `T&` subscript reference falls through to a builtin
+    // shift interpretation).
+    std::vector<int> v{10, 20, 30};
+    int a = v[0];
+    int c = v[2];
+    std::cout << a << " " << c << "\n";
+    return 0;
+}

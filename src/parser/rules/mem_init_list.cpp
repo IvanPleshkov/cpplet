@@ -34,6 +34,39 @@ public:
         const Node* one_back = peek(p, i, -1);
         if (is_kw(one_back, KeywordId::Try)) {
             back = 2;
+            one_back = peek(p, i, -back);
+        }
+        // Skip over a noexcept exception specifier sitting between
+        // the ctor parens and the `:`. The form is one of:
+        //   * `noexcept`                       — bare keyword
+        //   * `noexcept ( ParenGroup-or-Expr )` — keyword + a wrap
+        //   * `NoexceptExpr(true|0|1)`         — already folded
+        // Each step pushes `back` past one or two siblings. Without
+        // this peel, `vector() noexcept(noexcept(Allocator())) :
+        // _data(nullptr), …` fails to match the [Name, ParenGroup,
+        // `:`] shape — leaving the mem-inits as raw tokens which
+        // a downstream ctor-def rule eventually misreads as a
+        // separate inline CtorDef for `_data` / `_alloc` / etc.
+        auto is_paren_wrap = [](const Node* n) {
+            return n
+                && (n->kind == NodeKind::ParenGroup
+                     || n->kind == NodeKind::ParenExpr);
+        };
+        if (one_back && one_back->kind == NodeKind::NoexceptExpr) {
+            ++back;
+            one_back = peek(p, i, -back);
+        } else if (is_paren_wrap(one_back)) {
+            // Could be the params ParenGroup OR a noexcept-spec
+            // ParenGroup. Distinguish by what sits before it: if
+            // the next-back is `noexcept`, peel both.
+            const Node* maybe_noexcept = peek(p, i, -(back + 1));
+            if (is_kw(maybe_noexcept, KeywordId::Noexcept)) {
+                back += 2;
+                one_back = peek(p, i, -back);
+            }
+        } else if (is_kw(one_back, KeywordId::Noexcept)) {
+            ++back;
+            one_back = peek(p, i, -back);
         }
         const Node* head_pg = peek(p, i, -back);
         const Node* head_name = peek(p, i, -(back + 1));
