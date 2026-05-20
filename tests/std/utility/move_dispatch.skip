@@ -1,0 +1,1 @@
+CB-10 — `std::move(a)` returns `remove_reference_t<T>&&` from a function-template body; the call expression isn't recognised as xvalue at the use site, so overload resolution picks `observe(int&)` instead of `observe(int&&)`. See plan/std/compiler-blockers.md#cb-10.

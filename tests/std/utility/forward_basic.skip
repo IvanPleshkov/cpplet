@@ -1,0 +1,1 @@
+CB-10 — `std::forward<T>(x)` returns `T&&` from a template, but the call site doesn't carry xvalue category, so the rvalue-vs-lvalue overload picker can't distinguish forwarded categories. The exact symptom here is "call target unresolved" inside `probe`'s body. See plan/std/compiler-blockers.md#cb-10.

@@ -6,17 +6,17 @@ to compiler limitations. See
 [compiler-blockers.md](compiler-blockers.md) for the unified blocker
 list.
 
-## Done (CB-7 landed — 4 of 5 `get` overloads tested)
+## Done (CB-7 + CB-8 + CB-9 landed — `get` overloads + `make_pair` tested)
 
-The following stubs were replaced with standard-compliant bodies. With
-CB-7 fixed, 4 of 5 are exercised by `tests/std/utility/` and pass:
+The following stubs were replaced with standard-compliant bodies, and
+behavioural tests now pass against the pinned binary:
 
-- ✅ `get<I>(pair<T1, T2>&)` index, lvalue — `tests/std/utility/get_by_index_basic.in`
-- ✅ `get<I>(const pair<T1, T2>&)` index, const-lvalue — `tests/std/utility/get_by_index_const.in`
-- ✅ `get<T>(pair<U, V>&)` by-type, lvalue — `tests/std/utility/get_by_type_basic.in`
-- ✅ `get<T>(const pair<U, V>&)` by-type, const-lvalue — `tests/std/utility/get_by_type_const.in`
-- 🚧 `get<I>(pair<T1, T2>&&)` rvalue — blocked on [CB-9](compiler-blockers.md#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload):
-  `static_cast<pair&&>(p)` mis-routes to the lvalue overload.
+- ✅ `get<I>(pair<T1, T2>&)` — `tests/std/utility/get_by_index_basic.in`
+- ✅ `get<I>(const pair<T1, T2>&)` — `tests/std/utility/get_by_index_const.in`
+- ✅ `get<I>(pair<T1, T2>&&)` — `tests/std/utility/get_by_index_rvalue.in` (unblocked by CB-9)
+- ✅ `get<T>(pair<U, V>&)` — `tests/std/utility/get_by_type_basic.in`
+- ✅ `get<T>(const pair<U, V>&)` — `tests/std/utility/get_by_type_const.in`
+- ✅ `make_pair(a, b)` — `tests/std/utility/make_pair_basic.in` (unblocked by CB-8: lvalue + rvalue argument decay; mutation isolation)
 
 By-type uses a `static_assert(is_same_v<T,U> != is_same_v<T,V>,
 "...")` to enforce that exactly one of `U`, `V` matches `T`, per

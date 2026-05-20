@@ -15,7 +15,7 @@ code until the upstream compiler session lifts the limitation.
 
 | ID | One-line | Severity |
 |----|----------|----------|
-| [CB-1](#cb-1--value-initialisation-of-a-primitive-via-a-using-alias) | `T()` value-init for primitive through `using char_type = char;` | high |
+| [CB-1](#cb-1--value-initialisation-of-a-primitive-via-a-using-alias) | ✅ ~~`T()` value-init for primitive through `using char_type = char;`~~ — landed | high |
 | [CB-2](#cb-2--c-style-cast-around-a-member-call-on-a-class-template-instance) | `(int)obj.method()` cast around member call | medium |
 | [CB-3](#cb-3--static-method-on-explicit-class-template-specialisation-via-include) | `S<T>::method()` when `S<T>` is an explicit spec reached through `#include` | high |
 | [CB-4](#cb-4--numeric_limitstdigits-through-a-template-parameter-returns-the-primary-template-value) | `numeric_limits<T>::digits` from inside a template fn returns the primary's `0`, not the specialisation's value | high |
@@ -24,34 +24,46 @@ code until the upstream compiler session lifts the limitation.
 | [CB-7](#cb-7--free-function-template-called-with-an-explicit-template-argument) | ✅ ~~`f<T>(args)` — explicit template arg in a function call — never dispatches~~ — landed | **critical** |
 | [CB-8](#cb-8--forwarding-via-static_castt-loses-the-argument-value) | ✅ ~~`static_cast<T&&>(x)` in a forwarding template loses the actual value (returns 0)~~ — landed | **critical** |
 | [CB-9](#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload) | ✅ ~~`f(static_cast<X&&>(lvalue))` picks the `X&` overload instead of `X&&` — rvalue category not propagated to overload resolution~~ — landed | high |
+| [CB-10](#cb-10--template-function-returning-t-doesnt-carry-xvalue-category-at-the-call-site) | `f(my_move(x))` where `my_move` is a template returning `T&&` picks the `f(int&)` overload — concrete-return-type version picks `f(int&&)` correctly | **critical** |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
+
+**Status: ✅ landed.** [`src/ir/lower.cpp`](../../src/ir/lower.cpp)
+`lower_call_expr`'s NameRef-callee branch used to return "call target
+unresolved" once the standard function-target / indirect-call /
+class-construct fallbacks all missed. The `BuiltinType()` value-init
+handler downstream (already a separate branch for the direct form
+`int()`) was never reached because the NameRef path returned the
+placeholder first.
+
+Fix adds a fallback inside the NameRef-callee branch's `!target` arm:
+when `lower_type(callee)` resolves to a builtin scalar (Int / Float /
+Bool) — which it does via the existing `using` / `typedef` alias chase
+— route through the same value-init (0 / 0.0 / false) and one-arg
+functional-cast logic the direct BuiltinType branch uses. Local
+`using`, namespace-scope `using` / `typedef`, and qualified-name
+aliases are covered uniformly by `lower_type`'s built-in alias peel.
+
+Pinned by
+[`tests/unit/tree_interp/alias_value_init.in`](../../tests/unit/tree_interp/alias_value_init.in).
+
+**Repro (now passes):**
 
 ```cpp
 int main() {
     using char_type = char;
-    char_type c = char_type();        // expected '\0'
+    char_type c = char_type();        // returns '\0'
     return c == 0 ? 0 : 1;
 }
 ```
 
-Tree-interp output:
-
-```
-cpplet: tree-interp: placeholder hit: call target unresolved (at 3:19)
-```
-
-`char_type()` is **value-initialisation** of a built-in (yielding `'\0'`).
-The interpreter parses it as a function call and fails to resolve the
-callee. Direct `'\0'` works; only the alias-routed form breaks.
-
-**Blocks (std surface):**
-
-- `char_traits<CharT>::length` standard body uses
-  `while (!eq(s[n], char_type())) ++n;` per
-  [cppreference](https://en.cppreference.com/w/cpp/string/char_traits/length).
-- `basic_string_view(const CharT* s)` — delegates to `Traits::length`.
-- Many `vector::resize()`, `array::fill(T())`, default-fill paths.
+CB-1 unblocked `lower_call_expr` for alias-routed builtin value-init,
+but `string_view`'s ctor still fails downstream on a different gap
+(`subscript: base has no type` inside `operator[]`'s `data_[pos]` —
+member-access type-resolution inside a class template body). Tracked
+separately. The `char_traits` family of std tests still gates on
+[CB-3](#cb-3) — direct user-side `std::char_traits<char>::*` access
+via `#include`.
 
 ## CB-2 — C-style cast around a member call on a class-template instance
 
@@ -319,19 +331,72 @@ int main() {
 }
 ```
 
+## CB-10 — Template function returning `T&&` doesn't carry xvalue category at the call site
+
+```cpp
+// Non-template variant — picks the rvalue overload correctly:
+int&& as_rv(int& t) noexcept { return static_cast<int&&>(t); }
+
+// Template variant — picks the lvalue overload (wrong):
+template<class T> T&& as_rv_t(T& t) noexcept { return static_cast<T&&>(t); }
+
+int f(int&)  { return 1; }
+int f(int&&) { return 3; }
+
+int main() {
+    int x = 7;
+    // f(as_rv(x))         → 3 (rvalue overload) ✅
+    // f(as_rv_t<int>(x))  → 1 (lvalue overload) ❌
+    return f(as_rv_t<int>(x));
+}
+```
+
+When the return type is a concrete `int&&`, the call expression IS an
+xvalue at the use site and the picker routes to `f(int&&)`. When the
+return type is `T&&` for a template parameter `T` (even with `T` fully
+fixed by an explicit template argument), the call is treated as an
+lvalue and the picker routes to `f(int&)`.
+
+This is the actual blocker behind `std::move(x)` / `std::forward<T>(x)`
+not driving rvalue-overload selection. Both functions reduce to a
+single `static_cast<...&&>(t)` — CB-9 confirms the cast itself is fine
+— but the function call wrapping them loses the xvalue category.
+
+Empirical: `std::move(42)` mis-routes to `f(int&)` even though the
+argument is already an rvalue, confirming the loss happens at the
+return of `std::move` rather than at any earlier step.
+
+A second symptom appears when `std::forward<T>(x)` is called from
+inside another function template — the call fails to dispatch entirely
+("call target unresolved"). Likely the same xvalue-category lookup
+gap, here surfacing as no viable overload rather than wrong overload
+because both `forward` overloads' parameter type
+`remove_reference_t<T>&` / `remove_reference_t<T>&&` rely on the
+overload picker correctly modelling the post-call category.
+
+**Blocks (critical):**
+
+- `std::move(x)` → every move-vs-copy overload pick
+- `std::forward<T>(x)` → every perfect-forwarding decision
+- `std::get<I>(pair&&)` chains — the `T&&` return propagates to
+  whatever consumes the call result
+- Any custom `move`-equivalent / xvalue-producing template helper
+  (the most common pattern in modern C++ libraries).
+
 ---
 
 ## Severity grouping
 
 **Critical (blocks majority of std):**
-- CB-7 — explicit template args on free function templates
-- CB-8 — perfect-forwarding via `static_cast<T&&>`
+- CB-7 ✅ landed
+- CB-8 ✅ landed
+- CB-10 — template function returning `T&&` doesn't drive xvalue category → `std::move` / `std::forward` mis-route every overload pick
 
 **High (blocks specific large surfaces):**
 - CB-1 — `T()` value-init for primitives → all `length`-style char_traits, default-fill containers
 - CB-3 — static-method on specialisation via `#include` → direct user-side `Traits::*` access
 - CB-4 + CB-5 + CB-6 — bit-width of `T` inside template → all of `<bit>`
-- CB-9 — `static_cast<T&&>(lvalue)` overload picking → every `std::move`-driven dispatch
+- CB-9 ✅ landed
 
 **Medium (idiomatic test-side, workaround via local var possible):**
 - CB-2 — C-style cast around member call
@@ -342,11 +407,11 @@ int main() {
 |--------|-----------|
 | `<string_view>` | CB-1 (Traits::length body), CB-3 (direct Traits use) — see [string_view.md](string_view.md) |
 | `<bit>` | CB-4 + CB-5 + CB-6 (cannot express bit width of T) — see [bit.md](bit.md) |
-| `<utility>` | CB-7 ✅ landed (4 of 5 `get<I>`/`get<T>` tests now pass), CB-9 (rvalue overloads), CB-8 (`make_pair` value loss) — see [utility.md](utility.md) |
-| `<memory>` (smart pointers) | CB-7 (`make_unique<T>`, `make_shared<T>`), CB-8 (emplace, in_place) |
-| `<vector>::emplace_back` / `<vector>::push_back(T&&)` | CB-8 |
-| `<tuple>`, `<variant>`, `<array>` | CB-7 (`get<I>`) |
+| `<utility>` | CB-7 ✅, CB-8 ✅, CB-9 ✅; CB-10 still blocks `std::move` / `std::forward` based dispatch tests — see [utility.md](utility.md) |
+| `<memory>` (smart pointers) | CB-7 ✅; CB-10 blocks emplace / forward chains |
+| `<vector>::emplace_back` / `<vector>::push_back(T&&)` | CB-10 (move-overload pick after `std::move`) |
+| `<tuple>`, `<variant>`, `<array>` | CB-7 ✅ (`get<I>`) |
 
-Resolving **CB-7 + CB-8** alone would unblock the largest fraction of
-the std surface. After those, CB-1 unlocks `<string_view>`. CB-4/5/6
-together unlock `<bit>`. CB-3 unlocks direct `char_traits` testing.
+After CB-10, the remaining work is CB-1 (unlocks `<string_view>`),
+CB-4/5/6 (unlocks `<bit>`), CB-3 (direct `char_traits` testing), CB-2
+(idiomatic cast-around-member-call test shapes).

@@ -1,0 +1,53 @@
+// CB-1 — value-initialisation of a builtin scalar through a
+// `using` / `typedef` alias.
+//
+// Before the fix, `char_type()` (with `using char_type = char;` in
+// scope) lowered as `CallExpr(NameRef char_type, ArgList())`. The
+// NameRef-callee branch in `lower_call_expr` couldn't find a
+// Function target for `char_type` and fell through to "call target
+// unresolved" — the alias-routed functional-cast / value-init shape
+// never reached the `BuiltinType()` value-init handler that already
+// existed for the direct form `int()`.
+//
+// Fix adds a fallback inside the NameRef-callee branch's `!target`
+// arm: when `lower_type(callee)` resolves to a builtin scalar (Int /
+// Float / Bool), route through the same value-init (0 / 0.0 /
+// false) and one-arg functional-cast logic that the existing
+// BuiltinType branch uses. Aliases at any scope — local `using`,
+// namespace-scope `using` / `typedef`, even qualified-name forms —
+// are covered uniformly because `lower_type`'s alias chase already
+// peels them.
+//
+// Coverage:
+//   * local `using` alias → `char()` value-init,
+//   * qualified-name alias (`n::size_type()`),
+//   * one-arg functional cast (`char_type('Z')`),
+//   * bool / double alias targets.
+
+namespace n {
+    using size_type = unsigned;
+}
+
+int main() {
+    using char_type = char;
+    char_type c = char_type();
+    if (c != 0) return 1;
+
+    char_type d = char_type('Z');
+    if (d != 'Z') return 2;
+
+    n::size_type s = n::size_type();
+    if (s != 0) return 3;
+
+    n::size_type t = n::size_type(42);
+    if (t != 42) return 4;
+
+    using flag_t = bool;
+    flag_t f = flag_t();
+    if (f != false) return 5;
+
+    using fp_t = double;
+    fp_t fp = fp_t();
+    if (fp != 0.0) return 6;
+    return 0;
+}

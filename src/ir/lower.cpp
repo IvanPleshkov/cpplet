@@ -7011,6 +7011,77 @@ private:
                         }
                     }
                 }
+                // Value-init / functional-cast through a NameRef /
+                // QualifiedName that alias-chases to a builtin
+                // scalar: `using char_type = char; char_type()` per
+                // [dcl.init]/8 — the alias-routed form lands here
+                // because lookup found no Function target. The
+                // BuiltinType functional-cast branch below already
+                // handles `int()` directly; build a fresh callee
+                // node so it fires here too. Without this the alias
+                // path silently lands at "call target unresolved".
+                if ((callee.kind == NodeKind::NameRef
+                      || callee.kind == NodeKind::QualifiedName)
+                    && n.children.size() >= 2
+                    && n.children[1]
+                    && n.children[1]->kind == NodeKind::ArgList) {
+                    TypePtr alias_t = lower_type(callee);
+                    if (alias_t
+                        && (alias_t->kind == TypeKind::Int
+                             || alias_t->kind == TypeKind::Float
+                             || alias_t->kind == TypeKind::Bool)) {
+                        const Node& args = *n.children[1];
+                        if (args.children.empty()) {
+                            // Value-init: zero of target type.
+                            if (alias_t->kind == TypeKind::Float) {
+                                auto z = make_node(IrKind::FloatConst, n);
+                                z->float_value = 0.0;
+                                z->type = alias_t;
+                                return z;
+                            }
+                            if (alias_t->kind == TypeKind::Bool) {
+                                auto z = make_node(IrKind::BoolConst, n);
+                                z->bool_value = false;
+                                z->type = alias_t;
+                                return z;
+                            }
+                            auto z = make_node(IrKind::IntConst, n);
+                            z->int_value = 0;
+                            z->type = alias_t;
+                            return z;
+                        }
+                        if (args.children.size() == 1
+                            && args.children[0]) {
+                            IrNodePtr inner = to_rvalue(
+                                lower_expr(*args.children[0]));
+                            if (!inner) {
+                                return placeholder(n,
+                                    "functional-cast operand didn't lower");
+                            }
+                            const bool target_is_fp =
+                                alias_t->kind == TypeKind::Float;
+                            const bool target_is_int =
+                                alias_t->kind == TypeKind::Int
+                                || alias_t->kind == TypeKind::Bool;
+                            const bool inner_is_fp =
+                                inner->type
+                                && inner->type->kind == TypeKind::Float;
+                            const bool inner_is_int =
+                                inner->type
+                                && (inner->type->kind == TypeKind::Int
+                                     || inner->type->kind == TypeKind::Bool);
+                            if ((target_is_fp && inner_is_int)
+                                || (target_is_int && inner_is_fp)) {
+                                auto cv = make_node(IrKind::Convert, n);
+                                cv->type = alias_t;
+                                cv->children.push_back(std::move(inner));
+                                return cv;
+                            }
+                            inner->type = alias_t;
+                            return inner;
+                        }
+                    }
+                }
                 return placeholder(n, "call target unresolved");
             }
             // Callable-object dispatch via NameRef-pinned method: the
