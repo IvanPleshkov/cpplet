@@ -24,6 +24,8 @@ below carries one of these states.
 | Test | Exercises |
 |------|-----------|
 | [`tests/std/memory/allocator_traits_basic.in`](../../tests/std/memory/allocator_traits_basic.in) | Direct `std::allocator_traits<std::allocator<int>>::allocate(a, n)` / `allocate(a, n, hint)` / `deallocate(a, p, n)` end-to-end |
+| [`tests/std/memory/allocator_concepts.in`](../../tests/std/memory/allocator_concepts.in) | Member-detection concepts: positive `__has_allocate_at_least` plus negatives `__has_allocate_hint` / `__has_max_size` / `__has_socc`. Includes `<iostream>` on purpose to drag `<memory_resource>` in and pin the receiver-class resolver + arity-check |
+| [`tests/std/memory/destroy_nontrivial.in`](../../tests/std/memory/destroy_nontrivial.in) | `allocator_traits<…>::destroy(a, p)` routes through `p->~T()` and observes the side effect on a non-trivial dtor; trivial-T destroy stays a no-op |
 | [`tests/std/vector/basic_il_ctor.in`](../../tests/std/vector/basic_il_ctor.in) | `allocator<int>::allocate / deallocate`, `allocator_traits<allocator<int>>::allocate / construct / destroy / deallocate` via `std::vector<int>` |
 
 ### `std::allocator<T>` ([allocator])
@@ -55,7 +57,7 @@ below carries one of these states.
 | ✅ | `max_size(a)` | If `Alloc::max_size()` exists, forwards; else `numeric_limits<size_type>::max() / sizeof(value_type)`. Via `__has_max_size` |
 | ✅ | `select_on_container_copy_construction(a)` | If `Alloc::select_on_container_copy_construction()` exists, forwards; else returns copy of `a`. Via `__has_socc` |
 | 🟡 | `construct(a, p, args...)` | Now `template<class T, class Arg>` matching the standard's shape for the single-`Arg` case (vector's IL ctor exercises). Uses `*p = arg` instead of placement-new (cpplet's `allocate` returns cells already valid as T, so assignment is observable-equivalent for the test path). Full multi-`Args` perfect-forwarding lands once perfect-forwarding through member-template params stabilises |
-| 🟡 | `destroy(a, p)` | Now `template<class T>` matching the standard. Body gates the actual `p->~T()` call on `__is_trivially_destructible(T)` — trivial Ts skip cleanly, non-trivial Ts hit a `(void)p` placeholder (the standard's pseudo-destructor lowering isn't wired into cpplet's IR yet, so the dtor call would land as "unsupported statement kind"). Once that lowering lands, drop the gate. For `delete[]` on the eventual deallocate the runtime still walks per-cell dtors, so non-trivial-T destruction isn't fully skipped — just not pinpointed through traits::destroy |
+| ✅ | `destroy(a, p)` | `template<class T>` body is one line: `p->~T()`. Pseudo-destructor lowering through the parser → resolver → IR pipeline. Non-trivial Ts have their dtor pinpointed via traits; trivial Ts compile to a void no-op |
 
 ### `std::allocation_result<Pointer, SizeType = size_t>`
 
@@ -70,7 +72,6 @@ below carries one of these states.
 | State | Gap | Impact | Fix path |
 |:-----:|-----|--------|----------|
 | 🟡 | `construct` template covers single-`Arg` only, uses assignment instead of placement-new | Multi-`Args` calls aren't supported (compile error at the call site); non-trivial Ts where the ctor differs from `operator=` see assignment semantics rather than construction | Perfect-forwarding through `Args&&...` member-template params + placement-new IR lowering once cpplet's IR models raw uninitialised cells |
-| 🟡 | `destroy` template gates the dtor call on `__is_trivially_destructible(T)` | Trivial Ts: no observable difference. Non-trivial Ts: the per-element dtor at destroy time is skipped — `delete[]` inside the allocator still walks the per-cell dtors, so destruction happens once, but it's not pinpointed via traits::destroy as the standard requires | Pseudo-destructor `p->~T()` lowering in cpplet's IR — currently lands as "unsupported statement kind" at AST→IR time, so the body has to dodge it via the trivial-T gate |
 | ❌ | `rebind_alloc<T>` / `rebind_traits<T>` removed | Node-based containers (`list`, `map`, `set`) can't allocate node types — they need `rebind_alloc<Node>` | Parser still chokes on `typename Alloc::template rebind<T>::other`. Either fix the qualifier shape or detect on `Alloc<T, Args...>` via template-template parameters |
 
 ### Other `<memory>` surface still stubbed
@@ -106,7 +107,7 @@ cpplet gates C++26-only changes on the `CPPLET26` macro (set by `-std=c++26`, de
 |:-----:|---------|-----------------|
 | ✅ | ~~Member-template lookup through qualified-name calls~~ — landed | Template `construct` / `destroy` member-template forms now route through `pick_best` + `instantiate_on_demand` via the extended `callee_path` + the `ThisExpr` `infer_type` case + the `_alloc`-style field-lookup multi-decl tie-break |
 | 🚧 | Parser folds `typename Alloc::template rebind<U>::other` | Restore `rebind_alloc` / `rebind_traits` |
-| 🚧 | `p->~T()` IR lowering | Drop the `__is_trivially_destructible(T)` gate in `destroy` so non-trivial Ts get their dtor pinpointed through traits |
+| ✅ | ~~`p->~T()` IR lowering~~ — landed | Parser folds `[Expr, ->|., ~, NameRef]` and marks the resulting `MemberAccess` with `is_destructor_name`; resolver dispatches it to the receiver class's DtorDef (ignoring the substituted method-slot, which may be a BuiltinType after `T = int`); IR lowerer either calls the dtor or emits a void no-op for trivial Ts. `allocator_traits::destroy(a, p)` is now a one-line `p->~T()` without the trivial-T gate. Pinned by [`tests/std/memory/destroy_nontrivial.in`](../../tests/std/memory/destroy_nontrivial.in) |
 | 🚧 | Inline `if constexpr (requires { … })` folds to constant | Drop the named-concept layer between `if constexpr` and the predicate |
 | ✅ | ~~`requires { a.X(args...); }` arity-checks the call (not just name)~~ — landed | `well_formed` now matches the `recv.method(args)` shape, resolves the receiver class, and verifies the call's arg count fits at least one overload's `[pc_min, pc]` (or any count for a variadic). `__has_allocate_hint<allocator<int>>` now evaluates FALSE, so the 3-arg `allocate(a, n, hint)` dispatch actually routes through the fallback that discards `hint` |
 | ✅ | ~~`requires { a.X(...); }` does member-lookup on `decltype(a)` rather than global name lookup on `X`~~ — landed | The receiver-class resolver now chases through `QualifiedName(NS, TemplateId(Name, …))` shapes and forward-decl→definition redeclarations via `canonical_class_decl` + `resolve_class_decl_for_concept` in [`src/semantics/constraint.cpp`](../../src/semantics/constraint.cpp). `__has_socc` / `__has_max_size<allocator<int>>` stay FALSE even when `<memory_resource>` is in the TU |

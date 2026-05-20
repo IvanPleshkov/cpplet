@@ -580,6 +580,14 @@ struct Node {
     // member). Used by the `__is_abstract(T)` intrinsic to identify
     // classes that contain at least one pure-virtual member.
     bool is_pure_virtual = false;
+    // Set on the trailing `NameRef` child of a `MemberAccess` whose
+    // source spelled an explicit destructor call: `p->~T()`. The
+    // NameRef's `text` still holds the bare class name (`"T"`) —
+    // this flag is what tells the IR lowerer to emit a direct
+    // destructor invocation rather than reading `T` as a member
+    // name. Mirrors how `Capture::is_pack` marks by-reference
+    // captures without needing a separate AST kind.
+    bool is_destructor_name = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

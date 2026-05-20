@@ -123,6 +123,7 @@ NodePtr walk(const Node& subtree,
     out->float_value = subtree.float_value;
     out->is_dependent = subtree.is_dependent;
     out->is_pack = subtree.is_pack;
+    out->is_destructor_name = subtree.is_destructor_name;
     // Phase-1 binding for stable lookups — propagate `resolved_decl`
     // when the original binding is to a Type / Namespace / Concept /
     // TypeAlias / Enumerator declaration. Variables, functions, and

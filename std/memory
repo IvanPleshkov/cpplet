@@ -313,21 +313,10 @@ struct allocator_traits {
     // Standard wording ([allocator.traits.members]/6):
     //   `template<class T> static constexpr void destroy(Alloc&, T* p);`
     // — calls `p->~T()` (or `Alloc::destroy(p)` if Alloc provides it).
-    //
-    // cpplet V1: gate the pseudo-destructor call on
-    // `__is_trivially_destructible(T)`. For trivial Ts the dtor is
-    // a no-op anyway; for non-trivial Ts the `p->~T()` lowering
-    // isn't yet wired into the parser/IR (the statement form
-    // currently lands as an unsupported-statement-kind), so we
-    // leave the cell alone and rely on the surrounding
-    // `deallocate` to clean up. Once IR-level pseudo-destructor
-    // lowering lands, drop the gate.
     template<class T>
     static constexpr void destroy(Alloc& a, T* p) {
         (void)a;
-        if constexpr (!__is_trivially_destructible(T)) {
-            p->~T();
-        }
+        p->~T();
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/max_size
     //

@@ -172,10 +172,25 @@ const Node* explicit_template_args_of(const Node& callee) {
 // Count actual `ParamDecl`s in a function declaration. The
 // declaration's AST shape for FuncDef / FuncDecl is
 // `(ReturnType, Name, ParamList, …)`, so the third child holds the
-// param list.
+// param list. Destructors and constructors carry different shapes
+// — dtors `(NameRef, [Block]?)` are always 0-param, ctors
+// `(NameRef, ParamList, …)` keep their ParamList in slot 1.
 int param_count(const Declaration& decl) {
     if (!decl.ast_node) return -1;
     const Node& d = *decl.ast_node;
+    if (d.kind == NodeKind::DtorDef || d.kind == NodeKind::DtorDecl) {
+        return 0;
+    }
+    if (d.kind == NodeKind::CtorDef || d.kind == NodeKind::CtorDecl) {
+        if (d.children.size() < 2) return -1;
+        const Node& pl = *d.children[1];
+        if (pl.kind != NodeKind::ParamList) return -1;
+        int count = 0;
+        for (const auto& c : pl.children) {
+            if (c->kind == NodeKind::ParamDecl) ++count;
+        }
+        return count;
+    }
     if (d.kind != NodeKind::FuncDef && d.kind != NodeKind::FuncDecl) return -1;
     if (d.children.size() < 3) return -1;
     const Node& pl = *d.children[2];
@@ -197,6 +212,24 @@ int param_count(const Declaration& decl) {
 int param_count_min(const Declaration& decl) {
     if (!decl.ast_node) return -1;
     const Node& d = *decl.ast_node;
+    if (d.kind == NodeKind::DtorDef || d.kind == NodeKind::DtorDecl) {
+        return 0;
+    }
+    if (d.kind == NodeKind::CtorDef || d.kind == NodeKind::CtorDecl) {
+        if (d.children.size() < 2) return -1;
+        const Node& pl_ctor = *d.children[1];
+        if (pl_ctor.kind != NodeKind::ParamList) return -1;
+        std::vector<const Node*> ctor_params;
+        for (const auto& c : pl_ctor.children) {
+            if (c->kind == NodeKind::ParamDecl) ctor_params.push_back(c.get());
+        }
+        int ctor_defaults = 0;
+        for (auto it = ctor_params.rbegin(); it != ctor_params.rend(); ++it) {
+            if ((*it)->children.size() >= 3) ++ctor_defaults;
+            else break;
+        }
+        return static_cast<int>(ctor_params.size()) - ctor_defaults;
+    }
     if (d.kind != NodeKind::FuncDef && d.kind != NodeKind::FuncDecl) return -1;
     if (d.children.size() < 3) return -1;
     const Node& pl = *d.children[2];
@@ -1630,7 +1663,12 @@ void resolve_member_call(SymbolTable& st,
     if (member_access.kind != NodeKind::MemberAccess) return;
     if (member_access.children.size() != 2) return;
     Node& method = *member_access.children[1];
-    if (method.kind != NodeKind::NameRef) return;
+    const bool is_dtor_call = member_access.is_destructor_name;
+    // For a regular member call the method slot must be a name;
+    // a pseudo-destructor call `p->~T()` may carry a substituted
+    // type-shape (BuiltinType for `T = int`, etc.) — we still
+    // resolve through the receiver type.
+    if (!is_dtor_call && method.kind != NodeKind::NameRef) return;
 
     NodePtr recv_type = infer_type(*member_access.children[0], st, scope);
     if (!recv_type) return;
@@ -1639,7 +1677,12 @@ void resolve_member_call(SymbolTable& st,
     const Node& base = (member_access.punct_id == PunctuatorId::Arrow)
                         ? strip_pointer(*recv_type)
                         : *recv_type;
-    if (base.kind != NodeKind::NameRef) return;
+    if (base.kind != NodeKind::NameRef) {
+        // Trivially-typed pseudo-destructor (`p->~int()` after
+        // substitution). No class scope to walk; leave
+        // `resolved_decl` null and let the lowerer emit a no-op.
+        return;
+    }
 
     LookupRequest class_req;
     class_req.path = {base.text};
@@ -1652,13 +1695,37 @@ void resolve_member_call(SymbolTable& st,
     if (class_d->kind != DeclKind::Type) return;
     if (!class_d->introduced_scope) return;
 
-    const auto* hit = class_d->introduced_scope->find_direct(method.text);
+    // For a pseudo-destructor call, the receiver-class name is what
+    // the dtor and ctor share — same `by_name` bucket. Use the
+    // class name itself when the marker is set; otherwise the
+    // method NameRef's text.
+    std::string_view lookup_name = is_dtor_call
+        ? base.text
+        : method.text;
+    const auto* hit = class_d->introduced_scope->find_direct(lookup_name);
     if (!hit || hit->empty()) return;
     std::vector<const Declaration*> member_fns;
     std::unordered_set<const Node*> seen;
     for (const Declaration* d : *hit) {
         if (d->kind != DeclKind::Function) continue;
         if (d->ast_node && !seen.insert(d->ast_node).second) continue;
+        // Pseudo-destructor call `p->~T()` — keep only DtorDef /
+        // DtorDecl candidates. Both ctors and dtors register under
+        // the bare class name in the class's introduced_scope and
+        // are disambiguated by `ast_node->kind`. Without the filter,
+        // `pick_best` sees a 0-arg default-ctor candidate alongside
+        // the dtor and rejects the call as ambiguous.
+        if (is_dtor_call) {
+            if (!d->ast_node) continue;
+            const NodeKind k = d->ast_node->kind;
+            if (k != NodeKind::DtorDef && k != NodeKind::DtorDecl) continue;
+        } else if (d->ast_node) {
+            // Symmetric guard: an explicit member-call by class name
+            // (no `~`) means a ctor call shape, which isn't legal on
+            // an existing object — but it can't pick the dtor either.
+            const NodeKind k = d->ast_node->kind;
+            if (k == NodeKind::DtorDef || k == NodeKind::DtorDecl) continue;
+        }
         member_fns.push_back(d);
     }
     if (member_fns.empty()) return;

@@ -23,6 +23,27 @@ public:
         if (!op || op->kind != NodeKind::TokenPunct) return {};
         if (op->punct_id != PunctuatorId::Dot
             && op->punct_id != PunctuatorId::Arrow) return {};
+        // Pseudo-destructor / explicit-destructor-call shape:
+        // `recv.~Name` or `recv->~Name`. The `~` arrives as a
+        // standalone TokenPunct(Tilde) followed by the class NameRef
+        // — fold the two-token suffix into a single NameRef whose
+        // text is "~Name" so the downstream resolver / IR lowerer
+        // can recognise it as a dtor-name. cpplet's
+        // `std::allocator_traits<…>::destroy` emits exactly this
+        // shape; without the fold, MemberAccess gives up and the
+        // bare `~` parses as a unary-not on a functional cast.
+        bool pseudo_dtor = false;
+        std::size_t member_off = 2;
+        if (member && member->kind == NodeKind::TokenPunct
+            && member->punct_id == PunctuatorId::Tilde) {
+            const Node* name = peek(p, i, 3);
+            if (name && name->kind == NodeKind::NameRef
+                && !name->text.empty()) {
+                pseudo_dtor = true;
+                member = name;
+                member_off = 3;
+            }
+        }
         if (!member || member->kind != NodeKind::NameRef) return {};
         // Guard against eating a function-call argument tail.
         // For chains like `a.foo(5).bar()`, after `(5)` has folded to
@@ -55,6 +76,24 @@ public:
         auto rep = fresh(NodeKind::MemberAccess, *obj, *member);
         rep->punct_id = op->punct_id;
         rep->children.push_back(std::move(p.children[i]));
+        if (pseudo_dtor) {
+            // Mark the MemberAccess itself as a destructor-call —
+            // when the trailing class-name later substitutes (e.g.
+            // `~T()` with `T = int`) the method slot becomes a
+            // BuiltinType, but the dtor-call shape still holds. The
+            // resolver / lowerer read this flag from the parent.
+            // The leading `~` token is consumed alongside the class
+            // NameRef — the member-off check above guarantees
+            // `member_off == 3`.
+            const std::size_t tilde_idx = index_alive_offset(p, i, 2);
+            const std::size_t name_idx = index_alive_offset(p, i, 3);
+            Node& name_node = *p.children[name_idx];
+            name_node.start_loc = p.children[tilde_idx]->start_loc;
+            name_node.is_destructor_name = true;
+            rep->is_destructor_name = true;
+            rep->children.push_back(std::move(p.children[name_idx]));
+            return {name_idx + 1 - i, std::move(rep)};
+        }
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
         return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }

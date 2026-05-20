@@ -6033,7 +6033,19 @@ private:
             }
             const Node& obj_ast = *callee.children[0];
             const Node& method_ast = *callee.children[1];
-            if (method_ast.kind != NodeKind::NameRef) {
+            const bool is_dtor_call = callee.is_destructor_name;
+            // Pseudo-destructor call on a non-class receiver
+            // (`p->~int()` after `T = int` substitution) — no
+            // class scope exists, no dtor to invoke, the call is a
+            // no-op per [expr.call]/5. Materialise an `IntConst(0)`
+            // typed `void`; ExprStmt wrappers discard the value.
+            if (is_dtor_call && !method_ast.resolved_decl) {
+                auto noop = make_node(IrKind::IntConst, n);
+                noop->int_value = 0;
+                noop->type = module_->types.void_t();
+                return noop;
+            }
+            if (!is_dtor_call && method_ast.kind != NodeKind::NameRef) {
                 return placeholder(n, "member-call method not NameRef");
             }
             // `il.size()` / `il.begin()` / `il.end()` against a constexpr

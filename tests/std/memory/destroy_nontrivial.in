@@ -1,0 +1,33 @@
+// Regression: `allocator_traits<A>::destroy(a, p)` now calls
+// `p->~T()` for real on non-trivial Ts. Earlier cpplet builds
+// gated the call on `__is_trivially_destructible(T)` because
+// the pseudo-destructor lowering wasn't wired through the
+// parser / resolver / IR. With pseudo-destructors lowered,
+// the dtor's side-effect (decrementing `live`) is observable.
+
+#include <iostream>
+#include <memory>
+
+struct Counted {
+    int* counter;
+    ~Counted() { --*counter; }
+};
+
+int main() {
+    int live = 2;
+    Counted c1{&live};
+    Counted c2{&live};
+    std::allocator<Counted> a;
+    std::allocator_traits<std::allocator<Counted>>::destroy(a, &c1);
+    std::cout << "after first destroy: live=" << live << "\n";
+    std::allocator_traits<std::allocator<Counted>>::destroy(a, &c2);
+    std::cout << "after second destroy: live=" << live << "\n";
+
+    // Trivial-T path is a documented no-op in the standard
+    // and stays a no-op here (no class dtor to invoke).
+    int x = 99;
+    std::allocator<int> ai;
+    std::allocator_traits<std::allocator<int>>::destroy(ai, &x);
+    std::cout << "trivial-T noop: x=" << x << "\n";
+    return 0;
+}

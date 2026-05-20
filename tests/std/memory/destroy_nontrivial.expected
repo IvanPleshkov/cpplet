@@ -1,0 +1,4 @@
+after first destroy: live=1
+after second destroy: live=0
+trivial-T noop: x=99
+0
