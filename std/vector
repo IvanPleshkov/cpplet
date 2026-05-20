@@ -269,7 +269,15 @@ vector(from_range_t, R&&, Allocator = Allocator()) -> vector<typename R::value_t
 
 // https://en.cppreference.com/w/cpp/container/vector/operator_cmp
 template<class T, class Allocator>
-constexpr bool operator==(const vector<T, Allocator>& x, const vector<T, Allocator>& y) { throw 0; }
+constexpr bool operator==(const vector<T, Allocator>& x, const vector<T, Allocator>& y) {
+    if (x.size() != y.size()) return false;
+    const T* xp = x.data();
+    const T* yp = y.data();
+    for (typename vector<T, Allocator>::size_type i = 0; i < x.size(); ++i) {
+        if (!(xp[i] == yp[i])) return false;
+    }
+    return true;
+}
 template<class T, class Allocator>
 constexpr auto operator<=>(const vector<T, Allocator>& x, const vector<T, Allocator>& y) { throw 0; }
 template<class T, class Allocator>

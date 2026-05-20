@@ -9,13 +9,12 @@ the bound `Allocator` (not bare `new T[N]`) per [vector.cons]. The
 default allocator hits `new T[N]` / `delete[]` under the hood; a
 custom Allocator is observed through the standard hooks.
 
-**One compiler-side correctness blocker remains** (see [Known
-gaps](#known-gaps) #1 below): `==` / `<=>` on class types doesn't
-route through user-defined operators. Class-typed VarDecl copy /
-move dispatch landed — see the copy-move ctor row in [What works](#what-works-test-backed).
-The remaining blocker affects every class in the codebase, not just
-vector — it's listed here because vector is the natural surface
-where it surfaces first.
+All two compiler-side correctness blockers have landed: class-typed
+VarDecl now dispatches the copy / move ctor (see the copy-move ctor
+row in [What works](#what-works-test-backed)), and `operator==` on
+class types now dispatches the user-defined free-function template
+(see the equality row). `operator<=>` body and `operator!=`
+auto-derivation from `==` remain — see [Known gaps](#known-gaps).
 
 ## What works (test-backed)
 
@@ -27,6 +26,7 @@ where it surfaces first.
 | [`tests/std/vector/pop_back_clear.in`](../../tests/std/vector/pop_back_clear.in) | `pop_back` (size−1, traits-driven destroy), `clear` (mass destroy, capacity preserved), buffer reuse after clear |
 | [`tests/std/vector/reserve.in`](../../tests/std/vector/reserve.in) | `reserve(n)` widens capacity, push_backs within the reserved range don't reallocate (verified by `data()` pointer stability), shrinking reserve is a no-op |
 | [`tests/std/vector/copy_move_ctor.in`](../../tests/std/vector/copy_move_ctor.in) | Copy ctor (deep-copy through `allocator_traits::allocate` + per-element `construct`) and move ctor (storage transfer, source nulled). End-to-end through the type-aware `pick_constructor` (copy vs move arg disambiguation via lvalue / rvalue-ref param + arg's IR ref type tag) |
+| [`tests/std/vector/equality.in`](../../tests/std/vector/equality.in) | `operator==(const vector<T,A>&, const vector<T,A>&)` template instantiated via ADL on the receiver type's namespace + size+element compare. End-to-end through the extended `conversion_rank` (TemplateId head-spelling-agnostic) and the `infer_type` MemberAccess ref-peel (fields read via class references no longer return null type, so the picker can rank them against builtin operators correctly) |
 
 Real (non-`throw 0;`) bodies in the header:
 
@@ -39,6 +39,7 @@ Real (non-`throw 0;`) bodies in the header:
 - `push_back(const T&)`, `pop_back()`, `clear()`, `reserve(n)` — all routed through the private `_grow_storage(new_cap)` helper for the migration path.
 - `vector(const vector& x)` — copy ctor: `select_on_container_copy_construction` on the allocator, fresh allocation via `allocate(_alloc, n)`, per-element `construct` from `x._data`. Deep-copy semantics.
 - `vector(vector&& x) noexcept` — move ctor: transfer `_data` / `_size` / `_cap` / `_alloc` and null `x`. Constant-time, no allocation.
+- `operator==(const vector<T,A>&, const vector<T,A>&)` — size compare + per-element `==` walk via `data()`. Free-function template, picked via ADL on the receiver type's enclosing namespace.
 
 ## Known gaps
 
@@ -48,7 +49,7 @@ lowerer needs to land these first):
 | Gap | Compiler blocker |
 |-----|------------------|
 | ✅ ~~Copy / move ctor dispatch~~ — landed | Three compiler-side fixes: (1) `pick_constructor` is now type-aware — when multiple ctors match by arity, each candidate's param types are scored against the lowered arg types, so `H b(a)` with both `H(int)` and `H(const H&)` ctors picks the copy ctor. (2) `build_class_ctor_call_block` uses `bind_ref` for Reference-typed params, mirroring `lower_call_args` — copy ctor's `const T&` param receives a `Value*` instead of a struct value. (3) NamedCast lowering for Reference target types (`static_cast<T&&>(lvalue)`) routes through `bind_ref` so the result carries an honest `Value*` payload — required for move-ctor dispatch on xvalues. Pinned by [`tests/std/vector/copy_move_ctor.in`](../../tests/std/vector/copy_move_ctor.in). Caveat: the class-template self-reference param type (`const vector&` inside `vector<T, Allocator>`) lowers to `Reference(nullptr)` because cpplet's substitution doesn't yet expand the injected class name — std/vector writes the full `vector<T, Allocator>` instead. |
-| 🔥 **`operator==` / `operator<=>` for class types** | `a == b` for two `vector<int>` instances lowers to `(BinaryOp Eq (LValueToRValue (VarRef a)) (LValueToRValue (VarRef b)))` — raw struct equality, never the user-defined free-function `operator==` template. Currently returns `true` for any two same-shape structs (the equality body's `throw 0;` is unreachable). Same family of fix as #1: at lowering time, when both operands are class-typed, look up a viable `operator==` / `operator<=>` overload and dispatch. |
+| ✅ ~~`operator==` for class types~~ — landed | Two compiler-side fixes: (1) `infer_type` for `MemberAccess` now peels one `ReferenceType` / `QualifiedType` layer on the receiver, so `p.x` where `p` is `const P&` returns the field's `int` type instead of null; the rank_args_vec "null = free pass" loophole that caused the user op== to be picked for plain `int == int` is closed. (2) `conversion_rank` extended to compare two `TemplateId` nodes by their resolved class Declaration + arg list, even when their head spellings differ (qualified vs unqualified post-substitution). Pinned by [`tests/std/vector/equality.in`](../../tests/std/vector/equality.in). Remaining gap: `operator<=>` body is still `throw 0;` (needs a real comparison-result-returning impl) and `operator!=` isn't auto-derived from `==` per C++20 [over.match.oper]/9. |
 | `push_back(T&&)` rvalue overload | Resolver sees two `push_back` overloads at the same class scope and rejects member lookup as "ambiguous member — multiple subobjects" (mis-applied diagnostic). Single `const T&` covers both call sites for V1; restoring the `&&` overload needs the receiver-class lookup to collapse same-name-different-signature methods into one overload set before the subobject-ambiguity guard fires. |
 | `at(n)` const + non-const overloads | Same "multiple subobjects" trap as `push_back(T&&)` if both overloads coexist. cpplet currently keeps only one of each accessor for this reason. |
 | `emplace_back<Args...>(args...)` | Surfaces as `tree-interp: placeholder hit: method not found` at the call site. The variadic-template member function isn't materialised on `v.emplace_back(...)`. Same machinery as `allocator_traits<…>::construct<T, Args...>` (which works); needs to extend to method calls on `this`-receiver. |

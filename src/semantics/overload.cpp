@@ -925,6 +925,31 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             return kRankConversion;
         }
     }
+    // TemplateId comparison: `ns::Cls<Args>` arg vs `Cls<Args>` param.
+    // After param-side substitution the head spellings often differ
+    // (qualified on the arg side, unqualified on the param side), but
+    // both resolve to the same primary template Declaration and the
+    // arg lists structurally match. Without this branch ADL'd templated
+    // `operator==(const Cls<T>&, const Cls<T>&)` ranks Incompat against
+    // its own deduction site.
+    if (a.kind == NodeKind::TemplateId && p.kind == NodeKind::TemplateId
+        && a.children.size() >= 2 && p.children.size() >= 2) {
+        auto head_decl = [&](const Node& tid, const Scope* sc) -> const Declaration* {
+            const Node& head = *tid.children[0];
+            if (head.kind == NodeKind::NameRef
+                || head.kind == NodeKind::QualifiedName) {
+                return resolve_class_decl(head, st, sc);
+            }
+            return nullptr;
+        };
+        const Declaration* da = head_decl(a, scope);
+        const Declaration* dp = head_decl(p, param_scope ? param_scope : scope);
+        if (da && dp && da->ast_node && da->ast_node == dp->ast_node
+            && a.children[1] && p.children[1]
+            && types_equal(*a.children[1], *p.children[1])) {
+            return kRankCvAdjust;
+        }
+    }
     if (a.kind == NodeKind::PointerType && p.kind == NodeKind::PointerType
         && !a.children.empty() && !p.children.empty()) {
         // `T* → void*` per [conv.ptr]/2 is a standard pointer

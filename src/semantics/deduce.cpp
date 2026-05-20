@@ -653,6 +653,20 @@ NodePtr infer_type(const Node& expr,
                 && !base->children.empty()) {
                 base = base->children[0].get();
             }
+            // Peel one layer of ReferenceType / QualifiedType: a
+            // reference-typed receiver (`const P& p; p.x`) lands
+            // here with `recv = Reference(QualifiedType const NameRef P)`,
+            // but field lookup wants the underlying class name. The
+            // peel is conservative — single reference + single const
+            // wrapper — matching how `recv` is produced from
+            // VarDecl / ParamDecl type slots.
+            while (base
+                   && (base->kind == NodeKind::ReferenceType
+                       || base->kind == NodeKind::QualifiedType)) {
+                if (base->children.empty()) break;
+                base = base->children[0].get();
+            }
+            if (!base) return nullptr;
             if (base->kind != NodeKind::NameRef) return nullptr;
             LookupRequest req;
             req.path = {base->text};

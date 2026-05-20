@@ -1,0 +1,48 @@
+// `std::vector<int>` `operator==` end-to-end through the templated
+// free-function `operator==(const vector<T,A>&, const vector<T,A>&)`.
+//
+// Three compiler-side pieces converged:
+//
+//   * `deduce::infer_type` for `MemberAccess` now peels one layer of
+//     `ReferenceType` / `QualifiedType` on the receiver type. Without
+//     this, `p.x` where `p` is `const P&` returned null instead of
+//     the field type, and the overload picker treated null as a
+//     "free pass" — every candidate ranked Exact, and a same-name
+//     user `operator==(const P&, const P&)` was picked for plain
+//     `int == int` (the field-vs-field compare inside its own body).
+//
+//   * `conversion_rank` now compares two `TemplateId` nodes
+//     structurally (same primary class Declaration + same arg list)
+//     even when their head spellings differ — qualified
+//     `ns::Cls<Args>` on the arg side vs unqualified `Cls<Args>` on
+//     the param side post-substitution. Without this, ADL'd
+//     `operator==<T>(const Cls<T>&, const Cls<T>&)` ranked Incompat
+//     against its own deduction site and pick_best returned nothing.
+//
+//   * std/vector's `operator==` template now has a real body
+//     (size compare + per-element `==` via `data()`), replacing
+//     `throw 0;`.
+
+#include <vector>
+
+int main() {
+    std::vector<int> a;
+    std::vector<int> b;
+    if (!(a == b)) return 1;  // both empty: equal
+
+    a.push_back(1); a.push_back(2); a.push_back(3);
+    b.push_back(1); b.push_back(2); b.push_back(3);
+    if (!(a == b)) return 2;  // same contents: equal
+
+    b.push_back(4);
+    if (a == b) return 3;     // different sizes: not equal
+
+    a.push_back(99);
+    if (a == b) return 4;     // same size, different last element
+
+    a.pop_back();
+    a.push_back(4);
+    if (!(a == b)) return 5;  // restored equal
+
+    return 0;
+}
