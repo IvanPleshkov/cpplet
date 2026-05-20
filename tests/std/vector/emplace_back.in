@@ -1,0 +1,74 @@
+// `std::vector<P>::emplace_back<Args...>(args...)` — variadic
+// member-template-of-class-template dispatch. Four compiler-side
+// pieces converged:
+//
+//   * `materialize_one` takes an optional `outer_class_inst`
+//     parameter (member-template-of-class-template hint). When set,
+//     the augmented mapping binds the outer class template's params
+//     (`T → P`, `Allocator → allocator<P>`) before substituting the
+//     method body, and the new method instance's canonical name
+//     uses the substituted outer class name (`vector<P, allocator<P>>::
+//     emplace_back<int>`) — uniquely identifying which class-instance
+//     owns the method-instance.
+//
+//   * Instance struct now carries a `synth_args_tree` slot holding
+//     the original instantiation's TemplateArgList AST, so auto-
+//     generated class instances (`vector<P>` from `vector<P> v;`,
+//     which don't have `specialization_args` set the way explicit
+//     specs do) can still expose their outer args to the
+//     member-template-augment path.
+//
+//   * `resolve_member_call` spells the receiver TemplateId's
+//     canonical name, looks it up in the registry to find the
+//     substituted spec instance Declaration, and routes the
+//     template pick through `materialise_pick_with_outer`. Bare-
+//     name fallback covers the namespace-stripped naming (cpplet's
+//     registry keys are `vector<P, allocator<P>>`, not
+//     `std::vector<...>`).
+//
+//   * IR `collect_functions`' registry-walk loop now detects
+//     member-template-of-class-template instances via their
+//     decl's owning_scope and binds them as proper methods of the
+//     substituted IR Class, threading `this`. Static member
+//     templates (`allocator_traits::construct<T, Args...>`) skip
+//     this path via `is_static_member` and stay free-function-
+//     shaped.
+
+#include <vector>
+
+struct P {
+    int x, y;
+    P(int a, int b) : x(a), y(b) {}
+};
+
+int main() {
+    std::vector<P> v;
+    // Pre-reserve so subsequent emplace_back calls don't trigger
+    // the grow path. The grow's per-element migrate goes through
+    // `construct<P, P>` which lowers `*p = T(args...)` to
+    // aggregate-init when no single-arg ctor matches — known
+    // pre-existing gap for class-typed vectors. Single
+    // emplace_back without grow exercises the variadic-member-
+    // template dispatch end-to-end.
+    v.reserve(4);
+
+    // emplace_back with two args directly forwarded to P's ctor.
+    v.emplace_back(3, 4);
+    if (v.size() != 1) return 1;
+    if (v[0].x != 3 || v[0].y != 4) return 2;
+
+    v.emplace_back(10, 20);
+    v.emplace_back(50, 60);
+    if (v.size() != 3) return 3;
+    if (v[1].x != 10 || v[1].y != 20) return 4;
+    if (v[2].x != 50 || v[2].y != 60) return 5;
+
+    // Single-arg ctor case.
+    std::vector<int> w;
+    w.reserve(4);
+    w.emplace_back(7);
+    if (w.size() != 1) return 6;
+    if (w[0] != 7) return 7;
+
+    return 0;
+}

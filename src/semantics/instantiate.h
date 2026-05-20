@@ -48,6 +48,13 @@ struct Instance {
     // queue the same nested requests forever, growing the queue by a
     // constant per iteration.
     bool scan_done = false;
+    // Synthesised TemplateArgList from the instantiation mapping
+    // (`<P, allocator<P>>` for `vector<P, allocator<P>>`). Kept so
+    // downstream member-template instantiations under this class can
+    // recover the outer template's args without re-deducing them.
+    // Owned via the synth `Node` allocator inside SymbolTable; the
+    // arg children are themselves deep-copied from the mapping.
+    NodePtr synth_args_tree;
 };
 
 // Append-only store of all instantiated templates, keyed by canonical
@@ -133,6 +140,36 @@ Declaration* instantiate_on_demand(
     const Node& template_decl,
     const SubstitutionMap& mapping,
     const SubstitutionPackMap& pack_mapping,
+    SymbolTable& st,
+    InstanceRegistry& registry,
+    Diagnostics& diagnostics,
+    int depth = 1,
+    int max_depth = 1024);
+
+// Member-template-of-class-template overload: when the picked
+// template is a member function template of a class template
+// (`template<class... Args> emplace_back(...)` inside
+// `template<class T, class A> vector`), the caller may pass the
+// substituted outer class instance (`outer_class_inst =
+// vector<P, allocator<P>>::decl`) to:
+//   * augment `mapping` with the outer template's params bound to
+//     `outer_class_inst->specialization_args`,
+//   * use the outer instance's name + scope for the new method
+//     instance's canonical naming + registration, so the
+//     materialised method is owned by the substituted class
+//     instance (not by the primary template), and
+//   * downstream `collect_functions` can find the right IR class
+//     via `inst->decl->owning_scope`.
+//
+// `outer_class_inst` must be a class-template specialisation
+// Declaration (its `specialization_args` carries the outer args
+// to bind into the augmented mapping). Pass `nullptr` to fall
+// back to the primary's class scope (the original behaviour).
+Declaration* instantiate_on_demand(
+    const Node& template_decl,
+    const SubstitutionMap& mapping,
+    const SubstitutionPackMap& pack_mapping,
+    const Declaration* outer_class_inst,
     SymbolTable& st,
     InstanceRegistry& registry,
     Diagnostics& diagnostics,

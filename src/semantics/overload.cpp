@@ -1378,6 +1378,24 @@ const Declaration* materialise_pick(PickResult& pick,
     return nullptr;
 }
 
+const Declaration* materialise_pick_with_outer(
+    PickResult& pick,
+    const Declaration* outer_class_inst,
+    SymbolTable& st,
+    InstanceRegistry& registry,
+    Diagnostics& diagnostics) {
+    if (pick.concrete) return pick.concrete;
+    if (pick.template_decl && pick.template_decl->template_decl_node) {
+        return instantiate_on_demand(
+            *pick.template_decl->template_decl_node,
+            pick.template_mapping,
+            pick.template_pack_mapping,
+            outer_class_inst,
+            st, registry, diagnostics);
+    }
+    return nullptr;
+}
+
 // Filter out raw template Declarations from a candidate list. Used by
 // callsites that don't (yet) support member-function or UDL templates
 // — keeps pick_best in concrete-only mode for those paths.
@@ -2072,8 +2090,73 @@ void resolve_member_call(SymbolTable& st,
     // `this` in lower_call_expr.
     if (member_fns.empty()) return;
     PickResult pick = pick_best(member_fns, args_v, st, scope);
-    if (const Declaration* picked = materialise_pick(pick, st, registry,
-                                                       diagnostics)) {
+    // Member-template-of-class-template path: if the receiver is a
+    // class-template instance (`v.eb(3, 4)` where `v: V<int>`) and
+    // the picker landed on the inner method template, find the
+    // substituted spec instance Declaration for the receiver type
+    // and pass it through to `materialise_pick`. That lets the
+    // instantiator:
+    //   * augment the mapping with the outer template's params
+    //     (`T → int`) so field references in the body lower
+    //     correctly,
+    //   * use the substituted class name as canonical prefix
+    //     (`V<int>::eb<int, int>`, not `V::eb<int, int>`), so
+    //     downstream resolution unambiguously identifies the
+    //     owning class instance,
+    //   * register the new method instance in the substituted
+    //     class's scope so `collect_functions` can pick up
+    //     `owning_class` for the `this` parameter.
+    const Declaration* outer_class_inst = nullptr;
+    if (pick.template_decl && base.kind == NodeKind::TemplateId) {
+        // Spell the receiver type's canonical name and look it up
+        // in the registry. cpplet's canonical naming strips the
+        // namespace prefix (`vector<int, allocator<int>>`, not
+        // `std::vector<...>`), so we also try a bare-name fallback:
+        // peel any leading `ns::` prefix off the head NameRef when
+        // the qualified spelling misses.
+        std::string outer_canon;
+        spell_tid_canonical(base, outer_canon);
+        const Instance* spec = nullptr;
+        if (!outer_canon.empty()) {
+            spec = registry.find(outer_canon);
+        }
+        if (!spec && !base.children.empty() && base.children[0]
+            && base.children[0]->kind == NodeKind::QualifiedName
+            && !base.children[0]->children.empty()
+            && base.children[0]->children.back()) {
+            // Retry with just the leaf name as the TemplateId head.
+            // Synthesize a stack-local TemplateId(NameRef leaf, args)
+            // and spell that.
+            Node bare;
+            bare.kind = NodeKind::TemplateId;
+            Node leaf;
+            leaf.kind = NodeKind::NameRef;
+            leaf.text = base.children[0]->children.back()->text;
+            bare.children.push_back(NodePtr{}); // placeholder
+            // We can't move-from leaf into NodePtr easily here;
+            // build via a small helper.
+            auto leaf_ptr = std::make_unique<Node>();
+            leaf_ptr->kind = NodeKind::NameRef;
+            leaf_ptr->text = base.children[0]->children.back()->text;
+            bare.children[0] = std::move(leaf_ptr);
+            if (base.children.size() >= 2 && base.children[1]) {
+                bare.children.push_back(deep_copy(*base.children[1]));
+            }
+            std::string bare_canon;
+            spell_tid_canonical(bare, bare_canon);
+            if (!bare_canon.empty()) {
+                spec = registry.find(bare_canon);
+            }
+        }
+        if (spec && spec->decl && spec->decl->is_specialization) {
+            outer_class_inst = spec->decl;
+        }
+    }
+    const Declaration* picked = outer_class_inst
+        ? materialise_pick_with_outer(pick, outer_class_inst,
+                                       st, registry, diagnostics)
+        : materialise_pick(pick, st, registry, diagnostics);
+    if (picked) {
         method.resolved_decl = picked;
     }
 }

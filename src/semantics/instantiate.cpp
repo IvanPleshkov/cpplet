@@ -1043,7 +1043,8 @@ Instance* materialize_one(const Node& template_decl,
                           InstanceRegistry& registry,
                           Diagnostics& diagnostics,
                           int depth,
-                          int max_depth) {
+                          int max_depth,
+                          const Declaration* outer_class_inst = nullptr) {
     if (depth > max_depth) {
         diagnostics.error({},
             "instantiation depth exceeded (max=" + std::to_string(max_depth)
@@ -1059,6 +1060,12 @@ Instance* materialize_one(const Node& template_decl,
     if (!synth) return nullptr;
     std::string canonical;
     spell(*synth, canonical);
+    // Save the unprefixed (bare) function-template name so the new
+    // method instance's IR Function gets `fn->name = "eb<int, int>"`
+    // when the outer class instance owns it — the IR dump prepends
+    // `owning_class.name::` automatically, so a prefixed canonical
+    // here would print as `V<int>::V<int>::eb<int, int>`.
+    const std::string bare_canonical = canonical;
     // Member-template canonicalisation: when this template_decl is a
     // class-member function template (e.g. `template<class T, class U>
     // operator()(T&&, U&&)` inside `equal_to<void>`), prefix the
@@ -1067,11 +1074,26 @@ Instance* materialize_one(const Node& template_decl,
     // `A<void>::operator()<int, int>` and `B<void>::operator()<int,
     // int>`) collide in the registry under `operator()<int, int>` and
     // every call after the first reuses whichever instance won the
-    // race. We resolve the enclosing class via the template's primary
-    // Declaration's `owning_scope`'s `owning_decl`, which carries the
-    // class's already-mangled canonical name (`equal_to<void>`,
-    // `Box<int>`, …).
-    if (Declaration* func_decl = st.primary_for_template_decl(&template_decl)) {
+    // race.
+    //
+    // When `outer_class_inst` is supplied (member-template-of-class-
+    // template path — `v.eb(3, 4)` where `v: V<int>`), prefer the
+    // SUBSTITUTED outer class's canonical name (`V<int>`) over the
+    // primary template's bare name (`V`). This makes the resulting
+    // method instance's canonical name fully identify which
+    // class-instance owns it (`V<int>::eb<int, int>` vs. the
+    // collision-prone `V::eb<int, int>`), and downstream lookups can
+    // find the right IR class via the substituted prefix.
+    if (outer_class_inst && !outer_class_inst->name.empty()) {
+        std::string prefixed;
+        prefixed.reserve(outer_class_inst->name.size() + 2 + canonical.size());
+        prefixed.append(outer_class_inst->name.data(),
+                         outer_class_inst->name.size());
+        prefixed.append("::");
+        prefixed.append(canonical);
+        canonical = std::move(prefixed);
+    } else if (Declaration* func_decl =
+                   st.primary_for_template_decl(&template_decl)) {
         if (func_decl->owning_scope
             && func_decl->owning_scope->kind == ScopeKind::Class
             && func_decl->owning_scope->owning_decl) {
@@ -1131,6 +1153,68 @@ Instance* materialize_one(const Node& template_decl,
     // `effective_pack_mapping` (might have been replaced with the
     // matched spec's pack bindings).
     (void)pack_mapping;
+
+    // Outer-class-template binding (member-template-of-class-template
+    // path). When `outer_class_inst` is supplied, augment the
+    // effective mapping with the outer template's params bound to
+    // the outer instance's specialisation args — so the substituted
+    // body sees `T → P` alongside the inner `Args → int, int`.
+    // Without this, field references in the body (`_size`, `_cap`)
+    // would stay pinned to the primary's slots and lower as
+    // "ambiguous or unresolved name" at the IR phase.
+    if (outer_class_inst && outer_class_inst->specialization_of) {
+        const Declaration* outer_primary = outer_class_inst->specialization_of;
+        const Node* outer_tdecl = outer_primary->template_decl_node;
+        const Node* outer_args = outer_class_inst->specialization_args;
+        // Auto-generated instances (`vector<P>` from `vector<P> v;`)
+        // don't have `specialization_args` set — only user-declared
+        // explicit / partial specs do. Fall back to the Instance's
+        // stashed `synth_args_tree` from the original materialisation.
+        if (!outer_args) {
+            for (const auto& other : registry.entries()) {
+                if (!other || other->pruned) continue;
+                if (other->decl == outer_class_inst
+                    && other->synth_args_tree) {
+                    outer_args = other->synth_args_tree.get();
+                    break;
+                }
+            }
+        }
+        if (outer_tdecl
+            && outer_tdecl->kind == NodeKind::TemplateDecl
+            && !outer_tdecl->children.empty()
+            && outer_tdecl->children[0]
+            && outer_tdecl->children[0]->kind == NodeKind::TemplateParamList
+            && outer_args
+            && outer_args->kind == NodeKind::TemplateArgList) {
+            const Node& tps = *outer_tdecl->children[0];
+            std::size_t pi = 0;
+            for (const auto& tp : tps.children) {
+                if (!tp) continue;
+                const Node* name_node = nullptr;
+                if (tp->kind == NodeKind::TemplateTypeParam
+                    && !tp->children.empty()) {
+                    name_node = tp->children[0].get();
+                } else if (tp->kind == NodeKind::TemplateNonTypeParam
+                            && tp->children.size() >= 2) {
+                    name_node = tp->children[1].get();
+                }
+                if (!name_node
+                    || name_node->kind != NodeKind::NameRef) {
+                    ++pi;
+                    continue;
+                }
+                if (pi >= outer_args->children.size()) break;
+                const Node* arg = outer_args->children[pi].get();
+                if (arg
+                    && effective_mapping.find(name_node->text)
+                        == effective_mapping.end()) {
+                    effective_mapping[name_node->text] = arg;
+                }
+                ++pi;
+            }
+        }
+    }
     // Function parameter pack expansion: when the wrapped decl is a
     // FuncDef / FuncDecl whose ParamList contains a pack ParamDecl,
     // expand that ParamDecl into N concrete ParamDecls with fresh
@@ -1248,6 +1332,13 @@ Instance* materialize_one(const Node& template_decl,
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth);
+    // Stash the synth TemplateArgList so a downstream member-
+    // template instantiation under this class instance can read
+    // the outer args without re-deducing them — see the
+    // outer-class-inst augment branch above.
+    if (synth && synth->children.size() >= 2 && synth->children[1]) {
+        inst->synth_args_tree = std::move(synth->children[1]);
+    }
 
     // SFINAE-shape failure. Per [temp.deduct]/8, "deduction failure"
     // makes a candidate non-viable — this is *normal* template overload
@@ -1284,8 +1375,17 @@ Instance* materialize_one(const Node& template_decl,
     //     couldn't walk the std namespace chain to discover it.
     //   - Anything else (defensive) → root.
     Scope* outer = &st.root();
-    if (Declaration* func_decl =
-            st.primary_for_template_decl(&template_decl)) {
+    if (outer_class_inst && outer_class_inst->introduced_scope) {
+        // Member-template-of-class-template: park the new method
+        // instance in the SUBSTITUTED class's scope so that
+        // downstream `collect_functions` (in the IR phase) walks
+        // it as a method of the right class instance, threading
+        // `owning_class` + `this` correctly. Skipping this in
+        // favour of the primary's class scope would create a
+        // dangling instance with no IR class binding.
+        outer = outer_class_inst->introduced_scope;
+    } else if (Declaration* func_decl =
+                st.primary_for_template_decl(&template_decl)) {
         if (func_decl->owning_scope
             && (func_decl->owning_scope->kind == ScopeKind::Class
                 || func_decl->owning_scope->kind == ScopeKind::Namespace)) {
@@ -1301,11 +1401,23 @@ Instance* materialize_one(const Node& template_decl,
     //     (`f<int>` / `Box<int>`), collapsing it to a NameRef stops
     //     `scan_for_requests` from treating the instance's own head
     //     as a re-instantiation request and recursing forever.
+    // When this is a member-template-of-class-template instance
+    // routed via `outer_class_inst`, register the new method under
+    // its BARE function-template name (`eb<int, int>`) inside the
+    // substituted class's scope — the way a regular non-template
+    // method of `V<int>` registers under its bare name. The
+    // registry's `inst->name` keeps the prefix for cache uniqueness.
+    // Intern the bare canonical so its storage outlives this
+    // function (the AST NameRef and Declaration both hold string_view
+    // into the interned text).
+    const std::string_view name_for_decl = outer_class_inst
+        ? st.intern(bare_canonical)
+        : std::string_view(inst->name);
     auto rewrite_name = [&](std::size_t idx) {
         if (inst->tree->children.size() <= idx) return;
         Node& slot = *inst->tree->children[idx];
         if (slot.kind == NodeKind::NameRef) {
-            slot.text = std::string_view(inst->name);
+            slot.text = name_for_decl;
         } else if (slot.kind == NodeKind::TemplateId
                     || slot.kind == NodeKind::OperatorName) {
             // Replace the original name (TemplateId for class
@@ -1314,7 +1426,7 @@ Instance* materialize_one(const Node& template_decl,
             // canonical instance name.
             auto fresh_name = std::make_unique<Node>();
             fresh_name->kind = NodeKind::NameRef;
-            fresh_name->text = std::string_view(inst->name);
+            fresh_name->text = name_for_decl;
             fresh_name->start_loc = slot.start_loc;
             fresh_name->end_loc = slot.end_loc;
             inst->tree->children[idx] = std::move(fresh_name);
@@ -1331,8 +1443,10 @@ Instance* materialize_one(const Node& template_decl,
 
     // Recover the freshly-added Declaration so the Instance has a
     // back-pointer. find_direct returns the per-name overload set;
-    // the last entry is the one we just added.
-    if (const auto* hit = outer->find_direct(std::string_view(inst->name));
+    // the last entry is the one we just added. Look up under the
+    // registered name (bare for outer-class-inst, full canonical
+    // otherwise).
+    if (const auto* hit = outer->find_direct(name_for_decl);
             hit && !hit->empty()) {
         inst->decl = hit->back();
         // Mark the instance Decl as a specialization so the slice-7
@@ -1511,6 +1625,25 @@ Declaration* instantiate_on_demand(const Node& template_decl,
     Instance* inst = materialize_one(template_decl, mapping, pack_mapping, st,
                                       registry, diagnostics,
                                       depth, max_depth);
+    if (!inst) return nullptr;
+    if (inst->pruned) return nullptr;
+    if (inst->bare_name_alias) return inst->bare_name_alias;
+    return inst->decl;
+}
+
+Declaration* instantiate_on_demand(const Node& template_decl,
+                                    const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& pack_mapping,
+                                    const Declaration* outer_class_inst,
+                                    SymbolTable& st,
+                                    InstanceRegistry& registry,
+                                    Diagnostics& diagnostics,
+                                    int depth,
+                                    int max_depth) {
+    Instance* inst = materialize_one(template_decl, mapping, pack_mapping, st,
+                                      registry, diagnostics,
+                                      depth, max_depth,
+                                      outer_class_inst);
     if (!inst) return nullptr;
     if (inst->pruned) return nullptr;
     if (inst->bare_name_alias) return inst->bare_name_alias;

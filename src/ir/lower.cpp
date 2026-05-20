@@ -91,7 +91,51 @@ public:
         flatten_class_fields(root);
         collect_functions(root);
         for (const auto& inst : reg_.entries()) {
-            if (inst && !inst->pruned && inst->tree) {
+            if (!inst || inst->pruned || !inst->tree) continue;
+            // Member-template-of-class-template instance: when the
+            // resolver routed instantiation through
+            // `instantiate_on_demand(..., outer_class_inst=...)`,
+            // the instance's `decl->owning_scope` points at the
+            // substituted class instance's scope. Walk through to
+            // the IR Class so the new method gets `owning_class`
+            // + a `this` param.
+            // Static member templates (e.g. `allocator_traits::
+            // construct<T, Args...>`) stay free-function-shaped at
+            // IR time — no `this` param. Non-static member templates
+            // (e.g. `vector<P>::emplace_back<int, int>`) become real
+            // methods of the substituted outer class.
+            Class* inst_owning = nullptr;
+            const bool inst_is_static_member =
+                inst->decl
+                && inst->decl->specialization_of
+                && inst->decl->specialization_of->is_static_member;
+            if (!inst_is_static_member
+                && inst->decl && inst->decl->owning_scope
+                && inst->decl->owning_scope->kind == ScopeKind::Class
+                && inst->decl->owning_scope->owning_decl
+                && inst->decl->owning_scope->owning_decl->ast_node) {
+                auto it = class_ast_to_ir_.find(
+                    inst->decl->owning_scope->owning_decl->ast_node);
+                if (it != class_ast_to_ir_.end()) {
+                    inst_owning = it->second;
+                }
+            }
+            if (inst_owning
+                && (inst->tree->kind == NodeKind::FuncDef
+                    || inst->tree->kind == NodeKind::FuncDecl)) {
+                collect_one_function(*inst->tree, inst_owning, {});
+            } else if (inst_owning
+                && inst->tree->kind == NodeKind::DeclModifierList) {
+                if (const Node* w = wrapped_decl(*inst->tree)) {
+                    if (w->kind == NodeKind::FuncDef
+                        || w->kind == NodeKind::FuncDecl) {
+                        DeclMods mods = collect_mods(*inst->tree);
+                        collect_one_function(*w, inst_owning, mods);
+                        continue;
+                    }
+                }
+                collect_functions(*inst->tree);
+            } else {
                 collect_functions(*inst->tree);
             }
         }

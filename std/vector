@@ -180,19 +180,12 @@ public:
     constexpr const T* data() const noexcept { return _data; }
 
     // https://en.cppreference.com/w/cpp/container/vector/emplace_back
-    //
-    // Variadic member-template-of-class-template is a known cpplet
-    // V1 gap: the member-template instance gets materialised under
-    // the primary's name prefix (`vector::emplace_back<int, int>`)
-    // rather than the substituted instance's (`vector<int>::
-    // emplace_back<int, int>`), and the lowerer has no robust path
-    // to disambiguate which class-instance owns the method-instance
-    // when multiple `vector<X>` specs exist in the TU (every std
-    // header brings several). Punted until either: (a) member-
-    // template instantiation prefixes its canonical name with the
-    // substituted outer class name, or (b) the lowerer carries the
-    // call-site receiver type through to attachment.
-    template<class... Args> constexpr reference emplace_back(Args&&... args) { throw 0; }
+    template<class... Args> constexpr reference emplace_back(Args&&... args) {
+        if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+        allocator_traits<Allocator>::construct(_alloc, _data + _size, args...);
+        ++_size;
+        return _data[_size - 1];
+    }
     // https://en.cppreference.com/w/cpp/container/vector/push_back
     constexpr void push_back(const T& x) {
         if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
