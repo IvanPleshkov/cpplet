@@ -74,7 +74,7 @@ Last refreshed: 2026-05-20.
 | Header | State | Ratio | Notes |
 |--------|:-----:|:-----:|-------|
 | `<string>` | 🟥 | 260/460 | |
-| `<string_view>` | 🟥 | 51/121 | |
+| [`<string_view>`](string_view.md) | 🚧 | 51/121 | Declarations complete; `char_traits<*>` bodies in `<string>` shipped; runtime blocked on [CB-1](compiler-blockers.md#cb-1--value-initialisation-of-a-primitive-via-a-using-alias) + [CB-3](compiler-blockers.md#cb-3--static-method-on-explicit-class-template-specialisation-via-include) |
 | `<charconv>` | 🟥 | 32/57 | |
 | `<format>` | 🟥 | 69/198 | |
 | `<print>` | 🟥 | 16/23 | |
@@ -103,7 +103,7 @@ Last refreshed: 2026-05-20.
 | `<numeric>` | 🟥 | 48/50 | |
 | `<random>` | 🟥 | 278/662 | |
 | `<ranges>` | 🟥 | 475/1535 | Surface huge; range-for over containers blocks on iterator + sentinel infra |
-| `<bit>` | 🟥 | 12/24 | |
+| [`<bit>`](bit.md) | 🚧 | 12/24 | `popcount` real; rest blocked on [CB-4](compiler-blockers.md#cb-4--numeric_limitstdigits-through-a-template-parameter-returns-the-primary-template-value) + [CB-5](compiler-blockers.md#cb-5--sizeoft-for-a-template-parameter-inside-a-function-body-is-unresolved) + [CB-6](compiler-blockers.md#cb-6--t-1--1-loop-on-unsigned-template-parameter-hangs) (cannot express bit width of T inside template) |
 | `<numbers>` | ✅ | 0/27 | Pure constexpr constants |
 | `<linalg>` | 🟥 | 54/83 | |
 | `<simd>` | 🟥 | 49/106 | |
@@ -132,7 +132,7 @@ Last refreshed: 2026-05-20.
 |--------|:-----:|:-----:|-------|
 | `<type_traits>` | 🟡 | 3/308 | Almost every classifier folds at compile time via `fold_intrinsics`; only a handful still `throw 0;` |
 | `<concepts>` | ✅ | 1/77 | Concept bodies map to cpplet's constraint evaluator |
-| `<utility>` | 🟡 | 6/124 | `move`, `forward`, `pair` covered by surrounding tests |
+| [`<utility>`](utility.md) | 🟡 | 6/124 | `move`, `forward`, `pair` covered by surrounding tests; `get<I>` / `get<T>` bodies added (correct, blocked on [CB-7](compiler-blockers.md#cb-7--free-function-template-called-with-an-explicit-template-argument)) |
 | `<tuple>` | 🟥 | 41/105 | |
 | `<variant>` | 🟥 | 37/76 | |
 | `<optional>` | 🟥 | 59/111 | |

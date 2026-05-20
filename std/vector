@@ -41,12 +41,11 @@ public:
     constexpr vector(size_type n, const T& value, const Allocator& a = Allocator()) { throw 0; }
     template<class InputIt> constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) { throw 0; }
     template<class R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator());
-    // The param type is spelled `vector<T, Allocator>` rather than
-    // the bare injected class name `vector` — cpplet's substitution
-    // doesn't rewrite the unqualified `vector` to the current
-    // instance, so the param type would lower to `Reference(nullptr)`
-    // and `x._alloc` / `x._size` access on it would fail at runtime.
-    constexpr vector(const vector<T, Allocator>& x)
+    // Bare `vector` is the injected class name — substitution
+    // rewrites it to the current spec (`vector<P, allocator<P>>`)
+    // when materialising the instance, so the param type lowers
+    // correctly to `Reference(Struct vector<P, allocator<P>>)`.
+    constexpr vector(const vector& x)
         : _data(nullptr), _size(0), _cap(0),
           _alloc(allocator_traits<Allocator>::
                  select_on_container_copy_construction(x._alloc)) {
@@ -68,6 +67,10 @@ public:
             _size = n;
         }
     }
+    // Move ctor still spelled with the explicit `vector<T,
+    // Allocator>` because cpplet's parser can't disambiguate the
+    // bare `vector && x` token sequence (`vector && x` could be
+    // a binary `&&` on a value named `vector`).
     constexpr vector(vector<T, Allocator>&& x) noexcept
         : _data(x._data), _size(x._size), _cap(x._cap),
           _alloc(static_cast<Allocator&&>(x._alloc)) {

@@ -1,0 +1,22 @@
+// The `wchar_t` / `char8_t` / `char16_t` / `char32_t` specialisations
+// share the same body shape (via the `_STD_CHAR_TRAITS_DIRECT_BODIES`
+// helper macro). Exercise one of them — `wchar_t` — to confirm the
+// macro expansion behaves identically to the per-char specialisation.
+
+#include <string>
+
+int main() {
+    using T = std::char_traits<wchar_t>;
+
+    if (T::length(L"") != 0) return 1;
+    if (T::length(L"abc") != 3) return 2;
+
+    if (T::compare(L"xyz", L"xyz", 3) != 0) return 3;
+    if (T::compare(L"xyz", L"xy0", 3) <= 0) return 4;  // 'z' > '0'
+
+    const wchar_t* s = L"world";
+    if (T::find(s, 5, L'r') != s + 2) return 5;
+    if (T::find(s, 5, L'q') != nullptr) return 6;
+
+    return 0;
+}

@@ -1,0 +1,1 @@
+CB-3 — `std::char_traits<char>::compare(...)` static call via explicit class-template specialisation through `#include` doesn't dispatch. See plan/std/compiler-blockers.md#cb-3.

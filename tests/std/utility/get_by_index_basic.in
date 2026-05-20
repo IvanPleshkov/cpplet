@@ -1,0 +1,20 @@
+// `std::get<I>(pair)` returns the I'th element by index.
+// Per [pairs.spec]/9:
+//   - `get<0>` returns reference to `first`
+//   - `get<1>` returns reference to `second`
+// All four value-category overloads (T&, const T&, T&&, const T&&)
+// exist for symmetry with `std::tuple`.
+
+#include <utility>
+
+int main() {
+    std::pair<int, int> p(7, 99);
+    int& a = std::get<0>(p);
+    int& b = std::get<1>(p);
+    if (a != 7) return 1;
+    if (b != 99) return 2;
+    // Writing through the reference must mutate the source pair.
+    a = 42;
+    if (p.first != 42) return 3;
+    return 0;
+}

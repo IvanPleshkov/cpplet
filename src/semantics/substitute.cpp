@@ -39,7 +39,29 @@ const Node* find_pack_name_in_pattern(
 NodePtr walk(const Node& subtree,
              const SubstitutionMap& mapping,
              const SubstitutionPackMap& pack_mapping,
+             const InjectedClassNameMap& injected,
+             bool in_template_id_head,
+             bool parent_is_type_shape,
              bool& ok);
+
+// Type-shape AST node kinds whose children are themselves types
+// (or, in the type-or-name slot variants like `VarDecl::children[0]`,
+// type-or-name leaves). Used by the injected-class-name fallback to
+// gate the name-based rewrite to type contexts.
+bool is_type_shape_parent(NodeKind k) {
+    switch (k) {
+        case NodeKind::ReferenceType:
+        case NodeKind::PointerType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::FunctionType:
+        case NodeKind::TemplateArgList:
+            return true;
+        default:
+            return false;
+    }
+}
 
 // Walk a PackExpansion's parent children-vector slot, emitting N
 // copies of the pattern with the pack-name substituted in turn.
@@ -51,6 +73,7 @@ std::vector<NodePtr> expand_pack(
     const Node& expansion,
     const SubstitutionMap& mapping,
     const SubstitutionPackMap& pack_mapping,
+    const InjectedClassNameMap& injected,
     bool& ok) {
     std::vector<NodePtr> out;
     if (expansion.children.empty()) return out;
@@ -66,7 +89,9 @@ std::vector<NodePtr> expand_pack(
         kept->kind = NodeKind::PackExpansion;
         kept->start_loc = expansion.start_loc;
         kept->end_loc = expansion.end_loc;
-        kept->children.push_back(walk(pattern, mapping, pack_mapping, ok));
+        kept->children.push_back(walk(pattern, mapping, pack_mapping,
+                                       injected, /*in_template_id_head=*/false,
+                                       /*parent_is_type_shape=*/false, ok));
         out.push_back(std::move(kept));
         return out;
     }
@@ -85,7 +110,9 @@ std::vector<NodePtr> expand_pack(
         per_iter[pack_name] = elem;
         // Pack mapping continues to apply for OTHER pack names
         // mentioned in the same pattern (rare in practice).
-        out.push_back(walk(pattern, per_iter, pack_mapping, ok));
+        out.push_back(walk(pattern, per_iter, pack_mapping, injected,
+                            /*in_template_id_head=*/false,
+                            /*parent_is_type_shape=*/false, ok));
     }
     return out;
 }
@@ -93,6 +120,9 @@ std::vector<NodePtr> expand_pack(
 NodePtr walk(const Node& subtree,
              const SubstitutionMap& mapping,
              const SubstitutionPackMap& pack_mapping,
+             const InjectedClassNameMap& injected,
+             bool in_template_id_head,
+             bool parent_is_type_shape,
              bool& ok) {
     // NameRef substitution. Triggered when:
     //   (a) a dependent NameRef matches a key in `mapping` (the
@@ -108,6 +138,40 @@ NodePtr walk(const Node& subtree,
         if (it != mapping.end() && it->second) {
             if (subtree.is_dependent || pack_mapping.count(subtree.text)) {
                 return deep_copy(*it->second);
+            }
+        }
+        // Injected class name: when the NameRef's `resolved_decl`
+        // points at a class-template's primary Declaration that's
+        // currently being instantiated, splice the substituted
+        // TemplateId (`Box<P>` for `Box<T>` with `T=P`). Suppressed
+        // for the head slot of a TemplateId so an explicit `Box<U>`
+        // reference inside the body doesn't expand to `Box<P><U>`.
+        // Ctor / dtor name slots leave the NameRef's `resolved_decl`
+        // unset, so they pass through unchanged.
+        if (!in_template_id_head && injected.synth_template_id) {
+            // Pinned-decl path: covers the common case where the
+            // resolver bound the NameRef to either the class type
+            // Decl or one of its ctor Decls.
+            if (subtree.resolved_decl) {
+                auto iit = injected.decls.find(subtree.resolved_decl);
+                if (iit != injected.decls.end() && iit->second) {
+                    return deep_copy(*iit->second);
+                }
+            }
+            // Name-based fallback: classes with multiple ctors
+            // (the common std-container shape) make the resolver
+            // see a multi-candidate set and leave `resolved_decl`
+            // null on bare class-name references inside the body.
+            // Gate this on a type-shape parent (`Reference`,
+            // `Pointer`, `QualifiedType`, `TemplateArgList`, …)
+            // so VarDecl / ParamDecl name slots, member-access
+            // member-names, ctor name slots, etc. don't get
+            // accidentally rewritten.
+            if (!subtree.resolved_decl
+                && parent_is_type_shape
+                && !injected.name.empty()
+                && subtree.text == injected.name) {
+                return deep_copy(*injected.synth_template_id);
             }
         }
     }
@@ -168,15 +232,38 @@ NodePtr walk(const Node& subtree,
         }
     }
     out->children.reserve(subtree.children.size());
-    for (const auto& c : subtree.children) {
+    const bool subtree_is_template_id = (subtree.kind == NodeKind::TemplateId);
+    const bool subtree_is_type_shape = is_type_shape_parent(subtree.kind);
+    // VarDecl / ParamDecl / FieldDecl: the first child is the
+    // type, the rest are name / init / default-arg etc. — only
+    // the type slot carries the type-shape signal so the name-
+    // based injected-name fallback doesn't rewrite e.g. a
+    // variable named `vector`.
+    const bool subtree_is_decl_type_slot =
+        (subtree.kind == NodeKind::VarDecl
+         || subtree.kind == NodeKind::ParamDecl
+         || subtree.kind == NodeKind::FieldDecl);
+    for (std::size_t i = 0; i < subtree.children.size(); ++i) {
+        const Node& c = *subtree.children[i];
         // PackExpansion children expand in place: replace one
         // PackExpansion slot with N substituted pattern copies.
-        if (c->kind == NodeKind::PackExpansion) {
-            auto expanded = expand_pack(*c, mapping, pack_mapping, ok);
+        if (c.kind == NodeKind::PackExpansion) {
+            auto expanded = expand_pack(c, mapping, pack_mapping, injected, ok);
             for (auto& e : expanded) out->children.push_back(std::move(e));
             continue;
         }
-        out->children.push_back(walk(*c, mapping, pack_mapping, ok));
+        // Suppress injected-class-name expansion in the head slot
+        // of a TemplateId (`Box<…>` already names the class; we
+        // must not expand the leading `Box` into another
+        // TemplateId). Other children get the normal recursion.
+        const bool child_in_id_head =
+            subtree_is_template_id && i == 0;
+        const bool child_parent_is_type_shape =
+            subtree_is_type_shape
+            || (subtree_is_decl_type_slot && i == 0);
+        out->children.push_back(walk(c, mapping, pack_mapping, injected,
+                                      child_in_id_head,
+                                      child_parent_is_type_shape, ok));
     }
 
     // Reference collapsing per [dcl.ref]/6: substituting a reference
@@ -279,7 +366,10 @@ NodePtr walk(const Node& subtree,
                         SubstitutionMap per_iter = mapping;
                         per_iter[pack_name] = elem;
                         expanded.push_back(
-                            walk(*pack_side, per_iter, pack_mapping, ok));
+                            walk(*pack_side, per_iter, pack_mapping,
+                                  injected,
+                                  /*in_template_id_head=*/false,
+                                  /*parent_is_type_shape=*/false, ok));
                     }
                     const PunctuatorId op = out->punct_id;
                     NodePtr acc;
@@ -347,8 +437,18 @@ SubstitutionResult substitute(const Node& subtree,
 SubstitutionResult substitute(const Node& subtree,
                                const SubstitutionMap& mapping,
                                const SubstitutionPackMap& pack_mapping) {
+    return substitute(subtree, mapping, pack_mapping,
+                       InjectedClassNameMap{});
+}
+
+SubstitutionResult substitute(const Node& subtree,
+                               const SubstitutionMap& mapping,
+                               const SubstitutionPackMap& pack_mapping,
+                               const InjectedClassNameMap& injected) {
     SubstitutionResult result;
     result.ok = true;
-    result.tree = walk(subtree, mapping, pack_mapping, result.ok);
+    result.tree = walk(subtree, mapping, pack_mapping, injected,
+                        /*in_template_id_head=*/false,
+                        /*parent_is_type_shape=*/false, result.ok);
     return result;
 }

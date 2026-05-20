@@ -1,0 +1,1 @@
+CB-1 — `basic_string_view(const CharT* s)` ctor body uses `Traits::length(s)` whose standard impl is `while (!eq(s[n], char_type())) ++n;`. The `char_type()` value-init via `using` alias trips CB-1. CB-3 also blocks the call dispatch into Traits::length itself. See plan/std/compiler-blockers.md.

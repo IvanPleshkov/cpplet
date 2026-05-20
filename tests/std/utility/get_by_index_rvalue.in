@@ -1,0 +1,16 @@
+// `std::get<I>(pair&&)` returns an rvalue reference overload —
+// preserves move semantics so the element can be moved out of the
+// temporary. cpplet doesn't model move-side effects yet, but the
+// overload must be reachable and return the right value.
+
+#include <utility>
+#include <utility>  // for std::move-like cast
+
+int main() {
+    std::pair<int, int> p(11, 22);
+    int x = std::get<0>(static_cast<std::pair<int, int>&&>(p));
+    int y = std::get<1>(static_cast<std::pair<int, int>&&>(p));
+    if (x != 11) return 1;
+    if (y != 22) return 2;
+    return 0;
+}

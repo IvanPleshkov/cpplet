@@ -1,0 +1,51 @@
+// C++20 [over.match.oper]/9 — rewritten candidate: when `a != b`
+// has no viable `operator!=`, overload resolution retries with
+// `operator==` and the result is wrapped with `!`. The resolver
+// pins the picked `==` function on the BinaryOp node and sets
+// `is_rewritten_eq`; the IR lowerer wraps the resulting Call with
+// `LogicalNot`.
+//
+// Coverage:
+//   * member `operator==` — common user-class shape,
+//   * member `operator==` const — fires from non-const callers too,
+//   * builtin `int != int` — must NOT enter the rewrite path
+//     (gate on at least one class-typed operand keeps `pick_best`
+//     instantiations bounded inside std headers).
+
+struct P {
+    int v;
+    P(int x) : v(x) {}
+    bool operator==(const P& o) const { return v == o.v; }
+};
+
+struct Q {
+    int w;
+    Q(int x) : w(x) {}
+    bool operator==(Q o) { return w == o.w; }   // non-const, by-value RHS
+};
+
+int main() {
+    P a(3);
+    P b(3);
+    P c(7);
+    if (!(a == b)) return 1;
+    if (a != b)   return 2;     // rewritten — false
+    if (!(a != c)) return 3;    // rewritten — true
+
+    Q d(11);
+    Q e(11);
+    Q f(22);
+    if (!(d == e)) return 4;
+    if (d != e)   return 5;
+    if (!(d != f)) return 6;
+
+    // Builtin `int != int` must still resolve through the builtin
+    // path, not the rewrite. The gate on class-typed operands keeps
+    // this clean even when `==` is in scope from user types above.
+    int i = 7;
+    int j = 7;
+    int k = 9;
+    if (i != j) return 7;
+    if (!(i != k)) return 8;
+    return 0;
+}

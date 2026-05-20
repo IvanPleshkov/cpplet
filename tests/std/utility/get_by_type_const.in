@@ -1,0 +1,12 @@
+// `std::get<T>(const pair<U, V>&)` — const-lvalue overload.
+
+#include <utility>
+
+int main() {
+    const std::pair<int, double> p(11, 7.25);
+    const int& i = std::get<int>(p);
+    const double& d = std::get<double>(p);
+    if (i != 11) return 1;
+    if (d < 7.24 || d > 7.26) return 2;
+    return 0;
+}

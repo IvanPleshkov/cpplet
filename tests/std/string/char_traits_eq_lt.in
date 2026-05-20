@@ -1,0 +1,26 @@
+// `char_traits<char>::eq` / `::lt` compare characters as if cast to
+// `unsigned char`. This is observable on a platform with signed
+// `char`: e.g. `static_cast<char>(255)` is negative as a signed value
+// but compares larger than `'a'` (97) under the unsigned interpretation
+// the standard requires.
+
+#include <string>
+
+int main() {
+    using T = std::char_traits<char>;
+
+    // Identity.
+    if (!T::eq('a', 'a')) return 1;
+    if (T::eq('a', 'b'))  return 2;
+
+    // Ordinary ordering on printable ASCII.
+    if (!T::lt('a', 'b')) return 3;
+    if (T::lt('b', 'a'))  return 4;
+
+    // Unsigned-byte ordering: 'a' (97) < 0xFF (255).
+    char hi = static_cast<char>(0xFF);
+    if (!T::lt('a', hi)) return 5;
+    if (T::lt(hi, 'a'))  return 6;
+
+    return 0;
+}

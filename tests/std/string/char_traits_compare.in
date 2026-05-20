@@ -1,0 +1,19 @@
+// `std::char_traits<char>::compare(s1, s2, n)` lexicographically
+// compares the first `n` characters of `s1` and `s2`. Returns 0 when
+// equal, <0 when s1 < s2, >0 when s1 > s2. The char specialisation
+// orders characters via their unsigned byte value, per the standard.
+
+#include <string>
+
+int main() {
+    using T = std::char_traits<char>;
+    if (T::compare("abc", "abc", 3) != 0) return 1;
+    if (T::compare("abc", "abd", 3) >= 0) return 2;
+    if (T::compare("abd", "abc", 3) <= 0) return 3;
+    // Prefix-equal: comparing zero chars is always 0.
+    if (T::compare("zzz", "aaa", 0) != 0) return 4;
+    // Only the requested length is examined.
+    if (T::compare("abxxx", "abyyy", 2) != 0) return 5;
+    if (T::compare("abxxx", "abyyy", 3) >= 0) return 6;
+    return 0;
+}

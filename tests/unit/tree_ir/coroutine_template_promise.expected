@@ -549,10 +549,11 @@
     (Body
       (Block
         (Return
-          (BinaryOp Ne
-            (LValueToRValue
-              (VarRef c))
-            (IntConst 0))))))
+          (UnaryOp LogicalNot
+            (Call operator==
+              (LValueToRValue
+                (VarRef c))
+              (IntConst 0)))))))
   (Function is_lt constexpr
     (Returns (Bool))
     (Param c (Struct partial_ordering))
@@ -809,18 +810,24 @@
                 (VarRef this))))))))
   (Function coroutine_handle<void>::from_address constexpr
     (Param a (Pointer (Void)))
-    (Local h ?)
+    (Local h (Struct coroutine_handle<void>))
     (Body
       (Block
         (VarDecl h)
         (ExprStmt
           (Assign
-            (Placeholder "member-access on non-class type" @35:92)
+            (FieldAccess coroutine_handle<void>.ptr_
+              (VarRef h))
             (LValueToRValue
               (VarRef a))))
         (Return
           (LValueToRValue
-            (VarRef h))))))
+            (VarRef h)))
+        (Cleanup
+          (ExprStmt
+            (Call ~coroutine_handle<void>
+              (UnaryOp AddrOf
+                (VarRef h))))))))
   (Function coroutine_handle<void>::done
     (Returns (Bool))
     (Param this (Pointer (Struct coroutine_handle<void>)))
@@ -902,6 +909,7 @@
         (Throw
           (IntConst 0)))))
   (Function promise_type::get_return_object
+    (Returns (Struct task<int>))
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block

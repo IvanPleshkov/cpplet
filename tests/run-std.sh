@@ -12,6 +12,13 @@
 #   <name>.expected  — golden for combined stdout + stderr (optional;
 #                      absent ≡ assert empty output)
 #   <name>.exit      — expected process exit code (optional; absent ≡ 0)
+#   <name>.skip      — when present the test is NOT executed; its
+#                      single-line contents (e.g. "CB-7") name the
+#                      compiler-side limitation that's expected to land
+#                      before the test can be activated. See
+#                      plan/std/compiler-blockers.md.
+#                      Skipped tests are reported as `SKIP` and counted
+#                      separately from PASS/FAIL.
 #
 set -u
 
@@ -30,11 +37,20 @@ fi
 
 passed=0
 failed=0
+skipped=0
 for in_file in "${STD_DIR}"/*/*.in; do
     [[ -f "${in_file}" ]] || continue
     rel="${in_file#${STD_DIR}/}"
     expected="${in_file%.in}.expected"
     exit_file="${in_file%.in}.exit"
+    skip_file="${in_file%.in}.skip"
+
+    if [[ -f "${skip_file}" ]]; then
+        reason="$(head -n 1 "${skip_file}")"
+        echo "SKIP ${rel} (${reason})"
+        skipped=$((skipped + 1))
+        continue
+    fi
 
     actual_file="$(mktemp)"
     "${CPPLET}" --execute -I std "${in_file}" > "${actual_file}" 2>&1
@@ -76,5 +92,9 @@ for in_file in "${STD_DIR}"/*/*.in; do
 done
 
 echo
-echo "passed: ${passed}, failed: ${failed}"
+if [[ ${skipped} -gt 0 ]]; then
+    echo "passed: ${passed}, failed: ${failed}, skipped: ${skipped}"
+else
+    echo "passed: ${passed}, failed: ${failed}"
+fi
 [[ ${failed} -eq 0 ]]

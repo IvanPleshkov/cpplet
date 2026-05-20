@@ -20,6 +20,39 @@ using NodePtr = std::unique_ptr<Node>;
 // would allocate per-lookup with no upside.
 using SubstitutionMap = std::unordered_map<std::string_view, const Node*>;
 
+// Injected-class-name bundle: when materialising a class template
+// instance, the bundle carries the synth TemplateId for the
+// current spec (`vector<P, allocator<P>>` when instantiating
+// `vector<T, Allocator>`) plus the keys that should trigger the
+// substitution.
+//
+// Two key channels are needed because the resolver doesn't always
+// pin `resolved_decl` on bare class-name references inside the
+// body — when lookup returns both the class type Decl AND
+// same-named ctor Decls (multi-ctor classes like `std::vector`),
+// the resolver leaves the NameRef unbound. The two channels:
+//
+//   * `decls` — keyed by `Declaration*`. Covers the case where
+//     the resolver did pin the NameRef (typically to a ctor Decl,
+//     since class scope is walked first). Entries include the
+//     primary class type Decl and each ctor Decl found in the
+//     primary's class scope.
+//
+//   * `name` — the bare class name (`"vector"`). Used as a
+//     fallback when `resolved_decl` is null. Gated on a type-
+//     shape parent (`ReferenceType`, `PointerType`,
+//     `QualifiedType`, `ArrayType`, `MemberPointerType`,
+//     `FunctionType`, the type slot of `VarDecl` / `ParamDecl` /
+//     `FieldDecl`) to avoid rewriting e.g. variable names that
+//     happen to spell the same identifier.
+struct Declaration;
+struct InjectedClassName {
+    std::unordered_map<const Declaration*, const Node*> decls;
+    std::string_view name;
+    const Node* synth_template_id = nullptr;
+};
+using InjectedClassNameMap = InjectedClassName;
+
 // Side-table for parameter packs. A pack name binds to a *list* of
 // AST subtrees; `substitute` expands a `PackExpansion(pattern)`
 // containing references to this name into N copies of the pattern
@@ -72,3 +105,17 @@ SubstitutionResult substitute(const Node& subtree, const SubstitutionMap& mappin
 SubstitutionResult substitute(const Node& subtree,
                                 const SubstitutionMap& mapping,
                                 const SubstitutionPackMap& pack_mapping);
+
+// Injected-class-name-aware overload. When `injected` is non-
+// empty, the walker also replaces bare NameRef references whose
+// `resolved_decl` matches a key in the map with a deep-copy of the
+// mapped TemplateId — implementing [class.pre]/2's "the class-name
+// is also inserted into the scope of the class itself" at
+// instantiation time. References sitting in a TemplateId's head
+// slot are not rewritten (would yield `T<args><args>`); ctor /
+// dtor name slots aren't either because the resolver leaves their
+// NameRef without a resolved_decl.
+SubstitutionResult substitute(const Node& subtree,
+                                const SubstitutionMap& mapping,
+                                const SubstitutionPackMap& pack_mapping,
+                                const InjectedClassNameMap& injected);

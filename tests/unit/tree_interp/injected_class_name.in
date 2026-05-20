@@ -1,0 +1,42 @@
+// Inside a class template body, the bare class name refers to the
+// current specialisation ([class.pre]/2's "injected class name").
+// Without the expansion, `const Box&` inside `Box<T>` lowered to
+// `Reference(nullptr)` and any field / method access on the param
+// tripped a runtime "member-access on non-class type" placeholder.
+//
+// The fix lives in `substitute`: the `InjectedClassNameMap` maps
+// the primary class template's Declaration (and its same-named
+// ctor Declarations, which the resolver may pin instead from
+// class-scope-first lookups) to the synth TemplateId for the
+// current spec. The walker splices the TemplateId in place of bare
+// NameRefs whose `resolved_decl` matches, except inside a
+// TemplateId's head slot so an explicit `Box<U>` reference inside
+// the body doesn't expand to `Box<P><U>`.
+
+struct P {
+    int x;
+    P(int v) : x(v) {}
+};
+
+template<class T>
+struct Box {
+    T value;
+    Box(T v) : value(v) {}
+    // Param spelled with the bare injected name (`const Box&`).
+    // Must lower to `Reference(Struct Box<P>)` so `other.value`
+    // can FieldAccess into the param's struct.
+    int diff(const Box& other) const { return value.x - other.value.x; }
+    // Return type spelled with the bare injected name. Must lower
+    // to `Struct Box<P>` so the call site can sink the result.
+    Box self() const { return *this; }
+};
+
+int main() {
+    Box<P> a(P(50));
+    Box<P> b(P(20));
+    if (a.diff(b) != 30) return 1;
+
+    Box<P> c = a.self();
+    if (c.value.x != 50) return 2;
+    return 0;
+}

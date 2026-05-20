@@ -1,0 +1,12 @@
+// `std::get<I>(const pair&)` returns `const T&` overload.
+
+#include <utility>
+
+int main() {
+    const std::pair<int, int> p(5, 13);
+    const int& a = std::get<0>(p);
+    const int& b = std::get<1>(p);
+    if (a != 5) return 1;
+    if (b != 13) return 2;
+    return 0;
+}

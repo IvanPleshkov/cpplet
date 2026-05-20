@@ -7896,9 +7896,26 @@
                         (NameRef T2)))))
                 (NameRef p)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+              (IfStmt
+                (BinaryOp ==
+                  (NameRef I)
+                  (IntegerLit 0))
+                (ReturnStmt
+                  (NamedCast static_cast
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef T1)))
+                    (MemberAccess .
+                      (NameRef p)
+                      (NameRef first))))
+                (ReturnStmt
+                  (NamedCast static_cast
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef T2)))
+                    (MemberAccess .
+                      (NameRef p)
+                      (NameRef second)))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -7923,9 +7940,33 @@
                       (NameRef V))))
                 (NameRef p)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+              (StaticAssertDecl
+                (BinaryOp !=
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U)))
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef V))))
+                (StringLit "get<T>(pair<U, V>): T must match exactly one of U or V"))
+              (IfStmt
+                (TemplateId
+                  (NameRef is_same_v)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U)))
+                (ReturnStmt
+                  (MemberAccess .
+                    (NameRef p)
+                    (NameRef first)))
+                (ReturnStmt
+                  (MemberAccess .
+                    (NameRef p)
+                    (NameRef second))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -7952,9 +7993,151 @@
                         (NameRef V)))))
                 (NameRef p)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+              (StaticAssertDecl
+                (BinaryOp !=
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U)))
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef V))))
+                (StringLit "get<T>(const pair<U, V>): T must match exactly one of U or V"))
+              (IfStmt
+                (TemplateId
+                  (NameRef is_same_v)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U)))
+                (ReturnStmt
+                  (MemberAccess .
+                    (NameRef p)
+                    (NameRef first)))
+                (ReturnStmt
+                  (MemberAccess .
+                    (NameRef p)
+                    (NameRef second))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U))
+          (TemplateTypeParam class
+            (NameRef V)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (ReferenceType
+              (NameRef T))
+            (NameRef get)
+            (ParamList
+              (ParamDecl
+                (ReferenceType
+                  (TemplateId
+                    (NameRef pair)
+                    (TemplateArgList
+                      (NameRef U)
+                      (NameRef V))))
+                (NameRef p)))
+            (Block
+              (StaticAssertDecl
+                (BinaryOp !=
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U)))
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef V))))
+                (StringLit "get<T>(pair<U, V>&&): T must match exactly one of U or V"))
+              (IfStmt
+                (TemplateId
+                  (NameRef is_same_v)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U)))
+                (ReturnStmt
+                  (NamedCast static_cast
+                    (ReferenceType
+                      (NameRef T))
+                    (MemberAccess .
+                      (NameRef p)
+                      (NameRef first))))
+                (ReturnStmt
+                  (NamedCast static_cast
+                    (ReferenceType
+                      (NameRef T))
+                    (MemberAccess .
+                      (NameRef p)
+                      (NameRef second)))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U))
+          (TemplateTypeParam class
+            (NameRef V)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (ReferenceType
+              (QualifiedType const
+                (NameRef T)))
+            (NameRef get)
+            (ParamList
+              (ParamDecl
+                (ReferenceType
+                  (QualifiedType const
+                    (TemplateId
+                      (NameRef pair)
+                      (TemplateArgList
+                        (NameRef U)
+                        (NameRef V)))))
+                (NameRef p)))
+            (Block
+              (StaticAssertDecl
+                (BinaryOp !=
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U)))
+                  (TemplateId
+                    (NameRef is_same_v)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef V))))
+                (StringLit "get<T>(const pair<U, V>&&): T must match exactly one of U or V"))
+              (IfStmt
+                (TemplateId
+                  (NameRef is_same_v)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U)))
+                (ReturnStmt
+                  (NamedCast static_cast
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef T)))
+                    (MemberAccess .
+                      (NameRef p)
+                      (NameRef first))))
+                (ReturnStmt
+                  (NamedCast static_cast
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef T)))
+                    (MemberAccess .
+                      (NameRef p)
+                      (NameRef second)))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateNonTypeParam pack

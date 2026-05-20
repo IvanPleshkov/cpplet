@@ -1,0 +1,36 @@
+// `std::vector<T>`'s copy ctor parameter is spelled with the bare
+// injected class name (`const vector& x` rather than the explicit
+// `const vector<T, Allocator>& x`). Substitution rewrites the bare
+// reference to the current spec's TemplateId before lowering, so
+// the param's pointee type comes out as
+// `Reference(Struct vector<int, allocator<int>>)`. Before the fix
+// this lowered to `Reference(nullptr)` and `x._alloc` /
+// `x._size` access in the ctor body tripped a
+// "member-access on non-class type" placeholder at runtime —
+// the workaround was to spell the full `vector<T, Allocator>` in
+// the source. End-to-end exercise: copy-construct, mutate source,
+// confirm the destination's deep copy is independent.
+
+#include <vector>
+
+int main() {
+    std::vector<int> a;
+    a.push_back(7);
+    a.push_back(11);
+    a.push_back(13);
+
+    std::vector<int> b(a);            // copy ctor — bare `vector&` param
+    if (b.size() != 3) return 1;
+    if (b[0] != 7 || b[1] != 11 || b[2] != 13) return 2;
+
+    // Deep-copy contract: mutating `a` must not affect `b`.
+    a.push_back(99);
+    if (b.size() != 3) return 3;
+    if (b[2] != 13) return 4;
+
+    // …and the reverse.
+    b[0] = 42;
+    if (a[0] != 7) return 5;
+
+    return 0;
+}

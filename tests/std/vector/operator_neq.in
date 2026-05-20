@@ -1,0 +1,31 @@
+// C++20 rewrite `vector != vector` from the existing free
+// `operator==(const vector<T,A>&, const vector<T,A>&)` template
+// declared in <vector>. No standalone `operator!=` exists — the
+// pre-C++20 free function was removed by P1614 once the rewrite
+// rule made it redundant. The IR lowerer now wraps the picked
+// `==` call with `LogicalNot` when the resolver sets
+// `is_rewritten_eq` on the `BinaryOp Ne` node.
+
+#include <vector>
+
+int main() {
+    std::vector<int> a;
+    a.push_back(1);
+    a.push_back(2);
+    a.push_back(3);
+
+    std::vector<int> b;
+    b.push_back(1);
+    b.push_back(2);
+    b.push_back(3);
+
+    std::vector<int> c;
+    c.push_back(1);
+    c.push_back(2);
+    c.push_back(99);
+
+    if (!(a == b)) return 1;
+    if (a != b)   return 2;     // rewritten — false
+    if (!(a != c)) return 3;    // rewritten — true
+    return 0;
+}

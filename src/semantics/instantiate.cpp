@@ -1327,8 +1327,61 @@ Instance* materialize_one(const Node& template_decl,
         }
     }
 
+    // Injected-class-name expansion: when materialising a class
+    // template, bare NameRef references to the class itself inside
+    // the body (`Box`, with no `<…>`) refer to the current
+    // specialisation per [class.pre]/2. Substitute rewrites those
+    // into the synth TemplateId so the post-substitution AST
+    // carries `Box<P>` everywhere the source spelled bare `Box`.
+    // Without this, the IR lowerer hits the primary class
+    // template's Declaration (kind=Type but no concrete IR Class)
+    // and lowers reference / value types of the bare name as
+    // null-pointee.
+    InjectedClassNameMap injected;
+    if (template_decl.children.size() >= 2
+        && template_decl.children[1]
+        && template_decl.children[1]->kind == NodeKind::ClassDecl) {
+        if (Declaration* primary =
+                st.primary_for_template_decl(&template_decl)) {
+            if (primary->kind == DeclKind::Type && synth) {
+                injected.synth_template_id = synth.get();
+                injected.name = primary->name;
+                injected.decls[primary] = synth.get();
+                // The class scope also holds Function-kind Declarations
+                // for the ctors, all registered under the class's bare
+                // name. Inside the body, lookup of `Box` from a method
+                // / param type walks class scope first and binds the
+                // NameRef's `resolved_decl` to a ctor Decl rather than
+                // the class type one (the latter lives in the outer
+                // scope). Map those Function entries to the same synth
+                // TemplateId so the type-context use sites get the
+                // same rewrite. Ctor name slots in CtorDef / CtorDecl
+                // never carry `resolved_decl` (the resolver leaves
+                // them unbound), so this map can't accidentally
+                // rewrite the ctor's own name.
+                // `primary->introduced_scope` is the TemplateParams
+                // scope (interposed between the outer scope and the
+                // class body); the ctor Decls live in the class scope
+                // nested under it. Look the class scope up directly
+                // by its AST node — `register_struct_decl` binds it
+                // via `bind_node_scope(&sd, class_scope)`.
+                if (Scope* class_scope =
+                        st.scope_for(primary->ast_node)) {
+                    if (const auto* hit =
+                            class_scope->find_direct(primary->name)) {
+                        for (Declaration* d : *hit) {
+                            if (d && d->kind == DeclKind::Function) {
+                                injected.decls[d] = synth.get();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     SubstitutionResult sub_result =
-        substitute(*local_body, effective_mapping, combined_pack);
+        substitute(*local_body, effective_mapping, combined_pack,
+                    injected);
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth);

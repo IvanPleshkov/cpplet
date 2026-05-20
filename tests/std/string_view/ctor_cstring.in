@@ -1,0 +1,15 @@
+// `basic_string_view(const CharT* s)` delegates to `Traits::length(s)`
+// per cppreference. Once `char_traits<char>::length` bodies and the
+// associated dispatch land, this test verifies the chain ctor →
+// Traits::length → size_ end-to-end.
+
+#include <string_view>
+
+int main() {
+    std::string_view sv("hello");
+    if (sv.size() != 5) return 1;
+    if (sv.empty()) return 2;
+    if (sv[0] != 'h') return 3;
+    if (sv[4] != 'o') return 4;
+    return 0;
+}

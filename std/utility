@@ -182,12 +182,44 @@ constexpr const tuple_element_t<I, pair<T1, T2>>& get(const pair<T1, T2>& p) noe
 template<size_t I, class T1, class T2>
 constexpr tuple_element_t<I, pair<T1, T2>>&& get(pair<T1, T2>&& p) noexcept { if constexpr (I == 0) return static_cast<T1&&>(p.first); else return static_cast<T2&&>(p.second); }
 template<size_t I, class T1, class T2>
-constexpr const tuple_element_t<I, pair<T1, T2>>&& get(const pair<T1, T2>&& p) noexcept { throw 0; }
+constexpr const tuple_element_t<I, pair<T1, T2>>&& get(const pair<T1, T2>&& p) noexcept {
+    if constexpr (I == 0) return static_cast<const T1&&>(p.first);
+    else return static_cast<const T2&&>(p.second);
+}
 
+// https://en.cppreference.com/w/cpp/utility/pair/get
+// By-type get<T>. Per [pairs.spec]/13-14 the call is well-formed only
+// when exactly one of `U`, `V` is `T`; we enforce this with a
+// static_assert so an ambiguous request hits a compile-time error
+// instead of silently returning the second member.
 template<class T, class U, class V>
-constexpr T& get(pair<U, V>& p) noexcept { throw 0; }
+constexpr T& get(pair<U, V>& p) noexcept {
+    static_assert(is_same_v<T, U> != is_same_v<T, V>,
+                  "get<T>(pair<U, V>): T must match exactly one of U or V");
+    if constexpr (is_same_v<T, U>) return p.first;
+    else return p.second;
+}
 template<class T, class U, class V>
-constexpr const T& get(const pair<U, V>& p) noexcept { throw 0; }
+constexpr const T& get(const pair<U, V>& p) noexcept {
+    static_assert(is_same_v<T, U> != is_same_v<T, V>,
+                  "get<T>(const pair<U, V>): T must match exactly one of U or V");
+    if constexpr (is_same_v<T, U>) return p.first;
+    else return p.second;
+}
+template<class T, class U, class V>
+constexpr T&& get(pair<U, V>&& p) noexcept {
+    static_assert(is_same_v<T, U> != is_same_v<T, V>,
+                  "get<T>(pair<U, V>&&): T must match exactly one of U or V");
+    if constexpr (is_same_v<T, U>) return static_cast<T&&>(p.first);
+    else return static_cast<T&&>(p.second);
+}
+template<class T, class U, class V>
+constexpr const T&& get(const pair<U, V>&& p) noexcept {
+    static_assert(is_same_v<T, U> != is_same_v<T, V>,
+                  "get<T>(const pair<U, V>&&): T must match exactly one of U or V");
+    if constexpr (is_same_v<T, U>) return static_cast<const T&&>(p.first);
+    else return static_cast<const T&&>(p.second);
+}
 
 // https://en.cppreference.com/w/cpp/utility/integer_sequence
 template<size_t... I> struct index_sequence {};

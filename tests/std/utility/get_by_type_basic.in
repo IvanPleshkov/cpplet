@@ -1,0 +1,17 @@
+// `std::get<T>(pair<U, V>)` returns the element whose type matches T.
+// Well-formed only when exactly one of U, V is T — the std impl asserts
+// this with a static_assert.
+
+#include <utility>
+
+int main() {
+    std::pair<int, double> p(7, 3.5);
+    int& i = std::get<int>(p);
+    double& d = std::get<double>(p);
+    if (i != 7) return 1;
+    if (d < 3.49 || d > 3.51) return 2;
+    // Writes through the by-type reference must update the source.
+    i = 99;
+    if (p.first != 99) return 3;
+    return 0;
+}

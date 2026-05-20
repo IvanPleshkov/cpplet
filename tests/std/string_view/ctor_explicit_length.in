@@ -1,0 +1,21 @@
+// `basic_string_view(const CharT* s, size_type count)` doesn't call
+// `Traits::length` — it just stores the supplied length. This form
+// should be reachable independently of CB-1, but currently fails on
+// the broader "class-template instance member-call" path documented
+// as CB-2 / a class-object support gap in bugs.md.
+
+#include <string_view>
+
+int main() {
+    std::string_view sv("hello", 5);
+    if (sv.size() != 5) return 1;
+    if (sv.empty()) return 2;
+    if (sv[0] != 'h') return 3;
+    if (sv[4] != 'o') return 4;
+    // The 2-arg form lets the caller view a sub-range explicitly.
+    std::string_view part("hello world", 5);
+    if (part.size() != 5) return 5;
+    if (part[0] != 'h') return 6;
+    if (part[4] != 'o') return 7;
+    return 0;
+}
