@@ -45,7 +45,23 @@ namespace {
 // substituted instance carries the concrete leaf (`int`) so the
 // chase is safe.
 bool tree_has_dependent_name_ref(const Node& n) {
-    if (n.kind == NodeKind::NameRef && n.is_dependent) return true;
+    if (n.kind == NodeKind::NameRef) {
+        // The cached `is_dependent` flag survives substitute() verbatim,
+        // so a NameRef substituted into an INSTANCE from a primary's
+        // dependent body still reports `is_dependent=true` even though
+        // its `resolved_decl` now pins it to a concrete entity (e.g.
+        // `using value_type = C;` becomes `using value_type = char;`
+        // in `V<char>` — the inner `value_type` NameRef in
+        // `using const_pointer = const value_type*;` keeps the stale
+        // flag but resolves to the instance's concrete alias). When a
+        // `resolved_decl` is available, trust it: only a
+        // `TemplateParam` reference is genuinely dependent at lowering
+        // time. Fall back to the flag for pre-resolution scans.
+        if (n.resolved_decl) {
+            return n.resolved_decl->kind == DeclKind::TemplateParam;
+        }
+        if (n.is_dependent) return true;
+    }
     for (const auto& c : n.children) {
         if (c && tree_has_dependent_name_ref(*c)) return true;
     }
@@ -337,6 +353,21 @@ private:
             }
             const Node* body = find_classbody(*cls->ast_back);
             if (body) {
+                // `lower_type` looks up alias names (`using
+                // const_pointer = const value_type*;`) through
+                // `current_scope_` — without anchoring it to the
+                // class's own scope, lookup runs from root, never
+                // finds class-scope aliases, and falls back to a null
+                // type. That null type later trips
+                // "subscript: base has no type" on `data_[pos]` for
+                // any container declaring its pointer member through
+                // an alias. Save/restore around the body walk so we
+                // don't perturb whatever scope the surrounding
+                // collection pass was using.
+                Scope* saved_scope = current_scope_;
+                if (Scope* cs = st_.scope_for(cls->ast_back)) {
+                    current_scope_ = cs;
+                }
                 for (const auto& c : body->children) {
                     if (!c) continue;
                     if (is_data_member_decl(*c)) {
@@ -358,6 +389,7 @@ private:
                         cls->nv_field_init_ast.push_back(init_ast);
                     }
                 }
+                current_scope_ = saved_scope;
             }
 
             // Step 3: assemble the most-derived layout — one slot per
@@ -6489,7 +6521,8 @@ private:
     // …) trip the bare same-name ambiguity check.
     Function* find_method(Class* cls, std::string_view name,
                           bool& out_ambiguous,
-                          bool receiver_is_const = false) {
+                          bool receiver_is_const = false,
+                          int call_arg_count = -1) {
         out_ambiguous = false;
         // Helper — when several methods own this class and share the
         // name, prefer the one whose const-qualifier matches the
@@ -6525,6 +6558,66 @@ private:
             return fallback;
         };
 
+        // Match `call_arg_count` against the method's user-visible
+        // param count. When the caller passes `-1` no arity
+        // filtering happens — preserves the pre-arity-filter
+        // behaviour for callers like operator[] dispatch.
+        //
+        // Derive arity from the method's source-AST ParamList rather
+        // than `m->params.size()` because unnamed parameters
+        // (`int (T) const`) are *skipped* during IR param lowering
+        // — they don't end up in `m->params` and would under-count
+        // the user-visible arity, filtering out otherwise-valid
+        // candidates. The AST ParamList is the source of truth.
+        // Also handles trailing default args (accept any count
+        // between `required` and `total`).
+        //
+        // When the AST shape is unreadable (no ast_back, no
+        // ParamList at the expected position) the candidate is
+        // kept — preferring a possibly-wrong dispatch over a hard
+        // "method not found".
+        auto arity_matches = [&](Function* m) -> bool {
+            if (call_arg_count < 0) return true;
+            if (!m->ast_back) return true;
+            const Node& fn_ast = *m->ast_back;
+            const Node* param_list = nullptr;
+            if ((fn_ast.kind == NodeKind::FuncDef
+                  || fn_ast.kind == NodeKind::FuncDecl)
+                && fn_ast.children.size() >= 3
+                && fn_ast.children[2]
+                && fn_ast.children[2]->kind == NodeKind::ParamList) {
+                param_list = fn_ast.children[2].get();
+            }
+            if (!param_list) return true;
+            int total = 0;
+            int required = 0;
+            for (const auto& pd : param_list->children) {
+                if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                ++total;
+                const bool has_default = pd->children.size() >= 3
+                                          && pd->children[2];
+                if (!has_default) ++required;
+            }
+            return call_arg_count >= required && call_arg_count <= total;
+        };
+
+        // Two-tier selection: gather by name (existing behaviour),
+        // then filter by arity ONLY when arity-filtering would leave
+        // at least one candidate. This avoids regressing call sites
+        // where the AST-shape heuristic can't read a ParamList off
+        // synthesised / inherited methods (the candidate set then
+        // looks empty and we'd hard-fail with "method not found",
+        // worse than the pre-fix wrong-overload dispatch).
+        auto filter_by_arity = [&](std::vector<Function*>& hits) {
+            if (hits.size() <= 1) return;
+            std::vector<Function*> kept;
+            kept.reserve(hits.size());
+            for (Function* m : hits) {
+                if (arity_matches(m)) kept.push_back(m);
+            }
+            if (!kept.empty()) hits = std::move(kept);
+        };
+
         std::vector<Function*> own_hits;
         for (Function* m : cls->methods) {
             if (m->owning_class == cls && m->name == name) {
@@ -6532,6 +6625,7 @@ private:
             }
         }
         if (!own_hits.empty()) {
+            filter_by_arity(own_hits);
             return pick_by_const(own_hits);
         }
 
@@ -6540,6 +6634,7 @@ private:
             if (m->name == name) inherited_hits.push_back(m);
         }
         if (inherited_hits.empty()) return nullptr;
+        filter_by_arity(inherited_hits);
         return pick_by_const(inherited_hits);
     }
 
@@ -7466,8 +7561,22 @@ private:
                 }
             }
             if (!method) {
+                // Pass the call's user-arg count so the picker
+                // discriminates among same-name overloads on arity
+                // (`compare(sv)` vs `compare(p, n, sv)`). Without
+                // this, find_method matched by name alone and
+                // returned whichever overload sorted last on the
+                // class's method list — surfacing as a wrong-overload
+                // dispatch (`a.compare(b)` evaluating the 3-arg body
+                // with uninitialised params).
+                int call_arg_count = -1;
+                if (n.children.size() >= 2 && n.children[1]
+                    && n.children[1]->kind == NodeKind::ArgList) {
+                    call_arg_count = static_cast<int>(
+                        n.children[1]->children.size());
+                }
                 method = find_method(cls, method_ast.text, ambiguous,
-                                      recv_is_const);
+                                      recv_is_const, call_arg_count);
             }
             // Ambiguity tiebreak: when two same-name methods exist
             // at the same const-ness (e.g. `push_back(const T&)` +

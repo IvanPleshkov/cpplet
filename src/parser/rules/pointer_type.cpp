@@ -172,8 +172,26 @@ public:
             // `int* f(…)` — pointer return type of a function
             // declarator. Pointer-type folds the return type so the
             // later func-decl / func-def rule sees `[PointerType,
-            // Name, ParenGroup, …]`.
-            right_ok = true;
+            // Name, ParenGroup, …]`. Inside an enclosing ParenGroup
+            // with a NameRef-typed `t` the pattern collides with the
+            // expression form `a * fn(args)` (mul of a NameRef value
+            // and a CallExpr) — overwhelmingly an expression in
+            // practice, very rarely a function-typed parameter with a
+            // class-typed return. Defer unless a later comma confirms
+            // a multi-param shape.
+            if (t->kind == NodeKind::NameRef
+                && p.kind == NodeKind::ParenGroup) {
+                bool has_later_comma = false;
+                for (std::size_t k = i + 4; k < p.children.size(); ++k) {
+                    if (is_punct(p.children[k].get(),
+                                 PunctuatorId::Comma)) {
+                        has_later_comma = true; break;
+                    }
+                }
+                right_ok = has_later_comma;
+            } else {
+                right_ok = true;
+            }
         } else if (term && term->kind == NodeKind::BracketGroup) {
             // `int* aop[N];` — array of pointers. Fold pointer-type
             // first so the trailing brackets pair with the resulting

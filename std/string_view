@@ -61,29 +61,100 @@ public:
     constexpr void remove_suffix(size_type n) { size_ -= n; }
     constexpr void swap(basic_string_view& s) noexcept { auto td = data_; auto ts = size_; data_ = s.data_; size_ = s.size_; s.data_ = td; s.size_ = ts; }
 
-    constexpr size_type copy(CharT* s, size_type n, size_type pos = 0) const { throw 0; }
-    constexpr basic_string_view substr(size_type pos = 0, size_type n = npos) const { throw 0; }
-    constexpr int compare(basic_string_view s) const noexcept { throw 0; }
-    constexpr int compare(size_type, size_type, basic_string_view) const { throw 0; }
-    constexpr int compare(size_type, size_type, basic_string_view, size_type, size_type) const { throw 0; }
-    constexpr int compare(const CharT*) const { throw 0; }
-    constexpr int compare(size_type, size_type, const CharT*) const { throw 0; }
-    constexpr int compare(size_type, size_type, const CharT*, size_type) const { throw 0; }
+    // https://en.cppreference.com/w/cpp/string/basic_string_view/copy
+    // Throws std::out_of_range if pos > size() per [string.view.ops]/8.
+    constexpr size_type copy(CharT* s, size_type n, size_type pos = 0) const {
+        if (pos > size_) throw 0;
+        size_type rlen = n;
+        if (size_ - pos < rlen) rlen = size_ - pos;
+        Traits::copy(s, data_ + pos, rlen);
+        return rlen;
+    }
+    // https://en.cppreference.com/w/cpp/string/basic_string_view/substr
+    // Throws std::out_of_range if pos > size() per [string.view.ops]/13.
+    constexpr basic_string_view substr(size_type pos = 0, size_type n = npos) const {
+        if (pos > size_) throw 0;
+        size_type rlen = n;
+        if (size_ - pos < rlen) rlen = size_ - pos;
+        return basic_string_view(data_ + pos, rlen);
+    }
+    // https://en.cppreference.com/w/cpp/string/basic_string_view/compare
+    constexpr int compare(basic_string_view s) const noexcept {
+        size_type rlen = size_;
+        if (s.size_ < rlen) rlen = s.size_;
+        int r = Traits::compare(data_, s.data_, rlen);
+        if (r != 0) return r;
+        if (size_ < s.size_) return -1;
+        if (size_ > s.size_) return 1;
+        return 0;
+    }
+    // Routing through a local avoids cpplet's "member call on class
+    // rvalue" gap on `substr(...).compare(...)` chains.
+    constexpr int compare(size_type pos1, size_type n1, basic_string_view s) const {
+        basic_string_view sub = substr(pos1, n1);
+        return sub.compare(s);
+    }
+    constexpr int compare(size_type pos1, size_type n1, basic_string_view s, size_type pos2, size_type n2) const {
+        basic_string_view sub1 = substr(pos1, n1);
+        basic_string_view sub2 = s.substr(pos2, n2);
+        return sub1.compare(sub2);
+    }
+    constexpr int compare(const CharT* s) const {
+        basic_string_view rhs(s);
+        return compare(rhs);
+    }
+    constexpr int compare(size_type pos1, size_type n1, const CharT* s) const {
+        basic_string_view rhs(s);
+        return compare(pos1, n1, rhs);
+    }
+    constexpr int compare(size_type pos1, size_type n1, const CharT* s, size_type n2) const {
+        basic_string_view rhs(s, n2);
+        return compare(pos1, n1, rhs);
+    }
 
-    constexpr bool starts_with(basic_string_view) const noexcept { throw 0; }
-    constexpr bool starts_with(CharT) const noexcept { throw 0; }
-    constexpr bool starts_with(const CharT*) const { throw 0; }
-    constexpr bool ends_with(basic_string_view) const noexcept { throw 0; }
-    constexpr bool ends_with(CharT) const noexcept { throw 0; }
-    constexpr bool ends_with(const CharT*) const { throw 0; }
-    constexpr bool contains(basic_string_view) const noexcept { throw 0; }
-    constexpr bool contains(CharT) const noexcept { throw 0; }
-    constexpr bool contains(const CharT*) const { throw 0; }
+    // https://en.cppreference.com/w/cpp/string/basic_string_view/starts_with
+    constexpr bool starts_with(basic_string_view sv) const noexcept {
+        return size_ >= sv.size_ && compare(0, sv.size_, sv) == 0;
+    }
+    constexpr bool starts_with(CharT c) const noexcept {
+        return !empty() && Traits::eq(data_[0], c);
+    }
+    constexpr bool starts_with(const CharT* s) const { return starts_with(basic_string_view(s)); }
+    // https://en.cppreference.com/w/cpp/string/basic_string_view/ends_with
+    constexpr bool ends_with(basic_string_view sv) const noexcept {
+        return size_ >= sv.size_ && compare(size_ - sv.size_, npos, sv) == 0;
+    }
+    constexpr bool ends_with(CharT c) const noexcept {
+        return !empty() && Traits::eq(data_[size_ - 1], c);
+    }
+    constexpr bool ends_with(const CharT* s) const { return ends_with(basic_string_view(s)); }
+    // https://en.cppreference.com/w/cpp/string/basic_string_view/contains
+    constexpr bool contains(basic_string_view sv) const noexcept { return find(sv) != npos; }
+    constexpr bool contains(CharT c) const noexcept { return find(c) != npos; }
+    constexpr bool contains(const CharT* s) const { return find(s) != npos; }
 
-    constexpr size_type find(basic_string_view, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find(CharT, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find(const CharT*, size_type = 0) const { throw 0; }
+    // https://en.cppreference.com/w/cpp/string/basic_string_view/find
+    constexpr size_type find(basic_string_view sv, size_type pos = 0) const noexcept {
+        if (sv.size_ == 0) return pos <= size_ ? pos : npos;
+        if (pos > size_ || size_ - pos < sv.size_) return npos;
+        size_type limit = size_ - sv.size_;
+        for (size_type i = pos; i <= limit; ++i) {
+            if (Traits::compare(data_ + i, sv.data_, sv.size_) == 0) return i;
+        }
+        return npos;
+    }
+    constexpr size_type find(CharT c, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < size_; ++i) {
+            if (Traits::eq(data_[i], c)) return i;
+        }
+        return npos;
+    }
+    constexpr size_type find(const CharT* s, size_type pos, size_type n) const {
+        return find(basic_string_view(s, n), pos);
+    }
+    constexpr size_type find(const CharT* s, size_type pos = 0) const {
+        return find(basic_string_view(s), pos);
+    }
     constexpr size_type rfind(basic_string_view, size_type = npos) const noexcept { throw 0; }
     constexpr size_type rfind(CharT, size_type = npos) const noexcept { throw 0; }
     constexpr size_type rfind(const CharT*, size_type, size_type) const { throw 0; }

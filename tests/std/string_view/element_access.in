@@ -1,0 +1,18 @@
+// `operator[]` / `at` / `front` / `back` per cppreference. Once
+// CB-17 landed, subscript through the alias-typed `data_` field works
+// — these all read through `data_[pos]` (or a constant-offset variant
+// for `front` / `back`).
+
+#include <string_view>
+
+int main() {
+    std::string_view sv("hello", 5);
+    if (sv[0] != 'h') return 1;
+    if (sv[1] != 'e') return 2;
+    if (sv[4] != 'o') return 3;
+    if (sv.at(0) != 'h') return 4;
+    if (sv.at(4) != 'o') return 5;
+    if (sv.front() != 'h') return 6;
+    if (sv.back() != 'o') return 7;
+    return 0;
+}

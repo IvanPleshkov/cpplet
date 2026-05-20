@@ -5,6 +5,7 @@
 #include "cstdint"
 #include "type_traits"
 #include "concepts"
+#include "limits"
 
 namespace std {
 
@@ -15,21 +16,6 @@ enum class endian {
     native = little
 };
 
-// `__cpplet_bit_width<T>()` — compile-time bit-width of an unsigned
-// integer T, expressed via the `T(-1) >> 1` shift fallback. Per
-// cppreference the spec phrases these helpers in terms of
-// `numeric_limits<T>::digits`; the result is identical for unsigned
-// integer types, which is the only input domain the standard
-// permits for everything in this header.
-namespace __bit_detail {
-template<class T> constexpr int width() noexcept {
-    T mask = T(-1);
-    int n = 0;
-    while (mask) { ++n; mask = mask >> 1; }
-    return n;
-}
-}
-
 // https://en.cppreference.com/w/cpp/numeric/bit_cast
 template<class To, class From>
 constexpr To bit_cast(const From& from) noexcept { throw 0; }
@@ -37,7 +23,7 @@ constexpr To bit_cast(const From& from) noexcept { throw 0; }
 // https://en.cppreference.com/w/cpp/numeric/byteswap
 template<class T> constexpr T byteswap(T n) noexcept {
     T result = 0;
-    constexpr int bits = __bit_detail::width<T>();
+    constexpr int bits = numeric_limits<T>::digits;
     for (int i = 0; i < bits; i += 8) {
         T byte = (n >> i) & 0xFFu;
         result = result | (byte << (bits - 8 - i));
@@ -47,40 +33,34 @@ template<class T> constexpr T byteswap(T n) noexcept {
 
 // https://en.cppreference.com/w/cpp/numeric/countl_zero
 //
-// `T(1) << (bits - 1)` would be cleanest, but cpplet's tree-interp
-// trips on `T(literal)` functional conversion inside template control
-// flow. We build the high-bit mask out of `~T(0) ^ (~T(0) >> 1)` which
-// keeps every operand a plain template value.
+// Iterate bit positions from the MSB down by shifting `x` right by the
+// remaining bit count and testing the low bit. Avoids `T(literal)`
+// functional casts in template control flow ([CB-15] / regressions on
+// `T(0)` / `T(-1)` with parameter T).
 template<class T> constexpr int countl_zero(T x) noexcept {
-    constexpr int bits = __bit_detail::width<T>();
-    T all_ones = ~T(0);
-    T mask = all_ones ^ (all_ones >> 1);   // MSB only
+    constexpr int bits = numeric_limits<T>::digits;
     int n = 0;
-    while (mask) {
-        if (x & mask) return n;
+    while (n < bits) {
+        if ((x >> (bits - 1 - n)) & 1u) return n;
         ++n;
-        mask = mask >> 1;
     }
     return bits;
 }
 
 // https://en.cppreference.com/w/cpp/numeric/countl_one
 template<class T> constexpr int countl_one(T x) noexcept {
-    constexpr int bits = __bit_detail::width<T>();
-    T all_ones = ~T(0);
-    T mask = all_ones ^ (all_ones >> 1);
+    constexpr int bits = numeric_limits<T>::digits;
     int n = 0;
-    while (mask) {
-        if (!(x & mask)) return n;
+    while (n < bits) {
+        if (!((x >> (bits - 1 - n)) & 1u)) return n;
         ++n;
-        mask = mask >> 1;
     }
     return bits;
 }
 
 // https://en.cppreference.com/w/cpp/numeric/countr_zero
 template<class T> constexpr int countr_zero(T x) noexcept {
-    constexpr int bits = __bit_detail::width<T>();
+    constexpr int bits = numeric_limits<T>::digits;
     if (x == 0) return bits;
     int n = 0;
     while (!(x & 1u)) { ++n; x = x >> 1; }
@@ -89,7 +69,7 @@ template<class T> constexpr int countr_zero(T x) noexcept {
 
 // https://en.cppreference.com/w/cpp/numeric/countr_one
 template<class T> constexpr int countr_one(T x) noexcept {
-    constexpr int bits = __bit_detail::width<T>();
+    constexpr int bits = numeric_limits<T>::digits;
     int n = 0;
     while (n < bits && (x & 1u)) { ++n; x = x >> 1; }
     return n;
@@ -110,7 +90,7 @@ template<class T> constexpr int popcount(T x) noexcept {
 
 // https://en.cppreference.com/w/cpp/numeric/bit_width
 template<class T> constexpr int bit_width(T x) noexcept {
-    return __bit_detail::width<T>() - countl_zero(x);
+    return numeric_limits<T>::digits - countl_zero(x);
 }
 
 // https://en.cppreference.com/w/cpp/numeric/has_single_bit
@@ -132,28 +112,29 @@ template<class T> constexpr T bit_floor(T x) noexcept {
 template<class T> constexpr T bit_ceil(T x) {
     if (x <= 1) return 1;
     T one = 1u;
-    return one << bit_width(T(x - 1u));
+    T xm1 = x - 1u;
+    return one << bit_width(xm1);
 }
 
 // https://en.cppreference.com/w/cpp/numeric/rotl
 template<class T> [[nodiscard]] constexpr T rotl(T x, int s) noexcept {
-    constexpr int bits = __bit_detail::width<T>();
+    constexpr int bits = numeric_limits<T>::digits;
     int r = s % bits;
     if (r == 0) return x;
-    if (r > 0)  return T(x << r) | T(x >> (bits - r));
+    if (r > 0)  return (x << r) | (x >> (bits - r));
     // r < 0 — per the spec, equivalent to rotr by -r.
     int rr = -r;
-    return T(x >> rr) | T(x << (bits - rr));
+    return (x >> rr) | (x << (bits - rr));
 }
 
 // https://en.cppreference.com/w/cpp/numeric/rotr
 template<class T> [[nodiscard]] constexpr T rotr(T x, int s) noexcept {
-    constexpr int bits = __bit_detail::width<T>();
+    constexpr int bits = numeric_limits<T>::digits;
     int r = s % bits;
     if (r == 0) return x;
-    if (r > 0)  return T(x >> r) | T(x << (bits - r));
+    if (r > 0)  return (x >> r) | (x << (bits - r));
     int rr = -r;
-    return T(x << rr) | T(x >> (bits - rr));
+    return (x << rr) | (x >> (bits - rr));
 }
 
 }  // namespace std

@@ -1,0 +1,14 @@
+// `find(CharT)` per cppreference. Blocked on CB-18: `a.find('l')`
+// mis-routes to `find(basic_string_view, …)` and faults on the unbound
+// `sv` parameter inside that overload's body.
+
+#include <string_view>
+
+int main() {
+    std::string_view sv("hello", 5);
+    if (sv.find('h') != 0) return 1;
+    if (sv.find('l') != 2) return 2;
+    if (sv.find('o') != 4) return 3;
+    if (sv.find('z') != std::string_view::npos) return 4;
+    return 0;
+}

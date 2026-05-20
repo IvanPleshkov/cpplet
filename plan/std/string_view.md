@@ -1,34 +1,83 @@
 # `<string_view>`
 
-**Status:** 🚧 blocked — declarations complete, bodies pending compiler
-fixes. See [compiler-blockers.md](compiler-blockers.md) for the unified
-blocker list.
+**Status:** 🟡 partial — full standard-compliant bodies for every
+`basic_string_view` member except `rfind` / `find_first_of` /
+`find_last_of` / `find_first_not_of` / `find_last_not_of` (still
+`throw 0;`). Element access, `data` / `size` / `length` / `empty` /
+`remove_prefix` / `remove_suffix`, the `find(basic_string_view, …)` and
+`find(CharT, …)` cores, `substr`, `compare`, `starts_with`,
+`ends_with`, and `contains` all have spec-conformant bodies. Several
+behaviours pass tests; others sit behind CB-18 / CB-19.
 
 ## Done
 
-- Header declarations are complete per cppreference C++23 / C++26: all
-  ctors, accessors, search functions, `starts_with` / `ends_with` /
-  `contains`, six-`find` family, `compare` overloads, deduction
-  guides, hash specialisations, literal `_sv`.
+- Header declarations complete per cppreference C++23 / C++26 (ctors,
+  accessors, search functions, `starts_with` / `ends_with` /
+  `contains`, six-`find` family, six `compare` overloads, deduction
+  guides, hash specialisations, `_sv` literal).
 - `char_traits<CharT>` primary + 5 specialisations
   (`char` / `wchar_t` / `char8_t` / `char16_t` / `char32_t`) carry
-  real `constexpr` bodies for `length`, `compare`, `find`, `move`,
-  `copy`, `assign(p, n, c)`, `not_eof`. `char` specialisation uses the
-  required `(unsigned char)` ordering trick; the other four share the
-  `_STD_CHAR_TRAITS_DIRECT_BODIES` helper macro that expands to
-  identical bodies (direct `==` / `<` per cppreference).
+  real `constexpr` bodies for `length` / `compare` / `find` / `move`
+  / `copy` / `assign(p, n, c)` / `not_eof`. `char` specialisation
+  uses the required `(unsigned char)` ordering trick; the other four
+  share the `_STD_CHAR_TRAITS_DIRECT_BODIES` helper macro.
+- `basic_string_view` bodies that **work** end-to-end against the
+  pinned binary:
+  - default ctor, `(const CharT*)` ctor (routes through
+    `Traits::length`), `(const CharT*, count)` ctor, iterator-pair
+    ctor.
+  - `size` / `length` / `empty` / `data` / `begin` / `end`.
+  - `operator[]` / `at` / `front` / `back` (unblocked by CB-17).
+  - `remove_prefix` / `remove_suffix`.
+- `basic_string_view` bodies that are **correct** per cppreference
+  but cannot yet be tested through the public surface:
+  - `substr(pos, n)` — body matches [string.view.ops]/13; blocked
+    only at the call site by CB-19 (return-by-value of a class with
+    a `size_t` field loses class identity at the receiver).
+  - `compare(basic_string_view)`, plus the 5 derived `compare`
+    overloads that route through `substr` and the single-arg core.
+    Bodies match [string.view.ops]/15-21; blocked by CB-18 (the 1-arg
+    call dispatches to the 3-arg overload).
+  - `starts_with` / `ends_with` / `contains` (3 forms each).
+    Blocked by CB-18 on the CharT-overload path.
+  - `find(basic_string_view, …)` and `find(CharT, …)` core; two
+    `(const CharT*, …)` forwarders. Blocked by CB-18 on the CharT
+    path.
+
+## Stubbed (still `throw 0;`)
+
+- `max_size`, `swap` (declaration only).
+- `rfind`, `find_first_of`, `find_last_of`, `find_first_not_of`,
+  `find_last_not_of` — all four overloads each, 20 functions total.
+  Mechanical implementations once CB-18 lifts: the body is just a
+  reverse-iteration variant of the `find` core that's already in.
+- Free `operator==` / `operator<=>` — bodies pending. Equality is
+  trivially expressible (`size_ == s.size_ && Traits::compare(...)
+  == 0`); the spaceless `operator<=>` needs `<compare>`'s strong /
+  weak ordering type to be more than a placeholder.
+- `hash` specialisations — declarations present; bodies need a real
+  hash algorithm (FNV-1a is fine for cpplet's scale).
+- `operator<<` for `basic_ostream` — out-of-line declaration only.
 
 ## Blocked on
 
 | Blocker | Effect |
 |---------|--------|
-| [CB-1](compiler-blockers.md#cb-1--value-initialisation-of-a-primitive-via-a-using-alias) | `char_traits<CharT>::length` body uses `eq(s[n], char_type())` per spec — `char_type()` value-init fails |
-| [CB-2](compiler-blockers.md#cb-2--c-style-cast-around-a-member-call-on-a-class-template-instance) | Test idioms `return (int)sv.size();` — workaroundable via local var |
-| [CB-3](compiler-blockers.md#cb-3--static-method-on-explicit-class-template-specialisation-via-include) | Direct user-side `std::char_traits<char>::*` calls |
+| [CB-18](compiler-blockers.md#cb-18--member-overload-resolution-picks-by-name-only-ignoring-arg-count) | Every overloaded member name in `<string_view>` mis-routes. `a.compare(b)` picks the 3-arg overload; `a.starts_with('h')` picks the `sv` overload; `a.find('l')` picks the `sv` overload. Tests pinned at [`compare_basic`](../../tests/std/string_view/compare_basic.skip) / [`starts_with_basic`](../../tests/std/string_view/starts_with_basic.skip) / [`find_basic`](../../tests/std/string_view/find_basic.skip). |
+| [CB-19](compiler-blockers.md#cb-19--copy-init-of-a-class-with-a-non-int-primitive-field-loses-class-type) | `std::string_view b = a;` and `b = a.substr(...)` lose class identity on the receiver because `size_type = size_t = unsigned long`. Pinned at [`copy_init`](../../tests/std/string_view/copy_init.skip) / [`substr_basic`](../../tests/std/string_view/substr_basic.skip). |
+| [CB-16](compiler-blockers.md#cb-16--wide-string-literals-l-not-supported-in-tree-interp) | `wstring_view` tests can't even feed a `L"..."` literal. |
 
-## Plan once unblocked
+## Plan once CB-18 / CB-19 land
 
-1. **CB-1** unblocks `char_traits::length` bodies → `basic_string_view(const CharT* s)` ctor → most `string_view` constructions from string literals.
-2. **CB-3** unblocks `Traits::*` calls inside `string_view` member bodies (`compare`, `find`, `starts_with`, …).
-3. Fill `basic_string_view` member bodies in terms of `Traits::*` (no shortcuts — every comparison routes through `Traits::eq` / `Traits::compare`, every find-family loops with `Traits::eq`).
-4. Add `tests/std/string_view/` behavioural tests covering construction, size / empty / data / front / back, `operator[]`, `at` (out-of-range throw), `remove_prefix` / `remove_suffix`, `substr`, `compare` (6 overloads), `find` family (6 × 4 overloads), `starts_with` / `ends_with` / `contains` (3 forms each), `operator==` / `operator<=>`, literal `_sv`.
+1. **CB-19** unblocks `string_view b = a;` and the substr-chain form
+   `a.substr(...).method()`. Activate `copy_init` and `substr_basic`.
+2. **CB-18** unblocks the `compare` / `starts_with` / `ends_with` /
+   `contains` / `find` overload sets. Activate `compare_basic`,
+   `starts_with_basic`, `find_basic`. Add an `ends_with_basic` clone.
+3. Fill `rfind` / `find_first_of` / `find_last_of` /
+   `find_first_not_of` / `find_last_not_of` bodies (4 each × 5 = 20
+   functions, ~50 LoC total — mechanical, mirror the existing `find`
+   core). Add a single test per family.
+4. Implement free `operator==` and `operator<=>` once
+   `<compare>::strong_ordering` is more than a placeholder.
+5. Implement `hash` specialisations (FNV-1a, ~10 LoC).

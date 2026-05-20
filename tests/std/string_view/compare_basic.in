@@ -1,0 +1,15 @@
+// `compare(basic_string_view)` per cppreference. Blocked on CB-18:
+// `a.compare(b)` mis-routes to the 3-arg `compare(pos, n, sv)` overload
+// because member overload resolution ignores arg count.
+
+#include <string_view>
+
+int main() {
+    std::string_view a("hello", 5);
+    std::string_view b("hello", 5);
+    std::string_view c("world", 5);
+    if (a.compare(b) != 0) return 1;
+    if (a.compare(c) >= 0) return 2;
+    if (c.compare(a) <= 0) return 3;
+    return 0;
+}

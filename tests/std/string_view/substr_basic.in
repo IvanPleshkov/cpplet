@@ -1,0 +1,15 @@
+// `substr(pos, n)` per cppreference. Blocked on CB-19: substr returns
+// a `basic_string_view` by value; the returned class is then
+// non-class for any subsequent member access because `size_type = size_t`.
+
+#include <string_view>
+
+int main() {
+    std::string_view a("hello world", 11);
+    std::string_view b = a.substr(6, 5);
+    if (b.size() != 5) return 1;
+    const char* d = b.data();
+    if (d[0] != 'w') return 2;
+    if (d[4] != 'd') return 3;
+    return 0;
+}

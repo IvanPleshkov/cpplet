@@ -1,0 +1,42 @@
+// C-style cast `(T) expr` must have unary precedence: postfix
+// operators on the right of the cast bind to `expr` first, so
+// `(int) sv.size()` is `(int) (sv.size())`, not `((int) sv).size()`.
+// Pre-fix, `cast-builtin` greedily folded `[ParenGroup{int}, NameRef]`
+// into `CastExpr(int, sv)` regardless of what followed, which then
+// left `.size()` dangling and tripped
+// "member-call on non-class type" at lower time.
+//
+// The same precedence rule covers `(int) p->m`, `(int) v[0]`,
+// `(int) f()`, `(int) x++`. Test all postfix shapes that the
+// cast-builtin guard now defers on.
+
+template<class C>
+class Box {
+public:
+    constexpr Box(C v) noexcept : v_(v) {}
+    constexpr C value() const noexcept { return v_; }
+    constexpr C at(int) const noexcept { return v_; }
+private:
+    C v_;
+};
+
+constexpr int inc(int x) noexcept { return x + 1; }
+
+int main() {
+    Box<int> b(7);
+    // (int) sv.size() — member call
+    int mv = (int)b.value();
+    if (mv != 7) return 1;
+    // (int) f() — free function call
+    int fc = (int)inc(10);
+    if (fc != 11) return 2;
+    // (int) v.at(i) — member access chained to call
+    int av = (int)b.at(0);
+    if (av != 7) return 3;
+    // (int) x++ — postfix increment
+    int n = 5;
+    int pi = (int)n++;
+    if (pi != 5) return 4;
+    if (n != 6) return 5;
+    return 0;
+}

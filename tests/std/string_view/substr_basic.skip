@@ -1,0 +1,1 @@
+CB-19 — `b = a.substr(...)` returns a value whose subsequent member calls hit the non-`int`-field copy-init gap. See plan/std/compiler-blockers.md#cb-19.

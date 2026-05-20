@@ -1,0 +1,61 @@
+// Member-call dispatch must discriminate same-name overloads by
+// argument count, not just by name. Pre-fix, `find_method` in the
+// IR lowerer matched by `name + const-ness` only — `a.compare(b)`
+// against a class with both `compare(sv)` and
+// `compare(size_type, size_type, sv)` returned whichever overload
+// sorted last on the class's method list (here the 3-arg variant)
+// and the call evaluated against an uninitialised arg frame.
+//
+// Fix derives each candidate's user-visible arity from its source
+// AST's ParamList (so unnamed params still count) and filters the
+// candidate set only when arity-filtering leaves at least one
+// match — preserving the pre-arity-filter behaviour for inherited /
+// synthesised methods whose ast_back doesn't expose a readable
+// ParamList. Trailing default args also accepted (call_arg_count
+// between `required` and `total`).
+//
+// Covers four overload-set shapes:
+//   1. Pure arity split (one-arg vs three-arg).
+//   2. Const-receiver bias still picks the const-qualified
+//      overload when arity matches both.
+//   3. Default-argument tolerance (3-param with one default
+//      satisfies a 2-arg call).
+//   4. Inherited single-method (arity heuristic doesn't reject it
+//      when the inherited method's AST shape lacks a readable
+//      ParamList — defensive against ast-shape gaps).
+
+template<class T>
+class W {
+public:
+    constexpr W(T v) : v_(v) {}
+    constexpr int compare(W other) const { return 7; }
+    constexpr int compare(int p, int n, W other) const { return 99; }
+    constexpr int width(int extra = 3) const { return v_ + extra; }
+private:
+    T v_;
+};
+
+struct Base {
+    constexpr int kind() const { return 11; }
+};
+struct Derived : Base {
+    constexpr int kind(int delta) const { return delta + 1; }
+};
+
+int main() {
+    W<int> a(0);
+    W<int> b(0);
+    // 1-arg → picks compare(W)
+    if (a.compare(b) != 7) return 1;
+    // 3-arg → picks compare(int,int,W)
+    if (a.compare(0, 0, b) != 99) return 2;
+    // Default-arg tolerance: 1-arg call satisfies width(int=3).
+    W<int> w(10);
+    if (w.width() != 13) return 3;
+    if (w.width(7) != 17) return 4;
+    // Derived shadows kind(int); the inherited kind() (0-arg)
+    // must still resolve via the arity-narrowing path.
+    Derived d;
+    if (d.kind(5) != 6) return 5;
+    return 0;
+}

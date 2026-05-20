@@ -1,0 +1,16 @@
+// `basic_string_view b = a;` copy-init per [string.view.cons]/3
+// (defaulted copy ctor). Blocked on CB-19: copy-init from another
+// `string_view` returns a value whose member calls treat it as
+// non-class (because `size_type = size_t` triggers the non-`int`
+// field gap).
+
+#include <string_view>
+
+int main() {
+    std::string_view a("hello", 5);
+    std::string_view b = a;
+    if (b.size() != 5) return 1;
+    const char* d = b.data();
+    if (d[0] != 'h') return 2;
+    return 0;
+}

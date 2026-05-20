@@ -1,0 +1,1 @@
+CB-19 — copy-init of a class with a non-`int` primitive field loses class type. See plan/std/compiler-blockers.md#cb-19.

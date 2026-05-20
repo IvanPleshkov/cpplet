@@ -11,7 +11,7 @@ class CastBuiltinRule : public Rule {
 public:
     std::string_view name() const override { return "cast-builtin"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
-    std::size_t lookforward() const override { return 3; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* lhs = peek(p, i);
         const Node* rhs = peek(p, i, 1);
@@ -36,6 +36,36 @@ public:
                 || is_kw(before, KeywordId::Alignof)) {
                 return {};
             }
+        }
+        // Postfix binds tighter than C-style cast — `(int)x.y()`
+        // means `(int)(x.y())`, not `((int)x).y()`. When the slot
+        // after `rhs` is a postfix operator (`.`, `->`, `(`, `[`,
+        // `++`, `--`), defer so member-access / func-call /
+        // subscript / postfix-inc/dec can fold rhs first; cast-
+        // builtin will fire on the next pass with the postfix-chain
+        // result in rhs.
+        const Node* after = peek(p, i, 2);
+        if (after && after->kind == NodeKind::TokenPunct) {
+            switch (after->punct_id) {
+                case PunctuatorId::Dot:
+                case PunctuatorId::Arrow:
+                case PunctuatorId::PlusPlus:
+                case PunctuatorId::MinusMinus:
+                    return {};
+                default:
+                    break;
+            }
+        }
+        // `rhs` followed by an already-formed ParenGroup /
+        // ParenExpr / BracketGroup (call / subscript) — same
+        // precedence rule. ParenExpr appears when an earlier pass
+        // lifted the `(args)` ParenGroup into an expression before
+        // cast-builtin re-scanned; without it `(int)inc(10)` slips
+        // through on the second pass.
+        if (after && (after->kind == NodeKind::ParenGroup
+                       || after->kind == NodeKind::ParenExpr
+                       || after->kind == NodeKind::BracketGroup)) {
+            return {};
         }
 
         auto rep = fresh(NodeKind::CastExpr, *lhs, *rhs);

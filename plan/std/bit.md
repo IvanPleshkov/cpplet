@@ -8,12 +8,11 @@ correct per cppreference but blocked on an interpreter wraparound gap.
 ## Done
 
 - `endian` enum class (declaration only).
-- `__bit_detail::width<T>()` — compile-time T bit-width via `T(-1)` shift
-  (CB-6 ✅ unblocks this fallback). Used by every count / width / floor
-  / ceil / rotl / rotr / byteswap function below.
 - ✅ `popcount`, `countl_zero`, `countl_one`, `countr_zero`,
   `countr_one`, `bit_width`, `has_single_bit`, `bit_floor`, `bit_ceil`,
-  `byteswap` — all tested under `tests/std/bit/`.
+  `byteswap` — all tested under `tests/std/bit/`. Every body uses
+  `numeric_limits<T>::digits` for the bit count (canonical form now
+  that CB-4 / CB-5 / CB-6 / CB-15 are all landed).
 - 🚧 `rotl`, `rotr` — bodies match cppreference; tests skipped
   pending the unsigned-shift-overflow truncation fix in tree-interp
   (`0x10u << 28` for `unsigned int` must wrap to 0, currently extends
@@ -23,12 +22,11 @@ correct per cppreference but blocked on an interpreter wraparound gap.
 
 ## Known caveats
 
-The bodies use `1u` / `0xFFu` integer literals instead of `T(1)` /
-`T(0xFF)` functional casts inside expressions because of
-[CB-15](compiler-blockers.md#cb-15--tinteger-functional-conversion-inside-template-control-flow)
-— `T(literal)` inside `if` / `while` condition trips the interpreter's
-statement handler. The implicit conversion from the literal to `T`
-yields identical semantics for unsigned integer T (the only valid input
+The bodies use plain `1u` / `0xFFu` integer literals instead of
+`T(1)` / `T(0xFF)` functional casts inside expressions because of the
+[CB-15](compiler-blockers.md#cb-15) parser gap (now landed, but the
+literal form is still cleaner — implicit conversion to T gives
+identical semantics for unsigned integer T, the only valid input
 domain per the standard).
 
 Behavioural tests pass values through named local variables rather
@@ -55,7 +53,3 @@ side (the impls are correct) — only the test ergonomics.
    `rotl_rotr.in` (delete `.skip`).
 2. Once `__builtin_bit_cast` lands → implement `bit_cast` (5 LoC
    wrapper over the intrinsic).
-3. CB-4 / CB-5 still open per
-   [compiler-blockers.md](compiler-blockers.md), but the `T(-1)` shift
-   fallback (CB-6) gives us bit-width without needing those — so
-   they're nice-to-have, not blockers anymore.

@@ -1,0 +1,1 @@
+CB-18 — member overload resolution picks 3-arg `compare(pos, n, sv)` over 1-arg `compare(sv)`. See plan/std/compiler-blockers.md#cb-18.

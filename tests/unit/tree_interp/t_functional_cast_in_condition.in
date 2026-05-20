@@ -1,0 +1,51 @@
+// `T(literal)` (functional cast / explicit conversion to the
+// template parameter) must parse as a CallExpr in expression context
+// even when it sits inside an `if` / `while` condition next to a
+// binary `&` or `*`. Pre-fix, the reference-type and pointer-type
+// parser rules eagerly folded `[NameRef, &|*, NameRef, ParenGroup]`
+// as `int& f(args)` / `int* f(args)` declarator shapes, since the
+// "term is ParenGroup → function-typed declarator" branch fired
+// without checking the enclosing-paren context. That left
+// `if (x & T(1))` shaped like
+// `[ReferenceType(x), NameRef T, ParenExpr(1)]` and the if-stmt
+// rule never matched its condition slot — surfacing as
+// "unsupported statement kind" on the line.
+//
+// Both fixes (reference-type and pointer-type) now defer the
+// declarator interpretation when:
+//   - `t` is a NameRef (an unqualified-name type, the only ambiguous
+//     case — BuiltinType-typed returns stay unambiguous), AND
+//   - the rule is firing inside another ParenGroup, AND
+//   - no later comma in the enclosing ParenGroup confirms a
+//     multi-param-list shape.
+// This biases toward the expression reading for one-token NameRef
+// types inside condition / call-arg / paren-grouped contexts while
+// keeping `void g(SomeType& x, int)` style multi-param shapes
+// working (the comma still anchors the declarator interpretation).
+
+template<class T>
+int with_bit_and(T x) {
+    if (x & T(1)) return 7;
+    return 9;
+}
+
+template<class T>
+int with_mul(T x) {
+    if (x * T(2) > 5u) return 11;
+    return 13;
+}
+
+template<class T>
+int loop_until_bit(T x) {
+    while (!(x & T(1))) { ++x; }
+    return x;
+}
+
+int main() {
+    if (with_bit_and(4u) != 9) return 1;   // 4 & 1 == 0
+    if (with_bit_and(5u) != 7) return 2;   // 5 & 1 == 1
+    if (with_mul(3u) != 11) return 3;      // 3 * 2 == 6 > 5
+    if (with_mul(2u) != 13) return 4;      // 2 * 2 == 4 not > 5
+    if (loop_until_bit(4u) != 5) return 5; // 4→5 (5 & 1 == 1)
+    return 0;
+}

@@ -16,7 +16,7 @@ code until the upstream compiler session lifts the limitation.
 | ID | One-line | Severity |
 |----|----------|----------|
 | [CB-1](#cb-1--value-initialisation-of-a-primitive-via-a-using-alias) | ✅ ~~`T()` value-init for primitive through `using char_type = char;`~~ — landed | high |
-| [CB-2](#cb-2--c-style-cast-around-a-member-call-on-a-class-template-instance) | `(int)obj.method()` cast around member call | medium |
+| [CB-2](#cb-2--c-style-cast-around-a-member-call-on-a-class-template-instance) | ✅ ~~`(int)obj.method()` cast around member call~~ — landed (parser-side; `cast-builtin` now defers when a postfix operator follows `rhs`) | medium |
 | [CB-3](#cb-3--static-method-on-explicit-class-template-specialisation-via-include) | ✅ ~~`S<T>::method()` when `S<T>` is an explicit spec reached through `#include`~~ — landed (alias-routed forms; direct `std::char_traits<char>::*` already worked) | high |
 | [CB-4](#cb-4--numeric_limitstdigits-through-a-template-parameter-returns-the-primary-template-value) | ✅ ~~`numeric_limits<T>::digits` from inside a template fn returns the primary's `0`, not the specialisation's value~~ — landed | high |
 | [CB-5](#cb-5--sizeoft-for-a-template-parameter-inside-a-function-body-is-unresolved) | ✅ ~~`sizeof(T)` inside a template fn body → "type unresolved"~~ — landed (parser-side; `sizeof(T)` now claims the parens before `cast-unary-ambig`) | high |
@@ -29,9 +29,11 @@ code until the upstream compiler session lifts the limitation.
 | [CB-12](#cb-12--alias-template-in-parameter-position-blocks-call-dispatch) | ✅ ~~`my_forward<int>(x)` whose param type is `remove_reference_t<T>&` (or `typename remove_reference<T>::type&`) fails with "call target unresolved" — substituted alias-template in parameter position isn't matched against the argument~~ — landed | **critical** |
 | [CB-13](#cb-13--c-style-cast-to-unsigned-char-in-a-comparison-expression) | ✅ ~~`(unsigned char)c1 < (unsigned char)c2` reports "unsupported pointer binary op" — char_traits<char>::lt body for std-conformant unsigned ordering~~ — landed | high |
 | [CB-14](#cb-14--using-alias-to-template-instance-blocks-aliased-static-method-dispatch) | ✅ ~~`using T = std::char_traits<char>; T::length("hi")` fails ("call target unresolved") even though direct `std::char_traits<char>::length("hi")` works — type-alias-to-template-instance doesn't carry through to qualified static lookup~~ — landed (covered by [CB-3](#cb-3)'s path-based fallback in `alias_target_scope`) | medium |
-| [CB-15](#cb-15--tinteger-functional-conversion-inside-template-control-flow) | `T(1)` / `T(0)` inside a template fn's `if` / `while` condition: "unsupported statement kind". Body-position `T(literal)` works; condition-position fails | high |
+| [CB-15](#cb-15--tinteger-functional-conversion-inside-template-control-flow) | ✅ ~~`T(1)` / `T(0)` inside a template fn's `if` / `while` condition: "unsupported statement kind"~~ — landed (parser-side; ref/ptr-type rules defer to expression interpretation for NameRef-typed bases inside non-multi-param ParenGroups) | high |
 | [CB-16](#cb-16--wide-string-literals-l-not-supported-in-tree-interp) | `L"abc"` wide string literals: any access on the pointed-to data trips "unsupported statement kind". Blocks every `<string>`/`<string_view>`/`<format>` test of the `wchar_t` family | medium |
-| [CB-17](#cb-17--subscript-on-field-declared-via-using-alias-to-pointer-type) | `const_pointer data_; … data_[pos];` where `using const_pointer = const value_type*;` reports "subscript: base has no type" — alias-typed pointer field isn't peeled at subscript time | **critical** |
+| [CB-17](#cb-17--subscript-on-field-declared-via-using-alias-to-pointer-type) | ✅ ~~`const_pointer data_; … data_[pos];` where `using const_pointer = const value_type*;` reports "subscript: base has no type"~~ — landed | **critical** |
+| [CB-18](#cb-18--member-overload-resolution-picks-by-name-only-ignoring-arg-count) | ✅ ~~`a.compare(b)` where the class has both `compare(sv)` and `compare(size_type, size_type, sv)` dispatches to the **3-arg** overload~~ — landed (lower-side `find_method` now narrows by user-arg count when multiple same-name candidates survive name + const-ness) | **critical** |
+| [CB-19](#cb-19--copy-init-of-a-class-with-a-non-int-primitive-field-loses-class-type) | `X b = a;` (or `X b(a);`) of a class whose only field is `unsigned long` / `long` / `unsigned int` / `short` / `char` / `bool` / `long long` returns a value that subsequent `b.member()` calls treat as **non-class** ("member-call on non-class type"). Plain `int` fields work fine. Blocks `<string_view>` copy semantics (`size_type = size_t`) and any chained `substr(...).method()` style usage | **critical** |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -74,6 +76,34 @@ via `#include`.
 
 ## CB-2 — C-style cast around a member call on a class-template instance
 
+**Status: ✅ landed.** Parser-side fix in
+[`src/parser/rules/cast_builtin.cpp`](../../src/parser/rules/cast_builtin.cpp).
+
+Root cause: the `cast-builtin` rule greedily folded
+`[ParenGroup{BuiltinType}, Expr]` into a `CastExpr(Type, Expr)`
+without checking what came after `Expr`. For `(int)sv.size()` it
+fired on `[ParenGroup{int}, NameRef sv]` and produced
+`CastExpr(int, sv)`, leaving `.size()` to bind to the cast's
+result — `((int)sv).size()`. C++ precedence rules put postfix
+(member access, call, subscript, postfix `++`/`--`) above the unary
+C-style cast: `(int)x.y()` is `(int)(x.y())`.
+
+Fix adds a guard: defer when the slot following `rhs` is `.`,
+`->`, `++`, `--`, or an already-formed ParenGroup / ParenExpr /
+BracketGroup (call / subscript). The postfix rules fold first; the
+cast then claims the resulting expression on the next pass. The
+`ParenExpr` variant of the guard is load-bearing — `paren-expr`
+fires later than `cast-builtin`, so by the second scan the call's
+argument list has already been lifted from ParenGroup to ParenExpr,
+and without that branch `(int)f(arg)` still slips through.
+
+Pinned by
+[`tests/unit/tree_interp/cast_around_postfix.in`](../../tests/unit/tree_interp/cast_around_postfix.in)
+covering all four postfix shapes: member call, free function call,
+member access chained to call, and postfix increment.
+
+**Repro (now passes — returns 0):**
+
 ```cpp
 template<class C>
 class BSV {
@@ -86,25 +116,9 @@ private:
 };
 int main() {
     BSV<char> sv;
-    return (int)sv.size();    // → "member-call on non-class type"
+    return (int)sv.size();  // (int)(sv.size()) == 0
 }
 ```
-
-Tree-interp output:
-
-```
-cpplet: tree-interp: placeholder hit: member-call on non-class type (at 13:12)
-```
-
-`return sv.size();` works. `int n = sv.size(); return n;` works. Only
-`(cast)obj.method()` (and the equivalent `(cast)expr.member()` patterns)
-break.
-
-**Blocks:** idiomatic test shapes that exit with a derived count
-(`return (int)v.size();`, `return (int)sv.length();`, …). Tests can
-route through a local variable, but the underlying lookup gap is worth
-tracking — it'll resurface in `static_cast<int>(...)` and function-arg
-cast positions.
 
 ## CB-3 — Static method on explicit class-template specialisation via `#include`
 
@@ -623,6 +637,9 @@ int main() {
 - CB-10 ✅ landed
 - CB-11 ✅ landed
 - CB-12 — alias-template in parameter type blocks dispatch → `std::forward`, any "accept any ref category through trait" helper
+- CB-17 ✅ landed
+- CB-18 ✅ landed
+- CB-19 — copy-init of class with non-`int` primitive field loses class type → `<string_view>` copy semantics
 
 **High (blocks specific large surfaces):**
 - CB-1 ✅ landed
@@ -631,9 +648,10 @@ int main() {
 - CB-5 ✅ landed
 - CB-6 ✅ landed
 - CB-9 ✅ landed
+- CB-15 ✅ landed
 
 **Medium (idiomatic test-side, workaround via local var possible):**
-- CB-2 — C-style cast around member call
+- CB-2 ✅ landed
 
 ## Per-header impact (cross-reference)
 
@@ -647,9 +665,13 @@ int main() {
 | `<tuple>`, `<variant>`, `<array>` | CB-7 ✅ (`get<I>`) |
 
 After CB-10, the remaining work is CB-3 (direct `char_traits`
-testing) and CB-2 (idiomatic cast-around-member-call test shapes);
-CB-1 ✅, CB-4 ✅, CB-5 ✅, CB-6 ✅ have all landed, so `<string_view>`
-and `<bit>` are unblocked on the compiler side.
+testing); CB-1 ✅, CB-2 ✅, CB-4 ✅, CB-5 ✅, CB-6 ✅, CB-15 ✅,
+CB-17 ✅, CB-18 ✅ have all landed, so `<string_view>`, `<bit>`,
+alias-typed-pointer container reads, and overloaded-member dispatch
+are unblocked on the compiler side. The remaining critical-path
+blocker is CB-19 (copy-init of class with non-`int` primitive field
+loses class type) — gates `<string_view>` copy semantics on
+`size_type = size_t`.
 
 ## CB-13 — C-style cast to `unsigned char` in a comparison expression
 
@@ -715,29 +737,45 @@ case.
 
 ## CB-15 — `T(integer)` functional conversion inside template control flow
 
+**Status: ✅ landed.** Root cause was parser-side, not lowering: the
+reference-type
+([`src/parser/rules/reference_type.cpp`](../../src/parser/rules/reference_type.cpp))
+and pointer-type
+([`src/parser/rules/pointer_type.cpp`](../../src/parser/rules/pointer_type.cpp))
+rules' "function-declarator return type" branch (`[Type, &|*, Name,
+ParenGroup]`) fired unconditionally whenever `term` was a ParenGroup,
+including for shapes like `[NameRef x, &, NameRef T, ParenGroup(1)]`
+inside an `if (…)` ParenGroup. That folded `x &` into
+`ReferenceType(x)` and left `T (1)` as orphan children, so the
+if-stmt rule never matched its condition slot and the whole
+statement bubbled up as "unsupported statement kind" at lower time.
+
+Both fixes guard the function-declarator branch with: when `t` is a
+NameRef (the only ambiguous head — BuiltinType / PointerType etc.
+stay unambiguous) AND we're inside another ParenGroup AND no later
+`,` confirms a multi-param shape, defer. Expression-context
+`(a & fn(args))` / `(a * fn(args))` then folds normally via
+`func-call` + `binary-op`. The deferred case (function-typed parameter
+with a NameRef return type, e.g. `void g(SomeType& f(int))`) stays
+recoverable via the comma-anchored multi-param branch.
+
+Pinned by
+[`tests/unit/tree_interp/t_functional_cast_in_condition.in`](../../tests/unit/tree_interp/t_functional_cast_in_condition.in)
+covering `if (x & T(1))`, `if (x * T(2) > N)`, and
+`while (!(x & T(1)))`.
+
+**Repro (now passes — returns 5):**
+
 ```cpp
 template<class T> int f(T x) {
-    while (!(x & T(1))) { ++x; }   // "unsupported statement kind"
+    while (!(x & T(1))) { ++x; }
     return x;
 }
+int main() {
+    unsigned int v = 4;
+    return f(v);   // 4→5 (5 & 1 == 1)
+}
 ```
-
-`T(integer)` as the **return value** of a template function works
-(CB-6 ✅ covers `T(-1)`). But inside an `if` / `while` condition
-expression, `T(1)` / `T(0)` substitution into the condition triggers
-"unsupported statement kind". Plain integer literals (`1u`, `0`)
-implicitly convert to `T` and work fine.
-
-This is the same lowering gap that the existing `popcount` body
-comments noted ("using `T{0}`/`T{1}` here trips the lowerer's missing
-value-init support"). The `T(...)` form behaves the same way.
-
-**Blocks:**
-
-- Standard-compliant `<bit>` body shapes that test `(x & T(1))` (e.g.
-  `countr_zero`, `countr_one`). Working bodies use `1u` instead — the
-  semantic is identical for unsigned-integer T, but the code is
-  technically not the canonical spec spelling.
 
 ## CB-16 — Wide string literals `L"..."` not supported in tree-interp
 
@@ -763,47 +801,171 @@ subscript / iteration over the pointed-to data trips
 
 ## CB-17 — Subscript on field declared via using-alias to pointer type
 
+**Status: ✅ landed.** Two converging fixes in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp):
+
+1. `flatten_class_fields` now anchors `current_scope_` to the class's
+   own scope while it walks the body to lower each field's declared
+   type. Pre-fix it ran with `current_scope_` unset (or pointing at
+   wherever the prior pass left it), so when `lower_type` saw the
+   alias name `const_pointer` it ran the multi-component lookup from
+   root, found nothing in scope, fell through to `resolve_class_decl`,
+   and returned a null type. The null field type then propagated to
+   `data_[pos]` and tripped "subscript: base has no type".
+
+2. `tree_has_dependent_name_ref` (the gate `alias_scope_eligible`
+   uses to refuse peeling primary-template-body aliases) now trusts
+   `resolved_decl` when present: only a NameRef pinned at a
+   `TemplateParam` is genuinely dependent at lowering time. The
+   `is_dependent` flag survives `substitute()` verbatim, so a NameRef
+   that was dependent in the primary's body (`value_type` ≡ `C`)
+   still reports `is_dependent=true` even after substitute rewrites it
+   to point at the instance's concrete alias (`value_type` ≡ `char`
+   inside `V<char>`). Without that refinement, the chase bailed on
+   the FIRST class-scope alias whose body referenced ANY further alias
+   — `const_pointer = const value_type*` couldn't be peeled because
+   the stale-dependent `value_type` NameRef tripped the gate.
+
+Pinned by
+[`tests/unit/tree_interp/subscript_alias_pointer_field.in`](../../tests/unit/tree_interp/subscript_alias_pointer_field.in).
+
+**Repro (now passes — returns 0 with `at(0) == 'h'`, `at(1) == 'i'`):**
+
 ```cpp
 template<class C>
-class V {
+class Buf {
 public:
     using value_type = C;
     using const_pointer = const value_type*;
 private:
-    const_pointer data_;          // alias-typed pointer field
+    const_pointer data_;
 public:
-    constexpr V(const C* s) : data_(s) {}
-    constexpr const C& op(unsigned long pos) const {
-        return data_[pos];        // "subscript: base has no type"
+    constexpr Buf(const C* s) : data_(s) {}
+    constexpr const C& at(unsigned long pos) const {
+        return data_[pos];
     }
 };
 int main() {
-    V<char> v("hi");
-    return v.op(0);               // expected 'h' (104)
+    Buf<char> b("hi");
+    return (b.at(0) == 'h' && b.at(1) == 'i') ? 0 : 1;
 }
 ```
 
-Tree-interp output:
 
+## CB-18 — Member overload resolution picks by name only, ignoring arg count
+
+**Status: ✅ landed.** Lower-side fix in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp)'s `find_method`.
+
+Root cause: the resolver's `resolve_member_call` correctly ran
+`pick_best` over the primary template's overload set and pinned the
+right Declaration onto `method_ast.resolved_decl`. But in lowering,
+`fn_ast_to_ir_.find(resolved_decl->ast_node)` always missed — the
+map is keyed by *instance* method ast_nodes (deep-copies of the
+primary's), so the primary-pinned key never landed. The code then
+fell back to `find_method`, which filtered candidates by name +
+const-ness only and returned whichever overload sorted last in
+`cls->methods` — the 3-arg `compare` for `a.compare(b)`.
+
+Fix narrows the candidate set by user-arg count when multiple
+same-name (+ same-const-ness) candidates survive. Arity comes from
+the method's source-AST ParamList (not `m->params.size()`, which
+under-counts because unnamed parameters are skipped during IR param
+lowering — `find_method` would otherwise reject `at(int)`-style
+methods with unnamed params). Trailing default arguments are
+accepted: any `call_arg_count ∈ [required, total]` matches.
+
+The arity filter is gated on "leaves at least one survivor" —
+inherited / synthesised methods whose `ast_back` doesn't expose a
+readable ParamList stay in the running rather than dropping the
+candidate set to empty (which would surface as a hard
+"method not found" — worse than the pre-fix wrong-overload
+dispatch).
+
+Pinned by
+[`tests/unit/tree_interp/member_overload_by_arity.in`](../../tests/unit/tree_interp/member_overload_by_arity.in)
+covering pure-arity split, default-argument tolerance, and the
+inherited / shadow-method shape.
+
+**Repro (now returns 7):**
+
+```cpp
+template<class CharT, class Traits>
+class my_sv {
+public:
+    using size_type = int;
+    constexpr my_sv() : data_(nullptr), size_(0) {}
+    constexpr my_sv(const CharT* s, size_type c) : data_(s), size_(c) {}
+    constexpr int compare(my_sv s) const { return 7; }
+    constexpr int compare(size_type p1, size_type n1, my_sv s) const { return 99; }
+private:
+    const CharT* data_;
+    size_type size_;
+};
+template<class C> struct ct { };
+int main() {
+    my_sv<char, ct<char>> a("hello", 5);
+    my_sv<char, ct<char>> b("hello", 5);
+    return a.compare(b);   // returns 7
+}
 ```
-cpplet: tree-interp: placeholder hit: subscript: base has no type
+
+
+## CB-19 — Copy-init of a class with a non-`int` primitive field loses class type
+
+When a class has a primitive field of any type *other than `int`*
+(`unsigned long`, `long`, `unsigned int`, `short`, `char`, `bool`,
+`long long`, `unsigned long long`, `unsigned short`, `unsigned char`),
+a copy-init from another instance yields a value that subsequent
+member calls treat as a non-class — `b.size()` faults with
+"member-call on non-class type".
+
+Both `X b = a;` (copy-init) and `X b(a);` (direct-init from another
+class object) fail the same way. The implicit copy constructor and an
+explicit user-provided `X(const X&) = default` / `X(const X& o) :
+size_(o.size_) {}` all reproduce.
+
+Direct-init from non-`X` arguments (`X a(7);`) is unaffected — the
+issue is specific to constructing one `X` from another `X`.
+
+`int` fields are the only primitive type that passes.
+
+**Repro (fails — expected 7):**
+
+```cpp
+class X {
+public:
+    constexpr X(unsigned long c) : size_(c) {}
+    constexpr unsigned long size() const { return size_; }
+private:
+    unsigned long size_;
+};
+int main() {
+    X a(7);
+    X b = a;          // copy-init
+    return (int)b.size();  // ❌ "member-call on non-class type"
+}
 ```
 
-Repro narrowed: if `data_` is declared with the **concrete** type
-`const C*`, the subscript works (returns 104). If declared with a
-`using` alias that resolves to `const C*`, the type-resolution at
-subscript time doesn't peel the alias and reports "base has no type".
+**Counter (passes):**
 
-**Blocks:**
+```cpp
+class X {
+public:
+    constexpr X(int c) : size_(c) {}
+    constexpr int size() const { return size_; }
+private:
+    int size_;
+};
+int main() {
+    X a(7);
+    X b = a;
+    return b.size();  // ✅ returns 7
+}
+```
 
-- `basic_string_view::operator[]`, `::at`, `::front`, `::back` —
-  all read `data_[pos]` and `data_` is typed `const_pointer`.
-- Any std container that follows the `using pointer = …; pointer p_;`
-  pattern (which is **every** standard container per the
-  AllocatorAwareContainer requirements).
-- Effectively every read access in the std library that goes through
-  an alias-typed pointer field.
-
-This is on the critical path for `<string_view>`, `<string>`,
-`<vector>::operator[]`, `<array>::operator[]`, etc. After CB-1 / CB-3
-landed, this is the next gate for `<string_view>`-style use.
+Blocks `<string_view>` copy semantics directly — `size_type = size_t
+= unsigned long`. Every `std::string_view b = a;` or `b = sv.substr(...)`
+exits the value's class identity. Tests can paper over this by using
+direct construction at every step (no `b = a`), but standard ergonomics
+require copy assignment / return-by-value of class types.

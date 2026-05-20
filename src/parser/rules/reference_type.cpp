@@ -133,8 +133,27 @@ public:
             }
         } else if (term && term->kind == NodeKind::ParenGroup) {
             // `int& f(…)` — reference return type of a function
-            // declarator. Mirror pointer-type's treatment.
-            right_ok = true;
+            // declarator. Mirror pointer-type's treatment. Inside an
+            // enclosing ParenGroup with a NameRef-typed `t`, the
+            // pattern collides with the expression form
+            // `a & fn(args)` (bitwise-and of a NameRef value and a
+            // CallExpr) — overwhelmingly an expression in practice,
+            // very rarely a function-typed parameter with a class-
+            // typed return. Defer unless a later comma confirms a
+            // multi-param shape.
+            if (t->kind == NodeKind::NameRef
+                && p.kind == NodeKind::ParenGroup) {
+                bool has_later_comma = false;
+                for (std::size_t k = i + 4; k < p.children.size(); ++k) {
+                    if (is_punct(p.children[k].get(),
+                                 PunctuatorId::Comma)) {
+                        has_later_comma = true; break;
+                    }
+                }
+                right_ok = has_later_comma;
+            } else {
+                right_ok = true;
+            }
         } else if (!term && p.kind == NodeKind::ParenGroup) {
             // Inside a ParenGroup with no following terminator: see
             // pointer-type for the same caveat. `(int & Name)` and

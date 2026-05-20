@@ -1,0 +1,32 @@
+// A pointer field declared through a `using` alias must subscript
+// like the concrete-typed pointer it resolves to. Pre-fix, the field
+// lowering ran with `current_scope_` unset, so `lower_type` looked up
+// the alias name from root (instead of the class's own scope), failed
+// to peel, and the field's IR type stayed null — `data_[pos]` then
+// tripped "subscript: base has no type" at lower time.
+//
+// This pattern is universal in std containers per the
+// AllocatorAwareContainer requirements (`using pointer = …;
+// pointer data_;`), so the regression blocks `basic_string_view`,
+// `basic_string`, `vector::operator[]`, `array::operator[]`, etc.
+
+template<class C>
+class Buf {
+public:
+    using value_type = C;
+    using const_pointer = const value_type*;
+private:
+    const_pointer data_;
+public:
+    constexpr Buf(const C* s) : data_(s) {}
+    constexpr const C& at(unsigned long pos) const {
+        return data_[pos];
+    }
+};
+
+int main() {
+    Buf<char> b("hi");
+    if (b.at(0) != 'h') return 1;
+    if (b.at(1) != 'i') return 2;
+    return 0;
+}
