@@ -1718,6 +1718,31 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             }
             return;
         }
+        case NodeKind::ForStmt: {
+            // Children = (init, cond, iter, body) per
+            // [`src/parser/rules/for_stmt.cpp`]. Per [stmt.for]/1 the
+            // for-init-statement and the controlling/iter expressions
+            // share a scope that's enclosed in the enclosing scope.
+            // The body is in a SUB-scope of that — but most code
+            // walks the body as an inner Block anyway, which opens
+            // its own sub-scope when it lands on the Block case.
+            //
+            // Without this case sibling `for (int i = 0; ...) {…}`
+            // loops collide on `i`: their init VarDecls are walked
+            // by `visit_children` directly into the enclosing
+            // function scope, looking like two declarations of `i`
+            // at the same level.
+            if (node.children.size() < 4) return;
+            Scope* for_scope = st.make_scope(ScopeKind::Block, current, &node);
+            st.bind_node_scope(&node, for_scope);
+            // init may be a single VarDecl, an ExprStmt, EmptyStmt,
+            // or a Block wrapping multi-declarator inits.
+            visit(st, *node.children[0], for_scope);
+            visit(st, *node.children[1], for_scope);
+            visit(st, *node.children[2], for_scope);
+            visit(st, *node.children[3], for_scope);
+            return;
+        }
         case NodeKind::RangeForStmt: {
             // Children = (Type, NameRef, range-Expr, body). The loop
             // variable lives in a fresh scope alongside the body.

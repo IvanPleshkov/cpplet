@@ -63,17 +63,22 @@ C++23 surface points where the V1 narrows visibly:
   [`src/parser/rules/multi_decl.cpp`](../../src/parser/rules/multi_decl.cpp);
   if a new method-shape regresses to "ParenGroup with raw tokens" in
   `--dump-instantiations`, it's likely the same parser corner.
-- Sibling `for (size_type i = 0; ...) { ... }` loops in the same
-  method body confuse the scope-builder — both `i` declarations land
-  in the enclosing function scope rather than the per-loop init
-  scope, so the bare `i` reference in the condition becomes
-  ambiguous. Workaround for now: fuse adjacent loops (see
-  `_grow_storage`'s combined construct+destroy pass) or use distinct
-  loop-variable names. Fix path: scope-builder should open a new
-  Block-scope for each `for-init-statement` per [stmt.for]/1.
-- Taking the address of an `operator[]` result (`int* p = &v[0];`)
-  trips the tree-interp's "non-reference call used as lvalue" check
-  — `&` on a method-returning-`T&` doesn't bridge to a raw `T*` yet.
-  Workaround: `v.data()` returns the pointer directly. Fix path: the
-  IR lowerer needs to mark methods declared with a reference return
-  type as producing an lvalue so `&` can take their address.
+- ~~Sibling for-init scope collision~~ — landed. The scope-builder
+  now opens a fresh `ScopeKind::Block` for each `ForStmt`'s init/cond/
+  iter/body per [stmt.for]/1, so `for (size_type i = 0; ...) { ... }
+  for (size_type i = 0; ...) { ... }` no longer aliases the two `i`s
+  in the enclosing function scope. Fix in
+  [`src/semantics/scope_builder.cpp`](../../src/semantics/scope_builder.cpp).
+- ~~`&v[0]` (address-of a reference-returning method result)~~ —
+  landed. Two pieces converged: (1) `lower_type`'s class-scope alias
+  chase is now gated on the alias target being non-dependent — primary-
+  template `using reference = T&;` stays as-is (`T` is dependent),
+  but the substituted instance carries `int&` (concrete) and the
+  chase peels through, so `operator[]`'s return type comes out
+  `Reference(Int 32 signed)` instead of `?`. (2) `to_rvalue` now
+  treats Reference-returning Call / VirtualCall as lvalues and wraps
+  them in `LValueToRValue` for consumption by non-ref contexts;
+  tree-interp's `LValueToRValue(Call)` auto-derefs when the call's
+  rvalue carries a `Value*` payload (honest reference return like
+  `AddrOf(...)`) and falls back to the value as-is when the body
+  emitted `LValueToRValue(...)` directly (cpplet V1's `std::move`).

@@ -39,6 +39,19 @@ namespace ir {
 
 namespace {
 
+// True if any descendant NameRef carries `is_dependent`. Used by the
+// class-scope alias-chase gate in `lower_type`: primary-template
+// bodies (`using reference = T&;`) carry a dependent `T`; the
+// substituted instance carries the concrete leaf (`int`) so the
+// chase is safe.
+bool tree_has_dependent_name_ref(const Node& n) {
+    if (n.kind == NodeKind::NameRef && n.is_dependent) return true;
+    for (const auto& c : n.children) {
+        if (c && tree_has_dependent_name_ref(*c)) return true;
+    }
+    return false;
+}
+
 bool is_lvalue_kind(IrKind k) {
     switch (k) {
         case IrKind::VarRef:
@@ -2097,19 +2110,42 @@ private:
                 // target type expression. Bounded depth-4 loop with
                 // ast_node-identity cycle break.
                 {
-                    // Only follow `using` / `typedef` aliases at
-                    // NAMESPACE / function scope. Class-scope
-                    // aliases (`using reference = T&;` inside a
-                    // primary template body) often have dependent
-                    // targets and shouldn't be peeled here — the
-                    // tree-interp handles them through its own
-                    // member-access path.
-                    auto alias_scope_eligible = [](const Declaration* dd) {
+                    // Follow `using` / `typedef` aliases at namespace
+                    // / function / block scope unconditionally. For
+                    // class-scope aliases (`using reference = T&;`
+                    // inside a primary template body) the chase is
+                    // gated on the target being non-dependent: in the
+                    // primary template body `T&` carries a dependent
+                    // NameRef and peeling would substitute the
+                    // alias's body before instantiation; in the
+                    // SUBSTITUTED instance the target is concrete
+                    // (`int&` after `T=int`) and the chase is safe.
+                    auto alias_scope_eligible =
+                        [](const Declaration* dd) {
                         if (!dd || !dd->owning_scope) return false;
-                        return dd->owning_scope->kind == ScopeKind::Namespace
-                            || dd->owning_scope->kind == ScopeKind::Global
-                            || dd->owning_scope->kind == ScopeKind::Function
-                            || dd->owning_scope->kind == ScopeKind::Block;
+                        switch (dd->owning_scope->kind) {
+                            case ScopeKind::Namespace:
+                            case ScopeKind::Global:
+                            case ScopeKind::Function:
+                            case ScopeKind::Block:
+                                return true;
+                            case ScopeKind::Class: {
+                                if (!dd->ast_node) return false;
+                                const Node& ad = *dd->ast_node;
+                                const Node* tgt = nullptr;
+                                if (ad.kind == NodeKind::UsingAliasDecl
+                                    && ad.children.size() >= 2) {
+                                    tgt = ad.children[1].get();
+                                } else if (ad.kind == NodeKind::TypedefDecl
+                                           && ad.children.size() >= 2) {
+                                    tgt = ad.children[0].get();
+                                }
+                                return tgt
+                                       && !tree_has_dependent_name_ref(*tgt);
+                            }
+                            default:
+                                return false;
+                        }
                     };
                     int chase = 0;
                     const Node* cur = &t;
@@ -6890,9 +6926,20 @@ private:
 
     IrNodePtr to_rvalue(IrNodePtr expr) {
         if (!expr) return expr;
+        // Reference-returning calls behave as lvalues — the returned
+        // payload is a `Value*` pointing at the bound storage, and the
+        // tree-interp's `place_of(Call)` path auto-derefs to the
+        // referent. Without wrapping in LValueToRValue here, an `int v
+        // = a1[0]` where `operator[]` returns `T&` would store the
+        // raw `Value*` into `v`'s int-typed slot.
+        const bool is_ref_call = (expr->kind == IrKind::Call
+                                   || expr->kind == IrKind::VirtualCall)
+                                  && expr->type
+                                  && expr->type->kind == TypeKind::Reference;
         const bool is_lv = is_lvalue_kind(expr->kind)
                               || (expr->kind == IrKind::UnaryOp
-                                   && expr->un_op == UnOp::Deref);
+                                   && expr->un_op == UnOp::Deref)
+                              || is_ref_call;
         if (!is_lv) return expr;
         // Array-to-pointer decay: an array lvalue used in an
         // rvalue context becomes a pointer to its first element

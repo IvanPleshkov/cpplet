@@ -1175,9 +1175,29 @@ Value Interpreter::rvalue(const IrNode& n) {
             // Bare lvalue used in rvalue position (rare — usually
             // LValueToRValue wraps these). Same effect: read the cell.
             return *place_of(n).slot;
-        case IrKind::LValueToRValue:
+        case IrKind::LValueToRValue: {
             if (n.children.empty()) fail(n, "LValueToRValue with no child");
-            return *place_of(*n.children[0]).slot;
+            const IrNode& child = *n.children[0];
+            // Reference-returning calls don't always emit a `Value*`
+            // payload: an honest ref-returning method (`operator[]`
+            // → `AddrOf(Subscript)`) does, but cpplet's V1 IR for
+            // `std::move<T>(T&)` collapses the `static_cast<T&&>(x)`
+            // body to `LValueToRValue(VarRef x)`, so the call's
+            // rvalue is the substantive value rather than a bound
+            // pointer. Evaluate the call directly; if the payload
+            // turned out to be a `Value*`, finish the LValueToRValue
+            // by dereferencing; otherwise hand the value back as-is.
+            if ((child.kind == IrKind::Call
+                  || child.kind == IrKind::VirtualCall)
+                && child.type
+                && child.type->kind == TypeKind::Reference) {
+                Value v = rvalue(child);
+                auto* target = std::get_if<Value*>(&v.payload);
+                if (target && *target) return **target;
+                return v;
+            }
+            return *place_of(child).slot;
+        }
         case IrKind::Assign: {
             if (n.children.size() < 2) fail(n, "Assign missing children");
             Place dest = place_of(*n.children[0]);

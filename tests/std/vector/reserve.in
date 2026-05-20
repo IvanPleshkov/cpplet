@@ -1,10 +1,10 @@
 // `reserve(n)` widens capacity to at-least `n` without changing
 // `size`. Subsequent push_backs up to the reserved capacity do NOT
-// trigger reallocation, so the `data()` pointer stays stable —
-// captured before the push_back loop, it should still equal `data()`
-// after. (`data()` returns a raw `T*` directly; `&v[0]` would route
-// through `operator[]`'s reference return, which the cpplet V1
-// interp's `&` operator doesn't yet bridge.)
+// trigger reallocation — verified by taking `&v[0]` before and after
+// the push_back loop. `operator[]` returns a `reference` (= `T&`)
+// alias-to-reference; the IR lowerer's class-scope alias chase peels
+// the `reference` typedef so `&` over the call result hands back a
+// real `int*`.
 
 #include <vector>
 
@@ -15,13 +15,13 @@ int main() {
     if (v.capacity() < 8) return 2;
 
     v.push_back(42);
-    int* p0 = v.data();
+    int* p0 = &v[0];
 
     // Eight pushes total fit within the reserved capacity; the
     // backing buffer should not move.
     for (int i = 1; i < 8; ++i) v.push_back(i * 10);
     if (v.size() != 8) return 3;
-    if (v.data() != p0) return 4;
+    if (&v[0] != p0) return 4;
     if (v.capacity() < 8) return 5;
 
     // Re-reserving with a smaller value is a no-op.

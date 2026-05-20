@@ -202,15 +202,11 @@ private:
     // growth and reserve()'s exact-fit both route through this.
     constexpr void _grow_storage(size_type new_cap) {
         T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
-        // Migrate + tear down in one pass so the for-init `i` scope
-        // appears exactly once. cpplet's scope-builder collapses
-        // sibling for-init scopes into the enclosing function scope,
-        // making a repeated `for (size_type i = 0; ...)` look like a
-        // double-declaration of `i` rather than two independent
-        // loop variables.
         for (size_type i = 0; i < _size; ++i) {
             allocator_traits<Allocator>::construct(
                 _alloc, new_data + i, _data[i]);
+        }
+        for (size_type i = 0; i < _size; ++i) {
             allocator_traits<Allocator>::destroy(_alloc, _data + i);
         }
         if (_data) {
