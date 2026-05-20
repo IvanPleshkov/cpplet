@@ -1,0 +1,44 @@
+// CB-9 — `static_cast<X&&>(lvalue)` value-category propagation
+// through the overload picker.
+//
+// Before the fix, `infer_type` had no `NamedCast` case, so an arg
+// shape like `static_cast<S&&>(s)` returned a null inferred type.
+// The per-arg ranker then skipped the position entirely, both
+// overloads tied at rank 0, and the picker resolved by source order
+// — silently picking the `S&` overload for an xvalue, contrary to
+// [over.ics.rank]/3.
+//
+// The fix adds a `NamedCast` / `CastExpr` case in `infer_type` that
+// returns the cast's target type, peeling one outer `ReferenceType`
+// wrapper so the expression's TYPE is `S` (not `S&` / `S&&`). The
+// value category — lvalue / xvalue — flows through `is_lvalue_arg`
+// separately, and `conversion_rank`'s ref-binding penalty
+// (`kSubRefBindInvalid`) cleanly rejects the lvalue-ref overload
+// for an xvalue arg.
+//
+// Coverage:
+//   * direct `S` xvalue selecting the `S&&` overload,
+//   * `static_cast<const S&>(...)` selecting the const-lref overload
+//     when both `&` and `const &` are present.
+
+struct S { int v; };
+
+int f(S&)        { return 1; }
+int f(S&&)       { return 3; }
+int g(S&)        { return 11; }
+int g(const S&)  { return 13; }
+
+int main() {
+    S s{42};
+
+    // Xvalue from `static_cast<S&&>` must pick the `S&&` overload.
+    if (f(static_cast<S&&>(s)) != 3) return 1;
+    // Plain lvalue still picks `S&`.
+    if (f(s) != 1) return 2;
+
+    // `static_cast<const S&>(lvalue)` is an lvalue of const S —
+    // picks the `const S&` overload over the non-const lref one.
+    if (g(static_cast<const S&>(s)) != 13) return 3;
+    if (g(s) != 11) return 4;
+    return 0;
+}

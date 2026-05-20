@@ -23,7 +23,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-6](#cb-6--t-1--1-loop-on-unsigned-template-parameter-hangs) | `T(-1) >> 1` loop with unsigned template parameter hangs (sign-extension on the right shift?) | high |
 | [CB-7](#cb-7--free-function-template-called-with-an-explicit-template-argument) | ✅ ~~`f<T>(args)` — explicit template arg in a function call — never dispatches~~ — landed | **critical** |
 | [CB-8](#cb-8--forwarding-via-static_castt-loses-the-argument-value) | ✅ ~~`static_cast<T&&>(x)` in a forwarding template loses the actual value (returns 0)~~ — landed | **critical** |
-| [CB-9](#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload) | `f(static_cast<X&&>(lvalue))` picks the `X&` overload instead of `X&&` — rvalue category not propagated to overload resolution | high |
+| [CB-9](#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload) | ✅ ~~`f(static_cast<X&&>(lvalue))` picks the `X&` overload instead of `X&&` — rvalue category not propagated to overload resolution~~ — landed | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -280,36 +280,44 @@ Pinned by
 
 ## CB-9 — `static_cast<T&&>` on an lvalue doesn't pick the `T&&` overload
 
+**Status: ✅ landed.** Root cause:
+[`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp) `infer_type`
+had no `NamedCast` / `CastExpr` case, so `static_cast<S&&>(s)` returned
+a null inferred type. The per-arg ranker (`rank_args_vec` for concrete
+candidates, `rank_template_candidate` for templates) then skipped the
+position entirely — both overloads tied at rank 0 and the picker
+resolved by source order, silently picking `f(S&)` for the xvalue.
+
+Fix adds a `NamedCast` / `CastExpr` case that returns a deep-copy of
+the cast's target type, peeling one outer `ReferenceType` wrapper so
+the expression's TYPE is `S` rather than `S&&`. The peel matters:
+- `is_lvalue_arg(NamedCast)` already returns false (xvalue / prvalue),
+  which `conversion_rank`'s ref-binding branch uses to charge
+  `kSubRefBindInvalid` on a non-const lvalue-ref param.
+- Without the peel, the arg type stays `ReferenceType(S, &&)` and
+  `deduce_pattern` rejects it against any non-ref param pattern
+  (`get(pair<T1,T2>&)`'s peeled-pointee `pair<T1,T2>` vs the still-
+  wrapped ref arg type) — all template candidates incompat,
+  picker bails on "no candidate".
+
+After the fix, `rank_template_candidate` for the four by-index
+`std::get<I, T1, T2>(...)` overloads ranks 100 / 10 / 0 / 10 (lref /
+const lref / rref / const rref) — the rref overload wins cleanly.
+
+**Unblocked:** `tests/std/utility/get_by_index_rvalue.in`. Pinned by
+[`tests/unit/tree_interp/static_cast_rvalue_overload.in`](../../tests/unit/tree_interp/static_cast_rvalue_overload.in).
+
+**Repro (now passes):**
+
 ```cpp
 struct S { int x; };
 int f(S&)        { return 1; }
 int f(S&&)       { return 3; }
 int main() {
     S s{42};
-    return f(static_cast<S&&>(s));   // expected 3 (rvalue), gets 1 (lvalue)
+    return f(static_cast<S&&>(s));   // returns 3
 }
 ```
-
-Overload resolution picks `f(S&)` instead of `f(S&&)`. A genuine
-temporary (`f(S{42})`) correctly selects `S&&`, so the broken edge is
-specifically the **`static_cast<X&&>(lvalue) → rvalue` value-category
-propagation** through the overload picker. `std::move(x)` reduces to
-exactly this `static_cast` per [func.require], so every move-aware
-overload that's reached via `std::move` is currently mis-resolved to
-the lvalue alternative.
-
-Distinct from [CB-8](#cb-8): CB-8 corrupts the value during forwarding,
-CB-9 picks the wrong overload to begin with.
-
-**Blocks:**
-
-- `std::get<I>(pair&&)` / `std::get<T>(pair&&)` test paths — the
-  rvalue-ref overload exists in `<utility>` but `std::get<0>(static_cast<P&&>(p))`
-  is mis-routed to the lvalue overload (which has the same return type
-  but advertises a different value category).
-- `std::move`-driven path selection everywhere — `vector::push_back(T&&)`
-  vs `(const T&)`, `optional::value() &&` vs `() const&`, every
-  emplace-vs-copy decision in containers.
 
 ---
 

@@ -582,6 +582,38 @@ NodePtr infer_type(const Node& expr,
                 return infer_type(*expr.children[0], st, scope);
             }
             return nullptr;
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr: {
+            // `static_cast<T>(x)` / `(T)x` — the expression's TYPE is
+            // the cast's target type. Without this branch
+            // `is_lvalue_arg(...)` correctly reports a NamedCast as
+            // non-lvalue but `infer_type` returns null, so
+            // `rank_args_vec` skips the position entirely and the
+            // ref-binding penalty in `conversion_rank` never gets a
+            // chance to fire — the lvalue / rvalue ref overload pair
+            // ties at rank 0 and the picker resolves by source order.
+            //
+            // Peel any outer ReferenceType wrapper from the target:
+            // `static_cast<T&>(x)` and `static_cast<T&&>(x)` produce
+            // expressions whose TYPE is `T`; the reference part is
+            // encoded in the value category (lvalue / xvalue), which
+            // the picker reads separately via `is_lvalue_arg`. Without
+            // the peel, the ranker would compare arg type
+            // `ReferenceType(T, &&)` against the candidate's param
+            // pattern (e.g. `pair<T1,T2>&`) — non-ref-pattern-vs-
+            // ref-arg fails in `deduce_pattern` and every overload
+            // rejects.
+            if (!expr.children.empty() && expr.children[0]) {
+                const Node* tgt = expr.children[0].get();
+                if (tgt && tgt->kind == NodeKind::ReferenceType
+                    && !tgt->children.empty()
+                    && tgt->children[0]) {
+                    tgt = tgt->children[0].get();
+                }
+                return deep_copy(*tgt);
+            }
+            return nullptr;
+        }
         case NodeKind::InitList: {
             // Direct-list-init `auto p{X}` (C++17): a single-element
             // InitList deduces the element's type.
