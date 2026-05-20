@@ -1101,10 +1101,11 @@ Value Interpreter::rvalue(const IrNode& n) {
             Value v; v.type = n.type; v.payload = n.float_value; return v;
         }
         case IrKind::Convert: {
-            // Type-changing conversion. We only emit `Convert` for the
-            // int ⇄ float narrowing/widening case (lower_expr's cast
-            // handling) — pointer/struct conversions stay value-
-            // preserving and don't reach here.
+            // Type-changing conversion. The lowerer emits `Convert`
+            // for int ⇄ float crossings AND for int-to-int adjusts
+            // that change bit-width or signedness (cv casts narrower
+            // than the int64 storage type). Pointer / struct
+            // conversions stay value-preserving and don't reach here.
             if (n.children.empty()) fail(n, "Convert missing operand");
             Value v = rvalue(*n.children[0]);
             Value out;
@@ -1117,6 +1118,35 @@ Value Interpreter::rvalue(const IrNode& n) {
                 } else {
                     out.payload = v.payload;
                 }
+            } else if (n.type && n.type->kind == TypeKind::Int) {
+                std::int64_t i = 0;
+                if (auto* p = std::get_if<std::int64_t>(&v.payload)) {
+                    i = *p;
+                } else if (auto* p = std::get_if<double>(&v.payload)) {
+                    i = static_cast<std::int64_t>(*p);
+                } else if (auto* p = std::get_if<bool>(&v.payload)) {
+                    i = *p ? 1 : 0;
+                }
+                // Mask to target's bit-width; sign-extend back when
+                // signed. Required for `(unsigned char)(-1)` to land
+                // as 255 instead of -1 (the int64 payload would
+                // otherwise carry the sign-extended -1 through the
+                // comparison).
+                const std::uint8_t bits = n.type->int_.bits
+                    ? n.type->int_.bits : 64;
+                if (bits < 64) {
+                    const std::uint64_t mask =
+                        (std::uint64_t{1} << bits) - 1;
+                    std::uint64_t u =
+                        static_cast<std::uint64_t>(i) & mask;
+                    if (n.type->int_.sgn) {
+                        const std::uint64_t sign_bit =
+                            std::uint64_t{1} << (bits - 1);
+                        if (u & sign_bit) u |= ~mask;
+                    }
+                    i = static_cast<std::int64_t>(u);
+                }
+                out.payload = i;
             } else {
                 if (auto* d = std::get_if<double>(&v.payload)) {
                     out.payload = static_cast<std::int64_t>(*d);

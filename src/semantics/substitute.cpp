@@ -185,6 +185,13 @@ NodePtr walk(const Node& subtree,
     out->text = subtree.text;
     out->int_value = subtree.int_value;
     out->float_value = subtree.float_value;
+    // BuiltinType modifiers (`unsigned`, `long`, `short`, …) must
+    // survive substitution — losing them silently downgrades
+    // `unsigned char` to plain `char` (signed) in any cast or type
+    // slot inside a template body, breaking `char_traits<char>::lt`'s
+    // `(unsigned char)c1 < (unsigned char)c2` and similar standard
+    // unsigned-byte idioms inside instances.
+    out->type_modifiers = subtree.type_modifiers;
     out->is_dependent = subtree.is_dependent;
     out->is_pack = subtree.is_pack;
     out->is_destructor_name = subtree.is_destructor_name;

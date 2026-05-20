@@ -1,1 +1,0 @@
-CB-13 — `char_traits<char>::find` body uses `eq(s[i], a)`, which uses `(unsigned char)c1 == (unsigned char)c2`. See plan/std/compiler-blockers.md#cb-13.

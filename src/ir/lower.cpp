@@ -1753,8 +1753,18 @@ private:
         for (const auto& job : pending_bodies_) {
             current_fn_ = job.fn;
             current_class_ = job.owning;
-            // The first synthetic param is `this` when owning_class is set.
-            this_var_ = (job.owning && !job.fn->params.empty())
+            // The first synthetic param is `this` when owning_class is set
+            // AND the method is non-static. Static member functions skip
+            // the implicit-`this` synthesis in `collect_one_function`, so
+            // their first param is the first SOURCE param — not a `this`
+            // pointer. Without the `!is_static` guard, an unqualified
+            // call to a sibling static method inside a static method
+            // (e.g. `compare`'s `lt(s1[i], s2[i])` in
+            // `char_traits<char>`) treats the source param as `this`
+            // and prepends it as an extra arg.
+            this_var_ = (job.owning
+                          && !job.fn->is_static
+                          && !job.fn->params.empty())
                             ? job.fn->params.front().get()
                             : nullptr;
             var_map_.clear();
@@ -4875,6 +4885,25 @@ private:
                          || inner->type->kind == TypeKind::Bool);
                 if ((target_is_fp && inner_is_int)
                     || (target_is_int && inner_is_fp)) {
+                    auto cv = make_node(IrKind::Convert, n);
+                    cv->type = target_type;
+                    cv->children.push_back(std::move(inner));
+                    return cv;
+                }
+                // Int-to-int signedness / width adjust: when target
+                // and inner are both Int but differ in bit-width or
+                // signedness, emit a Convert so the interp can mask
+                // the int64 payload into the target's range.
+                // Required for `(unsigned char)c1 < (unsigned char)c2`
+                // (char_traits<char>::lt's standard "compare as
+                // unsigned" idiom for bytes ≥ 0x80) — without the
+                // Convert, the cast was a no-op type-restamp and the
+                // comparison ran with the signed-char int64 payload.
+                if (target_type->kind == TypeKind::Int
+                    && inner->type
+                    && inner->type->kind == TypeKind::Int
+                    && (inner->type->int_.bits != target_type->int_.bits
+                        || inner->type->int_.sgn != target_type->int_.sgn)) {
                     auto cv = make_node(IrKind::Convert, n);
                     cv->type = target_type;
                     cv->children.push_back(std::move(inner));

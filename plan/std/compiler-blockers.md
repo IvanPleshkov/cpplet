@@ -27,8 +27,8 @@ code until the upstream compiler session lifts the limitation.
 | [CB-10](#cb-10--template-function-returning-t-doesnt-carry-xvalue-category-at-the-call-site) | ✅ ~~`f(my_move(x))` where `my_move` is a template returning `T&&` picks the `f(int&)` overload — concrete-return-type version picks `f(int&&)` correctly~~ — landed (`std::move` path; `std::forward` still gated on alias-template-in-param-type) | **critical** |
 | [CB-11](#cb-11--trait-wrapped-rvalue-ref-return-doesnt-prefer-t-over-const-t-overload) | ✅ ~~`f(my_move(x))` returning `remove_reference_t<T>&&` picks `const int&` over `int&&` when both overloads exist — pure `T&&` return type works~~ — landed | **critical** |
 | [CB-12](#cb-12--alias-template-in-parameter-position-blocks-call-dispatch) | ✅ ~~`my_forward<int>(x)` whose param type is `remove_reference_t<T>&` (or `typename remove_reference<T>::type&`) fails with "call target unresolved" — substituted alias-template in parameter position isn't matched against the argument~~ — landed | **critical** |
-| [CB-13](#cb-13--c-style-cast-to-unsigned-char-in-a-comparison-expression) | `(unsigned char)c1 < (unsigned char)c2` reports "unsupported pointer binary op" — char_traits<char>::lt body for std-conformant unsigned ordering | high |
-| [CB-14](#cb-14--using-alias-to-template-instance-blocks-aliased-static-method-dispatch) | `using T = std::char_traits<char>; T::length("hi")` fails ("call target unresolved") even though direct `std::char_traits<char>::length("hi")` works — type-alias-to-template-instance doesn't carry through to qualified static lookup | medium |
+| [CB-13](#cb-13--c-style-cast-to-unsigned-char-in-a-comparison-expression) | ✅ ~~`(unsigned char)c1 < (unsigned char)c2` reports "unsupported pointer binary op" — char_traits<char>::lt body for std-conformant unsigned ordering~~ — landed | high |
+| [CB-14](#cb-14--using-alias-to-template-instance-blocks-aliased-static-method-dispatch) | ✅ ~~`using T = std::char_traits<char>; T::length("hi")` fails ("call target unresolved") even though direct `std::char_traits<char>::length("hi")` works — type-alias-to-template-instance doesn't carry through to qualified static lookup~~ — landed (covered by [CB-3](#cb-3)'s path-based fallback in `alias_target_scope`) | medium |
 | [CB-15](#cb-15--tinteger-functional-conversion-inside-template-control-flow) | `T(1)` / `T(0)` inside a template fn's `if` / `while` condition: "unsupported statement kind". Body-position `T(literal)` works; condition-position fails | high |
 | [CB-16](#cb-16--wide-string-literals-l-not-supported-in-tree-interp) | `L"abc"` wide string literals: any access on the pointed-to data trips "unsupported statement kind". Blocks every `<string>`/`<string_view>`/`<format>` test of the `wchar_t` family | medium |
 
@@ -613,49 +613,65 @@ CB-4/5/6 (unlocks `<bit>`), CB-3 (direct `char_traits` testing), CB-2
 
 ## CB-13 — C-style cast to `unsigned char` in a comparison expression
 
+**Status: ✅ landed.** Three converging fixes:
+
+1. [`src/ir/lower.cpp`](../../src/ir/lower.cpp) CastExpr / NamedCast
+   branch now emits an `IrKind::Convert` for int-to-int casts that
+   change bit-width or signedness (previously only int↔float emitted
+   `Convert`; same-int-width cast was a no-op type-restamp). The
+   "lossy comparison" symptom — `(unsigned char)(-1) < 100` evaluating
+   under the int64 signed payload — disappears.
+
+2. [`src/backends/tree_interp/tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp)
+   `IrKind::Convert` handler now masks the int64 payload into the
+   target's bit-width and sign-extends back for signed targets.
+   `(unsigned char)(-1)` lands as `255`.
+
+3. [`src/semantics/substitute.cpp`](../../src/semantics/substitute.cpp)
+   walker now copies `Node::type_modifiers` through. The bitmask
+   carries `unsigned` / `long` / `short` on `BuiltinType` leaves —
+   without the copy, substituting a template body that mentions
+   `unsigned char` silently downgraded the modifier inside the
+   instance, so the SUBSTITUTED `(unsigned char)c1` cast had a
+   plain-signed `char` target and the new Convert path didn't fire.
+
+**Drive-by fix** in `lower_bodies` (same surface — needed to surface
+the substituted lt body in a usable shape): `this_var_` is no longer
+set on static member functions. Without the guard, an unqualified
+call to a sibling static method inside a static method's body (e.g.
+`compare`'s `lt(s1[i], s2[i])` inside `char_traits<char>`) treated
+the first SOURCE param as `this` and prepended it as a spurious
+extra arg — the call then tripped "unsupported pointer binary op" in
+the interp. This was the symptom the original CB-13 row described;
+the unsigned-char semantic became visible only after the spurious-
+arg shape was unblocked.
+
+**Unblocked:** `tests/std/string/char_traits_compare.in`,
+`char_traits_find.in` (skip files removed). Combined with the
+existing `char_traits_eq_lt.in` (also unblocked via this fix's
+unsigned-char path). Pinned by
+[`tests/unit/tree_interp/int_signedness_cast.in`](../../tests/unit/tree_interp/int_signedness_cast.in).
+
+**Repro (now passes):**
+
 ```cpp
-char c1 = 'a', c2 = 'b';
-return (unsigned char)c1 < (unsigned char)c2;
+char c1 = -1, c2 = 1;
+return ((unsigned char)c1 < (unsigned char)c2) ? 1 : 0;
+// returns 0 — 255 < 1 is false, matching std's unsigned-byte order
 ```
-
-Tree-interp output:
-
-```
-cpplet: tree-interp: placeholder hit: unsupported pointer binary op
-```
-
-The `char_traits<char>::lt` body uses exactly this idiom for the
-standard's required "compare as unsigned char" ordering on signed-`char`
-platforms. Without it the trait would mis-order bytes ≥ 0x80.
-
-**Blocks:**
-
-- `char_traits<char>::lt`, transitively `compare`, transitively any
-  string comparison that goes through `Traits::*`.
 
 ## CB-14 — `using` alias to template-instance blocks aliased static-method dispatch
 
-```cpp
-#include <string>
-int main() {
-    using T = std::char_traits<char>;
-    return T::length("hi");   // "call target unresolved"
-    // The direct std::char_traits<char>::length("hi") works.
-}
-```
-
-CB-3 ✅ landed for the direct `std::char_traits<char>::method()` form,
-but the `using T = …; T::method()` indirection still trips qualified
-static lookup. The alias is to a TemplateId (`std::char_traits<char>`),
-which static-method dispatch doesn't peel back to the underlying
-specialisation.
-
-**Blocks:**
-
-- Test idioms that shorten long qualified names through a local
-  `using` alias (very common ergonomic pattern). Tests can avoid it by
-  spelling the full name each call.
-- Code that aliases for clarity rather than typing economy.
+**Status: ✅ landed.** This was the same gap as CB-3, just split into a
+separate row when CB-3 was originally landed for the direct form only.
+The `alias_target_scope` path-based fallback that landed for CB-3
+handles `using T = std::char_traits<char>; T::length("hi")` because
+the alias's body is `TemplateId(QualifiedName(std, char_traits),
+<char>)` and the same multi-component lookup against the alias's
+`owning_scope` chain finds the primary template and steps into the
+materialised specialisation. Covered by the existing
+[`tests/unit/tree_interp/alias_to_template_static_call.in`](../../tests/unit/tree_interp/alias_to_template_static_call.in)
+case.
 
 ## CB-15 — `T(integer)` functional conversion inside template control flow
 

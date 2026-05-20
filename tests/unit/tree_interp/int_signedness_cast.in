@@ -1,0 +1,59 @@
+// CB-13 — C-style cast that changes integer signedness (or
+// bit-width) must produce a value normalised to the target type's
+// range. The tree-interp stores every integer payload as
+// `std::int64_t`, so `(unsigned char)c` where `c == -1` previously
+// kept the int64 payload as `-1` even after the type was re-
+// stamped — `(unsigned char)c1 < (unsigned char)c2` (the standard
+// `char_traits<char>::lt` body for std-conformant unsigned byte
+// ordering) then compared as signed and got the wrong answer for
+// any byte ≥ 0x80.
+//
+// Two-piece fix:
+//
+// 1. `lower_expr`'s CastExpr / NamedCast branch now emits a
+//    `Convert` node not only for int↔float crossings but also for
+//    int-to-int adjusts that change bit-width or signedness.
+//
+// 2. `tree_interp`'s `IrKind::Convert` handler now masks the int64
+//    payload into the target type's bit-width — for signed targets
+//    it sign-extends back, for unsigned it leaves the bits alone.
+//    `(unsigned char)(-1)` lands as `255` instead of `-1`.
+//
+// Drive-by fix to `lower_bodies`: `this_var_` is no longer set on
+// static member functions. Without the guard, an unqualified call
+// to a sibling static method inside a static method body (e.g.
+// `compare`'s `lt(s1[i], s2[i])` inside `char_traits<char>`)
+// treated the first source param as `this` and prepended it as a
+// spurious extra arg — the call then tripped "unsupported pointer
+// binary op" in the interp when the receiver-as-this slot got
+// passed to a non-this position.
+//
+// Drive-by fix to `substitute`: `Node::type_modifiers` (the bitmask
+// carrying `unsigned` / `long` / `short` on `BuiltinType` leaves)
+// is now copied through the walker. Without it, substituting any
+// template body that mentions `unsigned char` (or `long long`,
+// `short int`, …) silently downgraded the modifier — `unsigned
+// char c1` inside an instance became plain (signed) `char c1`.
+
+int main() {
+    // Direct: -1 → 255 under (unsigned char).
+    char c1 = -1;
+    if ((unsigned char)c1 != 255) return 1;
+
+    // Lt-style comparison: 'a' (97) < (unsigned char)-1 (255) is true.
+    char a = 'a';
+    if (!((unsigned char)a < (unsigned char)c1)) return 2;
+
+    // Signed narrowing: (char)255 → -1 (sign-extends back).
+    int wide = 255;
+    if ((char)wide != -1) return 3;
+
+    // Unsigned widening: (unsigned)(char)-1 → 4294967295.
+    unsigned u = (unsigned)c1;
+    if (u != 4294967295u) return 4;
+
+    // Round-trip through (unsigned char) preserves the byte.
+    char r = (char)(unsigned char)c1;
+    if (r != -1) return 5;
+    return 0;
+}
