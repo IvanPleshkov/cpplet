@@ -918,6 +918,86 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 if (r != kRankIncompat) return r;
             }
         }
+        // Alias-template TemplateId peel: `remove_reference_t<int&>`
+        // resolves to the alias body `typename
+        // remove_reference<int&>::type` after binding the alias's
+        // template params. `alias_target_type` only handles plain
+        // NameRef / QualifiedName aliases; this branch covers the
+        // TemplateId case so `conversion_rank` can compare
+        // `remove_reference_t<T>&&` against a concrete `int&&` /
+        // `int&` param (the std::move return-type shape).
+        // Substituted result is owned locally — pass through as
+        // `const Node&` to the recursive call.
+        auto try_alias_template_expand =
+            [&st](const Node& t) -> NodePtr {
+            if (t.kind != NodeKind::TemplateId) return nullptr;
+            if (t.children.size() < 2) return nullptr;
+            const Node& head = *t.children[0];
+            if (head.kind != NodeKind::NameRef) return nullptr;
+            const Declaration* d = head.resolved_decl;
+            if (!d || !d->ast_node) return nullptr;
+            if (d->ast_node->kind != NodeKind::UsingAliasDecl) return nullptr;
+            if (!d->template_decl_node) return nullptr;
+            const Node& tdecl = *d->template_decl_node;
+            if (tdecl.kind != NodeKind::TemplateDecl
+                || tdecl.children.size() < 2) return nullptr;
+            const Node& ad = *d->ast_node;
+            if (ad.children.size() < 2 || !ad.children[1]) return nullptr;
+            const Node& aparams = *tdecl.children[0];
+            const Node& aargs = *t.children[1];
+            if (aparams.kind != NodeKind::TemplateParamList
+                || aargs.kind != NodeKind::TemplateArgList) return nullptr;
+            SubstitutionMap mapping;
+            for (std::size_t k = 0;
+                 k < aparams.children.size()
+                    && k < aargs.children.size(); ++k) {
+                const Node& p = *aparams.children[k];
+                const Node* nm_node = nullptr;
+                if (p.kind == NodeKind::TemplateTypeParam
+                    && !p.children.empty()
+                    && p.children[0]->kind == NodeKind::NameRef) {
+                    nm_node = p.children[0].get();
+                } else if (p.kind == NodeKind::TemplateNonTypeParam
+                           && p.children.size() >= 2
+                           && p.children[1]->kind == NodeKind::NameRef) {
+                    nm_node = p.children[1].get();
+                }
+                if (!nm_node) continue;
+                mapping[nm_node->text] = aargs.children[k].get();
+            }
+            (void)st;
+            SubstitutionResult sr = substitute(*ad.children[1], mapping);
+            return (sr.ok && sr.tree) ? std::move(sr.tree) : nullptr;
+        };
+        // Alias-template TemplateId expansion: if either side is a
+        // TemplateId pointing at a `using`-template (e.g.
+        // `remove_reference_t<int&>` → body `typename
+        // remove_reference<int&>::type`), substitute the body once
+        // and recurse. When the recursion can't fully resolve the
+        // body either (the underlying class instance like
+        // `remove_reference<int&>` may not be materialised — cpplet
+        // doesn't yet eagerly instantiate templates referenced
+        // only through alias bodies), fall back to a conversion-
+        // rank tier rather than kRankIncompat: that keeps the
+        // candidate viable so the ref-binding penalty above can
+        // drive `std::move`-style xvalue / lvalue overload
+        // selection cleanly.
+        if (NodePtr arg_expanded = try_alias_template_expand(arg_type)) {
+            ++peel_depth;
+            int r = conversion_rank(*arg_expanded, param_type, st, scope,
+                                      param_scope, allow_udc, arg_is_lvalue);
+            --peel_depth;
+            if (r != kRankIncompat) return r;
+            return kRankConversion;
+        }
+        if (NodePtr param_expanded = try_alias_template_expand(param_type)) {
+            ++peel_depth;
+            int r = conversion_rank(arg_type, *param_expanded, st, scope,
+                                      param_scope, allow_udc, arg_is_lvalue);
+            --peel_depth;
+            if (r != kRankIncompat) return r;
+            return kRankConversion;
+        }
     }
     // Different spellings, same type: resolve both names through their
     // scope and compare Declarations. Handles the ADL pattern where the

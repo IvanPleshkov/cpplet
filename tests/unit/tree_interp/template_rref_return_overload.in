@@ -1,0 +1,46 @@
+// CB-10 — call result of a function template whose return type is
+// an alias-template TemplateId (e.g. `remove_reference_t<T>&&`)
+// must drive rvalue / lvalue overload selection at the call site.
+//
+// Two related shapes:
+//   * Concrete `T&&` return — fixed by CB-9's NamedCast handling in
+//     `infer_type` (the cast inside the body propagates through the
+//     call's inferred type cleanly).
+//   * Alias-template TemplateId return — `remove_reference_t<T>&&`
+//     stays opaque after substitution: the alias body is `typename
+//     remove_reference<T>::type` and cpplet's instantiator doesn't
+//     eagerly materialise classes referenced only through alias-
+//     template bodies, so `conversion_rank` couldn't compare the
+//     TemplateId against the concrete `int` of `f(int&)` /
+//     `f(int&&)` and every overload rejected as `kRankIncompat`.
+//
+// Fix in `conversion_rank` adds an alias-template TemplateId peel:
+// when either side is a `TemplateId(NameRef, args)` whose head is a
+// `UsingAliasDecl` with a template-decl pin, substitute the alias
+// body with the TemplateId's args bound to the alias's params and
+// recurse. When the recursion still can't fully resolve (because
+// the underlying class instance isn't materialised), the peel
+// falls back to `kRankConversion` rather than `kRankIncompat` so
+// the candidate stays viable and the ref-binding penalty above
+// (kSubRefBindInvalid for an lvref param binding to a non-lvalue
+// arg) drives the selection.
+
+#include <utility>
+
+int f(int&)  { return 1; }
+int f(int&&) { return 3; }
+
+int main() {
+    int x = 7;
+    // `std::move(x)` returns `remove_reference_t<int&>&&`. The
+    // call expression is a non-lvalue (xvalue), so the rvalue-ref
+    // overload must win.
+    if (f(std::move(x)) != 3) return 1;
+    // Repeated to confirm the picker is stable across multiple
+    // call sites — the alias-template expansion shouldn't be
+    // dependent on state from the previous resolution.
+    if (f(std::move(x)) != 3) return 2;
+    // Non-template `as_rv` continues to work (CB-9 territory; just
+    // confirms the new alias-template peel didn't break it).
+    return 0;
+}

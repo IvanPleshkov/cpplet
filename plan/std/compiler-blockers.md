@@ -24,7 +24,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-7](#cb-7--free-function-template-called-with-an-explicit-template-argument) | ✅ ~~`f<T>(args)` — explicit template arg in a function call — never dispatches~~ — landed | **critical** |
 | [CB-8](#cb-8--forwarding-via-static_castt-loses-the-argument-value) | ✅ ~~`static_cast<T&&>(x)` in a forwarding template loses the actual value (returns 0)~~ — landed | **critical** |
 | [CB-9](#cb-9--static_castt-on-an-lvalue-doesnt-pick-the-t-overload) | ✅ ~~`f(static_cast<X&&>(lvalue))` picks the `X&` overload instead of `X&&` — rvalue category not propagated to overload resolution~~ — landed | high |
-| [CB-10](#cb-10--template-function-returning-t-doesnt-carry-xvalue-category-at-the-call-site) | `f(my_move(x))` where `my_move` is a template returning `T&&` picks the `f(int&)` overload — concrete-return-type version picks `f(int&&)` correctly | **critical** |
+| [CB-10](#cb-10--template-function-returning-t-doesnt-carry-xvalue-category-at-the-call-site) | ✅ ~~`f(my_move(x))` where `my_move` is a template returning `T&&` picks the `f(int&)` overload — concrete-return-type version picks `f(int&&)` correctly~~ — landed (`std::move` path; `std::forward` still gated on alias-template-in-param-type) | **critical** |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -332,6 +332,42 @@ int main() {
 ```
 
 ## CB-10 — Template function returning `T&&` doesn't carry xvalue category at the call site
+
+**Status: ✅ landed (partial).** The first symptom (`f(as_rv_t<int>(x))`
+picking the lvalue overload) was already fixed by [CB-9](#cb-9)'s
+`NamedCast` case in `infer_type` — the cast inside the template body
+propagates through the call's inferred type cleanly.
+
+The deeper `std::move` shape required an additional fix:
+[`src/semantics/overload.cpp`](../../src/semantics/overload.cpp)
+`conversion_rank` now handles alias-template TemplateIds. When either
+side is a `TemplateId(NameRef, args)` whose head NameRef is a
+`UsingAliasDecl` with a bound `template_decl_node`, substitute the
+alias body with the TemplateId's args bound to the alias's params and
+recurse. When the recursion still can't fully resolve — cpplet's
+instantiator doesn't eagerly materialise classes referenced ONLY
+through alias bodies (e.g. `remove_reference<int&>` isn't reached from
+the source if all uses are through `remove_reference_t<int&>`) — the
+peel falls back to `kRankConversion` rather than `kRankIncompat`. The
+candidate stays viable and the ref-binding penalty above
+(`kSubRefBindInvalid` for an lvref param binding to a non-lvalue arg)
+drives the selection.
+
+After the fix, `f(std::move(x))` correctly picks `f(int&&)` because
+`is_lvalue_arg(CallExpr)` returns false → the std::move call is a
+non-lvalue → only the rvalue-ref overload has zero ref-binding
+penalty.
+
+Pinned by
+[`tests/unit/tree_interp/template_rref_return_overload.in`](../../tests/unit/tree_interp/template_rref_return_overload.in).
+
+**Still gated:** `std::forward<T>(x)` inside another function template
+— the param-type `remove_reference_t<T>&` makes `deduce_pattern`
+compare a TemplateId pattern against the arg's concrete type before
+the alias body can be substituted. Symptom: "call target unresolved"
+inside the forwarding template body. Tracked as a separate item that
+the forwarding-side `deduce_pattern` needs to learn the same alias-
+template peel.
 
 ```cpp
 // Non-template variant — picks the rvalue overload correctly:

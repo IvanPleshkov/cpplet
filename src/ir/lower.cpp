@@ -2296,6 +2296,67 @@ private:
                         }
                     }
                 }
+                // Alias-template inline expansion (NameRef-headed
+                // form): `remove_reference_t<int&>` — the head NameRef
+                // points to a `UsingAliasDecl` with a template
+                // decl. Substitute the alias body with the
+                // TemplateId's args bound to the alias template's
+                // params and recursively lower the result. Required
+                // for `std::move`'s return type
+                // (`remove_reference_t<T>&&`) and any other unqualified
+                // alias-template use site.
+                if (t.children.size() >= 2
+                    && t.children[0]
+                    && t.children[0]->kind == NodeKind::NameRef
+                    && t.children[0]->resolved_decl
+                    && t.children[0]->resolved_decl->ast_node
+                    && t.children[0]->resolved_decl->ast_node->kind
+                            == NodeKind::UsingAliasDecl
+                    && t.children[0]->resolved_decl->template_decl_node) {
+                    const Declaration* leaf_decl =
+                        t.children[0]->resolved_decl;
+                    const Node* tdecl_p =
+                        leaf_decl->template_decl_node;
+                    if (tdecl_p->kind == NodeKind::TemplateDecl
+                        && tdecl_p->children.size() >= 2) {
+                        const Node& tdecl = *tdecl_p;
+                        const Node& ad = *leaf_decl->ast_node;
+                        if (ad.children.size() >= 2
+                            && ad.children[1]) {
+                            SubstitutionMap mapping;
+                            const Node& aparams = *tdecl.children[0];
+                            const Node& aargs = *t.children[1];
+                            if (aparams.kind == NodeKind::TemplateParamList
+                                && aargs.kind == NodeKind::TemplateArgList) {
+                                for (std::size_t k = 0;
+                                     k < aparams.children.size()
+                                        && k < aargs.children.size(); ++k) {
+                                    const Node& p = *aparams.children[k];
+                                    const Node* nm_node = nullptr;
+                                    if (p.kind == NodeKind::TemplateTypeParam
+                                        && !p.children.empty()
+                                        && p.children[0]->kind == NodeKind::NameRef) {
+                                        nm_node = p.children[0].get();
+                                    } else if (p.kind == NodeKind::TemplateNonTypeParam
+                                               && p.children.size() >= 2
+                                               && p.children[1]->kind == NodeKind::NameRef) {
+                                        nm_node = p.children[1].get();
+                                    }
+                                    if (!nm_node) continue;
+                                    mapping[nm_node->text] =
+                                        aargs.children[k].get();
+                                }
+                            }
+                            SubstitutionResult sr = substitute(
+                                *ad.children[1], mapping);
+                            if (sr.ok && sr.tree) {
+                                if (TypePtr peeled = lower_type(*sr.tree)) {
+                                    return peeled;
+                                }
+                            }
+                        }
+                    }
+                }
                 // Alias-template inline expansion at use site.
                 // `Cls<X>::alias_template<U>` shape — when the
                 // leaf names an alias template, substitute the
