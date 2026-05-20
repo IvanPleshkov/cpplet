@@ -1,0 +1,52 @@
+// Nested-template instantiation chain — `Outer<args>::Inner<args2>`
+// member-template-of-instance use and `using Alias = …::other`
+// alias chase to the underlying class. Three pieces landed:
+//
+//   1. lower_type's TemplateId canonicalisation: `Outer<args>::
+//      Inner` member-template use spells as `Outer::Inner<args>`
+//      to match the instantiator's primary-class prefix
+//      convention.
+//
+//   2. lower_type's QualifiedName(TemplateId, NameRef leaf)
+//      resolution: looks up `leaf` in the inner instance's class
+//      scope and recursively lowers an alias target. Walks
+//      `Box<int>::rebind<long>::other → Box<long>` end-to-end.
+//
+//   3. Function- and namespace-scope `using B = …;` chase at
+//      `lower_type` entry — peels one or more typedef / using
+//      layers before reaching the canonical class. Class-scope
+//      aliases (`using reference = T&;`) are intentionally not
+//      chased — their dependent targets aren't fully recoverable
+//      from outside the instance.
+//
+// Pinned without `<iostream>` to dodge a separate pre-existing
+// hang: instantiating `<iostream>` alongside `Box<int>::rebind<…>`
+// trips a substantial work explosion in the resolver that's
+// unrelated to this work.
+
+template<class T> struct Box {
+    int tag = 99;
+    template<class U> struct rebind {
+        using other = Box<U>;
+    };
+};
+
+// Namespace-scope alias to a nested-template instance.
+using B = Box<int>::rebind<long>::other;
+
+int main() {
+    // Direct nested-template var-decl — no alias indirection.
+    Box<int>::rebind<long>::other v1;
+    if (v1.tag != 99) return 1;
+
+    // Function-scope alias to the same chain.
+    using LocalAlias = Box<int>::rebind<long>::other;
+    LocalAlias v2;
+    if (v2.tag != 99) return 2;
+
+    // Namespace-scope alias from above.
+    B v3;
+    if (v3.tag != 99) return 3;
+
+    return 0;
+}

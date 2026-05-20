@@ -1916,6 +1916,19 @@ private:
     }
 
     TypePtr lower_type(const Node& t) {
+        // Recursion-depth guard against cyclic / unbounded alias
+        // chains. Forty levels is comfortably more than any real
+        // type-alias depth (`vector<int>::iterator::value_type`
+        // tops out at ~10) but well below the stack limit. The
+        // counter is thread-local so it doesn't interfere with
+        // concurrent compilations.
+        static thread_local int depth = 0;
+        if (depth > 40) return nullptr;
+        ++depth;
+        struct DepthGuard {
+            int* p;
+            ~DepthGuard() { --*p; }
+        } guard{&depth};
         auto& a = module_->types;
         switch (t.kind) {
             case NodeKind::BuiltinType: {
@@ -2030,46 +2043,143 @@ private:
                     : lower_type(*t.children[0]);
             case NodeKind::NameRef:
             case NodeKind::QualifiedName: {
-                const Declaration* d = resolve_class_decl(t);
-                if (!d || !d->ast_node) return nullptr;
-                // Chase `using` / `typedef` aliases to the target
-                // type expression. `B b;` where
-                // `using B = AT::rebind_alloc<long>` resolves
-                // `B` to the alias Declaration whose ast_node is a
-                // `UsingAliasDecl`; without this chase the
-                // `class_ast_to_ir_` lookup misses (only
-                // `ClassDecl` AST is registered there). Bounded
-                // depth-4 loop handles short alias chains; cycles
-                // are blocked by checking that the next target's
-                // ast_node differs from the current.
-                int chase = 0;
-                while (d && d->ast_node
-                       && (d->ast_node->kind == NodeKind::UsingAliasDecl
-                            || d->ast_node->kind == NodeKind::TypedefDecl)
-                       && chase < 4) {
-                    const Node& ad = *d->ast_node;
-                    const Node* tgt = nullptr;
-                    if (ad.kind == NodeKind::UsingAliasDecl
-                        && ad.children.size() >= 2) {
-                        tgt = ad.children[1].get();
-                    } else if (ad.kind == NodeKind::TypedefDecl
-                               && ad.children.size() >= 2) {
-                        tgt = ad.children[0].get();
+                // `Cls<args>::member` — QualifiedName whose first
+                // component is a TemplateId. Resolve the head via
+                // canonical-name lookup against the instance
+                // registry, then look up `member` in the instance's
+                // class scope. Member is typically a using-alias
+                // whose target lower_type recursively resolves.
+                if (t.kind == NodeKind::QualifiedName
+                    && t.children.size() >= 2
+                    && t.children[0]
+                    && t.children[0]->kind == NodeKind::TemplateId
+                    && t.children.back()
+                    && t.children.back()->kind == NodeKind::NameRef) {
+                    TypePtr inner_t = lower_type(*t.children[0]);
+                    if (inner_t
+                        && inner_t->kind == TypeKind::Struct
+                        && inner_t->class_def
+                        && inner_t->class_def->ast_back) {
+                        Scope* inst_scope =
+                            st_.scope_for(inner_t->class_def->ast_back);
+                        if (inst_scope) {
+                            const std::string_view leaf =
+                                t.children.back()->text;
+                            const auto* hit =
+                                inst_scope->find_direct(leaf);
+                            if (hit && !hit->empty()) {
+                                for (Declaration* dd : *hit) {
+                                    if (!dd || !dd->ast_node) continue;
+                                    if (dd->kind != DeclKind::Type
+                                        && dd->kind != DeclKind::TypeAlias) {
+                                        continue;
+                                    }
+                                    const Node& ad = *dd->ast_node;
+                                    if (ad.kind == NodeKind::UsingAliasDecl
+                                        && ad.children.size() >= 2) {
+                                        return lower_type(*ad.children[1]);
+                                    }
+                                    if (ad.kind == NodeKind::TypedefDecl
+                                        && ad.children.size() >= 2) {
+                                        return lower_type(*ad.children[0]);
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if (!tgt) break;
-                    // Recurse into the target — handles TemplateId
-                    // / built-in / pointer / array shapes uniformly
-                    // through lower_type's other cases.
-                    if (tgt->kind != NodeKind::NameRef
-                        && tgt->kind != NodeKind::QualifiedName) {
-                        return lower_type(*tgt);
-                    }
-                    const Declaration* next = resolve_class_decl(*tgt);
-                    if (!next || !next->ast_node) return nullptr;
-                    if (next->ast_node == d->ast_node) break;
-                    d = next;
-                    ++chase;
                 }
+                // Alias chase: `using B = …;` or `typedef … B;`. The
+                // lookup here does a direct lookup (not
+                // resolve_class_decl, which only returns ClassDecl-
+                // ast Declarations); aliases land on UsingAliasDecl /
+                // TypedefDecl, then we re-enter `lower_type` on the
+                // target type expression. Bounded depth-4 loop with
+                // ast_node-identity cycle break.
+                {
+                    // Only follow `using` / `typedef` aliases at
+                    // NAMESPACE / function scope. Class-scope
+                    // aliases (`using reference = T&;` inside a
+                    // primary template body) often have dependent
+                    // targets and shouldn't be peeled here — the
+                    // tree-interp handles them through its own
+                    // member-access path.
+                    auto alias_scope_eligible = [](const Declaration* dd) {
+                        if (!dd || !dd->owning_scope) return false;
+                        return dd->owning_scope->kind == ScopeKind::Namespace
+                            || dd->owning_scope->kind == ScopeKind::Global
+                            || dd->owning_scope->kind == ScopeKind::Function
+                            || dd->owning_scope->kind == ScopeKind::Block;
+                    };
+                    int chase = 0;
+                    const Node* cur = &t;
+                    while (chase < 4
+                           && (cur->kind == NodeKind::NameRef
+                                || cur->kind == NodeKind::QualifiedName)) {
+                        std::vector<std::string_view> path;
+                        bool path_ok = true;
+                        if (cur->kind == NodeKind::NameRef) {
+                            path.push_back(cur->text);
+                        } else {
+                            for (const auto& c : cur->children) {
+                                if (c->kind != NodeKind::NameRef) {
+                                    path_ok = false; break;
+                                }
+                                path.push_back(c->text);
+                            }
+                        }
+                        if (!path_ok) break;
+                        LookupRequest req;
+                        req.path = std::move(path);
+                        req.from_scope = current_scope_
+                            ? current_scope_ : &st_.root();
+                        req.kind = LookupKind::Ordinary;
+                        LookupResult res = lookup(st_, req);
+                        if (!res.found_any() || res.is_ambiguous) break;
+                        const Declaration* alias = nullptr;
+                        for (const Declaration* dd : res.candidates) {
+                            if (!dd || !dd->ast_node) continue;
+                            if (dd->kind != DeclKind::Type
+                                && dd->kind != DeclKind::TypeAlias) continue;
+                            if (!alias_scope_eligible(dd)) continue;
+                            const NodeKind ak = dd->ast_node->kind;
+                            if (ak == NodeKind::UsingAliasDecl
+                                || ak == NodeKind::TypedefDecl) {
+                                alias = dd;
+                                break;
+                            }
+                        }
+                        if (!alias) break;
+                        const Node& ad = *alias->ast_node;
+                        const Node* tgt = nullptr;
+                        if (ad.kind == NodeKind::UsingAliasDecl
+                            && ad.children.size() >= 2) {
+                            tgt = ad.children[1].get();
+                        } else if (ad.kind == NodeKind::TypedefDecl
+                                   && ad.children.size() >= 2) {
+                            tgt = ad.children[0].get();
+                        }
+                        if (!tgt) break;
+                        if (tgt->kind != NodeKind::NameRef
+                            && tgt->kind != NodeKind::QualifiedName) {
+                            return lower_type(*tgt);
+                        }
+                        cur = tgt;
+                        ++chase;
+                    }
+                    if (cur != &t) {
+                        // Only consume the chase result when the
+                        // resolved target actually lowers to a real
+                        // type — otherwise fall through so callers
+                        // that read class_def-bearing types (e.g.
+                        // FieldAccess, the constexpr evaluator)
+                        // see the same null they got before the
+                        // chase landed.
+                        if (TypePtr peeled = lower_type(*cur)) {
+                            return peeled;
+                        }
+                    }
+                }
+                const Declaration* d = resolve_class_decl(t);
                 if (!d || !d->ast_node) return nullptr;
                 auto it = class_ast_to_ir_.find(d->ast_node);
                 if (it == class_ast_to_ir_.end()) return nullptr;
@@ -2200,13 +2310,25 @@ private:
         } else if (head.kind == NodeKind::QualifiedName
                    && !head.children.empty()
                    && head.children.back()->kind == NodeKind::NameRef) {
-            // `std::less<int>` style. The instance registry mangles
-            // the canonical name without the namespace prefix
-            // (`less<int>`, not `std::less<int>`), so spell just the
-            // leaf for the type lookup. Qualified-vs-unqualified
-            // collision is rare because the instance's class_def is
-            // unique-per-template; if it bites later we can switch to
-            // a full qualified mangling.
+            // `Outer<args>::Inner` member-template use: spell the
+            // qualifier's primary template name (`Outer::Inner`)
+            // rather than the instance-mangled form. The
+            // instantiator's member-template canonicalisation uses
+            // the PRIMARY's enclosing class name as the prefix, so
+            // the lookup names line up. Namespace-qualified shapes
+            // (`std::less<int>`) keep spelling just the leaf.
+            if (head.children.size() >= 2
+                && head.children[0]->kind == NodeKind::TemplateId
+                && !head.children[0]->children.empty()
+                && head.children[0]->children[0]
+                && head.children[0]->children[0]->kind
+                        == NodeKind::NameRef) {
+                const Node& outer_name =
+                    *head.children[0]->children[0];
+                out.append(outer_name.text.data(),
+                            outer_name.text.size());
+                out += "::";
+            }
             const Node& leaf = *head.children.back();
             out.append(leaf.text.data(), leaf.text.size());
         } else {
@@ -2241,21 +2363,53 @@ private:
                 }
                 return true;
             }
-            case NodeKind::BuiltinType:
-                // Match the canonical spelling the instantiator uses
-                // for instance names — `Box<int>` not `Box<Int>`.
+            case NodeKind::BuiltinType: {
+                // Mirror `instantiate.cpp`'s `spell` for BuiltinType
+                // so canonical names line up. `long` as a template
+                // arg arrives as `BuiltinType(Int, kTypeModLong)`
+                // and must spell as `long int`, not `int`.
+                const std::uint8_t m = a.type_modifiers;
+                if (m == 0) {
+                    switch (a.keyword_id) {
+                        case KeywordId::Void:    out += "void";   return true;
+                        case KeywordId::Bool:    out += "bool";   return true;
+                        case KeywordId::Int:     out += "int";    return true;
+                        case KeywordId::Char:    out += "char";   return true;
+                        case KeywordId::Float:   out += "float";  return true;
+                        case KeywordId::Double:  out += "double"; return true;
+                        case KeywordId::Long:    out += "long";   return true;
+                        case KeywordId::Short:   out += "short";  return true;
+                        case KeywordId::Auto:    out += "auto";   return true;
+                        default:                 return false;
+                    }
+                }
+                bool first = true;
+                auto emit = [&](std::string_view s) {
+                    if (!first) out += ' ';
+                    out.append(s.data(), s.size());
+                    first = false;
+                };
+                if (m & kTypeModUnsigned) emit("unsigned");
+                else if (m & kTypeModSigned) emit("signed");
+                if (m & kTypeModShort) emit("short");
+                if (m & kTypeModLongLong) emit("long long");
+                else if (m & kTypeModLong) emit("long");
+                std::string_view kw;
                 switch (a.keyword_id) {
-                    case KeywordId::Void:    out += "void";   return true;
-                    case KeywordId::Bool:    out += "bool";   return true;
-                    case KeywordId::Int:     out += "int";    return true;
-                    case KeywordId::Char:    out += "char";   return true;
-                    case KeywordId::Float:   out += "float";  return true;
-                    case KeywordId::Double:  out += "double"; return true;
-                    case KeywordId::Long:    out += "long";   return true;
-                    case KeywordId::Short:   out += "short";  return true;
-                    case KeywordId::Auto:    out += "auto";   return true;
+                    case KeywordId::Void:    kw = "void";   break;
+                    case KeywordId::Bool:    kw = "bool";   break;
+                    case KeywordId::Int:     kw = "int";    break;
+                    case KeywordId::Char:    kw = "char";   break;
+                    case KeywordId::Float:   kw = "float";  break;
+                    case KeywordId::Double:  kw = "double"; break;
+                    case KeywordId::Long:    kw = "long";   break;
+                    case KeywordId::Short:   kw = "short";  break;
+                    case KeywordId::Auto:    kw = "auto";   break;
                     default:                 return false;
                 }
+                emit(kw);
+                return true;
+            }
             case NodeKind::PointerType:
                 if (a.children.empty()) return false;
                 if (!spell_arg(*a.children[0], out)) return false;
