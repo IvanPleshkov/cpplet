@@ -548,6 +548,13 @@ struct Node {
     // meaning depends on later substitution. Future substitution pass
     // walks the AST looking for `is_dependent` nodes to rewrite.
     bool is_dependent = false;
+    // Parser-driver clean flag: set by step() when a level-local
+    // fixpoint converges with no firings in this node's subtree.
+    // Subsequent run() passes skip recursive descent into clean
+    // children. Cleared whenever the node's content is mutated.
+    // Initialized to false (a fresh node always needs at least one
+    // step() before it can be considered clean).
+    bool parse_clean = false;
     // Variadic-template marker: set on `TemplateTypeParam` /
     // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it
     // as a parameter pack (`typename... Ts` / `Args... args`). The
