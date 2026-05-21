@@ -15,6 +15,13 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName || k == NodeKind::OperatorName || k == NodeKind::TemplateId; }
+    // Position 2 = param ParenGroup / ParenExpr.
+    bool accepts_third_kind(NodeKind k) const override {
+        return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr;
+    }
+    // Cap at 12 so the rule is bounded — same reasoning as func-decl
+    // (trailing cv/ref/noexcept/override/attrs/MemInitList + Block body).
+    std::size_t lookforward() const override { return 12; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* n = peek(p, i, 1);

@@ -22,6 +22,15 @@ class FoldExprRule : public Rule {
 public:
     std::string_view name() const override { return "fold-expr"; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    // Fold-expr shapes always have Expr or `...` (TokenPunct) at idx 0
+    // and a binary-op punctuator at idx 1. Surface to dispatcher.
+    bool accepts_first_kind(NodeKind k) const override {
+        return is_expr_kind(k) || k == NodeKind::TokenPunct;
+    }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::TokenPunct;
+    }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (i != 0) return {};
         const auto& kids = p.children;

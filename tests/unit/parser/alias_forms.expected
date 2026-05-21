@@ -39,6 +39,10 @@
           (ParamDecl
             (PointerType
               (QualifiedType const
+                (BuiltinType char))))
+          (ParamDecl
+            (PointerType
+              (QualifiedType const
                 (BuiltinType char))))))))
   (UsingAliasDecl
     (NameRef ConstRef)

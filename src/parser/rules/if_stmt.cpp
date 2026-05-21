@@ -73,31 +73,35 @@ public:
         // Optional `[[likely]]` / `[[unlikely]]` attribute between
         // the condition and the then-branch (C++20). Absorbed
         // silently — we don't model branch-prediction hints.
-        std::size_t then_idx = i + cond_off + 1;
+        // Walk alive offsets. Pre-fold removed the tombstones from
+        // paren-group / bracket-group / block firings that the
+        // original raw-peek arithmetic implicitly depended on.
+        std::size_t then_idx = index_alive_offset(p, i, cond_off + 1);
+        if (then_idx == static_cast<std::size_t>(-1)) return {};
         while (peek(p, then_idx)
                && peek(p, then_idx)->kind == NodeKind::AttributeList) {
-            ++then_idx;
+            const std::size_t nxt = index_alive_offset(p, then_idx, 1);
+            if (nxt == static_cast<std::size_t>(-1)) return {};
+            then_idx = nxt;
         }
         const Node* then_s = peek(p, then_idx);
         if (!then_s || !is_stmt_kind(then_s->kind)) return {};
 
-        std::size_t after_then = then_idx + 1;
-        const Node* maybe_else = peek(p, after_then);
+        std::size_t after_then = index_alive_offset(p, then_idx, 1);
+        const Node* maybe_else =
+            (after_then == static_cast<std::size_t>(-1)) ? nullptr
+                                                          : peek(p, after_then);
         std::size_t else_idx = SIZE_MAX;
         if (is_kw(maybe_else, KeywordId::Else)) {
-            std::size_t else_body = after_then + 1;
-            // Same attribute pass before the else-branch.
+            std::size_t else_body = index_alive_offset(p, after_then, 1);
+            if (else_body == static_cast<std::size_t>(-1)) return {};
             while (peek(p, else_body)
                    && peek(p, else_body)->kind == NodeKind::AttributeList) {
-                ++else_body;
+                const std::size_t nxt = index_alive_offset(p, else_body, 1);
+                if (nxt == static_cast<std::size_t>(-1)) return {};
+                else_body = nxt;
             }
             const Node* else_s = peek(p, else_body);
-            // If `else` is here but the else-body hasn't folded into a
-            // statement yet (e.g. `else if (…)` where the inner `if`
-            // is still raw `[if, constexpr?, ParenExpr, Block]`), defer
-            // this whole match. Re-trying on the next fixpoint pass
-            // gives the inner if-stmt time to fold first so we can
-            // claim it as our else-branch on the second go.
             if (!else_s || !is_stmt_kind(else_s->kind)) return {};
             else_idx = else_body;
         }
@@ -108,7 +112,7 @@ public:
         if (is_constexpr) rep->keyword_id = KeywordId::Constexpr;
         // ParenExpr → single child = cond_expr at index 0.
         // ParenGroup init form → child 0 = init-stmt, child 1 = cond.
-        const std::size_t cond_idx = i + cond_off;
+        const std::size_t cond_idx = index_alive_offset(p, i, cond_off);
         if (cond_is_var_decl) {
             // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl
             // and stand it in the cond slot.

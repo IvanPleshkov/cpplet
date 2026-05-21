@@ -21,6 +21,10 @@ public:
             || kid == KeywordId::Struct
             || kid == KeywordId::Union;
     }
+    // `class [final]? Name [[attr]]? [: bases]? { body } [decls] ;`
+    // — bound the lookforward so the dispatcher can scan_pos-track.
+    // Realistic max chain through bases/attrs is well under 32.
+    std::size_t lookforward() const override { return 32; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!k || k->kind != NodeKind::TokenKw) return {};

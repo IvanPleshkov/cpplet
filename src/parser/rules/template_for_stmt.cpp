@@ -24,6 +24,9 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Template; }
+    // `template for (decl : range) Block` — at most ~5 alive slots
+    // beyond the leading `template`. Cap at 8 for headroom.
+    std::size_t lookforward() const override { return 8; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* tkw = peek(p, i);
         if (!is_kw(tkw, KeywordId::Template)) return {};

@@ -36,19 +36,19 @@ std::vector<RulePtr> spike_rules() {
     rules.push_back(make_operator_name_rule());
     rules.push_back(make_this_expr_rule());
 
-    rules.push_back(make_paren_group_rule());
-    rules.push_back(make_bracket_group_rule());
-    // `func-pointer-param` fires very high priority — must claim
-    // `[Ret, ParenExpr/ParenGroup{*fp}, ParenGroup{params}]` inside
-    // a parameter ParenGroup before func-call gets to interpret
-    // the same shape as a call-of-call.
+    // paren-group / bracket-group / block all pre-folded — see
+    // `prefold_groups` in parser.cpp. Removed from rule set: their
+    // 73M combined inner_iters (≈79% of total) were redundant with
+    // a one-pass O(N) sweep.
+    //
+    // Side-effect: downstream rules using raw `peek(p, i+k)` to walk
+    // siblings (try-stmt, if-stmt, …) need to switch to alive-offset
+    // `peek(p, i, +k)` — the old tombstone density that hid their
+    // raw-peek bugs is gone.
+    //
+    // `func-pointer-param` fires very high priority.
     rules.push_back(make_func_pointer_param_rule());
-    // `attribute-list` folds `[[ … ]]` (nested BracketGroup with a
-    // single BG child) into a single AttributeList decoration node.
-    // Runs right after bracket-group so subsequent rules see
-    // attributes as one node rather than raw nested brackets.
     rules.push_back(make_attribute_list_rule());
-    rules.push_back(make_block_rule());
     // `init-list` re-classifies an expression-position `{ … }` Block
     // as an InitList; must run after `block` (which forms the Block)
     // but before var-decl / return-stmt try to absorb it as an Expr.
