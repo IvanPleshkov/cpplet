@@ -713,6 +713,15 @@ bool TreeRewriter::step(Node& node) {
         // staging container, then returned `{}` on a later validation
         // failure — leaving a null unique_ptr in our children list.
         if (!c) continue;
+        // Clean-subtree skip: if this child's previous step()
+        // converged with no firings anywhere in its subtree AND
+        // nothing has mutated it since (parse_clean still true),
+        // skip the recursive descent. Each run() outer pass would
+        // otherwise re-walk every Node from scratch — typical input
+        // converges in 1-2 passes locally but takes 5-6 outer
+        // passes globally due to inter-level effects, so most clean
+        // subtrees get walked redundantly 4-5 times.
+        if (c->parse_clean) continue;
         if (step(*c)) changed = true;
     }
     // Phase 1: leaf-conversion sweep. For rules tagged
@@ -822,6 +831,14 @@ bool TreeRewriter::step(Node& node) {
         run_fixpoint();
     }
     node.children.compact();
+    // Clean-subtree mark: if neither a descendant firing (`changed`)
+    // nor a level-local firing (`fired_here`) happened, this subtree
+    // converged. Future run() passes can skip recursing into it.
+    // Invalidation: any rule firing that touches this node at its
+    // parent's level clears the flag — see the firing block in
+    // scan_rule_in_block, which clears `parse_clean` on the new
+    // replacement and on any inserted trailing nodes.
+    node.parse_clean = !(changed || fired_here);
     const std::size_t step_iters = inner_iters - inner_iters_at_entry;
     const std::size_t step_passes = outer_passes - outer_passes_at_entry;
     const std::size_t step_apps = total_applications - apps_at_entry;
