@@ -19,6 +19,15 @@ public:
     }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody; }
     std::size_t lookforward() const override { return 4; }
+    // The fresh `NamespaceBody` we produce contains children that
+    // were processed earlier under `parent_kind = Block`. Rules that
+    // gate on `parent_kind = NamespaceBody` (template-decl, the
+    // template-arg form of func-decl/var-decl when leading by
+    // `template <…>`, …) never had a chance to fire there. Trigger
+    // a recursive step on the new NamespaceDecl so its NamespaceBody
+    // child gets its level-local fixpoint NOW (in the current pass)
+    // instead of dragging the work into the next run() outer pass.
+    bool produces_raw_container() const override { return true; }
     RuleResult apply(Node& p, std::size_t i) const override {
         // Optional `inline` prefix → `inline namespace X { … }`. We
         // record the marker on the outermost NamespaceDecl via

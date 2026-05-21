@@ -272,19 +272,25 @@ public:
         const Node* pl = peek(p, i);
         if (!pl || pl->kind != NodeKind::TemplateParamList) return {};
 
-        // Optional trailing `requires <Expr>` clause between the
-        // TemplateParamList and the wrapped decl. The Expr has
-        // already folded by the time the late-cluster template-decl
-        // rule fires.
-        std::size_t dec_idx = i + 1;
+        // Walk alive offsets — template-param-list (this rule's
+        // priority neighbour) consumes 4+ slots into a single
+        // TemplateParamList, leaving raw-position tombstones between
+        // the new TemplateParamList and the trailing declaration.
+        // Without alive-offset traversal we'd bail until compact()
+        // pulled them out, forcing the work into pass 2.
+        std::size_t dec_idx = index_alive_offset(p, i, 1);
+        if (dec_idx == static_cast<std::size_t>(-1)) return {};
         std::size_t req_kw_idx = SIZE_MAX;
         std::size_t req_expr_idx = SIZE_MAX;
         if (is_kw(peek(p, dec_idx), KeywordId::Requires)) {
-            const Node* e = peek(p, dec_idx + 1);
+            std::size_t e_idx = index_alive_offset(p, dec_idx, 1);
+            if (e_idx == static_cast<std::size_t>(-1)) return {};
+            const Node* e = peek(p, e_idx);
             if (!e || !is_expr_kind(e->kind)) return {};
             req_kw_idx = dec_idx;
-            req_expr_idx = dec_idx + 1;
-            dec_idx += 2;
+            req_expr_idx = e_idx;
+            dec_idx = index_alive_offset(p, e_idx, 1);
+            if (dec_idx == static_cast<std::size_t>(-1)) return {};
         }
 
         const Node* dec = peek(p, dec_idx);
@@ -317,7 +323,8 @@ public:
             rep->children.push_back(std::move(rc));
         }
         rep->children.push_back(std::move(p.children[dec_idx]));
-        return {dec_idx + 1 - i, std::move(rep)};
+        // consumed count includes any tombstones between i and dec_idx
+        return {dec_idx - i + 1, std::move(rep)};
     }
 };
 
