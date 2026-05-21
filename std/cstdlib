@@ -39,12 +39,80 @@ void free(void* ptr) { throw 0; }
 // https://en.cppreference.com/w/cpp/memory/c/aligned_alloc
 void* aligned_alloc(size_t alignment, size_t size) { throw 0; }
 
-// https://en.cppreference.com/w/cpp/string/byte/atof
-double atof(const char* str) { throw 0; }
 // https://en.cppreference.com/w/cpp/string/byte/atoi
-int atoi(const char* str) { throw 0; }
-long atol(const char* str) { throw 0; }
-long long atoll(const char* str) { throw 0; }
+// Parse leading whitespace, optional sign, then decimal digits.
+inline int atoi(const char* str) {
+    size_t i = 0;
+    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
+           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
+    bool neg = false;
+    if (str[i] == '+') ++i;
+    else if (str[i] == '-') { neg = true; ++i; }
+    int n = 0;
+    while (str[i] >= '0' && str[i] <= '9') {
+        int digit = str[i] - '0';
+        n = n * 10 + digit;
+        ++i;
+    }
+    return neg ? -n : n;
+}
+inline long atol(const char* str) {
+    size_t i = 0;
+    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
+           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
+    bool neg = false;
+    if (str[i] == '+') ++i;
+    else if (str[i] == '-') { neg = true; ++i; }
+    long n = 0;
+    while (str[i] >= '0' && str[i] <= '9') {
+        long digit = str[i] - '0';
+        n = n * 10 + digit;
+        ++i;
+    }
+    return neg ? -n : n;
+}
+inline long long atoll(const char* str) {
+    size_t i = 0;
+    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
+           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
+    bool neg = false;
+    if (str[i] == '+') ++i;
+    else if (str[i] == '-') { neg = true; ++i; }
+    long long n = 0;
+    while (str[i] >= '0' && str[i] <= '9') {
+        long long digit = str[i] - '0';
+        n = n * 10 + digit;
+        ++i;
+    }
+    return neg ? -n : n;
+}
+// https://en.cppreference.com/w/cpp/string/byte/atof
+// Decimal-only minimal implementation, no exponent.
+inline double atof(const char* str) {
+    size_t i = 0;
+    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
+           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
+    bool neg = false;
+    if (str[i] == '+') ++i;
+    else if (str[i] == '-') { neg = true; ++i; }
+    double n = 0.0;
+    while (str[i] >= '0' && str[i] <= '9') {
+        double digit = str[i] - '0';
+        n = n * 10.0 + digit;
+        ++i;
+    }
+    if (str[i] == '.') {
+        ++i;
+        double frac = 0.1;
+        while (str[i] >= '0' && str[i] <= '9') {
+            double digit = str[i] - '0';
+            n = n + digit * frac;
+            frac = frac * 0.1;
+            ++i;
+        }
+    }
+    return neg ? -n : n;
+}
 // https://en.cppreference.com/w/cpp/string/byte/strtof
 double strtod(const char* str, char** str_end) { throw 0; }
 float strtof(const char* str, char** str_end) { throw 0; }
@@ -72,16 +140,16 @@ void* bsearch(const void* key, const void* base, size_t num, size_t size, int (*
 void qsort(void* base, size_t num, size_t size, int (*compar)(const void*, const void*)) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/numeric/math/abs
-int abs(int) noexcept { throw 0; }
-long abs(long) noexcept { throw 0; }
-long long abs(long long) noexcept { throw 0; }
-long labs(long) noexcept { throw 0; }
-long long llabs(long long) noexcept { throw 0; }
-div_t div(int, int) noexcept { throw 0; }
-ldiv_t div(long, long) noexcept { throw 0; }
-lldiv_t div(long long, long long) noexcept { throw 0; }
-ldiv_t ldiv(long, long) noexcept { throw 0; }
-lldiv_t lldiv(long long, long long) noexcept { throw 0; }
+inline int abs(int n) noexcept { return n < 0 ? -n : n; }
+inline long abs(long n) noexcept { return n < 0 ? -n : n; }
+inline long long abs(long long n) noexcept { return n < 0 ? -n : n; }
+inline long labs(long n) noexcept { return n < 0 ? -n : n; }
+inline long long llabs(long long n) noexcept { return n < 0 ? -n : n; }
+inline div_t div(int n, int d) noexcept { div_t r; r.quot = n / d; r.rem = n % d; return r; }
+inline ldiv_t div(long n, long d) noexcept { ldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
+inline lldiv_t div(long long n, long long d) noexcept { lldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
+inline ldiv_t ldiv(long n, long d) noexcept { ldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
+inline lldiv_t lldiv(long long n, long long d) noexcept { lldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
 
 }  // namespace std
 

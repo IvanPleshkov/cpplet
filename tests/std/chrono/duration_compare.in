@@ -1,0 +1,22 @@
+// `std::chrono::duration` comparison operators (same period).
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds a(5);
+    std::chrono::seconds b(5);
+    std::chrono::seconds c(7);
+
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    if (a != b) return 3;
+    if (!(a != c)) return 4;
+
+    if (!(a < c)) return 5;
+    if (c < a) return 6;
+    if (!(c > a)) return 7;
+    if (!(a <= b)) return 8;
+    if (!(a >= b)) return 9;
+    if (!(c >= a)) return 10;
+    return 0;
+}

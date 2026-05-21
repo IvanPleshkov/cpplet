@@ -1,0 +1,31 @@
+// `std::chrono::duration` same-period arithmetic.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds a(10);
+    std::chrono::seconds b(3);
+
+    std::chrono::seconds sum = a + b;
+    if (sum.count() != 13) return 1;
+
+    std::chrono::seconds diff = a - b;
+    if (diff.count() != 7) return 2;
+
+    // Scalar mul / div.
+    long long sc = 4;
+    std::chrono::seconds prod = a * sc;
+    if (prod.count() != 40) return 3;
+
+    std::chrono::seconds quot = a / sc;
+    if (quot.count() != 2) return 4; // truncates
+
+    // duration / duration → Rep
+    long long ratio = a / b;
+    if (ratio != 3) return 5;
+
+    // mod
+    std::chrono::seconds rem = a % b;
+    if (rem.count() != 1) return 6;
+    return 0;
+}

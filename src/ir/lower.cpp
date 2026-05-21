@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -6657,9 +6658,127 @@ private:
         // function. Member operators take `this` from the LHS; free
         // operators consume both sides as call args.
         if (n.resolved_decl && n.resolved_decl->ast_node) {
+            Function* target = nullptr;
             auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
             if (it != fn_ast_to_ir_.end()) {
-                if (auto call = lower_overloaded_bin_op(n, it->second)) {
+                target = it->second;
+            } else if (n.resolved_decl->owning_scope
+                       && n.resolved_decl->owning_scope->kind
+                            == ScopeKind::Class) {
+                // Picker pinned the primary template's member
+                // operator overload (e.g. `vector<T,A>::operator=`);
+                // the lowerer holds the instance's method under a
+                // different ast_node. Find it via the LHS receiver's
+                // instance class. CB-40.
+                NodePtr recv_t = infer_type(*n.children[0], st_,
+                                              current_scope_);
+                if (recv_t) {
+                    const Node* probe = recv_t.get();
+                    while (probe
+                           && (probe->kind == NodeKind::ReferenceType
+                                || probe->kind == NodeKind::QualifiedType)) {
+                        if (probe->children.empty() || !probe->children[0]) {
+                            probe = nullptr;
+                            break;
+                        }
+                        probe = probe->children[0].get();
+                    }
+                    if (probe) {
+                        TypePtr recv_irt = lower_type(*probe);
+                        Class* recv_cls = (recv_irt
+                            && recv_irt->kind == TypeKind::Struct)
+                                ? recv_irt->class_def : nullptr;
+                        if (recv_cls) {
+                            std::string_view m_name =
+                                n.resolved_decl->name;
+                            bool ambig = false;
+                            int call_arg_count =
+                                static_cast<int>(n.children.size()) - 1;
+                            target = find_method(recv_cls, m_name, ambig,
+                                                  /*recv_is_const=*/false,
+                                                  call_arg_count);
+                            if (!target && ambig
+                                && n.resolved_decl->ast_node) {
+                                // Disambiguate by primary's chosen
+                                // first user-param shape (lvalue vs
+                                // rvalue ref, const-vs-non, plain
+                                // vs templated). Each candidate
+                                // method's `ast_back` is the
+                                // instantiator's clone — its first
+                                // user-param's ReferenceType punct_id
+                                // and child shape mirror the primary.
+                                const Node* primary_pl = nullptr;
+                                const Node& pdn = *n.resolved_decl->ast_node;
+                                if ((pdn.kind == NodeKind::FuncDef
+                                      || pdn.kind == NodeKind::FuncDecl)
+                                    && pdn.children.size() >= 3
+                                    && pdn.children[2]
+                                    && pdn.children[2]->kind == NodeKind::ParamList) {
+                                    primary_pl = pdn.children[2].get();
+                                }
+                                const Node* primary_p0 = nullptr;
+                                if (primary_pl) {
+                                    for (const auto& pd : primary_pl->children) {
+                                        if (pd && pd->kind == NodeKind::ParamDecl) {
+                                            if (!pd->children.empty()) {
+                                                primary_p0 = pd->children[0].get();
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                auto ref_kind = [](const Node* t) -> int {
+                                    if (!t) return -1;
+                                    if (t->kind != NodeKind::ReferenceType) return 0;
+                                    return (t->punct_id == PunctuatorId::LogicalAnd) ? 2 : 1;
+                                };
+                                auto param_under_ref =
+                                    [](const Node* t) -> const Node* {
+                                    if (!t) return nullptr;
+                                    if (t->kind != NodeKind::ReferenceType) return t;
+                                    return t->children.empty() ? nullptr
+                                                                : t->children[0].get();
+                                };
+                                auto is_const_qual = [](const Node* t) -> bool {
+                                    return t
+                                        && t->kind == NodeKind::QualifiedType
+                                        && t->keyword_id == KeywordId::Const;
+                                };
+                                const int primary_rk = ref_kind(primary_p0);
+                                const Node* primary_under = param_under_ref(primary_p0);
+                                const bool primary_const = is_const_qual(primary_under);
+                                for (Function* m : recv_cls->methods) {
+                                    if (m->name != m_name) continue;
+                                    if (m->owning_class != recv_cls) continue;
+                                    if (!m->ast_back) continue;
+                                    const Node& mn = *m->ast_back;
+                                    if (mn.children.size() < 3
+                                        || !mn.children[2]
+                                        || mn.children[2]->kind != NodeKind::ParamList)
+                                        continue;
+                                    const Node* cand_p0 = nullptr;
+                                    for (const auto& pd : mn.children[2]->children) {
+                                        if (pd && pd->kind == NodeKind::ParamDecl) {
+                                            if (!pd->children.empty()) {
+                                                cand_p0 = pd->children[0].get();
+                                            }
+                                            break;
+                                        }
+                                    }
+                                    if (ref_kind(cand_p0) != primary_rk) continue;
+                                    const Node* cand_under = param_under_ref(cand_p0);
+                                    if (is_const_qual(cand_under) != primary_const)
+                                        continue;
+                                    target = m;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (target) {
+                if (auto call = lower_overloaded_bin_op(n, target)) {
                     // C++20 [over.match.oper]/9 rewritten candidate:
                     // `a != b` with no viable `operator!=` but a
                     // viable `operator==` lowers as `!(a == b)`. The

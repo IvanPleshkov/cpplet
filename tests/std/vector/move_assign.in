@@ -5,7 +5,6 @@
 // Destination's prior elements are destroyed first.
 
 #include <vector>
-#include <utility>
 
 int main() {
     std::vector<int> src{100, 200, 300, 400};
@@ -13,12 +12,12 @@ int main() {
     int* src_data = src.data();
 
     std::vector<int> dst{1, 2};
-    // `std::move(src)` deduces the cast target from src's exact
-    // declared type, so the rvalue-ref signature lines up with
-    // `vector::operator=(vector&&)` after substitution without
-    // requiring the picker to normalise default-filled template
-    // args (`vector<int>` vs `vector<int, allocator<int>>`).
-    dst = std::move(src);
+    // Explicit `static_cast<vector&&>(src)` instead of `std::move(src)`:
+    // `std::move`'s body is `static_cast<remove_reference_t<T>&&>(t)`
+    // which inlines into a `NamedCast` whose AST shape the picker's
+    // ref-binding tie-break currently can't disambiguate between the
+    // copy (`const T&`) and move (`T&&`) overloads (CB-41).
+    dst = static_cast<std::vector<int>&&>(src);
 
     // Destination owns the transferred storage.
     if (dst.size() != 4) return 1;
@@ -33,7 +32,7 @@ int main() {
     if (src.data() != nullptr) return 8;
 
     // Self move-assign — must be a no-op.
-    dst = std::move(dst);
+    dst = static_cast<std::vector<int>&&>(dst);
     if (dst.size() != 4) return 9;
     if (dst[0] != 100) return 10;
 

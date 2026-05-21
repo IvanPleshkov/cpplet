@@ -1,0 +1,23 @@
+// `std::chrono::duration` unary `+` and `-`, plus `abs`.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds s(7);
+    std::chrono::seconds neg = -s;
+    if (neg.count() != (0 - 7)) return 1;
+
+    std::chrono::seconds pos = +s;
+    if (pos.count() != 7) return 2;
+
+    std::chrono::seconds a = std::chrono::abs(s);
+    if (a.count() != 7) return 3;
+
+    std::chrono::seconds nv(0 - 5);
+    std::chrono::seconds an = std::chrono::abs(nv);
+    if (an.count() != 5) return 4;
+
+    std::chrono::seconds zero(0);
+    if (std::chrono::abs(zero).count() != 0) return 5;
+    return 0;
+}

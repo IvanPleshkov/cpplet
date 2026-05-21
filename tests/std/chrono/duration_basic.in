@@ -1,0 +1,22 @@
+// `std::chrono::duration` basic construction + `count()`.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds s(42);
+    if (s.count() != 42) return 1;
+
+    std::chrono::seconds zero;
+    if (zero.count() != 0) return 2;
+
+    std::chrono::milliseconds ms(500);
+    if (ms.count() != 500) return 3;
+
+    std::chrono::minutes m(3);
+    if (m.count() != 3) return 4;
+
+    // Static factory `zero()`.
+    std::chrono::seconds z = std::chrono::seconds::zero();
+    if (z.count() != 0) return 5;
+    return 0;
+}

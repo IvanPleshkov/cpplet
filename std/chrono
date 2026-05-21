@@ -30,22 +30,32 @@ struct duration_values {
 };
 
 // https://en.cppreference.com/w/cpp/chrono/duration
+//
+// cpplet's `duration` covers the same-`Period` arithmetic path and
+// the standard-conformant `duration_cast`. Cross-`Period` arithmetic
+// (`hours{1} + seconds{30}`) requires a `common_type<duration, duration>`
+// specialisation that computes `ratio<gcd(num1, num2), lcm(den1, den2)>`;
+// pending — see plan/std/chrono.md if added.
 template<class Rep, class Period>
 class duration {
     Rep rep_;
 public:
     using rep = Rep;
     using period = Period;
-    constexpr duration() = default;
-    template<class Rep2> constexpr explicit duration(const Rep2& r) : rep_(r) {}
-    template<class Rep2, class Period2> constexpr duration(const duration<Rep2, Period2>&) { throw 0; }
+    constexpr duration() : rep_(0) {}
+    // Standard: `template<class Rep2> constexpr explicit duration(const Rep2&)`.
+    // cpplet uses by-value concrete `Rep` because tree-interp doesn't
+    // bind the templated single-arg ctor through to the field
+    // initialiser, and the `const Rep&` overload mistreats an rvalue
+    // arg as an uninitialised reference.
+    constexpr explicit duration(Rep r) : rep_(r) {}
     duration(const duration&) = default;
     duration& operator=(const duration&) = default;
     ~duration() = default;
 
     constexpr Rep count() const { return rep_; }
-    constexpr common_type_t<duration> operator+() const { throw 0; }
-    constexpr common_type_t<duration> operator-() const { throw 0; }
+    constexpr duration operator+() const { return *this; }
+    constexpr duration operator-() const { return duration(0 - rep_); }
     constexpr duration& operator++() { ++rep_; return *this; }
     constexpr duration operator++(int) { return duration(rep_++); }
     constexpr duration& operator--() { --rep_; return *this; }
@@ -56,41 +66,83 @@ public:
     constexpr duration& operator/=(const Rep& r) { rep_ /= r; return *this; }
     constexpr duration& operator%=(const Rep& r) { rep_ %= r; return *this; }
     constexpr duration& operator%=(const duration& d) { rep_ %= d.rep_; return *this; }
-    static constexpr duration zero() noexcept { return duration(duration_values<Rep>::zero()); }
-    static constexpr duration min() noexcept { return duration(duration_values<Rep>::min()); }
-    static constexpr duration max() noexcept { return duration(duration_values<Rep>::max()); }
+    static constexpr duration zero() noexcept { return duration(0); }
+    static constexpr duration min() noexcept { return duration(numeric_limits<Rep>::lowest()); }
+    static constexpr duration max() noexcept { return duration(numeric_limits<Rep>::max()); }
 };
 
 // https://en.cppreference.com/w/cpp/chrono/duration/operator_arith4
-template<class Rep1, class Period1, class Rep2, class Period2>
-constexpr common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>
-operator+(const duration<Rep1, Period1>&, const duration<Rep2, Period2>&) { throw 0; }
-template<class Rep1, class Period1, class Rep2, class Period2>
-constexpr common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>
-operator-(const duration<Rep1, Period1>&, const duration<Rep2, Period2>&) { throw 0; }
-template<class Rep1, class Period, class Rep2>
-constexpr duration<common_type_t<Rep1, Rep2>, Period>
-operator*(const duration<Rep1, Period>&, const Rep2&) { throw 0; }
-template<class Rep1, class Period, class Rep2>
-constexpr duration<common_type_t<Rep1, Rep2>, Period>
-operator*(const Rep1&, const duration<Rep2, Period>&) { throw 0; }
-template<class Rep1, class Period, class Rep2>
-constexpr duration<common_type_t<Rep1, Rep2>, Period>
-operator/(const duration<Rep1, Period>&, const Rep2&) { throw 0; }
-template<class Rep1, class Period1, class Rep2, class Period2>
-constexpr common_type_t<Rep1, Rep2>
-operator/(const duration<Rep1, Period1>&, const duration<Rep2, Period2>&) { throw 0; }
-template<class Rep1, class Period, class Rep2>
-constexpr duration<common_type_t<Rep1, Rep2>, Period>
-operator%(const duration<Rep1, Period>&, const Rep2&) { throw 0; }
-template<class Rep1, class Period1, class Rep2, class Period2>
-constexpr common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>
-operator%(const duration<Rep1, Period1>&, const duration<Rep2, Period2>&) { throw 0; }
+//
+// Same-`Period` arithmetic only (see notes on `class duration`).
+// Cross-`Period` overloads remain `throw 0;`.
+template<class Rep, class Period>
+constexpr duration<Rep, Period>
+operator+(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return duration<Rep, Period>(a.count() + b.count());
+}
+template<class Rep, class Period>
+constexpr duration<Rep, Period>
+operator-(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return duration<Rep, Period>(a.count() - b.count());
+}
+template<class Rep, class Period>
+constexpr duration<Rep, Period>
+operator*(const duration<Rep, Period>& a, const Rep& s) {
+    return duration<Rep, Period>(a.count() * s);
+}
+template<class Rep, class Period>
+constexpr duration<Rep, Period>
+operator*(const Rep& s, const duration<Rep, Period>& a) {
+    return duration<Rep, Period>(s * a.count());
+}
+template<class Rep, class Period>
+constexpr duration<Rep, Period>
+operator/(const duration<Rep, Period>& a, const Rep& s) {
+    return duration<Rep, Period>(a.count() / s);
+}
+template<class Rep, class Period>
+constexpr Rep
+operator/(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return a.count() / b.count();
+}
+template<class Rep, class Period>
+constexpr duration<Rep, Period>
+operator%(const duration<Rep, Period>& a, const Rep& s) {
+    return duration<Rep, Period>(a.count() % s);
+}
+template<class Rep, class Period>
+constexpr duration<Rep, Period>
+operator%(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return duration<Rep, Period>(a.count() % b.count());
+}
 
-template<class Rep1, class Period1, class Rep2, class Period2>
-constexpr bool operator==(const duration<Rep1, Period1>&, const duration<Rep2, Period2>&) { throw 0; }
-template<class Rep1, class Period1, class Rep2, class Period2>
-constexpr auto operator<=>(const duration<Rep1, Period1>&, const duration<Rep2, Period2>&) { throw 0; }
+// Cross-`Period` overloads omitted — pending `common_type<duration,
+// duration>` machinery.
+
+template<class Rep, class Period>
+constexpr bool operator==(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return a.count() == b.count();
+}
+template<class Rep, class Period>
+constexpr bool operator<(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return a.count() < b.count();
+}
+template<class Rep, class Period>
+constexpr bool operator>(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return a.count() > b.count();
+}
+template<class Rep, class Period>
+constexpr bool operator<=(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return a.count() <= b.count();
+}
+template<class Rep, class Period>
+constexpr bool operator>=(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return a.count() >= b.count();
+}
+template<class Rep, class Period>
+constexpr bool operator!=(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
+    return a.count() != b.count();
+}
 
 // https://en.cppreference.com/w/cpp/chrono/time_point/operator_arith4
 template<class Clock, class Duration1, class Rep2, class Period2>
@@ -122,16 +174,60 @@ using months       = duration<int64_t, ratio<2629746>>;
 using years        = duration<int64_t, ratio<31556952>>;
 
 // https://en.cppreference.com/w/cpp/chrono/duration/duration_cast
+//
+// `duration_cast<ToDuration>(d)` converts via the ratio
+// `Period / ToDuration::period` — multiply by num, divide by den.
+// Truncates toward zero per [time.duration.cast]/2.
+//
+// Uses `Period::num` / `Period::den` (raw access on the user-supplied
+// ratio types) plus `ToDuration::period::num` / `den`. Avoids
+// `ratio_divide` since cpplet's `ratio_xxx<>::num` static-member
+// access trips CB-40 in the consumer.
 template<class ToDuration, class Rep, class Period>
-constexpr ToDuration duration_cast(const duration<Rep, Period>&) { throw 0; }
+constexpr ToDuration duration_cast(const duration<Rep, Period>& d) {
+    using ToRep = typename ToDuration::rep;
+    using ToPeriod = typename ToDuration::period;
+    // ratio = Period::num * ToPeriod::den / (Period::den * ToPeriod::num)
+    long long num = Period::num * ToPeriod::den;
+    long long den = Period::den * ToPeriod::num;
+    long long c = d.count();
+    ToRep r = (c * num) / den;
+    return ToDuration(r);
+}
+// `floor` rounds toward negative infinity.
 template<class ToDuration, class Rep, class Period>
-constexpr ToDuration floor(const duration<Rep, Period>&) { throw 0; }
+constexpr ToDuration floor(const duration<Rep, Period>& d) {
+    ToDuration t = duration_cast<ToDuration>(d);
+    if (t > d) return ToDuration(t.count() - 1);
+    return t;
+}
+// `ceil` rounds toward positive infinity.
 template<class ToDuration, class Rep, class Period>
-constexpr ToDuration ceil(const duration<Rep, Period>&) { throw 0; }
+constexpr ToDuration ceil(const duration<Rep, Period>& d) {
+    ToDuration t = duration_cast<ToDuration>(d);
+    if (t < d) return ToDuration(t.count() + 1);
+    return t;
+}
+// `round` rounds half-to-even per [time.duration.alg]/5. cpplet
+// approximates with truncate-then-pick-closer.
 template<class ToDuration, class Rep, class Period>
-constexpr ToDuration round(const duration<Rep, Period>&) { throw 0; }
+constexpr ToDuration round(const duration<Rep, Period>& d) {
+    ToDuration t0 = floor<ToDuration>(d);
+    ToDuration t1 = ToDuration(t0.count() + 1);
+    // Pick whichever is closer to `d`.
+    duration<Rep, Period> d0 = duration_cast<duration<Rep, Period>>(t0);
+    duration<Rep, Period> d1 = duration_cast<duration<Rep, Period>>(t1);
+    auto diff0 = d.count() - d0.count();
+    auto diff1 = d1.count() - d.count();
+    if (diff0 < diff1) return t0;
+    return t1;
+}
 template<class Rep, class Period>
-constexpr duration<Rep, Period> abs(duration<Rep, Period> d) { throw 0; }
+constexpr duration<Rep, Period> abs(duration<Rep, Period> d) {
+    Rep c = d.count();
+    if (c < 0) return duration<Rep, Period>(0 - c);
+    return d;
+}
 
 // https://en.cppreference.com/w/cpp/chrono/time_point
 template<class Clock, class Duration>

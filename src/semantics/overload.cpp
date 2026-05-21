@@ -1032,6 +1032,66 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             return kRankConversion;
         }
     }
+    // Injected class name: inside the primary's body the bare
+    // `vector` in `vector& operator=(const vector& x)` denotes
+    // `vector<T, Allocator>`. When `try_member_operator` picks
+    // among the primary's operator= overloads against a concrete
+    // arg `vector<int, allocator<int>>`, we'd compare TemplateId
+    // (arg) vs NameRef (param) and miss. Treat the names as
+    // matching when both resolve to the same class-template
+    // primary. CB-40.
+    if ((a.kind == NodeKind::TemplateId && p.kind == NodeKind::NameRef)
+        || (a.kind == NodeKind::NameRef && p.kind == NodeKind::TemplateId)) {
+        const Node& tid = (a.kind == NodeKind::TemplateId) ? a : p;
+        const Node& nref = (a.kind == NodeKind::NameRef) ? a : p;
+        if (!tid.children.empty() && tid.children[0]) {
+            const Node& tid_head = *tid.children[0];
+            if (tid_head.kind == NodeKind::NameRef
+                || tid_head.kind == NodeKind::QualifiedName) {
+                const Scope* tid_sc =
+                    (&tid == &a) ? scope
+                                  : (param_scope ? param_scope : scope);
+                const Scope* nref_sc =
+                    (&nref == &a) ? scope
+                                   : (param_scope ? param_scope : scope);
+                const Declaration* d_tid =
+                    resolve_class_decl(tid_head, st, tid_sc);
+                const Declaration* d_nref =
+                    resolve_class_decl(nref, st, nref_sc);
+                if (!d_nref && nref.resolved_decl
+                    && (nref.resolved_decl->kind == DeclKind::Type
+                        || nref.resolved_decl->kind == DeclKind::TypeAlias)) {
+                    d_nref = nref.resolved_decl;
+                }
+                // Injected class name fallback: the bare `vector`
+                // inside primary's body resolves to the enclosing
+                // class itself. Walk up `nref_sc` looking for a
+                // class scope whose owning_decl matches d_tid.
+                if (!d_nref && d_tid && d_tid->ast_node) {
+                    for (const Scope* s = nref_sc; s; s = s->parent) {
+                        if (s->kind == ScopeKind::Class
+                            && s->owning_decl
+                            && s->owning_decl->ast_node
+                                == d_tid->ast_node) {
+                            d_nref = s->owning_decl;
+                            break;
+                        }
+                    }
+                }
+                if (d_tid && d_nref && d_tid->ast_node
+                    && d_tid->ast_node == d_nref->ast_node) {
+                    const bool arg_has_const =
+                        (arg_type.kind == NodeKind::QualifiedType
+                         && arg_type.keyword_id == KeywordId::Const);
+                    const bool param_has_const =
+                        (param_type.kind == NodeKind::QualifiedType
+                         && param_type.keyword_id == KeywordId::Const);
+                    return arg_has_const == param_has_const
+                            ? kRankExact : kRankCvAdjust;
+                }
+            }
+        }
+    }
     // TemplateId comparison: `ns::Cls<Args>` arg vs `Cls<Args>` param.
     // After param-side substitution the head spellings often differ
     // (qualified on the arg side, unqualified on the param side), but
@@ -1051,9 +1111,118 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         };
         const Declaration* da = head_decl(a, scope);
         const Declaration* dp = head_decl(p, param_scope ? param_scope : scope);
+        // Compare two TemplateArgLists allowing one side to be
+        // shorter when the primary template has defaults for the
+        // missing trailing positions. Substitute primary's
+        // earlier params (`allocator<T>` → `allocator<int>` once
+        // T=int is bound at position 0) so the filled-in defaults
+        // are concrete before structural comparison. Without
+        // this, `vector<int>` (user-side, allocator defaulted)
+        // mismatches `vector<int, allocator<int>>` (substituted
+        // param) and copy-assign / member-call dispatch rejects
+        // every candidate whose param carries the fully-spelled
+        // form. CB-40.
+        auto args_equal_with_defaults = [&](const Node& la,
+                                              const Node& lp,
+                                              const Declaration* primary) -> bool {
+            if (la.kind != NodeKind::TemplateArgList
+                || lp.kind != NodeKind::TemplateArgList) return false;
+            // Quick path — already equal structurally.
+            if (types_equal(la, lp)) return true;
+            const Node* tdecl = (primary && primary->template_decl_node)
+                ? primary->template_decl_node : nullptr;
+            const Node* params_list = nullptr;
+            if (tdecl && tdecl->kind == NodeKind::TemplateDecl
+                && !tdecl->children.empty()
+                && tdecl->children[0]
+                && tdecl->children[0]->kind == NodeKind::TemplateParamList) {
+                params_list = tdecl->children[0].get();
+            }
+            if (!params_list) return false;
+            // Build the longer-side mapping (primary param name →
+            // bound arg) up to the position of the shorter side's
+            // entries. For positions where the shorter side has
+            // nothing, take primary's default and substitute via
+            // the mapping built so far.
+            const Node* longer = la.children.size() >= lp.children.size()
+                ? &la : &lp;
+            const Node* shorter = (longer == &la) ? &lp : &la;
+            // `longer` must have at least as many args as primary
+            // has params; otherwise no fill makes sense.
+            if (longer->children.size() > params_list->children.size()) {
+                return false;
+            }
+            // Build mapping from primary param names to longer's
+            // args. Used both for default-fill and for the shorter-
+            // side fill below.
+            SubstitutionMap mapping;
+            std::vector<NodePtr> storage;
+            auto bind_param = [&](std::size_t i, const Node* bound) {
+                if (i >= params_list->children.size()) return;
+                const Node& pp = *params_list->children[i];
+                if (pp.kind == NodeKind::TemplateTypeParam
+                    && !pp.children.empty()
+                    && pp.children[0]
+                    && pp.children[0]->kind == NodeKind::NameRef) {
+                    mapping[pp.children[0]->text] = bound;
+                } else if (pp.kind == NodeKind::TemplateNonTypeParam
+                           && pp.children.size() >= 2
+                           && pp.children[1]
+                           && pp.children[1]->kind == NodeKind::NameRef) {
+                    mapping[pp.children[1]->text] = bound;
+                }
+            };
+            for (std::size_t i = 0; i < longer->children.size(); ++i) {
+                bind_param(i, longer->children[i].get());
+            }
+            // Synthesise the shorter side's "as-if defaults
+            // filled" args and compare position-by-position. Each
+            // tail default gets substituted with the mapping so
+            // `allocator<T>` becomes `allocator<int>` etc.
+            const std::size_t cmp_n = longer->children.size();
+            for (std::size_t i = 0; i < cmp_n; ++i) {
+                const Node* short_arg = i < shorter->children.size()
+                    ? shorter->children[i].get() : nullptr;
+                const Node* long_arg = longer->children[i].get();
+                if (!short_arg) {
+                    // Pull primary's default at position i, then
+                    // substitute via mapping.
+                    if (i >= params_list->children.size()) return false;
+                    const Node& pp = *params_list->children[i];
+                    const Node* default_node = nullptr;
+                    if (pp.kind == NodeKind::TemplateTypeParam
+                        && pp.children.size() >= 2
+                        && pp.children[0]
+                        && pp.children[0]->kind == NodeKind::NameRef) {
+                        default_node = pp.children[1].get();
+                    } else if (pp.kind == NodeKind::TemplateNonTypeParam
+                               && pp.children.size() >= 3) {
+                        default_node = pp.children[2].get();
+                    } else if (pp.kind == NodeKind::TemplateTypeParam
+                               && pp.children.size() == 1
+                               && pp.children[0]
+                               && pp.children[0]->kind != NodeKind::NameRef) {
+                        // Unnamed sink param with inline default.
+                        default_node = pp.children[0].get();
+                    }
+                    if (!default_node) return false;
+                    SubstitutionResult sr =
+                        substitute(*default_node, mapping);
+                    if (!sr.ok || !sr.tree) return false;
+                    if (!types_equal(*sr.tree, *long_arg)) {
+                        storage.push_back(std::move(sr.tree));
+                        return false;
+                    }
+                    storage.push_back(std::move(sr.tree));
+                } else {
+                    if (!types_equal(*short_arg, *long_arg)) return false;
+                }
+            }
+            return true;
+        };
         if (da && dp && da->ast_node && da->ast_node == dp->ast_node
             && a.children[1] && p.children[1]
-            && types_equal(*a.children[1], *p.children[1])) {
+            && args_equal_with_defaults(*a.children[1], *p.children[1], da)) {
             // Distinguish exact match from cv-adjust match: if the
             // OUTER types (before strip_const) agree on top-level
             // const-ness, this is an exact match. Otherwise charge

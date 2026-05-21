@@ -1,0 +1,30 @@
+// `std::chrono::duration` compound assignment + inc/dec.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds s(10);
+    s += std::chrono::seconds(5);
+    if (s.count() != 15) return 1;
+
+    s -= std::chrono::seconds(3);
+    if (s.count() != 12) return 2;
+
+    long long m = 2;
+    s *= m;
+    if (s.count() != 24) return 3;
+
+    s /= m;
+    if (s.count() != 12) return 4;
+
+    ++s;
+    if (s.count() != 13) return 5;
+
+    --s;
+    if (s.count() != 12) return 6;
+
+    std::chrono::seconds p = s++;
+    if (p.count() != 12) return 7;
+    if (s.count() != 13) return 8;
+    return 0;
+}

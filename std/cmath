@@ -11,15 +11,23 @@ using float_t = float;
 using double_t = double;
 
 // https://en.cppreference.com/w/cpp/numeric/math/fabs
-float abs(float) { throw 0; }
-double abs(double) { throw 0; }
-long double abs(long double) { throw 0; }
-float fabs(float) { throw 0; }
-double fabs(double) { throw 0; }
-long double fabs(long double) { throw 0; }
+// Note: see plan/std/math.md for the negative-double-literal /
+// unary-`-x` workaround (`0.0 - x` form used throughout).
+inline float abs(float x) { return x < 0 ? 0.0f - x : x; }
+inline double abs(double x) { return x < 0 ? 0.0 - x : x; }
+inline long double abs(long double x) { return x < 0 ? 0.0 - x : x; }
+inline float fabs(float x) { return x < 0 ? 0.0f - x : x; }
+inline double fabs(double x) { return x < 0 ? 0.0 - x : x; }
+inline long double fabs(long double x) { return x < 0 ? 0.0 - x : x; }
 // https://en.cppreference.com/w/cpp/numeric/math/fmod
+inline double fmod(double x, double d) {
+    if (d == 0.0) return 0.0;
+    double q = x / d;
+    long long n = (long long)q;
+    double nn = n;
+    return x - nn * d;
+}
 float fmod(float, float) { throw 0; }
-double fmod(double, double) { throw 0; }
 long double fmod(long double, long double) { throw 0; }
 float remainder(float, float) { throw 0; }
 double remainder(double, double) { throw 0; }
@@ -27,18 +35,18 @@ long double remainder(long double, long double) { throw 0; }
 float remquo(float, float, int*) { throw 0; }
 double remquo(double, double, int*) { throw 0; }
 long double remquo(long double, long double, int*) { throw 0; }
-float fma(float, float, float) { throw 0; }
-double fma(double, double, double) { throw 0; }
-long double fma(long double, long double, long double) { throw 0; }
-float fmax(float, float) { throw 0; }
-double fmax(double, double) { throw 0; }
-long double fmax(long double, long double) { throw 0; }
-float fmin(float, float) { throw 0; }
-double fmin(double, double) { throw 0; }
-long double fmin(long double, long double) { throw 0; }
-float fdim(float, float) { throw 0; }
-double fdim(double, double) { throw 0; }
-long double fdim(long double, long double) { throw 0; }
+inline float fma(float x, float y, float z) { return x * y + z; }
+inline double fma(double x, double y, double z) { return x * y + z; }
+inline long double fma(long double x, long double y, long double z) { return x * y + z; }
+inline float fmax(float a, float b) { return a > b ? a : b; }
+inline double fmax(double a, double b) { return a > b ? a : b; }
+inline long double fmax(long double a, long double b) { return a > b ? a : b; }
+inline float fmin(float a, float b) { return a < b ? a : b; }
+inline double fmin(double a, double b) { return a < b ? a : b; }
+inline long double fmin(long double a, long double b) { return a < b ? a : b; }
+inline float fdim(float a, float b) { return a > b ? a - b : 0.0f; }
+inline double fdim(double a, double b) { return a > b ? a - b : 0.0; }
+inline long double fdim(long double a, long double b) { return a > b ? a - b : 0.0; }
 double nan(const char*) { throw 0; }
 float nanf(const char*) { throw 0; }
 long double nanl(const char*) { throw 0; }
@@ -142,18 +150,35 @@ double tgamma(double) { throw 0; }
 long double tgamma(long double) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/numeric/math/ceil
+// Float / long-double overloads omitted — see plan/std/math.md for
+// the forwarder-quirk explanation.
+inline double ceil(double x) {
+    long long n = (long long)x;
+    if (x > (double)n) return (double)(n + 1);
+    return (double)n;
+}
 float ceil(float) { throw 0; }
-double ceil(double) { throw 0; }
 long double ceil(long double) { throw 0; }
 // https://en.cppreference.com/w/cpp/numeric/math/floor
+inline double floor(double x) {
+    long long n = (long long)x;
+    if (x < (double)n) return (double)(n - 1);
+    return (double)n;
+}
 float floor(float) { throw 0; }
-double floor(double) { throw 0; }
 long double floor(long double) { throw 0; }
+inline double trunc(double x) {
+    long long n = (long long)x;
+    return (double)n;
+}
 float trunc(float) { throw 0; }
-double trunc(double) { throw 0; }
 long double trunc(long double) { throw 0; }
+inline double round(double x) {
+    if (x >= 0) return floor(x + 0.5);
+    double half = 0.0 - 0.5;
+    return ceil(x + half);
+}
 float round(float) { throw 0; }
-double round(double) { throw 0; }
 long double round(long double) { throw 0; }
 long lround(float) { throw 0; }
 long lround(double) { throw 0; }

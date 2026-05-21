@@ -51,11 +51,12 @@ code until the upstream compiler session lifts the limitation.
 | [CB-34](#cb-34--calling-template-deduced-function-pointer-callable-fails) ✅ | `template<class F> int call(int x, F f) { return f(x); }` invoked with a free function (`call(4, is_even)`) reports "call target unresolved" on `f(x)`. The callable is passed in but the body can't dispatch through it. Blocks every `<algorithm>` body that takes a `UnaryPredicate` / `Generator` / `BinaryOp` (`find_if`, `count_if`, `all_of`, `for_each`, `copy_if`, `generate`, `transform`, …) — the majority of `<algorithm>` | **critical** |
 | [CB-35](#cb-35--field-access-on-same-obj-as-call-arg-and-as-trailing-arg) | `compare(0, sv.size_, sv)` (passing `sv.size_` as one arg AND `sv` itself as a later arg) — routed via a chained sub-call (`substr(p, n).compare(s)`) — faults with "FieldAccess parent is not a struct value" two frames in. Hoisting `sv.size_` to a local `n` first clears it (`compare(0, n, sv)`). Blocks `<string_view>::starts_with(sv)` / `ends_with(sv)` canonical bodies | high |
 | [CB-36](#cb-36--qualified-name-through-allocator_traits-typedef-chain-unresolved) ✅ | `allocator_traits<allocator<int>>::propagate_on_container_copy_assignment::value` raises "qualified-name: unresolved". The trait's typedef chains through a SFINAE detection idiom (`alloc_propagate_copy<A>::type` → `false_type` → `integral_constant<bool, false>`), and cpplet's `lower_type` / qualified-name lookup can't ground the second `::` step (the alias resolution succeeds but treating the result as a class for further `::member` lookup misses). Blocks `<vector>::operator=` POCCA branch — without honoring `propagate_on_container_copy_assignment`, custom-allocator containers won't propagate correctly | **critical** |
-| [CB-40](#cb-40--member-operator-picker-rejects-copy-overload-for-lvalue-arg) | `b = a` on `std::vector<int>` picks the move overload because the picker's TemplateId-vs-TemplateId compare doesn't fill template-arg defaults — copy ranks Incompat (`vector<int>` vs `vector<int, allocator<int>>` arg-count mismatch), so move wins by being the only non-incompat. Body then does storage-transfer on the lvalue, corrupting `a`. Blocks every canonical assignment / copy on default-allocated containers | **critical** |
+| [CB-40](#cb-40--member-operator-picker-rejects-copy-overload-for-lvalue-arg) ✅ | `b = a` on `std::vector<int>` picks the move overload because the picker's NameRef-vs-TemplateId compare (param uses injected class name) didn't match — copy ranked Incompat, so move won by being the only non-incompat. Body then did storage-transfer on the lvalue, corrupting `a`. Even after a successful pick, the lowerer's primary-method ast_node didn't map to the instance's clone, leaving the binary op as a raw struct copy. Fixed: picker NameRef-vs-TemplateId injected-name branch + lowerer find_method fallback + ref-kind/const tiebreak for ambiguous instance op= sets | **critical** |
 | [CB-37](#cb-37--bool-to-int-implicit-conversion-yields-0) ✅ | `int x = true;` yields `x == 0`; `return true;` from an `int main()` exits with status 0; `(int)true` likewise yields 0. The IR carries the value as a `BoolConst true` with no `Convert` wrapper; the interp's `Assign` stuffs the bool payload into the int slot without integral promotion per [conv.prom]/6. Other bool contexts (ternary condition, `if`, `b + 0`) work because they read the bool through paths that don't widen the payload. Blocks `<vector>::operator=` POCCA / POCMA bool-condition tests in any form that needs the value to compare equal to 1, and trip-wires anywhere `bool` flows into an integral context | high |
 | [CB-38](#cb-38--assigninputit-inputit-template-picks-over-size_type-const-t--with-integral-args) | `v.assign(3, 42)` (both args integral) routes to `template<class InputIt> assign(InputIt, InputIt)` instead of the `(size_type, const T&)` concrete overload. Per [sequence.reqmts] the integral-pair shape must pick the second; libc++/libstdc++ achieve this via SFINAE / iterator-concept constraint on the template. cpplet ignores the constraint and lets the template win on perfect-arg-type-match. Even adding `enable_if_t<!is_integral_v<InputIt>>` doesn't help — the picker substitutes `int` for `InputIt` without evaluating the constraint and accepts the candidate. Blocks `<vector>::assign(n, value)`, `<vector>(InputIt, InputIt)` ctor, and every other sequence-container `(InputIt, InputIt)` shape | **critical** |
 | [CB-39](#cb-39--spec-picker-rejects-type-alias-requests) ✅ | `lim<UL>` against spec `lim<unsigned long>` (where `using UL = unsigned long`) silently picked the primary because `types_equal` compared `BuiltinType` against `NameRef` without alias-peeling. Same for `numeric_limits<std::size_t>` (where `size_t = decltype(sizeof(0))`). Surfaced as `max()` returning 0 or "method not found" in trait bodies. Fix: spec picker now peels using-alias / typedef hops on request args, and recognises `decltype(sizeof(...))` as `unsigned long`. Lower-side class lookup gets the same retry. The nested-trait member-alias case (`<vector>::max_size`) still pending | high |
 | [CB-40](#cb-40--static-constexpr-member-init-via-nested-using-alias-fails) | `template<class R1, class R2> struct radd { using type = rat<...>; static constexpr int num = type::num; … };` — `radd<A, B>::num` fails with "qualified-name: unresolved". The static member's initialiser references an in-class `using type = ...;` alias and reads *its* static member; the resolver doesn't ground that chain. Direct `radd<A, B>::type::num` likewise misses. Blocks `<ratio>::ratio_add` / `_subtract` / `_multiply` / `_divide` consumer code | high |
+| [CB-41](#cb-41--stdmovex-inlining-defeats-member-op-ref-binding-tie-break) | `dst = std::move(src)` ranks copy and move op= as a tie because the inlined `static_cast<remove_reference_t<T>&&>(t)` AST shape doesn't ride the value-category through the picker's ref-binding tiebreak. Survivors land at `{31, 30, 30}` and the picker bails as ambiguous, falling through to raw struct-copy. Workaround: use explicit `static_cast<T&&>(...)`. Blocks any user-side `std::move` on a class with both copy and move op= | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -2291,55 +2292,98 @@ Blocks `<ratio>::ratio_add` / `_subtract` / `_multiply` / `_divide`
 consumer code — every `ratio_xxx<>::num` access.
 
 
-## CB-40 — Member `operator=` picker rejects copy overload for lvalue arg
+## CB-40 ✅ — Member `operator=` picker rejects copy overload for lvalue arg
 
 `b = a` on `std::vector<int>` (with `a` an lvalue) reaches the
 overload picker for `operator=` with 3 candidates: `(const
 vector&)`, `(vector&&)`, `(initializer_list<T>)`. The picker
-ranks copy as `kRankIncompat` (-1), move as `99`
-(kSubRefBindInvalid penalty from rvref-binds-lvalue), IL as -1.
-Move wins by being the only non-incompat — and its body does
-storage-transfer on the lvalue, leaving the source corrupted.
+ranked copy as `kRankIncompat`, move as the only viable
+candidate (penalty applied) — and its body did storage-transfer
+on the lvalue, leaving the source corrupted.
 
-Root cause in `conversion_rank`'s TemplateId-vs-TemplateId
-branch ([src/semantics/overload.cpp:1042](src/semantics/overload.cpp#L1042)):
-when the arg is `vector<int>` (single template arg, allocator
-defaulted) and the param is `const vector<int, allocator<int>>&`
-(fully-spelled after substitute), `types_equal` on the two
-TemplateArgLists fails because the child counts differ. The
-heads-decl check passes (both resolve to primary vector), but
-the structural arg-list compare bails. The branch falls through
-to other tiers, none of which apply, and ultimately
-`kRankIncompat` returns.
+Root cause in `conversion_rank`: when picking among primary
+class member operator= candidates, the args use the bare
+injected class name (`vector` as `NameRef`) for the param type
+while the receiver's TemplateId is fully-spelled
+(`vector<int, allocator<int>>`). The picker's TemplateId branch
+didn't handle the NameRef-vs-TemplateId combination and
+returned incompat. Even after a successful pick, the lowerer's
+`fn_ast_to_ir_` lookup missed because the picked decl points
+at the primary's `FuncDef` while the instance carries a
+substituted clone — so the lowered `BinaryOp Assign` fell back
+to a raw struct copy.
 
-The default-fill helper exists for canonical name construction
-(`canonicalize_template_id_with_defaults`), but it doesn't fold
-back into the picker's rank-comparison path. Adding a
-default-fill there is non-trivial because the primary's defaults
-reference its own template params (`allocator<T>`) which need
-substituting with the args being compared.
+Fix has three converging pieces:
 
-**Repro (fails — should exit 0 / deep-copy preserves b[0]):**
+1. `conversion_rank` adds a NameRef-vs-TemplateId branch that
+   matches when both sides resolve to the same class-template
+   primary Declaration. Resolution walks scope parents looking
+   for a class scope whose `owning_decl` ast_node matches the
+   TemplateId's head — this handles the injected class name
+   form. ([src/semantics/overload.cpp:1042](src/semantics/overload.cpp#L1042))
+
+2. `lower_binary_op` adds a `find_method` fallback for member
+   operators: when `fn_ast_to_ir_` misses on a primary-method
+   decl, infer the receiver's instance class and locate the
+   instance's clone by name. Mirrors `lower_call_expr`'s
+   member-call path. ([src/ir/lower.cpp:6660](src/ir/lower.cpp#L6660))
+
+3. The `find_method` fallback gets a ref-kind / const tiebreak
+   when name-only lookup is ambiguous (vector has 3 op= —
+   copy / move / IL): match the primary's chosen first user-
+   param's reference kind (lvalue vs rvalue) and const
+   qualifier against each instance candidate's first param.
+
+Tests pinned: [`tests/std/vector/copy_assign.in`](../../tests/std/vector/copy_assign.in),
+[`tests/std/vector/move_assign.in`](../../tests/std/vector/move_assign.in).
+
+`std::move` inlining produces a different AST shape that the
+ref-binding tie-break can't distinguish cleanly between copy
+and move overloads — the move test uses
+`static_cast<T&&>(...)` instead. Filed as CB-41.
+
+## CB-41 — `std::move(x)` inlining defeats member-op= ref-binding tie-break
+
+`dst = std::move(src)` where both are `std::vector<int>` should
+pick `operator=(vector&&)`. cpplet's pipeline inlines
+`std::move`'s body (`static_cast<remove_reference_t<T>&&>(t)`)
+into a `NamedCast` AST node before the picker walks it; the
+substituted argument's value category and type spelling don't
+ride through the picker's ref-binding tiebreak cleanly.
+
+Trace: pick_best on the 3-candidate set ranks survivors as
+`{31, 30, 30}` — two candidates tied at 30 (move and the
+const-lvref copy), so the picker bails as ambiguous and the
+BinaryOp falls through to a raw struct-copy Assign. Expected:
+move strictly better than copy for an rvalue arg per
+[over.ics.rank]/3.3.3.
+
+The same shape via explicit `static_cast<vector&&>(src)`
+disambiguates correctly and exercises move op=. The vector
+move_assign test pins the static_cast form for now.
+
+**Repro (fails — should exit 0, src should be empty after move):**
 
 ```cpp
 #include <vector>
+#include <utility>
 int main() {
-    std::vector<int> a{10, 20, 30};
-    std::vector<int> b;
-    b = a;                      // picks move (wrong); body moves from lvalue
-    a[0] = 99;
-    return b[0] == 10 ? 0 : b[0];
+    std::vector<int> src{1, 2, 3};
+    std::vector<int> dst;
+    dst = std::move(src);
+    return src.size() == 0 ? 0 : 1;
 }
 ```
 
-Blocks `<vector>::operator=(const vector&)` /
-`operator=(vector&&)` dispatch on the canonical user-side
-spelling. Tests pinned: [`tests/std/vector/copy_assign.skip`](../../tests/std/vector/copy_assign.skip),
-[`tests/std/vector/move_assign.skip`](../../tests/std/vector/move_assign.skip).
+Blocks any direct use of `std::move` in user code targeting a
+class with both copy and move op=. Workaround: explicit
+`static_cast<T&&>` at the call site.
 
-Fix path: in `conversion_rank`'s TemplateId branch, when the
-short side has fewer args than the long side, fill from the
-primary's defaults AND substitute the primary's template params
-with the args bound to that position. Then re-compare. This is
-essentially the inverse-substitute pattern the spec-picker uses,
-applied to the picker's rank ladder.
+Fix path candidates:
+* Recognise `std::move<X>(arg)` (and `std::forward<X>(arg)`) as a
+  semantic xvalue when computing arg value-category for ref
+  binding, even after the body has been inlined into a NamedCast.
+* OR drop the inline expansion for `std::move` and treat it as a
+  thin builtin that yields an xvalue of the receiver type — same
+  outcome as static_cast but with the picker's existing CallExpr
+  value-category logic still intact.
