@@ -59,6 +59,21 @@ code until the upstream compiler session lifts the limitation.
 | [CB-41](#cb-41--stdmovex-inlining-defeats-member-op-ref-binding-tie-break) ✅ | `dst = std::move(src)` ranked copy and move op= as a tie because the picker couldn't reduce `remove_reference_t<T>` past its alias body and fell back to `kRankConversion=30` for both candidates. Fix: `conversion_rank` now reduces well-known structural traits (`remove_reference_t`, `remove_cv_t`, `remove_const_t`, `remove_volatile_t`) at the top — per [meta.trans] these are purely structural ops on types. Tests pinned: unit `std_move_dispatch.in` + std `move_assign.in` (restored to canonical `std::move`) | high |
 | [CB-42](#cb-42--c17-default-template-arg-sfinae-not-probed-by-picker) ✅ | C++17 SFINAE via unnamed default template arg (`class = enable_if_t<…>`) wasn't honored — picker didn't probe substitution failure into defaults. Fix: `rank_template_candidate` walks template params after deduction; for each `enable_if_t<X>` default it evaluates `X` via `evaluate_constraint` (var-templates / intrinsics / logical ops all fold via the same path). A literal `false` drops the candidate, matching the standard's substitution-failure semantics | low |
 | [CB-44](#cb-44--parser-ambiguity-on--in-template-args-with--binary-ops) ✅ | Parser closed `<` as a comparison before the trailing `,` / `>` were seen when template args mixed `Cls::member` accesses with binary operators (`ratio<R1::num + R2::num, R1::den * R2::den>`). Fix: `binary-op` defers on `<` when a matching `>` with a `,` at depth 0 is reachable; `pointer-type` defers on `Cls::member * NameRef` inside template-arg context. `<ratio>::ratio_add` family now parses canonically; arithmetic test unskipped | low |
+| [CB-45](#cb-45--free-templated-operator-syntax-loses-return-class-identity) | `X<double> sum = a + b;` calling `template<class T> X<T> operator+(const X<T>&, const X<T>&)` returns a value whose subsequent member access faults with "FieldAccess parent is not a struct value". Calling the same body via a **named** free fn (`add(a, b)`) works. Operator-syntax dispatch through a templated free operator+ is the disruptor. Blocks `<complex>` arithmetic / equality / div_neg tests | **critical** |
+| [CB-46](#cb-46--two-arg-ctor-with-default-on-second-arg-binds-incorrectly) | `class X { T re, im; X(T r = 0, T i = 0); … };` — calling `X<double> z(5.0);` (single arg, default for second) doesn't bind cleanly — `this->re` fails as non-struct on subsequent member calls. Both args explicit (`X<double> z(5.0, 0.0);`) works. Same shape blocks `<complex>::complex(re)`, `<optional>::optional(T&&)`-default-flow | high |
+| [CB-47](#cb-47--multi-element-brace-init-of-stdinitializer_list) | `std::initializer_list<int> il{1, 2, 3};` reports "multi-element brace-init not yet supported". Vector / array IL-ctors work via specialised lowering; standalone `initializer_list<T>` from a brace list is not synthesised. Blocks every consumer that holds an `initializer_list<T>` directly | medium |
+| [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds) | `std::chrono::seconds s(42); s.count();` reports "method not found". Stripped-down minimal of the same class shape works; something in the full `<chrono>` header — likely the chain of clock classes with their `using duration = chrono::duration<rep, period>;` aliases — confuses member-method resolution. Blocks 5 `<chrono>::duration_*` behavioural tests | high |
+| [CB-49](#cb-49--span-array-conversion-ctor-template-doesnt-deduce) | `std::span<int> s(a)` where `a: std::array<int, 4>` reports "function 'span<int, dynamic_extent>' has no body". The `template<class U, size_t N> span(array<U, N>&)` ctor isn't selected — likely a template-deduction-with-multiple-args gap | medium |
+| [CB-50](#cb-50--array-type-tn-in-template-arg-or-using-alias-doesnt-parse) | `std::is_array<int[5]>::value` and `using A = int[5];` both trip "unsupported statement kind". `int[N]` declarator works in normal local-var declarations (`int arr[5];`) but not in template-arg or `using` alias position. Blocks `is_array` / `is_bounded_array` / `is_unbounded_array` / `extent` / `rank` direct tests | low |
+| [CB-51](#cb-51--remove_volatile-and-remove_cv-dont-strip-volatile) | `std::remove_volatile_t<volatile int>` and `std::remove_cv_t<const volatile int>` don't reduce to `int` — the `__remove_volatile` intrinsic doesn't fold. `remove_const_t` and `remove_reference_t` work fine. Blocks any header that needs the canonical `remove_cv_t<T>` peel | low |
+| [CB-52](#cb-52--make_signed_t--make_unsigned_t-dont-swap-sign) | `std::make_signed_t<unsigned int>` doesn't reduce to `int`; same for `make_unsigned_t<int>` → `unsigned int`. The intrinsic that swaps signedness on integer types doesn't fold to a result type. Blocks integer-promotion-aware generic code | low |
+| [CB-53](#cb-53--enable_if_t-alias-template-doesnt-resolve-to-t) | `std::enable_if_t<true, int>` doesn't become `int` in `is_same` / type-alias contexts — the alias-template substitution `typename enable_if<true, int>::type` misses. The SFINAE-default-template-arg form (CB-42-shape) works because it uses the same template through a different lookup path | medium |
+| [CB-54](#cb-54--implicit-conversion-from-integral_constant-braced-temp-misses) | `int v = std::integral_constant<int, 5>{};` yields `v == 0` — the implicit-conversion `operator value_type()` on the braced-init temporary doesn't fire. Same for `ic{}()` call-operator on the temp. Lvalue-then-convert (`auto ic = std::integral_constant<int, 5>{}; int v = ic;`) likewise needs verification. Blocks idiomatic integral_constant uses | low |
+| [CB-55](#cb-55--stdnext-second-arg-doesnt-bridge-to-iterator_traitsdifference_type) | `std::next(it, 3)` (or `std::next(it, n)` with `n: long`) reports "call target unresolved" — the int literal / explicit `long` arg doesn't bridge to `iterator_traits<InputIt>::difference_type` (= `ptrdiff_t`). Default `std::next(it)` (using the default value) works. Same shape for `std::prev(it, n)`. Forces `advance`-based chains for multi-step shifts | medium |
+| [CB-56](#cb-56--stdbeginend-raw-array-overload-not-preferred) | `std::end(arr)` / `std::size(arr)` / `std::empty(arr)` where `arr` is `T[N]` mis-route to the `template<class C>` container overload (which tries `c.end()` / `c.size()`) instead of the `T (&)[N]` specialisation. Picker doesn't prefer the more-specific array-reference overload | low |
+| [CB-57](#cb-57--unsigned-shift-overflow-not-truncated-to-ts-bit-width) | ✅ ~~`0x10u << 28` for `unsigned int` yields `0x1_0000_0000` instead of `0`~~ — landed (tree-interp `BitShl` now masks to LHS bit-width when the LHS slot type is unsigned; var-decl and call slots pin the declared type so the mask sees the right width; integer-literal suffixes `u`/`l`/`ll` now thread from lexer through AST through deduce / IR so `0x80000000u` round-trips as `unsigned int` and `std::rotl(0x80000000u, 1)` deduces `T = unsigned int`) | medium |
+| [CB-58](#cb-58--static-const-member-defined-out-of-class-doesnt-resolve) | `struct X { static const X less; }; inline constexpr X X::less{-1};` — qualified `X::less` access fails ("member-access on non-class type" / "qualified-name: unresolved"). The out-of-class `inline constexpr` definition doesn't bind to the in-class declaration. Blocks `<compare>::strong_ordering::less` / `weak_ordering::less` / `partial_ordering::less` etc. — every 3-way-ordering category constant | high |
+| [CB-59](#cb-59--assign-from-static_castt-yields-zero) | `int a = 3, b = 7; a = static_cast<int&&>(b);` leaves `a == 0` instead of `a == 7`. Init `int x = static_cast<int&&>(b);` works correctly; only the assignment path mishandles the rvalue-cast RHS. Blocks `std::swap<T>` for primitive T (uses the canonical `tmp = move(a); a = move(b); b = move(tmp);` body) | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -2540,3 +2555,377 @@ template-args doesn't fold into ArrayType before
 `template-id-typed` runs. The expected parse for `extent<T[], 0>`
 partial specs still leaks raw `<`/`>`/brackets. Filed as a
 known parser corner; doesn't block any current consumer.
+
+
+## CB-45 — Free templated operator+ syntax loses return-class identity
+
+A `template<class T> X<T> operator+(const X<T>&, const X<T>&)`
+returning by value works when invoked as a **named** free function
+(`add(a, b)`) but the **operator-syntax** call (`a + b`) yields a
+value whose subsequent member-access faults with "FieldAccess parent
+is not a struct value".
+
+**Repro (fails — expected exit 4):**
+
+```cpp
+template<class T>
+class X {
+public:
+    T re, im;
+    constexpr X(T r, T i) : re(r), im(i) {}
+    constexpr T real() const { return re; }
+    constexpr T imag() const { return im; }
+};
+template<class T> constexpr X<T> operator+(const X<T>& a, const X<T>& b) {
+    return X<T>(a.real() + b.real(), a.imag() + b.imag());
+}
+int main() {
+    X<double> a(1.0, 2.0);
+    X<double> b(3.0, 4.0);
+    X<double> sum = a + b;
+    return (int)sum.real();           // ❌ "FieldAccess parent is not a struct value"
+}
+```
+
+**Counter (passes — returns 4):**
+
+```cpp
+template<class T> constexpr X<T> add(const X<T>& a, const X<T>& b) {
+    return X<T>(a.real() + b.real(), a.imag() + b.imag());
+}
+int main() {
+    X<double> a(1.0, 2.0);
+    X<double> b(3.0, 4.0);
+    X<double> sum = add(a, b);        // ✅
+    return (int)sum.real();
+}
+```
+
+Blocks `<complex>::operator+` / `-` / `*` / `/` consumer tests
+(`tests/std/complex/arithmetic.in`, `equality.in`, `div_neg.in`).
+
+
+## CB-46 — Two-arg ctor with default on second arg binds incorrectly
+
+`X<double> z(5.0);` where the ctor is `X(T r = 0, T i = 0)` —
+single explicit arg, default value for the second — fails to bind
+cleanly. Subsequent member-access on `z` faults with "FieldAccess
+parent is not a struct value". Specifying both args (`X<double>
+z(5.0, 0.0);`) works.
+
+**Repro (fails):**
+
+```cpp
+template<class T>
+class X {
+public:
+    T re_;
+    T im_;
+    constexpr X(T re = 0, T im = 0) : re_(re), im_(im) {}
+    constexpr T real() const { return re_; }
+};
+int main() {
+    X<double> z(5.0);                 // ❌ z's fields not initialised
+    return (int)z.real();
+}
+```
+
+Same shape surfaced in `tests/std/optional/` and
+`tests/std/complex/equality.in`.
+
+
+## CB-47 — Multi-element brace-init of `std::initializer_list<T>`
+
+```cpp
+std::initializer_list<int> il{1, 2, 3};   // ❌ "multi-element brace-init not yet supported"
+```
+
+The compiler synthesises `initializer_list<T>` for `vector<T>{...}` /
+`array<T>{...}` ctors via specialised lowering, but the standalone
+declaration form (or passing `{...}` as a function arg to a fn
+taking `initializer_list<T>`) is not yet supported.
+
+Blocks `tests/std/initializer_list/basic.in` and
+`tests/std/initializer_list/free_begin_end.in`.
+
+
+## CB-48 — Member-method lookup via class-template instance on `<chrono>::seconds`
+
+```cpp
+#include <chrono>
+int main() {
+    std::chrono::seconds s(42);
+    return (int)s.count();           // ❌ "method not found"
+}
+```
+
+The `count()` method is declared on `duration<Rep, Period>` and
+inherited by `seconds = duration<int64_t, ratio<1>>`. The
+stripped-down minimal of the same class shape works; something
+in the full `<chrono>` header — likely the chain of clock classes
+with their `using duration = chrono::duration<rep, period>;`
+aliases — confuses member-method resolution at the consumer site.
+
+Operator overloads on the same class (`a == b`, `a < b`) work,
+suggesting it's specifically the unqualified member-method path
+that mis-resolves.
+
+Blocks `tests/std/chrono/duration_basic.in` and four dependent
+tests.
+
+
+## CB-49 — `std::span` array-conversion ctor template doesn't deduce
+
+```cpp
+#include <span>
+#include <array>
+int main() {
+    std::array<int, 4> a{11, 22, 33, 44};
+    std::span<int> s(a);              // ❌ "function 'span<int, dynamic_extent>' has no body"
+    return (int)s.size();
+}
+```
+
+The `template<class U, size_t N> span(array<U, N>& arr)` ctor isn't
+selected — likely a template-deduction-with-multiple-template-args
+gap. Other span ctors (pointer + size, ptr-pair) work fine.
+
+
+## CB-50 — Array type `T[N]` in template arg or `using` alias doesn't parse
+
+```cpp
+#include <type_traits>
+int main() {
+    if (!std::is_array<int[5]>::value) return 1;   // ❌ "unsupported statement kind"
+    return 0;
+}
+```
+
+Same for the alias form:
+
+```cpp
+using A = int[5];                                  // ❌
+```
+
+`int arr[5];` in a normal local-var declaration parses fine — only
+the *type-position* `T[N]` (template arg, `using` alias RHS) trips.
+
+Blocks `<type_traits>::is_array`, `is_bounded_array`,
+`is_unbounded_array`, `extent`, `rank` direct exercises.
+
+
+## CB-51 — `remove_volatile` / `remove_cv` don't strip volatile
+
+```cpp
+std::is_same<std::remove_volatile_t<volatile int>, int>::value   // ❌ false
+std::is_same<std::remove_cv_t<const volatile int>, int>::value   // ❌ false
+```
+
+The `__remove_volatile` intrinsic doesn't fold to a result type
+that compares equal to the unqualified form. `remove_const_t`,
+`remove_reference_t`, `remove_pointer_t` all work — only the
+volatile-stripping path misses.
+
+
+## CB-52 — `make_signed_t` / `make_unsigned_t` don't swap sign
+
+```cpp
+std::is_same<std::make_signed_t<unsigned int>, int>::value   // ❌ false
+std::is_same<std::make_unsigned_t<int>, unsigned int>::value // ❌ false
+```
+
+The intrinsic that maps signed↔unsigned integer types doesn't
+fold. The underlying type categories work (`is_signed`,
+`is_unsigned`) — only the type-construction form misses.
+
+
+## CB-53 — `enable_if_t<true, T>` alias-template doesn't resolve to `T`
+
+```cpp
+std::is_same<std::enable_if_t<true, int>, int>::value   // ❌ false
+```
+
+The alias-template `enable_if_t<B, T> = typename enable_if<B, T>::type`
+doesn't substitute through to `T` in type-alias / type-trait
+contexts. The SFINAE form `class = enable_if_t<…>` (default template
+arg) works — that's a different lookup path.
+
+Blocks idiomatic `using R = enable_if_t<B, T>;` and any consumer
+code that names the result type directly.
+
+
+## CB-54 — Implicit conversion from `integral_constant{}` braced temp misses
+
+```cpp
+int v = std::integral_constant<int, 5>{};   // ❌ v == 0
+```
+
+`integral_constant<T, v>::operator value_type() const noexcept`
+doesn't fire on the braced-init temporary. Same for the call
+operator `()`:
+
+```cpp
+int v = std::integral_constant<int, 9>{}();   // ❌ v == 0
+```
+
+Reading the static directly works (`integral_constant<int,5>::value == 5`).
+Lvalue + convert may also work and is worth confirming.
+
+
+## CB-55 — `std::next` second arg doesn't bridge to `iterator_traits::difference_type`
+
+```cpp
+#include <iterator>
+int main() {
+    int arr[] = {10, 20, 30};
+    int* it = arr;
+    int* p = std::next(it, 2);   // ❌ "call target unresolved"
+    return *p;
+}
+```
+
+The signature is `next(InputIt it, typename iterator_traits<InputIt>::difference_type n = 1)`.
+With the default, the deduced `difference_type` works. With an
+explicit `int` (or `long`) literal, the picker doesn't bridge the
+implicit conversion to `difference_type`.
+
+Same gap for `std::prev(it, n)`.
+
+Forces consumers to chain via `advance`:
+
+```cpp
+int* p = it;
+std::advance(p, 2);   // ✅
+```
+
+
+## CB-56 — `std::begin`/`end` raw-array overload not preferred
+
+```cpp
+int arr[5];
+auto* p = std::end(arr);    // ❌ "call target unresolved"
+auto n = std::size(arr);    // ❌ "member-call on non-class type"
+bool e = std::empty(arr);   // similar
+```
+
+`<iterator>` declares both:
+
+```cpp
+template<class C> constexpr auto size(const C&) -> decltype(c.size());
+template<class T, size_t N> constexpr size_t size(const T (&)[N]) noexcept;
+```
+
+The picker grabs the generic container overload first, then chokes
+on `c.size()` because `T[N]` is not a class. The `T (&)[N]`
+specialisation is more specific per the standard's overload
+ranking but isn't preferred here.
+
+
+## CB-57 — Unsigned shift overflow not truncated to T's bit-width
+
+**Status: ✅ landed.** Two independent fixes had to converge:
+
+1. [`src/backends/tree_interp/tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp)
+   `eval_bin_op`'s `BitShl` handler now reads the LHS Value's type
+   and, when it's an unsigned Int, masks the int64 payload into the
+   type's declared bit-width before and after the shift — matching
+   the `BitShr` shape that landed for [CB-6](#cb-6). Per [expr.shift]/1
+   the unsigned-shift result is `E1 × 2^E2 mod 2^N`; the mask gives
+   us exactly that.
+
+2. Pre-fix, the LHS slot's `type` was the **initialiser**'s type, not
+   the variable's declared type — `auto top = identity(0x10u)` left
+   `top` with the IR's `int_t(32, true)` from the IntConst, so the
+   unsigned mask never fired even when the user wrote `unsigned int`.
+   Same gap on function params (call args' types overrode the
+   declared param type). `VarDecl` and `Call` now pin
+   `v.type = n.var_ref->type` after the rvalue / copy.
+
+3. Integer literal suffixes (`u`, `l`, `ll`) now thread end-to-end:
+   - [`src/parser/ast.cpp`](../../src/parser/ast.cpp) TokenIntLit
+     case stamps `kTypeModUnsigned` / `kTypeModLong` /
+     `kTypeModLongLong` from the lexer's `IntegerValue.is_unsigned` /
+     `width`.
+   - [`src/parser/rules/int_literal.cpp`](../../src/parser/rules/int_literal.cpp)
+     copies `type_modifiers` from TokenIntLit to the IntegerLit AST.
+   - [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)
+     `infer_type` IntegerLit case stamps the modifiers onto the
+     returned `BuiltinType` so template deduction binds `T` to the
+     suffix-implied type (otherwise `rotl(0x80000000u, 1)` deduced
+     `T = int` and the rotate went through signed-shift semantics).
+   - [`src/ir/lower.cpp`](../../src/ir/lower.cpp) `lower_expr`
+     IntegerLit branch reads the modifiers and emits IntConst with
+     `int_t(width, !is_unsigned)`. Direct-literal expressions
+     (`0x10u << 28`) now wrap without going through an `auto` var
+     first.
+
+Tests pinned:
+[`tests/unit/tree_interp/int_literal_suffix_type.in`](../../tests/unit/tree_interp/int_literal_suffix_type.in)
+covers the suffix round-trip (template deduction, shift wrap,
+unsigned-positive compare). `tests/std/bit/rotl_rotr.in`
+unskipped — `rotl` / `rotr` behavioural tests now pass.
+
+**Repro (now passes):**
+
+```cpp
+#include <bit>
+int main() {
+    if (std::rotl(0x80000000u, 1) != 1u) return 5;
+    return 0;
+}
+```
+
+
+## CB-58 — Static const member defined out-of-class doesn't resolve
+
+```cpp
+struct X {
+    int v;
+    static const X less;
+};
+inline constexpr X X::less{-1};
+
+int main() {
+    int x = X::less.v;   // ❌ "member-access on non-class type"
+    return x == -1 ? 0 : 1;
+}
+```
+
+The in-class `static const X less;` declaration and the out-of-class
+`inline constexpr X X::less{-1};` definition aren't being linked by
+qualified-name lookup. `X::less` is treated as if it were unresolved.
+
+`<compare>` uses exactly this idiom for the category sentinels —
+`strong_ordering::less`, `weak_ordering::equivalent`,
+`partial_ordering::unordered`, etc. Blocks every test that reads
+these constants directly.
+
+`static constexpr T name{...};` (in-class with initialiser) works;
+only the split declaration + out-of-class definition shape misses.
+
+
+## CB-59 — Assign from `static_cast<T&&>(...)` yields zero
+
+```cpp
+int main() {
+    int a = 3, b = 7;
+    a = static_cast<int&&>(b);
+    return a;                  // ❌ exits 0 (expected 7)
+}
+```
+
+The assignment doesn't propagate the value of `b` into `a` —
+`a` ends up zero. The same cast in **init** position works:
+
+```cpp
+int main() {
+    int a = 3;
+    int b = static_cast<int&&>(a);
+    return b;                  // ✅ exits 3
+}
+```
+
+Blocks `std::swap<T>` for primitive `T` — the canonical
+`tmp = move(a); a = move(b); b = move(tmp);` body has the
+assignment-from-rvalue-cast in every line of the swap, and the
+result is `a = b = 0` after the swap completes.

@@ -1,0 +1,23 @@
+// `std::weak_ordering` constants + comparison-with-int.
+
+#include <compare>
+
+int main() {
+    auto lt = std::weak_ordering::less;
+    auto eq = std::weak_ordering::equivalent;
+    auto gt = std::weak_ordering::greater;
+
+    if (!(lt < 0)) return 1;
+    if (!(eq == 0)) return 2;
+    if (!(gt > 0)) return 3;
+
+    if (lt == 0) return 4;
+    if (gt < 0) return 5;
+    if (eq != 0) return 6;
+
+    if (!(lt <= 0)) return 7;
+    if (!(eq <= 0)) return 8;
+    if (!(eq >= 0)) return 9;
+    if (!(gt >= 0)) return 10;
+    return 0;
+}

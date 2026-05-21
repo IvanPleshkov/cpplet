@@ -1,0 +1,1 @@
+CB-58 — `std::strong_ordering::less` (and friends) defined out-of-class as `inline constexpr` don't resolve through qualified-name access. See plan/std/compiler-blockers.md#cb-58.

@@ -1,0 +1,21 @@
+// `std::is_same` symmetric type equality.
+
+#include <type_traits>
+
+int main() {
+    if (!std::is_same<int, int>::value) return 1;
+    if (std::is_same<int, long>::value) return 2;
+    if (std::is_same<int, unsigned int>::value) return 3;
+    if (std::is_same<const int, int>::value) return 4;  // qualifiers count
+    if (std::is_same<int&, int>::value) return 5;
+
+    if (!std::is_same_v<char, char>) return 6;
+    if (std::is_same_v<float, double>) return 7;
+
+    // Through aliases.
+    using A = int;
+    using B = A;
+    if (!std::is_same<A, B>::value) return 8;
+    if (!std::is_same<A, int>::value) return 9;
+    return 0;
+}

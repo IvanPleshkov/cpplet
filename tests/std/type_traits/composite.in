@@ -1,0 +1,31 @@
+// Composite type categories: `is_arithmetic`, `is_fundamental`,
+// `is_object`, `is_scalar`. `T[N]` array-arg variants blocked on
+// CB-50 (plan/std/compiler-blockers.md#cb-50).
+
+#include <type_traits>
+
+int main() {
+    // is_arithmetic = integral | floating_point
+    if (!std::is_arithmetic<int>::value) return 1;
+    if (!std::is_arithmetic<double>::value) return 2;
+    if (!std::is_arithmetic<char>::value) return 3;
+    if (std::is_arithmetic<int*>::value) return 4;
+    if (std::is_arithmetic<void>::value) return 5;
+
+    // is_fundamental = arithmetic | void | nullptr_t
+    if (!std::is_fundamental<int>::value) return 6;
+    if (!std::is_fundamental<void>::value) return 7;
+    if (std::is_fundamental<int*>::value) return 8;
+
+    // is_object = !reference && !void && !function
+    if (!std::is_object<int>::value) return 9;
+    if (!std::is_object<int*>::value) return 10;
+    if (std::is_object<int&>::value) return 11;
+    if (std::is_object<void>::value) return 12;
+
+    // is_scalar = arithmetic | enum | pointer | mem_ptr | nullptr_t
+    if (!std::is_scalar<int>::value) return 13;
+    if (!std::is_scalar<int*>::value) return 14;
+    if (std::is_scalar<int&>::value) return 15;
+    return 0;
+}

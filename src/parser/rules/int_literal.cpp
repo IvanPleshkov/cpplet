@@ -16,6 +16,7 @@ public:
         auto rep = fresh(NodeKind::IntegerLit, *c, *c);
         rep->int_value = c->int_value;
         rep->ud_suffix = c->ud_suffix;
+        rep->type_modifiers = c->type_modifiers;
         return {1, std::move(rep)};
     }
 };

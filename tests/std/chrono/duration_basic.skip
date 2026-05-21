@@ -1,1 +1,1 @@
-`s.count()` method lookup fails ("method not found") on `std::chrono::duration<long long, ratio<1>>` (i.e. `std::chrono::seconds`). The stripped-down minimal of the same class shape works; something in the full `<chrono>` header (likely the chain of clock classes with their `using duration = chrono::duration<...>;` aliases) confuses member-method resolution. Not yet narrowed to a numbered CB.
+CB-48 — `s.count()` method lookup misses on `std::chrono::seconds`. See plan/std/compiler-blockers.md#cb-48.

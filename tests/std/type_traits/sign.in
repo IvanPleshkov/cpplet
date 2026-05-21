@@ -1,0 +1,18 @@
+// `is_signed` / `is_unsigned`. `make_signed_t` / `make_unsigned_t`
+// blocked on CB-52 (plan/std/compiler-blockers.md#cb-52).
+
+#include <type_traits>
+
+int main() {
+    if (!std::is_signed<int>::value) return 1;
+    if (!std::is_signed<long>::value) return 2;
+    if (!std::is_signed<double>::value) return 3;  // signed includes floats
+    if (std::is_signed<unsigned int>::value) return 4;
+    if (std::is_signed<unsigned long>::value) return 5;
+
+    if (!std::is_unsigned<unsigned int>::value) return 6;
+    if (!std::is_unsigned<unsigned char>::value) return 7;
+    if (std::is_unsigned<int>::value) return 8;
+    if (std::is_unsigned<float>::value) return 9;
+    return 0;
+}

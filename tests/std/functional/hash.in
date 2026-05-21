@@ -1,0 +1,31 @@
+// `std::hash<T>` specialisations for primitive types.
+// Identity hash is the canonical libstdc++ shape; cpplet matches.
+
+#include <functional>
+#include <limits>
+
+int main() {
+    std::hash<int> hi;
+    if (hi(0) != 0) return 1;
+    if (hi(42) != 42) return 2;
+
+    std::hash<bool> hb;
+    if (hb(false) != 0) return 3;
+    if (hb(true) != 1) return 4;
+
+    std::hash<char> hc;
+    if (hc('A') != 65) return 5;
+    if (hc('a') != 97) return 6;
+
+    std::hash<unsigned long> hu;
+    if (hu(0) != 0) return 7;
+    if (hu(12345) != 12345) return 8;
+
+    std::hash<long long> hll;
+    if (hll(1234567890123LL) != 1234567890123ULL) return 9;
+
+    // Hash of -1 should produce the max size_t value (sign-extended).
+    int neg_one = -1;
+    if (hi(neg_one) != std::numeric_limits<std::size_t>::max()) return 10;
+    return 0;
+}

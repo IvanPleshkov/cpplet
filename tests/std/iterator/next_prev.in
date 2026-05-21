@@ -1,0 +1,30 @@
+// `std::next` / `std::prev` return shifted iterator without
+// modifying the input. Explicit non-default `n` blocked on CB-55
+// (plan/std/compiler-blockers.md#cb-55) — picker doesn't bridge
+// int / long to `iterator_traits<It>::difference_type`. Use
+// `advance` for multi-step shifts.
+
+#include <iterator>
+
+int main() {
+    int arr[] = {10, 20, 30, 40, 50};
+    int* it = arr;
+
+    int* n1 = std::next(it);
+    if (*n1 != 20) return 1;
+    if (*it != 10) return 2;  // unchanged
+
+    int* end = arr + 5;
+    int* p1 = std::prev(end);
+    if (*p1 != 50) return 3;
+
+    // Chain via advance for multi-step.
+    int* mid = it;
+    std::advance(mid, 3);
+    if (*mid != 40) return 4;
+
+    int* back = end;
+    std::advance(back, -3);
+    if (*back != 30) return 5;
+    return 0;
+}

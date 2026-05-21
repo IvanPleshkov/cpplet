@@ -1,0 +1,29 @@
+// `std::strong_ordering` constants + comparison-with-int.
+
+#include <compare>
+
+int main() {
+    auto lt = std::strong_ordering::less;
+    auto eq = std::strong_ordering::equal;
+    auto gt = std::strong_ordering::greater;
+
+    if (!(lt < 0)) return 1;
+    if (!(eq == 0)) return 2;
+    if (!(gt > 0)) return 3;
+
+    if (lt == 0) return 4;
+    if (lt > 0) return 5;
+    if (gt < 0) return 6;
+    if (eq != 0) return 7;
+
+    if (!(lt <= 0)) return 8;
+    if (!(eq <= 0)) return 9;
+    if (!(eq >= 0)) return 10;
+    if (!(gt >= 0)) return 11;
+
+    // Reversed-operand form (int op strong_ordering).
+    if (!(0 > lt)) return 12;
+    if (!(0 == eq)) return 13;
+    if (!(0 < gt)) return 14;
+    return 0;
+}

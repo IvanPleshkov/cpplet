@@ -1,0 +1,28 @@
+// `std::begin` / `std::end` / `std::size` / `std::empty` for
+// containers. Raw-array forms (`std::end(arr)`, `std::size(arr)`,
+// `std::empty(arr)`) blocked on CB-56
+// (plan/std/compiler-blockers.md#cb-56).
+
+#include <iterator>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 20, 30};
+    if (std::size(v) != 3) return 1;
+    if (std::empty(v)) return 2;
+
+    int sum = 0;
+    for (int x : v) sum = sum + x;
+    if (sum != 60) return 3;
+
+    std::vector<int> e;
+    if (std::size(e) != 0) return 4;
+    if (!std::empty(e)) return 5;
+
+    // begin / end on container yield container::iterator.
+    auto* b = std::begin(v);
+    auto* end = std::end(v);
+    if (end - b != 3) return 6;
+    if (*b != 10) return 7;
+    return 0;
+}

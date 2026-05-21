@@ -870,6 +870,14 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         const Variable* v = fn.params[i].get();
         Value val = (i < args.size()) ? args[i] : default_value(v->type, this);
+        // Pin the param's declared type onto the slot. The caller
+        // may have passed a Value whose type tracks the call-site
+        // expression's type (e.g. `int` literal arg into an
+        // `unsigned int` param) — without this, signed/unsigned
+        // discrimination on later reads picks the WRONG semantics
+        // (shifts, comparisons, division). Mirrors the VarDecl
+        // declared-type pin.
+        if (v->type) val.type = v->type;
         frame.env[v] = std::move(val);
     }
     frames_.push_back(std::move(frame));
@@ -1544,7 +1552,34 @@ Value Interpreter::eval_bin_op(BinOp op, const IrNode& n) {
         case BinOp::BitAnd: out.payload = li & ri; return out;
         case BinOp::BitOr:  out.payload = li | ri; return out;
         case BinOp::BitXor: out.payload = li ^ ri; return out;
-        case BinOp::BitShl: out.payload = li << ri; return out;
+        case BinOp::BitShl: {
+            // Mask to the LHS's bit-width when the LHS is an
+            // unsigned integer — `0x10u << 28` for `unsigned int`
+            // (32-bit) must wrap to 0, not extend into bit 32 of
+            // the int64 payload. Per [expr.shift]/1 the result of
+            // a left shift on unsigned T is `(lhs * 2^ri) mod 2^N`
+            // where N is the width of T. Signed LHS keeps the
+            // int64 << behaviour (the language leaves overflow
+            // undefined; cpplet matches what GCC / clang emit).
+            const Type* lhs_t = l.type ? l.type : n.type;
+            const bool lhs_unsigned =
+                lhs_t && lhs_t->kind == TypeKind::Int
+                && !lhs_t->int_.sgn;
+            if (lhs_unsigned) {
+                const std::uint8_t bits = lhs_t->int_.bits
+                    ? lhs_t->int_.bits : 64;
+                const std::uint64_t mask = (bits >= 64)
+                    ? ~std::uint64_t{0}
+                    : ((std::uint64_t{1} << bits) - 1);
+                const std::uint64_t lu =
+                    static_cast<std::uint64_t>(li) & mask;
+                out.payload = static_cast<std::int64_t>(
+                    (lu << ri) & mask);
+            } else {
+                out.payload = li << ri;
+            }
+            return out;
+        }
         case BinOp::BitShr: {
             // Right shift: when the LHS type is an unsigned integer,
             // do a logical (zero-fill) shift over the type's
@@ -1948,6 +1983,13 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             Value v = (!n.children.empty() && n.children[0])
                 ? rvalue(*n.children[0])
                 : default_value(n.var_ref->type, this);
+            // Pin the slot's declared type so subsequent reads
+            // carry the variable's static type (signed/unsigned,
+            // bit-width) rather than the init expression's type.
+            // Required for shifts / comparisons that switch on
+            // signedness — `unsigned int y = (signed int)x;` must
+            // read back as unsigned later.
+            if (n.var_ref->type) v.type = n.var_ref->type;
             cur().env[n.var_ref] = std::move(v);
             return {};
         }

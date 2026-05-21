@@ -1,0 +1,15 @@
+// `std::distance` for raw-pointer ranges.
+
+#include <iterator>
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    int* b = arr;
+    int* e = arr + 5;
+    if (std::distance(b, e) != 5) return 1;
+
+    if (std::distance(b, b) != 0) return 2;
+    if (std::distance(b, b + 1) != 1) return 3;
+    if (std::distance(b, b + 3) != 3) return 4;
+    return 0;
+}

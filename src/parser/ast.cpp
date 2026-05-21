@@ -194,6 +194,29 @@ NodePtr wrap_token_as_node(const Token& token) {
             const auto& iv = std::get<IntegerValue>(token.payload);
             node->int_value = static_cast<std::int64_t>(iv.magnitude);
             node->ud_suffix = iv.ud_suffix;
+            // Carry the lexer's sign / width over to the AST node
+            // so the picker and tree-interp can recover the
+            // literal's static type. `0x80000000u` must round-trip
+            // as `unsigned int` (otherwise template deduction
+            // picks `int`, shifts go signed, `rotl(0x80000000u, 1)`
+            // returns 2 instead of 1).
+            std::uint8_t mods = 0;
+            if (iv.is_unsigned) mods |= kTypeModUnsigned;
+            switch (iv.width) {
+                case IntegerValue::Width::Long:
+                    mods |= kTypeModLong; break;
+                case IntegerValue::Width::LongLong:
+                    mods |= kTypeModLongLong; break;
+                case IntegerValue::Width::SizeT:
+                    // `z` / `Z` suffix: signed → ptrdiff_t (long),
+                    // unsigned → size_t (unsigned long). For the
+                    // 64-bit lp64 target cpplet models, both
+                    // collapse to a 64-bit slot — set kTypeModLong
+                    // to convey the width.
+                    mods |= kTypeModLong; break;
+                default: break;
+            }
+            node->type_modifiers = mods;
             break;
         }
         case TokenKind::Punctuator:

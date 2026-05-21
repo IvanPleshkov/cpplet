@@ -1,0 +1,19 @@
+// Iterator category tag hierarchy:
+//   input -> forward -> bidirectional -> random_access -> contiguous
+
+#include <iterator>
+#include <type_traits>
+
+int main() {
+    if (!std::is_base_of<std::input_iterator_tag, std::forward_iterator_tag>::value) return 1;
+    if (!std::is_base_of<std::forward_iterator_tag, std::bidirectional_iterator_tag>::value) return 2;
+    if (!std::is_base_of<std::bidirectional_iterator_tag, std::random_access_iterator_tag>::value) return 3;
+    if (!std::is_base_of<std::random_access_iterator_tag, std::contiguous_iterator_tag>::value) return 4;
+
+    // input is the root — not derived from forward.
+    if (std::is_base_of<std::forward_iterator_tag, std::input_iterator_tag>::value) return 5;
+
+    // Output is parallel (not in the input hierarchy).
+    if (std::is_base_of<std::output_iterator_tag, std::input_iterator_tag>::value) return 6;
+    return 0;
+}

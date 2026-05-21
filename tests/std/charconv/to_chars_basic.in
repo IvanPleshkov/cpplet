@@ -1,7 +1,8 @@
-// `std::to_chars` for `int` — base-10. Use explicit
-// `to_chars_result` type (auto-deduction from struct return loses
-// the type) and `static_cast<errc>(0)` for the no-error sentinel
-// (enum-class value-init `errc{}` isn't supported by tree-interp).
+// `std::to_chars` for `int` — base-10.
+// Note: explicit `std::to_chars_result r` instead of `auto` — auto
+// deduction from `to_chars` mis-resolves for some overload paths.
+// `static_cast<std::errc>(0)` stands in for `std::errc{}` (enum-class
+// value-init still trips).
 
 #include <charconv>
 #include <cstring>
@@ -23,7 +24,7 @@ int main() {
     *r3.ptr = '\0';
     if (std::strcmp(buf, "12345") != 0) return 6;
 
-    std::to_chars_result r4 = std::to_chars(buf, buf + 16, 0 - 7);
+    std::to_chars_result r4 = std::to_chars(buf, buf + 16, -7);
     if (r4.ec != static_cast<std::errc>(0)) return 7;
     *r4.ptr = '\0';
     if (std::strcmp(buf, "-7") != 0) return 8;

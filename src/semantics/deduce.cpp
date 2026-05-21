@@ -123,8 +123,16 @@ NodePtr infer_type(const Node& expr,
             }
             return nullptr;
         }
-        case NodeKind::IntegerLit:
-            return make_builtin(KeywordId::Int, expr);
+        case NodeKind::IntegerLit: {
+            // Honour the literal's lexed suffix so `0u`, `0ul`,
+            // `0ull` round-trip as their declared types. Template
+            // deduction reads this back to bind `T` correctly —
+            // without it `rotl(0x80000000u, 1)` deduces `T = int`
+            // and the shift goes through signed semantics.
+            NodePtr n = make_builtin(KeywordId::Int, expr);
+            n->type_modifiers = expr.type_modifiers;
+            return n;
+        }
         case NodeKind::BoolLit:
             return make_builtin(KeywordId::Bool, expr);
         case NodeKind::NullPtrLit:

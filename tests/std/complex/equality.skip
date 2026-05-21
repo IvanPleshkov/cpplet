@@ -1,1 +1,1 @@
-`complex<double> real_only(5.0);` (single-arg form of the 2-arg-with-default ctor `complex(double re = 0, double im = 0)`) fails to bind cleanly — receiver is non-struct on subsequent `real()` call. Same issue surfaced in `tests/std/optional/`.
+CB-46 — `complex<double> real_only(5.0);` (single-arg form of the 2-arg-with-default ctor) doesn't bind cleanly. See plan/std/compiler-blockers.md#cb-46.

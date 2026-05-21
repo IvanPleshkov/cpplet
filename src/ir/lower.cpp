@@ -5183,7 +5183,17 @@ private:
             case NodeKind::IntegerLit: {
                 auto out = make_node(IrKind::IntConst, n);
                 out->int_value = n.int_value;
-                out->type = module_->types.int_t(32, true);
+                // Honour the lexed suffix: `0u` is unsigned int, `0l`
+                // is long, `0ll` is long long. Without this the IR
+                // hard-typed every literal as signed int32, so
+                // `0x10u << 28` came back as 0x1'0000'0000 instead of
+                // wrapping to 0.
+                const bool is_unsigned =
+                    (n.type_modifiers & kTypeModUnsigned) != 0;
+                std::uint8_t bits = 32;
+                if (n.type_modifiers & kTypeModLongLong) bits = 64;
+                else if (n.type_modifiers & kTypeModLong) bits = 64;
+                out->type = module_->types.int_t(bits, !is_unsigned);
                 return out;
             }
             case NodeKind::BoolLit: {

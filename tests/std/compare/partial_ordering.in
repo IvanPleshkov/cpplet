@@ -1,0 +1,27 @@
+// `std::partial_ordering` constants — same comparisons as the
+// ordered constants, plus the `unordered` sentinel which compares
+// as `is_ordered=false` so all relational ops vs `0` return false.
+
+#include <compare>
+
+int main() {
+    auto lt = std::partial_ordering::less;
+    auto eq = std::partial_ordering::equivalent;
+    auto gt = std::partial_ordering::greater;
+    auto un = std::partial_ordering::unordered;
+
+    if (!(lt < 0)) return 1;
+    if (!(eq == 0)) return 2;
+    if (!(gt > 0)) return 3;
+
+    // unordered: every comparison vs 0 is false (including ==).
+    if (un < 0) return 4;
+    if (un == 0) return 5;
+    if (un > 0) return 6;
+    if (un <= 0) return 7;
+    if (un >= 0) return 8;
+
+    if (!(lt <= 0)) return 9;
+    if (!(gt >= 0)) return 10;
+    return 0;
+}

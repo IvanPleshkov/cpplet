@@ -1,0 +1,13 @@
+// `std::conditional_t<B, T, F>`.
+// `enable_if_t<B, T>` blocked on CB-53 (plan/std/compiler-blockers.md#cb-53).
+
+#include <type_traits>
+
+int main() {
+    if (!std::is_same<std::conditional_t<true, int, double>, int>::value) return 1;
+    if (!std::is_same<std::conditional_t<false, int, double>, double>::value) return 2;
+
+    constexpr bool b = std::is_integral_v<int>;
+    if (!std::is_same<std::conditional_t<b, int, void>, int>::value) return 3;
+    return 0;
+}

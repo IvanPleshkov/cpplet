@@ -1,0 +1,26 @@
+// `is_const` and `remove_const_t` / `remove_reference_t` / `remove_pointer_t`.
+// `remove_volatile_t` and `remove_cv_t` covered separately —
+// see CB-51 (plan/std/compiler-blockers.md#cb-51).
+
+#include <type_traits>
+
+int main() {
+    if (std::is_const<int>::value) return 1;
+    if (!std::is_const<const int>::value) return 2;
+    if (std::is_const<int*>::value) return 3;
+    if (!std::is_const<int* const>::value) return 4;
+
+    // remove_const_t<const T> == T
+    if (!std::is_same<std::remove_const_t<const int>, int>::value) return 5;
+    if (!std::is_same<std::remove_const_t<int>, int>::value) return 6;
+
+    // remove_reference_t
+    if (!std::is_same<std::remove_reference_t<int&>, int>::value) return 7;
+    if (!std::is_same<std::remove_reference_t<int&&>, int>::value) return 8;
+    if (!std::is_same<std::remove_reference_t<int>, int>::value) return 9;
+
+    // remove_pointer_t
+    if (!std::is_same<std::remove_pointer_t<int*>, int>::value) return 10;
+    if (!std::is_same<std::remove_pointer_t<int**>, int*>::value) return 11;
+    return 0;
+}

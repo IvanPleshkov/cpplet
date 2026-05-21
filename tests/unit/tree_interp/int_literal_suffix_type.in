@@ -1,0 +1,46 @@
+// Integer literals must carry their `u` / `l` / `ll` suffixes through
+// the AST so that template deduction binds `T` to the suffix-implied
+// type. Without this, `0x80000000u` was lexed as `unsigned int` but
+// the IntegerLit AST node forgot the `u`, so a call like
+// `std::rotl(0x80000000u, 1)` deduced `T = int` and the rotate ran
+// through SIGNED shift semantics — producing 2 instead of 1.
+//
+// The fix carries `is_unsigned` / width through token_payload →
+// TokenIntLit.type_modifiers → IntegerLit.type_modifiers → infer_type
+// → BuiltinType.type_modifiers, where overload / deduction reads it.
+
+template <class T>
+T identity(T x) { return x; }
+
+int main() {
+    // identity deduces T from the literal's suffix.
+    auto a = identity(1u);
+    auto b = identity(1ul);
+    auto c = identity(1ull);
+    auto d = identity(1);
+
+    // The deduced type must respect the suffix — verified through
+    // unsigned-aware comparison: a *signed* int holding 0x80000000
+    // would be negative; an unsigned int is the largest positive.
+    auto big = identity(0x80000000u);
+    if (!(big > 0u)) return 1;
+    if (!(big > 0)) return 2;
+
+    // Sanity: unsuffixed literal stays signed.
+    auto neg = identity(-1);
+    if (neg >= 0) return 3;
+
+    // Static type of the deduced T flows into arithmetic. Shifting
+    // an unsigned value past its high bit must wrap to 0.
+    auto top = identity(0x10u);
+    auto shifted = top << 28;
+    if (shifted != 0u) return 4;
+
+    // Direct-literal expressions also pick up the suffix — the IR
+    // lowers `0x10u` with the unsigned-int IR type, not signed int32,
+    // so the shift wraps without going through a variable first.
+    if (0x10u << 28 != 0u) return 5;
+    if (!(0x80000000u > 0)) return 6;
+
+    return 0;
+}

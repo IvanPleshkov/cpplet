@@ -224,17 +224,42 @@ inline constexpr __prev_fn prev{};
 }
 
 // https://en.cppreference.com/w/cpp/iterator/advance
+// Standard tag-dispatches on iterator_category: random-access goes
+// `it += n` in O(1), input/forward steps one at a time. cpplet uses
+// `++it` (or `--it` for negative) — O(n) for all categories, but
+// the semantic result matches. Pointers / contiguous iters where
+// `+=` is fine are already covered by the no-template forwarders
+// callers use.
 template<class InputIt, class Distance>
-constexpr void advance(InputIt& it, Distance n) { throw 0; }
+constexpr void advance(InputIt& it, Distance n) {
+    if (n > 0) {
+        while (n > 0) { ++it; --n; }
+    } else {
+        while (n < 0) { --it; ++n; }
+    }
+}
 // https://en.cppreference.com/w/cpp/iterator/distance
+// O(n) walk for input/forward iterators; random-access could be
+// `last - first`, but the walk is correct for both shapes.
 template<class InputIt>
-constexpr typename iterator_traits<InputIt>::difference_type distance(InputIt first, InputIt last) { throw 0; }
+constexpr typename iterator_traits<InputIt>::difference_type distance(InputIt first, InputIt last) {
+    typename iterator_traits<InputIt>::difference_type n = 0;
+    while (first != last) { ++first; ++n; }
+    return n;
+}
 // https://en.cppreference.com/w/cpp/iterator/next
 template<class InputIt>
-constexpr InputIt next(InputIt it, typename iterator_traits<InputIt>::difference_type n = 1) { throw 0; }
+constexpr InputIt next(InputIt it, typename iterator_traits<InputIt>::difference_type n = 1) {
+    advance(it, n);
+    return it;
+}
 // https://en.cppreference.com/w/cpp/iterator/prev
 template<class BidirIt>
-constexpr BidirIt prev(BidirIt it, typename iterator_traits<BidirIt>::difference_type n = 1) { throw 0; }
+constexpr BidirIt prev(BidirIt it, typename iterator_traits<BidirIt>::difference_type n = 1) {
+    while (n > 0) { --it; --n; }
+    while (n < 0) { ++it; ++n; }
+    return it;
+}
 
 // https://en.cppreference.com/w/cpp/iterator/reverse_iterator
 template<class Iterator>

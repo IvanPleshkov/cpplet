@@ -1,1 +1,1 @@
-span ctor template `span(array<U, N>& arr)` not selected for `std::span<int> s(a)` where `a` is `std::array<int, 4>`. Likely a template-deduction-with-multiple-template-args gap. Not yet filed as a numbered CB.
+CB-49 — `std::span<int> s(a)` from `std::array<int, N>` doesn't deduce the array-conversion ctor template. See plan/std/compiler-blockers.md#cb-49.

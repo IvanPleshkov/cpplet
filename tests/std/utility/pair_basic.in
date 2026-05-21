@@ -1,0 +1,31 @@
+// `std::pair<T, U>` construction + accessors + comparison.
+
+#include <utility>
+
+int main() {
+    std::pair<int, int> p(3, 7);
+    if (p.first != 3) return 1;
+    if (p.second != 7) return 2;
+
+    std::pair<int, int> q = p;
+    if (q.first != 3) return 3;
+    if (q.second != 7) return 4;
+
+    // Comparison.
+    std::pair<int, int> r(3, 7);
+    if (!(p == r)) return 5;
+    std::pair<int, int> s(3, 8);
+    if (p == s) return 6;
+
+    // Assignment.
+    p.first = 100;
+    p.second = 200;
+    if (p.first != 100) return 7;
+    if (p.second != 200) return 8;
+
+    // Mixed types.
+    std::pair<int, double> md(5, 2.5);
+    if (md.first != 5) return 9;
+    if (md.second != 2.5) return 10;
+    return 0;
+}

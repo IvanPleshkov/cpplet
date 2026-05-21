@@ -1,1 +1,1 @@
-`duration_cast<seconds>(d)` reports "qualified-name expression: unsupported decl kind" — likely the same family of class-template name lookup gap as the `s.count()` method lookup. See duration_basic.skip.
+CB-48 — `duration_cast<seconds>(d)` reports "qualified-name expression: unsupported decl kind" — likely the same family as the `s.count()` method lookup gap. See plan/std/compiler-blockers.md#cb-48.

@@ -1,0 +1,1 @@
+CB-59 — `a = static_cast<int&&>(b)` (assign from rvalue-cast) yields 0 instead of b's value. Blocks `std::swap<T>` for primitive T. See plan/std/compiler-blockers.md#cb-59.

@@ -1,0 +1,18 @@
+// `std::integral_constant<T, v>::value` and `true_type` / `false_type`.
+// Implicit conversion `int v = ic{};` and `ic{}()` blocked on CB-54
+// (plan/std/compiler-blockers.md#cb-54).
+
+#include <type_traits>
+
+int main() {
+    if (std::integral_constant<int, 42>::value != 42) return 1;
+    if (std::integral_constant<int, 0>::value != 0) return 2;
+    if (std::integral_constant<long, 100>::value != 100) return 3;
+
+    if (!std::true_type::value) return 4;
+    if (std::false_type::value) return 5;
+
+    if (!std::bool_constant<true>::value) return 6;
+    if (std::bool_constant<false>::value) return 7;
+    return 0;
+}

@@ -1,0 +1,44 @@
+// Primary type categories: `is_void`, `is_integral`, `is_floating_point`,
+// `is_pointer`, `is_reference`, `is_lvalue_reference`, `is_rvalue_reference`.
+// `is_array<T[N]>` blocked on CB-50 (plan/std/compiler-blockers.md#cb-50).
+
+#include <type_traits>
+
+int main() {
+    // is_void
+    if (!std::is_void<void>::value) return 1;
+    if (std::is_void<int>::value) return 2;
+    if (!std::is_void_v<void>) return 3;
+
+    // is_integral
+    if (!std::is_integral<int>::value) return 4;
+    if (!std::is_integral<char>::value) return 5;
+    if (!std::is_integral<bool>::value) return 6;
+    if (!std::is_integral<long long>::value) return 7;
+    if (std::is_integral<double>::value) return 8;
+    if (std::is_integral<int*>::value) return 9;
+
+    // is_floating_point
+    if (!std::is_floating_point<float>::value) return 10;
+    if (!std::is_floating_point<double>::value) return 11;
+    if (std::is_floating_point<int>::value) return 12;
+
+    // is_pointer
+    if (!std::is_pointer<int*>::value) return 13;
+    if (!std::is_pointer<const char*>::value) return 14;
+    if (std::is_pointer<int>::value) return 15;
+    if (std::is_pointer<int&>::value) return 16;
+
+    // is_reference
+    if (!std::is_reference<int&>::value) return 17;
+    if (!std::is_reference<int&&>::value) return 18;
+    if (std::is_reference<int>::value) return 19;
+    if (std::is_reference<int*>::value) return 20;
+
+    // is_lvalue_reference / is_rvalue_reference
+    if (!std::is_lvalue_reference<int&>::value) return 21;
+    if (std::is_lvalue_reference<int&&>::value) return 22;
+    if (!std::is_rvalue_reference<int&&>::value) return 23;
+    if (std::is_rvalue_reference<int&>::value) return 24;
+    return 0;
+}

@@ -1,0 +1,25 @@
+// `std::swap` for primitive and composite types.
+
+#include <utility>
+
+int main() {
+    int a = 3, b = 7;
+    std::swap(a, b);
+    if (a != 7) return 1;
+    if (b != 3) return 2;
+
+    // Self-swap is a no-op.
+    int x = 42;
+    std::swap(x, x);
+    if (x != 42) return 3;
+
+    // Pair fields.
+    std::pair<int, int> p1(1, 2);
+    std::pair<int, int> p2(3, 4);
+    std::swap(p1.first, p2.first);
+    if (p1.first != 3) return 4;
+    if (p2.first != 1) return 5;
+    if (p1.second != 2) return 6;
+    if (p2.second != 4) return 7;
+    return 0;
+}
