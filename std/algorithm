@@ -306,8 +306,9 @@ template<class BidirIt1, class BidirIt2> constexpr BidirIt2 copy_backward(BidirI
 // Moves elements via `std::move` (xvalue cast) — for trivial types
 // equivalent to `copy`.
 template<class InputIt, class OutputIt> constexpr OutputIt move(InputIt first, InputIt last, OutputIt d_first) {
+    using V = typename iterator_traits<InputIt>::value_type;
     while (first != last) {
-        *d_first = static_cast<typename iterator_traits<InputIt>::value_type&&>(*first);
+        *d_first = static_cast<V&&>(*first);
         ++first;
         ++d_first;
     }
@@ -315,10 +316,11 @@ template<class InputIt, class OutputIt> constexpr OutputIt move(InputIt first, I
 }
 // https://en.cppreference.com/w/cpp/algorithm/move_backward
 template<class BidirIt1, class BidirIt2> constexpr BidirIt2 move_backward(BidirIt1 first, BidirIt1 last, BidirIt2 d_last) {
+    using V = typename iterator_traits<BidirIt1>::value_type;
     while (first != last) {
         --last;
         --d_last;
-        *d_last = static_cast<typename iterator_traits<BidirIt1>::value_type&&>(*last);
+        *d_last = static_cast<V&&>(*last);
     }
     return d_last;
 }

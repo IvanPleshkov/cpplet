@@ -60,9 +60,10 @@ code until the upstream compiler session lifts the limitation.
 | [CB-42](#cb-42--c17-default-template-arg-sfinae-not-probed-by-picker) ✅ | C++17 SFINAE via unnamed default template arg (`class = enable_if_t<…>`) wasn't honored — picker didn't probe substitution failure into defaults. Fix: `rank_template_candidate` walks template params after deduction; for each `enable_if_t<X>` default it evaluates `X` via `evaluate_constraint` (var-templates / intrinsics / logical ops all fold via the same path). A literal `false` drops the candidate, matching the standard's substitution-failure semantics | low |
 | [CB-44](#cb-44--parser-ambiguity-on--in-template-args-with--binary-ops) ✅ | Parser closed `<` as a comparison before the trailing `,` / `>` were seen when template args mixed `Cls::member` accesses with binary operators (`ratio<R1::num + R2::num, R1::den * R2::den>`). Fix: `binary-op` defers on `<` when a matching `>` with a `,` at depth 0 is reachable; `pointer-type` defers on `Cls::member * NameRef` inside template-arg context. `<ratio>::ratio_add` family now parses canonically; arithmetic test unskipped | low |
 | [CB-45](#cb-45--free-templated-operator-syntax-loses-return-class-identity) | ✅ ~~`X<double> sum = a + b;` calling `template<class T> X<T> operator+(const X<T>&, const X<T>&)` returns a value whose subsequent member access faults with "FieldAccess parent is not a struct value"~~ — landed. Root cause was parser-side, not operator dispatch: `template-id-typed` didn't recognise an `OperatorName` trailing the `<args>`, so binary-op claimed `<` as a comparison and the FuncDef never folded. The free templated operator was then entirely unregistered, so `a + b` fell through to a raw struct `BinaryOp(Add)`. Fix extends `unambig_trailing` to OperatorName + brace-init (`X<T>{...}`) — applies uniformly to every overloadable binary operator (`+`/`-`/`*`/`/`/`%`/`==`/`!=`/`<`/`>`/`<=`/`>=`/`<<`/`>>`/`&`/`|`/`^`/`&&`/`||`) | **critical** |
-| [CB-46](#cb-46--two-arg-ctor-with-default-on-second-arg-binds-incorrectly) | `class X { T re, im; X(T r = 0, T i = 0); … };` — calling `X<double> z(5.0);` (single arg, default for second) doesn't bind cleanly — `this->re` fails as non-struct on subsequent member calls. Both args explicit (`X<double> z(5.0, 0.0);`) works. Same shape blocks `<complex>::complex(re)`, `<optional>::optional(T&&)`-default-flow | high |
-| [CB-47](#cb-47--multi-element-brace-init-of-stdinitializer_list) | `std::initializer_list<int> il{1, 2, 3};` reports "multi-element brace-init not yet supported". Vector / array IL-ctors work via specialised lowering; standalone `initializer_list<T>` from a brace list is not synthesised. Blocks every consumer that holds an `initializer_list<T>` directly | medium |
-| [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds) | `std::chrono::seconds s(42); s.count();` reports "method not found". Stripped-down minimal of the same class shape works; something in the full `<chrono>` header — likely the chain of clock classes with their `using duration = chrono::duration<rep, period>;` aliases — confuses member-method resolution. Blocks 5 `<chrono>::duration_*` behavioural tests | high |
+| [CB-46](#cb-46--two-arg-ctor-with-default-on-second-arg-binds-incorrectly) | ✅ ~~`X<double> z(5.0);` against `X(T r = 0, T i = 0)` didn't bind cleanly~~ — landed. Two converging fixes in `lower.cpp`: (1) `pick_constructor` now accepts ctors whose user-param count exceeds the supplied arg count when the trailing params carry default-init expressions; (2) `build_class_ctor_call_block` lowers each missing trailing param's default initializer and pushes it into the synth ctor `Call` so the callee doesn't read uninit storage | high |
+| [CB-47](#cb-47--multi-element-brace-init-of-stdinitializer_list) | ✅ ~~`std::initializer_list<int> il{1, 2, 3};` reports "multi-element brace-init not yet supported"~~ — landed (var-decl form). New `build_il_var_init_block` synthesises backing storage and binds `begin_`/`size_` directly. Call-site brace-init `f({1, 2, 3})` against an `initializer_list<T>` parameter is a separate gap | medium |
+| [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds) | ✅ ~~`std::chrono::seconds s(42); s.count();` reports "method not found"~~ — landed. Root cause: `<chrono>` splits `class duration` into a forward declaration (carrying the `Period = ratio<1>` default) and the body-bearing redeclaration. The instantiator's name-keyed template map kept the FIRST-seen TemplateDecl — the forward — so substitution produced a method-less ClassDecl. Fix in [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp): in `materialize_one`, when the picked primary's wrapped ClassDecl carries no ClassBody, walk sibling decls in the same scope and swap in the body-bearing one as the substitute source. Mapping stays keyed by template-param NAME (Rep / Period match across redecls), specs stay attached to whichever primary scope_builder linked them to | high |
+| [CB-70](#cb-70--operator-overload-resolution-fails-when-operand-is-typed-via-using-alias) | `a == b` where both vars are typed via a `using` alias (e.g. `std::chrono::seconds = duration<int64_t>`) falls through to primitive `BinaryOp Eq` on the struct payload instead of resolving to the ADL-found `operator==<Rep, Period>(duration&, duration&)` template. Writing the underlying `duration<int64_t>` directly works. Blocks `tests/std/chrono/duration_compare.in` once CB-48 unmasks the operator-call path | medium |
 | [CB-49](#cb-49--span-array-conversion-ctor-template-doesnt-deduce) | `std::span<int> s(a)` where `a: std::array<int, 4>` reports "function 'span<int, dynamic_extent>' has no body". The `template<class U, size_t N> span(array<U, N>&)` ctor isn't selected — likely a template-deduction-with-multiple-args gap | medium |
 | [CB-50](#cb-50--array-type-tn-in-template-arg-or-using-alias-doesnt-parse) | `std::is_array<int[5]>::value` and `using A = int[5];` both trip "unsupported statement kind". `int[N]` declarator works in normal local-var declarations (`int arr[5];`) but not in template-arg or `using` alias position. Blocks `is_array` / `is_bounded_array` / `is_unbounded_array` / `extent` / `rank` direct tests | low |
 | [CB-51](#cb-51--remove_volatile-and-remove_cv-dont-strip-volatile) | ✅ ~~`std::remove_volatile_t<volatile int>` doesn't reduce to `int`~~ — landed (deduce_pattern's `const T` strip-and-match generalised to also cover `volatile T`). `remove_cv_t<const volatile int>` still gates on a separate parser issue: `const volatile T` doesn't fold to a nested QualifiedType — the leading `const` is left as a stray TokenKw | low |
@@ -2645,13 +2646,46 @@ separately if it ever blocks a std consumer.
 
 ## CB-46 — Two-arg ctor with default on second arg binds incorrectly
 
-`X<double> z(5.0);` where the ctor is `X(T r = 0, T i = 0)` —
-single explicit arg, default value for the second — fails to bind
-cleanly. Subsequent member-access on `z` faults with "FieldAccess
-parent is not a struct value". Specifying both args (`X<double>
-z(5.0, 0.0);`) works.
+**Status: ✅ landed.** Two converging bugs in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp):
 
-**Repro (fails):**
+1. `pick_constructor` (the ctor-picker used by `var-decl` paren-init
+   and a few other paths) required **exact arity** between supplied
+   args and the ctor's user-param count. `X(T r = 0, T i = 0)`
+   invoked as `X<double> z(5.0)` had `user_params=2 ≠ arg_types.size()=1`
+   and the picker silently rejected it. `lower_var_decl` then fell
+   through to the generic init path, which (lacking a class-typed
+   init expression) lowered the bare `FloatConst 5.0` straight into
+   the struct slot — leaving `z`'s fields uninitialised storage and
+   any later member access tripping "FieldAccess parent is not a
+   struct value".
+
+   Fix: new helper `ctor_trailing_defaults` walks the ctor's
+   `CtorDef`/`CtorDecl` AST counting the suffix of `ParamDecl`s with
+   default-init children (children.size() ≥ 3). The picker now
+   accepts call shapes where `arg_count ∈ [user_params - defaults,
+   user_params]`. Exact-arity matches retain a +1 tiebreak so the
+   more specialised overload still wins when both `X(T)` and `X(T,
+   T=0)` are viable for a 1-arg call ([over.match]).
+
+2. Even with the picker accepting a default-padded ctor,
+   `build_class_ctor_call_block` only emitted as many `Call` args as
+   the caller supplied. The callee then read uninit storage for the
+   missing trailing params — masked when the default expression
+   happened to be `= 0` (matching `default_value`'s zero-init for
+   structs), but a non-zero default like `T i = 77` exposed it.
+
+   Fix: after copying supplied args, walk the ctor's `ParamList`
+   from index `arg_irs.size()` to the end, lower each `ParamDecl`'s
+   default-init child, and push the result with the same
+   `bind_ref`/`to_rvalue` discipline as user-supplied args.
+
+Tests pinned:
+[`tests/unit/tree_interp/ctor_default_trailing_args.in`](../../tests/unit/tree_interp/ctor_default_trailing_args.in)
+— covers 1-arg-of-2 and 1-arg-of-3 and 2-arg-of-3 shapes with
+non-zero default values, on both `double` and `int` element types.
+
+**Repro (now passes — returns 5):**
 
 ```cpp
 template<class T>
@@ -2663,53 +2697,155 @@ public:
     constexpr T real() const { return re_; }
 };
 int main() {
-    X<double> z(5.0);                 // ❌ z's fields not initialised
+    X<double> z(5.0);
     return (int)z.real();
 }
 ```
 
-Same shape surfaced in `tests/std/optional/` and
-`tests/std/complex/equality.in`.
+**Related-but-separate caveat:** `tests/std/complex/equality.in`
+still fails (different bug downstream): `real_only == 7.0` against
+`operator==(complex<T>, T)` mis-picks `operator==(complex<T>,
+complex<T>)` and implicitly-converts `7.0` via the 1-arg `complex`
+ctor — but lowering of the implicit conversion at the **call site**
+just `Materialize`s the FloatConst into a `complex<double>` slot
+without invoking the ctor. That's a CallExpr-arg implicit
+conversion gap, not a var-decl one. Tracked separately if any std
+consumer hits it; not the same surface as CB-46.
 
 
 ## CB-47 — Multi-element brace-init of `std::initializer_list<T>`
 
-```cpp
-std::initializer_list<int> il{1, 2, 3};   // ❌ "multi-element brace-init not yet supported"
+**Status: ✅ landed (var-decl form).** The "vector/array IL-ctor"
+path already had a private helper `build_il_ctor_call_block`
+([`src/ir/lower.cpp`](../../src/ir/lower.cpp)) that synthesises a
+hidden backing array, materialises a `std::initializer_list<E>`
+temp, and feeds it to the consumer's ctor. CB-47's gap was the
+**standalone case**: `std::initializer_list<E> il{e0, e1, …};` — no
+consumer ctor in the picture, the IL is the user's variable
+itself. Lowering bailed to a bare default-init VarDecl
+(`begin_=nullptr, size_=0`); any later `il.size()` /
+`il.begin()` read back the default zeros.
+
+Fix adds a sibling helper `build_il_var_init_block` that mirrors
+the array-and-IL setup, then binds the IL view to the user's
+variable directly (no consumer-ctor call):
+
+```
+Block {
+  E[N] __il_arr;
+  __il_arr[k] = e_k       ← per-element
+  initializer_list<E> il;
+  il.begin_ = &__il_arr[0];
+  il.size_  = N;
+}
 ```
 
-The compiler synthesises `initializer_list<T>` for `vector<T>{...}` /
-`array<T>{...}` ctors via specialised lowering, but the standalone
-declaration form (or passing `{...}` as a function arg to a fn
-taking `initializer_list<T>`) is not yet supported.
+The IL-class type lookup uses `template_head_leaf` (handles both
+bare `initializer_list<E>` and qualified `std::initializer_list<E>`),
+combined with the class's IR name prefix check. Single-element
+brace-init `{42}` is now also routed through the helper —
+previously the surrounding generic single-element InitList path
+lowered the bare `42` straight into the struct slot, which
+silently corrupted the IL.
 
-Blocks `tests/std/initializer_list/basic.in` and
-`tests/std/initializer_list/free_begin_end.in`.
+Tests pinned:
+[`tests/unit/tree_interp/initializer_list_brace_init.in`](../../tests/unit/tree_interp/initializer_list_brace_init.in)
+— size, begin/end iteration, range-for, single-element, empty.
+Unblocks `tests/std/initializer_list/free_begin_end.in`.
+
+**Related-but-separate caveat:** `tests/std/initializer_list/basic.in`
+still fails at the **call-site** brace-init shape:
+
+```cpp
+int sum(std::initializer_list<int> il);
+sum({1, 2, 3, 4, 5});   // ❌ "multi-element brace-init not yet supported"
+```
+
+`lower_expr` sees the InitList as a CallExpr argument, but without
+a way to encode "prepare backing storage as a prelude, then pass
+the IL temp as the arg value" in a single expression IR node,
+this needs a different shape (synthesise a hidden IL local
+upstream and rewrite the arg to its VarRef, or grow IR with a
+sequence-expression node). Filed as a follow-on; the
+`tests/std/initializer_list/free_begin_end.in` consumer that
+*holds* an IL works.
+
+**Repro (now passes):**
+
+```cpp
+#include <initializer_list>
+int main() {
+    std::initializer_list<int> il{10, 20, 30, 40};
+    int sum = 0;
+    for (auto x : il) sum += x;
+    return sum == 100 ? 0 : 1;
+}
+```
 
 
 ## CB-48 — Member-method lookup via class-template instance on `<chrono>::seconds`
+
+**Status: ✅ landed.**
+[`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
 
 ```cpp
 #include <chrono>
 int main() {
     std::chrono::seconds s(42);
-    return (int)s.count();           // ❌ "method not found"
+    return (int)s.count();           // now returns 42
 }
 ```
 
-The `count()` method is declared on `duration<Rep, Period>` and
-inherited by `seconds = duration<int64_t, ratio<1>>`. The
-stripped-down minimal of the same class shape works; something
-in the full `<chrono>` header — likely the chain of clock classes
-with their `using duration = chrono::duration<rep, period>;`
-aliases — confuses member-method resolution at the consumer site.
+Root cause: `<chrono>` splits the `duration` class template into a
+forward declaration (which carries the user-visible default
+`template<class Rep, class Period = ratio<1>> class duration;`)
+and the body-bearing redeclaration that follows it to break the
+`time_point<duration<…>>` cycle. `scope_builder` registers a
+SEPARATE Declaration per AST TemplateDecl, and the instantiator's
+`collect_templates` keyed the template-name map by first-seen
+wins. The forward arrived first, so substitution operated on a
+body-less ClassDecl — the resulting instance had no fields and
+no methods. `s.count()` then failed at IR lookup because the
+`duration<int64_t, ratio<1>>` instance was empty.
 
-Operator overloads on the same class (`a == b`, `a < b`) work,
-suggesting it's specifically the unqualified member-method path
-that mis-resolves.
+Fix: in `materialize_one`, after `body_source =
+template_wrapped_decl(template_decl)`, detect the class-template-
+forward shape (`ClassDecl` with no `ClassBody` child) and walk
+sibling Declarations in the same scope to find one whose wrapped
+ClassDecl actually carries a body. Use that wrapped ClassDecl as
+the substitute source while leaving the original primary's
+identity intact — `mapping` is keyed by template-param NAME, which
+matches across redeclarations of the same template (chrono's
+forward and body both use `Rep, Period`), and user-written
+specializations stay attached to whichever primary scope_builder
+linked them to (typically the first one — the forward).
 
-Blocks `tests/std/chrono/duration_basic.in` and four dependent
-tests.
+Test pinned:
+[`tests/unit/tree_interp/chrono_seconds_count.in`](../../tests/unit/tree_interp/chrono_seconds_count.in)
+— `std::chrono::seconds s(42); s.count()` returns 42.
+
+**Repro (now passes):**
+
+```cpp
+#include <chrono>
+int main() {
+    std::chrono::seconds s(42);
+    return static_cast<int>(s.count());
+}
+```
+
+**Related-but-separate caveat:** `tests/std/chrono/duration_compare.in`
+remains skipped behind [CB-70](#cb-70--operator-overload-resolution-fails-when-operand-is-typed-via-using-alias) —
+operator overload resolution for `a == b` when both vars are
+typed via the `using seconds = duration<int64_t>;` alias falls
+through to primitive struct comparison instead of dispatching
+through the ADL-found `operator==<Rep, Period>` template. The
+pre-CB-48 state of the test was passing for the wrong reasons
+(empty `seconds` ctor stored the int arg directly into the
+`a`/`b` slots, so `BinaryOp Eq` compared 5 vs 7 and returned
+false). With the body fix, primitive `Eq` on full struct values
+returns true (via `to_int(ValueList) == 0` on both operands), so
+the test surfaces the latent operator-resolution gap.
 
 
 ## CB-49 — `std::span` array-conversion ctor template doesn't deduce
@@ -3142,27 +3278,65 @@ Blocks `std::to_underlying`.
 
 ## CB-66 — Ctor-init from `&ref` doesn't bind member pointer
 
-```cpp
-template<class C>
-struct back_insert_iterator {
-    C* container;
-    constexpr explicit back_insert_iterator(C& x) : container(&x) {}
-    constexpr back_insert_iterator& operator=(int v) {
-        container->push_back(v);  // ❌ null deref — container is 0
-        return *this;
-    }
-};
+**Status: ✅ landed.** The reported symptom — "container ends up
+null after ctor" — turned out to be one step downstream of an
+**unparsed constructor**. The ctor head `H(Box& x) : container(&x)
+{}` mis-parsed as:
+
+```
+(NameRef H)
+(ParenExpr (BinaryOp & (NameRef Box) (NameRef x)))   ← not a ParamList!
+(TokenPunct :)
+...
 ```
 
-`__builtin_addressof`-based variants (`reference_wrapper`) and
-`&x`-based variants both fail to leave `container` non-null after
-ctor. The Ctor-init list correctly binds `int*` and `double*` from
-literal addresses, but not from a reference parameter. Likely the
-reference-to-pointer materialisation isn't reaching the
-member-init store.
+`pointer-type` / `reference-type` rules refuse to fold `Box * p` /
+`Box & x` at the *only* position of a single-arg ParenGroup
+without a trailing comma (the bare-NameRef-type case is ambiguous
+with `(a * b)` / `(a & b)` arithmetic). For non-ctor function
+declarators the existing `func-param-rescue` rule handled this —
+it rewrote `[Type, Name, ParenExpr(BinaryOp(&|*, X, Y))]` into a
+proper `ParenGroup(ParamList(ParamDecl(Reference/PointerType(X),
+Y)))`. But the ctor shape has **no return-type slot**, so the
+rescue's `i >= 2` requirement never matched, and the constructor
+was never recognised. `cls->methods` then only held the implicit
+destructor; `pick_constructor` for `H it(p)` found no viable ctor;
+var-decl lowering fell through and the local stored bare init
+bits instead of a constructed object.
 
-Blocks: `std::back_inserter`, `std::front_inserter`, `std::ref`,
-`std::cref`, and `std::reference_wrapper`.
+Fix in
+[`src/parser/rules/func_param_rescue.cpp`](../../src/parser/rules/func_param_rescue.cpp):
+accept the 2-slot ctor shape `[Name, ParenExpr(BinaryOp(&|*|&&,
+Type, NameRef))]` when the parent is `ClassBody`. Same rewrite as
+the regular case — synthesise `ParenGroup(ParamList(ParamDecl(
+Reference/PointerType(Type), NameRef)))`. The `&&` form catches
+rvalue-ref single params (`H(int&& v)`) folded as logical-and by
+the same parser ambiguity.
+
+Tests pinned:
+[`tests/unit/tree_interp/ctor_single_ref_pointer_param.in`](../../tests/unit/tree_interp/ctor_single_ref_pointer_param.in)
+— `C& x` (template), `Box* p`, `Box& x`, `int&& x` ctor shapes
+all bind through the member-init list.
+
+**Repro (now passes):**
+
+```cpp
+struct Box { int v; };
+template<class C>
+struct W { C* container; constexpr explicit W(C& x) : container(&x) {} };
+int main() {
+    Box b;
+    W<Box> a(b);
+    return a.container == &b ? 0 : 1;
+}
+```
+
+**Related-but-separate caveat:** `tests/std/iterator/back_inserter.in`
+and `tests/std/functional/ref_cref.in` still fail at downstream
+gaps (templated `operator=` dispatch on `typename Container::
+value_type`, or `reference_wrapper::get`'s `*ptr_` deref through a
+still-mis-bound state). Those are separate from CB-66; the
+ctor-head parse is no longer the blocker.
 
 ## CB-67 — `reverse_iterator(iter)` ctor doesn't bind `current`
 
@@ -3194,3 +3368,82 @@ pack-expansion shape. Direct `unique_ptr<int>(new int(42))` works,
 so the gap is variadic-pack rvalue-cast expansion inside `new`.
 
 Blocks: `std::make_unique` (the most common idiomatic ctor).
+
+## CB-69 — Duplicate template declaration shadows the defined overload
+
+```cpp
+template<class T, class U = T>
+constexpr T f(T& obj, U&& new_value) {
+    /* body */
+    return obj;
+}
+
+// Second declaration (no body, e.g. an out-of-class redeclaration).
+template<class T, class U = T>
+constexpr T f(T& obj, U&& new_value) noexcept;
+
+int main() { int x = 5; return f(x, 10); }   // ❌ "call target unresolved"
+```
+
+Removing the bodyless redeclaration makes the call resolve. So the
+picker treats the two declarations as ambiguous instead of merging
+them into one entity with the body it has.
+
+Blocks: `std::exchange` (the canonical `<utility>` form keeps both
+the defined template and a noexcept-redeclaration). Same-namespace
+out-of-class declarations of the same template signature trip this.
+
+## CB-70 — Operator overload resolution fails when operand is typed via a `using` alias
+
+```cpp
+namespace ns {
+template<class T>
+struct S { T x; constexpr S(T v) : x(v) {} };
+
+using IntS = S<int>;
+
+template<class T>
+constexpr bool operator==(const S<T>& a, const S<T>& b) { return a.x == b.x; }
+}
+
+int main() {
+    ns::IntS a(5);
+    ns::IntS b(7);
+    if (a == b) return 1;            // ❌ returns 1 (primitive Eq path)
+    return 0;
+}
+```
+
+`a == b` lowers as `BinaryOp Eq (LValueToRValue a) (LValueToRValue b)`
+— a primitive comparison on struct payloads — instead of dispatching
+through the ADL-found `operator==<int>(const S<int>&, const S<int>&)`
+template. Writing the underlying TemplateId directly at the
+variable declaration site (`ns::S<int> a(5);`) makes resolution
+succeed: an `operator==<int>` instance is created and `Call
+operator==<int>` appears in the IR.
+
+The asymmetry is purely on the using-alias path: associated-namespace
+computation, template-argument deduction, or pick-best scoring
+treats the alias-typed operand differently from the spelled-out
+TemplateId, dropping the templated operator from the candidate set.
+
+Notes:
+- Class instances themselves materialise correctly under both
+  spellings (the alias resolves to `S<int>`, the same instance the
+  direct spelling produces).
+- Calling the templated free operator EXPLICITLY (`operator==<int>(a, b)`)
+  would presumably work — the gap is specifically the operator-syntax
+  path (`a == b`) that flows through `resolve_operator`'s
+  ADL+pick_best pipeline.
+- This was masked by [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds)
+  in `tests/std/chrono/duration_compare.in`: pre-fix, the
+  body-less `duration` instance never bound its `Rep rep_` field,
+  so `seconds a(5)` stored an IntConst into the var slot and the
+  primitive `BinaryOp Eq` happened to give the right answer
+  (`5 == 7 → false`). Post-fix, the struct is properly built and
+  the primitive comparison returns true (both `to_int(ValueList)
+  = 0`), revealing the operator-resolution gap.
+
+Blocks: `tests/std/chrono/duration_compare.in` directly, and
+likely any other `<chrono>` operator test that goes through
+`seconds`/`milliseconds`/`hours` etc. aliases.

@@ -1,1 +1,0 @@
-CB-59 — `std::vector::insert(pos, T&&)`'s body uses `*p = static_cast<T&&>(x)`, which yields 0 on the unfixed pinned binary. Lvalue overload works (see insert_erase.in). See plan/std/compiler-blockers.md#cb-59.

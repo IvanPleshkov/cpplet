@@ -9,23 +9,30 @@ namespace std {
 using wctrans_t = int;
 using wctype_t = int;
 
+// Behaviour matches the "C" locale (ASCII-only classification), same as cctype.
 // https://en.cppreference.com/w/cpp/string/wide/iswalnum
-int iswalnum(wint_t ch) { throw 0; }
-int iswalpha(wint_t ch) { throw 0; }
-int iswlower(wint_t ch) { throw 0; }
-int iswupper(wint_t ch) { throw 0; }
-int iswdigit(wint_t ch) { throw 0; }
-int iswxdigit(wint_t ch) { throw 0; }
-int iswcntrl(wint_t ch) { throw 0; }
-int iswgraph(wint_t ch) { throw 0; }
-int iswspace(wint_t ch) { throw 0; }
-int iswblank(wint_t ch) { throw 0; }
-int iswprint(wint_t ch) { throw 0; }
-int iswpunct(wint_t ch) { throw 0; }
+inline int iswdigit(wint_t ch) { return ch >= L'0' && ch <= L'9'; }
+inline int iswxdigit(wint_t ch) {
+    return (ch >= L'0' && ch <= L'9')
+        || (ch >= L'a' && ch <= L'f')
+        || (ch >= L'A' && ch <= L'F');
+}
+inline int iswlower(wint_t ch) { return ch >= L'a' && ch <= L'z'; }
+inline int iswupper(wint_t ch) { return ch >= L'A' && ch <= L'Z'; }
+inline int iswalpha(wint_t ch) { return iswlower(ch) || iswupper(ch); }
+inline int iswalnum(wint_t ch) { return iswalpha(ch) || iswdigit(ch); }
+inline int iswspace(wint_t ch) {
+    return ch == L' ' || ch == L'\t' || ch == L'\n' || ch == L'\r' || ch == L'\v' || ch == L'\f';
+}
+inline int iswblank(wint_t ch) { return ch == L' ' || ch == L'\t'; }
+inline int iswcntrl(wint_t ch) { return ch <= 0x1F || ch == 0x7F; }
+inline int iswprint(wint_t ch) { return ch >= 0x20 && ch <= 0x7E; }
+inline int iswgraph(wint_t ch) { return ch > 0x20 && ch <= 0x7E; }
+inline int iswpunct(wint_t ch) { return iswgraph(ch) && !iswalnum(ch); }
 int iswctype(wint_t ch, wctype_t desc) { throw 0; }
 wctype_t wctype(const char* str) { throw 0; }
-wint_t towlower(wint_t ch) { throw 0; }
-wint_t towupper(wint_t ch) { throw 0; }
+inline wint_t towlower(wint_t ch) { return iswupper(ch) ? ch + (L'a' - L'A') : ch; }
+inline wint_t towupper(wint_t ch) { return iswlower(ch) ? ch - (L'a' - L'A') : ch; }
 wint_t towctrans(wint_t ch, wctrans_t desc) { throw 0; }
 wctrans_t wctrans(const char* str) { throw 0; }
 

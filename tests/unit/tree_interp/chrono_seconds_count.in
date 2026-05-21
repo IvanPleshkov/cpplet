@@ -1,0 +1,27 @@
+// CB-48 regression — `std::chrono::seconds s(42); s.count()` works
+// end-to-end. Before the fix, `<chrono>`'s split forward + body
+// declarations of `class duration` made the instantiator substitute
+// from the body-less forward, so the resulting `duration<int64_t,
+// ratio<1>>` instance had no fields and no methods. `s.count()`
+// failed with "method not found". After the fix, the instantiator
+// detects the forward-only ClassDecl shape and swaps in the body-
+// bearing sibling at substitute time.
+//
+// Exercises three flavours so a future regression in any of them
+// is caught: ctor + count(), the static `zero()` factory, and the
+// `milliseconds` alias path (`duration<int64_t, milli>`).
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds s(42);
+    if (s.count() != 42) return 1;
+
+    std::chrono::seconds zero;
+    if (zero.count() != 0) return 2;
+
+    std::chrono::milliseconds ms(500);
+    if (ms.count() != 500) return 3;
+
+    return 0;
+}

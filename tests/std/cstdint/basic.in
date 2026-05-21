@@ -1,0 +1,28 @@
+// `<cstdint>`: fixed-width integer types.
+
+#include <cstdint>
+
+int main() {
+    // Exact-width.
+    if (sizeof(std::int8_t) != 1) return 1;
+    if (sizeof(std::int16_t) != 2) return 2;
+    if (sizeof(std::int32_t) != 4) return 3;
+    if (sizeof(std::int64_t) != 8) return 4;
+    if (sizeof(std::uint8_t) != 1) return 5;
+    if (sizeof(std::uint16_t) != 2) return 6;
+    if (sizeof(std::uint32_t) != 4) return 7;
+    if (sizeof(std::uint64_t) != 8) return 8;
+
+    // Values fit and round-trip.
+    std::int32_t a = 100000;
+    std::int64_t b = a;
+    if (b != 100000) return 9;
+
+    std::uint8_t u = 200;
+    if (u != 200) return 10;
+
+    // intmax/intptr are wide.
+    if (sizeof(std::intmax_t) < 8) return 11;
+    if (sizeof(std::intptr_t) < sizeof(void*)) return 12;
+    return 0;
+}

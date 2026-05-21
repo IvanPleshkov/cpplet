@@ -1,0 +1,15 @@
+// `<cfenv>`: fenv_t / fexcept_t type aliases. fe* functions are
+// hardware-level and not exercised in tree-interp.
+
+#include <cfenv>
+
+int main() {
+    std::fenv_t e = 0;
+    e = 42;
+    if (e != 42) return 1;
+
+    std::fexcept_t f = 0;
+    f = 7;
+    if (f != 7) return 2;
+    return 0;
+}

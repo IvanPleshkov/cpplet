@@ -1,0 +1,21 @@
+// `<clocale>`: `lconv` struct shape; setlocale / localeconv are
+// runtime-locale-dependent and not exercised in tree-interp.
+
+#include <clocale>
+
+int main() {
+    std::lconv lc;
+    lc.decimal_point  = nullptr;
+    lc.frac_digits    = 2;
+    lc.p_cs_precedes  = 1;
+    if (lc.frac_digits != 2) return 1;
+    if (lc.p_cs_precedes != 1) return 2;
+    if (lc.decimal_point != nullptr) return 3;
+
+    // LC_ALL / LC_NUMERIC / LC_CTYPE etc. are integer macros.
+    int categories[] = {LC_ALL, LC_COLLATE, LC_CTYPE, LC_MONETARY, LC_NUMERIC, LC_TIME};
+    for (int i = 0; i < 6; ++i) {
+        if (categories[i] < 0) return 4;
+    }
+    return 0;
+}

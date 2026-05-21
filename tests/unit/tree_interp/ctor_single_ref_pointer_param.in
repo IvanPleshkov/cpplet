@@ -1,0 +1,68 @@
+// Single-arg constructor with a NameRef-typed reference / pointer
+// parameter and a reference-or-addressof in the member-init list.
+// Pre-fix the parser mis-folded the ctor head:
+//
+//   H(Box& x) → H ParenExpr(BinaryOp & (NameRef Box) (NameRef x))
+//   H(Box* p) → H ParenExpr(BinaryOp * (NameRef Box) (NameRef p))
+//
+// pointer-type / reference-type rules can't unambiguously fire on
+// `(Box * p)` at position 0 of a ParenGroup without a trailing comma
+// (the single-token shape is ambiguous with `(a * b)`), so the body
+// folded as a binary expression. With no ParamList in the ParenGroup,
+// `ctor-def` / `ctor-decl` declined the head and the constructor was
+// never registered as a method — member access on the resulting
+// object faulted as "FieldAccess parent is not a struct value".
+//
+// Fix: extend `func-param-rescue` to also accept the constructor
+// shape `[Name, ParenExpr(BinaryOp(&|*|&&, Type, NameRef))]` in
+// ClassBody (no preceding return-type slot), rebuilding the
+// ParamList in place.
+
+struct Box { int v; };
+
+template<class C>
+struct ByRefT {
+    C* container = nullptr;
+    constexpr explicit ByRefT(C& x) : container(&x) {}
+};
+
+struct ByPtrConcrete {
+    Box* container = nullptr;
+    constexpr explicit ByPtrConcrete(Box* p) : container(p) {}
+};
+
+struct ByRefConcrete {
+    Box* container = nullptr;
+    constexpr explicit ByRefConcrete(Box& x) : container(&x) {}
+};
+
+struct ByRRefConcrete {
+    int val;
+    constexpr explicit ByRRefConcrete(int&& x) : val(x) {}
+};
+
+int main() {
+    Box b;
+    b.v = 42;
+
+    // Templated `C&` ctor.
+    ByRefT<Box> a(b);
+    if (a.container != &b) return 1;
+    if (a.container->v != 42) return 2;
+
+    // Non-template pointer param.
+    Box* p = &b;
+    ByPtrConcrete c(p);
+    if (c.container != &b) return 3;
+
+    // Non-template reference param + address-of in mem-init.
+    ByRefConcrete d(b);
+    if (d.container != &b) return 4;
+    if (d.container->v != 42) return 5;
+
+    // Rvalue-reference single-arg ctor — same parser corner.
+    ByRRefConcrete e(7);
+    if (e.val != 7) return 6;
+
+    return 0;
+}

@@ -1,0 +1,19 @@
+// `<cstdalign>`: C-compat shim defining feature-test macros. C++ has
+// `alignas` / `alignof` as keywords; this header just acknowledges them.
+
+#include <cstdalign>
+
+int main() {
+#ifndef __alignas_is_defined
+    return 1;
+#endif
+#ifndef __alignof_is_defined
+    return 2;
+#endif
+    if (__alignas_is_defined != 1) return 3;
+    if (__alignof_is_defined != 1) return 4;
+
+    if (alignof(int) < 1) return 5;
+    if (alignof(double) < 1) return 6;
+    return 0;
+}

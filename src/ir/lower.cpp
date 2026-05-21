@@ -3953,6 +3953,28 @@ private:
                 }
             }
             if (!copy_init_single) {
+                // CB-47: when the variable IS itself
+                // `std::initializer_list<E>`, synthesise backing
+                // storage and bind the IL view directly. This shape
+                // would otherwise tumble through the IL-ctor-call /
+                // class-ctor-call / aggregate-init fallbacks (none
+                // of which know how to populate the IL's `begin_` /
+                // `size_` from a brace list) and end up as a bare
+                // VarDecl with default-init storage.
+                {
+                    const std::string_view cls_name =
+                        v_ptr->type->class_def->name;
+                    if (cls_name.size() >= 17
+                        && cls_name.substr(0, 17) == "initializer_list<") {
+                        if (auto block = build_il_var_init_block(
+                                n, v_ptr, *n.children[2])) {
+                            if (!block_locals_.empty()) {
+                                block_locals_.back().push_back(v_ptr);
+                            }
+                            return block;
+                        }
+                    }
+                }
                 // [over.match.list]/1: for brace-init, a ctor taking
                 // a single `initializer_list<E>` is preferred over
                 // per-element matching. Build the IL value (backing
@@ -4114,14 +4136,42 @@ private:
                     && !ty_probe->children.empty()) {
                 ty_probe = ty_probe->children[0].get();
             }
-            const bool il_var = ty_probe
-                && ty_probe->kind == NodeKind::TemplateId
-                && !ty_probe->children.empty()
-                && ty_probe->children[0]
-                && ty_probe->children[0]->kind == NodeKind::NameRef
-                && ty_probe->children[0]->text == "initializer_list"
+            auto template_head_leaf = [](const Node* tid) -> const Node* {
+                // The head of a TemplateId is either a bare NameRef
+                // (`initializer_list<E>`) or a QualifiedName whose
+                // last component names the template
+                // (`std::initializer_list<E>`). Peel to the trailing
+                // NameRef.
+                if (!tid || tid->kind != NodeKind::TemplateId
+                    || tid->children.empty()
+                    || !tid->children[0]) return nullptr;
+                const Node* head = tid->children[0].get();
+                if (head->kind == NodeKind::NameRef) return head;
+                if (head->kind == NodeKind::QualifiedName
+                    && !head->children.empty()
+                    && head->children.back()
+                    && head->children.back()->kind == NodeKind::NameRef) {
+                    return head->children.back().get();
+                }
+                return nullptr;
+            };
+            const Node* il_leaf = template_head_leaf(ty_probe);
+            const bool il_var = il_leaf
+                && il_leaf->text == "initializer_list"
                 && init_ast.kind == NodeKind::InitList
-                && init_ast.children.size() >= 2;
+                && init_ast.children.size() >= 1;
+            if (il_var
+                && v_ptr->type
+                && v_ptr->type->kind == TypeKind::Struct
+                && v_ptr->type->class_def) {
+                if (auto block = build_il_var_init_block(
+                        n, v_ptr, init_ast)) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
+            }
             if (!il_var) {
                 auto init = lower_expr(*n.children[2]);
                 // Captureless lambda → function pointer conversion
@@ -4347,6 +4397,39 @@ private:
     // candidate against the supplied arg types; picks the strict
     // best. Falls back to the arity-only variant when arg_types is
     // empty (no type info available at the call site).
+    // Count the trailing user-params (i.e. excluding the implicit
+    // `this` at slot 0) that carry default-init expressions in the
+    // ctor's source AST. CtorDef shape: [NameRef, ParamList, …]; each
+    // ParamDecl has 3 children when a default is present, 2
+    // otherwise. Returns 0 for synthesised ctors without an
+    // accessible AST (defaulted / implicit copy / move) — those
+    // require exact arity.
+    std::size_t ctor_trailing_defaults(const Function& ctor) {
+        if (!ctor.ast_back) return 0;
+        const Node& n = *ctor.ast_back;
+        if (n.kind != NodeKind::CtorDef && n.kind != NodeKind::CtorDecl) {
+            return 0;
+        }
+        if (n.children.size() < 2 || !n.children[1]) return 0;
+        const Node& pl = *n.children[1];
+        if (pl.kind != NodeKind::ParamList) return 0;
+        // Walk forward; count the longest suffix of consecutive
+        // ParamDecls whose children include a default-init child.
+        std::size_t trailing = 0;
+        for (std::size_t i = 0; i < pl.children.size(); ++i) {
+            const Node* pd = pl.children[i].get();
+            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+            const bool has_default = pd->children.size() >= 3
+                                      && pd->children[2];
+            if (has_default) {
+                ++trailing;
+            } else {
+                trailing = 0;
+            }
+        }
+        return trailing;
+    }
+
     Function* pick_constructor(Class* cls,
                                 const std::vector<TypePtr>& arg_types) {
         Function* best = nullptr;
@@ -4358,7 +4441,17 @@ private:
             const std::size_t user_params = m->params.size() >= 1
                                               ? m->params.size() - 1
                                               : 0;
-            if (user_params != arg_types.size()) continue;
+            // Accept calls with fewer args than the ctor has if the
+            // missing trailing positions all carry default-init
+            // expressions in the source. `complex<T>(T r = 0, T i = 0)`
+            // invoked as `complex<double>(5.0)` matches via `defaults`
+            // filling slot 1. Without this `pick_constructor` rejected
+            // the only viable ctor, var-decl lowering fell through to
+            // a non-ctor path, and the local was stored as a scalar
+            // FloatConst (CB-46).
+            if (arg_types.size() > user_params) continue;
+            const std::size_t defaults = ctor_trailing_defaults(*m);
+            if (user_params - arg_types.size() > defaults) continue;
             int sum = 0;
             bool reject = false;
             for (std::size_t i = 0; i < arg_types.size(); ++i) {
@@ -4367,6 +4460,11 @@ private:
                 sum += s;
             }
             if (reject) continue;
+            // Prefer exact-arity matches over default-padded ones —
+            // when both `X(T)` and `X(T, T=0)` exist for a 1-arg call,
+            // [over.match] favours the more specialised concrete
+            // signature. Cheap tiebreak: bonus for exact arity.
+            if (arg_types.size() == user_params) sum += 1;
             if (sum > best_score) {
                 best = m;
                 best_score = sum;
@@ -4446,6 +4544,151 @@ private:
     // when the matched ctor takes an `initializer_list<E>` by value
     // and the call site is a brace-init. The user's `v_ptr` Variable
     // ends up holding the ctor's effect on its `this` storage.
+    // CB-47: `std::initializer_list<E> il{e0, e1, …};` — synthesise
+    // backing storage and bind the user's variable as the IL view.
+    //
+    //   Block {
+    //     E[N] __il_arr;
+    //     __il_arr[k] = e_k …
+    //     <user> il;                       ← default-init (begin_=0,size_=0)
+    //     il.begin_ = &__il_arr[0];
+    //     il.size_  = N;
+    //   }
+    //
+    // Returns null if the IL class's expected `begin_` / `size_`
+    // fields can't be located (silently falls back to the bare
+    // VarDecl path so existing constexpr-only consumers keep
+    // working).
+    IrNodePtr build_il_var_init_block(const Node& var_decl_ast,
+                                       Variable* v_ptr,
+                                       const Node& init_list) {
+        Class* il_cls = v_ptr->type ? v_ptr->type->class_def : nullptr;
+        if (!il_cls) return nullptr;
+        std::uint32_t begin_idx = 0;
+        TypePtr begin_field_type;
+        if (!find_own_field(il_cls, "begin_", begin_idx, begin_field_type)) {
+            return nullptr;
+        }
+        if (!begin_field_type
+            || begin_field_type->kind != TypeKind::Pointer
+            || !begin_field_type->pointee) return nullptr;
+        std::uint32_t size_idx = 0;
+        TypePtr size_field_type;
+        if (!find_own_field(il_cls, "size_", size_idx, size_field_type)) {
+            return nullptr;
+        }
+        TypePtr elem_type = begin_field_type->pointee;
+        const std::uint32_t n_elems =
+            static_cast<std::uint32_t>(init_list.children.size());
+        TypePtr arr_type = module_->types.array_of(elem_type, n_elems);
+        TypePtr il_type = v_ptr->type;
+
+        auto block = make_node(IrKind::Block, var_decl_ast);
+
+        // 1. Hidden backing array, per-element assigns.
+        auto arr_var_owned = std::make_unique<Variable>();
+        arr_var_owned->name = st_.intern("__il_arr");
+        arr_var_owned->type = arr_type;
+        arr_var_owned->start_loc = var_decl_ast.start_loc;
+        Variable* arr_var = arr_var_owned.get();
+        current_fn_->locals.push_back(std::move(arr_var_owned));
+        {
+            auto vd = make_node(IrKind::VarDecl, var_decl_ast);
+            vd->var_ref = arr_var;
+            block->children.push_back(std::move(vd));
+        }
+        for (std::uint32_t k = 0; k < n_elems; ++k) {
+            const Node* elem_ast = init_list.children[k].get();
+            if (!elem_ast) continue;
+            auto rhs = to_rvalue(lower_expr(*elem_ast));
+            if (!rhs) return nullptr;
+            auto subs = make_node(IrKind::Subscript, var_decl_ast);
+            subs->type = elem_type;
+            {
+                auto vr = make_node(IrKind::VarRef, var_decl_ast);
+                vr->var_ref = arr_var;
+                vr->type = arr_type;
+                subs->children.push_back(std::move(vr));
+            }
+            {
+                auto idx = make_node(IrKind::IntConst, var_decl_ast);
+                idx->int_value = static_cast<std::int64_t>(k);
+                idx->type = module_->types.int_t(32, true);
+                subs->children.push_back(std::move(idx));
+            }
+            auto assign = make_node(IrKind::Assign, var_decl_ast);
+            assign->type = elem_type;
+            assign->children.push_back(std::move(subs));
+            assign->children.push_back(std::move(rhs));
+            auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
+            stmt->children.push_back(std::move(assign));
+            block->children.push_back(std::move(stmt));
+        }
+
+        // 2. User var — default-init (yields a zero-init IL slot).
+        {
+            auto vd = make_node(IrKind::VarDecl, var_decl_ast);
+            vd->var_ref = v_ptr;
+            block->children.push_back(std::move(vd));
+        }
+
+        // 3. il.begin_ = &__il_arr[0]
+        {
+            auto vr = make_node(IrKind::VarRef, var_decl_ast);
+            vr->var_ref = arr_var;
+            vr->type = arr_type;
+            auto idx0 = make_node(IrKind::IntConst, var_decl_ast);
+            idx0->int_value = 0;
+            idx0->type = module_->types.int_t(32, true);
+            auto subs = make_node(IrKind::Subscript, var_decl_ast);
+            subs->type = elem_type;
+            subs->children.push_back(std::move(vr));
+            subs->children.push_back(std::move(idx0));
+            auto addr = make_node(IrKind::UnaryOp, var_decl_ast);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = module_->types.pointer_to(elem_type);
+            addr->children.push_back(std::move(subs));
+            auto user_vr = make_node(IrKind::VarRef, var_decl_ast);
+            user_vr->var_ref = v_ptr;
+            user_vr->type = il_type;
+            auto fa = make_node(IrKind::FieldAccess, var_decl_ast);
+            fa->class_ref = il_cls;
+            fa->field_index = begin_idx;
+            fa->type = begin_field_type;
+            fa->children.push_back(std::move(user_vr));
+            auto assign = make_node(IrKind::Assign, var_decl_ast);
+            assign->type = begin_field_type;
+            assign->children.push_back(std::move(fa));
+            assign->children.push_back(std::move(addr));
+            auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
+            stmt->children.push_back(std::move(assign));
+            block->children.push_back(std::move(stmt));
+        }
+
+        // 4. il.size_ = N
+        {
+            auto user_vr = make_node(IrKind::VarRef, var_decl_ast);
+            user_vr->var_ref = v_ptr;
+            user_vr->type = il_type;
+            auto fa = make_node(IrKind::FieldAccess, var_decl_ast);
+            fa->class_ref = il_cls;
+            fa->field_index = size_idx;
+            fa->type = size_field_type;
+            fa->children.push_back(std::move(user_vr));
+            auto n_const = make_node(IrKind::IntConst, var_decl_ast);
+            n_const->int_value = static_cast<std::int64_t>(n_elems);
+            n_const->type = size_field_type;
+            auto assign = make_node(IrKind::Assign, var_decl_ast);
+            assign->type = size_field_type;
+            assign->children.push_back(std::move(fa));
+            assign->children.push_back(std::move(n_const));
+            auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
+            stmt->children.push_back(std::move(assign));
+            block->children.push_back(std::move(stmt));
+        }
+        return block;
+    }
+
     IrNodePtr build_il_ctor_call_block(const Node& var_decl_ast,
                                          Variable* v_ptr,
                                          const Node& init_list,
@@ -4742,6 +4985,59 @@ private:
                               var_decl_ast));
             } else {
                 call->children.push_back(to_rvalue(std::move(arg_irs[i])));
+            }
+        }
+        // Fill in trailing default arguments — `pick_constructor`
+        // accepts a ctor with more params than supplied args when the
+        // trailing params carry default-init expressions. Lower each
+        // missing param's default from the ctor's AST. CB-46:
+        // `complex<T>(T r = 0, T i = 0)` called as `complex<double>(5.0)`
+        // — without this `im_` defaulted to zero-init of the struct
+        // (which happened to be 0) rather than the explicit `= 0`
+        // initialiser, and any non-zero default (`T i = 77`) would
+        // silently bind 0.
+        const std::size_t user_params = ctor->params.size() >= 1
+                                          ? ctor->params.size() - 1
+                                          : 0;
+        if (arg_irs.size() < user_params && ctor->ast_back
+            && (ctor->ast_back->kind == NodeKind::CtorDef
+                || ctor->ast_back->kind == NodeKind::CtorDecl)
+            && ctor->ast_back->children.size() >= 2
+            && ctor->ast_back->children[1]) {
+            const Node& pl = *ctor->ast_back->children[1];
+            if (pl.kind == NodeKind::ParamList) {
+                std::vector<const Node*> param_decls;
+                for (const auto& c : pl.children) {
+                    if (c && c->kind == NodeKind::ParamDecl) {
+                        param_decls.push_back(c.get());
+                    }
+                }
+                for (std::size_t k = arg_irs.size();
+                     k < param_decls.size(); ++k) {
+                    const Node* pd = param_decls[k];
+                    if (!pd || pd->children.size() < 3 || !pd->children[2]) {
+                        break;
+                    }
+                    const Node& init_ast = *pd->children[2];
+                    auto lowered = lower_expr(init_ast);
+                    if (!lowered) break;
+                    TypePtr ref_type = nullptr;
+                    const std::size_t pidx = k + 1;
+                    if (pidx < ctor->params.size()) {
+                        const Variable* p = ctor->params[pidx].get();
+                        if (p && p->type
+                            && p->type->kind == TypeKind::Reference) {
+                            ref_type = p->type;
+                        }
+                    }
+                    if (ref_type) {
+                        call->children.push_back(
+                            bind_ref(std::move(lowered), ref_type,
+                                      init_ast));
+                    } else {
+                        call->children.push_back(to_rvalue(std::move(lowered)));
+                    }
+                }
             }
         }
         auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);

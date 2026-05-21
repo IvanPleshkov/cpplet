@@ -1,0 +1,36 @@
+// `<ctime>`: time_t / clock_t aliases and `struct tm` shape.
+
+#include <ctime>
+
+int main() {
+    // time_t and clock_t are arithmetic types (cpplet: long long).
+    std::time_t t = 0;
+    t = 1700000000;
+    if (t != 1700000000) return 1;
+
+    std::clock_t c = 0;
+    c = 123456;
+    if (c != 123456) return 2;
+
+    // struct tm has the standard members.
+    std::tm tm_val;
+    tm_val.tm_sec  = 30;
+    tm_val.tm_min  = 15;
+    tm_val.tm_hour = 10;
+    tm_val.tm_mday = 1;
+    tm_val.tm_mon  = 0;
+    tm_val.tm_year = 124;
+    tm_val.tm_wday = 1;
+    tm_val.tm_yday = 0;
+    tm_val.tm_isdst = 0;
+    if (tm_val.tm_sec != 30) return 3;
+    if (tm_val.tm_year != 124) return 4;
+
+    // timespec is two fields.
+    std::timespec ts;
+    ts.tv_sec = 5;
+    ts.tv_nsec = 500000000;
+    if (ts.tv_sec != 5) return 5;
+    if (ts.tv_nsec != 500000000) return 6;
+    return 0;
+}

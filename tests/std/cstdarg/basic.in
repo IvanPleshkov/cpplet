@@ -1,0 +1,21 @@
+// `<cstdarg>`: va_list alias is reachable; va_* macros are defined.
+// Actual variadic-arg traversal is intrinsic-backed and not exercised
+// by tree-interp tests.
+
+#include <cstdarg>
+
+int main() {
+    // The macros are reachable (we don't *call* them — they need a
+    // real C-variadic function body to be safe). va_list alias is also
+    // reachable via the std namespace.
+#ifndef va_start
+    return 1;
+#endif
+#ifndef va_end
+    return 2;
+#endif
+#ifndef va_arg
+    return 3;
+#endif
+    return 0;
+}

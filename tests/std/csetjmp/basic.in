@@ -1,0 +1,9 @@
+// `<csetjmp>`: jmp_buf alias is declared; setjmp/longjmp are stack-
+// unwinding intrinsics not exercised by tree-interp.
+
+#include <csetjmp>
+
+int main() {
+    // Sanity: header includes cleanly, no other observable behaviour.
+    return 0;
+}

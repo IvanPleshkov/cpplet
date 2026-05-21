@@ -1,1 +1,1 @@
-CB-59 — `obj = static_cast<U&&>(new_value)` in `std::exchange` body yields 0. Same root cause as swap. See plan/std/compiler-blockers.md#cb-59.
+CB-69 — `<utility>` has a duplicate `exchange` declaration (body + noexcept-redecl) that the picker can't disambiguate. CB-59 is fixed, so once the redeclaration goes away the body works end-to-end. See plan/std/compiler-blockers.md#cb-69.

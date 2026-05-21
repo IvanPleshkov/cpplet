@@ -30,16 +30,37 @@ public:
     }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (i < 2) return {};
-        const Node* type = peek(p, i, -2);
+        if (i < 1) return {};
         const Node* name = peek(p, i, -1);
         const Node* pe = peek(p, i);
-        if (!type || !is_type_kind(type->kind)) return {};
+        // Two accepted shapes (both share the same ParenExpr-with-
+        // mis-folded-BinaryOp rescue):
+        //
+        //   1. `[Type, Name, ParenExpr]` — regular function declarator
+        //      (return type → name → param paren). Needs i >= 2.
+        //   2. `[Name, ParenExpr]` — constructor head inside ClassBody.
+        //      There's no return-type slot, so we only require i >= 1
+        //      and the parent to be ClassBody. CB-66 lives here: a
+        //      single-param ctor `H(Box& x)` / `H(Box* p)` was
+        //      mis-parsed as `H ParenExpr(BinaryOp(&|*, Box, x))`
+        //      because pointer-type / reference-type rules can't
+        //      disambiguate single-arg NameRef-typed params from
+        //      arithmetic without a trailing comma.
+        const Node* type = nullptr;
+        const bool ctor_shape = (i == 1) || (peek(p, i, -2) == nullptr)
+            || !is_type_kind(peek(p, i, -2)->kind);
+        if (ctor_shape) {
+            if (p.kind != NodeKind::ClassBody) return {};
+        } else {
+            type = peek(p, i, -2);
+            if (!type || !is_type_kind(type->kind)) return {};
+        }
         if (!name
             || (name->kind != NodeKind::NameRef
                 && name->kind != NodeKind::QualifiedName
                 && name->kind != NodeKind::OperatorName)) return {};
         if (!pe || pe->kind != NodeKind::ParenExpr) return {};
+        (void)type;
         if (pe->children.size() != 1) return {};
         const Node& inner = *pe->children[0];
         if (inner.kind != NodeKind::BinaryOp) return {};

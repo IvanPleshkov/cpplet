@@ -1,0 +1,42 @@
+// `<cwctype>`: wide character classification (ASCII range in cpplet's C locale).
+
+#include <cwctype>
+
+int main() {
+    // Digit
+    if (!std::iswdigit(L'5')) return 1;
+    if (std::iswdigit(L'a')) return 2;
+
+    // Alpha
+    if (!std::iswalpha(L'A')) return 3;
+    if (!std::iswalpha(L'z')) return 4;
+    if (std::iswalpha(L'7')) return 5;
+
+    // Lower/upper
+    if (!std::iswlower(L'a')) return 6;
+    if (std::iswlower(L'A')) return 7;
+    if (!std::iswupper(L'Z')) return 8;
+    if (std::iswupper(L'z')) return 9;
+
+    // Alphanumeric
+    if (!std::iswalnum(L'0')) return 10;
+    if (!std::iswalnum(L'M')) return 11;
+    if (std::iswalnum(L'!')) return 12;
+
+    // Hex
+    if (!std::iswxdigit(L'F')) return 13;
+    if (!std::iswxdigit(L'9')) return 14;
+    if (std::iswxdigit(L'G')) return 15;
+
+    // Space
+    if (!std::iswspace(L' ')) return 16;
+    if (!std::iswspace(L'\t')) return 17;
+    if (std::iswspace(L'a')) return 18;
+
+    // Case-fold round-trip.
+    if (std::towlower(L'A') != L'a') return 19;
+    if (std::towupper(L'z') != L'Z') return 20;
+    if (std::towlower(L'a') != L'a') return 21;  // unchanged
+    if (std::towupper(L'5') != L'5') return 22;
+    return 0;
+}

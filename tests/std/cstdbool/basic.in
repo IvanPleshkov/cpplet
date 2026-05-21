@@ -1,0 +1,17 @@
+// `<cstdbool>`: defines `__bool_true_false_are_defined` (legacy C compatibility).
+// In C++ bool/true/false are keywords; this header is essentially a no-op.
+
+#include <cstdbool>
+
+int main() {
+#ifdef __bool_true_false_are_defined
+    if (__bool_true_false_are_defined != 1) return 1;
+#else
+    return 99;
+#endif
+    bool t = true;
+    bool f = false;
+    if (!t) return 2;
+    if (f) return 3;
+    return 0;
+}

@@ -1,0 +1,21 @@
+// `<cfloat>`: floating-point characterization macros (IEEE 754 binary32/binary64).
+
+#include <cfloat>
+
+int main() {
+    if (FLT_RADIX != 2) return 1;
+    if (FLT_MANT_DIG != 24) return 2;
+    if (DBL_MANT_DIG != 53) return 3;
+
+    if (FLT_DIG != 6) return 4;
+    if (DBL_DIG != 15) return 5;
+
+    if (FLT_MIN_EXP != -125) return 6;
+    if (DBL_MIN_EXP != -1021) return 7;
+    if (FLT_MAX_EXP != 128) return 8;
+    if (DBL_MAX_EXP != 1024) return 9;
+
+    if (FLT_MIN_10_EXP != -37) return 10;
+    if (DBL_MIN_10_EXP != -307) return 11;
+    return 0;
+}

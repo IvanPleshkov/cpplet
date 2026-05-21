@@ -10,9 +10,9 @@ namespace std {
 struct imaxdiv_t { intmax_t quot; intmax_t rem; };
 
 // https://en.cppreference.com/w/cpp/numeric/math/abs
-intmax_t imaxabs(intmax_t n) { throw 0; }
+inline intmax_t imaxabs(intmax_t n) { return n < 0 ? -n : n; }
 // https://en.cppreference.com/w/cpp/numeric/math/div
-imaxdiv_t imaxdiv(intmax_t x, intmax_t y) { throw 0; }
+inline imaxdiv_t imaxdiv(intmax_t x, intmax_t y) { imaxdiv_t r; r.quot = x / y; r.rem = x % y; return r; }
 // https://en.cppreference.com/w/cpp/string/byte/strtoimax
 intmax_t strtoimax(const char* nptr, char** endptr, int base) { throw 0; }
 // https://en.cppreference.com/w/cpp/string/byte/strtoimax

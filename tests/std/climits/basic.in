@@ -1,0 +1,25 @@
+// `<climits>`: integer-range and bit-count macros.
+
+#include <climits>
+
+int main() {
+    if (CHAR_BIT != 8) return 1;
+
+    if (SCHAR_MIN != -128) return 2;
+    if (SCHAR_MAX != 127) return 3;
+    if (UCHAR_MAX != 255) return 4;
+
+    if (SHRT_MIN != -32768) return 5;
+    if (SHRT_MAX != 32767) return 6;
+    if (USHRT_MAX != 65535) return 7;
+
+    if (INT_MAX != 2147483647) return 8;
+    if (INT_MIN != -INT_MAX - 1) return 9;
+
+    if (LLONG_MAX != 9223372036854775807LL) return 10;
+    if (LLONG_MIN != -LLONG_MAX - 1) return 11;
+
+    // Cross-checks (UCHAR_MAX = 2 * SCHAR_MAX + 1).
+    if (UCHAR_MAX != 2 * SCHAR_MAX + 1) return 12;
+    return 0;
+}

@@ -1,0 +1,11 @@
+// `<cassert>`: assert macro. With NDEBUG undefined (cpplet default),
+// assert(expr) throws if expr is false; passes silently otherwise.
+
+#include <cassert>
+
+int main() {
+    assert(true);
+    assert(1 + 1 == 2);
+    assert(5 > 3);
+    return 0;
+}

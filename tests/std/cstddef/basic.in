@@ -1,0 +1,27 @@
+// `<cstddef>`: size_t / ptrdiff_t / nullptr_t / byte / NULL.
+
+#include <cstddef>
+
+int main() {
+    // size_t holds sizeof results.
+    std::size_t s = sizeof(int);
+    if (s == 0) return 1;
+
+    // ptrdiff_t is signed.
+    std::ptrdiff_t d = (long)5 - (long)10;
+    if (d != -5) return 2;
+
+    // nullptr_t is the type of nullptr.
+    std::nullptr_t np = nullptr;
+    int* p = np;
+    if (p != nullptr) return 3;
+
+    // byte enum-class.
+    std::byte b{0x42};
+    if ((int)b != 0x42) return 4;
+
+    // NULL macro is a null pointer constant.
+    int* q = NULL;
+    if (q != nullptr) return 5;
+    return 0;
+}

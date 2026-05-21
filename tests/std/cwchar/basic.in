@@ -1,0 +1,36 @@
+// `<cwchar>`: wcslen / wcscmp / wcscpy / wcsncmp / wmem* on wide strings.
+
+#include <cwchar>
+
+int main() {
+    const wchar_t* s = L"hello";
+    if (std::wcslen(s) != 5) return 1;
+    if (std::wcslen(L"") != 0) return 2;
+
+    if (std::wcscmp(L"abc", L"abc") != 0) return 3;
+    if (std::wcscmp(L"abc", L"abd") >= 0) return 4;
+    if (std::wcscmp(L"abd", L"abc") <= 0) return 5;
+
+    if (std::wcsncmp(L"abcdef", L"abcxyz", 3) != 0) return 6;
+    if (std::wcsncmp(L"abcdef", L"abcxyz", 4) >= 0) return 7;
+
+    wchar_t buf[16];
+    std::wcscpy(buf, L"world");
+    if (std::wcslen(buf) != 5) return 8;
+    if (std::wcscmp(buf, L"world") != 0) return 9;
+
+    wchar_t buf2[16];
+    buf2[0] = L'h'; buf2[1] = L'i'; buf2[2] = (wchar_t)0;
+    std::wcscat(buf2, L"!");
+    if (std::wcscmp(buf2, L"hi!") != 0) return 10;
+
+    wchar_t mem[5];
+    std::wmemset(mem, L'X', 5);
+    for (int i = 0; i < 5; ++i) if (mem[i] != L'X') return 11;
+
+    wchar_t src[3] = {L'A', L'B', L'C'};
+    wchar_t dst[3] = {0, 0, 0};
+    std::wmemcpy(dst, src, 3);
+    if (dst[0] != L'A' || dst[1] != L'B' || dst[2] != L'C') return 12;
+    return 0;
+}

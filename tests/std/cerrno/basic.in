@@ -1,0 +1,22 @@
+// `<cerrno>`: POSIX-style errno code macros.
+
+#include <cerrno>
+
+int main() {
+    // The macros are positive integer codes.
+    if (EPERM != 1) return 1;
+    if (ENOENT != 2) return 2;
+    if (ESRCH != 3) return 3;
+    if (EINTR != 4) return 4;
+    if (EIO != 5) return 5;
+    if (EBADF != 9) return 6;
+    if (ENOMEM != 12) return 7;
+    if (EACCES != 13) return 8;
+    if (EEXIST != 17) return 9;
+    if (EINVAL != 22) return 10;
+    if (ERANGE != 34) return 11;
+
+    // EWOULDBLOCK is aliased to EAGAIN on this platform.
+    if (EWOULDBLOCK != EAGAIN) return 12;
+    return 0;
+}

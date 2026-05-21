@@ -1,0 +1,21 @@
+// `std::move` casts to xvalue; for primitive `int` it behaves like
+// a value-preserving rvalue-cast init (CB-59 territory, now landed).
+
+#include <utility>
+
+int main() {
+    int a = 5;
+    int b = std::move(a);
+    if (b != 5) return 1;
+
+    // Chain: move() composes.
+    int c = std::move(std::move(b));
+    if (c != 5) return 2;
+
+    // Used as a source in assignment.
+    int dst = 0;
+    int src = 42;
+    dst = std::move(src);
+    if (dst != 42) return 3;
+    return 0;
+}

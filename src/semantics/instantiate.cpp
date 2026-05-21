@@ -156,6 +156,20 @@ std::string_view template_name_of(const Node& template_id) {
 // Walk `n`, indexing every TemplateDecl by the wrapped declaration's
 // name. The map points at the TemplateDecl node so we can recover
 // both the parameter list and the wrapped decl.
+// True when a class-template's wrapped ClassDecl carries a definition
+// (a ClassBody child). The forward-decl variant `template<class T>
+// class X;` is body-less and only useful for breaking circular
+// references; substituting it produces an empty ClassDecl with no
+// methods, so the instance materialiser swaps in the body-bearing
+// sibling at substitution time instead.
+bool class_template_has_body(const Node& wrapped) {
+    if (wrapped.kind != NodeKind::ClassDecl) return true;
+    for (const auto& c : wrapped.children) {
+        if (c && c->kind == NodeKind::ClassBody) return true;
+    }
+    return false;
+}
+
 void collect_templates(const Node& n,
                         std::unordered_map<std::string_view, const Node*>& out) {
     if (n.kind == NodeKind::TemplateDecl && n.children.size() >= 2) {
@@ -1196,6 +1210,43 @@ Instance* materialize_one(const Node& template_decl,
     // a `template<T> struct Box<T*>` matched `Box<int*>`).
     const Node* body_source = template_wrapped_decl(template_decl);
     if (!body_source) return nullptr;
+    // Forward-decl-as-primary recovery: a class template can be split
+    // across a forward declaration and the body-bearing redeclaration
+    // (e.g. `<chrono>`'s `template<class Rep, class Period = ratio<1>>
+    // class duration;` ahead of `template<class Rep, class Period>
+    // class duration { … };` to break the time_point<duration<…>>
+    // cycle). `collect_templates` keys by template name and keeps
+    // first-seen, so the request here may point at the body-less
+    // forward; substituting that yields a method-less ClassDecl and
+    // breaks member lookup (CB-48). Swap in the body-bearing sibling
+    // for the substitute step while leaving the primary's identity
+    // intact — `mapping` is keyed by template-param NAME, which
+    // matches across redeclarations of the same template, and specs
+    // stay attached to whichever primary `scope_builder` linked them
+    // to (typically the forward, since it appears first).
+    if (body_source->kind == NodeKind::ClassDecl
+        && !class_template_has_body(*body_source)) {
+        if (Declaration* prim =
+                st.primary_for_template_decl(&template_decl)) {
+            if (prim->owning_scope) {
+                if (const auto* siblings =
+                        prim->owning_scope->find_direct(prim->name)) {
+                    for (Declaration* sib : *siblings) {
+                        if (!sib || sib == prim) continue;
+                        if (!sib->is_template
+                            || !sib->template_decl_node) continue;
+                        const Node* sw =
+                            template_wrapped_decl(*sib->template_decl_node);
+                        if (sw && sw->kind == NodeKind::ClassDecl
+                            && class_template_has_body(*sw)) {
+                            body_source = sw;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
     SubstitutionMap effective_mapping = mapping;
     SubstitutionPackMap effective_pack_mapping = pack_mapping;
     SpecMatch spec_match;

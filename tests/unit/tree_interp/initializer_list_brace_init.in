@@ -1,0 +1,48 @@
+// `std::initializer_list<E> il{e0, e1, …};` requires the compiler to
+// synthesise an underlying array, then bind the IL's `begin_` /
+// `size_` fields to that array. Pre-fix, `lower_var_decl` detected
+// the `initializer_list<…> var{multi-element}` shape and bailed to a
+// bare default-init VarDecl, leaving the IL slot's begin_ = nullptr
+// / size_ = 0. Runtime reads through `il.size()` / `il.begin()`
+// returned the default-init values, masking the bug until any code
+// actually iterated the IL.
+//
+// Fix synthesises a hidden function-local array, per-element assigns,
+// and direct field writes to the user variable's begin_ / size_.
+// `build_il_var_init_block` mirrors the shape `build_il_ctor_call_
+// block` already uses for `vector{…}` / `set{…}` consumers — same
+// helpers (`find_own_field`, array allocation, subscript assigns).
+
+#include <initializer_list>
+
+int main() {
+    // Basic shape — size and begin/end iteration.
+    std::initializer_list<int> il{10, 20, 30, 40};
+    if (il.size() != 4) return 1;
+    if (*il.begin() != 10) return 2;
+    if (*(il.end() - 1) != 40) return 3;
+
+    // Range-for.
+    int sum = 0;
+    for (auto x : il) sum += x;
+    if (sum != 100) return 4;
+
+    // Equals-brace form `il = {…}`.
+    std::initializer_list<int> il2 = {1, 2, 3, 4, 5};
+    if (il2.size() != 5) return 5;
+    int sum2 = 0;
+    for (auto x : il2) sum2 += x;
+    if (sum2 != 15) return 6;
+
+    // Single-element form (was already supported before, but verify
+    // we didn't break it).
+    std::initializer_list<int> il_one{42};
+    if (il_one.size() != 1) return 7;
+    if (*il_one.begin() != 42) return 8;
+
+    // Empty form.
+    std::initializer_list<int> il_zero{};
+    if (il_zero.size() != 0) return 9;
+
+    return 0;
+}

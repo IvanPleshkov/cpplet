@@ -1,0 +1,19 @@
+// `<ciso646>`: header is empty in C++ (alternative tokens are keywords).
+// Test that including it doesn't break and that the keywords work.
+
+#include <ciso646>
+
+int main() {
+    bool a = true;
+    bool b = false;
+    if (not a) return 1;
+    if (a and b) return 2;
+    if (!(a or b)) return 3;
+    int x = 0xF0;
+    int y = 0x0F;
+    if ((x bitand y) != 0) return 4;
+    if ((x bitor y) != 0xFF) return 5;
+    if ((x xor 0xFF) != 0x0F) return 6;
+    if ((compl 0) != -1) return 7;
+    return 0;
+}

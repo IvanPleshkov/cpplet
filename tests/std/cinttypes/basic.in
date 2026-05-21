@@ -1,0 +1,21 @@
+// `<cinttypes>`: imaxabs / imaxdiv and PRI* / SCN* format macros.
+
+#include <cinttypes>
+
+int main() {
+    std::intmax_t x = 5;
+    std::intmax_t y = -7;
+    if (std::imaxabs(x) != 5) return 1;
+    if (std::imaxabs(y) != 7) return 2;
+
+    std::intmax_t a = 17;
+    std::intmax_t b = 5;
+    std::imaxdiv_t r = std::imaxdiv(a, b);
+    if (r.quot != 3) return 3;
+    if (r.rem != 2) return 4;
+
+    const char* p32 = PRId32;
+    if (p32 == nullptr) return 5;
+    if (p32[0] == '\0') return 6;
+    return 0;
+}

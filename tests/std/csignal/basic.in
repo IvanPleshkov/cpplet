@@ -1,0 +1,12 @@
+// `<csignal>`: sig_atomic_t alias.
+
+#include <csignal>
+
+int main() {
+    std::sig_atomic_t flag = 0;
+    flag = 1;
+    if (flag != 1) return 1;
+    flag = 42;
+    if (flag != 42) return 2;
+    return 0;
+}
