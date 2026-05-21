@@ -1,0 +1,39 @@
+// CB-35 — member-call picker for an unqualified `compare(...)`
+// inside a member function when the class has both `compare(X)`
+// and `compare(int, X)` overloads AND a user-declared constructor.
+//
+// Pre-fix: inside the class body, lookup of the type-context
+// NameRef `X` (param type slot, member-access receiver type) hits
+// the ctor `X(...)` first; `infer_type` for `sv.size_` then can't
+// resolve `X` to a class and returns null. With that arg's inferred
+// type missing, `rank_args_vec` returns Incompat — every candidate
+// falls out and `resolve_callee` bails. The IR lowerer's by-name
+// fallback then took the first `fn_ast_to_ir_` hit in source order
+// — the 1-arg `compare(X)` — wrong overload, leaving the 2-arg
+// `compare(int, X)`'s second slot stuffed with an int. Later
+// `o.size_` faults with "FieldAccess parent is not a struct value".
+//
+// Two-part fix:
+//   * `infer_type` MemberAccess: prefer Type-kind candidate when
+//     the receiver's type NameRef has both a Type and a Function
+//     candidate (the ctor sharing the class's name).
+//   * `lower_call_expr`'s by-name fallback: filter candidates by
+//     arity, so overloaded class members don't always route to
+//     whichever sorted first in the IR map.
+
+struct X {
+    int size_;
+    X(int s) : size_(s) {}
+    int compare(X o) const { return o.size_; }
+    int compare(int n, X o) const { return o.size_; }
+    int starts_with(X sv) const {
+        return compare(sv.size_, sv);
+    }
+};
+
+int main() {
+    X a{5};
+    X b{2};
+    // 2-arg compare picked, returns o.size_ = 2.
+    return a.starts_with(b);
+}

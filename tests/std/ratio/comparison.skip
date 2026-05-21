@@ -1,1 +1,1 @@
-CB-40-adjacent — `ratio_equal<A, B>::value` (`integral_constant`-derived) likely hits a similar nested-static-via-typedef lookup. See plan/std/compiler-blockers.md#cb-40.
+CB-43-adjacent — `ratio_equal<A, B>::value` (`integral_constant`-derived) likely hits a similar nested-static-via-typedef lookup. See plan/std/compiler-blockers.md#cb-43.

@@ -7768,7 +7768,12 @@ private:
             // Fallback for synth call sites that don't pre-populate
             // `resolved_decl` (e.g. `lower_coroutines` emitting
             // `__cpplet_set_current_frame(__frame)`): walk the scope
-            // chain by name.
+            // chain by name. Filter the candidate set by arity when
+            // we know the call's argument count — a class with two
+            // overloads (e.g. `compare(X)` + `compare(int, X)`)
+            // would otherwise route every unqualified call to the
+            // first overload in source order, regardless of how
+            // many args the caller supplied. CB-35.
             if (!target && current_scope_ && name_node
                 && name_node->kind == NodeKind::NameRef) {
                 LookupRequest req;
@@ -7776,9 +7781,40 @@ private:
                 req.from_scope = current_scope_;
                 req.kind = LookupKind::Ordinary;
                 LookupResult res = lookup(st_, req);
+                int call_arg_count = -1;
+                if (n.children.size() >= 2 && n.children[1]
+                    && n.children[1]->kind == NodeKind::ArgList) {
+                    call_arg_count = static_cast<int>(
+                        n.children[1]->children.size());
+                }
+                auto arity_ok = [call_arg_count](const Declaration* d) {
+                    if (call_arg_count < 0) return true;
+                    if (!d || !d->ast_node) return true;
+                    const Node& fa = *d->ast_node;
+                    const Node* pl = nullptr;
+                    if ((fa.kind == NodeKind::FuncDef
+                          || fa.kind == NodeKind::FuncDecl)
+                        && fa.children.size() >= 3
+                        && fa.children[2]
+                        && fa.children[2]->kind == NodeKind::ParamList) {
+                        pl = fa.children[2].get();
+                    }
+                    if (!pl) return true;
+                    int total = 0;
+                    int required = 0;
+                    for (const auto& pd : pl->children) {
+                        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                        ++total;
+                        const bool has_default = pd->children.size() >= 3
+                                                  && pd->children[2];
+                        if (!has_default) ++required;
+                    }
+                    return call_arg_count >= required
+                        && call_arg_count <= total;
+                };
                 if (res.found_any() && !res.is_ambiguous) {
                     for (const Declaration* d : res.candidates) {
-                        if (d && d->ast_node) {
+                        if (d && d->ast_node && arity_ok(d)) {
                             auto it = fn_ast_to_ir_.find(d->ast_node);
                             if (it != fn_ast_to_ir_.end()) {
                                 target = it->second;

@@ -1,0 +1,36 @@
+// CB-41 — `std::move(x)` dispatch through the overload picker for a
+// class with both copy and move `operator=`. `std::move`'s body
+// inlines as `static_cast<remove_reference_t<T>&&>(t)` and the
+// CallExpr's return type after substitution is
+// `remove_reference_t<vec<int>&>&&`. Without structural reduction
+// of `remove_reference_t<U>`, the picker's alias-peel falls back
+// to `kRankConversion=30` for every candidate; copy and move tie
+// at rank 30 and the picker bails as ambiguous, leaving the
+// `BinaryOp Assign` as a raw struct-copy.
+//
+// `conversion_rank` now reduces `remove_reference_t<U>` (and
+// `remove_cv_t` / `remove_const_t` / `remove_volatile_t`) structurally
+// at the top so the post-reduction type is `vec<int>` directly —
+// the standard ref-binding ladder produces `T&& > const T&` on an
+// rvalue arg and move op= wins cleanly.
+
+#include <type_traits>
+#include <utility>
+
+struct Tag {
+    int kind = 0;
+    Tag() = default;
+    Tag(const Tag&) { kind = 1; }                 // copy
+    Tag(Tag&&) noexcept { kind = 2; }              // move
+    Tag& operator=(const Tag&) { kind = 11; return *this; }
+    Tag& operator=(Tag&&) noexcept { kind = 22; return *this; }
+};
+
+int main() {
+    Tag a;
+    Tag b;
+    // Should dispatch to move op= → kind=22. Without CB-41 fix the
+    // BinaryOp falls through to raw struct copy and `kind` stays 0.
+    b = std::move(a);
+    return b.kind == 22 ? 0 : b.kind;
+}

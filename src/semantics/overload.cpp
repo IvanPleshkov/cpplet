@@ -867,12 +867,66 @@ const Node* alias_target_type(const Node& n,
     return nullptr;
 }
 
+// Structural reduction of known `<type_traits>` alias templates.
+// `remove_reference_t<U>` is purely a structural op per [meta.trans.ref]
+// — strips one ReferenceType layer from U. When the picker compares
+// `remove_reference_t<vec<int>&>&&` (return type of `std::move(src)`)
+// against `vec&&` / `const vec&`, leaving the alias unresolved forces
+// the alias-peel fallback to kRankConversion=30 for every candidate
+// — copy and move tie and the picker bails as ambiguous. Reducing
+// structurally here yields `vec<int>` directly so the rank ladder
+// produces the standard `T&& > const T&` ordering on an rvalue arg.
+// Mirrors what real implementations get for free because their
+// `<type_traits>` aliases are intrinsic. CB-41.
+const Node* reduce_structural_alias(const Node& t) {
+    if (t.kind != NodeKind::TemplateId) return nullptr;
+    if (t.children.size() != 2) return nullptr;
+    const Node& head = *t.children[0];
+    std::string_view name;
+    if (head.kind == NodeKind::NameRef) {
+        name = head.text;
+    } else if (head.kind == NodeKind::QualifiedName
+               && !head.children.empty()
+               && head.children.back()
+               && head.children.back()->kind == NodeKind::NameRef) {
+        name = head.children.back()->text;
+    } else {
+        return nullptr;
+    }
+    const Node& args = *t.children[1];
+    if (args.kind != NodeKind::TemplateArgList) return nullptr;
+    if (args.children.empty() || !args.children[0]) return nullptr;
+    const Node& u = *args.children[0];
+    if (name == "remove_reference_t" || name == "remove_reference") {
+        if (u.kind == NodeKind::ReferenceType && !u.children.empty()) {
+            return u.children[0].get();
+        }
+        return &u;
+    }
+    if (name == "remove_const_t" || name == "remove_cv_t"
+        || name == "remove_volatile_t") {
+        if (u.kind == NodeKind::QualifiedType && !u.children.empty()) {
+            return u.children[0].get();
+        }
+        return &u;
+    }
+    return nullptr;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
                      bool allow_udc,
                      bool arg_is_lvalue) {
     if (types_equal(arg_type, param_type)) return kRankExact;
+    if (const Node* ra = reduce_structural_alias(arg_type)) {
+        return conversion_rank(*ra, param_type, st, scope, param_scope,
+                                allow_udc, arg_is_lvalue);
+    }
+    if (const Node* rp = reduce_structural_alias(param_type)) {
+        return conversion_rank(arg_type, *rp, st, scope, param_scope,
+                                allow_udc, arg_is_lvalue);
+    }
     const Node& a = strip_const(arg_type);
     const Node& p = strip_const(param_type);
     if ((&a != &arg_type || &p != &param_type) && types_equal(a, p)) {

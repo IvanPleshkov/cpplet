@@ -706,11 +706,19 @@ NodePtr infer_type(const Node& expr,
             req.kind = LookupKind::Ordinary;
             LookupResult res = lookup(st, req);
             if (!res.found_any() || res.is_ambiguous) return nullptr;
-            if (res.candidates.size() != 1) return nullptr;
-            const Declaration* cls = res.candidates.front();
-            if (cls->kind != DeclKind::Type || !cls->introduced_scope) {
-                return nullptr;
+            // The candidate set may carry a Function decl (ctor /
+            // dtor of the class itself) alongside the Type. In a
+            // type / member-access context we need the Type; pick it
+            // by kind rather than insisting on a single-candidate
+            // lookup. CB-35.
+            const Declaration* cls = nullptr;
+            for (const Declaration* d : res.candidates) {
+                if (d && d->kind == DeclKind::Type && d->introduced_scope) {
+                    cls = d;
+                    break;
+                }
             }
+            if (!cls) return nullptr;
             // For class templates, `introduced_scope` is the
             // TemplateParams wrapper — the actual member scope is
             // the Class child. For instantiated specs, the

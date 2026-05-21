@@ -1,0 +1,42 @@
+// `std::vector<T>::assign(size_type n, const T& value)` per
+// [vector.modifiers] / [sequence.reqmts]. The integral-pair form
+// `v.assign(3, 42)` must pick this overload, not the iterator-pair
+// `template<class InputIt> assign(InputIt, InputIt)`. The template
+// is constrained out with `requires (!is_integral_v<InputIt>)`.
+//
+// Body: destroy prior elements, grow storage if `n > _cap`, then
+// construct `n` copies of `value`.
+
+#include <vector>
+
+int main() {
+    // Empty destination → allocate + construct.
+    std::vector<int> v;
+    v.assign(3, 42);
+    if (v.size() != 3) return 1;
+    if (v[0] != 42) return 2;
+    if (v[1] != 42) return 3;
+    if (v[2] != 42) return 4;
+    if (v.capacity() < 3) return 5;
+
+    // Reassign smaller — capacity preserved, size shrinks.
+    std::vector<int>::size_type cap_before = v.capacity();
+    v.assign(2, 7);
+    if (v.size() != 2) return 6;
+    if (v[0] != 7) return 7;
+    if (v[1] != 7) return 8;
+    if (v.capacity() != cap_before) return 9;
+
+    // Reassign larger — capacity grows.
+    v.assign(5, 99);
+    if (v.size() != 5) return 10;
+    if (v[0] != 99) return 11;
+    if (v[4] != 99) return 12;
+    if (v.capacity() < 5) return 13;
+
+    // Reassign zero — empty but storage retained.
+    v.assign(0, 0);
+    if (v.size() != 0) return 14;
+
+    return 0;
+}
