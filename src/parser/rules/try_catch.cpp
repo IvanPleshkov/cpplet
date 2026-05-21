@@ -163,33 +163,52 @@ public:
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Try)) return {};
 
-        std::size_t cur = i + 1;
+        // Walk alive positions only — pre-fold changed the tombstone
+        // density between sibling CatchClauses (used to be many from
+        // intervening block/paren-group firings; now only the 2 left
+        // behind by catch-clause itself), so raw `peek(p, i+k)` would
+        // partially-absorb (find CC0 immediately adjacent, hit tomb
+        // before CC1, bail with a broken TryStmt). `peek(p, i, +k)`
+        // walks alive offsets and skips tombstones.
+        std::size_t cur_idx = index_alive_offset(p, i, 1);
+        if (cur_idx == static_cast<std::size_t>(-1)) return {};
         std::size_t mil_idx = SIZE_MAX;
-        const Node* maybe_mil = peek(p, cur);
+        const Node* maybe_mil = peek(p, cur_idx);
         if (maybe_mil && maybe_mil->kind == NodeKind::MemInitList) {
-            mil_idx = cur;
-            ++cur;
+            mil_idx = cur_idx;
+            cur_idx = index_alive_offset(p, cur_idx, 1);
+            if (cur_idx == static_cast<std::size_t>(-1)) return {};
         }
-        const Node* body = peek(p, cur);
+        const Node* body = peek(p, cur_idx);
         if (!body || body->kind != NodeKind::Block) return {};
-        const Node* first_catch = peek(p, cur + 1);
+        std::size_t first_catch_idx = index_alive_offset(p, cur_idx, 1);
+        if (first_catch_idx == static_cast<std::size_t>(-1)) return {};
+        const Node* first_catch = peek(p, first_catch_idx);
         if (!first_catch || first_catch->kind != NodeKind::CatchClause) return {};
 
-        // Greedy: absorb every contiguous CatchClause that follows.
-        std::size_t end = cur + 1;
-        while (peek(p, end) && peek(p, end)->kind == NodeKind::CatchClause) {
-            ++end;
+        // Greedy: absorb every contiguous (alive-offset) CatchClause.
+        std::vector<std::size_t> catch_indices;
+        catch_indices.push_back(first_catch_idx);
+        std::size_t scan_idx = first_catch_idx;
+        while (true) {
+            std::size_t nxt = index_alive_offset(p, scan_idx, 1);
+            if (nxt == static_cast<std::size_t>(-1)) break;
+            const Node* n = peek(p, nxt);
+            if (!n || n->kind != NodeKind::CatchClause) break;
+            catch_indices.push_back(nxt);
+            scan_idx = nxt;
         }
+        const std::size_t last_idx = scan_idx;
 
-        auto rep = fresh(NodeKind::TryStmt, *k, *peek(p, end - 1));
+        auto rep = fresh(NodeKind::TryStmt, *k, *peek(p, last_idx));
         if (mil_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[mil_idx]));
         }
-        rep->children.push_back(std::move(p.children[cur]));
-        for (std::size_t j = cur + 1; j < end; ++j) {
-            rep->children.push_back(std::move(p.children[j]));
+        rep->children.push_back(std::move(p.children[cur_idx]));
+        for (std::size_t ci : catch_indices) {
+            rep->children.push_back(std::move(p.children[ci]));
         }
-        return {end - i, std::move(rep)};
+        return {last_idx + 1 - i, std::move(rep)};
     }
 };
 

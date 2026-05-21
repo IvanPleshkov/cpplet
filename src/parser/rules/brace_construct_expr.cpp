@@ -29,7 +29,10 @@ public:
     bool accepts_first_kind(NodeKind k) const override {
         return is_type_kind(k);
     }
-    std::size_t lookforward() const override { return 0; }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::Block;
+    }
+    std::size_t lookforward() const override { return 1; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* type_node = peek(p, i);
         const Node* blk = peek(p, i, 1);
