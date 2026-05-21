@@ -1,0 +1,23 @@
+// `std::count_if` and `std::all_of`/`any_of`/`none_of` with comparators.
+
+#include <algorithm>
+
+struct IsEven { bool operator()(int x) const { return x % 2 == 0; } };
+struct IsPos { bool operator()(int x) const { return x > 0; } };
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5, 6};
+    IsEven even;
+    if (std::count_if(arr, arr + 6, even) != 3) return 1;
+
+    IsPos pos;
+    if (std::count_if(arr, arr + 6, pos) != 6) return 2;
+
+    int mixed[] = {1, -2, 3, -4, 5};
+    if (std::count_if(mixed, mixed + 5, pos) != 3) return 3;
+
+    // Empty range.
+    int* e = nullptr;
+    if (std::count_if(e, e, pos) != 0) return 4;
+    return 0;
+}

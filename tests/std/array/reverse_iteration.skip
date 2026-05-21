@@ -1,1 +1,1 @@
-CB-? — `std::reverse_iterator` constructed from `array::end()` compares equal to one constructed from `array::begin()`. Likely `explicit reverse_iterator(Iterator)` ctor isn't binding `current` properly in tree-interp.
+CB-67 — `std::reverse_iterator(Iterator x)` ctor doesn't bind `current`; rbegin/rend compare equal. See plan/std/compiler-blockers.md#cb-67.

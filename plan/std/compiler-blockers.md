@@ -3134,4 +3134,63 @@ bleeding across overloads sharing the same name. Worked around
 by dropping the 3-arg overload of `std::is_permutation` from the
 behavioral test surface — only the 4-arg form is exercised.
 
+## CB-65 — `static_cast<__underlying_type(T)>(e)` in template body fails
 
+(See CB-60; renumbered nothing — kept here for grouping.)
+
+Blocks `std::to_underlying`.
+
+## CB-66 — Ctor-init from `&ref` doesn't bind member pointer
+
+```cpp
+template<class C>
+struct back_insert_iterator {
+    C* container;
+    constexpr explicit back_insert_iterator(C& x) : container(&x) {}
+    constexpr back_insert_iterator& operator=(int v) {
+        container->push_back(v);  // ❌ null deref — container is 0
+        return *this;
+    }
+};
+```
+
+`__builtin_addressof`-based variants (`reference_wrapper`) and
+`&x`-based variants both fail to leave `container` non-null after
+ctor. The Ctor-init list correctly binds `int*` and `double*` from
+literal addresses, but not from a reference parameter. Likely the
+reference-to-pointer materialisation isn't reaching the
+member-init store.
+
+Blocks: `std::back_inserter`, `std::front_inserter`, `std::ref`,
+`std::cref`, and `std::reference_wrapper`.
+
+## CB-67 — `reverse_iterator(iter)` ctor doesn't bind `current`
+
+```cpp
+std::array<int, 4> a = {1,2,3,4};
+auto rb = a.rbegin();              // reverse_iterator(end())
+auto re = a.rend();                // reverse_iterator(begin())
+if (rb == re) ...;                 // ❌ true; bases compare equal
+```
+
+`explicit reverse_iterator(Iterator x) : current(x) {}` ctor isn't
+binding `current`, so two reverse_iterators built from different
+iterators compare equal.
+
+Blocks: reverse iteration over containers (`array::rbegin`/`rend`),
+likely `vector::rbegin`/`rend` (currently also stubbed).
+
+## CB-68 — `make_unique<T>(args...)` pack expansion fails
+
+```cpp
+template<class T, class... Args>
+unique_ptr<T> make_unique(Args&&... args) {
+    return unique_ptr<T>(new T(static_cast<Args&&>(args)...));   // ❌
+}
+```
+
+"unsupported statement kind" on the `new T(static_cast<Args&&>(args)...)`
+pack-expansion shape. Direct `unique_ptr<int>(new int(42))` works,
+so the gap is variadic-pack rvalue-cast expansion inside `new`.
+
+Blocks: `std::make_unique` (the most common idiomatic ctor).

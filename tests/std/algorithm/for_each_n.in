@@ -1,0 +1,26 @@
+// `std::for_each_n(first, n, f)` applies f to the first n elements,
+// returns first + n.
+
+#include <algorithm>
+
+int seen[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+int seen_count = 0;
+
+void record(int x) { seen[seen_count++] = x; }
+
+int main() {
+    int arr[] = {10, 20, 30, 40, 50};
+    int* end = std::for_each_n(arr, 3, record);
+    if (end - arr != 3) return 1;
+    if (seen_count != 3) return 2;
+    if (seen[0] != 10) return 3;
+    if (seen[1] != 20) return 4;
+    if (seen[2] != 30) return 5;
+
+    // n = 0 doesn't call anything, returns first.
+    seen_count = 0;
+    int* end2 = std::for_each_n(arr, 0, record);
+    if (end2 != arr) return 6;
+    if (seen_count != 0) return 7;
+    return 0;
+}

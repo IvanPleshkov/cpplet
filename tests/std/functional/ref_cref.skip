@@ -1,1 +1,1 @@
-CB-? — `std::ref(x)` constructs `reference_wrapper` whose `__builtin_addressof(static_cast<T&>(u))` initialization yields null. Likely tree-interp gap on template-ctor forwarding-ref + static_cast bind.
+CB-66 — `std::ref(x)` constructs `reference_wrapper` whose member ptr is null. Same root as back_inserter — ctor-init from reference doesn't bind. See plan/std/compiler-blockers.md#cb-66.
