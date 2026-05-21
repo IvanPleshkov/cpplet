@@ -64,6 +64,35 @@ const Declaration* lookup_name_decl(const Node& name_ref,
     return res.candidates.front();
 }
 
+// Peel non-template `using` aliases on a type-name node, walking
+// the chain `using Foo = Bar; using Bar = Baz<int>;` until we reach
+// a non-alias type shape (TemplateId, BuiltinType, pointer/ref
+// wrappers, etc.). Returns the original node when nothing to peel.
+// Bounded to a small step count to defend against malformed AST
+// cycles. Template-aliases (`template<T> using foo = bar<T>;`) are
+// expanded elsewhere via `scan_for_requests`; they're skipped here.
+const Node* unwrap_alias_step(const Node* n) {
+    if (!n) return n;
+    if (n->kind != NodeKind::NameRef
+        && n->kind != NodeKind::QualifiedName) return n;
+    const Declaration* d = n->resolved_decl;
+    if (!d || !d->ast_node) return n;
+    if (d->ast_node->kind != NodeKind::UsingAliasDecl) return n;
+    if (d->ast_node->children.size() < 2) return n;
+    const Node* target = d->ast_node->children[1].get();
+    if (!target) return n;
+    return target;
+}
+
+const Node* unwrap_alias(const Node* n) {
+    for (int i = 0; i < 8 && n; ++i) {
+        const Node* next = unwrap_alias_step(n);
+        if (next == n) return n;
+        n = next;
+    }
+    return n;
+}
+
 // For a Declaration that's a Variable / Parameter / Field, the AST
 // shape is one of:
 //   VarDecl(Type, Name, …)
@@ -793,12 +822,40 @@ namespace {
 // freshly-allocated subtrees referenced from `mapping` alive for the
 // caller's substitute step.
 bool deduce_pattern(const Node& pattern,
-                     const Node& arg,
+                     const Node& arg_in,
                      const std::unordered_set<std::string_view>& type_param_names,
                      SubstitutionMap& mapping,
                      std::vector<NodePtr>& owned_storage,
                      bool arg_is_lvalue = false,
                      bool strict_partial_spec = false) {
+    // Peel non-template using-aliases on the arg side ONLY when the
+    // pattern needs structural matching (TemplateId / PointerType /
+    // ReferenceType / QualifiedType / ArrayType / FunctionType).
+    // Without this a `const S<T>&` pattern fails to match a `ns::IntS`
+    // argument (where `using IntS = S<int>;`) because the
+    // TemplateId-vs-TemplateId branch requires the arg to be a literal
+    // TemplateId — and `infer_type` returns the QualifiedName that
+    // *names* the alias, not the alias's target.
+    //
+    // Don't peel for the bare-T branch: a bare-T pattern is the
+    // canonical "deduce-anything" position, and we want the deduced
+    // T to retain whichever name spelling the user wrote at the call
+    // site. Peeling there would substitute `T = long long` for a
+    // `T = int64_t` argument and then `types_equal` later compares
+    // `S<int64_t, ratio<1>>` (peeled outer-alias arg) against
+    // `S<long long, ratio<1>>` (substituted param) and fails on the
+    // inner-arg kind mismatch. Skip in `strict_partial_spec` mode for
+    // the same partial-spec literal-shape reason as before.
+    const bool pattern_is_structural =
+        pattern.kind == NodeKind::TemplateId
+        || pattern.kind == NodeKind::PointerType
+        || pattern.kind == NodeKind::ReferenceType
+        || pattern.kind == NodeKind::QualifiedType
+        || pattern.kind == NodeKind::ArrayType
+        || pattern.kind == NodeKind::FunctionType;
+    const Node& arg = (strict_partial_spec || !pattern_is_structural)
+                          ? arg_in
+                          : *unwrap_alias(&arg_in);
     // Bare-T: pattern is a NameRef whose text names a template type-
     // parameter. Record (or consistency-check) against `arg`.
     if (pattern.kind == NodeKind::NameRef

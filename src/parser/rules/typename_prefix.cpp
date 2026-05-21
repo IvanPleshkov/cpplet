@@ -61,14 +61,22 @@ public:
         if (i > 0 && !in_block_var_decl) {
             const Node* prev = peek(p, i, -1);
             // Allow only when prev is a separator that introduces a
-            // new arg slot, OR the typename is at position 0.
+            // new arg slot, OR a cv-qualifier token that prefixes a
+            // type slot (`const typename T::name`), OR the typename
+            // is at position 0. The cv-qualifier case is needed for
+            // param lists like `(const typename Container::value_type&
+            // v)` — without it, `typename` stays as a raw TokenKw
+            // child and the surrounding ParenGroup never folds into
+            // a ParamList.
             const bool ok_prev =
                 !prev
                 || is_punct(prev, PunctuatorId::Comma)
                 || is_punct(prev, PunctuatorId::Assign)
                 || is_punct(prev, PunctuatorId::LeftParen)
                 || is_punct(prev, PunctuatorId::LeftBracket)
-                || is_punct(prev, PunctuatorId::Semicolon);
+                || is_punct(prev, PunctuatorId::Semicolon)
+                || is_kw(prev, KeywordId::Const)
+                || is_kw(prev, KeywordId::Volatile);
             if (!ok_prev) return {};
         }
 

@@ -156,6 +156,24 @@ void collect_from_type(const Node& t,
         if (d->owning_scope) {
             add_unique(enclosing_namespace(d->owning_scope), out);
         }
+        // Non-template `using` aliases — recurse into the alias's
+        // target so the target's own associated entities (the
+        // underlying class's namespace, its template-arg classes,
+        // its bases, its hidden friends) contribute too. Without
+        // this, `using IntS = ns::S<int>;` declared OUTSIDE `ns`
+        // leaves `ns` out of the associated namespaces, and ADL
+        // for `a == b` where `a, b : IntS` can't reach `ns`'s
+        // free `operator==<T>(const S<T>&, const S<T>&)`.
+        // Template aliases (`template<T> using foo = bar<T>`) are
+        // expanded elsewhere by `scan_for_requests` and have a
+        // TemplateDecl-wrapped ast_node — skip them here.
+        if (d->ast_node
+            && d->ast_node->kind == NodeKind::UsingAliasDecl
+            && d->ast_node->children.size() >= 2
+            && d->ast_node->children[1]) {
+            collect_from_type(*d->ast_node->children[1], st, call_scope,
+                                out, out_classes, seen_decls);
+        }
         // Hidden-friend ADL — record the class itself as an
         // associated entity so `adl_lookup_functions` can walk its
         // `hidden_friends` list.

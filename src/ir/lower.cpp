@@ -7323,9 +7323,53 @@ private:
         // member operator: take `this` from the operand. For a free
         // operator: pass the operand as the call's first arg.
         if (n.resolved_decl && n.resolved_decl->ast_node) {
+            Function* target = nullptr;
             auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
             if (it != fn_ast_to_ir_.end()) {
-                Function* target = it->second;
+                target = it->second;
+            } else if (n.resolved_decl->owning_scope
+                       && n.resolved_decl->owning_scope->kind
+                            == ScopeKind::Class) {
+                // Picker pinned the primary template's member
+                // operator (e.g. `back_insert_iterator<C>::operator*`);
+                // the lowerer holds the instance's method under a
+                // different ast_node. Mirror lower_binary_op's CB-40
+                // recovery for the unary case — look up the method
+                // on the operand's instance class via `find_method`.
+                NodePtr recv_t = infer_type(*n.children[0], st_,
+                                              current_scope_);
+                if (recv_t) {
+                    const Node* probe = recv_t.get();
+                    while (probe
+                           && (probe->kind == NodeKind::ReferenceType
+                                || probe->kind == NodeKind::QualifiedType)) {
+                        if (probe->children.empty() || !probe->children[0]) {
+                            probe = nullptr;
+                            break;
+                        }
+                        probe = probe->children[0].get();
+                    }
+                    if (probe) {
+                        TypePtr recv_irt = lower_type(*probe);
+                        Class* recv_cls = (recv_irt
+                            && recv_irt->kind == TypeKind::Struct)
+                                ? recv_irt->class_def : nullptr;
+                        if (recv_cls) {
+                            std::string_view m_name =
+                                n.resolved_decl->name;
+                            bool ambig = false;
+                            // Unary member operator: arity is 0
+                            // (PostfixUnaryOp's dummy `int` param is
+                            // synthetic — the IR call passes just
+                            // `this`).
+                            target = find_method(recv_cls, m_name, ambig,
+                                                  /*recv_is_const=*/false,
+                                                  /*call_arg_count=*/0);
+                        }
+                    }
+                }
+            }
+            if (target) {
                 if (target->owning_class) {
                     // Member call: `this` is &operand.
                     IrNodePtr obj_ir = lower_expr(*n.children[0]);

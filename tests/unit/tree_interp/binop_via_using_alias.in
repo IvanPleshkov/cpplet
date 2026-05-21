@@ -1,0 +1,43 @@
+// CB-70 regression — operator overload resolution must transparently
+// peel non-template `using` aliases on the operand side. Before the
+// fix, `a == b` where `a, b : ns::IntS` (with `using IntS = S<int>;`)
+// fell through to a primitive `BinaryOp Eq` on struct payloads
+// because:
+//   - ADL didn't include `ns` in the associated-namespaces set for
+//     an alias-typed operand (alias's own enclosing namespace was
+//     the only contribution).
+//   - Template-arg deduction's `S<T>` pattern required a literal
+//     TemplateId on the arg side, but `infer_type` returned the
+//     alias's QualifiedName.
+//
+// Both gaps closed in [`src/semantics/adl.cpp`] (recurse into the
+// alias target when collecting associated entities) and
+// [`src/semantics/deduce.cpp`] (peel the alias on the arg side when
+// the pattern needs structural matching).
+
+namespace ns {
+template<class T>
+struct S { T x; constexpr S(T v) : x(v) {} };
+
+template<class T>
+constexpr bool operator==(const S<T>& a, const S<T>& b) { return a.x == b.x; }
+
+using IntS = S<int>;
+}
+
+// Alias OUTSIDE the namespace — ADL must still reach `ns` for the
+// templated free `operator==`.
+using OuterIntS = ns::S<long>;
+
+int main() {
+    ns::IntS a(5);
+    ns::IntS b(5);
+    ns::IntS c(7);
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+
+    OuterIntS x(11);
+    OuterIntS y(13);
+    if (x == y) return 3;
+    return 0;
+}

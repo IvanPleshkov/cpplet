@@ -63,7 +63,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-46](#cb-46--two-arg-ctor-with-default-on-second-arg-binds-incorrectly) | ✅ ~~`X<double> z(5.0);` against `X(T r = 0, T i = 0)` didn't bind cleanly~~ — landed. Two converging fixes in `lower.cpp`: (1) `pick_constructor` now accepts ctors whose user-param count exceeds the supplied arg count when the trailing params carry default-init expressions; (2) `build_class_ctor_call_block` lowers each missing trailing param's default initializer and pushes it into the synth ctor `Call` so the callee doesn't read uninit storage | high |
 | [CB-47](#cb-47--multi-element-brace-init-of-stdinitializer_list) | ✅ ~~`std::initializer_list<int> il{1, 2, 3};` reports "multi-element brace-init not yet supported"~~ — landed (var-decl form). New `build_il_var_init_block` synthesises backing storage and binds `begin_`/`size_` directly. Call-site brace-init `f({1, 2, 3})` against an `initializer_list<T>` parameter is a separate gap | medium |
 | [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds) | ✅ ~~`std::chrono::seconds s(42); s.count();` reports "method not found"~~ — landed. Root cause: `<chrono>` splits `class duration` into a forward declaration (carrying the `Period = ratio<1>` default) and the body-bearing redeclaration. The instantiator's name-keyed template map kept the FIRST-seen TemplateDecl — the forward — so substitution produced a method-less ClassDecl. Fix in [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp): in `materialize_one`, when the picked primary's wrapped ClassDecl carries no ClassBody, walk sibling decls in the same scope and swap in the body-bearing one as the substitute source. Mapping stays keyed by template-param NAME (Rep / Period match across redecls), specs stay attached to whichever primary scope_builder linked them to | high |
-| [CB-70](#cb-70--operator-overload-resolution-fails-when-operand-is-typed-via-using-alias) | `a == b` where both vars are typed via a `using` alias (e.g. `std::chrono::seconds = duration<int64_t>`) falls through to primitive `BinaryOp Eq` on the struct payload instead of resolving to the ADL-found `operator==<Rep, Period>(duration&, duration&)` template. Writing the underlying `duration<int64_t>` directly works. Blocks `tests/std/chrono/duration_compare.in` once CB-48 unmasks the operator-call path | medium |
+| [CB-70](#cb-70--operator-overload-resolution-fails-when-operand-is-typed-via-using-alias) | ✅ ~~`a == b` where both vars are typed via a `using` alias (e.g. `std::chrono::seconds = duration<int64_t>`) falls through to primitive `BinaryOp Eq` on the struct payload instead of resolving to the ADL-found `operator==<Rep, Period>(duration&, duration&)` template~~ — landed. Two converging gaps: ADL didn't recurse into the alias's target when collecting associated namespaces (fixed in [`src/semantics/adl.cpp`](../../src/semantics/adl.cpp)), and template-arg deduction's structural patterns (TemplateId / PointerType / ReferenceType / etc.) didn't peel non-template using-aliases on the arg side (fixed in [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)). `tests/std/chrono/duration_compare.in` unskipped | medium |
 | [CB-49](#cb-49--span-array-conversion-ctor-template-doesnt-deduce) | `std::span<int> s(a)` where `a: std::array<int, 4>` reports "function 'span<int, dynamic_extent>' has no body". The `template<class U, size_t N> span(array<U, N>&)` ctor isn't selected — likely a template-deduction-with-multiple-args gap | medium |
 | [CB-50](#cb-50--array-type-tn-in-template-arg-or-using-alias-doesnt-parse) | `std::is_array<int[5]>::value` and `using A = int[5];` both trip "unsupported statement kind". `int[N]` declarator works in normal local-var declarations (`int arr[5];`) but not in template-arg or `using` alias position. Blocks `is_array` / `is_bounded_array` / `is_unbounded_array` / `extent` / `rank` direct tests | low |
 | [CB-51](#cb-51--remove_volatile-and-remove_cv-dont-strip-volatile) | ✅ ~~`std::remove_volatile_t<volatile int>` doesn't reduce to `int`~~ — landed (deduce_pattern's `const T` strip-and-match generalised to also cover `volatile T`). `remove_cv_t<const volatile int>` still gates on a separate parser issue: `const volatile T` doesn't fold to a nested QualifiedType — the leading `const` is left as a stray TokenKw | low |
@@ -3333,10 +3333,58 @@ int main() {
 
 **Related-but-separate caveat:** `tests/std/iterator/back_inserter.in`
 and `tests/std/functional/ref_cref.in` still fail at downstream
-gaps (templated `operator=` dispatch on `typename Container::
-value_type`, or `reference_wrapper::get`'s `*ptr_` deref through a
-still-mis-bound state). Those are separate from CB-66; the
-ctor-head parse is no longer the blocker.
+gaps. The ctor-head parse is no longer the blocker. Three follow-on
+issues surfaced and were partially addressed during the CB-66
+follow-up sweep:
+
+- **Unary `operator*` dispatch on class-template instances**: the
+  resolver pinned the PRIMARY template's `operator*` Decl on the
+  `*it` UnaryOp node, then `lower_unary_op`'s `fn_ast_to_ir_`
+  lookup missed (the IR holds the instance method's clone under a
+  different ast_node), and lowering fell through to a primitive
+  `UnaryOp Deref` on a struct payload — null-deref at runtime.
+  **Fix landed** in [`src/ir/lower.cpp`](../../src/ir/lower.cpp):
+  mirrors the existing CB-40 recovery for binary operators —
+  when the resolved decl is a class-member fn but its ast_node
+  isn't in `fn_ast_to_ir_`, walk the receiver's IR class via
+  `find_method` to pick up the instance method. Pinned by
+  [`tests/unit/tree_interp/unary_op_class_template_member.in`](../../tests/unit/tree_interp/unary_op_class_template_member.in).
+- **Parser parse of `const typename T::name& param`**: the
+  typename-prefix rule only fired when the previous slot was a
+  separator (`,` / `(` / `[` / `;` / `=`) or at position 0, so a
+  parameter shape like `(const typename Container::value_type& v)`
+  left `typename` as a raw TokenKw child and the surrounding
+  ParenGroup never folded into a ParamList. Function-template
+  instances then materialised with a malformed `operator=`
+  declaration that IR couldn't lower. **Fix landed** in
+  [`src/parser/rules/typename_prefix.cpp`](../../src/parser/rules/typename_prefix.cpp):
+  the prev-token allow-list now includes `const` and `volatile`.
+- **Outstanding gap — operator overload resolution on class-template
+  instance member functions**: `*it = v` (where `it` is a
+  `back_insert_iterator<vector<int>>` instance) still leaves the
+  outer `=` BinaryOp unresolved. The resolver's `try_member_operator`
+  walks the PRIMARY's class scope (whose `operator=` param type is
+  the dependent `typename Container::value_type` — pick_best can't
+  rank against a concrete int arg) instead of the INSTANCE's
+  substituted method. Two prerequisite fixes are needed for this to
+  resolve cleanly: (a) `infer_type` on UnaryOp / BinaryOp / etc.
+  whose resolved decl is a class-template member function must
+  substitute the class template's params (`Container → vector<int>`)
+  AND the injected class name (`back_insert_iterator → instance
+  TemplateId`) into the cached return type, so the outer operator's
+  argument-type probe lands on a concrete TemplateId; (b)
+  `try_member_operator`'s class lookup, when the probe is a
+  concrete TemplateId, must redirect to the on-demand instance's
+  Declaration (registered by `materialize_one` in the primary's
+  owning scope under the canonical TemplateId spelling). Both are
+  intricate — partial drafts hit a canonical-spelling mismatch
+  between the user-spelled type (`std::vector<int, allocator<int>>`,
+  with vector's `Allocator = allocator<T>` default filled in by
+  `build_mapping`) and the instance's registered name
+  (`std::vector<int>`, without the default), so the registry
+  lookup misses. Resolving requires aligning the two spelling
+  paths. Left for a future session — `back_inserter.in` and
+  `ref_cref.in` remain skipped behind CB-66 until then.
 
 ## CB-67 — `reverse_iterator(iter)` ctor doesn't bind `current`
 
@@ -3395,6 +3443,10 @@ out-of-class declarations of the same template signature trip this.
 
 ## CB-70 — Operator overload resolution fails when operand is typed via a `using` alias
 
+**Status: ✅ landed.**
+[`src/semantics/adl.cpp`](../../src/semantics/adl.cpp),
+[`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)
+
 ```cpp
 namespace ns {
 template<class T>
@@ -3409,41 +3461,53 @@ constexpr bool operator==(const S<T>& a, const S<T>& b) { return a.x == b.x; }
 int main() {
     ns::IntS a(5);
     ns::IntS b(7);
-    if (a == b) return 1;            // ❌ returns 1 (primitive Eq path)
+    if (a == b) return 1;            // now returns 0
     return 0;
 }
 ```
 
-`a == b` lowers as `BinaryOp Eq (LValueToRValue a) (LValueToRValue b)`
-— a primitive comparison on struct payloads — instead of dispatching
-through the ADL-found `operator==<int>(const S<int>&, const S<int>&)`
-template. Writing the underlying TemplateId directly at the
-variable declaration site (`ns::S<int> a(5);`) makes resolution
-succeed: an `operator==<int>` instance is created and `Call
-operator==<int>` appears in the IR.
+Two converging gaps in operator-overload resolution against a using-
+alias-typed operand:
 
-The asymmetry is purely on the using-alias path: associated-namespace
-computation, template-argument deduction, or pick-best scoring
-treats the alias-typed operand differently from the spelled-out
-TemplateId, dropping the templated operator from the candidate set.
+1. **ADL associated-namespace collection** ([`adl.cpp`](../../src/semantics/adl.cpp))
+   — `collect_from_type` resolved the alias's Declaration and added
+   its OWN enclosing namespace, but didn't recurse into the alias's
+   target. So a `using IntS = ns::S<int>;` declared OUTSIDE `ns`
+   left `ns` out of the associated namespaces, and ADL couldn't
+   reach `ns`'s free `operator==<T>` template. Fix: when the
+   resolved Declaration's `ast_node` is a `UsingAliasDecl`, also
+   walk `children[1]` (the alias target) through the same
+   collection routine, picking up the target's namespace, template
+   arg classes, bases, and hidden friends. Template-aliases get a
+   TemplateDecl-wrapped `ast_node` and are skipped here — they're
+   expanded elsewhere by `scan_for_requests`.
 
-Notes:
-- Class instances themselves materialise correctly under both
-  spellings (the alias resolves to `S<int>`, the same instance the
-  direct spelling produces).
-- Calling the templated free operator EXPLICITLY (`operator==<int>(a, b)`)
-  would presumably work — the gap is specifically the operator-syntax
-  path (`a == b`) that flows through `resolve_operator`'s
-  ADL+pick_best pipeline.
-- This was masked by [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds)
-  in `tests/std/chrono/duration_compare.in`: pre-fix, the
-  body-less `duration` instance never bound its `Rep rep_` field,
-  so `seconds a(5)` stored an IntConst into the var slot and the
-  primitive `BinaryOp Eq` happened to give the right answer
-  (`5 == 7 → false`). Post-fix, the struct is properly built and
-  the primitive comparison returns true (both `to_int(ValueList)
-  = 0`), revealing the operator-resolution gap.
+2. **Template-arg deduction structural matching** ([`deduce.cpp`](../../src/semantics/deduce.cpp))
+   — `deduce_pattern`'s TemplateId-vs-TemplateId branch required the
+   arg side to be a literal TemplateId, but `infer_type` returns the
+   QualifiedName naming the alias, not the alias's target. Fix: add
+   a `unwrap_alias` helper that peels non-template using-aliases on
+   a NameRef / QualifiedName, and apply it on the arg side **only**
+   when the pattern needs structural matching (TemplateId,
+   PointerType, ReferenceType, QualifiedType, ArrayType,
+   FunctionType). The peel is intentionally NOT applied for the
+   bare-T pattern branch: keeping `T = int64_t` (the alias name the
+   user wrote) over `T = long long` (the peeled target) preserves
+   spelling parity between the substituted parameter type and the
+   alias-typed argument's outer peel, so the downstream
+   `types_equal` / `conversion_rank` comparisons see the same
+   alias-NameRef on both sides instead of one peeled and one not.
 
-Blocks: `tests/std/chrono/duration_compare.in` directly, and
-likely any other `<chrono>` operator test that goes through
-`seconds`/`milliseconds`/`hours` etc. aliases.
+Test pinned:
+[`tests/unit/tree_interp/binop_via_using_alias.in`](../../tests/unit/tree_interp/binop_via_using_alias.in)
+— exercises both forms: alias declared inside the same namespace as
+the class, and alias declared outside (forcing ADL to recurse into
+the target). `tests/std/chrono/duration_compare.in` is unskipped as
+a consequence.
+
+**Related-but-separate gap:** `friend` operator declared INSIDE a
+class template body (the hidden-friend pattern) still doesn't get
+picked up reliably for `a == b` calls; see
+[`tests/unit/tree_interp/binop_via_using_alias.in`](../../tests/unit/tree_interp/binop_via_using_alias.in)'s
+test cases for a probe. That's a separate `hidden_friends` wiring
+issue, not the alias-peel CB-70 covers.

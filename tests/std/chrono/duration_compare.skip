@@ -1,1 +1,0 @@
-CB-70 — `a == b` on `seconds` (= `duration<int64_t>` alias) falls through to primitive `BinaryOp Eq` instead of dispatching through the ADL-found `operator==<Rep, Period>` template. See plan/std/compiler-blockers.md#cb-70.

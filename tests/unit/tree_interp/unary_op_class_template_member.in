@@ -1,0 +1,39 @@
+// Regression — unary `*` (and other unary operators) dispatched
+// through a class-template instance's member operator. Before the
+// CB-40-style recovery landed in `lower_unary_op`, the resolver
+// pinned the PRIMARY template's `operator*` on the UnaryOp node,
+// then `lower_unary_op`'s `fn_ast_to_ir_` lookup missed (the IR
+// holds the instance method's clone under a different ast_node),
+// and lowering fell through to a primitive `UnaryOp Deref` on a
+// struct payload — which tree-interp tried to read as a pointer
+// and tripped a null-pointer-deref. Same shape as the existing
+// `lower_binary_op` CB-40 recovery for member binary operators.
+//
+// Exercises both ordinary deref (`Box& operator*()`) and pointer-
+// like wrappers (operator-> would be similar but uses a different
+// IR shape — left for a future regression).
+
+struct Box {
+    int v;
+    constexpr Box(int x) : v(x) {}
+};
+
+template<class T>
+struct Wrap {
+    T* p = nullptr;
+    constexpr Wrap(T& x) : p(&x) {}
+    constexpr T& operator*() { return *p; }
+};
+
+int main() {
+    Box b(42);
+    Wrap<Box> w(b);
+    Box& d = *w;
+    if (d.v != 42) return 1;
+
+    // Mutation through the deref reaches the original Box.
+    d.v = 7;
+    if (b.v != 7) return 2;
+
+    return 0;
+}
