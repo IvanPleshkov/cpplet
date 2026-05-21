@@ -788,19 +788,39 @@ bool TreeRewriter::step(Node& node) {
         block_punct_mask, punct_count, block_kw_mask, kw_count,
         intervals_to_scan, use_pos_index, parent_kind_idx, parent_kind_in_range,
         any_progress, fired_here};
-    while (any_progress) {
-        any_progress = false;
-        ++outer_passes;
-        ++local_passes;
-        for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
-            if (scan_rule_in_block(ctx, ri)) {
-                ri = static_cast<std::size_t>(-1);  // ++ri → 0
+    // Two-phase fixpoint. Phase 1: priority-first sweep until no rule
+    // fires. Phase 2: if tombstones remain, compact AND re-run the
+    // fixpoint ONCE. Many rules (param-list, multi-decl, …) walk
+    // siblings via raw `peek(p, i+k)` and reject partial matches when
+    // tombstones from earlier-priority rule firings (reference-type,
+    // pointer-type, …) sit between alive slots. Historically those
+    // rules got a clean retry on the NEXT outer run() pass — paren-
+    // group/block/bracket-group firings forced extra run() passes,
+    // each ending in compact. Pre-folding those rules removed the
+    // outer compaction cycle; doing exactly ONE compact-and-retry
+    // here inside step() preserves the rule contracts. The retry is
+    // bounded — one shot regardless of pathology — and only fires
+    // when tombstones actually accumulated.
+    auto run_fixpoint = [&]() {
+        while (any_progress) {
+            any_progress = false;
+            ++outer_passes;
+            ++local_passes;
+            for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
+                if (scan_rule_in_block(ctx, ri)) {
+                    ri = static_cast<std::size_t>(-1);  // ++ri → 0
+                }
             }
         }
+    };
+    run_fixpoint();
+    if (node.children.tombstones() > 0) {
+        node.children.compact();
+        std::fill(scan_pos.begin(), scan_pos.end(), 0);
+        for (auto& w : dirty_windows) w.clear();
+        any_progress = true;
+        run_fixpoint();
     }
-    // Always compact — `tombstone_count_` may underestimate if a rule
-    // moves out of an alive slot through `operator[]` without going
-    // through `erase_tomb`. Cheap when empty (just walks the vec).
     node.children.compact();
     const std::size_t step_iters = inner_iters - inner_iters_at_entry;
     const std::size_t step_passes = outer_passes - outer_passes_at_entry;
