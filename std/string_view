@@ -161,26 +161,99 @@ public:
     constexpr size_type find(const CharT* s, size_type pos = 0) const {
         return find(basic_string_view(s), pos);
     }
-    constexpr size_type rfind(basic_string_view, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type rfind(CharT, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type rfind(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type rfind(const CharT*, size_type = npos) const { throw 0; }
-    constexpr size_type find_first_of(basic_string_view, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find_first_of(CharT, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find_first_of(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find_first_of(const CharT*, size_type = 0) const { throw 0; }
-    constexpr size_type find_last_of(basic_string_view, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type find_last_of(CharT, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type find_last_of(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find_last_of(const CharT*, size_type = npos) const { throw 0; }
-    constexpr size_type find_first_not_of(basic_string_view, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find_first_not_of(CharT, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find_first_not_of(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find_first_not_of(const CharT*, size_type = 0) const { throw 0; }
-    constexpr size_type find_last_not_of(basic_string_view, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type find_last_not_of(CharT, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type find_last_not_of(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find_last_not_of(const CharT*, size_type = npos) const { throw 0; }
+    // rfind: search right-to-left, starting from position min(pos, size-needle).
+    // npos is special-cased — tree-interp misclassifies `<` against `size_type(-1)`.
+    constexpr size_type rfind(basic_string_view sv, size_type pos = npos) const noexcept {
+        if (sv.size_ > size_) return npos;
+        size_type start = size_ - sv.size_;
+        if (pos != npos && pos < start) start = pos;
+        for (size_type i = start + 1; i > 0; --i) {
+            if (Traits::compare(data_ + (i - 1), sv.data_, sv.size_) == 0) return i - 1;
+        }
+        return npos;
+    }
+    constexpr size_type rfind(CharT c, size_type pos = npos) const noexcept {
+        if (size_ == 0) return npos;
+        size_type start = size_ - 1;
+        if (pos != npos && pos < start) start = pos;
+        for (size_type i = start + 1; i > 0; --i) {
+            if (Traits::eq(data_[i - 1], c)) return i - 1;
+        }
+        return npos;
+    }
+    constexpr size_type rfind(const CharT* s, size_type pos, size_type n) const { return rfind(basic_string_view(s, n), pos); }
+    constexpr size_type rfind(const CharT* s, size_type pos = npos) const { return rfind(basic_string_view(s), pos); }
+
+    constexpr size_type find_first_of(basic_string_view sv, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < size_; ++i) {
+            for (size_type j = 0; j < sv.size_; ++j) {
+                if (Traits::eq(data_[i], sv.data_[j])) return i;
+            }
+        }
+        return npos;
+    }
+    constexpr size_type find_first_of(CharT c, size_type pos = 0) const noexcept { return find(c, pos); }
+    constexpr size_type find_first_of(const CharT* s, size_type pos, size_type n) const { return find_first_of(basic_string_view(s, n), pos); }
+    constexpr size_type find_first_of(const CharT* s, size_type pos = 0) const { return find_first_of(basic_string_view(s), pos); }
+
+    constexpr size_type find_last_of(basic_string_view sv, size_type pos = npos) const noexcept {
+        if (size_ == 0 || sv.size_ == 0) return npos;
+        size_type start = size_ - 1;
+        if (pos != npos && pos < start) start = pos;
+        for (size_type i = start + 1; i > 0; --i) {
+            for (size_type j = 0; j < sv.size_; ++j) {
+                if (Traits::eq(data_[i - 1], sv.data_[j])) return i - 1;
+            }
+        }
+        return npos;
+    }
+    constexpr size_type find_last_of(CharT c, size_type pos = npos) const noexcept { return rfind(c, pos); }
+    constexpr size_type find_last_of(const CharT* s, size_type pos, size_type n) const { return find_last_of(basic_string_view(s, n), pos); }
+    constexpr size_type find_last_of(const CharT* s, size_type pos = npos) const { return find_last_of(basic_string_view(s), pos); }
+
+    constexpr size_type find_first_not_of(basic_string_view sv, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < size_; ++i) {
+            bool any_eq = false;
+            for (size_type j = 0; j < sv.size_; ++j) {
+                if (Traits::eq(data_[i], sv.data_[j])) { any_eq = true; break; }
+            }
+            if (!any_eq) return i;
+        }
+        return npos;
+    }
+    constexpr size_type find_first_not_of(CharT c, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < size_; ++i) {
+            if (!Traits::eq(data_[i], c)) return i;
+        }
+        return npos;
+    }
+    constexpr size_type find_first_not_of(const CharT* s, size_type pos, size_type n) const { return find_first_not_of(basic_string_view(s, n), pos); }
+    constexpr size_type find_first_not_of(const CharT* s, size_type pos = 0) const { return find_first_not_of(basic_string_view(s), pos); }
+
+    constexpr size_type find_last_not_of(basic_string_view sv, size_type pos = npos) const noexcept {
+        if (size_ == 0) return npos;
+        size_type start = size_ - 1;
+        if (pos != npos && pos < start) start = pos;
+        for (size_type i = start + 1; i > 0; --i) {
+            bool any_eq = false;
+            for (size_type j = 0; j < sv.size_; ++j) {
+                if (Traits::eq(data_[i - 1], sv.data_[j])) { any_eq = true; break; }
+            }
+            if (!any_eq) return i - 1;
+        }
+        return npos;
+    }
+    constexpr size_type find_last_not_of(CharT c, size_type pos = npos) const noexcept {
+        if (size_ == 0) return npos;
+        size_type start = size_ - 1;
+        if (pos != npos && pos < start) start = pos;
+        for (size_type i = start + 1; i > 0; --i) {
+            if (!Traits::eq(data_[i - 1], c)) return i - 1;
+        }
+        return npos;
+    }
+    constexpr size_type find_last_not_of(const CharT* s, size_type pos, size_type n) const { return find_last_not_of(basic_string_view(s, n), pos); }
+    constexpr size_type find_last_not_of(const CharT* s, size_type pos = npos) const { return find_last_not_of(basic_string_view(s), pos); }
 
 private:
     const_pointer data_;

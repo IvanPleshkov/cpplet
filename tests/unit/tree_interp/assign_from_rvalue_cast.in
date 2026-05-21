@@ -1,0 +1,39 @@
+// `static_cast<T&&>(lvalue)` produces an xvalue of type T. When the
+// consumer is a non-reference slot (init or assign), the IR shape
+// `AddrOf(VarRef x) : Reference(T)` must be deref'd into the
+// underlying value — otherwise the destination slot ends up storing
+// the held `Value*` pointer instead of the int.
+//
+// Pre-fix this trip-wired `std::swap<T>` for primitives: the
+// canonical body
+//   T tmp = std::move(a); a = std::move(b); b = std::move(tmp);
+// has the rvalue-cast in every line. The first assign left `a` as
+// `Value*` payload, the next dereffed into a value of 0 (interp's
+// pointer→int reinterpretation), and the swap completed with both
+// slots at 0.
+
+int main() {
+    // Init position.
+    int a = 3;
+    int b = static_cast<int&&>(a);
+    if (b != 3) return 1;
+
+    // Assignment position.
+    int c = 5, d = 11;
+    c = static_cast<int&&>(d);
+    if (c != 11) return 2;
+    // `d` is intentionally left unchanged — moving out of a primitive
+    // doesn't zero the source per the standard.
+    if (d != 11) return 3;
+
+    // Chained moves — the swap-shape that previously zeroed both
+    // slots.
+    int x = 7, y = 9;
+    int tmp = static_cast<int&&>(x);
+    x = static_cast<int&&>(y);
+    y = static_cast<int&&>(tmp);
+    if (x != 9) return 4;
+    if (y != 7) return 5;
+
+    return 0;
+}

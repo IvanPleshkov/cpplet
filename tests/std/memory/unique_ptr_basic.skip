@@ -1,0 +1,1 @@
+CB-? — `std::make_unique<T>(args...)` body's `new T(static_cast<Args&&>(args)...)` pack expansion fails ("unsupported statement kind"). Likely tree-interp gap on variadic-pack rvalue-cast expansion.

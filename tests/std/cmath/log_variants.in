@@ -1,0 +1,30 @@
+// `std::log10` / `log2` / `log1p` / `cbrt`. Wider tolerance than
+// other tests because these are composed from base `log` (Taylor)
+// — small accumulated error per call.
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 0.001;
+}
+
+int main() {
+    if (!approx(std::log10(100.0), 2.0)) return 1;
+    if (!approx(std::log10(1000.0), 3.0)) return 2;
+    if (std::log10(1.0) != 0.0) return 3;
+
+    if (!approx(std::log2(8.0), 3.0)) return 4;
+    if (!approx(std::log2(1024.0), 10.0)) return 5;
+    if (std::log2(1.0) != 0.0) return 6;
+
+    if (!approx(std::log1p(0.0), 0.0)) return 7;
+    if (!approx(std::log1p(1.0), 0.693147181)) return 8;
+
+    if (!approx(std::cbrt(8.0), 2.0)) return 9;
+    if (!approx(std::cbrt(27.0), 3.0)) return 10;
+    if (!approx(std::cbrt(-8.0), -2.0)) return 11;
+    if (std::cbrt(0.0) != 0.0) return 12;
+    return 0;
+}

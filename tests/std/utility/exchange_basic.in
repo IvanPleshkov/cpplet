@@ -1,0 +1,17 @@
+// `std::exchange`: assign new_value to obj, return the old value.
+
+#include <utility>
+
+int main() {
+    int x = 5;
+    int old = std::exchange(x, 10);
+    if (old != 5) return 1;
+    if (x != 10) return 2;
+
+    // Self-update sequence: should observe value before assignment.
+    int y = 1;
+    int prev = std::exchange(y, y + 1);
+    if (prev != 1) return 3;
+    if (y != 2) return 4;
+    return 0;
+}

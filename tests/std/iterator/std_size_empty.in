@@ -1,0 +1,22 @@
+// `std::size` / `std::empty` / `std::ssize` on raw arrays and containers.
+
+#include <iterator>
+#include <vector>
+
+int main() {
+    int arr[5] = {0, 0, 0, 0, 0};
+    if (std::size(arr) != 5) return 1;
+    if (std::empty(arr)) return 2;
+
+    std::vector<int> v;
+    if (std::size(v) != 0) return 3;
+    if (!std::empty(v)) return 4;
+    v.push_back(1);
+    v.push_back(2);
+    if (std::size(v) != 2) return 5;
+    if (std::empty(v)) return 6;
+
+    // ssize: signed counterpart.
+    if (std::ssize(arr) != 5) return 7;
+    return 0;
+}

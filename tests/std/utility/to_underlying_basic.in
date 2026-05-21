@@ -1,0 +1,14 @@
+// `std::to_underlying` returns the enum's underlying integer value.
+
+#include <utility>
+
+enum class Color : int { Red = 1, Green = 2, Blue = 4 };
+enum class Flag : unsigned char { On = 7 };
+
+int main() {
+    if (std::to_underlying(Color::Red) != 1) return 1;
+    if (std::to_underlying(Color::Green) != 2) return 2;
+    if (std::to_underlying(Color::Blue) != 4) return 3;
+    if ((int)std::to_underlying(Flag::On) != 7) return 4;
+    return 0;
+}

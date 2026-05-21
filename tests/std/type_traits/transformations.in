@@ -1,0 +1,31 @@
+// `std::remove_const`/`remove_reference`/`remove_pointer`/`add_const`
+// — type modifier traits.
+
+#include <type_traits>
+
+int main() {
+    if (!std::is_same_v<std::remove_const_t<const int>, int>) return 1;
+    if (!std::is_same_v<std::remove_const_t<int>, int>) return 2;
+
+    if (!std::is_same_v<std::remove_reference_t<int&>, int>) return 3;
+    if (!std::is_same_v<std::remove_reference_t<int&&>, int>) return 4;
+    if (!std::is_same_v<std::remove_reference_t<int>, int>) return 5;
+
+    if (!std::is_same_v<std::remove_pointer_t<int*>, int>) return 6;
+    if (!std::is_same_v<std::remove_pointer_t<const int*>, const int>) return 7;
+    if (!std::is_same_v<std::remove_pointer_t<int>, int>) return 8;
+
+    if (!std::is_same_v<std::add_const_t<int>, const int>) return 9;
+    if (!std::is_same_v<std::add_const_t<const int>, const int>) return 10;
+
+    if (!std::is_same_v<std::add_pointer_t<int>, int*>) return 11;
+    if (!std::is_same_v<std::add_lvalue_reference_t<int>, int&>) return 12;
+    if (!std::is_same_v<std::add_rvalue_reference_t<int>, int&&>) return 13;
+
+    if (!std::is_same_v<std::remove_cv_t<const volatile int>, int>) return 14;
+    if (!std::is_same_v<std::remove_cvref_t<const int&>, int>) return 15;
+
+    // decay strips top-level cvref.
+    if (!std::is_same_v<std::decay_t<const int&>, int>) return 16;
+    return 0;
+}

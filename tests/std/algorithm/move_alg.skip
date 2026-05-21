@@ -1,0 +1,1 @@
+CB-59 — `std::move` algorithm uses `*d_first = static_cast<T&&>(*first);` which assigns 0 instead of the source value. See plan/std/compiler-blockers.md#cb-59.

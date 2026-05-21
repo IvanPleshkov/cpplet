@@ -51,34 +51,105 @@ double nan(const char*) { throw 0; }
 float nanf(const char*) { throw 0; }
 long double nanl(const char*) { throw 0; }
 
+// Helpers for transcendentals (Taylor series + range reduction).
+// Defined in namespace `std` rather than a `_detail` sub-namespace
+// so that qualified call sites within the cmath bodies stay simple.
+inline constexpr double __cpplet_ln2 = 0.6931471805599453;
+constexpr double __cpplet_exp_taylor(double r) {
+    double sum = 1.0;
+    double term = 1.0;
+    for (int i = 1; i < 25; ++i) {
+        term = term * r / (double)i;
+        sum = sum + term;
+    }
+    return sum;
+}
+constexpr double __cpplet_pow2_int(int k) {
+    if (k == 0) return 1.0;
+    double r = 1.0;
+    double base = 2.0;
+    int n = k;
+    if (n < 0) { base = 0.5; n = -n; }
+    for (int i = 0; i < n; ++i) r = r * base;
+    return r;
+}
+constexpr double __cpplet_log_taylor(double u) {
+    double sum = 0.0;
+    double term = u;
+    double sign = 1.0;
+    for (int i = 1; i < 50; ++i) {
+        sum = sum + sign * term / (double)i;
+        term = term * u;
+        sign = -sign;
+    }
+    return sum;
+}
 // https://en.cppreference.com/w/cpp/numeric/math/exp
-float exp(float) { throw 0; }
-double exp(double) { throw 0; }
-long double exp(long double) { throw 0; }
-float exp2(float) { throw 0; }
-double exp2(double) { throw 0; }
-long double exp2(long double) { throw 0; }
-float expm1(float) { throw 0; }
-double expm1(double) { throw 0; }
-long double expm1(long double) { throw 0; }
+// Range-reduced Taylor: split `x = k * ln(2) + r` with `|r| <= ln(2)/2`,
+// then `exp(x) = 2^k * exp(r)`. `exp(r)` from Taylor with ~25 terms.
+inline double exp(double x) {
+    double q = x / __cpplet_ln2;
+    int k = (int)(q + (q >= 0 ? 0.5 : -0.5));
+    double r = x - (double)k * __cpplet_ln2;
+    return __cpplet_pow2_int(k) * __cpplet_exp_taylor(r);
+}
+inline float exp(float x) { return (float)exp((double)x); }
+inline long double exp(long double x) { return (long double)exp((double)x); }
+inline double exp2(double x) { return exp(x * __cpplet_ln2); }
+inline float exp2(float x) { return (float)exp2((double)x); }
+inline long double exp2(long double x) { return (long double)exp2((double)x); }
+inline double expm1(double x) { return exp(x) - 1.0; }
+inline float expm1(float x) { return (float)expm1((double)x); }
+inline long double expm1(long double x) { return (long double)expm1((double)x); }
 // https://en.cppreference.com/w/cpp/numeric/math/log
-float log(float) { throw 0; }
-double log(double) { throw 0; }
-long double log(long double) { throw 0; }
-float log10(float) { throw 0; }
-double log10(double) { throw 0; }
-long double log10(long double) { throw 0; }
-float log2(float) { throw 0; }
-double log2(double) { throw 0; }
-long double log2(long double) { throw 0; }
-float log1p(float) { throw 0; }
-double log1p(double) { throw 0; }
-long double log1p(long double) { throw 0; }
+// Scale `x` into [0.5, 1), `log(x) = k*ln(2) + log(1+u)` with
+// `log(1+u)` from the Mercator series.
+inline double log(double x) {
+    if (x <= 0.0) return 0.0;  // NaN/inf not modelled
+    if (x == 1.0) return 0.0;  // exact short-circuit
+    int k = 0;
+    while (x >= 2.0) { x = x / 2.0; ++k; }
+    while (x < 1.0) { x = x * 2.0; --k; }
+    // Now x in [1, 2). Convert to log(1 + u) series with u in [0, 1).
+    double u = x - 1.0;
+    return (double)k * __cpplet_ln2 + __cpplet_log_taylor(u);
+}
+inline float log(float x) { return (float)log((double)x); }
+inline long double log(long double x) { return (long double)log((double)x); }
+// `log10(x) = log(x) / log(10)`; same shape for log2.
+inline constexpr double __cpplet_ln10 = 2.302585092994046;
+inline double log10(double x) { return log(x) / __cpplet_ln10; }
+inline float log10(float x) { return (float)log10((double)x); }
+inline long double log10(long double x) { return (long double)log10((double)x); }
+inline double log2(double x) { return log(x) / __cpplet_ln2; }
+inline float log2(float x) { return (float)log2((double)x); }
+inline long double log2(long double x) { return (long double)log2((double)x); }
+// `log1p(x) = log(1 + x)`. For small x the direct form loses
+// precision; libm uses a specialised series. cpplet uses straight log.
+inline double log1p(double x) { return log(1.0 + x); }
+inline float log1p(float x) { return (float)log1p((double)x); }
+inline long double log1p(long double x) { return (long double)log1p((double)x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/pow
-float pow(float, float) { throw 0; }
-double pow(double, double) { throw 0; }
-long double pow(long double, long double) { throw 0; }
+// `pow(x, y) = exp(y * log(x))` for `x > 0`. Integer-`y` fast path
+// for `x = 0` / negative `x` (which would otherwise hit `log(x <= 0)`).
+inline double pow(double x, double y) {
+    if (x == 0.0) return y == 0.0 ? 1.0 : 0.0;
+    // If y is a whole integer, fall back to repeated multiplication
+    // — works for negative x and is more accurate.
+    long long ny = (long long)y;
+    if ((double)ny == y) {
+        double r = 1.0;
+        double base = x;
+        long long e = ny < 0 ? -ny : ny;
+        for (long long i = 0; i < e; ++i) r = r * base;
+        return ny < 0 ? 1.0 / r : r;
+    }
+    if (x < 0.0) return 0.0;  // non-integer exponent on negative base is NaN
+    return exp(y * log(x));
+}
+inline float pow(float x, float y) { return (float)pow((double)x, (double)y); }
+inline long double pow(long double x, long double y) { return (long double)pow((double)x, (double)y); }
 // https://en.cppreference.com/w/cpp/numeric/math/sqrt
 // Newton-Raphson iteration: `x_{n+1} = (x_n + a / x_n) / 2`.
 // Converges quadratically; ~30 iterations are well past the
@@ -96,9 +167,14 @@ inline double sqrt(double a) {
 }
 inline float sqrt(float a) { return (float)sqrt((double)a); }
 inline long double sqrt(long double a) { return (long double)sqrt((double)a); }
-float cbrt(float) { throw 0; }
-double cbrt(double) { throw 0; }
-long double cbrt(long double) { throw 0; }
+// `cbrt(x) = sign(x) * pow(|x|, 1/3)` — preserves sign for negative inputs.
+inline double cbrt(double x) {
+    if (x == 0.0) return 0.0;
+    if (x < 0.0) return -pow(-x, 1.0 / 3.0);
+    return pow(x, 1.0 / 3.0);
+}
+inline float cbrt(float x) { return (float)cbrt((double)x); }
+inline long double cbrt(long double x) { return (long double)cbrt((double)x); }
 // https://en.cppreference.com/w/cpp/numeric/math/hypot
 // Computes `sqrt(x*x + y*y)`. Standard requires overflow-safe
 // scaling for huge / tiny inputs; cpplet uses the straightforward
@@ -111,28 +187,105 @@ inline float hypot(float x, float y, float z) { return (float)hypot((double)x, (
 inline long double hypot(long double x, long double y, long double z) { return (long double)hypot((double)x, (double)y, (double)z); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/sin
-float sin(float) { throw 0; }
-double sin(double) { throw 0; }
-long double sin(long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/sin
+// Reduce `x` into `[-pi, pi]` via subtracting 2*pi multiples, then
+// Taylor series. ~15 terms gives ~1 ulp for the reduced range.
+inline constexpr double __cpplet_pi = 3.141592653589793;
+inline constexpr double __cpplet_two_pi = 6.283185307179586;
+constexpr double __cpplet_sin_taylor(double x) {
+    double sum = 0.0;
+    double term = x;
+    double x2 = x * x;
+    double sign = 1.0;
+    for (int i = 0; i < 15; ++i) {
+        sum = sum + sign * term;
+        double denom = (double)((2 * i + 2) * (2 * i + 3));
+        term = term * x2 / denom;
+        sign = -sign;
+    }
+    return sum;
+}
+inline double sin(double x) {
+    // Range-reduce to [-pi, pi].
+    double k = (long long)(x / __cpplet_two_pi);
+    x = x - k * __cpplet_two_pi;
+    if (x > __cpplet_pi) x = x - __cpplet_two_pi;
+    if (x < -__cpplet_pi) x = x + __cpplet_two_pi;
+    return __cpplet_sin_taylor(x);
+}
+inline float sin(float x) { return (float)sin((double)x); }
+inline long double sin(long double x) { return (long double)sin((double)x); }
 // https://en.cppreference.com/w/cpp/numeric/math/cos
-float cos(float) { throw 0; }
-double cos(double) { throw 0; }
-long double cos(long double) { throw 0; }
-float tan(float) { throw 0; }
-double tan(double) { throw 0; }
-long double tan(long double) { throw 0; }
-float asin(float) { throw 0; }
-double asin(double) { throw 0; }
-long double asin(long double) { throw 0; }
-float acos(float) { throw 0; }
-double acos(double) { throw 0; }
-long double acos(long double) { throw 0; }
-float atan(float) { throw 0; }
-double atan(double) { throw 0; }
-long double atan(long double) { throw 0; }
-float atan2(float, float) { throw 0; }
-double atan2(double, double) { throw 0; }
-long double atan2(long double, long double) { throw 0; }
+// https://en.cppreference.com/w/cpp/numeric/math/cos
+// `cos(x) = sin(x + pi/2)`.
+inline double cos(double x) { return sin(x + __cpplet_pi / 2.0); }
+inline float cos(float x) { return (float)cos((double)x); }
+inline long double cos(long double x) { return (long double)cos((double)x); }
+// `tan(x) = sin(x) / cos(x)`.
+inline double tan(double x) { return sin(x) / cos(x); }
+inline float tan(float x) { return (float)tan((double)x); }
+inline long double tan(long double x) { return (long double)tan((double)x); }
+// `atan` via Taylor on reduced range. The naive series converges
+// as O(1/n) near |x|=1, so we use two reductions:
+//   1. `atan(x) = pi/2 - atan(1/x)` for |x| > 1
+//   2. `atan(x) = pi/4 + atan((x-1)/(x+1))` for x in (tan(pi/8), 1]
+//      (symmetric for negative x)
+// Both reductions bring the argument into [-tan(pi/8), tan(pi/8)]
+// ≈ [-0.414, 0.414] where 40 terms give ~1 ulp.
+constexpr double __cpplet_atan_taylor(double x) {
+    double sum = 0.0;
+    double term = x;
+    double x2 = x * x;
+    double sign = 1.0;
+    for (int i = 0; i < 40; ++i) {
+        sum = sum + sign * term / (double)(2 * i + 1);
+        term = term * x2;
+        sign = -sign;
+    }
+    return sum;
+}
+inline double atan(double x) {
+    // |x| > 1 → reduce to (0, 1) via 1/x
+    if (x > 1.0) return __cpplet_pi / 2.0 - atan(1.0 / x);
+    if (x < -1.0) return -__cpplet_pi / 2.0 - atan(1.0 / x);
+    // x in (~0.414, 1] → reduce to (~0, ~0.414) via (x-1)/(x+1)
+    constexpr double tan_pi_8 = 0.41421356237309515;
+    if (x > tan_pi_8) {
+        return __cpplet_pi / 4.0 + atan((x - 1.0) / (x + 1.0));
+    }
+    if (x < -tan_pi_8) {
+        return -__cpplet_pi / 4.0 + atan((x + 1.0) / (1.0 - x));
+    }
+    return __cpplet_atan_taylor(x);
+}
+inline float atan(float x) { return (float)atan((double)x); }
+inline long double atan(long double x) { return (long double)atan((double)x); }
+// `asin(x) = atan(x / sqrt(1 - x^2))` for |x| < 1; +/-pi/2 at the edges.
+inline double asin(double x) {
+    if (x >= 1.0) return __cpplet_pi / 2.0;
+    if (x <= -1.0) return -__cpplet_pi / 2.0;
+    return atan(x / sqrt(1.0 - x * x));
+}
+inline float asin(float x) { return (float)asin((double)x); }
+inline long double asin(long double x) { return (long double)asin((double)x); }
+// `acos(x) = pi/2 - asin(x)`.
+inline double acos(double x) { return __cpplet_pi / 2.0 - asin(x); }
+inline float acos(float x) { return (float)acos((double)x); }
+inline long double acos(long double x) { return (long double)acos((double)x); }
+// `atan2(y, x)` per [c.math]/13: 4-quadrant arctangent.
+inline double atan2(double y, double x) {
+    if (x > 0.0) return atan(y / x);
+    if (x < 0.0) {
+        if (y >= 0.0) return atan(y / x) + __cpplet_pi;
+        return atan(y / x) - __cpplet_pi;
+    }
+    // x == 0
+    if (y > 0.0) return __cpplet_pi / 2.0;
+    if (y < 0.0) return -__cpplet_pi / 2.0;
+    return 0.0;
+}
+inline float atan2(float y, float x) { return (float)atan2((double)y, (double)x); }
+inline long double atan2(long double y, long double x) { return (long double)atan2((double)y, (double)x); }
 
 float sinh(float) { throw 0; }
 double sinh(double) { throw 0; }

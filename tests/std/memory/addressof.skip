@@ -1,0 +1,1 @@
+`std::addressof(x)` template fn lookup fails ("call target unresolved"). Direct `__builtin_addressof(x)` works. The template wrapper isn't being selected — possibly a name-lookup gap. Not yet narrowed to a numbered CB.

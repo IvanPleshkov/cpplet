@@ -1,0 +1,31 @@
+// `std::sin` / `std::cos` via Taylor on reduced range.
+
+#include <cmath>
+#include <numbers>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 0.000001;
+}
+
+int main() {
+    if (std::sin(0.0) != 0.0) return 1;
+    if (!approx(std::sin(std::numbers::pi), 0.0)) return 2;
+    if (!approx(std::sin(std::numbers::pi / 2.0), 1.0)) return 3;
+    if (!approx(std::sin(std::numbers::pi / 6.0), 0.5)) return 4;
+
+    if (!approx(std::cos(0.0), 1.0)) return 5;
+    if (!approx(std::cos(std::numbers::pi), -1.0)) return 6;
+    if (!approx(std::cos(std::numbers::pi / 2.0), 0.0)) return 7;
+    if (!approx(std::cos(std::numbers::pi / 3.0), 0.5)) return 8;
+
+    // sin^2 + cos^2 = 1
+    double s = std::sin(0.7);
+    double c = std::cos(0.7);
+    if (!approx(s * s + c * c, 1.0)) return 9;
+
+    // Negative arg.
+    if (!approx(std::sin(-1.0), -std::sin(1.0))) return 10;
+    return 0;
+}

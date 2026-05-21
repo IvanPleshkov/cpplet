@@ -1,0 +1,30 @@
+// `std::mismatch` (no-pred form): find the first position where two
+// ranges differ.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3, 4, 5};
+    int b[] = {1, 2, 3, 9, 5};
+    int* ab = a; int* ae = a + 5;
+    int* bb = b;
+
+    std::pair<int*, int*> m = std::mismatch(ab, ae, bb);
+    if (m.first != a + 3) return 1;
+    if (m.second != b + 3) return 2;
+
+    // Identical → mismatch returns the past-the-end pair.
+    int c[] = {1, 2, 3, 4, 5};
+    int* cb = c;
+    std::pair<int*, int*> m2 = std::mismatch(ab, ae, cb);
+    if (m2.first != ae) return 3;
+    if (m2.second != cb + 5) return 4;
+
+    // 4-arg form with both bounds.
+    int d[] = {1, 2};
+    int* db = d; int* de = d + 2;
+    std::pair<int*, int*> m3 = std::mismatch(ab, ae, db, de);
+    if (m3.first != a + 2) return 5;
+    if (m3.second != de) return 6;
+    return 0;
+}

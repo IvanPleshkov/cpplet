@@ -1,0 +1,19 @@
+// `std::swap_ranges` exchanges elements pairwise.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3, 4, 5};
+    int b[] = {10, 20, 30, 40, 50};
+    int* ab = a; int* ae = a + 5; int* bb = b;
+    int* end = std::swap_ranges(ab, ae, bb);
+    if (end != b + 5) return 1;
+
+    if (a[0] != 10) return 2;
+    if (a[2] != 30) return 3;
+    if (a[4] != 50) return 4;
+    if (b[0] != 1) return 5;
+    if (b[2] != 3) return 6;
+    if (b[4] != 5) return 7;
+    return 0;
+}

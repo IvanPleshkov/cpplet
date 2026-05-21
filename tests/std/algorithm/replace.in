@@ -1,0 +1,25 @@
+// `std::replace` / `replace_copy` substitute `old_value` with `new_value`.
+
+#include <algorithm>
+
+int main() {
+    int arr[] = {1, 2, 3, 2, 4, 2, 5};
+    int* ab = arr; int* ae = arr + 7;
+    std::replace(ab, ae, 2, 99);
+    if (arr[1] != 99) return 1;
+    if (arr[3] != 99) return 2;
+    if (arr[5] != 99) return 3;
+    if (arr[0] != 1) return 4;
+    if (arr[2] != 3) return 5;
+
+    int src[] = {1, 2, 3, 2, 4};
+    int dst[5] = {0, 0, 0, 0, 0};
+    int* sb = src; int* se = src + 5; int* db = dst;
+    int* end = std::replace_copy(sb, se, db, 2, 99);
+    if (end != dst + 5) return 6;
+    if (dst[0] != 1) return 7;
+    if (dst[1] != 99) return 8;
+    if (dst[2] != 3) return 9;
+    if (dst[3] != 99) return 10;
+    return 0;
+}

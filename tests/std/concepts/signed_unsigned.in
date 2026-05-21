@@ -1,0 +1,23 @@
+// `std::signed_integral` / `unsigned_integral` / `floating_point`.
+
+#include <concepts>
+
+template<class T> constexpr bool si() { return std::signed_integral<T>; }
+template<class T> constexpr bool ui() { return std::unsigned_integral<T>; }
+template<class T> constexpr bool fp() { return std::floating_point<T>; }
+
+int main() {
+    if (!si<int>()) return 1;
+    if (!si<long long>()) return 2;
+    if (si<unsigned int>()) return 3;
+    if (si<float>()) return 4;
+
+    if (!ui<unsigned int>()) return 5;
+    if (!ui<unsigned long long>()) return 6;
+    if (ui<int>()) return 7;
+
+    if (!fp<float>()) return 8;
+    if (!fp<double>()) return 9;
+    if (fp<int>()) return 10;
+    return 0;
+}

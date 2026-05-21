@@ -1,0 +1,32 @@
+// `std::numeric_limits<T>::min`/`max`/`digits`/`is_signed` for `int`.
+
+#include <limits>
+
+int main() {
+    if (!std::numeric_limits<int>::is_specialized) return 1;
+    if (!std::numeric_limits<int>::is_integer) return 2;
+    if (!std::numeric_limits<int>::is_signed) return 3;
+    if (std::numeric_limits<int>::digits != 31) return 4;
+    if (std::numeric_limits<int>::radix != 2) return 5;
+    if (!std::numeric_limits<int>::is_exact) return 6;
+    if (!std::numeric_limits<int>::is_bounded) return 7;
+    if (std::numeric_limits<int>::epsilon() != 0) return 8;
+
+    // min and max are well-defined extrema (signed int).
+    int mn = std::numeric_limits<int>::min();
+    int mx = std::numeric_limits<int>::max();
+    if (mn >= 0) return 9;
+    if (mx <= 0) return 10;
+    // min() == lowest() for integers.
+    if (std::numeric_limits<int>::lowest() != mn) return 11;
+
+    // short/long digits.
+    if (std::numeric_limits<short>::digits != 15) return 12;
+    if (std::numeric_limits<long long>::digits != 63) return 13;
+
+    // bool is a 1-bit unsigned integer.
+    if (std::numeric_limits<bool>::digits != 1) return 14;
+    if (std::numeric_limits<bool>::min() != false) return 15;
+    if (std::numeric_limits<bool>::max() != true) return 16;
+    return 0;
+}

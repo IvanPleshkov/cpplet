@@ -1,0 +1,25 @@
+// `std::copy_backward` copies in reverse — useful for overlapping
+// ranges when shifting right.
+
+#include <algorithm>
+
+int main() {
+    int a[5] = {1, 2, 3, 4, 5};
+    int dst[5] = {0, 0, 0, 0, 0};
+    int* ab = a; int* ae = a + 5;
+    int* de = dst + 5;
+    int* r = std::copy_backward(ab, ae, de);
+    if (r != dst) return 1;
+    if (dst[0] != 1) return 2;
+    if (dst[4] != 5) return 3;
+
+    // Shift array right by 1 (overlapping).
+    int s[6] = {1, 2, 3, 4, 5, 0};
+    int* sb = s; int* sm = s + 5; int* send = s + 6;
+    std::copy_backward(sb, sm, send);
+    if (s[0] != 1) return 4;  // unchanged
+    if (s[1] != 1) return 5;
+    if (s[2] != 2) return 6;
+    if (s[5] != 5) return 7;
+    return 0;
+}

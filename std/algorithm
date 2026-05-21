@@ -100,13 +100,43 @@ template<class InputIt, class UnaryPredicate> constexpr InputIt find_if_not(Inpu
     return last;
 }
 // https://en.cppreference.com/w/cpp/algorithm/find_end
-template<class ForwardIt1, class ForwardIt2> constexpr ForwardIt1 find_end(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2) { throw 0; }
+// Locate the LAST occurrence of [s_first, s_last) in [first, last).
+template<class ForwardIt1, class ForwardIt2> constexpr ForwardIt1 find_end(ForwardIt1 first, ForwardIt1 last, ForwardIt2 s_first, ForwardIt2 s_last) {
+    if (s_first == s_last) return last;
+    ForwardIt1 result = last;
+    while (true) {
+        ForwardIt1 hit = search(first, last, s_first, s_last);
+        if (hit == last) return result;
+        result = hit;
+        first = hit;
+        ++first;
+    }
+}
 template<class ForwardIt1, class ForwardIt2, class BinaryPred> constexpr ForwardIt1 find_end(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2, BinaryPred) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/find_first_of
-template<class InputIt, class ForwardIt> constexpr InputIt find_first_of(InputIt, InputIt, ForwardIt, ForwardIt) { throw 0; }
+// Locate the first element in [first, last) that equals any element in [s_first, s_last).
+template<class InputIt, class ForwardIt> constexpr InputIt find_first_of(InputIt first, InputIt last, ForwardIt s_first, ForwardIt s_last) {
+    while (first != last) {
+        for (ForwardIt s_it = s_first; s_it != s_last; ++s_it) {
+            if (*first == *s_it) return first;
+        }
+        ++first;
+    }
+    return last;
+}
 template<class InputIt, class ForwardIt, class BinaryPred> constexpr InputIt find_first_of(InputIt, InputIt, ForwardIt, ForwardIt, BinaryPred) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/adjacent_find
-template<class ForwardIt> constexpr ForwardIt adjacent_find(ForwardIt, ForwardIt) { throw 0; }
+template<class ForwardIt> constexpr ForwardIt adjacent_find(ForwardIt first, ForwardIt last) {
+    if (first == last) return last;
+    ForwardIt next = first;
+    ++next;
+    while (next != last) {
+        if (*first == *next) return first;
+        first = next;
+        ++next;
+    }
+    return last;
+}
 template<class ForwardIt, class BinaryPredicate> constexpr ForwardIt adjacent_find(ForwardIt, ForwardIt, BinaryPredicate) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/count
 template<class InputIt, class T> constexpr typename iterator_traits<InputIt>::difference_type count(InputIt first, InputIt last, const T& value) {
@@ -126,9 +156,21 @@ template<class InputIt, class UnaryPredicate> constexpr typename iterator_traits
     return n;
 }
 // https://en.cppreference.com/w/cpp/algorithm/mismatch
-template<class InputIt1, class InputIt2> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1, InputIt1, InputIt2) { throw 0; }
+template<class InputIt1, class InputIt2> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1 first1, InputIt1 last1, InputIt2 first2) {
+    while (first1 != last1 && *first1 == *first2) {
+        ++first1;
+        ++first2;
+    }
+    return pair<InputIt1, InputIt2>(first1, first2);
+}
 template<class InputIt1, class InputIt2, class BinaryPredicate> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1, InputIt1, InputIt2, BinaryPredicate) { throw 0; }
-template<class InputIt1, class InputIt2> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+template<class InputIt1, class InputIt2> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
+    while (first1 != last1 && first2 != last2 && *first1 == *first2) {
+        ++first1;
+        ++first2;
+    }
+    return pair<InputIt1, InputIt2>(first1, first2);
+}
 template<class InputIt1, class InputIt2, class BinaryPredicate> constexpr pair<InputIt1, InputIt2> mismatch(InputIt1, InputIt1, InputIt2, InputIt2, BinaryPredicate) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/equal
 template<class InputIt1, class InputIt2> constexpr bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2) {
@@ -164,11 +206,43 @@ template<class InputIt1, class InputIt2, class BinaryPredicate> constexpr bool e
     return first1 == last1 && first2 == last2;
 }
 // https://en.cppreference.com/w/cpp/algorithm/search
-template<class ForwardIt1, class ForwardIt2> constexpr ForwardIt1 search(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2) { throw 0; }
+// O(n*m) naive search.
+template<class ForwardIt1, class ForwardIt2> constexpr ForwardIt1 search(ForwardIt1 first, ForwardIt1 last, ForwardIt2 s_first, ForwardIt2 s_last) {
+    while (true) {
+        ForwardIt1 it = first;
+        ForwardIt2 s_it = s_first;
+        while (true) {
+            if (s_it == s_last) return first;
+            if (it == last) return last;
+            if (!(*it == *s_it)) break;
+            ++it;
+            ++s_it;
+        }
+        ++first;
+    }
+}
 template<class ForwardIt1, class ForwardIt2, class BinaryPredicate> constexpr ForwardIt1 search(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2, BinaryPredicate) { throw 0; }
 template<class ForwardIt, class Searcher> constexpr ForwardIt search(ForwardIt, ForwardIt, const Searcher&) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/search_n
-template<class ForwardIt, class Size, class T> constexpr ForwardIt search_n(ForwardIt, ForwardIt, Size, const T&) { throw 0; }
+// Locates a sub-sequence of `count` consecutive elements equal to `value`.
+template<class ForwardIt, class Size, class T> constexpr ForwardIt search_n(ForwardIt first, ForwardIt last, Size count, const T& value) {
+    if (count <= 0) return first;
+    while (first != last) {
+        if (*first == value) {
+            ForwardIt it = first;
+            Size n = 0;
+            while (it != last && *it == value) {
+                ++it;
+                ++n;
+                if (n == count) return first;
+            }
+            first = it;
+        } else {
+            ++first;
+        }
+    }
+    return last;
+}
 template<class ForwardIt, class Size, class T, class BinaryPredicate> constexpr ForwardIt search_n(ForwardIt, ForwardIt, Size, const T&, BinaryPredicate) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/algorithm/for_each
@@ -217,11 +291,37 @@ template<class InputIt, class OutputIt, class UnaryPredicate> constexpr OutputIt
     return d_first;
 }
 // https://en.cppreference.com/w/cpp/algorithm/copy_backward
-template<class BidirIt1, class BidirIt2> constexpr BidirIt2 copy_backward(BidirIt1, BidirIt1, BidirIt2) { throw 0; }
+// Copy elements in reverse, writing the last input to `d_last - 1`,
+// next-to-last to `d_last - 2`, and so on. Returns the new past-the-
+// beginning iterator (`d_last - (last - first)`).
+template<class BidirIt1, class BidirIt2> constexpr BidirIt2 copy_backward(BidirIt1 first, BidirIt1 last, BidirIt2 d_last) {
+    while (first != last) {
+        --last;
+        --d_last;
+        *d_last = *last;
+    }
+    return d_last;
+}
 // https://en.cppreference.com/w/cpp/algorithm/move
-template<class InputIt, class OutputIt> constexpr OutputIt move(InputIt, InputIt, OutputIt) { throw 0; }
+// Moves elements via `std::move` (xvalue cast) — for trivial types
+// equivalent to `copy`.
+template<class InputIt, class OutputIt> constexpr OutputIt move(InputIt first, InputIt last, OutputIt d_first) {
+    while (first != last) {
+        *d_first = static_cast<typename iterator_traits<InputIt>::value_type&&>(*first);
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/move_backward
-template<class BidirIt1, class BidirIt2> constexpr BidirIt2 move_backward(BidirIt1, BidirIt1, BidirIt2) { throw 0; }
+template<class BidirIt1, class BidirIt2> constexpr BidirIt2 move_backward(BidirIt1 first, BidirIt1 last, BidirIt2 d_last) {
+    while (first != last) {
+        --last;
+        --d_last;
+        *d_last = static_cast<typename iterator_traits<BidirIt1>::value_type&&>(*last);
+    }
+    return d_last;
+}
 // https://en.cppreference.com/w/cpp/algorithm/fill
 template<class ForwardIt, class T> constexpr void fill(ForwardIt first, ForwardIt last, const T& value) {
     while (first != last) {
@@ -252,25 +352,120 @@ template<class OutputIt, class Size, class Generator> constexpr OutputIt generat
     return first;
 }
 // https://en.cppreference.com/w/cpp/algorithm/transform
-template<class InputIt, class OutputIt, class UnaryOperation> constexpr OutputIt transform(InputIt, InputIt, OutputIt, UnaryOperation) { throw 0; }
-template<class InputIt1, class InputIt2, class OutputIt, class BinaryOperation> constexpr OutputIt transform(InputIt1, InputIt1, InputIt2, OutputIt, BinaryOperation) { throw 0; }
+template<class InputIt, class OutputIt, class UnaryOperation>
+constexpr OutputIt transform(InputIt first, InputIt last, OutputIt d_first, UnaryOperation op) {
+    while (first != last) {
+        *d_first = op(*first);
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
+template<class InputIt1, class InputIt2, class OutputIt, class BinaryOperation>
+constexpr OutputIt transform(InputIt1 first1, InputIt1 last1, InputIt2 first2, OutputIt d_first, BinaryOperation op) {
+    while (first1 != last1) {
+        *d_first = op(*first1, *first2);
+        ++first1;
+        ++first2;
+        ++d_first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/replace
-template<class ForwardIt, class T> constexpr void replace(ForwardIt, ForwardIt, const T&, const T&) { throw 0; }
-template<class ForwardIt, class UnaryPredicate, class T> constexpr void replace_if(ForwardIt, ForwardIt, UnaryPredicate, const T&) { throw 0; }
-template<class InputIt, class OutputIt, class T> constexpr OutputIt replace_copy(InputIt, InputIt, OutputIt, const T&, const T&) { throw 0; }
-template<class InputIt, class OutputIt, class UnaryPredicate, class T> constexpr OutputIt replace_copy_if(InputIt, InputIt, OutputIt, UnaryPredicate, const T&) { throw 0; }
+template<class ForwardIt, class T> constexpr void replace(ForwardIt first, ForwardIt last, const T& old_value, const T& new_value) {
+    while (first != last) {
+        if (*first == old_value) *first = new_value;
+        ++first;
+    }
+}
+template<class ForwardIt, class UnaryPredicate, class T>
+constexpr void replace_if(ForwardIt first, ForwardIt last, UnaryPredicate p, const T& new_value) {
+    while (first != last) {
+        if (p(*first)) *first = new_value;
+        ++first;
+    }
+}
+template<class InputIt, class OutputIt, class T> constexpr OutputIt replace_copy(InputIt first, InputIt last, OutputIt d_first, const T& old_value, const T& new_value) {
+    while (first != last) {
+        *d_first = (*first == old_value) ? new_value : *first;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
+template<class InputIt, class OutputIt, class UnaryPredicate, class T>
+constexpr OutputIt replace_copy_if(InputIt first, InputIt last, OutputIt d_first, UnaryPredicate p, const T& new_value) {
+    while (first != last) {
+        *d_first = p(*first) ? new_value : *first;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/remove
-template<class ForwardIt, class T> constexpr ForwardIt remove(ForwardIt, ForwardIt, const T&) { throw 0; }
-template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt remove_if(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
-template<class InputIt, class OutputIt, class T> constexpr OutputIt remove_copy(InputIt, InputIt, OutputIt, const T&) { throw 0; }
-template<class InputIt, class OutputIt, class UnaryPredicate> constexpr OutputIt remove_copy_if(InputIt, InputIt, OutputIt, UnaryPredicate) { throw 0; }
+// Erase-by-shift: write surviving elements forward, return the new
+// past-the-end iterator.
+template<class ForwardIt, class T> constexpr ForwardIt remove(ForwardIt first, ForwardIt last, const T& value) {
+    ForwardIt write = first;
+    while (first != last) {
+        if (!(*first == value)) {
+            *write = *first;
+            ++write;
+        }
+        ++first;
+    }
+    return write;
+}
+template<class ForwardIt, class UnaryPredicate>
+constexpr ForwardIt remove_if(ForwardIt first, ForwardIt last, UnaryPredicate p) {
+    ForwardIt write = first;
+    while (first != last) {
+        if (!p(*first)) {
+            *write = *first;
+            ++write;
+        }
+        ++first;
+    }
+    return write;
+}
+template<class InputIt, class OutputIt, class T> constexpr OutputIt remove_copy(InputIt first, InputIt last, OutputIt d_first, const T& value) {
+    while (first != last) {
+        if (!(*first == value)) {
+            *d_first = *first;
+            ++d_first;
+        }
+        ++first;
+    }
+    return d_first;
+}
+template<class InputIt, class OutputIt, class UnaryPredicate>
+constexpr OutputIt remove_copy_if(InputIt first, InputIt last, OutputIt d_first, UnaryPredicate p) {
+    while (first != last) {
+        if (!p(*first)) {
+            *d_first = *first;
+            ++d_first;
+        }
+        ++first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/iter_swap
 template<class ForwardIt1, class ForwardIt2>
 constexpr void iter_swap(ForwardIt1 a, ForwardIt2 b) { auto t = *a; *a = *b; *b = t; }
 
 // https://en.cppreference.com/w/cpp/algorithm/swap_ranges
 template<class ForwardIt1, class ForwardIt2>
-constexpr ForwardIt2 swap_ranges(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2) { throw 0; }
+constexpr ForwardIt2 swap_ranges(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2) {
+    while (first1 != last1) {
+        // Inline swap to avoid the CB-59 `static_cast<T&&>` assign path.
+        auto tmp = *first1;
+        *first1 = *first2;
+        *first2 = tmp;
+        ++first1;
+        ++first2;
+    }
+    return first2;
+}
 
 // https://en.cppreference.com/w/cpp/algorithm/lexicographical_compare_three_way
 template<class InputIt1, class InputIt2>
@@ -283,9 +478,56 @@ template<class InputIt, class RandomIt>
 constexpr RandomIt partial_sort_copy(InputIt, InputIt, RandomIt, RandomIt) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/algorithm/unique
-template<class ForwardIt> constexpr ForwardIt unique(ForwardIt, ForwardIt) { throw 0; }
-template<class ForwardIt, class BinaryPredicate> constexpr ForwardIt unique(ForwardIt, ForwardIt, BinaryPredicate) { throw 0; }
-template<class InputIt, class OutputIt> constexpr OutputIt unique_copy(InputIt, InputIt, OutputIt) { throw 0; }
+// Collapse consecutive equal elements: keep the first of each run.
+template<class ForwardIt>
+constexpr ForwardIt unique(ForwardIt first, ForwardIt last) {
+    if (first == last) return last;
+    ForwardIt write = first;
+    ForwardIt read = first;
+    ++read;
+    while (read != last) {
+        if (!(*write == *read)) {
+            ++write;
+            *write = *read;
+        }
+        ++read;
+    }
+    ++write;
+    return write;
+}
+template<class ForwardIt, class BinaryPredicate>
+constexpr ForwardIt unique(ForwardIt first, ForwardIt last, BinaryPredicate eq) {
+    if (first == last) return last;
+    ForwardIt write = first;
+    ForwardIt read = first;
+    ++read;
+    while (read != last) {
+        if (!eq(*write, *read)) {
+            ++write;
+            *write = *read;
+        }
+        ++read;
+    }
+    ++write;
+    return write;
+}
+template<class InputIt, class OutputIt>
+constexpr OutputIt unique_copy(InputIt first, InputIt last, OutputIt d_first) {
+    if (first == last) return d_first;
+    auto prev = *first;
+    *d_first = prev;
+    ++d_first;
+    ++first;
+    while (first != last) {
+        if (!(prev == *first)) {
+            prev = *first;
+            *d_first = prev;
+            ++d_first;
+        }
+        ++first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/reverse
 template<class BidirIt> constexpr void reverse(BidirIt first, BidirIt last) {
     while (first != last) {
@@ -297,7 +539,15 @@ template<class BidirIt> constexpr void reverse(BidirIt first, BidirIt last) {
         ++first;
     }
 }
-template<class BidirIt, class OutputIt> constexpr OutputIt reverse_copy(BidirIt, BidirIt, OutputIt) { throw 0; }
+template<class BidirIt, class OutputIt>
+constexpr OutputIt reverse_copy(BidirIt first, BidirIt last, OutputIt d_first) {
+    while (first != last) {
+        --last;
+        *d_first = *last;
+        ++d_first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/rotate
 template<class ForwardIt> constexpr ForwardIt rotate(ForwardIt, ForwardIt, ForwardIt) { throw 0; }
 template<class ForwardIt, class OutputIt> constexpr OutputIt rotate_copy(ForwardIt, ForwardIt, ForwardIt, OutputIt) { throw 0; }
@@ -309,19 +559,116 @@ template<class RandomIt, class URBG> void shuffle(RandomIt, RandomIt, URBG&&) { 
 template<class PopulationIt, class SampleIt, class Distance, class URBG> SampleIt sample(PopulationIt, PopulationIt, SampleIt, Distance, URBG&&) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/algorithm/is_partitioned
-template<class InputIt, class UnaryPredicate> constexpr bool is_partitioned(InputIt, InputIt, UnaryPredicate) { throw 0; }
+template<class InputIt, class UnaryPredicate>
+constexpr bool is_partitioned(InputIt first, InputIt last, UnaryPredicate p) {
+    while (first != last && p(*first)) ++first;
+    while (first != last) {
+        if (p(*first)) return false;
+        ++first;
+    }
+    return true;
+}
 // https://en.cppreference.com/w/cpp/algorithm/partition
-template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt partition(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
-template<class InputIt, class OutputIt1, class OutputIt2, class UnaryPredicate> constexpr pair<OutputIt1, OutputIt2> partition_copy(InputIt, InputIt, OutputIt1, OutputIt2, UnaryPredicate) { throw 0; }
+// Simple in-place partition: walk, and when we see a "false" element,
+// scan forward for a "true" and swap. Not stable.
+template<class ForwardIt, class UnaryPredicate>
+constexpr ForwardIt partition(ForwardIt first, ForwardIt last, UnaryPredicate p) {
+    while (true) {
+        while (first != last && p(*first)) ++first;
+        if (first == last) return first;
+        ForwardIt scan = first;
+        ++scan;
+        while (scan != last && !p(*scan)) ++scan;
+        if (scan == last) return first;
+        auto tmp = *first; *first = *scan; *scan = tmp;
+        ++first;
+    }
+}
+template<class InputIt, class OutputIt1, class OutputIt2, class UnaryPredicate>
+constexpr pair<OutputIt1, OutputIt2> partition_copy(InputIt first, InputIt last, OutputIt1 d_true, OutputIt2 d_false, UnaryPredicate p) {
+    while (first != last) {
+        if (p(*first)) { *d_true = *first; ++d_true; }
+        else { *d_false = *first; ++d_false; }
+        ++first;
+    }
+    return pair<OutputIt1, OutputIt2>{d_true, d_false};
+}
 template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt stable_partition(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
-template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt partition_point(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
+// partition_point: assume range is partitioned by p; find first element where p is false.
+template<class ForwardIt, class UnaryPredicate>
+constexpr ForwardIt partition_point(ForwardIt first, ForwardIt last, UnaryPredicate p) {
+    while (first != last && p(*first)) ++first;
+    return first;
+}
 
 // https://en.cppreference.com/w/cpp/algorithm/sort
-template<class RandomIt> constexpr void sort(RandomIt, RandomIt) { throw 0; }
-template<class RandomIt, class Compare> constexpr void sort(RandomIt, RandomIt, Compare) { throw 0; }
+// Selection sort — O(n^2) but correct. No codegen optimization rule.
+template<class RandomIt>
+constexpr void sort(RandomIt first, RandomIt last) {
+    for (RandomIt i = first; i != last; ++i) {
+        RandomIt min_it = i;
+        RandomIt j = i;
+        ++j;
+        while (j != last) {
+            if (*j < *min_it) min_it = j;
+            ++j;
+        }
+        if (min_it != i) {
+            auto tmp = *i; *i = *min_it; *min_it = tmp;
+        }
+    }
+}
+template<class RandomIt, class Compare>
+constexpr void sort(RandomIt first, RandomIt last, Compare comp) {
+    for (RandomIt i = first; i != last; ++i) {
+        RandomIt min_it = i;
+        RandomIt j = i;
+        ++j;
+        while (j != last) {
+            if (comp(*j, *min_it)) min_it = j;
+            ++j;
+        }
+        if (min_it != i) {
+            auto tmp = *i; *i = *min_it; *min_it = tmp;
+        }
+    }
+}
 // https://en.cppreference.com/w/cpp/algorithm/stable_sort
-template<class RandomIt> constexpr void stable_sort(RandomIt, RandomIt) { throw 0; }
-template<class RandomIt, class Compare> constexpr void stable_sort(RandomIt, RandomIt, Compare) { throw 0; }
+// Insertion sort is naturally stable.
+template<class RandomIt>
+constexpr void stable_sort(RandomIt first, RandomIt last) {
+    if (first == last) return;
+    RandomIt i = first;
+    ++i;
+    while (i != last) {
+        RandomIt j = i;
+        while (j != first) {
+            RandomIt prev = j;
+            --prev;
+            if (!(*j < *prev)) break;
+            auto tmp = *j; *j = *prev; *prev = tmp;
+            j = prev;
+        }
+        ++i;
+    }
+}
+template<class RandomIt, class Compare>
+constexpr void stable_sort(RandomIt first, RandomIt last, Compare comp) {
+    if (first == last) return;
+    RandomIt i = first;
+    ++i;
+    while (i != last) {
+        RandomIt j = i;
+        while (j != first) {
+            RandomIt prev = j;
+            --prev;
+            if (!comp(*j, *prev)) break;
+            auto tmp = *j; *j = *prev; *prev = tmp;
+            j = prev;
+        }
+        ++i;
+    }
+}
 template<class RandomIt> constexpr void partial_sort(RandomIt, RandomIt, RandomIt) { throw 0; }
 template<class RandomIt, class Compare> constexpr void partial_sort(RandomIt, RandomIt, RandomIt, Compare) { throw 0; }
 template<class InputIt, class RandomIt> constexpr RandomIt partial_sort_copy(InputIt, InputIt, RandomIt, RandomIt) { throw 0; }
@@ -354,21 +701,83 @@ template<class RandomIt> constexpr void nth_element(RandomIt, RandomIt, RandomIt
 template<class RandomIt, class Compare> constexpr void nth_element(RandomIt, RandomIt, RandomIt, Compare) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/algorithm/lower_bound
-template<class ForwardIt, class T> constexpr ForwardIt lower_bound(ForwardIt, ForwardIt, const T&) { throw 0; }
-template<class ForwardIt, class T, class Compare> constexpr ForwardIt lower_bound(ForwardIt, ForwardIt, const T&, Compare) { throw 0; }
+// Linear scan — sufficient for correctness; no codegen optimization rule.
+template<class ForwardIt, class T>
+constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value) {
+    while (first != last && *first < value) ++first;
+    return first;
+}
+template<class ForwardIt, class T, class Compare>
+constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
+    while (first != last && comp(*first, value)) ++first;
+    return first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/upper_bound
-template<class ForwardIt, class T> constexpr ForwardIt upper_bound(ForwardIt, ForwardIt, const T&) { throw 0; }
-template<class ForwardIt, class T, class Compare> constexpr ForwardIt upper_bound(ForwardIt, ForwardIt, const T&, Compare) { throw 0; }
+template<class ForwardIt, class T>
+constexpr ForwardIt upper_bound(ForwardIt first, ForwardIt last, const T& value) {
+    while (first != last && !(value < *first)) ++first;
+    return first;
+}
+template<class ForwardIt, class T, class Compare>
+constexpr ForwardIt upper_bound(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
+    while (first != last && !comp(value, *first)) ++first;
+    return first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/equal_range
-template<class ForwardIt, class T> constexpr pair<ForwardIt, ForwardIt> equal_range(ForwardIt, ForwardIt, const T&) { throw 0; }
-template<class ForwardIt, class T, class Compare> constexpr pair<ForwardIt, ForwardIt> equal_range(ForwardIt, ForwardIt, const T&, Compare) { throw 0; }
+template<class ForwardIt, class T>
+constexpr pair<ForwardIt, ForwardIt> equal_range(ForwardIt first, ForwardIt last, const T& value) {
+    return pair<ForwardIt, ForwardIt>{lower_bound(first, last, value), upper_bound(first, last, value)};
+}
+template<class ForwardIt, class T, class Compare>
+constexpr pair<ForwardIt, ForwardIt> equal_range(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
+    return pair<ForwardIt, ForwardIt>{lower_bound(first, last, value, comp), upper_bound(first, last, value, comp)};
+}
 // https://en.cppreference.com/w/cpp/algorithm/binary_search
-template<class ForwardIt, class T> constexpr bool binary_search(ForwardIt, ForwardIt, const T&) { throw 0; }
-template<class ForwardIt, class T, class Compare> constexpr bool binary_search(ForwardIt, ForwardIt, const T&, Compare) { throw 0; }
+template<class ForwardIt, class T>
+constexpr bool binary_search(ForwardIt first, ForwardIt last, const T& value) {
+    ForwardIt it = lower_bound(first, last, value);
+    return it != last && !(value < *it);
+}
+template<class ForwardIt, class T, class Compare>
+constexpr bool binary_search(ForwardIt first, ForwardIt last, const T& value, Compare comp) {
+    ForwardIt it = lower_bound(first, last, value, comp);
+    return it != last && !comp(value, *it);
+}
 
 // https://en.cppreference.com/w/cpp/algorithm/merge
-template<class InputIt1, class InputIt2, class OutputIt> constexpr OutputIt merge(InputIt1, InputIt1, InputIt2, InputIt2, OutputIt) { throw 0; }
-template<class InputIt1, class InputIt2, class OutputIt, class Compare> constexpr OutputIt merge(InputIt1, InputIt1, InputIt2, InputIt2, OutputIt, Compare) { throw 0; }
+// Stable merge of two sorted ranges into d_first.
+template<class InputIt1, class InputIt2, class OutputIt>
+constexpr OutputIt merge(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, OutputIt d_first) {
+    while (first1 != last1 && first2 != last2) {
+        if (*first2 < *first1) {
+            *d_first = *first2;
+            ++first2;
+        } else {
+            *d_first = *first1;
+            ++first1;
+        }
+        ++d_first;
+    }
+    while (first1 != last1) { *d_first = *first1; ++first1; ++d_first; }
+    while (first2 != last2) { *d_first = *first2; ++first2; ++d_first; }
+    return d_first;
+}
+template<class InputIt1, class InputIt2, class OutputIt, class Compare>
+constexpr OutputIt merge(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, OutputIt d_first, Compare comp) {
+    while (first1 != last1 && first2 != last2) {
+        if (comp(*first2, *first1)) {
+            *d_first = *first2;
+            ++first2;
+        } else {
+            *d_first = *first1;
+            ++first1;
+        }
+        ++d_first;
+    }
+    while (first1 != last1) { *d_first = *first1; ++first1; ++d_first; }
+    while (first2 != last2) { *d_first = *first2; ++first2; ++d_first; }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/inplace_merge
 template<class BidirIt> constexpr void inplace_merge(BidirIt, BidirIt, BidirIt) { throw 0; }
 template<class BidirIt, class Compare> constexpr void inplace_merge(BidirIt, BidirIt, BidirIt, Compare) { throw 0; }
@@ -455,8 +864,31 @@ template<class ForwardIt, class Compare> constexpr ForwardIt max_element(Forward
     }
     return largest;
 }
-template<class ForwardIt> constexpr pair<ForwardIt, ForwardIt> minmax_element(ForwardIt, ForwardIt) { throw 0; }
-template<class ForwardIt, class Compare> constexpr pair<ForwardIt, ForwardIt> minmax_element(ForwardIt, ForwardIt, Compare) { throw 0; }
+// Spec: min is the *first* minimum, max is the *last* maximum.
+template<class ForwardIt>
+constexpr pair<ForwardIt, ForwardIt> minmax_element(ForwardIt first, ForwardIt last) {
+    pair<ForwardIt, ForwardIt> r{first, first};
+    if (first == last) return r;
+    ++first;
+    while (first != last) {
+        if (*first < *r.first) r.first = first;
+        if (!(*first < *r.second)) r.second = first;
+        ++first;
+    }
+    return r;
+}
+template<class ForwardIt, class Compare>
+constexpr pair<ForwardIt, ForwardIt> minmax_element(ForwardIt first, ForwardIt last, Compare comp) {
+    pair<ForwardIt, ForwardIt> r{first, first};
+    if (first == last) return r;
+    ++first;
+    while (first != last) {
+        if (comp(*first, *r.first)) r.first = first;
+        if (!comp(*first, *r.second)) r.second = first;
+        ++first;
+    }
+    return r;
+}
 template<class T, class Compare> constexpr T min(initializer_list<T>, Compare) { throw 0; }
 template<class T, class Compare> constexpr T max(initializer_list<T>, Compare) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/clamp

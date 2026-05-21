@@ -1,0 +1,27 @@
+// `std::transform_reduce`: combine a binary op with element pairs via init.
+
+#include <numeric>
+
+struct Mul { int operator()(int a, int b) const { return a * b; } };
+struct Add { int operator()(int a, int b) const { return a + b; } };
+struct Square { int operator()(int x) const { return x * x; } };
+
+int main() {
+    int a[] = {1, 2, 3, 4};
+    int b[] = {5, 6, 7, 8};
+    // Default: inner product (init + sum of a[i]*b[i]).
+    int r = std::transform_reduce(a, a + 4, b, 0);
+    if (r != 70) return 1;  // 5+12+21+32 = 70
+
+    // Custom binary ops: sum of (a[i] + b[i]).
+    Add add;
+    int r2 = std::transform_reduce(a, a + 4, b, 0, add, add);
+    if (r2 != 36) return 2;  // (1+5)+(2+6)+(3+7)+(4+8)=36
+
+    // Unary form: init + sum of unary_op(a[i]).
+    Square sq;
+    Add add2;
+    int r3 = std::transform_reduce(a, a + 4, 0, add2, sq);
+    if (r3 != 30) return 3;  // 1+4+9+16=30
+    return 0;
+}

@@ -989,21 +989,25 @@ bool deduce_pattern(const Node& pattern,
                                arg_is_lvalue);
     }
 
-    // `const T` — strip const from both sides.
+    // `const T` / `volatile T` — strip the matching qualifier from
+    // both sides. Symmetric on Const and Volatile so partial specs
+    // like `remove_volatile<volatile T>` match against `volatile int`
+    // the same way `remove_const<const T>` matches against `const int`.
     if (pattern.kind == NodeKind::QualifiedType
-        && pattern.keyword_id == KeywordId::Const) {
+        && (pattern.keyword_id == KeywordId::Const
+            || pattern.keyword_id == KeywordId::Volatile)) {
         if (pattern.children.empty()) return false;
         if (arg.kind == NodeKind::QualifiedType
-            && arg.keyword_id == KeywordId::Const
+            && arg.keyword_id == pattern.keyword_id
             && !arg.children.empty()) {
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
                                    /*arg_is_lvalue=*/false, strict_partial_spec);
         }
-        // Partial-spec mode: `const T` pattern requires the arg to be
-        // top-level `const` too. Without this, `is_const<int>` would
-        // match a `<const T>` partial spec via pattern.children[0]
-        // deducing T=int.
+        // Partial-spec mode: a `const T` / `volatile T` pattern
+        // requires the arg to be top-level qualified the same way.
+        // Without this, `is_const<int>` would match a `<const T>`
+        // partial spec via pattern.children[0] deducing T=int.
         if (strict_partial_spec) return false;
         return deduce_pattern(*pattern.children[0], arg,
                                type_param_names, mapping, owned_storage);

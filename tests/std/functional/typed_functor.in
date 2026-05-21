@@ -1,0 +1,36 @@
+// `std::less<T>` / `std::greater<T>` / `std::equal_to<T>` functors
+// — typed (non-transparent) form, used by sort/find_if-like algorithms.
+
+#include <functional>
+
+int main() {
+    std::less<int> lt;
+    if (!lt(1, 2)) return 1;
+    if (lt(2, 2)) return 2;
+    if (lt(3, 2)) return 3;
+
+    std::greater<int> gt;
+    if (!gt(3, 2)) return 4;
+    if (gt(2, 2)) return 5;
+
+    std::equal_to<int> eq;
+    if (!eq(2, 2)) return 6;
+    if (eq(1, 2)) return 7;
+
+    std::plus<int> plus_op;
+    if (plus_op(2, 3) != 5) return 8;
+
+    std::multiplies<int> mul_op;
+    if (mul_op(4, 5) != 20) return 9;
+
+    std::negate<int> neg_op;
+    if (neg_op(7) != -7) return 10;
+
+    std::modulus<int> mod_op;
+    if (mod_op(10, 3) != 1) return 11;
+
+    std::logical_not<bool> ln;
+    if (ln(false) != true) return 12;
+    if (ln(true) != false) return 13;
+    return 0;
+}

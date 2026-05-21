@@ -1,0 +1,28 @@
+// `std::bitset<N>(unsigned long long val)` initialises from an
+// integer; bits beyond N are masked.
+
+#include <bitset>
+
+int main() {
+    std::bitset<8> b(0xAB);  // 10101011
+    if (b.to_ullong() != 0xAB) return 1;
+    if (!b.test(0)) return 2;
+    if (!b.test(1)) return 3;
+    if (b.test(2)) return 4;
+    if (!b.test(3)) return 5;
+    if (b.test(4)) return 6;
+    if (!b.test(5)) return 7;
+    if (b.test(6)) return 8;
+    if (!b.test(7)) return 9;
+
+    // Bits beyond N (= 8) get masked.
+    std::bitset<4> small(0xFF);
+    if (small.to_ullong() != 0x0F) return 10;
+
+    std::bitset<16> wide(0x1234);
+    if (wide.to_ullong() != 0x1234) return 11;
+
+    std::bitset<8> zero(0);
+    if (zero.count() != 0) return 12;
+    return 0;
+}

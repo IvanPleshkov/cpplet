@@ -1,0 +1,20 @@
+// `std::execution` policy tags + `is_execution_policy` trait.
+
+#include <execution>
+#include <type_traits>
+
+int main() {
+    if (!std::is_execution_policy<std::execution::sequenced_policy>::value) return 1;
+    if (!std::is_execution_policy<std::execution::parallel_policy>::value) return 2;
+    if (!std::is_execution_policy<std::execution::parallel_unsequenced_policy>::value) return 3;
+    if (!std::is_execution_policy<std::execution::unsequenced_policy>::value) return 4;
+
+    // Non-policy types fail the trait.
+    if (std::is_execution_policy<int>::value) return 5;
+    if (std::is_execution_policy<void>::value) return 6;
+
+    // `_v` shortcut variants.
+    if (!std::is_execution_policy_v<std::execution::sequenced_policy>) return 7;
+    if (std::is_execution_policy_v<double>) return 8;
+    return 0;
+}

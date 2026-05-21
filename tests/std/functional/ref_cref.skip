@@ -1,0 +1,1 @@
+CB-? — `std::ref(x)` constructs `reference_wrapper` whose `__builtin_addressof(static_cast<T&>(u))` initialization yields null. Likely tree-interp gap on template-ctor forwarding-ref + static_cast bind.

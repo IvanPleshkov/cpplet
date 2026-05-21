@@ -1,0 +1,22 @@
+// `std::reverse_copy` writes source range in reverse order.
+
+#include <algorithm>
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5};
+    int dst[5] = {0, 0, 0, 0, 0};
+    int* end = std::reverse_copy(src, src + 5, dst);
+    if (end - dst != 5) return 1;
+    if (dst[0] != 5) return 2;
+    if (dst[1] != 4) return 3;
+    if (dst[2] != 3) return 4;
+    if (dst[3] != 2) return 5;
+    if (dst[4] != 1) return 6;
+
+    // Empty range -> no copies, d_first returned unchanged.
+    int empty_src[1] = {0};
+    int empty_dst[1] = {0};
+    int* p = std::reverse_copy(empty_src, empty_src, empty_dst);
+    if (p != empty_dst) return 7;
+    return 0;
+}

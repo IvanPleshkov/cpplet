@@ -1,0 +1,25 @@
+// `std::array::front` / `back` / `data` element access.
+
+#include <array>
+
+int main() {
+    std::array<int, 5> a = {10, 20, 30, 40, 50};
+    if (a.front() != 10) return 1;
+    if (a.back() != 50) return 2;
+    if (a.size() != 5) return 3;
+    if (a.empty()) return 4;
+    if (a.max_size() != 5) return 5;
+
+    // data() returns pointer to first element.
+    int* p = a.data();
+    if (p != &a[0]) return 6;
+    if (*p != 10) return 7;
+    if (*(p + 4) != 50) return 8;
+
+    // Mutate through front/back/data.
+    a.front() = 99;
+    a.back() = 88;
+    if (a[0] != 99) return 9;
+    if (a[4] != 88) return 10;
+    return 0;
+}

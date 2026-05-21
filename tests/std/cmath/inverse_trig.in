@@ -1,0 +1,30 @@
+// `std::asin` / `acos` / `atan` / `atan2`.
+
+#include <cmath>
+#include <numbers>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 0.0001;
+}
+
+int main() {
+    if (!approx(std::atan(0.0), 0.0)) return 1;
+    if (!approx(std::atan(1.0), std::numbers::pi / 4.0)) return 2;
+    if (!approx(std::atan(-1.0), -std::numbers::pi / 4.0)) return 3;
+
+    if (!approx(std::asin(0.0), 0.0)) return 4;
+    if (!approx(std::asin(1.0), std::numbers::pi / 2.0)) return 5;
+    if (!approx(std::asin(0.5), std::numbers::pi / 6.0)) return 6;
+
+    if (!approx(std::acos(1.0), 0.0)) return 7;
+    if (!approx(std::acos(0.0), std::numbers::pi / 2.0)) return 8;
+    if (!approx(std::acos(-1.0), std::numbers::pi)) return 9;
+
+    if (!approx(std::atan2(0.0, 1.0), 0.0)) return 10;
+    if (!approx(std::atan2(1.0, 0.0), std::numbers::pi / 2.0)) return 11;
+    if (!approx(std::atan2(1.0, 1.0), std::numbers::pi / 4.0)) return 12;
+    if (!approx(std::atan2(-1.0, 0.0), -std::numbers::pi / 2.0)) return 13;
+    return 0;
+}

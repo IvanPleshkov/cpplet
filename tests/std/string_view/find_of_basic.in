@@ -1,0 +1,28 @@
+// `find_first_of` / `find_last_of` / `find_first_not_of` / `find_last_not_of`.
+
+#include <string_view>
+
+int main() {
+    std::string_view s("hello world");
+    // find_first_of: any of 'aeiou' in s
+    if (s.find_first_of("aeiou") != 1) return 1;  // 'e' at 1
+    if (s.find_first_of("xyz") != std::string_view::npos) return 2;
+
+    // find_last_of
+    if (s.find_last_of("aeiou") != 7) return 3;  // 'o' at 7
+    if (s.find_last_of("xyz") != std::string_view::npos) return 4;
+
+    // find_first_not_of: first char NOT in set
+    if (s.find_first_not_of("helo") != 5) return 5;  // ' ' at 5
+    if (std::string_view("aaa").find_first_not_of("a") != std::string_view::npos) return 6;
+
+    // find_last_not_of
+    if (s.find_last_not_of("dlr") != 7) return 7;  // 'o' at 7
+    if (std::string_view("aaa").find_last_not_of("a") != std::string_view::npos) return 8;
+
+    // single-char overloads
+    if (s.find_first_of('o') != 4) return 9;
+    if (s.find_last_of('o') != 7) return 10;
+    if (s.find_first_not_of('h') != 1) return 11;
+    return 0;
+}

@@ -1,0 +1,32 @@
+// `std::is_pointer`/`is_reference`/`is_enum`/`is_class`.
+// Avoids `int[N]` template args (CB-50) and function-type traits.
+
+#include <type_traits>
+
+struct S {};
+enum class E { A };
+
+int main() {
+    if (!std::is_pointer_v<int*>) return 1;
+    if (!std::is_pointer_v<const char*>) return 2;
+    if (std::is_pointer_v<int>) return 3;
+    if (std::is_pointer_v<int&>) return 4;
+
+    if (!std::is_reference_v<int&>) return 5;
+    if (!std::is_reference_v<int&&>) return 6;
+    if (std::is_reference_v<int>) return 7;
+
+    if (!std::is_lvalue_reference_v<int&>) return 8;
+    if (std::is_lvalue_reference_v<int&&>) return 9;
+    if (!std::is_rvalue_reference_v<int&&>) return 10;
+    if (std::is_rvalue_reference_v<int&>) return 11;
+
+    if (!std::is_enum_v<E>) return 12;
+    if (std::is_enum_v<S>) return 13;
+    if (std::is_enum_v<int>) return 14;
+
+    if (!std::is_class_v<S>) return 15;
+    if (std::is_class_v<E>) return 16;
+    if (std::is_class_v<int>) return 17;
+    return 0;
+}

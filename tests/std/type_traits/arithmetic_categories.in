@@ -1,0 +1,35 @@
+// `std::is_arithmetic`/`is_fundamental`/`is_object`/`is_scalar`
+// categorize built-in types.
+
+#include <type_traits>
+
+struct S {};
+
+int main() {
+    if (!std::is_arithmetic_v<int>) return 1;
+    if (!std::is_arithmetic_v<double>) return 2;
+    if (!std::is_arithmetic_v<bool>) return 3;
+    if (std::is_arithmetic_v<int*>) return 4;
+    if (std::is_arithmetic_v<S>) return 5;
+
+    if (!std::is_fundamental_v<int>) return 6;
+    if (!std::is_fundamental_v<void>) return 7;
+    if (std::is_fundamental_v<int*>) return 8;
+    if (std::is_fundamental_v<S>) return 9;
+
+    if (!std::is_scalar_v<int>) return 10;
+    if (!std::is_scalar_v<int*>) return 11;
+    if (std::is_scalar_v<S>) return 12;
+
+    if (!std::is_object_v<int>) return 13;
+    if (!std::is_object_v<S>) return 14;
+    if (std::is_object_v<void>) return 15;
+
+    if (!std::is_compound_v<S>) return 16;
+    if (!std::is_compound_v<int*>) return 17;
+    if (std::is_compound_v<int>) return 18;
+
+    if (!std::is_void_v<void>) return 19;
+    if (std::is_void_v<int>) return 20;
+    return 0;
+}

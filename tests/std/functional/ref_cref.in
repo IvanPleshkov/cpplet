@@ -1,0 +1,22 @@
+// `std::ref` / `std::cref` wrap a reference; `.get()` retrieves it.
+
+#include <functional>
+
+void inc(int& x) { ++x; }
+
+int main() {
+    int x = 5;
+    auto r = std::ref(x);
+    if (r.get() != 5) return 1;
+
+    // The wrapped reference observes mutations to x.
+    x = 99;
+    if (r.get() != 99) return 2;
+
+    // cref produces a const ref-wrapper.
+    auto cr = std::cref(x);
+    if (cr.get() != 99) return 3;
+    x = 100;
+    if (cr.get() != 100) return 4;
+    return 0;
+}

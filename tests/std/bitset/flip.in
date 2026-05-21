@@ -1,0 +1,25 @@
+// `std::bitset::flip()` toggles bits.
+
+#include <bitset>
+
+int main() {
+    std::bitset<8> b(0xA5);  // 10100101
+    b.flip();
+    if (b.to_ullong() != 0x5A) return 1;
+
+    b.flip();
+    if (b.to_ullong() != 0xA5) return 2;
+
+    // Single-bit flip.
+    std::bitset<8> c(0);
+    c.flip(2);
+    if (c.to_ullong() != 0x04) return 3;
+    c.flip(2);
+    if (c.to_ullong() != 0x00) return 4;
+
+    // flip-and-mask preserves N-bit width.
+    std::bitset<4> small;
+    small.flip();
+    if (small.to_ullong() != 0x0F) return 5;
+    return 0;
+}

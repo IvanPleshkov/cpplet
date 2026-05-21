@@ -1,0 +1,13 @@
+// `std::as_const` returns a const-reference to its argument.
+
+#include <utility>
+
+int main() {
+    int x = 42;
+    const int& cr = std::as_const(x);
+    if (cr != 42) return 1;
+    // Mutating x through original ref must be observable via cr (it's a ref).
+    x = 7;
+    if (cr != 7) return 2;
+    return 0;
+}

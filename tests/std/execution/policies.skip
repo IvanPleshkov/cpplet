@@ -1,0 +1,1 @@
+`std::is_execution_policy<std::execution::sequenced_policy>::value` returns false — picker doesn't find the explicit specialisation `is_execution_policy<sequenced_policy>` from `<execution>`. Likely a spec-lookup gap (similar to CB-39 but for non-template trait specialisations). Not yet narrowed to a numbered CB.

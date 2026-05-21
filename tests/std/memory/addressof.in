@@ -1,0 +1,21 @@
+// `std::addressof(r)` returns the address of `r` even when
+// `operator&` is overloaded. For plain types it matches `&r`.
+
+#include <memory>
+
+int main() {
+    int x = 42;
+    int* p = std::addressof(x);
+    if (p != &x) return 1;
+    if (*p != 42) return 2;
+
+    // Modify through the address.
+    *p = 99;
+    if (x != 99) return 3;
+
+    // Arrays.
+    int arr[3] = {10, 20, 30};
+    int (*ap)[3] = std::addressof(arr);
+    if ((*ap)[1] != 20) return 4;
+    return 0;
+}

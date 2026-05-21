@@ -1,0 +1,29 @@
+// `std::transform` unary and binary: writes op(*it) to d_first.
+
+#include <algorithm>
+
+int square(int x) { return x * x; }
+int add(int a, int b) { return a + b; }
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5};
+    int dst[5] = {0, 0, 0, 0, 0};
+    int* sb = src; int* se = src + 5; int* db = dst;
+    int* end = std::transform(sb, se, db, square);
+    if (end - dst != 5) return 1;
+    if (dst[0] != 1) return 2;
+    if (dst[1] != 4) return 3;
+    if (dst[2] != 9) return 4;
+    if (dst[3] != 16) return 5;
+    if (dst[4] != 25) return 6;
+
+    int a[] = {1, 2, 3};
+    int b[] = {10, 20, 30};
+    int c[3] = {0, 0, 0};
+    int* end2 = std::transform(a, a + 3, b, c, add);
+    if (end2 - c != 3) return 7;
+    if (c[0] != 11) return 8;
+    if (c[1] != 22) return 9;
+    if (c[2] != 33) return 10;
+    return 0;
+}

@@ -1,0 +1,35 @@
+// `std::lower_bound` / `upper_bound` / `binary_search` / `equal_range`
+// on a sorted range. Implementation here is linear — sufficient for
+// correctness (no codegen optimization rule).
+
+#include <algorithm>
+
+int main() {
+    int arr[] = {1, 2, 3, 3, 3, 4, 5};
+    int* b = arr; int* e = arr + 7;
+
+    int* lb = std::lower_bound(b, e, 3);
+    if (lb - arr != 2) return 1;
+    int* ub = std::upper_bound(b, e, 3);
+    if (ub - arr != 5) return 2;
+
+    // value smaller than all
+    if (std::lower_bound(b, e, 0) - arr != 0) return 3;
+    // value larger than all
+    if (std::lower_bound(b, e, 99) - arr != 7) return 4;
+    if (std::upper_bound(b, e, 99) - arr != 7) return 5;
+
+    if (!std::binary_search(b, e, 3)) return 6;
+    if (!std::binary_search(b, e, 1)) return 7;
+    if (!std::binary_search(b, e, 5)) return 8;
+    if (std::binary_search(b, e, 6)) return 9;
+    if (std::binary_search(b, e, 0)) return 10;
+
+    auto pr = std::equal_range(b, e, 3);
+    if (pr.first - arr != 2) return 11;
+    if (pr.second - arr != 5) return 12;
+
+    auto pr2 = std::equal_range(b, e, 6);
+    if (pr2.first != pr2.second) return 13;
+    return 0;
+}

@@ -1,0 +1,29 @@
+// `std::bitset` bitwise &= / |= / ^= and free `& | ^ ~`.
+
+#include <bitset>
+
+int main() {
+    std::bitset<8> a(0xF0);
+    std::bitset<8> b(0x0F);
+
+    std::bitset<8> ab_and = a & b;
+    if (ab_and.to_ullong() != 0x00) return 1;
+
+    std::bitset<8> ab_or = a | b;
+    if (ab_or.to_ullong() != 0xFF) return 2;
+
+    std::bitset<8> ab_xor = a ^ b;
+    if (ab_xor.to_ullong() != 0xFF) return 3;
+
+    std::bitset<8> not_a = ~a;
+    if (not_a.to_ullong() != 0x0F) return 4;
+
+    std::bitset<8> c(0xAA);
+    c &= a;
+    if (c.to_ullong() != 0xA0) return 5;
+
+    std::bitset<8> d(0x55);
+    d |= b;
+    if (d.to_ullong() != 0x5F) return 6;
+    return 0;
+}

@@ -40,7 +40,9 @@ template<class T>
 constexpr T* to_address(T* p) noexcept { return p; }
 
 // https://en.cppreference.com/w/cpp/memory/addressof
-template<class T> constexpr T* addressof(T& r) noexcept;
+// Returns the actual address of `r` even if `operator&` is
+// overloaded — `__builtin_addressof` ensures raw-address semantics.
+template<class T> constexpr T* addressof(T& r) noexcept { return __builtin_addressof(r); }
 
 // https://en.cppreference.com/w/cpp/memory/allocator
 template<class T>

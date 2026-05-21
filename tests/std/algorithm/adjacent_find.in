@@ -1,0 +1,22 @@
+// `std::adjacent_find` locates the first occurrence of two
+// consecutive equal elements.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3, 3, 4, 5};
+    int* ab = a;
+    int* ae = a + 6;
+    int* p = std::adjacent_find(ab, ae);
+    if (p != a + 2) return 1;
+
+    int b[] = {1, 2, 3, 4, 5};
+    int* bb = b;
+    int* be = b + 5;
+    if (std::adjacent_find(bb, be) != be) return 2;
+
+    int e[1] = {0};
+    int* eb = e;
+    if (std::adjacent_find(eb, eb) != eb) return 3;
+    return 0;
+}

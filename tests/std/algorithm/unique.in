@@ -1,0 +1,24 @@
+// `std::unique` collapses adjacent duplicates, returns new past-the-end.
+// Tail beyond return value is unspecified — only the prefix is checked.
+
+#include <algorithm>
+
+int main() {
+    int arr[] = {1, 1, 2, 3, 3, 3, 4, 5, 5};
+    int* new_end = std::unique(arr, arr + 9);
+    if (new_end - arr != 5) return 1;
+    if (arr[0] != 1) return 2;
+    if (arr[1] != 2) return 3;
+    if (arr[2] != 3) return 4;
+    if (arr[3] != 4) return 5;
+    if (arr[4] != 5) return 6;
+
+    int src[] = {1, 1, 2, 2, 2, 3};
+    int dst[10] = {0};
+    int* end = std::unique_copy(src, src + 6, dst);
+    if (end - dst != 3) return 7;
+    if (dst[0] != 1) return 8;
+    if (dst[1] != 2) return 9;
+    if (dst[2] != 3) return 10;
+    return 0;
+}

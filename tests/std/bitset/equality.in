@@ -1,0 +1,18 @@
+// `std::bitset::operator==`.
+
+#include <bitset>
+
+int main() {
+    std::bitset<8> a(0xA5);
+    std::bitset<8> b(0xA5);
+    std::bitset<8> c(0x5A);
+
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+
+    std::bitset<8> empty;
+    std::bitset<8> e2;
+    if (!(empty == e2)) return 3;
+    if (empty == a) return 4;
+    return 0;
+}

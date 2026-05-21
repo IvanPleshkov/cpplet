@@ -1,0 +1,17 @@
+// `std::size` / `std::empty` / `std::ssize` on containers (avoiding the
+// raw-array overload, which is CB-56-blocked).
+
+#include <iterator>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    if (std::size(v) != 0) return 1;
+    if (!std::empty(v)) return 2;
+    v.push_back(1);
+    v.push_back(2);
+    v.push_back(3);
+    if (std::size(v) != 3) return 3;
+    if (std::empty(v)) return 4;
+    return 0;
+}

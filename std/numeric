@@ -50,6 +50,12 @@ template<class InputIt, class T, class BinaryOp, class UnaryOp> constexpr T tran
     for (; first != last; ++first) init = bop(init, uop(*first));
     return init;
 }
+// Two-range form: combine pairs via transform_op, then reduce via reduce_op.
+template<class InputIt1, class InputIt2, class T, class BinaryOp1, class BinaryOp2>
+constexpr T transform_reduce(InputIt1 first1, InputIt1 last1, InputIt2 first2, T init, BinaryOp1 reduce_op, BinaryOp2 transform_op) {
+    for (; first1 != last1; ++first1, ++first2) init = reduce_op(init, transform_op(*first1, *first2));
+    return init;
+}
 
 // https://en.cppreference.com/w/cpp/algorithm/adjacent_difference
 template<class InputIt, class OutputIt> constexpr OutputIt adjacent_difference(InputIt first, InputIt last, OutputIt d_first) {
@@ -106,10 +112,36 @@ template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt parti
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/exclusive_scan
-template<class InputIt, class OutputIt, class T> constexpr OutputIt exclusive_scan(InputIt, InputIt, OutputIt, T) { throw 0; }
+// Writes `init, init+a0, init+a0+a1, ...` (prefix sums excluding
+// the last input).
+template<class InputIt, class OutputIt, class T> constexpr OutputIt exclusive_scan(InputIt first, InputIt last, OutputIt d_first, T init) {
+    while (first != last) {
+        T sum = init;
+        init = init + *first;
+        *d_first = sum;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 template<class InputIt, class OutputIt, class T, class BinaryOp> constexpr OutputIt exclusive_scan(InputIt, InputIt, OutputIt, T, BinaryOp) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/inclusive_scan
-template<class InputIt, class OutputIt> constexpr OutputIt inclusive_scan(InputIt, InputIt, OutputIt) { throw 0; }
+// Writes `a0, a0+a1, a0+a1+a2, ...` (prefix sums including the
+// current input).
+template<class InputIt, class OutputIt> constexpr OutputIt inclusive_scan(InputIt first, InputIt last, OutputIt d_first) {
+    if (first == last) return d_first;
+    auto sum = *first;
+    *d_first = sum;
+    ++first;
+    ++d_first;
+    while (first != last) {
+        sum = sum + *first;
+        *d_first = sum;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp) { throw 0; }
 template<class InputIt, class OutputIt, class BinaryOp, class T> constexpr OutputIt inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp, T) { throw 0; }
 

@@ -1,0 +1,28 @@
+// `std::exp` / `std::log` via Taylor series + range reduction.
+// Comparisons use a tight tolerance (~1e-6) since the impl isn't
+// libm-grade.
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 0.000001;
+}
+
+int main() {
+    if (std::exp(0.0) != 1.0) return 1;
+    if (!approx(std::exp(1.0), 2.718281828)) return 2;
+    if (!approx(std::exp(2.0), 7.389056098)) return 3;
+    if (!approx(std::exp(-1.0), 0.367879441)) return 4;
+
+    if (std::log(1.0) != 0.0) return 5;
+    if (!approx(std::log(2.718281828), 1.0)) return 6;
+    if (!approx(std::log(10.0), 2.302585093)) return 7;
+    if (!approx(std::log(0.5), -0.693147181)) return 8;
+
+    // Round-trip.
+    if (!approx(std::log(std::exp(3.5)), 3.5)) return 9;
+    if (!approx(std::exp(std::log(7.0)), 7.0)) return 10;
+    return 0;
+}

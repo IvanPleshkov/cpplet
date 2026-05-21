@@ -1,0 +1,18 @@
+// `string_view::rfind` searches right-to-left.
+
+#include <string_view>
+
+int main() {
+    std::string_view s("hello world hello");
+    auto pos = s.rfind("hello");
+    if (pos != 12) return 1;
+    // rfind from a clamp position before the last occurrence
+    if (s.rfind("hello", 10) != 0) return 2;
+    // not found
+    if (s.rfind("xyz") != std::string_view::npos) return 3;
+    // single char
+    if (s.rfind('o') != 16) return 4;
+    if (s.rfind('h') != 12) return 5;
+    if (s.rfind('z') != std::string_view::npos) return 6;
+    return 0;
+}

@@ -1,0 +1,22 @@
+// `std::unique_ptr<T>` and `std::make_unique<T>(args...)`:
+// owning pointer with single-owner semantics; release on destruction.
+
+#include <memory>
+
+int main() {
+    std::unique_ptr<int> p = std::make_unique<int>(42);
+    if (!p) return 1;
+    if (*p != 42) return 2;
+    // Modify through dereference
+    *p = 99;
+    if (*p != 99) return 3;
+    // get() returns raw pointer
+    int* raw = p.get();
+    if (raw == nullptr) return 4;
+    if (*raw != 99) return 5;
+    // reset() drops the held object
+    p.reset();
+    if (p) return 6;
+    if (p.get() != nullptr) return 7;
+    return 0;
+}

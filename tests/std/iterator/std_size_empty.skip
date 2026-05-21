@@ -1,0 +1,1 @@
+CB-56 — `std::size(int[5])` picks container template instead of raw-array overload, triggering "member-call on non-class type" on c.size(). See plan/std/compiler-blockers.md#cb-56.

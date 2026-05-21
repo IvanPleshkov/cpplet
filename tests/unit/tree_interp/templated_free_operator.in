@@ -1,0 +1,60 @@
+// A free function template `template<class T> X<T> operator+(const X<T>&,
+// const X<T>&)` must parse and dispatch correctly when invoked via
+// operator syntax (`a + b`). Pre-fix, the parser's `template-id-typed`
+// rule's `unambig_trailing` check didn't recognise an `OperatorName`
+// node as a declarator slot, so binary-op claimed the leading `<` as
+// a comparison and the FuncDef never folded. The free operator was
+// then entirely missing from the symbol table, so `a + b` fell through
+// to a raw struct `BinaryOp(Add)` that mis-typed the result and
+// downstream `.field` accesses faulted as "FieldAccess parent is not
+// a struct value".
+//
+// The same shape applies to every overloadable binary operator —
+// covered here in one file so a future regression catches them all.
+
+template<class T> struct X { T v; };
+
+template<class T> X<T> operator+(const X<T>& a, const X<T>& b) { return X<T>(a.v + b.v); }
+template<class T> X<T> operator-(const X<T>& a, const X<T>& b) { return X<T>(a.v - b.v); }
+template<class T> X<T> operator*(const X<T>& a, const X<T>& b) { return X<T>(a.v * b.v); }
+template<class T> X<T> operator/(const X<T>& a, const X<T>& b) { return X<T>(a.v / b.v); }
+template<class T> X<T> operator%(const X<T>& a, const X<T>& b) { return X<T>(a.v % b.v); }
+template<class T> X<T> operator&(const X<T>& a, const X<T>& b) { return X<T>(a.v & b.v); }
+template<class T> X<T> operator|(const X<T>& a, const X<T>& b) { return X<T>(a.v | b.v); }
+template<class T> X<T> operator^(const X<T>& a, const X<T>& b) { return X<T>(a.v ^ b.v); }
+template<class T> X<T> operator<<(const X<T>& a, const X<T>& b) { return X<T>(a.v << b.v); }
+template<class T> X<T> operator>>(const X<T>& a, const X<T>& b) { return X<T>(a.v >> b.v); }
+template<class T> bool operator==(const X<T>& a, const X<T>& b) { return a.v == b.v; }
+template<class T> bool operator!=(const X<T>& a, const X<T>& b) { return a.v != b.v; }
+template<class T> bool operator<(const X<T>& a, const X<T>& b)  { return a.v < b.v; }
+template<class T> bool operator>(const X<T>& a, const X<T>& b)  { return a.v > b.v; }
+template<class T> bool operator<=(const X<T>& a, const X<T>& b) { return a.v <= b.v; }
+template<class T> bool operator>=(const X<T>& a, const X<T>& b) { return a.v >= b.v; }
+template<class T> bool operator&&(const X<T>& a, const X<T>& b) { return a.v && b.v; }
+template<class T> bool operator||(const X<T>& a, const X<T>& b) { return a.v || b.v; }
+
+int main() {
+    X<int> a{10}, b{3};
+    if ((a + b).v != 13) return 1;
+    if ((a - b).v != 7) return 2;
+    if ((a * b).v != 30) return 3;
+    if ((a / b).v != 3) return 4;
+    if ((a % b).v != 1) return 5;
+    if ((a & b).v != 2) return 6;
+    if ((a | b).v != 11) return 7;
+    if ((a ^ b).v != 9) return 8;
+    if ((a << b).v != 80) return 9;
+    if ((a >> b).v != 1) return 10;
+    if (a == b) return 11;
+    if (!(a != b)) return 12;
+    if (a < b) return 13;
+    if (!(a > b)) return 14;
+    if (a <= b) return 15;
+    if (!(a >= b)) return 16;
+    X<int> tr{1}, fa{0};
+    if (!(tr && tr)) return 17;
+    if (tr && fa) return 18;
+    if (!(tr || fa)) return 19;
+    if (fa || fa) return 20;
+    return 0;
+}

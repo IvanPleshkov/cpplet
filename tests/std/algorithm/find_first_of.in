@@ -1,0 +1,19 @@
+// `std::find_first_of`: first element in [first, last) that equals
+// any element in [s_first, s_last).
+
+#include <algorithm>
+
+int main() {
+    int hay[] = {1, 2, 3, 4, 5};
+    int* hb = hay; int* he = hay + 5;
+    int picks[] = {4, 3, 9};
+    int* pb = picks; int* pe = picks + 3;
+
+    int* r = std::find_first_of(hb, he, pb, pe);
+    if (r != hay + 2) return 1;
+
+    int none[] = {99, 100};
+    int* nb = none; int* ne = none + 2;
+    if (std::find_first_of(hb, he, nb, ne) != he) return 2;
+    return 0;
+}

@@ -1,0 +1,46 @@
+// `std::partition` rearranges so predicate-true elements come before
+// false ones. Not stable — only the partition point is checked.
+// `is_partitioned` checks the precondition; `partition_point` finds
+// the boundary in a partitioned range.
+
+#include <algorithm>
+
+struct IsEven { bool operator()(int x) const { return x % 2 == 0; } };
+struct IsPos { bool operator()(int x) const { return x > 0; } };
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5, 6};
+    IsEven even;
+    int* mid = std::partition(arr, arr + 6, even);
+    // First (mid - arr) elements are even, rest are odd.
+    int n_even = (int)(mid - arr);
+    if (n_even != 3) return 1;
+    for (int i = 0; i < n_even; ++i) {
+        if (arr[i] % 2 != 0) return 2;
+    }
+    for (int i = n_even; i < 6; ++i) {
+        if (arr[i] % 2 == 0) return 3;
+    }
+    // Range is now partitioned.
+    if (!std::is_partitioned(arr, arr + 6, even)) return 4;
+
+    int b[] = {2, 4, 6, 1, 3, 5};
+    if (!std::is_partitioned(b, b + 6, even)) return 5;
+    int* pp = std::partition_point(b, b + 6, even);
+    if (pp - b != 3) return 6;
+
+    int c[] = {1, 2, 3};  // not partitioned
+    if (std::is_partitioned(c, c + 3, even)) return 7;
+
+    // partition_copy
+    int src[] = {1, -2, 3, -4, 5};
+    int pos[5] = {0};
+    int neg[5] = {0};
+    IsPos pos_pred;
+    auto r = std::partition_copy(src, src + 5, pos, neg, pos_pred);
+    if (r.first - pos != 3) return 8;
+    if (r.second - neg != 2) return 9;
+    if (pos[0] != 1 || pos[1] != 3 || pos[2] != 5) return 10;
+    if (neg[0] != -2 || neg[1] != -4) return 11;
+    return 0;
+}

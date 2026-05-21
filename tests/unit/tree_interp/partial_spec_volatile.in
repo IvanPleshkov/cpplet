@@ -1,0 +1,38 @@
+// Partial template specialisation on `volatile T` must match the
+// same way `const T` already does. Pre-fix, `deduce_pattern` only
+// knew the Const strip-and-match; `Volatile` fell through to generic
+// recursion and the spec was rejected, so `remove_volatile<volatile
+// int>::type` took the primary template's `using type = T;` —
+// yielding `volatile int` instead of `int`.
+
+#include <type_traits>
+
+template<class T> struct rv { using type = T; };
+template<class T> struct rv<volatile T> { using type = T; };
+template<class T> using rv_t = typename rv<T>::type;
+
+template<class T> struct rc { using type = T; };
+template<class T> struct rc<const T> { using type = T; };
+template<class T> struct rc<volatile T> { using type = T; };
+template<class T> using rc_t = typename rc<T>::type;
+
+int main() {
+    // Volatile partial spec wins for `volatile int`.
+    bool b1 = std::is_same<rv_t<volatile int>, int>::value;
+    if (!b1) return 1;
+
+    // No partial spec for non-volatile → primary, identity.
+    bool b2 = std::is_same<rv_t<int>, int>::value;
+    if (!b2) return 2;
+
+    // Combined trait: both Const and Volatile specs coexist; each
+    // branch reduces independently.
+    bool b3 = std::is_same<rc_t<const int>, int>::value;
+    if (!b3) return 3;
+    bool b4 = std::is_same<rc_t<volatile int>, int>::value;
+    if (!b4) return 4;
+    bool b5 = std::is_same<rc_t<int>, int>::value;
+    if (!b5) return 5;
+
+    return 0;
+}

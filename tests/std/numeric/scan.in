@@ -1,0 +1,36 @@
+// `std::exclusive_scan` / `inclusive_scan`. Default `+` op.
+
+#include <numeric>
+
+int main() {
+    int in[] = {1, 2, 3, 4, 5};
+    int* ib = in; int* ie = in + 5;
+
+    int out_excl[5] = {0, 0, 0, 0, 0};
+    int* eb = out_excl;
+    std::exclusive_scan(ib, ie, eb, 0);
+    if (out_excl[0] != 0) return 1;
+    if (out_excl[1] != 1) return 2;
+    if (out_excl[2] != 3) return 3;
+    if (out_excl[3] != 6) return 4;
+    if (out_excl[4] != 10) return 5;
+
+    int out_incl[5] = {0, 0, 0, 0, 0};
+    int* ib2 = out_incl;
+    std::inclusive_scan(ib, ie, ib2);
+    if (out_incl[0] != 1) return 6;
+    if (out_incl[1] != 3) return 7;
+    if (out_incl[2] != 6) return 8;
+    if (out_incl[3] != 10) return 9;
+    if (out_incl[4] != 15) return 10;
+
+    // Non-zero init for exclusive_scan.
+    int out_excl2[3] = {0, 0, 0};
+    int small[3] = {2, 4, 6};
+    int* sb = small; int* se = small + 3; int* eb2 = out_excl2;
+    std::exclusive_scan(sb, se, eb2, 100);
+    if (out_excl2[0] != 100) return 11;
+    if (out_excl2[1] != 102) return 12;
+    if (out_excl2[2] != 106) return 13;
+    return 0;
+}

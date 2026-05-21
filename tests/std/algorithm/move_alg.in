@@ -1,0 +1,26 @@
+// `std::move(first, last, d_first)` — algorithm form. For trivial
+// `int` it acts like copy.
+
+#include <algorithm>
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5};
+    int dst[5] = {0, 0, 0, 0, 0};
+    int* sb = src; int* se = src + 5;
+    int* db = dst;
+    int* r = std::move(sb, se, db);
+    if (r != dst + 5) return 1;
+    if (dst[0] != 1) return 2;
+    if (dst[4] != 5) return 3;
+
+    // move_backward
+    int b[5] = {10, 20, 30, 40, 50};
+    int dst2[5] = {0, 0, 0, 0, 0};
+    int* bb = b; int* be = b + 5;
+    int* de2 = dst2 + 5;
+    int* r2 = std::move_backward(bb, be, de2);
+    if (r2 != dst2) return 4;
+    if (dst2[0] != 10) return 5;
+    if (dst2[4] != 50) return 6;
+    return 0;
+}

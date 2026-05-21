@@ -1,0 +1,1 @@
+Flaky — `std::mismatch` returning `std::pair<It, It>` crashes intermittently (SIGSEGV on some runs, passes on others). Minimal isolated repros work, full test in the runner is unstable. Likely an interaction with `std::pair<T*, U*>` construction from rvalue. Not yet narrowed to a numbered CB.

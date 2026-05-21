@@ -1,0 +1,31 @@
+// `std::search` / `find_end` locate sub-sequences.
+
+#include <algorithm>
+
+int main() {
+    int hay[] = {1, 2, 3, 4, 5, 3, 4, 7};
+    int* hb = hay; int* he = hay + 8;
+    int needle[] = {3, 4};
+    int* nb = needle; int* ne = needle + 2;
+
+    // search → first occurrence.
+    int* s = std::search(hb, he, nb, ne);
+    if (s != hay + 2) return 1;
+
+    // find_end → last occurrence.
+    int* fe = std::find_end(hb, he, nb, ne);
+    if (fe != hay + 5) return 2;
+
+    // Needle not present.
+    int miss[] = {9, 9};
+    int* mb = miss; int* me = miss + 2;
+    if (std::search(hb, he, mb, me) != he) return 3;
+    if (std::find_end(hb, he, mb, me) != he) return 4;
+
+    // Empty needle: `search` returns `first`, `find_end` returns `last`.
+    int empty[1] = {0};
+    int* eb = empty;
+    if (std::search(hb, he, eb, eb) != hb) return 5;
+    if (std::find_end(hb, he, eb, eb) != he) return 6;
+    return 0;
+}

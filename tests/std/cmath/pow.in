@@ -1,0 +1,31 @@
+// `std::pow`. Integer-exponent path uses repeated multiplication
+// (exact); real-exponent path goes through `exp(y * log(x))`.
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 0.000001;
+}
+
+int main() {
+    // Integer exponents — exact.
+    if (std::pow(2.0, 10.0) != 1024.0) return 1;
+    if (std::pow(3.0, 4.0) != 81.0) return 2;
+    if (std::pow(5.0, 0.0) != 1.0) return 3;
+    if (std::pow(0.0, 5.0) != 0.0) return 4;
+    if (std::pow(0.0, 0.0) != 1.0) return 5;
+
+    // Negative bases with integer exponent.
+    if (std::pow(-2.0, 3.0) != -8.0) return 6;
+    if (std::pow(-2.0, 4.0) != 16.0) return 7;
+
+    // Negative integer exponent.
+    if (std::pow(2.0, -2.0) != 0.25) return 8;
+
+    // Non-integer exponent (real path).
+    if (!approx(std::pow(4.0, 0.5), 2.0)) return 9;
+    if (!approx(std::pow(9.0, 0.5), 3.0)) return 10;
+    return 0;
+}

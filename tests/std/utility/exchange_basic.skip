@@ -1,0 +1,1 @@
+CB-59 — `obj = static_cast<U&&>(new_value)` in `std::exchange` body yields 0. Same root cause as swap. See plan/std/compiler-blockers.md#cb-59.

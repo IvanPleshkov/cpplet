@@ -1265,6 +1265,19 @@ Value Interpreter::rvalue(const IrNode& n) {
             if (n.children.size() < 2) fail(n, "Assign missing children");
             Place dest = place_of(*n.children[0]);
             Value v = rvalue(*n.children[1]);
+            // If the rhs is a reference-typed rvalue (e.g.
+            // `static_cast<int&&>(b)` lowers to `AddrOf(VarRef b)`
+            // with type `Reference(int)`) but the destination slot
+            // isn't a reference, deref through the held `Value*` so
+            // we copy the underlying value rather than the address.
+            if (v.type && v.type->kind == TypeKind::Reference
+                && (!dest.slot->type
+                    || dest.slot->type->kind != TypeKind::Reference)) {
+                if (auto* target = std::get_if<Value*>(&v.payload);
+                    target && *target) {
+                    v = **target;
+                }
+            }
             *dest.slot = v;
             return v;
         }
@@ -1983,6 +1996,19 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             Value v = (!n.children.empty() && n.children[0])
                 ? rvalue(*n.children[0])
                 : default_value(n.var_ref->type, this);
+            // Same shape as the Assign branch: a reference-typed
+            // rvalue init (e.g. `int b = static_cast<int&&>(a);` →
+            // `VarDecl b (AddrOf (VarRef a))` typed `Reference(int)`)
+            // landing in a non-reference slot must be dereffed so we
+            // copy the value rather than the held pointer.
+            if (v.type && v.type->kind == TypeKind::Reference
+                && n.var_ref->type
+                && n.var_ref->type->kind != TypeKind::Reference) {
+                if (auto* target = std::get_if<Value*>(&v.payload);
+                    target && *target) {
+                    v = **target;
+                }
+            }
             // Pin the slot's declared type so subsequent reads
             // carry the variable's static type (signed/unsigned,
             // bit-width) rather than the init expression's type.

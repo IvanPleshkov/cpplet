@@ -59,13 +59,13 @@ code until the upstream compiler session lifts the limitation.
 | [CB-41](#cb-41--stdmovex-inlining-defeats-member-op-ref-binding-tie-break) ✅ | `dst = std::move(src)` ranked copy and move op= as a tie because the picker couldn't reduce `remove_reference_t<T>` past its alias body and fell back to `kRankConversion=30` for both candidates. Fix: `conversion_rank` now reduces well-known structural traits (`remove_reference_t`, `remove_cv_t`, `remove_const_t`, `remove_volatile_t`) at the top — per [meta.trans] these are purely structural ops on types. Tests pinned: unit `std_move_dispatch.in` + std `move_assign.in` (restored to canonical `std::move`) | high |
 | [CB-42](#cb-42--c17-default-template-arg-sfinae-not-probed-by-picker) ✅ | C++17 SFINAE via unnamed default template arg (`class = enable_if_t<…>`) wasn't honored — picker didn't probe substitution failure into defaults. Fix: `rank_template_candidate` walks template params after deduction; for each `enable_if_t<X>` default it evaluates `X` via `evaluate_constraint` (var-templates / intrinsics / logical ops all fold via the same path). A literal `false` drops the candidate, matching the standard's substitution-failure semantics | low |
 | [CB-44](#cb-44--parser-ambiguity-on--in-template-args-with--binary-ops) ✅ | Parser closed `<` as a comparison before the trailing `,` / `>` were seen when template args mixed `Cls::member` accesses with binary operators (`ratio<R1::num + R2::num, R1::den * R2::den>`). Fix: `binary-op` defers on `<` when a matching `>` with a `,` at depth 0 is reachable; `pointer-type` defers on `Cls::member * NameRef` inside template-arg context. `<ratio>::ratio_add` family now parses canonically; arithmetic test unskipped | low |
-| [CB-45](#cb-45--free-templated-operator-syntax-loses-return-class-identity) | `X<double> sum = a + b;` calling `template<class T> X<T> operator+(const X<T>&, const X<T>&)` returns a value whose subsequent member access faults with "FieldAccess parent is not a struct value". Calling the same body via a **named** free fn (`add(a, b)`) works. Operator-syntax dispatch through a templated free operator+ is the disruptor. Blocks `<complex>` arithmetic / equality / div_neg tests | **critical** |
+| [CB-45](#cb-45--free-templated-operator-syntax-loses-return-class-identity) | ✅ ~~`X<double> sum = a + b;` calling `template<class T> X<T> operator+(const X<T>&, const X<T>&)` returns a value whose subsequent member access faults with "FieldAccess parent is not a struct value"~~ — landed. Root cause was parser-side, not operator dispatch: `template-id-typed` didn't recognise an `OperatorName` trailing the `<args>`, so binary-op claimed `<` as a comparison and the FuncDef never folded. The free templated operator was then entirely unregistered, so `a + b` fell through to a raw struct `BinaryOp(Add)`. Fix extends `unambig_trailing` to OperatorName + brace-init (`X<T>{...}`) — applies uniformly to every overloadable binary operator (`+`/`-`/`*`/`/`/`%`/`==`/`!=`/`<`/`>`/`<=`/`>=`/`<<`/`>>`/`&`/`|`/`^`/`&&`/`||`) | **critical** |
 | [CB-46](#cb-46--two-arg-ctor-with-default-on-second-arg-binds-incorrectly) | `class X { T re, im; X(T r = 0, T i = 0); … };` — calling `X<double> z(5.0);` (single arg, default for second) doesn't bind cleanly — `this->re` fails as non-struct on subsequent member calls. Both args explicit (`X<double> z(5.0, 0.0);`) works. Same shape blocks `<complex>::complex(re)`, `<optional>::optional(T&&)`-default-flow | high |
 | [CB-47](#cb-47--multi-element-brace-init-of-stdinitializer_list) | `std::initializer_list<int> il{1, 2, 3};` reports "multi-element brace-init not yet supported". Vector / array IL-ctors work via specialised lowering; standalone `initializer_list<T>` from a brace list is not synthesised. Blocks every consumer that holds an `initializer_list<T>` directly | medium |
 | [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds) | `std::chrono::seconds s(42); s.count();` reports "method not found". Stripped-down minimal of the same class shape works; something in the full `<chrono>` header — likely the chain of clock classes with their `using duration = chrono::duration<rep, period>;` aliases — confuses member-method resolution. Blocks 5 `<chrono>::duration_*` behavioural tests | high |
 | [CB-49](#cb-49--span-array-conversion-ctor-template-doesnt-deduce) | `std::span<int> s(a)` where `a: std::array<int, 4>` reports "function 'span<int, dynamic_extent>' has no body". The `template<class U, size_t N> span(array<U, N>&)` ctor isn't selected — likely a template-deduction-with-multiple-args gap | medium |
 | [CB-50](#cb-50--array-type-tn-in-template-arg-or-using-alias-doesnt-parse) | `std::is_array<int[5]>::value` and `using A = int[5];` both trip "unsupported statement kind". `int[N]` declarator works in normal local-var declarations (`int arr[5];`) but not in template-arg or `using` alias position. Blocks `is_array` / `is_bounded_array` / `is_unbounded_array` / `extent` / `rank` direct tests | low |
-| [CB-51](#cb-51--remove_volatile-and-remove_cv-dont-strip-volatile) | `std::remove_volatile_t<volatile int>` and `std::remove_cv_t<const volatile int>` don't reduce to `int` — the `__remove_volatile` intrinsic doesn't fold. `remove_const_t` and `remove_reference_t` work fine. Blocks any header that needs the canonical `remove_cv_t<T>` peel | low |
+| [CB-51](#cb-51--remove_volatile-and-remove_cv-dont-strip-volatile) | ✅ ~~`std::remove_volatile_t<volatile int>` doesn't reduce to `int`~~ — landed (deduce_pattern's `const T` strip-and-match generalised to also cover `volatile T`). `remove_cv_t<const volatile int>` still gates on a separate parser issue: `const volatile T` doesn't fold to a nested QualifiedType — the leading `const` is left as a stray TokenKw | low |
 | [CB-52](#cb-52--make_signed_t--make_unsigned_t-dont-swap-sign) | `std::make_signed_t<unsigned int>` doesn't reduce to `int`; same for `make_unsigned_t<int>` → `unsigned int`. The intrinsic that swaps signedness on integer types doesn't fold to a result type. Blocks integer-promotion-aware generic code | low |
 | [CB-53](#cb-53--enable_if_t-alias-template-doesnt-resolve-to-t) | `std::enable_if_t<true, int>` doesn't become `int` in `is_same` / type-alias contexts — the alias-template substitution `typename enable_if<true, int>::type` misses. The SFINAE-default-template-arg form (CB-42-shape) works because it uses the same template through a different lookup path | medium |
 | [CB-54](#cb-54--implicit-conversion-from-integral_constant-braced-temp-misses) | `int v = std::integral_constant<int, 5>{};` yields `v == 0` — the implicit-conversion `operator value_type()` on the braced-init temporary doesn't fire. Same for `ic{}()` call-operator on the temp. Lvalue-then-convert (`auto ic = std::integral_constant<int, 5>{}; int v = ic;`) likewise needs verification. Blocks idiomatic integral_constant uses | low |
@@ -73,7 +73,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-56](#cb-56--stdbeginend-raw-array-overload-not-preferred) | `std::end(arr)` / `std::size(arr)` / `std::empty(arr)` where `arr` is `T[N]` mis-route to the `template<class C>` container overload (which tries `c.end()` / `c.size()`) instead of the `T (&)[N]` specialisation. Picker doesn't prefer the more-specific array-reference overload | low |
 | [CB-57](#cb-57--unsigned-shift-overflow-not-truncated-to-ts-bit-width) | ✅ ~~`0x10u << 28` for `unsigned int` yields `0x1_0000_0000` instead of `0`~~ — landed (tree-interp `BitShl` now masks to LHS bit-width when the LHS slot type is unsigned; var-decl and call slots pin the declared type so the mask sees the right width; integer-literal suffixes `u`/`l`/`ll` now thread from lexer through AST through deduce / IR so `0x80000000u` round-trips as `unsigned int` and `std::rotl(0x80000000u, 1)` deduces `T = unsigned int`) | medium |
 | [CB-58](#cb-58--static-const-member-defined-out-of-class-doesnt-resolve) | `struct X { static const X less; }; inline constexpr X X::less{-1};` — qualified `X::less` access fails ("member-access on non-class type" / "qualified-name: unresolved"). The out-of-class `inline constexpr` definition doesn't bind to the in-class declaration. Blocks `<compare>::strong_ordering::less` / `weak_ordering::less` / `partial_ordering::less` etc. — every 3-way-ordering category constant | high |
-| [CB-59](#cb-59--assign-from-static_castt-yields-zero) | `int a = 3, b = 7; a = static_cast<int&&>(b);` leaves `a == 0` instead of `a == 7`. Init `int x = static_cast<int&&>(b);` works correctly; only the assignment path mishandles the rvalue-cast RHS. Blocks `std::swap<T>` for primitive T (uses the canonical `tmp = move(a); a = move(b); b = move(tmp);` body) | high |
+| [CB-59](#cb-59--assign-from-static_castt-yields-zero) | ✅ ~~`a = static_cast<int&&>(b);` leaves `a == 0` instead of `a == 7`~~ — landed (tree-interp `Assign` and `VarDecl` now deref a Reference-typed rvalue payload when the destination slot isn't itself a reference; pre-fix the `bind_ref → AddrOf` IR shape was carrying a `Value*` payload that got copied verbatim into the primitive slot). `std::swap<T>` for primitives works | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -2559,13 +2559,60 @@ known parser corner; doesn't block any current consumer.
 
 ## CB-45 — Free templated operator+ syntax loses return-class identity
 
-A `template<class T> X<T> operator+(const X<T>&, const X<T>&)`
-returning by value works when invoked as a **named** free function
-(`add(a, b)`) but the **operator-syntax** call (`a + b`) yields a
-value whose subsequent member-access faults with "FieldAccess parent
-is not a struct value".
+**Status: ✅ landed.** Root cause turned out to be **parser-side**,
+not operator-dispatch.
 
-**Repro (fails — expected exit 4):**
+The reported symptom — `a + b` falling through to a raw struct
+`BinaryOp(Add)` with a misaligned result — was just downstream
+evidence that the free templated `operator+` had never been
+registered as a Declaration. A `--dump-symbols` showed the global
+scope held only `X` and `main`; the templated operator was
+**entirely missing** from the symbol table.
+
+Reason: the parser's
+[`src/parser/rules/template_id_typed.cpp`](../../src/parser/rules/template_id_typed.cpp)
+considers a `<args>` slot "unambiguously a TemplateId" when the
+trailing context narrows the `<` to a template-arg list (NameRef
+declarator, `::`, `;`, `=`, `,`, `)`, …). The list was missing
+`OperatorName`. For `template<class T> X<T> operator+(...)` the
+`<T>` is followed by `operator+` — without OperatorName in the
+unambig set, `template-id-typed` deferred, `binary-op` then
+claimed the bare `<` as less-than, the outer `func-def` rule
+never saw a clean `[Type, OperatorName, ParamList, Block]` shape,
+the FuncDef never folded, and the symbol table missed the
+operator entirely.
+
+Fix adds `OperatorName` to `unambig_trailing`. After the fix the
+free templated operator parses, `resolve_operator` finds it via
+ADL (operand is `X<int>`, associated namespace is global), and
+the existing operator-dispatch path in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp) `lower_binary_op`
+routes through the picked instantiation correctly.
+
+**Author's note on the body shape.** Brace-init prvalue `X<T>{...}`
+inside the operator body — `return X<T>{a.re + b.re};` — still
+doesn't fold cleanly: `template-id-typed` would need to also
+accept `Block`/`InitList` as `unambig_trailing`, but doing so
+collides with the function-definition shape `template<...> T fn(...) { body }`
+where the body's `{` is mistaken for a brace-init for a nearby
+templated trait. Workaround: use functional-cast `X<T>(...)` —
+ParenGroup/ParenExpr are already in `unambig_trailing`. The
+canonical `<complex>` body uses `complex<T>(...)` form, so this
+isn't blocking.
+
+The shape applies uniformly to every overloadable binary operator
+since the AST representation is uniform — `OperatorName` carries
+the punctuator on `punct_id`. Verified for `+`/`-`/`*`/`/`/`%`/
+`==`/`!=`/`<`/`>`/`<=`/`>=`/`<<`/`>>`/`&`/`|`/`^`/`&&`/`||`.
+
+Tests pinned:
+[`tests/unit/tree_interp/templated_free_operator.in`](../../tests/unit/tree_interp/templated_free_operator.in).
+Unblocks `<complex>::operator+` / `-` / `*` / `/` consumers (the
+`tests/std/complex/arithmetic.in` / `equality.in` / `div_neg.in`
+tests remain gated on other CBs in their bodies — CB-46 covers the
+single-arg-ctor-with-default for `complex<T>(re)`).
+
+**Repro (now passes — returns 4):**
 
 ```cpp
 template<class T>
@@ -2583,26 +2630,17 @@ int main() {
     X<double> a(1.0, 2.0);
     X<double> b(3.0, 4.0);
     X<double> sum = a + b;
-    return (int)sum.real();           // ❌ "FieldAccess parent is not a struct value"
-}
-```
-
-**Counter (passes — returns 4):**
-
-```cpp
-template<class T> constexpr X<T> add(const X<T>& a, const X<T>& b) {
-    return X<T>(a.real() + b.real(), a.imag() + b.imag());
-}
-int main() {
-    X<double> a(1.0, 2.0);
-    X<double> b(3.0, 4.0);
-    X<double> sum = add(a, b);        // ✅
     return (int)sum.real();
 }
 ```
 
-Blocks `<complex>::operator+` / `-` / `*` / `/` consumer tests
-(`tests/std/complex/arithmetic.in`, `equality.in`, `div_neg.in`).
+**Known related-but-separate caveat:** chained dispatch through a
+templated free operator that returns a reference — `s << 1 << 2`
+where `operator<<` returns `Stream<T>&` — still mis-binds on the
+second call. The receiver of the second `<<` is the CallExpr result
+(reference-typed); ADL on a Reference receiver doesn't surface the
+free operator. Pre-existing; not caused by this fix. Tracked
+separately if it ever blocks a std consumer.
 
 
 ## CB-46 — Two-arg ctor with default on second arg binds incorrectly
@@ -2716,15 +2754,42 @@ Blocks `<type_traits>::is_array`, `is_bounded_array`,
 
 ## CB-51 — `remove_volatile` / `remove_cv` don't strip volatile
 
+**Status: ✅ landed (single-qualifier form).** Root cause was not in
+the intrinsic — std/type_traits implements these with partial
+template specialisations (`remove_volatile<volatile T>`,
+`remove_cv<volatile T>`). The
+[`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)
+`deduce_pattern` strip-and-match branch covered only Const-qualified
+patterns. For `Volatile` it fell through to the structural-mismatch
+tail and the partial spec was rejected — the primary
+`using type = T;` (with T = `volatile int`) won, so the result type
+was still `volatile int` rather than `int`.
+
+Fix generalises the same branch to accept Const **and** Volatile
+patterns symmetrically: when the pattern is `QualifiedType(Volatile,
+X)` and the arg is `QualifiedType(Volatile, Y)`, recurse with the
+qualifier stripped from both sides. Partial-spec strictness still
+rejects an unqualified arg against a qualified pattern.
+
+Pinned by
+[`tests/unit/tree_interp/partial_spec_volatile.in`](../../tests/unit/tree_interp/partial_spec_volatile.in).
+
+**Repro (now passes):**
+
 ```cpp
-std::is_same<std::remove_volatile_t<volatile int>, int>::value   // ❌ false
-std::is_same<std::remove_cv_t<const volatile int>, int>::value   // ❌ false
+#include <type_traits>
+int main() {
+    return std::is_same<std::remove_volatile_t<volatile int>, int>::value ? 0 : 1;
+}
 ```
 
-The `__remove_volatile` intrinsic doesn't fold to a result type
-that compares equal to the unqualified form. `remove_const_t`,
-`remove_reference_t`, `remove_pointer_t` all work — only the
-volatile-stripping path misses.
+**Still gated:** `std::remove_cv_t<const volatile int>` doesn't
+reduce — the leading `const` token isn't folded into a nested
+`QualifiedType(Const, QualifiedType(Volatile, int))` by the parser
+(the AST leaves it as a stray `TokenKw const` adjacent to the
+QualifiedType-wrapped `volatile int`). Tracked separately as a
+parser corner; the single-qualifier remove_cv paths
+(`remove_cv_t<const int>` / `remove_cv_t<volatile int>`) work.
 
 
 ## CB-52 — `make_signed_t` / `make_unsigned_t` don't swap sign
@@ -2906,26 +2971,94 @@ only the split declaration + out-of-class definition shape misses.
 
 ## CB-59 — Assign from `static_cast<T&&>(...)` yields zero
 
+**Status: ✅ landed.** Both init and assign positions failed (the
+table caveat about init "working" turned out to be wrong on the
+pinned binary). Root cause: the NamedCast lowering routes
+`static_cast<T&&>(lvalue)` through `bind_ref`, which produces
+`UnaryOp(AddrOf, lvalue) : Reference(T)`. Tree-interp evaluates
+that as `Value{type=Reference(T), payload=Value*}`. The Assign /
+VarDecl branches stored that Value verbatim into the destination
+slot — so a primitive `int` slot ended up holding the held
+`Value*` bits, which read back as 0 when the slot was next
+consumed.
+
+Fix in [`src/backends/tree_interp/tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp):
+both Assign and VarDecl now check whether the rvalue's type is
+`Reference` while the destination slot's type isn't. When so,
+they peel one `Value*` indirection so the **value** behind the
+reference is copied. The reference-binding path (ctor argument
+into `T&&` param, `bind_ref` into reference-typed slot) keeps the
+payload as-is.
+
+Tests pinned:
+[`tests/unit/tree_interp/assign_from_rvalue_cast.in`](../../tests/unit/tree_interp/assign_from_rvalue_cast.in) —
+init / assign / chained-swap shapes.
+
+`std::swap<T>` for primitive `T` now works end-to-end through
+the canonical `tmp = move(a); a = move(b); b = move(tmp);` body.
+
+**Repro (now passes — exits 7):**
+
 ```cpp
 int main() {
     int a = 3, b = 7;
     a = static_cast<int&&>(b);
-    return a;                  // ❌ exits 0 (expected 7)
+    return a;
 }
 ```
 
-The assignment doesn't propagate the value of `b` into `a` —
-`a` ends up zero. The same cast in **init** position works:
+## CB-60 — `std::to_underlying` (template `static_cast<__underlying_type(T)>`) unresolved
 
 ```cpp
+#include <utility>
+enum class E : int { A = 1 };
 int main() {
-    int a = 3;
-    int b = static_cast<int&&>(a);
-    return b;                  // ✅ exits 3
+    return (int)std::to_underlying(E::A);   // ❌ "call target unresolved"
 }
 ```
 
-Blocks `std::swap<T>` for primitive `T` — the canonical
-`tmp = move(a); a = move(b); b = move(tmp);` body has the
-assignment-from-rvalue-cast in every line of the swap, and the
-result is `a = b = 0` after the swap completes.
+Minimal repro that bypasses `<utility>` and writes the same body
+directly still trips:
+
+```cpp
+enum class E : int { A = 1 };
+template<class Enum>
+constexpr __underlying_type(Enum) to_under(Enum e) {
+    return static_cast<__underlying_type(Enum)>(e);   // ❌ "unsupported statement kind"
+}
+int main() { return to_under(E::A); }
+```
+
+Direct `static_cast<int>(E::A)` outside a template works (exit 1
+as expected), so the gap is template-dependent
+`__underlying_type(Enum)` evaluation — neither in the type slot
+nor in the `static_cast<>` target.
+
+Blocks `std::to_underlying`; minor — direct `static_cast<int>(e)`
+is always available.
+
+## CB-61 — `numeric_limits<unsigned int>::min()` doesn't return 0
+
+```cpp
+#include <limits>
+int main() {
+    unsigned int m = std::numeric_limits<unsigned int>::min();
+    if (m == 0) return 0;          // never taken
+    if (m > 100) return 99;         // taken — m has a non-zero payload
+    return 1;
+}
+```
+
+`(int)m` truncates to 0, but `m == 0u` is false and `m > 100` is
+true. So the slot has a non-zero internal payload that reads
+back as 0 when narrowed to `int`. Standalone `unsigned m = 0u`
+behaves correctly, so the gap is specific to the macro-instantiated
+`numeric_limits<unsigned int>::min()` return path. Likely a
+return-conversion shape: the body `return 0;` (int literal) inside
+a `static constexpr unsigned int min()` doesn't widen/zero-extend
+properly for that signature on tree-interp's slot model.
+
+`numeric_limits<int>::min/max` and the integer-typed `digits`
+constants work — behavioral tests can avoid `unsigned` extrema
+for now.
+

@@ -141,7 +141,20 @@ public:
         }
         if (after) {
             if (after->kind == NodeKind::NameRef
-                || after->kind == NodeKind::QualifiedName) {
+                || after->kind == NodeKind::QualifiedName
+                // `template<class T> X<T> operator+(...)` — the trailing
+                // OperatorName slot is unambiguously a function-name in
+                // declarator position; the `<` opens a template-arg list,
+                // not a comparison. Without this, binary-op claimed the
+                // `<` first and the FuncDef never folded, leaving the
+                // free templated operator entirely unregistered (and
+                // every `a + b` falling through to a raw struct
+                // BinaryOp instead of an overloaded call). CB-45 —
+                // same rationale applies to every overloadable binary
+                // operator (`+`/`-`/`*`/`/`/`%`/`==`/`!=`/`<`/`>`/`<=`/
+                // `>=`/`<<`/`>>`/`&`/`|`/`^`/`&&`/`||`/...) since the
+                // OperatorName carrier is shape-uniform.
+                || after->kind == NodeKind::OperatorName) {
                 unambig_trailing = true;
             } else if (after->kind == NodeKind::TokenPunct) {
                 switch (after->punct_id) {
