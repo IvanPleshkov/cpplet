@@ -1,0 +1,45 @@
+// `std::vector<T>::swap(vector&)` per [vector.modifiers]:
+// exchanges the storage / size / capacity / allocator of two
+// vectors in O(1). cpplet's body swaps each member field; POCS
+// propagation honoured via swapping the allocator alongside —
+// matches the default-allocator (always-equal) outcome until
+// [CB-36] fully lands and exposes
+// `propagate_on_container_swap::value` for explicit gating.
+
+#include <vector>
+
+int main() {
+    std::vector<int> a{1, 2, 3};
+    std::vector<int> b{10, 20};
+
+    int* a_data = a.data();
+    int* b_data = b.data();
+    std::vector<int>::size_type a_cap = a.capacity();
+    std::vector<int>::size_type b_cap = b.capacity();
+
+    a.swap(b);
+
+    // Contents are exchanged.
+    if (a.size() != 2) return 1;
+    if (a[0] != 10) return 2;
+    if (a[1] != 20) return 3;
+    if (b.size() != 3) return 4;
+    if (b[0] != 1) return 5;
+    if (b[1] != 2) return 6;
+    if (b[2] != 3) return 7;
+
+    // O(1) — storage pointers are exchanged, not copied.
+    if (a.data() != b_data) return 8;
+    if (b.data() != a_data) return 9;
+    if (a.capacity() != b_cap) return 10;
+    if (b.capacity() != a_cap) return 11;
+
+    // Free-function `swap` overload exists too — equivalent to
+    // the member call.
+    std::swap(a, b);
+    if (a.size() != 3) return 12;
+    if (a[0] != 1) return 13;
+    if (b.size() != 2) return 14;
+
+    return 0;
+}

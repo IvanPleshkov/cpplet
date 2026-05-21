@@ -1,1 +1,0 @@
-CB-32 — `std::string_view::npos` qualified access from outside fails on class-template-with-alias-typed-static-member-init. See plan/std/compiler-blockers.md#cb-32.

@@ -1,1 +1,1 @@
-CB-31 — `ends_with(sv)` body chains through `compare(size_ - sv.size_, npos, sv)` which is ambiguous due to the 5-arg compare sibling disrupting the structural-narrowing tiebreak. See plan/std/compiler-blockers.md#cb-31.
+CB-35 — `starts_with(sv)` body's `compare(0, sv.size_, sv)` chained through `substr(p, n).compare(s)` faults inside the inner compare body. See plan/std/compiler-blockers.md#cb-35.

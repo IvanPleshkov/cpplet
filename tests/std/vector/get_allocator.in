@@ -1,0 +1,19 @@
+// `std::vector<T>::get_allocator()` per [vector.cons]: returns
+// a copy of the bound `Allocator` instance. For the default
+// `std::allocator<T>` (which is stateless / always-equal), the
+// returned copy is observationally equivalent to any other
+// `allocator<T>{}`.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    std::vector<int>::allocator_type a = v.get_allocator();
+    // Copy doesn't disturb the source.
+    if (v.size() != 3) return 1;
+    if (v[0] != 1) return 2;
+    // Default allocator is always-equal.
+    std::vector<int>::allocator_type b;
+    if (!(a == b)) return 3;
+    return 0;
+}

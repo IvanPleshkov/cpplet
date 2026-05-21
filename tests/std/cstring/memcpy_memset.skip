@@ -1,1 +1,0 @@
-CB-33 — `(char*)dest` C-style cast from `void*` inside `memcpy/memset` bodies fails with "unsupported statement kind". See plan/std/compiler-blockers.md#cb-33.

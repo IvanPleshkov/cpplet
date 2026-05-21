@@ -41,13 +41,24 @@ public:
         // requirement* (`[TokenKw typename, ExprStmt(Type)]`) that
         // `eval_requires_expr` reads as a unit. Stripping the
         // keyword would collapse it to a bare simple-requirement.
+        //
+        // Exception: in a function-body Block, `typename X::Y name`
+        // is a var-decl, not a type-requirement. Recognise this by
+        // requiring the slot after the Type to be a NameRef (the
+        // declarator name) — type-requirements are followed by a
+        // terminator instead.
+        const bool in_block_var_decl =
+            p.kind == NodeKind::Block
+            && peek(p, i, 2)
+            && peek(p, i, 2)->kind == NodeKind::NameRef;
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
-            && p.kind != NodeKind::TemplateArgList) {
+            && p.kind != NodeKind::TemplateArgList
+            && !in_block_var_decl) {
             return {};
         }
-        if (i > 0) {
+        if (i > 0 && !in_block_var_decl) {
             const Node* prev = peek(p, i, -1);
             // Allow only when prev is a separator that introduces a
             // new arg slot, OR the typename is at position 0.

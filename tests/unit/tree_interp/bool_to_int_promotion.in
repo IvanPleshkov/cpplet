@@ -1,0 +1,59 @@
+// [conv.prom]/6: `bool` promotes to `int` with `false → 0`,
+// `true → 1`. Pre-fix the lowerer emitted a bare `BoolConst` (or
+// `BoolValue` from a VarRef read) and the interp's `Assign` /
+// `Return` shoved the bool payload into the int slot — `return
+// true;` exited 0, `int x = true; return x;` exited 0. Other
+// bool contexts (ternary cond, `if`, `b + 0`) worked because
+// they read the bool through paths that produce an int result
+// natively. CB-37.
+//
+// Fix in [src/ir/lower.cpp](src/ir/lower.cpp): new helper
+// `promote_integral_if_needed(target_t, expr)` wraps in
+// `Convert(target_t, expr)` when the target is Int / Bool and
+// the source is Bool / Int respectively. Called from:
+//   * `lower_return` — wraps the return expression against the
+//     enclosing function's return type.
+//   * `lower_var_decl` — wraps the init against the local's type.
+//   * `lower_binary_op` `Assign` branch — wraps the RHS against
+//     the LHS's type.
+//   * `CastExpr` / `NamedCast` — adds Bool ↔ Int strict-mismatch
+//     to the existing Convert-emission tier (previously the
+//     `target_is_int` branch grouped Bool under Int, so the
+//     cv-only-restamp path fired and the Convert was skipped).
+//
+// The interp's `Convert` IR-kind already handled Bool ↔ Int
+// correctly via `static_cast<int64_t>(*b ? 1 : 0)`.
+
+bool tru() { return true; }
+bool fls() { return false; }
+
+int main() {
+    // Direct literal return through `int main()`.
+    if ((true ? 1 : 0) != 1) return 1;  // sanity: ternary path
+    // VarDecl init.
+    int x = true;
+    if (x != 1) return 2;
+    int y = false;
+    if (y != 0) return 3;
+    // Cast.
+    int z = (int)true;
+    if (z != 1) return 4;
+    // Assignment.
+    int w = 0;
+    bool b = true;
+    w = b;
+    if (w != 1) return 5;
+    // Return from int fn whose body returns a bool expression.
+    if (tru() ? 1 : 0) {
+        // Both paths through tru(): the int main reads the
+        // returned int value direct.
+    } else {
+        return 6;
+    }
+    // Composite: bool from fn into int local.
+    int u = tru();
+    if (u != 1) return 7;
+    int v = fls();
+    if (v != 0) return 8;
+    return 0;
+}

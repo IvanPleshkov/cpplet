@@ -1,0 +1,51 @@
+// `std::vector<T>::operator=(const vector&)` per
+// [container.alloc.reqmts.general] / [vector.cons].
+//
+// Verifies: destination's prior elements are destroyed, source
+// elements are copied through `allocator_traits::construct` (deep
+// copy), capacity grows when needed, capacity is reused when the
+// source fits, self-assign is a no-op.
+
+#include <vector>
+
+int main() {
+    // Source vector.
+    std::vector<int> a{10, 20, 30};
+
+    // Empty destination → grow + copy.
+    std::vector<int> b;
+    b = a;
+    if (b.size() != 3) return 1;
+    if (b[0] != 10) return 2;
+    if (b[1] != 20) return 3;
+    if (b[2] != 30) return 4;
+    if (b.capacity() < 3) return 5;
+
+    // Mutate source; destination's deep copy must not move.
+    a[0] = 99;
+    if (b[0] != 10) return 6;
+
+    // Reassign a shorter source — capacity preserved, size shrinks.
+    std::vector<int> shorter{7, 8};
+    std::vector<int>::size_type cap_before = b.capacity();
+    b = shorter;
+    if (b.size() != 2) return 7;
+    if (b[0] != 7) return 8;
+    if (b[1] != 8) return 9;
+    if (b.capacity() != cap_before) return 10;
+
+    // Reassign a longer source — capacity grows.
+    std::vector<int> longer{1, 2, 3, 4, 5};
+    b = longer;
+    if (b.size() != 5) return 11;
+    if (b[4] != 5) return 12;
+    if (b.capacity() < 5) return 13;
+
+    // Self-assign — no-op.
+    b = b;
+    if (b.size() != 5) return 14;
+    if (b[0] != 1) return 15;
+    if (b[4] != 5) return 16;
+
+    return 0;
+}

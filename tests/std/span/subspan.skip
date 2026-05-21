@@ -1,1 +1,0 @@
-CB-28 — subspan body uses `size_type cnt = count == dynamic_extent ? ... : ...;` (ternary in init). See plan/std/compiler-blockers.md#cb-28.

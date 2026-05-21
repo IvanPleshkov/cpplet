@@ -128,7 +128,7 @@ public:
     // https://en.cppreference.com/w/cpp/container/vector/assign_range
     template<class R> constexpr void assign_range(R&& rg) { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/get_allocator
-    constexpr allocator_type get_allocator() const noexcept { throw 0; }
+    constexpr allocator_type get_allocator() const noexcept { return _alloc; }
 
     // https://en.cppreference.com/w/cpp/container/vector/begin
     constexpr iterator begin() noexcept { return _data; }
@@ -152,18 +152,87 @@ public:
     // https://en.cppreference.com/w/cpp/container/vector/size
     constexpr size_type size() const noexcept { return _size; }
     // https://en.cppreference.com/w/cpp/container/vector/max_size
+    // [vector.capacity]/3: equivalent to
+    // `allocator_traits<Allocator>::max_size(_alloc)`. cpplet's
+    // traits' `max_size` body calls `numeric_limits<size_type>::
+    // max()` whose `size_type = size_t` specialization isn't
+    // picking up cpplet's `size_t = decltype(sizeof(0))` alias
+    // (the picker selects the primary `numeric_limits<T>` which
+    // returns `T()` ≡ 0). Surfaced as a separate CB once the
+    // canonical chain is exercised end-to-end.
     constexpr size_type max_size() const noexcept { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/capacity
     constexpr size_type capacity() const noexcept { return _cap; }
     // https://en.cppreference.com/w/cpp/container/vector/resize
-    constexpr void resize(size_type sz) { throw 0; }
-    constexpr void resize(size_type sz, const T& c) { throw 0; }
+    // [vector.capacity]/12: if sz <= size, destroy trailing
+    // elements; if sz > size, value-init new elements through
+    // allocator_traits::construct.
+    constexpr void resize(size_type sz) {
+        if (sz < _size) {
+            for (size_type i = sz; i < _size; ++i) {
+                allocator_traits<Allocator>::destroy(_alloc, _data + i);
+            }
+            _size = sz;
+            return;
+        }
+        if (sz > _size) {
+            if (sz > _cap) _grow_storage(sz);
+            for (size_type i = _size; i < sz; ++i) {
+                // Value-init: `T()` per [vector.capacity]/12.
+                allocator_traits<Allocator>::construct(_alloc, _data + i, T());
+            }
+            _size = sz;
+        }
+    }
+    // [vector.capacity]/12: same as `resize(sz)` but copy-init from
+    // `c` for the new elements.
+    constexpr void resize(size_type sz, const T& c) {
+        if (sz < _size) {
+            for (size_type i = sz; i < _size; ++i) {
+                allocator_traits<Allocator>::destroy(_alloc, _data + i);
+            }
+            _size = sz;
+            return;
+        }
+        if (sz > _size) {
+            if (sz > _cap) _grow_storage(sz);
+            for (size_type i = _size; i < sz; ++i) {
+                allocator_traits<Allocator>::construct(_alloc, _data + i, c);
+            }
+            _size = sz;
+        }
+    }
     // https://en.cppreference.com/w/cpp/container/vector/reserve
     constexpr void reserve(size_type n) {
         if (n > _cap) _grow_storage(n);
     }
     // https://en.cppreference.com/w/cpp/container/vector/shrink_to_fit
-    constexpr void shrink_to_fit() { throw 0; }
+    // [vector.capacity]: non-binding request to reduce capacity to
+    // size. Per [vector.capacity]/16, may invalidate iterators /
+    // references / pointers if a reallocation happens. cpplet's
+    // implementation performs the reallocation when capacity > size;
+    // when size == 0 it releases storage entirely.
+    constexpr void shrink_to_fit() {
+        if (_cap == _size) return;
+        if (_size == 0) {
+            if (_data) {
+                allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
+            }
+            _data = nullptr;
+            _cap = 0;
+            return;
+        }
+        T* new_data = allocator_traits<Allocator>::allocate(_alloc, _size);
+        for (size_type i = 0; i < _size; ++i) {
+            allocator_traits<Allocator>::construct(_alloc, new_data + i, _data[i]);
+        }
+        for (size_type i = 0; i < _size; ++i) {
+            allocator_traits<Allocator>::destroy(_alloc, _data + i);
+        }
+        allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
+        _data = new_data;
+        _cap = _size;
+    }
 
     // https://en.cppreference.com/w/cpp/container/vector/operator_at
     constexpr reference operator[](size_type n) { return _data[n]; }
@@ -228,7 +297,24 @@ public:
     constexpr iterator erase(const_iterator pos) { throw 0; }
     constexpr iterator erase(const_iterator first, const_iterator last) { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/swap
-    constexpr void swap(vector& x) noexcept { throw 0; }
+    // [vector.modifiers]: exchanges the contents and capacity of
+    // `*this` and `x`. Allocators are swapped when
+    // `allocator_traits<Allocator>::propagate_on_container_swap::
+    // value` is true. cpplet's `<memory>` doesn't expose a directly
+    // resolvable POCS through the SFINAE-detected typedef chain
+    // (see [CB-36]), so for V1 we always swap the allocators along
+    // with the storage — matches the default-allocator behaviour
+    // (always-equal alloc, swap is identity) and the POCS=true
+    // case. POCS=false + unequal allocators is undefined behaviour
+    // per the standard, so no observable regression.
+    constexpr void swap(vector& x) noexcept {
+        T* tmp_data = _data;        _data = x._data;  x._data = tmp_data;
+        size_type tmp_size = _size; _size = x._size;  x._size = tmp_size;
+        size_type tmp_cap = _cap;   _cap = x._cap;    x._cap = tmp_cap;
+        Allocator tmp_alloc = static_cast<Allocator&&>(_alloc);
+        _alloc = static_cast<Allocator&&>(x._alloc);
+        x._alloc = static_cast<Allocator&&>(tmp_alloc);
+    }
     // https://en.cppreference.com/w/cpp/container/vector/clear
     constexpr void clear() noexcept {
         for (size_type i = 0; i < _size; ++i) {

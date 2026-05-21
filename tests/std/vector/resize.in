@@ -1,0 +1,50 @@
+// `std::vector<T>::resize(sz)` / `resize(sz, value)` per
+// [vector.capacity]/12: if sz <= size, destroy trailing
+// elements; if sz > size, value-init (or copy-from-value-init)
+// the new elements through `allocator_traits::construct`.
+// Capacity grows via `_grow_storage` when needed.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    std::vector<int>::size_type cap_before = v.capacity();
+
+    // Shrink — size drops, capacity preserved, leading elements
+    // intact.
+    v.resize(3);
+    if (v.size() != 3) return 1;
+    if (v.capacity() != cap_before) return 2;
+    if (v[0] != 1 || v[1] != 2 || v[2] != 3) return 3;
+
+    // Grow back without value — new elements value-init to 0
+    // (T() for T=int).
+    v.resize(5);
+    if (v.size() != 5) return 4;
+    if (v[0] != 1) return 5;
+    if (v[3] != 0) return 6;
+    if (v[4] != 0) return 7;
+
+    // Grow past capacity — buffer reallocates, contents preserved,
+    // new tail filled with the value.
+    v.resize(8, 99);
+    if (v.size() != 8) return 8;
+    if (v[0] != 1) return 9;
+    if (v[4] != 0) return 10;
+    if (v[5] != 99) return 11;
+    if (v[6] != 99) return 12;
+    if (v[7] != 99) return 13;
+
+    // No-op when sz == size.
+    cap_before = v.capacity();
+    v.resize(8);
+    if (v.size() != 8) return 14;
+    if (v.capacity() != cap_before) return 15;
+
+    // Shrink to 0 destroys all, capacity stays.
+    v.resize(0);
+    if (v.size() != 0) return 16;
+    if (v.capacity() != cap_before) return 17;
+
+    return 0;
+}

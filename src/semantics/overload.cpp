@@ -2447,18 +2447,71 @@ const Declaration* try_member_operator(SymbolTable& st,
                                         std::string_view name) {
     if (args.empty()) return nullptr;
     NodePtr lhs_type = infer_type(*args[0], st, scope);
-    if (!lhs_type || lhs_type->kind != NodeKind::NameRef) return nullptr;
+    if (!lhs_type) return nullptr;
+    // Peel one ReferenceType / QualifiedType wrapper — `v = u` where
+    // `v` is `vector<int>&` (an lvalue param) should still find
+    // `vector<int>::operator=`. Mirrors the peel in
+    // `operand_is_class_typed` / `resolve_member_call`.
+    const Node* probe = lhs_type.get();
+    while (probe
+           && (probe->kind == NodeKind::ReferenceType
+                || probe->kind == NodeKind::QualifiedType)) {
+        if (probe->children.empty() || !probe->children[0]) return nullptr;
+        probe = probe->children[0].get();
+    }
+    if (!probe) return nullptr;
+    // Extract the lookup path. NameRef / QualifiedName direct;
+    // TemplateId routes through its head (primary template name).
+    // Mirrors `resolve_member_call`'s path-extraction so a templated
+    // receiver (`vector<int>`) resolves into the primary class scope
+    // just like a member-call would.
+    std::vector<std::string_view> class_path;
+    auto collect_path = [&class_path](const Node& n) {
+        if (n.kind == NodeKind::NameRef) {
+            class_path.push_back(n.text);
+        } else if (n.kind == NodeKind::QualifiedName) {
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::NameRef) {
+                    class_path.push_back(c->text);
+                }
+            }
+        }
+    };
+    if (probe->kind == NodeKind::NameRef
+        || probe->kind == NodeKind::QualifiedName) {
+        collect_path(*probe);
+    } else if (probe->kind == NodeKind::TemplateId
+               && !probe->children.empty()
+               && probe->children[0]) {
+        collect_path(*probe->children[0]);
+    }
+    if (class_path.empty()) return nullptr;
     LookupRequest class_req;
-    class_req.path = {lhs_type->text};
+    class_req.path = class_path;
     class_req.from_scope = const_cast<Scope*>(scope);
     class_req.kind = LookupKind::Ordinary;
     LookupResult class_res = lookup(st, class_req);
     if (!class_res.found_any() || class_res.is_ambiguous) return nullptr;
-    if (class_res.candidates.size() != 1) return nullptr;
-    const Declaration* class_d = class_res.candidates.front();
-    if (class_d->kind != DeclKind::Type) return nullptr;
+    const Declaration* class_d = nullptr;
+    for (const Declaration* d : class_res.candidates) {
+        if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+    }
+    if (!class_d) return nullptr;
     if (!class_d->introduced_scope) return nullptr;
-    const auto* hit = class_d->introduced_scope->find_direct(name);
+    // For class templates, `introduced_scope` is the TemplateParams
+    // wrapper — the actual member scope is the Class child. Walk one
+    // level down to land on the Class scope (mirrors
+    // `resolve_member_call`).
+    const Scope* class_scope = class_d->introduced_scope;
+    if (class_scope->kind != ScopeKind::Class) {
+        for (const Scope* c : class_scope->children) {
+            if (c && c->kind == ScopeKind::Class) {
+                class_scope = c;
+                break;
+            }
+        }
+    }
+    const auto* hit = class_scope->find_direct(name);
     if (!hit || hit->empty()) return nullptr;
     std::vector<const Declaration*> member_fns;
     std::unordered_set<const Node*> seen;

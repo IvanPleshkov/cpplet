@@ -2839,6 +2839,10 @@ private:
     }
 
     bool canonicalize_template_id(const Node& tid, std::string& out) {
+        return canonicalize_template_id(tid, out, /*preserve_ns=*/false);
+    }
+    bool canonicalize_template_id(const Node& tid, std::string& out,
+                                   bool preserve_ns) {
         if (tid.children.size() < 2) return false;
         const Node& head = *tid.children[0];
         if (head.kind == NodeKind::NameRef) {
@@ -2852,7 +2856,11 @@ private:
             // instantiator's member-template canonicalisation uses
             // the PRIMARY's enclosing class name as the prefix, so
             // the lookup names line up. Namespace-qualified shapes
-            // (`std::less<int>`) keep spelling just the leaf.
+            // (`std::less<int>`) keep spelling just the leaf —
+            // EXCEPT when `preserve_ns` is on, which mirrors the
+            // instantiator's spelling for nested TemplateId args:
+            // `allocator_traits<std::allocator<int>>` is registered
+            // with the `std::` prefix on the inner arg.
             if (head.children.size() >= 2
                 && head.children[0]->kind == NodeKind::TemplateId
                 && !head.children[0]->children.empty()
@@ -2864,6 +2872,17 @@ private:
                 out.append(outer_name.text.data(),
                             outer_name.text.size());
                 out += "::";
+            } else if (preserve_ns) {
+                // Walk all prefix NameRefs (the namespace
+                // segments) before the leaf.
+                for (std::size_t i = 0; i + 1 < head.children.size(); ++i) {
+                    const auto& c = head.children[i];
+                    if (!c || c->kind != NodeKind::NameRef) {
+                        return false;
+                    }
+                    out.append(c->text.data(), c->text.size());
+                    out += "::";
+                }
             }
             const Node& leaf = *head.children.back();
             out.append(leaf.text.data(), leaf.text.size());
@@ -2957,7 +2976,14 @@ private:
                 out += "&";
                 return true;
             case NodeKind::TemplateId:
-                return canonicalize_template_id(a, out);
+                // Nested TemplateId arg: preserve any namespace
+                // prefix on its head so canonical names match the
+                // instantiator's spelling (which always preserves
+                // `std::`). Without this,
+                // `allocator_traits<std::allocator<int>>` would
+                // build a canonical that strips the inner
+                // `std::` and miss the registered instance.
+                return canonicalize_template_id(a, out, /*preserve_ns=*/true);
             default:
                 return false;
         }
@@ -3572,7 +3598,9 @@ private:
                 // the call result is used as an lvalue.
                 out->children.push_back(bind_ref(std::move(expr), ret_t, n));
             } else {
-                out->children.push_back(to_rvalue(std::move(expr)));
+                IrNodePtr rv = to_rvalue(std::move(expr));
+                rv = promote_integral_if_needed(ret_t, std::move(rv), n);
+                out->children.push_back(std::move(rv));
             }
         }
         return out;
@@ -4027,9 +4055,14 @@ private:
                 }
                 const bool is_ref = v_ptr->type
                     && v_ptr->type->kind == TypeKind::Reference;
-                out->children.push_back(is_ref
-                    ? bind_ref(std::move(init), v_ptr->type, n)
-                    : to_rvalue(std::move(init)));
+                if (is_ref) {
+                    out->children.push_back(
+                        bind_ref(std::move(init), v_ptr->type, n));
+                } else {
+                    IrNodePtr rv = to_rvalue(std::move(init));
+                    rv = promote_integral_if_needed(v_ptr->type, std::move(rv), n);
+                    out->children.push_back(std::move(rv));
+                }
             }
         }
         // Register the local with the current Block so its dtor fires
@@ -5156,14 +5189,29 @@ private:
                 const bool target_is_int =
                     target_type->kind == TypeKind::Int
                     || target_type->kind == TypeKind::Bool;
+                const bool target_is_bool_strict =
+                    target_type->kind == TypeKind::Bool;
+                const bool target_is_int_strict =
+                    target_type->kind == TypeKind::Int;
                 const bool inner_is_fp =
                     inner->type && inner->type->kind == TypeKind::Float;
                 const bool inner_is_int =
                     inner->type
                     && (inner->type->kind == TypeKind::Int
                          || inner->type->kind == TypeKind::Bool);
+                const bool inner_is_bool_strict =
+                    inner->type && inner->type->kind == TypeKind::Bool;
+                const bool inner_is_int_strict =
+                    inner->type && inner->type->kind == TypeKind::Int;
                 if ((target_is_fp && inner_is_int)
-                    || (target_is_int && inner_is_fp)) {
+                    || (target_is_int && inner_is_fp)
+                    || (target_is_int_strict && inner_is_bool_strict)
+                    || (target_is_bool_strict && inner_is_int_strict)) {
+                    // Bool ↔ Int crossings need the Convert too —
+                    // [conv.prom]/6 promotes `bool` to `int` with
+                    // `false → 0, true → 1`. Without the wrap the
+                    // interp would stuff a Bool payload into an Int
+                    // slot. CB-37.
                     auto cv = make_node(IrKind::Convert, n);
                     cv->type = target_type;
                     cv->children.push_back(std::move(inner));
@@ -6154,6 +6202,119 @@ private:
             const Node* leaf = n.children.back().get();
             if (leaf) d = leaf->resolved_decl;
         }
+        // Multi-step qualified-name fallback. When the resolver
+        // couldn't pin `traits<int>::flag::value` end-to-end —
+        // typically because the alias `flag` has a dependent body
+        // (`typename test_struct<Alloc>::type`) that only grounds
+        // out after substitution, AND no `traits<int>` instance
+        // was materialised so `walk_chain` saw an unresolvable
+        // target — peel a prefix down to a `Struct`-typed
+        // `lower_type` result and look up the next component in
+        // that class's scope. Mirrors CB-29's primary-template
+        // fallback, but on the lower side (the resolver couldn't
+        // pin, so we walk the chain ourselves). CB-36.
+        if (!d && n.children.size() >= 2
+            && n.children.back()
+            && n.children.back()->kind == NodeKind::NameRef) {
+            // Walk the QualifiedName components left-to-right.
+            // Accumulate the lowered class type at each step.
+            // For each non-leaf component, look it up in the
+            // accumulated class scope; when it's a using-alias to
+            // a class type, recurse via `lower_type` on the target
+            // to ground out. The leaf gets a direct
+            // `find_direct(name)` lookup so static constexpr
+            // members like `value` (which `lower_type` wouldn't
+            // route to — it returns a TypePtr, not a Declaration)
+            // pin a `d` for the existing constexpr-fold path
+            // below.
+            const Scope* cur_scope = nullptr;
+            // First component bootstrap: lower_type returns the
+            // class for the head shape. Handles NameRef /
+            // QualifiedName / TemplateId heads.
+            if (n.children[0]) {
+                TypePtr head_t = lower_type(*n.children[0]);
+                if (head_t && head_t->kind == TypeKind::Struct
+                    && head_t->class_def
+                    && head_t->class_def->ast_back) {
+                    cur_scope = st_.scope_for(head_t->class_def->ast_back);
+                }
+            }
+            // Intermediate components: each must be a type-bearing
+            // member of cur_scope (typedef / using-alias / nested
+            // class). Substitute through the alias chain via
+            // `lower_type` on the target body.
+            for (std::size_t i = 1;
+                 cur_scope && i + 1 < n.children.size(); ++i) {
+                if (!n.children[i]
+                    || n.children[i]->kind != NodeKind::NameRef) {
+                    cur_scope = nullptr; break;
+                }
+                const auto* hit =
+                    cur_scope->find_direct(n.children[i]->text);
+                if (!hit || hit->empty()) {
+                    cur_scope = nullptr; break;
+                }
+                const Node* target = nullptr;
+                for (const Declaration* dd : *hit) {
+                    if (!dd || !dd->ast_node) continue;
+                    const Node& ad = *dd->ast_node;
+                    if (ad.kind == NodeKind::UsingAliasDecl
+                        && ad.children.size() >= 2) {
+                        target = ad.children[1].get();
+                        break;
+                    }
+                    if (ad.kind == NodeKind::TypedefDecl
+                        && ad.children.size() >= 2) {
+                        target = ad.children[0].get();
+                        break;
+                    }
+                    if (ad.kind == NodeKind::ClassDecl) {
+                        // Nested class — step into its scope
+                        // directly.
+                        if (dd->introduced_scope) {
+                            cur_scope = dd->introduced_scope;
+                            if (cur_scope->kind != ScopeKind::Class) {
+                                for (const Scope* c : cur_scope->children) {
+                                    if (c && c->kind == ScopeKind::Class) {
+                                        cur_scope = c; break;
+                                    }
+                                }
+                            }
+                        }
+                        target = nullptr;
+                        break;
+                    }
+                }
+                if (target) {
+                    TypePtr step_t = lower_type(*target);
+                    if (step_t && step_t->kind == TypeKind::Struct
+                        && step_t->class_def
+                        && step_t->class_def->ast_back) {
+                        cur_scope = st_.scope_for(
+                            step_t->class_def->ast_back);
+                    } else {
+                        cur_scope = nullptr; break;
+                    }
+                }
+            }
+            // Leaf lookup: find the static member by name.
+            if (cur_scope) {
+                const Node& leaf_n = *n.children.back();
+                const auto* hit =
+                    cur_scope->find_direct(leaf_n.text);
+                if (hit && !hit->empty()) {
+                    for (Declaration* dd : *hit) {
+                        if (!dd) continue;
+                        if (dd->kind == DeclKind::Variable
+                            && dd->is_constexpr) {
+                            d = dd;
+                            break;
+                        }
+                    }
+                    if (!d) d = hit->front();
+                }
+            }
+        }
         if (!d) return placeholder(n, "qualified-name: unresolved");
         if (d->kind == DeclKind::Enumerator) {
             auto out = make_node(IrKind::IntConst, n);
@@ -6519,7 +6680,16 @@ private:
             }
             auto out = make_node(IrKind::Assign, n);
             out->children.push_back(lower_expr(*n.children[0]));
-            out->children.push_back(to_rvalue(lower_expr(*n.children[1])));
+            IrNodePtr rhs_rv = to_rvalue(lower_expr(*n.children[1]));
+            // Bool ↔ Int integral promotion at the assign site
+            // ([conv.prom]/6). CB-37: without the wrap, `int x; bool
+            // b = true; x = b;` would shove the Bool payload into
+            // x's Int slot and `return x;` would read 0.
+            if (out->children[0] && out->children[0]->type) {
+                rhs_rv = promote_integral_if_needed(
+                    out->children[0]->type, std::move(rhs_rv), n);
+            }
+            out->children.push_back(std::move(rhs_rv));
             if (out->children[0]) out->type = out->children[0]->type;
             return out;
         }
@@ -8538,6 +8708,30 @@ private:
         auto n = make_node(IrKind::Placeholder, src);
         n->placeholder_reason = st_.intern(std::string(reason));
         return n;
+    }
+
+    // Wrap `expr` in a `Convert` node when the target storage type
+    // (`target_t`) is a non-bool integral and the expression's
+    // payload is `Bool`. Mirrors [conv.prom]/6 — `bool` promotes to
+    // `int` with `false → 0`, `true → 1`. Without the wrap, the
+    // interp's `Assign` / `Return` would shove the bool payload into
+    // an int slot and subsequent reads would see 0 regardless of
+    // the source value (CB-37). Symmetric int → bool also runs
+    // through here so `bool b = 5;` lands as `true`.
+    IrNodePtr promote_integral_if_needed(TypePtr target_t, IrNodePtr expr, const Node& src) {
+        if (!expr || !target_t || !expr->type) return expr;
+        const bool target_is_bool = target_t->kind == TypeKind::Bool;
+        const bool target_is_int = target_t->kind == TypeKind::Int;
+        const bool expr_is_bool = expr->type->kind == TypeKind::Bool;
+        const bool expr_is_int = expr->type->kind == TypeKind::Int;
+        if ((target_is_int && expr_is_bool)
+            || (target_is_bool && expr_is_int)) {
+            auto cv = make_node(IrKind::Convert, src);
+            cv->type = target_t;
+            cv->children.push_back(std::move(expr));
+            return cv;
+        }
+        return expr;
     }
 
     IrNodePtr to_rvalue(IrNodePtr expr) {

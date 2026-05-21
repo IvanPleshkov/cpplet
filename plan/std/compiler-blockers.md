@@ -49,6 +49,10 @@ code until the upstream compiler session lifts the limitation.
 | [CB-32](#cb-32--qualified-static-member-access-on-class-template-from-outside) | ✅ ~~`std::string_view::npos` (qualified access from outside the class) fails with "call target unresolved"~~ — landed (`fold_variable_templates::try_inline_class_member` now peels the post-substitute `CallExpr(NameRef alias, ArgList(literal))` shape down to the bare literal so the inlined value the consumer sees is a plain constant — class-scope alias names never escape into the consumer's lookup) | high |
 | [CB-33](#cb-33--c-style-cast-on-void-pointer) ✅ | `(char*)v` where `v: void*` fails with "unsupported statement kind". Implicit `void* v = buf;` works; only the explicit C-style cast back trips. Blocks every `<cstring>` body that takes `void*` (`memcpy`, `memmove`, `memset`, `memchr`, `memcmp`). Also blocks `(const char*)"hello"` literal-cast forms | high |
 | [CB-34](#cb-34--calling-template-deduced-function-pointer-callable-fails) ✅ | `template<class F> int call(int x, F f) { return f(x); }` invoked with a free function (`call(4, is_even)`) reports "call target unresolved" on `f(x)`. The callable is passed in but the body can't dispatch through it. Blocks every `<algorithm>` body that takes a `UnaryPredicate` / `Generator` / `BinaryOp` (`find_if`, `count_if`, `all_of`, `for_each`, `copy_if`, `generate`, `transform`, …) — the majority of `<algorithm>` | **critical** |
+| [CB-35](#cb-35--field-access-on-same-obj-as-call-arg-and-as-trailing-arg) | `compare(0, sv.size_, sv)` (passing `sv.size_` as one arg AND `sv` itself as a later arg) — routed via a chained sub-call (`substr(p, n).compare(s)`) — faults with "FieldAccess parent is not a struct value" two frames in. Hoisting `sv.size_` to a local `n` first clears it (`compare(0, n, sv)`). Blocks `<string_view>::starts_with(sv)` / `ends_with(sv)` canonical bodies | high |
+| [CB-36](#cb-36--qualified-name-through-allocator_traits-typedef-chain-unresolved) 🟡 | `allocator_traits<allocator<int>>::propagate_on_container_copy_assignment::value` raises "qualified-name: unresolved". The trait's typedef chains through a SFINAE detection idiom (`alloc_propagate_copy<A>::type` → `false_type` → `integral_constant<bool, false>`), and cpplet's `lower_type` / qualified-name lookup can't ground the second `::` step (the alias resolution succeeds but treating the result as a class for further `::member` lookup misses). Blocks `<vector>::operator=` POCCA branch — without honoring `propagate_on_container_copy_assignment`, custom-allocator containers won't propagate correctly | **critical** |
+| [CB-37](#cb-37--bool-to-int-implicit-conversion-yields-0) ✅ | `int x = true;` yields `x == 0`; `return true;` from an `int main()` exits with status 0; `(int)true` likewise yields 0. The IR carries the value as a `BoolConst true` with no `Convert` wrapper; the interp's `Assign` stuffs the bool payload into the int slot without integral promotion per [conv.prom]/6. Other bool contexts (ternary condition, `if`, `b + 0`) work because they read the bool through paths that don't widen the payload. Blocks `<vector>::operator=` POCCA / POCMA bool-condition tests in any form that needs the value to compare equal to 1, and trip-wires anywhere `bool` flows into an integral context | high |
+| [CB-38](#cb-38--assigninputit-inputit-template-picks-over-size_type-const-t--with-integral-args) | `v.assign(3, 42)` (both args integral) routes to `template<class InputIt> assign(InputIt, InputIt)` instead of the `(size_type, const T&)` concrete overload. Per [sequence.reqmts] the integral-pair shape must pick the second; libc++/libstdc++ achieve this via SFINAE / iterator-concept constraint on the template. cpplet ignores the constraint and lets the template win on perfect-arg-type-match. Even adding `enable_if_t<!is_integral_v<InputIt>>` doesn't help — the picker substitutes `int` for `InputIt` without evaluating the constraint and accepts the candidate. Blocks `<vector>::assign(n, value)`, `<vector>(InputIt, InputIt)` ctor, and every other sequence-container `(InputIt, InputIt)` shape | **critical** |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -651,7 +655,7 @@ int main() {
 - CB-8 ✅ landed
 - CB-10 ✅ landed
 - CB-11 ✅ landed
-- CB-12 — alias-template in parameter type blocks dispatch → `std::forward`, any "accept any ref category through trait" helper
+- CB-12 ✅ landed
 - CB-17 ✅ landed
 - CB-18 ✅ landed
 - CB-19 ✅ landed
@@ -666,7 +670,7 @@ int main() {
 
 **High (blocks specific large surfaces):**
 - CB-1 ✅ landed
-- CB-3 — static-method on specialisation via `#include` → direct user-side `Traits::*` access
+- CB-3 ✅ landed
 - CB-4 ✅ landed
 - CB-5 ✅ landed
 - CB-6 ✅ landed
@@ -677,6 +681,7 @@ int main() {
 - CB-28 ✅ landed
 - CB-33 ✅ landed
 - CB-30 ✅ landed
+- CB-37 ✅ landed
 
 **Medium (idiomatic test-side, workaround via local var possible):**
 - CB-2 ✅ landed
@@ -1857,3 +1862,311 @@ Regression: [`tests/unit/tree_interp/template_deduce_fn_to_ptr.in`](../../tests/
 — two distinct free-function callables (`is_even` returning bool,
 `doubled` returning int) deduced into a `template<class F> int
 call(int, F f)` and invoked inside the body.
+
+
+## CB-35 — Field access on same-obj as call arg AND as trailing arg
+
+`f(0, sv.size_, sv)` (passing `sv.size_` as one arg AND `sv` itself
+as a later arg) — where `f`'s body builds a temp and chains a
+sub-call (`tmp.compare(s)`) — faults with "FieldAccess parent is
+not a struct value" two frames in (inside `compare(s)`'s body
+accessing `s.size_`).
+
+Hoisting the field to a local clears it.
+
+**Repro (fails):**
+
+```cpp
+template<class T>
+struct X {
+    using sz = unsigned long;
+    sz size_;
+    T* data_;
+    constexpr X() : size_(0), data_(nullptr) {}
+    constexpr X(T* d, sz s) : size_(s), data_(d) {}
+    constexpr int compare(X o) const {
+        if (o.size_ < size_) return 1;     // ❌ fault inside this frame
+        return 0;
+    }
+    constexpr int compare(sz a, sz b, X o) const {
+        X sub{data_ + a, b};
+        return sub.compare(o);
+    }
+    constexpr bool starts_with(X sv) const {
+        return size_ >= sv.size_ && compare(0, sv.size_, sv) == 0;
+    }
+};
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    X<int> a{arr, 5};
+    X<int> b{arr, 2};
+    return a.starts_with(b) ? 0 : 1;
+}
+```
+
+**Counter (passes):**
+
+Hoist `sv.size_` into a local `n` first:
+
+```cpp
+constexpr bool starts_with(X sv) const {
+    sz n = sv.size_;
+    return size_ >= n && compare(0, n, sv) == 0;
+}
+```
+
+Blocks `<string_view>::starts_with(basic_string_view)` and
+`ends_with(basic_string_view)` canonical bodies per cppreference.
+
+
+## CB-36 — Qualified-name through `allocator_traits` typedef chain unresolved
+
+`allocator_traits<allocator<int>>::propagate_on_container_copy_assignment::value`
+raises a runtime "qualified-name: unresolved" placeholder. The
+trait's typedef chains through a SFINAE detection idiom in
+`<memory>`:
+
+```cpp
+template<class A, class = void>
+struct alloc_propagate_copy { using type = false_type; };
+template<class A>
+struct alloc_propagate_copy<A,
+        void_t<typename A::propagate_on_container_copy_assignment>> {
+    using type = typename A::propagate_on_container_copy_assignment;
+};
+// then inside allocator_traits<Alloc>:
+using propagate_on_container_copy_assignment =
+    typename __detail::alloc_propagate_copy<Alloc>::type;
+```
+
+`lower_type`'s alias-chase reaches the `false_type` (=
+`integral_constant<bool, false>`) target one level in, but the
+trailing `::value` access against that lowered type misses — the
+chase produces a `TypePtr` that doesn't carry a class scope the
+qualified-name lookup can ask `find_direct("value")` against.
+
+**Repro (fails):**
+
+```cpp
+#include <memory>
+int main() {
+    return std::allocator_traits<std::allocator<int>>::
+        propagate_on_container_copy_assignment::value ? 1 : 0;
+}
+```
+
+Stripping a layer doesn't help — even a single intermediate
+typedef triggers the same failure when the leaf is a bool-typed
+`integral_constant::value`:
+
+```cpp
+template<class B, B v> struct ic { static constexpr B value = v; };
+template<class T> struct W { using type = ic<bool, true>; };
+int main() { return W<int>::type::value ? 1 : 0; }  // ❌ returns 0
+```
+
+Direct (non-aliased) access works:
+`ic<bool, true>::value ? 1 : 0` → 1.
+
+Blocks `<vector>::operator=(const vector&)` /
+`operator=(vector&&)` POCCA / POCMA branches per
+[container.alloc.reqmts.general] — without resolving the trait
+chain, custom allocators (e.g. `pmr::polymorphic_allocator`)
+can't drive the container's allocator-propagation decision.
+
+**Status: 🟡 partial.** Three converging fixes landed against
+the surface cases — simple alias-template-id `traits<int>::flag
+::value` chains, the `typename` disambiguator in function-body
+var-decls, and namespace-preserving canonical spelling on
+nested TemplateId args:
+
+1. [`src/parser/rules/typename_prefix.cpp`](../../src/parser/rules/typename_prefix.cpp)
+   — extended to handle the function-body `Block` context where
+   `typename X::Y name = init;` is unambiguously a var-decl (the
+   slot after the type is a NameRef). Previously, the
+   `typename` keyword survived as a `TokenKw` sibling of the
+   VarDecl and the lowerer reported "unsupported statement
+   kind". Required for the inner step of any
+   `lower_qualified_name` walk that lowers a typename-qualified
+   member type in a function body.
+
+2. [`src/ir/lower.cpp`](../../src/ir/lower.cpp)
+   `canonicalize_template_id` — new `preserve_ns` mode that
+   spells the namespace prefix on a TemplateId head's
+   QualifiedName. Used by `spell_arg`'s TemplateId branch so
+   nested args spell consistently with the instantiator's
+   `synth_template_id` naming (`allocator_traits<std::allocator
+   <int>>` finds the registered class instead of building the
+   namespace-stripped `allocator_traits<allocator<int>>` and
+   missing).
+
+3. [`src/ir/lower.cpp`](../../src/ir/lower.cpp)
+   `lower_qualified_name` — added a multi-step fallback when
+   `resolved_decl` is null. Walks the QualifiedName components
+   left-to-right, accumulating a class scope at each step:
+   bootstrap via `lower_type(head)`, then for each intermediate
+   component, look it up in the current class scope and
+   substitute through the alias chain via `lower_type` on the
+   target body. The leaf gets a direct `find_direct(name)` so
+   static constexpr members (`value`) pin a Declaration the
+   existing constexpr-fold path consumes.
+
+Closed simpler shapes:
+
+  * `traits<int>::flag::value` where `flag = ic<bool, true>`
+    (direct member-alias) — now exits 1.
+  * `traits<int>::flag::value` where `flag = typename
+    test_struct<int>::type` (single-typename indirection) —
+    now exits 1.
+  * `typename trait<int>::nested name = init;` var-decls in
+    function bodies.
+
+Still failing — deferred to a future slice:
+
+  * `std::allocator_traits<std::allocator<int>>::propagate
+    _on_container_copy_assignment::value` (full SFINAE-detected
+    trait chain through `std::__detail::alloc_propagate_copy
+    <Alloc>` with default `void` arg + specialization picker).
+    The `alloc_propagate_copy<std::allocator<int>, void>`
+    specialisation is materialised, but the chain crosses an
+    SFINAE-specialised alias body whose substituted target
+    (`typename A::propagate_on_container_copy_assignment`)
+    can't resolve when `A` (i.e. `std::allocator<int>`) doesn't
+    declare that member. The right resolution path would have
+    the picker fall back to the primary template (whose body
+    is just `using type = false_type;`), but the current
+    SFINAE-detection idiom in `<memory>` resolves to the
+    specialisation regardless. Fix likely involves either
+    making the specialisation-picker respect substitution-
+    failure-rejection here, or reshaping the std `<memory>`'s
+    POCCA/POCMA detection to use a simpler shape that cpplet
+    can ground.
+
+Pin: [`tests/std/vector/copy_assign.skip`](../../tests/std/vector/copy_assign.skip)
+and [`tests/std/vector/move_assign.skip`](../../tests/std/vector/move_assign.skip)
+reference this CB so they re-activate when the full chain
+lands.
+
+
+## CB-37 — `bool` → `int` implicit conversion yields 0
+
+`bool` promotes to `int` per [conv.prom]/6: `true` → 1, `false`
+→ 0. cpplet's lowerer emits a bare `BoolConst` / `BoolValue` and
+the interp's `Assign` (and Return) writes the bool payload into
+the int slot without integral promotion. The result is that
+`return true;` exits 0, `int x = true; return x;` exits 0, and
+any path that reads a bool value into a non-bool slot loses the
+value.
+
+**Repro (fails):**
+
+```cpp
+int main() { return true; }           // ❌ exits 0
+int main() { return (int)true; }      // ❌ exits 0
+int main() { bool b = true; return b; }   // ❌ exits 0
+int main() { bool b = true; int x = b; return x; }  // ❌ exits 0
+```
+
+**Counter (passes):**
+
+```cpp
+int main() { return true ? 1 : 0; }   // ✅ exits 1
+int main() { bool b = true; return b ? 1 : 0; }  // ✅ exits 1
+int main() { bool b = true; return b + 0; }      // ✅ exits 1
+int main() { bool b = true; if (b) return 1; return 0; }  // ✅ exits 1
+```
+
+Distinguishing factor: the bool→int conversion fails when the
+target context is an `int` storage slot. Ternary / `if` /
+arithmetic paths consume the bool as a condition (where the
+truthy/falsy mapping is read correctly) and produce an `int`
+result through a different code path.
+
+Fix likely lives in `src/ir/lower.cpp`'s `lower_return` /
+`lower_var_decl` / `lower_assign`: when the LHS / return-type is
+a non-bool integral and the RHS is `Bool`-typed, wrap with a
+`Convert(Int, …)` node so the interp promotes the payload.
+
+Blocks any `bool`-yielding trait whose value flows into an
+integral context — including the eventual `<vector>::operator=`
+POCCA / POCMA bool-conditioned branches (compounding with
+[CB-36](#cb-36--qualified-name-through-allocator_traits-typedef-chain-unresolved)).
+
+**Status: ✅ landed.** New helper
+`promote_integral_if_needed(target_t, expr, src)` in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp) wraps the expression
+in `IrKind::Convert(target_t, expr)` when the target storage is
+`Int` and the expression payload is `Bool` (or vice-versa).
+Called from three sites that previously dropped the conversion:
+
+1. `lower_return` — wraps against `current_fn_->return_type` so
+   `int main() { return true; }` exits 1 instead of 0.
+2. `lower_var_decl` — wraps the init against the local's type,
+   so `int x = true;` lands as 1.
+3. `lower_binary_op`'s `Assign` branch — wraps the RHS against
+   the LHS's type, so `int x; bool b = true; x = b;` lands as 1.
+
+CastExpr / NamedCast also needed the fix: the existing
+"target_is_int" branch grouped `Bool` under `Int`, so the
+strict-mismatch Convert never fired for `(int)true`. Added a
+strict Bool ↔ Int crossing branch alongside the existing fp ↔
+int / int-width-change Convert tiers.
+
+The interp's `IrKind::Convert` handler already supported Bool
+→ Int correctly (`static_cast<int64_t>(*b ? 1 : 0)`), so no
+backend changes needed.
+
+Regression: [`tests/unit/tree_interp/bool_to_int_promotion.in`](../../tests/unit/tree_interp/bool_to_int_promotion.in)
+— covers all four affected paths (return, var-decl, cast,
+assign) plus fn-return-of-bool composed into int storage.
+
+
+## CB-38 — `assign(InputIt, InputIt)` template picks over `(size_type, const T&)` with integral args
+
+`v.assign(3, 42)` against a `std::vector<int>` calls the
+`template<class InputIt> assign(InputIt, InputIt)` overload —
+the iterator-pair shape — instead of the concrete
+`(size_type, const T&)` overload. The template's body in
+cpplet's `<vector>` is `throw 0;` (placeholder), so the program
+terminates with an uncaught int.
+
+Per [sequence.reqmts.general] the integral-pair form
+unambiguously refers to the `(n, value)` overload. Real
+implementations achieve this with one of:
+
+- SFINAE: `template<class InputIt, class =
+  enable_if_t<!is_integral_v<InputIt>>> assign(InputIt, InputIt)`.
+- Concepts: `template<class InputIt> requires
+  (!is_integral_v<InputIt>) assign(...)`.
+- Iterator-concept constraint (`input_iterator<InputIt>`).
+
+cpplet's overload picker treats the template as a perfect match
+on `(int, int)` (InputIt = int, no conversion needed) and beats
+the `(size_type=size_t, const int&)` candidate which would need
+an int→size_t adjust and an int→const-ref bind.
+
+**Repro (fails):**
+
+```cpp
+#include <vector>
+int main() {
+    std::vector<int> v;
+    v.assign(3, 42);                       // ❌ picks template, throws 0
+    return v.size() == 3 ? 0 : 1;
+}
+```
+
+Adding the canonical SFINAE constraint doesn't help — cpplet's
+picker substitutes `InputIt = int` without evaluating the
+`enable_if_t<!is_integral_v<int>>` constraint, so the template
+candidate remains "viable" with a malformed default-arg slot.
+
+Blocks `<vector>::assign(n, value)` (and every other sequence
+container's `(n, value)` form). Also blocks the
+`vector(InputIt, InputIt)` ctor when called with integral pair,
+and the `insert(pos, n, value)` shape.
+
+Fix lives in the overload picker: when the template's substituted
+default-arg / constraint yields a substitution failure, the
+candidate must be rejected — standard SFINAE. The integral-pair
+disambiguation falls out naturally once that's wired up.
