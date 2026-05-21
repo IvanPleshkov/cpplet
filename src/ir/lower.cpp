@@ -7075,8 +7075,70 @@ private:
         // `<` / `==` / …): route through a regular `Call` to the picked
         // function. Member operators take `this` from the LHS; free
         // operators consume both sides as call args.
+        Function* target = nullptr;
+        // Unresolved-decl fallback (CB-73): when `resolve_operator`
+        // didn't pin `n.resolved_decl` — typical when LHS is a
+        // class-template instance whose primary's member operator
+        // has a template-dependent parameter type
+        // (`typename C::value_type`), and `pick_best` couldn't rank
+        // the dependent param against a concrete RHS — try a
+        // direct member-operator lookup on the LHS's instance IR
+        // Class via `find_method`. Restricted to overloadable
+        // binary operators where the receiver naturally provides
+        // `this` (compound-assign, comparison, plain `=`, plain
+        // arithmetic on class lhs). The arity-1 form (LHS as
+        // `this`, RHS as explicit arg) keeps find_method's
+        // overload disambiguation aligned with the member's
+        // signature.
+        if (!n.resolved_decl) {
+            std::string_view op_name;
+            switch (n.punct_id) {
+                case PunctuatorId::Assign:        op_name = "operator="; break;
+                case PunctuatorId::PlusAssign:    op_name = "operator+="; break;
+                case PunctuatorId::MinusAssign:   op_name = "operator-="; break;
+                case PunctuatorId::StarAssign:    op_name = "operator*="; break;
+                case PunctuatorId::SlashAssign:   op_name = "operator/="; break;
+                case PunctuatorId::PercentAssign: op_name = "operator%="; break;
+                case PunctuatorId::AmpAssign:     op_name = "operator&="; break;
+                case PunctuatorId::PipeAssign:    op_name = "operator|="; break;
+                case PunctuatorId::CaretAssign:   op_name = "operator^="; break;
+                case PunctuatorId::LeftShiftAssign:
+                                                  op_name = "operator<<="; break;
+                case PunctuatorId::RightShiftAssign:
+                                                  op_name = "operator>>="; break;
+                default: break;
+            }
+            if (!op_name.empty()) {
+                NodePtr recv_t = infer_type(*n.children[0], st_,
+                                              current_scope_);
+                if (recv_t) {
+                    const Node* probe = recv_t.get();
+                    while (probe
+                           && (probe->kind == NodeKind::ReferenceType
+                                || probe->kind == NodeKind::QualifiedType)) {
+                        if (probe->children.empty()
+                            || !probe->children[0]) {
+                            probe = nullptr;
+                            break;
+                        }
+                        probe = probe->children[0].get();
+                    }
+                    if (probe) {
+                        TypePtr recv_irt = lower_type(*probe);
+                        Class* recv_cls = (recv_irt
+                            && recv_irt->kind == TypeKind::Struct)
+                                ? recv_irt->class_def : nullptr;
+                        if (recv_cls) {
+                            bool ambig = false;
+                            target = find_method(recv_cls, op_name, ambig,
+                                                  /*recv_is_const=*/false,
+                                                  /*call_arg_count=*/1);
+                        }
+                    }
+                }
+            }
+        }
         if (n.resolved_decl && n.resolved_decl->ast_node) {
-            Function* target = nullptr;
             auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
             if (it != fn_ast_to_ir_.end()) {
                 target = it->second;
@@ -7195,22 +7257,22 @@ private:
                     }
                 }
             }
-            if (target) {
-                if (auto call = lower_overloaded_bin_op(n, target)) {
-                    // C++20 [over.match.oper]/9 rewritten candidate:
-                    // `a != b` with no viable `operator!=` but a
-                    // viable `operator==` lowers as `!(a == b)`. The
-                    // resolver pinned the `==` function and set
-                    // `is_rewritten_eq`; we wrap the call here.
-                    if (n.is_rewritten_eq) {
-                        auto not_node = make_node(IrKind::UnaryOp, n);
-                        not_node->un_op = UnOp::LogicalNot;
-                        not_node->type = module_->types.bool_t();
-                        not_node->children.push_back(std::move(call));
-                        return not_node;
-                    }
-                    return call;
+        }
+        if (target) {
+            if (auto call = lower_overloaded_bin_op(n, target)) {
+                // C++20 [over.match.oper]/9 rewritten candidate:
+                // `a != b` with no viable `operator!=` but a
+                // viable `operator==` lowers as `!(a == b)`. The
+                // resolver pinned the `==` function and set
+                // `is_rewritten_eq`; we wrap the call here.
+                if (n.is_rewritten_eq) {
+                    auto not_node = make_node(IrKind::UnaryOp, n);
+                    not_node->un_op = UnOp::LogicalNot;
+                    not_node->type = module_->types.bool_t();
+                    not_node->children.push_back(std::move(call));
+                    return not_node;
                 }
+                return call;
             }
         }
         if (n.punct_id == PunctuatorId::Assign) {
@@ -7434,8 +7496,61 @@ private:
         // through a regular `Call` to the picked function. For a
         // member operator: take `this` from the operand. For a free
         // operator: pass the operand as the call's first arg.
+        Function* target = nullptr;
+        // Unresolved-decl fallback (CB-71): when `resolve_operator`
+        // didn't pin `n.resolved_decl` — typical when the operand
+        // is a using-alias to a class-template instance (e.g.
+        // `chrono::seconds`, an alias for `duration<int64_t>`) and
+        // `try_member_operator`'s class-path lookup landed on the
+        // alias Decl instead of the underlying class — try a
+        // direct member-operator lookup on the operand's instance
+        // IR Class via `find_method`. Restricted to the unary
+        // overloadable operators (`++ -- * + - ~ !`) so primitive
+        // built-in unary ops on int/bool/etc. don't pay for an
+        // unnecessary class probe.
+        if (!n.resolved_decl) {
+            std::string_view op_name;
+            switch (n.punct_id) {
+                case PunctuatorId::PlusPlus:   op_name = "operator++"; break;
+                case PunctuatorId::MinusMinus: op_name = "operator--"; break;
+                case PunctuatorId::Star:       op_name = "operator*"; break;
+                case PunctuatorId::Plus:       op_name = "operator+"; break;
+                case PunctuatorId::Minus:      op_name = "operator-"; break;
+                case PunctuatorId::Tilde:      op_name = "operator~"; break;
+                case PunctuatorId::LogicalNot: op_name = "operator!"; break;
+                default: break;
+            }
+            if (!op_name.empty()) {
+                NodePtr recv_t = infer_type(*n.children[0], st_,
+                                              current_scope_);
+                if (recv_t) {
+                    const Node* probe = recv_t.get();
+                    while (probe
+                           && (probe->kind == NodeKind::ReferenceType
+                                || probe->kind == NodeKind::QualifiedType)) {
+                        if (probe->children.empty()
+                            || !probe->children[0]) {
+                            probe = nullptr;
+                            break;
+                        }
+                        probe = probe->children[0].get();
+                    }
+                    if (probe) {
+                        TypePtr recv_irt = lower_type(*probe);
+                        Class* recv_cls = (recv_irt
+                            && recv_irt->kind == TypeKind::Struct)
+                                ? recv_irt->class_def : nullptr;
+                        if (recv_cls) {
+                            bool ambig = false;
+                            target = find_method(recv_cls, op_name, ambig,
+                                                  /*recv_is_const=*/false,
+                                                  /*call_arg_count=*/0);
+                        }
+                    }
+                }
+            }
+        }
         if (n.resolved_decl && n.resolved_decl->ast_node) {
-            Function* target = nullptr;
             auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
             if (it != fn_ast_to_ir_.end()) {
                 target = it->second;
@@ -7481,32 +7596,32 @@ private:
                     }
                 }
             }
-            if (target) {
-                if (target->owning_class) {
-                    // Member call: `this` is &operand.
-                    IrNodePtr obj_ir = lower_expr(*n.children[0]);
-                    obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
-                    auto addr = make_node(IrKind::UnaryOp, n);
-                    addr->un_op = UnOp::AddrOf;
-                    addr->type = module_->types.pointer_to(
-                        module_->types.struct_of(target->owning_class));
-                    addr->children.push_back(std::move(obj_ir));
-                    auto call = make_node(IrKind::Call, n);
-                    call->callee = target;
-                    call->type = target->return_type;
-                    call->children.push_back(std::move(addr));
-                    // PostfixUnaryOp's dummy `int` param doesn't get
-                    // emitted — the call site supplies just `this`.
-                    return call;
-                }
-                // Free operator: pass operand as the first arg.
+        }
+        if (target) {
+            if (target->owning_class) {
+                // Member call: `this` is &operand.
+                IrNodePtr obj_ir = lower_expr(*n.children[0]);
+                obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+                auto addr = make_node(IrKind::UnaryOp, n);
+                addr->un_op = UnOp::AddrOf;
+                addr->type = module_->types.pointer_to(
+                    module_->types.struct_of(target->owning_class));
+                addr->children.push_back(std::move(obj_ir));
                 auto call = make_node(IrKind::Call, n);
                 call->callee = target;
                 call->type = target->return_type;
-                call->children.push_back(
-                    to_rvalue(lower_expr(*n.children[0])));
+                call->children.push_back(std::move(addr));
+                // PostfixUnaryOp's dummy `int` param doesn't get
+                // emitted — the call site supplies just `this`.
                 return call;
             }
+            // Free operator: pass operand as the first arg.
+            auto call = make_node(IrKind::Call, n);
+            call->callee = target;
+            call->type = target->return_type;
+            call->children.push_back(
+                to_rvalue(lower_expr(*n.children[0])));
+            return call;
         }
         UnOp op;
         if (!map_un_op(n.punct_id, n.kind == NodeKind::PostfixUnaryOp, op)) {

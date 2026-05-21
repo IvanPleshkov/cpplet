@@ -1,0 +1,46 @@
+// CB-73 regression — `s = ten` where `s` is a class-template
+// instance and the class's `operator=` has a template-dependent
+// parameter type (`const typename C::value_type&`) gets
+// dispatched through the INSTANCE's substituted method instead
+// of falling through to a primitive struct `Assign`.
+//
+// Pre-fix: `resolve_operator`'s `try_member_operator` looked up
+// `operator=` on the primary template's class scope, where the
+// parameter type is the dependent `const typename C::value_type&`
+// — pick_best couldn't rank that against a concrete `int` arg
+// and bailed. The IR fell through to a primitive `Assign(VarRef
+// s, …)` and the instance's `push_back` body never fired.
+//
+// Fix: `lower_binary_op` falls back to `find_method` on the
+// receiver's IR class for the assignment / compound-assignment
+// operators when `resolve_operator` didn't pin a target — the
+// instance has the SUBSTITUTED `operator=` method whose
+// parameter type is concrete (`const int&`) and matches the
+// caller's int arg without further deduction work.
+
+struct holder {
+    int value = 0;
+    int hits = 0;
+    void push_back(int v) { value = v; ++hits; }
+};
+
+template<class C>
+struct sink {
+    C* container;
+    using vt = decltype(C{}.value);
+    constexpr explicit sink(C& x) : container(&x) {}
+    constexpr sink& operator=(const vt& v) {
+        container->push_back(v);
+        return *this;
+    }
+};
+
+int main() {
+    holder h;
+    sink<holder> s(h);
+    int ten = 10;
+    s = ten;
+    if (h.hits != 1) return 1;
+    if (h.value != 10) return 2;
+    return 0;
+}

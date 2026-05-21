@@ -1,0 +1,1 @@
+CB-74 — `std::priority_queue<T>` default ctor doesn't materialize the struct: subsequent `pq.empty()` reports "member-call on non-class type". Likely the empty-body default ctor doesn't run member sub-object init for `c` / `comp` fields.

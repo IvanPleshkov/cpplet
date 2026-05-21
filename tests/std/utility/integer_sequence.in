@@ -1,0 +1,11 @@
+// `std::integer_sequence<T, I...>` carries an integer pack at type level.
+
+#include <utility>
+
+int main() {
+    // Direct qualified-name form (alias-through-`using` trips picker).
+    if (std::integer_sequence<int, 1, 2, 3>::size() != 3) return 1;
+    if (std::integer_sequence<long, 10, 20, 30, 40, 50>::size() != 5) return 2;
+    if (std::integer_sequence<int>::size() != 0) return 3;
+    return 0;
+}

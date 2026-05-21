@@ -1,0 +1,33 @@
+// `std::forward_list<T>` singly-linked head-push/pop list.
+
+#include <forward_list>
+
+int main() {
+    std::forward_list<int> fl;
+    if (!fl.empty()) return 1;
+
+    fl.push_front(3);
+    fl.push_front(2);
+    fl.push_front(1);
+    if (fl.empty()) return 2;
+    if (fl.front() != 1) return 3;
+
+    // Iterate.
+    int seen[5] = {0, 0, 0, 0, 0};
+    int idx = 0;
+    for (auto it = fl.begin(); it != fl.end(); ++it) {
+        seen[idx] = *it;
+        ++idx;
+    }
+    if (idx != 3) return 4;
+    if (seen[0] != 1) return 5;
+    if (seen[1] != 2) return 6;
+    if (seen[2] != 3) return 7;
+
+    fl.pop_front();
+    if (fl.front() != 2) return 8;
+
+    fl.clear();
+    if (!fl.empty()) return 9;
+    return 0;
+}

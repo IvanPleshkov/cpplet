@@ -14,10 +14,10 @@ enum class chars_format {
     general    = fixed | scientific
 };
 
-constexpr chars_format operator&(chars_format x, chars_format y) noexcept { return chars_format(int(x) & int(y)); }
-constexpr chars_format operator|(chars_format x, chars_format y) noexcept { return chars_format(int(x) | int(y)); }
-constexpr chars_format operator^(chars_format x, chars_format y) noexcept { return chars_format(int(x) ^ int(y)); }
-constexpr chars_format operator~(chars_format x) noexcept { return chars_format(~int(x)); }
+constexpr chars_format operator&(chars_format x, chars_format y) noexcept { return static_cast<chars_format>(static_cast<int>(x) & static_cast<int>(y)); }
+constexpr chars_format operator|(chars_format x, chars_format y) noexcept { return static_cast<chars_format>(static_cast<int>(x) | static_cast<int>(y)); }
+constexpr chars_format operator^(chars_format x, chars_format y) noexcept { return static_cast<chars_format>(static_cast<int>(x) ^ static_cast<int>(y)); }
+constexpr chars_format operator~(chars_format x) noexcept { return static_cast<chars_format>(~static_cast<int>(x)); }
 constexpr chars_format& operator&=(chars_format& x, chars_format y) noexcept { x = x & y; return x; }
 constexpr chars_format& operator|=(chars_format& x, chars_format y) noexcept { x = x | y; return x; }
 constexpr chars_format& operator^=(chars_format& x, chars_format y) noexcept { x = x ^ y; return x; }

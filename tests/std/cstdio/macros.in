@@ -1,0 +1,23 @@
+// `<cstdio>` sentinel macros. The file I/O is OS-level and not
+// exercised in tree-interp.
+
+#include <cstdio>
+
+int main() {
+    if (EOF != -1) return 1;
+    if (SEEK_SET != 0) return 2;
+    if (SEEK_CUR != 1) return 3;
+    if (SEEK_END != 2) return 4;
+    if (BUFSIZ <= 0) return 5;
+    if (FILENAME_MAX <= 0) return 6;
+    if (FOPEN_MAX <= 0) return 7;
+    if (_IOFBF != 0) return 8;
+    if (_IOLBF != 1) return 9;
+    if (_IONBF != 2) return 10;
+
+    // fpos_t is an arithmetic type.
+    std::fpos_t pos = 0;
+    pos = 12345;
+    if (pos != 12345) return 11;
+    return 0;
+}

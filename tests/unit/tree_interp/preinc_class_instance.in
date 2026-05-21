@@ -1,0 +1,48 @@
+// CB-71 regression — `++class_instance` for a class with a member
+// `operator++` (returning `*this`) dispatches through the instance's
+// operator, not through a primitive `UnaryOp PreInc` on the struct
+// payload. Pre-fix:
+//   - `resolve_operator` left the UnaryOp without a `resolved_decl`
+//     (try_member_operator's class-path lookup landed on a
+//     using-alias Decl and bailed; ordinary lookup wrongly picked
+//     a SAME-NAMED member operator from the enclosing class
+//     scope).
+//   - The lower-time fallback didn't exist either, so the
+//     primitive `UnaryOp PreInc` ran on the struct's payload and
+//     corrupted the slot — the next field access reported "not a
+//     struct value".
+//
+// Fixes:
+//   - [`src/semantics/overload.cpp`] `resolve_operator` drops
+//     class-scope candidates from the free-operator search (those
+//     are class methods and should only fire via
+//     `try_member_operator`).
+//   - [`src/ir/lower.cpp`] `lower_unary_op` falls back to
+//     `find_method` on the receiver's IR class when
+//     `resolve_operator` couldn't pin a target.
+
+struct Box {
+    int v;
+    constexpr explicit Box(int x) : v(x) {}
+    constexpr Box& operator++() { ++v; return *this; }
+    constexpr Box operator++(int) { Box t(v); ++v; return t; }
+};
+
+template<class T>
+struct Wrap {
+    T inner;
+    constexpr explicit Wrap(T x) : inner(x) {}
+    constexpr Wrap& operator++() { ++inner; return *this; }
+};
+
+int main() {
+    Box b(5);
+    ++b;
+    if (b.v != 6) return 1;
+
+    Wrap<Box> w(Box(10));
+    ++w;
+    if (w.inner.v != 11) return 2;
+
+    return 0;
+}

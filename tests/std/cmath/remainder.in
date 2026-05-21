@@ -1,0 +1,30 @@
+// `std::remainder(x, y) = x - n*y` where n is nearest integer to x/y
+// (round-half-to-even). `std::remquo` returns both.
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 1e-9;
+}
+
+int main() {
+    if (!approx(std::remainder(10.0, 3.0), 1.0)) return 1;  // 10 - 3*3 = 1
+    if (!approx(std::remainder(7.5, 2.0), -0.5)) return 2;  // n=4, 7.5-8=-0.5
+    if (!approx(std::remainder(0.0, 3.0), 0.0)) return 3;
+    if (!approx(std::remainder(-10.0, 3.0), -1.0)) return 4;  // n=-3, -10+9=-1
+
+    int q = 0;
+    double r = std::remquo(10.0, 3.0, &q);
+    if (!approx(r, 1.0)) return 5;
+    if (q != 3) return 6;
+
+    int q2 = 0;
+    double r2 = std::remquo(-7.0, 2.0, &q2);
+    // -7/2 = -3.5, nearest = -3 (or -4 by round-half-even); cpplet uses
+    // round-half-away-from-zero so n = -4, -7-(-8) = 1.
+    if (q2 != -4) return 7;
+    if (!approx(r2, 1.0)) return 8;
+    return 0;
+}

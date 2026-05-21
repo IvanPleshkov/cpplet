@@ -1,0 +1,22 @@
+// `<cuchar>`: char8/16/32 multibyte conversion functions. Body-only
+// inclusion check — actual mb conversion requires the runtime locale
+// infrastructure cpplet doesn't model.
+
+#include <cuchar>
+#include <cstddef>
+
+int main() {
+    // The header brings size_t into scope (transitively).
+    std::size_t n = 0;
+    n = 8;
+    if (n != 8) return 1;
+
+    // char8/16/32_t are core-language types reachable here.
+    char8_t c8 = u8'a';
+    if (c8 != (char8_t)'a') return 2;
+    char16_t c16 = u'A';
+    if ((int)c16 != 65) return 3;
+    char32_t c32 = U'B';
+    if ((int)c32 != 66) return 4;
+    return 0;
+}

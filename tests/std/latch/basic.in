@@ -1,0 +1,10 @@
+// `<latch>`: max() sentinel + ctor.
+
+#include <latch>
+
+int main() {
+    if (std::latch::max() != -1) return 1;
+    std::latch l(5);
+    (void)l;
+    return 0;
+}

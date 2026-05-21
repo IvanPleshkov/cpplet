@@ -1,0 +1,26 @@
+// `std::labs` / `std::llabs` / `std::ldiv` / `std::lldiv`.
+
+#include <cstdlib>
+
+int main() {
+    if (std::labs(5L) != 5L) return 1;
+    if (std::labs(-5L) != 5L) return 2;
+    if (std::labs(0L) != 0L) return 3;
+
+    if (std::llabs(123456789LL) != 123456789LL) return 4;
+    if (std::llabs(-999999999LL) != 999999999LL) return 5;
+
+    std::ldiv_t r1 = std::ldiv(17L, 5L);
+    if (r1.quot != 3L) return 6;
+    if (r1.rem != 2L) return 7;
+
+    std::lldiv_t r2 = std::lldiv(20LL, 6LL);
+    if (r2.quot != 3LL) return 8;
+    if (r2.rem != 2LL) return 9;
+
+    // Negative.
+    std::ldiv_t neg = std::ldiv(-17L, 5L);
+    if (neg.quot != -3L) return 10;
+    if (neg.rem != -2L) return 11;
+    return 0;
+}

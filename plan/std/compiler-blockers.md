@@ -3580,28 +3580,54 @@ issue, not the alias-peel CB-70 covers.
 
 ## CB-71 — Member compound-op / unary-op on `chrono::duration` corrupts struct slot
 
+**Status: ✅ landed.**
+[`src/semantics/overload.cpp`](../../src/semantics/overload.cpp),
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp)
+
 ```cpp
 #include <chrono>
 int main() {
     std::chrono::seconds s(10);
-    ++s;                           // or s += other; or -s
-    return (int)s.count();         // ❌ "FieldAccess parent is not a struct value"
+    ++s;
+    return (int)s.count();    // returns 11
 }
 ```
 
-After a member-defined compound op (`operator+=`, `operator++`,
-`operator-=`, `operator-()`, etc.) executes on a `duration` lvalue,
-the next access to `s.rep_` via `count()` reports the slot as
-non-struct. Free-function `operator+(a, b)` and `operator-(a, b)`
-(which return new values by value) work fine.
+Two converging fixes — the symptom was a primitive `UnaryOp PreInc`
+running on a struct payload because the unary `++` never reached
+the instance's `operator++` method.
 
-The difference is that compound forms take `duration&` and return
-`*this` — likely the `*this`-return path leaves the slot in a
-reference-typed state the field-access can't peel.
+- **`resolve_operator` drops class-scope candidates from the
+  free-operator search** ([`overload.cpp`](../../src/semantics/overload.cpp)).
+  After `try_member_operator` returned null (the LHS's
+  using-alias declarator path didn't unwrap to a class type with
+  an `introduced_scope`), the free-operator path's ordinary
+  lookup happily surfaced the SAME-NAMED method from the
+  enclosing class scope. `pick_best` then accepted that method
+  for `++int_field` — leading to a recursive call with the
+  field's `int*` shoved into a `Class*` `this` slot and the
+  body's next field access failing on a non-struct value.
+  Filter out `owning_scope->kind == ScopeKind::Class`
+  candidates: those are class methods and should only fire via
+  `try_member_operator`, never as free operators.
+- **`resolve_operator` drops the free-operator search when no
+  operand is class-typed** ([`overload.cpp`](../../src/semantics/overload.cpp)).
+  Mirrors [over.match.oper]/3.4 — built-in candidates only
+  compete with user-defined free operators when at least one
+  operand is of class / enumeration type. Without this,
+  `int + int` inside an `operator+(B,B)` body recursively
+  rebinds to the same `operator+` and the body never terminates.
+- **`lower_unary_op` falls back to `find_method` when
+  `resolve_operator` couldn't pin a target** ([`lower.cpp`](../../src/ir/lower.cpp)).
+  When `resolved_decl` is null on a unary op whose punct is one
+  of `++ -- * + - ~ !`, infer the operand's IR class via
+  `lower_type` and look up the matching member operator by name
+  via `find_method`. Mirrors the existing CB-40 recovery for
+  resolved-but-templated-primary member operators.
 
-Blocks: `<chrono>` compound assignment, `<chrono>` unary minus/plus,
-likely any class that uses the same self-mutate-return-`*this`
-pattern.
+Test pinned:
+[`tests/unit/tree_interp/preinc_class_instance.in`](../../tests/unit/tree_interp/preinc_class_instance.in)
+— direct member-op dispatch plus class-template-instance path.
 
 ## CB-72 — Templated forwarding-ref ctor `__builtin_addressof(static_cast<T&>(u))` yields null
 
@@ -3636,34 +3662,108 @@ canonical libstdc++/libc++ refwrap impl matches this exact shape.
 
 ## CB-73 — `operator=` overload with template-dependent param type doesn't resolve
 
+**Status: ✅ landed.** [`src/ir/lower.cpp`](../../src/ir/lower.cpp)
+
 ```cpp
-#include <vector>
+struct holder { int value = 0; void push_back(int v) { value = v; } };
 template<class C>
 struct sink {
     C* container;
-    using vt = typename C::value_type;
+    using vt = decltype(C{}.value);
     constexpr explicit sink(C& x) : container(&x) {}
-    constexpr sink& operator=(const vt& v) { container->push_back(v); return *this; }
+    constexpr sink& operator=(const vt& v) {
+        container->push_back(v);
+        return *this;
+    }
 };
 
 int main() {
-    std::vector<int> v;
-    sink<std::vector<int>> s(v);
+    holder h;
+    sink<holder> s(h);
     int ten = 10;
-    s = ten;                         // ❌ op= silently doesn't fire
-    return v.size() == 1 ? 0 : 1;    // returns 1 (size == 0)
+    s = ten;                  // now dispatches through instance operator=
+    return h.value == 10 ? 0 : 1;
 }
 ```
 
-Picker doesn't bridge an `int` lvalue argument to a parameter of
-type `const typename C::value_type&` even when the `using vt = ...`
-alias is in scope. Same shape with concrete `const int& v` works.
-Same shape with named method (`push(...)` instead of `operator=`)
-also works — so the gap is in operator-dispatch + template-dependent
-param type combination.
+Root cause: `resolve_operator`'s `try_member_operator` looked up
+`operator=` on the PRIMARY template's class scope, where the
+parameter type is the dependent `const typename C::value_type&`.
+`pick_best` couldn't rank that against a concrete `int` arg and
+returned no match — the resolver left the BinaryOp without a
+`resolved_decl` and lowering fell through to a primitive `Assign`.
 
-Blocks: `std::back_insert_iterator::operator=` (output iterator
-contract: `*it = v`), `std::front_insert_iterator`,
-`std::insert_iterator` — the entire output-iterator family.
+Fix: `lower_binary_op` now falls back to `find_method` on the
+LHS's IR class for the assignment / compound-assignment family
+(`= += -= *= /= %= &= |= ^= <<= >>=`) when `resolve_operator`
+didn't pin a target. The IR class is the INSTANCE — its
+`operator=` has SUBSTITUTED parameter types (`const int&` for
+`sink<holder>::operator=`), and `find_method`'s name-based
+match doesn't need to redo the impossible dependent-vs-concrete
+ranking the resolver couldn't finish.
+
+Test pinned:
+[`tests/unit/tree_interp/op_assign_dependent_param.in`](../../tests/unit/tree_interp/op_assign_dependent_param.in)
+— `s = ten` against a class-template instance whose `operator=`
+parameter type uses `decltype(C{}.value)` (a member alias).
+
+## CB-74 — Empty-body default ctor doesn't materialize struct sub-objects
+
+```cpp
+template<class T, class C = std::vector<T>, class Cmp = std::less<T>>
+class priority_queue {
+public:
+    priority_queue() {}             // empty body, member-init implicit
+    bool empty() const { return c.empty(); }
+private:
+    C c;
+    Cmp comp;
+};
+
+int main() {
+    std::priority_queue<int> pq;
+    return pq.empty();   // ❌ "member-call on non-class type"
+}
+```
+
+A user-provided **empty-body** default ctor doesn't run member
+sub-object initialization for `c` (vector<int>) or `comp` (less<int>).
+Subsequent `pq.empty()` sees `pq` as non-struct. Replacing `{}`
+with `= default` is the workaround for trivially-default-constructible
+members, but cpplet's `std::less` may have non-trivial init.
+
+Blocks: `std::priority_queue`, any adapter that holds members and
+declares an explicit (empty) default ctor.
+
+## CB-75 — Nested struct returned from template-class method loses struct-ness
+
+```cpp
+template<class T>
+struct outer {
+    struct nested {
+        T* ptr;
+        nested() : ptr(nullptr) {}
+        nested(T* p) : ptr(p) {}
+    };
+    nested make(T* p) { return nested(p); }
+};
+
+int main() {
+    int x = 42;
+    outer<int> o;
+    auto n = o.make(&x);
+    return n.ptr == nullptr ? 1 : 0;   // ❌ "member-access on non-class type"
+}
+```
+
+A `nested`-typed value returned by an outer-template method
+loses its struct identity at the call site. `n.ptr` field access
+errors with "member-access on non-class type". Same shape with
+`nested` defined outside the template works.
+
+Blocks: `forward_list::iterator`, `list::iterator`, any
+container that defines its iterator type as a nested struct inside
+the template — the canonical libstdc++/libc++ pattern.
+
 
 

@@ -1,0 +1,20 @@
+// `<typeinfo>` exposes `bad_cast` and `bad_typeid` exception types.
+
+#include <typeinfo>
+#include <cstring>
+
+int main() {
+    std::bad_cast bc;
+    if (std::strcmp(bc.what(), "bad_cast") != 0) return 1;
+
+    std::bad_typeid bt;
+    if (std::strcmp(bt.what(), "bad_typeid") != 0) return 2;
+
+    // Both derive from std::exception.
+    std::exception* base1 = &bc;
+    if (std::strcmp(base1->what(), "bad_cast") != 0) return 3;
+
+    std::exception* base2 = &bt;
+    if (std::strcmp(base2->what(), "bad_typeid") != 0) return 4;
+    return 0;
+}

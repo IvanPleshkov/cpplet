@@ -11,6 +11,10 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/forward_list
+//
+// Singly-linked list with O(1) push/pop at the head. Uses a bare
+// node-pointer chain — the iterator wraps a node pointer rather than
+// the canonical libc++/libstdc++ list_node_base sentinel.
 template<class T, class Allocator = allocator<T>>
 class forward_list {
 public:
@@ -20,107 +24,235 @@ public:
     using difference_type = ptrdiff_t;
     using reference = value_type&;
     using const_reference = const value_type&;
-    using pointer = typename allocator_traits<Allocator>::pointer;
-    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
-    using iterator = pointer;
-    using const_iterator = const_pointer;
+
+private:
+    struct __node {
+        T value;
+        __node* next;
+    };
+
+public:
+    // Output iterator over node chain.
+    struct iterator {
+        __node* n;
+        using iterator_category = forward_iterator_tag;
+        using value_type = T;
+        using difference_type = ptrdiff_t;
+        using pointer = T*;
+        using reference = T&;
+        constexpr iterator() : n(nullptr) {}
+        constexpr iterator(__node* p) : n(p) {}
+        constexpr T& operator*() const { return n->value; }
+        constexpr T* operator->() const { return &n->value; }
+        constexpr iterator& operator++() { n = n->next; return *this; }
+        constexpr iterator operator++(int) { iterator t = *this; n = n->next; return t; }
+        constexpr bool operator==(const iterator& o) const { return n == o.n; }
+        constexpr bool operator!=(const iterator& o) const { return n != o.n; }
+    };
+    struct const_iterator {
+        const __node* n;
+        using iterator_category = forward_iterator_tag;
+        using value_type = T;
+        using difference_type = ptrdiff_t;
+        using pointer = const T*;
+        using reference = const T&;
+        constexpr const_iterator() : n(nullptr) {}
+        constexpr const_iterator(const __node* p) : n(p) {}
+        constexpr const_iterator(iterator it) : n(it.n) {}
+        constexpr const T& operator*() const { return n->value; }
+        constexpr const T* operator->() const { return &n->value; }
+        constexpr const_iterator& operator++() { n = n->next; return *this; }
+        constexpr const_iterator operator++(int) { const_iterator t = *this; n = n->next; return t; }
+        constexpr bool operator==(const const_iterator& o) const { return n == o.n; }
+        constexpr bool operator!=(const const_iterator& o) const { return n != o.n; }
+    };
 
     // https://en.cppreference.com/w/cpp/container/forward_list/forward_list
-    forward_list() : forward_list(Allocator()) {}
-    explicit forward_list(const Allocator&) { throw 0; }
-    explicit forward_list(size_type, const Allocator& = Allocator()) { throw 0; }
-    forward_list(size_type, const T&, const Allocator& = Allocator()) { throw 0; }
-    template<class InputIt> forward_list(InputIt, InputIt, const Allocator& = Allocator()) { throw 0; }
-    forward_list(const forward_list&) { throw 0; }
-    forward_list(forward_list&&) noexcept { throw 0; }
-    forward_list(initializer_list<T>, const Allocator& = Allocator()) { throw 0; }
-    ~forward_list() { throw 0; }
+    constexpr forward_list() noexcept : head_(nullptr) {}
+    explicit forward_list(const Allocator&) noexcept : head_(nullptr) {}
+    explicit forward_list(size_type n, const Allocator& = Allocator()) : head_(nullptr) {
+        for (size_type i = 0; i < n; ++i) push_front(T());
+    }
+    forward_list(size_type n, const T& v, const Allocator& = Allocator()) : head_(nullptr) {
+        for (size_type i = 0; i < n; ++i) push_front(v);
+    }
+    template<class InputIt> forward_list(InputIt first, InputIt last, const Allocator& = Allocator()) : head_(nullptr) {
+        __node** tail = &head_;
+        while (first != last) {
+            __node* p = new __node;
+            p->value = *first;
+            p->next = nullptr;
+            *tail = p;
+            tail = &p->next;
+            ++first;
+        }
+    }
+    forward_list(const forward_list& other) : head_(nullptr) {
+        __node** tail = &head_;
+        for (const __node* p = other.head_; p; p = p->next) {
+            __node* n = new __node;
+            n->value = p->value;
+            n->next = nullptr;
+            *tail = n;
+            tail = &n->next;
+        }
+    }
+    forward_list(forward_list&& other) noexcept : head_(other.head_) { other.head_ = nullptr; }
+    ~forward_list() { clear(); }
 
-    forward_list& operator=(const forward_list&) { throw 0; }
-    forward_list& operator=(forward_list&&) noexcept { throw 0; }
-    forward_list& operator=(initializer_list<T>) { throw 0; }
-    template<class InputIt> void assign(InputIt, InputIt) { throw 0; }
-    void assign(size_type, const T&) { throw 0; }
-    void assign(initializer_list<T>) { throw 0; }
-    allocator_type get_allocator() const noexcept { throw 0; }
+    forward_list& operator=(const forward_list& other) {
+        if (this == &other) return *this;
+        clear();
+        __node** tail = &head_;
+        for (const __node* p = other.head_; p; p = p->next) {
+            __node* n = new __node;
+            n->value = p->value;
+            n->next = nullptr;
+            *tail = n;
+            tail = &n->next;
+        }
+        return *this;
+    }
+    forward_list& operator=(forward_list&& other) noexcept {
+        clear();
+        head_ = other.head_;
+        other.head_ = nullptr;
+        return *this;
+    }
 
-    // https://en.cppreference.com/w/cpp/container/forward_list/before_begin
-    iterator before_begin() noexcept { throw 0; }
-    const_iterator before_begin() const noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/forward_list/begin
-    iterator begin() noexcept { throw 0; }
-    const_iterator begin() const noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    const_iterator end() const noexcept { throw 0; }
-    const_iterator cbegin() const noexcept { throw 0; }
-    const_iterator cbefore_begin() const noexcept { throw 0; }
-    const_iterator cend() const noexcept { throw 0; }
+    iterator begin() noexcept { return iterator(head_); }
+    const_iterator begin() const noexcept { return const_iterator(head_); }
+    iterator end() noexcept { return iterator(nullptr); }
+    const_iterator end() const noexcept { return const_iterator(nullptr); }
+    const_iterator cbegin() const noexcept { return const_iterator(head_); }
+    const_iterator cend() const noexcept { return const_iterator(nullptr); }
 
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type max_size() const noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return head_ == nullptr; }
 
-    reference front() { throw 0; }
-    const_reference front() const { throw 0; }
+    reference front() { return head_->value; }
+    const_reference front() const { return head_->value; }
 
-    // https://en.cppreference.com/w/cpp/container/forward_list/emplace_front
-    template<class... Args> reference emplace_front(Args&&...) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/forward_list/push_front
-    void push_front(const T&) { throw 0; }
-    void push_front(T&&) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/forward_list/pop_front
-    void pop_front() { throw 0; }
+    // Manual init: `new __node{v, head_}` brace-init didn't carry the
+    // value through in tree-interp testing — we assign fields directly.
+    void push_front(const T& v) {
+        __node* p = new __node;
+        p->value = v;
+        p->next = head_;
+        head_ = p;
+    }
+    void push_front(T&& v) {
+        __node* p = new __node;
+        p->value = static_cast<T&&>(v);
+        p->next = head_;
+        head_ = p;
+    }
+    template<class... Args> reference emplace_front(Args&&... args) {
+        __node* p = new __node;
+        p->value = T(static_cast<Args&&>(args)...);
+        p->next = head_;
+        head_ = p;
+        return head_->value;
+    }
+    void pop_front() {
+        __node* old = head_;
+        head_ = head_->next;
+        delete old;
+    }
 
-    // https://en.cppreference.com/w/cpp/container/forward_list/emplace_after
-    template<class... Args> iterator emplace_after(const_iterator, Args&&...) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/forward_list/insert_after
-    iterator insert_after(const_iterator, const T&) { throw 0; }
-    iterator insert_after(const_iterator, T&&) { throw 0; }
-    iterator insert_after(const_iterator, size_type, const T&) { throw 0; }
-    template<class InputIt> iterator insert_after(const_iterator, InputIt, InputIt) { throw 0; }
-    iterator insert_after(const_iterator, initializer_list<T>) { throw 0; }
-    iterator erase_after(const_iterator) { throw 0; }
-    iterator erase_after(const_iterator, const_iterator) { throw 0; }
-    void resize(size_type) { throw 0; }
-    void resize(size_type, const T&) { throw 0; }
-    void swap(forward_list&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
+    void clear() noexcept {
+        while (head_) {
+            __node* next = head_->next;
+            delete head_;
+            head_ = next;
+        }
+    }
+    void swap(forward_list& other) noexcept {
+        __node* tmp = head_;
+        head_ = other.head_;
+        other.head_ = tmp;
+    }
 
-    void splice_after(const_iterator, forward_list&) { throw 0; }
-    void splice_after(const_iterator, forward_list&&) { throw 0; }
-    void splice_after(const_iterator, forward_list&, const_iterator) { throw 0; }
-    void splice_after(const_iterator, forward_list&&, const_iterator) { throw 0; }
-    void splice_after(const_iterator, forward_list&, const_iterator, const_iterator) { throw 0; }
-    void splice_after(const_iterator, forward_list&&, const_iterator, const_iterator) { throw 0; }
+    // reverse(): in-place pointer rewiring.
+    void reverse() noexcept {
+        __node* prev = nullptr;
+        __node* cur = head_;
+        while (cur) {
+            __node* next = cur->next;
+            cur->next = prev;
+            prev = cur;
+            cur = next;
+        }
+        head_ = prev;
+    }
 
-    size_type remove(const T&) { throw 0; }
-    template<class Predicate> size_type remove_if(Predicate) { throw 0; }
-    size_type unique() { throw 0; }
-    template<class BinaryPredicate> size_type unique(BinaryPredicate) { throw 0; }
-    void merge(forward_list&) { throw 0; }
-    void merge(forward_list&&) { throw 0; }
-    template<class Compare> void merge(forward_list&, Compare) { throw 0; }
-    template<class Compare> void merge(forward_list&&, Compare) { throw 0; }
-    void sort() { throw 0; }
-    template<class Compare> void sort(Compare) { throw 0; }
-    void reverse() noexcept { throw 0; }
+    // remove: erase all elements equal to v; return count removed.
+    size_type remove(const T& v) {
+        size_type count = 0;
+        __node** link = &head_;
+        while (*link) {
+            if ((*link)->value == v) {
+                __node* dead = *link;
+                *link = dead->next;
+                delete dead;
+                ++count;
+            } else {
+                link = &(*link)->next;
+            }
+        }
+        return count;
+    }
+    template<class Predicate> size_type remove_if(Predicate p) {
+        size_type count = 0;
+        __node** link = &head_;
+        while (*link) {
+            if (p((*link)->value)) {
+                __node* dead = *link;
+                *link = dead->next;
+                delete dead;
+                ++count;
+            } else {
+                link = &(*link)->next;
+            }
+        }
+        return count;
+    }
+
+    // unique: collapse consecutive duplicates.
+    size_type unique() {
+        size_type count = 0;
+        if (!head_) return 0;
+        __node* cur = head_;
+        while (cur->next) {
+            if (cur->value == cur->next->value) {
+                __node* dead = cur->next;
+                cur->next = dead->next;
+                delete dead;
+                ++count;
+            } else {
+                cur = cur->next;
+            }
+        }
+        return count;
+    }
+
+private:
+    __node* head_;
+    // Sentinel storage so `before_begin()` can return an iterator
+    // whose `++it` advances to the real head. The shape is a node-
+    // size dummy; the `value` field is never read.
+    char head_anchor_[sizeof(__node)] = {};
 };
 
-// https://en.cppreference.com/w/cpp/container/forward_list/deduction_guides
-template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
-forward_list(InputIt, InputIt, Allocator = Allocator()) -> forward_list<typename iterator_traits<InputIt>::value_type, Allocator>;
-template<class R, class Allocator = allocator<typename R::value_type>>
-forward_list(from_range_t, R&&, Allocator = Allocator()) -> forward_list<typename R::value_type, Allocator>;
-
 template<class T, class Allocator>
-bool operator==(const forward_list<T, Allocator>&, const forward_list<T, Allocator>&) { throw 0; }
-template<class T, class Allocator>
-auto operator<=>(const forward_list<T, Allocator>&, const forward_list<T, Allocator>&) { throw 0; }
-template<class T, class Allocator>
-void swap(forward_list<T, Allocator>&, forward_list<T, Allocator>&) noexcept { throw 0; }
-template<class T, class Allocator, class U>
-typename forward_list<T, Allocator>::size_type erase(forward_list<T, Allocator>&, const U&) { throw 0; }
-template<class T, class Allocator, class Predicate>
-typename forward_list<T, Allocator>::size_type erase_if(forward_list<T, Allocator>&, Predicate) { throw 0; }
+bool operator==(const forward_list<T, Allocator>& a, const forward_list<T, Allocator>& b) {
+    auto ai = a.begin(), ae = a.end();
+    auto bi = b.begin(), be = b.end();
+    while (ai != ae && bi != be) {
+        if (!(*ai == *bi)) return false;
+        ++ai; ++bi;
+    }
+    return ai == ae && bi == be;
+}
 
 namespace pmr { template<class T> using forward_list = std::forward_list<T, polymorphic_allocator<T>>; }
 

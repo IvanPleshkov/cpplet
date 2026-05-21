@@ -2837,6 +2837,51 @@ void resolve_operator(SymbolTable& st,
     req.kind = LookupKind::Ordinary;
     LookupResult res = lookup(st, req);
     auto functions = filter_functions(res);
+    // Drop class-member candidates from the free-operator search.
+    // `try_member_operator` above already ran the member-operator
+    // path against the LHS's class scope; if it didn't pick a
+    // target, no class member should hide a built-in primitive
+    // operator on a non-class LHS. CB-71: without this filter,
+    // ordinary lookup from inside a method body sees the enclosing
+    // class's own `operator++` overloads and pick_best happily
+    // picks one for `++int_field` — leading to a recursive call
+    // with the field's `int*` shoved into a `Class*` `this` slot
+    // and the body's next field access fails on a non-struct
+    // value.
+    functions.erase(
+        std::remove_if(functions.begin(), functions.end(),
+            [](const Declaration* d) {
+                return d && d->owning_scope
+                    && d->owning_scope->kind == ScopeKind::Class;
+            }),
+        functions.end());
+    // Built-in / primitive-only fallback (CB-45): when neither
+    // operand is class-typed (both are BuiltinType / pointer /
+    // etc.) the operator should resolve via the language's
+    // built-in operator semantics, not via a user-defined free
+    // operator overload. ordinary lookup happily surfaces a
+    // `template<class T> X operator+(const X&, const X&)` from
+    // some unrelated header; pick_best then fails to reject it
+    // cleanly when one side's deduction picks up the int through
+    // an SFINAE-trapped substitution path, and the call lowering
+    // routes `int + int` through the wrong overload. Restrict the
+    // free-operator search to candidate sets that include at
+    // least one operand whose type is class-shaped — matching the
+    // C++ overload-resolution rule that built-in candidates only
+    // compete with user-defined operators when at least one
+    // operand is of class / enumeration type ([over.match.oper]/3.4).
+    {
+        bool any_class_operand = false;
+        for (const Node* a : args) {
+            if (a && operand_is_class_typed(*a, st, scope)) {
+                any_class_operand = true;
+                break;
+            }
+        }
+        if (!any_class_operand) {
+            functions.clear();
+        }
+    }
 
     // ADL for free operators: `a + b` may find `operator+` in the
     // namespace of `a` or `b`. Same merge-and-dedupe approach as the

@@ -1,0 +1,1 @@
+CB-75 — Nested struct inside a class template (e.g. `forward_list::iterator`) loses its struct-ness after being returned by value from a containing class's method. Subsequent `.ptr = head_` field-access reports "member-access on non-class type".

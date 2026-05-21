@@ -1,0 +1,17 @@
+// `std::errc` enumeration values map to POSIX errno codes.
+
+#include <system_error>
+#include <cerrno>
+
+int main() {
+    if ((int)std::errc::invalid_argument != EINVAL) return 1;
+    if ((int)std::errc::no_such_file_or_directory != ENOENT) return 2;
+    if ((int)std::errc::permission_denied != EACCES) return 3;
+    if ((int)std::errc::value_too_large != EOVERFLOW) return 4;
+    if ((int)std::errc::file_exists != EEXIST) return 5;
+    if ((int)std::errc::interrupted != EINTR) return 6;
+    if ((int)std::errc::io_error != EIO) return 7;
+    if ((int)std::errc::not_enough_memory != ENOMEM) return 8;
+    if ((int)std::errc::result_out_of_range != ERANGE) return 9;
+    return 0;
+}

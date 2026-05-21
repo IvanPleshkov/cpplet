@@ -1,0 +1,10 @@
+// `std::chars_format` enum values (the simple ones).
+
+#include <charconv>
+
+int main() {
+    if ((int)std::chars_format::scientific != 1) return 1;
+    if ((int)std::chars_format::fixed != 2) return 2;
+    if ((int)std::chars_format::hex != 4) return 3;
+    return 0;
+}

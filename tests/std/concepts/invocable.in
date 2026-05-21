@@ -1,0 +1,16 @@
+// `std::invocable<F, Args...>` matches callable functors.
+
+#include <concepts>
+
+struct NullaryFn { void operator()() const {} };
+struct IntFn { int operator()(int x) const { return x; } };
+struct AddFn { int operator()(int a, int b) const { return a + b; } };
+
+template<class F, class... Args> constexpr bool inv() { return std::invocable<F, Args...>; }
+
+int main() {
+    if (!inv<NullaryFn>()) return 1;
+    if (!inv<IntFn, int>()) return 2;
+    if (!inv<AddFn, int, int>()) return 3;
+    return 0;
+}

@@ -29,12 +29,27 @@ inline double fmod(double x, double y) {
 }
 inline float fmod(float x, float y) { return (float)fmod((double)x, (double)y); }
 inline long double fmod(long double x, long double y) { return (long double)fmod((double)x, (double)y); }
-float remainder(float, float) { throw 0; }
-double remainder(double, double) { throw 0; }
-long double remainder(long double, long double) { throw 0; }
-float remquo(float, float, int*) { throw 0; }
-double remquo(double, double, int*) { throw 0; }
-long double remquo(long double, long double, int*) { throw 0; }
+// IEEE 754 remainder: x - n*y where n = nearest int (round-half-even) to x/y.
+inline double remainder(double x, double y) {
+    double q = x / y;
+    long long n = (long long)(q + (q >= 0 ? 0.5 : -0.5));
+    // Round-half-to-even adjustment when q is exactly half-integer.
+    double f = q - (double)n;
+    if (f == 0.5 || f == -0.5) {
+        if (n % 2 != 0) n = (q >= 0) ? n - 1 : n + 1;
+    }
+    return x - (double)n * y;
+}
+inline float remainder(float x, float y) { return (float)remainder((double)x, (double)y); }
+inline long double remainder(long double x, long double y) { return (long double)remainder((double)x, (double)y); }
+inline double remquo(double x, double y, int* quo) {
+    double q = x / y;
+    long long n = (long long)(q + (q >= 0 ? 0.5 : -0.5));
+    *quo = (int)n;
+    return x - (double)n * y;
+}
+inline float remquo(float x, float y, int* quo) { return (float)remquo((double)x, (double)y, quo); }
+inline long double remquo(long double x, long double y, int* quo) { return (long double)remquo((double)x, (double)y, quo); }
 inline float fma(float x, float y, float z) { return x * y + z; }
 inline double fma(double x, double y, double z) { return x * y + z; }
 inline long double fma(long double x, long double y, long double z) { return x * y + z; }
