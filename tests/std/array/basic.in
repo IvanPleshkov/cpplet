@@ -1,0 +1,21 @@
+// `std::array<T, N>` aggregate-init + size / empty / front / back /
+// data / `operator[]`.
+
+#include <array>
+
+int main() {
+    std::array<int, 5> a{1, 2, 3, 4, 5};
+    if (a.size() != 5) return 1;
+    if (a.max_size() != 5) return 2;
+    if (a.empty()) return 3;
+    if (a[0] != 1) return 4;
+    if (a[4] != 5) return 5;
+    if (a.front() != 1) return 6;
+    if (a.back() != 5) return 7;
+    if (a.data()[2] != 3) return 8;
+
+    std::array<int, 0> z{};
+    if (!z.empty()) return 9;
+    if (z.size() != 0) return 10;
+    return 0;
+}

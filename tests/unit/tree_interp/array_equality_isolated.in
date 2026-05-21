@@ -1,0 +1,40 @@
+// `<array>`'s templated `operator==` body iterates with
+// `if (!(x[i] == y[i])) return false;`. The inner `x[i] == y[i]`
+// resolves to a free `operator==` via overload resolution. Pre-fix
+// the resolver ran on the PRIMARY template body where `x[i]` and
+// `y[i]` were both dependent (`T&`); `rank_args_vec`'s loop
+// silently skipped the arg with `if (!inferred) continue;` so a
+// concrete-arg candidate like `friend bool operator==(const
+// exception_ptr&, const exception_ptr&) noexcept = default;` (the
+// `<exception>` defaulted-friend that lowers to an empty IR
+// Function with no body) ranked as a perfect 0 — no work for any
+// arg. The picker then pinned that wrong candidate via
+// `resolved_decl` on the primary's BinaryOp, and `substitute`
+// carried the pin into the `operator==<int, 3>` instance. At
+// interp time the call to a no-body Function raised "function
+// 'operator==' has no body". CB-30.
+//
+// Adding `#include <string>` (or `<vector>`) introduced enough
+// additional candidates that the picker re-tied differently and
+// the wrong-pin didn't survive — masking the underlying bug.
+//
+// Fix in `src/semantics/overload.cpp` `rank_args_vec`: when
+// `infer_type` returns null for an arg (which on the primary-walk
+// signals a still-dependent arg type), reject the concrete
+// candidate with `kRankIncompat` instead of continuing. Concrete
+// candidates with concrete param types cannot legally match an
+// unknown-typed arg. Template candidates aren't affected — they
+// route through `rank_template_candidate` and rely on deduction
+// to match dependent shapes.
+
+#include "array"
+
+int main() {
+    std::array<int, 3> a{1, 2, 3};
+    std::array<int, 3> b{1, 2, 3};
+    if (!(a == b)) return 1;
+
+    std::array<int, 3> c{1, 2, 4};
+    if (a == c) return 2;
+    return 0;
+}

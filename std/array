@@ -81,7 +81,12 @@ template<class T, class... U> array(T, U...) -> array<T, 1 + sizeof...(U)>;
 
 // https://en.cppreference.com/w/cpp/container/array/operator_cmp
 template<class T, size_t N>
-constexpr bool operator==(const array<T, N>& x, const array<T, N>& y) { for (size_t i = 0; i < N; ++i) if (!(x[i] == y[i])) return false; return true; }
+constexpr bool operator==(const array<T, N>& x, const array<T, N>& y) {
+    for (size_t i = 0; i < N; ++i) {
+        if (!(x[i] == y[i])) return false;
+    }
+    return true;
+}
 template<class T, size_t N>
 constexpr auto operator<=>(const array<T, N>& x, const array<T, N>& y) { throw 0; }
 

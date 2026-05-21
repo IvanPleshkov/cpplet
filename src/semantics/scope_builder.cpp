@@ -1737,7 +1737,19 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             st.bind_node_scope(&node, for_scope);
             // init may be a single VarDecl, an ExprStmt, EmptyStmt,
             // or a Block wrapping multi-declarator inits.
-            visit(st, *node.children[0], for_scope);
+            // For the multi-declarator wrap, walk the inner
+            // VarDecls/ExprStmts DIRECTLY into `for_scope` — the
+            // generic Block case would otherwise open a sub-scope
+            // and the cond / iter / body NameRef lookups never
+            // see the for-init locals (`int i = 0, j = 10;
+            // for (; i < 3; ++i, ++j)`).
+            if (node.children[0]
+                && node.children[0]->kind == NodeKind::Block) {
+                st.bind_node_scope(node.children[0].get(), for_scope);
+                visit_children(st, *node.children[0], for_scope);
+            } else {
+                visit(st, *node.children[0], for_scope);
+            }
             visit(st, *node.children[1], for_scope);
             visit(st, *node.children[2], for_scope);
             visit(st, *node.children[3], for_scope);

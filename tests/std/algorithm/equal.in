@@ -1,0 +1,17 @@
+// `std::equal` 3-arg form. The 4-arg form hits CB-31 (overload narrowing).
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3, 4, 5};
+    int b[] = {1, 2, 3, 4, 5};
+    int c[] = {1, 2, 3, 4, 6};
+    int* ab = a;
+    int* ae = a + 5;
+    int* bb = b;
+    int* cb = c;
+
+    if (!std::equal(ab, ae, bb)) return 1;
+    if (std::equal(ab, ae, cb)) return 2;
+    return 0;
+}

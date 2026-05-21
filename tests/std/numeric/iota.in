@@ -1,0 +1,18 @@
+// `std::iota` fills [first, last) with sequentially-incrementing
+// values from `value`.
+
+#include <numeric>
+
+int main() {
+    int arr[5] = {0, 0, 0, 0, 0};
+    int* b = arr;
+    int* e = arr + 5;
+    std::iota(b, e, 1);
+    if (arr[0] != 1) return 1;
+    if (arr[1] != 2) return 2;
+    if (arr[4] != 5) return 3;
+    std::iota(b, e, 10);
+    if (arr[0] != 10) return 4;
+    if (arr[4] != 14) return 5;
+    return 0;
+}

@@ -1,0 +1,13 @@
+// `std::strlen` counts characters until the null terminator.
+
+#include <cstring>
+
+int main() {
+    if (std::strlen("") != 0) return 1;
+    if (std::strlen("a") != 1) return 2;
+    if (std::strlen("hello") != 5) return 3;
+    if (std::strlen("twelve chars") != 12) return 4;
+    const char* s = "world";
+    if (std::strlen(s) != 5) return 5;
+    return 0;
+}

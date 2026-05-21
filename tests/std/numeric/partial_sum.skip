@@ -1,0 +1,1 @@
+CB-27 — partial_sum body uses `for (; first != last; ++first, ++d_first)`. See plan/std/compiler-blockers.md#cb-27.

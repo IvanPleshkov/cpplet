@@ -1,0 +1,1 @@
+CB-27 — inner_product body uses `for (; first1 != last1; ++first1, ++first2)`. See plan/std/compiler-blockers.md#cb-27.

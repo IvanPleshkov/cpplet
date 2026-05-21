@@ -1,0 +1,1 @@
+CB-34 — `for_each` body calls the callable `f(*first)`. See plan/std/compiler-blockers.md#cb-34.

@@ -65,14 +65,47 @@ public:
         //          VarDecls/ExprStmts (multi-declarator form).
         std::size_t end = hc.size();
         std::size_t iter_idx = SIZE_MAX;
+        // Iter slot: trailing bare Expr (NOT VarDecl/ExprStmt). When
+        // a comma-separated sequence of Exprs sits there
+        // (`++i, ++j` — canonical post-iter in numeric algorithms),
+        // collect every Expr-and-comma run and wrap them in a
+        // CommaExpr so the for-stmt only carries ONE iter child.
+        // Walk right-to-left, picking up `Expr (, Expr)*` until we
+        // hit the cond's `;` or VarDecl/ExprStmt boundary.
         if (end > 0) {
             Node* last = hc[end - 1].get();
             if (last
                 && last->kind != NodeKind::VarDecl
                 && last->kind != NodeKind::ExprStmt
                 && is_expr_kind(last->kind)) {
-                iter_idx = end - 1;
-                --end;
+                std::size_t left = end - 1;
+                while (left >= 2
+                       && is_punct(hc[left - 1].get(),
+                                    PunctuatorId::Comma)
+                       && hc[left - 2]
+                       && is_expr_kind(hc[left - 2]->kind)
+                       && hc[left - 2]->kind != NodeKind::VarDecl
+                       && hc[left - 2]->kind != NodeKind::ExprStmt) {
+                    left -= 2;
+                }
+                if (left < end - 1) {
+                    // Multi-expression iter — fold into a CommaExpr.
+                    auto cx = fresh(NodeKind::CommaExpr,
+                                     *hc[left], *hc[end - 1]);
+                    for (std::size_t kk = left; kk < end; ++kk) {
+                        if (kk > left
+                            && is_punct(hc[kk].get(),
+                                          PunctuatorId::Comma)) {
+                            continue;
+                        }
+                        cx->children.push_back(std::move(hc[kk]));
+                    }
+                    // Drop the consumed iter trailing entries.
+                    while (hc.size() > left) hc.pop_back();
+                    hc.push_back(std::move(cx));
+                }
+                iter_idx = hc.size() - 1;
+                end = iter_idx;
             }
         }
         std::size_t cond_idx = SIZE_MAX;

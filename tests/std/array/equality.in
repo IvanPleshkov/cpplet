@@ -1,0 +1,12 @@
+// `std::array` `operator==`.
+
+#include <array>
+
+int main() {
+    std::array<int, 3> a{1, 2, 3};
+    std::array<int, 3> b{1, 2, 3};
+    std::array<int, 3> c{1, 2, 4};
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    return 0;
+}

@@ -1,0 +1,17 @@
+// `std::strstr` finds a substring.
+
+#include <cstring>
+
+int main() {
+    const char* s = "hello world";
+    const char* p = std::strstr(s, "world");
+    if (p == nullptr) return 1;
+    if (p != s + 6) return 2;
+
+    if (std::strstr(s, "hello") != s) return 3;
+    if (std::strstr(s, "xyz") != nullptr) return 4;
+    if (std::strstr(s, "") != s) return 5;
+    if (std::strstr("", "abc") != nullptr) return 6;
+    if (std::strstr("abc", "abcd") != nullptr) return 7;
+    return 0;
+}

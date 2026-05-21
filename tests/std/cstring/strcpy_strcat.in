@@ -1,0 +1,18 @@
+// `std::strcpy` / `strcat` write into a destination buffer.
+
+#include <cstring>
+
+int main() {
+    char buf[16];
+    char* r = std::strcpy(buf, "hello");
+    if (r != buf) return 1;
+    if (buf[0] != 'h') return 2;
+    if (buf[4] != 'o') return 3;
+    if (buf[5] != '\0') return 4;
+    if (std::strlen(buf) != 5) return 5;
+
+    std::strcat(buf, "world");
+    if (std::strlen(buf) != 10) return 6;
+    if (std::strcmp(buf, "helloworld") != 0) return 7;
+    return 0;
+}

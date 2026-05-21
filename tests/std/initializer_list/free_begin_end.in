@@ -1,0 +1,16 @@
+// `std::begin(il)` / `std::end(il)` ADL friends.
+
+#include <initializer_list>
+
+int main() {
+    std::initializer_list<int> il = {2, 4, 6, 8};
+    const int* b = std::begin(il);
+    const int* e = std::end(il);
+    if (e - b != 4) return 1;
+    if (b[0] != 2) return 2;
+    if (b[3] != 8) return 3;
+    int sum = 0;
+    while (b != e) { sum = sum + *b; ++b; }
+    if (sum != 20) return 4;
+    return 0;
+}

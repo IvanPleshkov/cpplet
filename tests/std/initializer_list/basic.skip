@@ -1,0 +1,1 @@
+Multi-element brace-init of `std::initializer_list<T>` not yet supported by tree-interp (vector/array work because their ctors are specifically recognised; standalone initializer_list isn't synthesized). Not yet filed as a numbered CB.

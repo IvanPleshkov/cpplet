@@ -1,0 +1,15 @@
+// `std::convertible_to<From, To>` for trivial cases.
+
+#include <concepts>
+
+template<class From, class To>
+constexpr int conv() {
+    if constexpr (std::convertible_to<From, To>) return 1;
+    return 0;
+}
+
+int main() {
+    if (conv<int, int>() != 1) return 1;
+    if (conv<int, long>() != 1) return 2;
+    return 0;
+}

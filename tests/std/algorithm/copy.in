@@ -1,0 +1,22 @@
+// `std::copy` / `copy_n`. `copy_if` is blocked on CB-34.
+
+#include <algorithm>
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5};
+    int dst[5] = {0, 0, 0, 0, 0};
+    int* sb = src;
+    int* se = src + 5;
+    int* db = dst;
+    int* end = std::copy(sb, se, db);
+    if (end != dst + 5) return 1;
+    if (dst[0] != 1) return 2;
+    if (dst[4] != 5) return 3;
+
+    int dst2[3] = {0, 0, 0};
+    int* db2 = dst2;
+    std::copy_n(sb, 3, db2);
+    if (dst2[0] != 1) return 4;
+    if (dst2[2] != 3) return 5;
+    return 0;
+}

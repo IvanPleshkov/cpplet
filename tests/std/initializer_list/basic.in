@@ -1,0 +1,30 @@
+// `std::initializer_list<E>` is the type the compiler synthesises for
+// brace-enclosed lists at call sites. Exercise size / begin / end /
+// range-for / free `begin` / `end`.
+
+#include <initializer_list>
+
+int sum(std::initializer_list<int> il) {
+    int s = 0;
+    for (int v : il) s = s + v;
+    return s;
+}
+
+int sum_size(std::initializer_list<int> il) {
+    return (int)il.size();
+}
+
+int main() {
+    if (sum({1, 2, 3, 4, 5}) != 15) return 1;
+    if (sum_size({10, 20, 30}) != 3) return 2;
+
+    std::initializer_list<int> empty;
+    if (empty.size() != 0) return 3;
+    if (empty.begin() != empty.end()) return 4;
+    if (sum(empty) != 0) return 5;
+
+    int total = 0;
+    for (int v : {7, 8, 9}) total = total + v;
+    if (total != 24) return 6;
+    return 0;
+}

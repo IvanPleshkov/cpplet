@@ -1,0 +1,17 @@
+// `std::strncpy` copies at most `count` chars; pads with '\0' on
+// short input.
+
+#include <cstring>
+
+int main() {
+    char buf[16];
+    for (int i = 0; i < 16; ++i) buf[i] = 'X';
+    std::strncpy(buf, "hi", 5);
+    if (buf[0] != 'h') return 1;
+    if (buf[1] != 'i') return 2;
+    if (buf[2] != '\0') return 3;
+    if (buf[3] != '\0') return 4;
+    if (buf[4] != '\0') return 5;
+    if (buf[5] != 'X') return 6;
+    return 0;
+}

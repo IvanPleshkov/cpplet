@@ -1,0 +1,14 @@
+// `std::strcmp` lexicographic comparison; returns 0 / <0 / >0.
+
+#include <cstring>
+
+int main() {
+    if (std::strcmp("abc", "abc") != 0) return 1;
+    if (std::strcmp("abc", "abd") >= 0) return 2;
+    if (std::strcmp("abd", "abc") <= 0) return 3;
+    if (std::strcmp("abc", "abcd") >= 0) return 4;
+    if (std::strcmp("abcd", "abc") <= 0) return 5;
+    if (std::strcmp("", "") != 0) return 6;
+    if (std::strcmp("", "x") >= 0) return 7;
+    return 0;
+}

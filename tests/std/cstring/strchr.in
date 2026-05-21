@@ -1,0 +1,20 @@
+// `std::strchr` / `strrchr` locate single-byte characters.
+
+#include <cstring>
+
+int main() {
+    const char* s = "hello";
+    const char* p = std::strchr(s, 'e');
+    if (p == nullptr) return 1;
+    if (p != s + 1) return 2;
+    if (std::strchr(s, 'z') != nullptr) return 3;
+    if (std::strchr(s, '\0') != s + 5) return 4;
+
+    const char* s2 = "hello";
+    const char* r = std::strrchr(s2, 'l');
+    if (r == nullptr) return 5;
+    if (*r != 'l') return 6;
+    if (*(r + 1) != 'o') return 7;
+    if (std::strrchr(s2, 'z') != nullptr) return 8;
+    return 0;
+}

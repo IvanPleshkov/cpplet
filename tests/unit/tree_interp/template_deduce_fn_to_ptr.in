@@ -1,0 +1,34 @@
+// Template-argument deduction — function-to-pointer decay.
+//
+// Per [temp.deduct.call]/4 + [conv.func], when a function-type
+// argument is matched against a bare-T parameter, it adjusts to a
+// pointer-to-function. Pre-fix, `infer_type` returned bare
+// `FunctionType(ret, params)` for a free-function NameRef (needed
+// for `auto fp = freefunc;` decay in `resolve_auto`), and
+// `deduce_pattern`'s bare-T branch just stored that as T's binding.
+// The substituted Param then had type `FunctionType(...)`, and
+// invoking `f(x)` inside the body raised "call target unresolved"
+// — the lowerer didn't know to call through a bare function type
+// (only through `Pointer(Function(...))`). CB-34.
+//
+// Fix in `deduce_pattern`'s bare-T case: when arg is FunctionType
+// (or ArrayType, for symmetry with [conv.array]), wrap it in
+// PointerType before binding T. Now T = `Pointer(Function(...))`,
+// the Param's type lowers as a function pointer, and the body's
+// `f(x)` call resolves through the standard fn-ptr-call path.
+
+template<class F>
+int call(int x, F f) { return f(x); }
+
+bool is_even(int x) { return (x & 1) == 0; }
+int doubled(int x) { return x + x; }
+
+int main() {
+    // 4 is even → call returns 1 (true).
+    if (!call(4, is_even)) return 1;
+    // 5 is odd → call returns 0.
+    if (call(5, is_even)) return 2;
+    // doubled(6) = 12.
+    if (call(6, doubled) != 12) return 3;
+    return 0;
+}

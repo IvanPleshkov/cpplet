@@ -1,0 +1,21 @@
+// `std::accumulate` per cppreference. Sums [first, last) starting
+// from `init`. Iterators here are raw `int*` lvalues — passing
+// `arr` / `arr + 5` inline at the call site mis-deduces (template
+// arg deduction doesn't peel array-to-pointer at the call boundary).
+
+#include <numeric>
+#include <functional>
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    int* b = arr;
+    int* e = arr + 5;
+    if (std::accumulate(b, e, 0) != 15) return 1;
+    if (std::accumulate(b, e, 10) != 25) return 2;
+    if (std::accumulate(b, b, 7) != 7) return 3;
+    std::plus<int> op;
+    if (std::accumulate(b, e, 0, op) != 15) return 4;
+    std::multiplies<int> mop;
+    if (std::accumulate(b, e, 1, mop) != 120) return 5;
+    return 0;
+}

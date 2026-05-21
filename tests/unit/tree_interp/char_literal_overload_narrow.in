@@ -1,0 +1,33 @@
+// `'h'` literal (which cpplet deduces to `int`) must still pick the
+// `foo(CharT)` overload over `foo(X)` / `foo(const CharT*)` in a
+// class-template member-call. Pre-fix, CB-21's structural tiebreak
+// only awarded score for EXACT type matches; the int-literal arg
+// matched no candidate exactly and the tiebreak ambig'd between
+// `foo(CharT)` and `foo(X)` (neither scored), reporting "ambiguous
+// member" diagnostic. CB-26 spec'd the canonical
+// `<string_view>::find('h')` / `starts_with('h')` shape as blocked.
+//
+// Fix adds a "same-kind scalar conversion" tier (+15) below the
+// exact-match tier (+40). Int arg vs Int param of different width
+// now scores positive; Int arg vs Struct param scores 0; Int arg
+// vs Pointer param scores -20. The Int-vs-Int conversion wins
+// outright. Also closes a symmetric Struct vs Int / scalar vs
+// Struct penalty so a struct-typed arg against a scalar param
+// matches its struct sibling first.
+
+template<class T>
+struct X {
+    constexpr X() {}
+    constexpr int foo(T c) const { return 1; }
+    constexpr int foo(X o) const { return 2; }
+    constexpr int foo(const T* s) const { return 3; }
+};
+
+int main() {
+    X<char> a;
+    X<char> b;
+    if (a.foo('h') != 1) return 1;   // int-literal narrows to CharT.
+    if (a.foo(b) != 2) return 2;     // struct exact match.
+    if (a.foo("h") != 3) return 3;   // pointer exact match.
+    return 0;
+}

@@ -53,26 +53,26 @@
         (UnaryOp ++
           (NameRef k))
         (Block))
-      (TokenKw for)
-      (ParenGroup
-        (VarDecl
-          (BuiltinType int)
-          (NameRef a)
-          (IntegerLit 0))
-        (VarDecl
-          (BuiltinType int)
-          (NameRef b)
-          (IntegerLit 10))
+      (ForStmt
+        (Block
+          (VarDecl
+            (BuiltinType int)
+            (NameRef a)
+            (IntegerLit 0))
+          (VarDecl
+            (BuiltinType int)
+            (NameRef b)
+            (IntegerLit 10)))
         (ExprStmt
           (BinaryOp <
             (NameRef a)
             (NameRef b)))
-        (UnaryOp ++
-          (NameRef a))
-        (TokenPunct ,)
-        (UnaryOp --
-          (NameRef b)))
-      (Block)
+        (CommaExpr
+          (UnaryOp ++
+            (NameRef a))
+          (UnaryOp --
+            (NameRef b)))
+        (Block))
       (VarDecl
         (ArrayType
           (BuiltinType int)

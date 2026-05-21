@@ -1,0 +1,35 @@
+// 3-way overload set where the 3rd member has the same arity AND
+// the same parameter shape on a leading prefix but more parameters:
+// `foo(sz, sz, X)` + `foo(sz, sz, X, sz, sz)` + `foo(sz, sz, T*)`.
+// A 3-arg call `a.foo(0, 0, b)` must pick the 3-arg `X` overload —
+// not abstain ambiguous because the 5-arg `X` sibling shares the
+// scoring prefix. CB-31.
+//
+// Pre-fix, the lower-side ambig tiebreak only checked
+// `user_param_count >= args.size()` (so a 5-arg candidate with all
+// required params survived a 3-arg call) and scored only the
+// FIRST N params, ending up identical to the matching 3-arg `X`
+// sibling — `best_ambig` set, "ambiguous member" raised.
+//
+// Fix mirrors `find_method::arity_matches`: also enforce
+// `args.size() ∈ [required, total]` by reading the source AST's
+// ParamList. The 5-arg sibling's `required = 5` knocks it out and
+// the 3-arg `X` wins cleanly.
+
+template<class T>
+struct W {
+    using sz = unsigned long;
+    constexpr W() {}
+    constexpr int foo(sz a, sz b, W s) const { return 30; }
+    constexpr int foo(sz a, sz b, W s, sz c, sz d) const { return 50; }
+    constexpr int foo(sz a, sz b, const T* s) const { return 31; }
+};
+
+int main() {
+    W<char> a;
+    W<char> b;
+    if (a.foo(0, 0, b) != 30) return 1;       // 3-arg X picks 30
+    if (a.foo(0, 0, b, 1, 2) != 50) return 2; // 5-arg X picks 50
+    if (a.foo(0, 0, "h") != 31) return 3;     // 3-arg ptr picks 31
+    return 0;
+}

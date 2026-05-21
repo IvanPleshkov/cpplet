@@ -5,8 +5,33 @@ using namespace rules;
 
 namespace {
 
-// `[ParenGroup{single BuiltinType}, Expr]` → `CastExpr(Type, Expr)`.
-// Unambiguous: a `BuiltinType` like `int` can't also be a value.
+// A type spec that is unambiguously a *type* — built only from
+// BuiltinType / QualifiedType / PointerType / ArrayType. No NameRef
+// anywhere, so it can't collide with the expression interpretation
+// of `(name)(args)`. Used to keep cast-builtin's wide-paren-form
+// safe: `(void*)v`, `(const char*)"x"`, `(int*)p` all qualify;
+// `(MyClass*)p` does NOT (it still needs cast-unary-ambig / named
+// cast handling).
+bool is_pure_builtin_type_spec(const Node& n) {
+    if (n.kind == NodeKind::BuiltinType) return true;
+    if (n.kind == NodeKind::QualifiedType
+        || n.kind == NodeKind::PointerType
+        || n.kind == NodeKind::ArrayType) {
+        for (const auto& c : n.children) {
+            if (!c) continue;
+            // Skip non-type children (array size IntegerLit etc.).
+            if (c->kind == NodeKind::IntegerLit) continue;
+            if (!is_pure_builtin_type_spec(*c)) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+// `[ParenGroup{single BuiltinType-only type spec}, Expr]`
+//   → `CastExpr(Type, Expr)`.
+// Unambiguous: a built-in-only type spec like `int`, `void*`,
+// `const char*` can't also be a value.
 class CastBuiltinRule : public Rule {
 public:
     std::string_view name() const override { return "cast-builtin"; }
@@ -17,11 +42,13 @@ public:
         const Node* rhs = peek(p, i, 1);
         if (!lhs || lhs->kind != NodeKind::ParenGroup) return {};
         if (lhs->children.size() != 1) return {};
-        if (lhs->children[0]->kind != NodeKind::BuiltinType) return {};
+        if (!lhs->children[0]) return {};
+        if (!is_pure_builtin_type_spec(*lhs->children[0])) return {};
         // `auto` is never a valid cast destination — leaves room for
         // `decltype(auto)` to form via decltype-expr instead of being
         // mis-claimed as a `(auto) operand` cast.
-        if (lhs->children[0]->keyword_id == KeywordId::Auto) return {};
+        if (lhs->children[0]->kind == NodeKind::BuiltinType
+            && lhs->children[0]->keyword_id == KeywordId::Auto) return {};
         if (!rhs || !is_expr_kind(rhs->kind)) return {};
         // `sizeof (T) <op> ...` / `alignof (T) <op> ...` — the
         // ParenGroup belongs to the sizeof/alignof operand, not a

@@ -1,0 +1,22 @@
+// `std::array` begin/end iteration via range-for and explicit
+// iterator walk.
+
+#include <array>
+
+int main() {
+    std::array<int, 5> a{10, 20, 30, 40, 50};
+    int sum = 0;
+    for (int v : a) sum = sum + v;
+    if (sum != 150) return 1;
+
+    int* it = a.begin();
+    int* end = a.end();
+    int n = 0;
+    while (it != end) {
+        n = n + *it;
+        ++it;
+    }
+    if (n != 150) return 2;
+
+    return 0;
+}

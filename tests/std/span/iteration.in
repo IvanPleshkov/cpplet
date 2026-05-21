@@ -1,0 +1,23 @@
+// `std::span` begin/end iteration and range-for.
+
+#include <span>
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    int* p = arr;
+    std::span<int> s{p, (unsigned long)5};
+
+    int sum = 0;
+    for (int v : s) sum = sum + v;
+    if (sum != 15) return 1;
+
+    int* it = s.begin();
+    int* end = s.end();
+    int prod = 1;
+    while (it != end) {
+        prod = prod * (*it);
+        ++it;
+    }
+    if (prod != 120) return 2;
+    return 0;
+}

@@ -1,0 +1,45 @@
+// Alias-template-id in functional-cast position:
+// `using R = AliasTpl<M, N>; R a = R(m);` must lower the
+// `R(m)` callee via the alias chain to the underlying scalar
+// type and treat the CallExpr as a functional cast. Pre-fix
+// `lower_type(R)` chased `R → AliasTpl<M, N>`, then `AliasTpl<M, N>`
+// substituted to `typename Base<M, N>::type` per the alias body,
+// then the QualifiedName-with-TemplateId-head lower path
+// required `Base<M, N>` to already be in `module_->classes`
+// (i.e. instantiated). For trait-only consumption — where the
+// member-alias is the ONLY thing accessed and nothing forces
+// `Base<int, int>` into the class registry — the lookup
+// returned null and `R(m)` raised "call target unresolved".
+// CB-29.
+//
+// Fix in `lower_type`'s QualifiedName-with-TemplateId-head
+// branch (src/ir/lower.cpp): when no instance class is found,
+// reach into the primary class template via the head NameRef's
+// `resolved_decl`, walk its ClassBody for a `UsingAliasDecl`
+// (or `TypedefDecl`) matching the leaf name, build a
+// substitution map from primary params → TemplateId args, and
+// substitute + recursively lower the member-alias target.
+//
+// Mirrors the existing alias-template fallback further down
+// in the same TemplateId branch (line ~2350), just on the
+// QualifiedName-with-TemplateId path that was missing it.
+
+template<class M, class N>
+struct CTBase { using type = M; };
+
+template<class M, class N>
+using CT = typename CTBase<M, N>::type;
+
+template<class M, class N>
+constexpr CT<M, N> mk(M m, N n) {
+    using R = CT<M, N>;
+    R a = R(m);
+    return a;
+}
+
+int main() {
+    if (mk(7, 11) != 7) return 1;
+    // Distinct second arg confirms M wins the trait.
+    if (mk(42, 99) != 42) return 2;
+    return 0;
+}

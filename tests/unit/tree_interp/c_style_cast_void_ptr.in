@@ -1,0 +1,40 @@
+// C-style cast on void* / const-qualified pointer to builtin.
+//
+// `(void*)buf` and `(char*)v` (or `(const char*)"hello"`) should
+// parse as CastExpr. Pre-fix the parser left the cast paren-group
+// as `[Type, *]` siblings — the pointer-type rule's name-less
+// branch (line 59) required a TokenPunct slot AFTER `*` to know
+// it was looking at a name-less pointer, but inside the ParenGroup
+// `(void*)` the `*` is the last child and `peek(p, i, 2)` returns
+// nullptr. So `(void*)v` lowered as a placeholder var-decl plus an
+// orphaned bare-name expression, surfacing as "unsupported
+// statement kind". CB-33.
+//
+// Two converging fixes:
+//   1. `pointer-type` rule: new "ParenGroup-tail name-less" branch.
+//      When `name == nullptr && p.kind == ParenGroup`, fold the
+//      trailing `[Type, *]` into a `PointerType`. Covers both
+//      `(void*) ...` casts and unnamed pointer params `f(int*)`.
+//   2. `cast-builtin` rule: was restricted to single BuiltinType
+//      inside the ParenGroup. Widened to accept any "pure
+//      builtin-type spec" — BuiltinType / QualifiedType /
+//      PointerType / ArrayType chain with no NameRef anywhere.
+//      `(void*)`, `(const char*)`, `(int*)` all qualify;
+//      `(MyClass*)` (NameRef-based) still routes through cast-
+//      unary-ambig or named-cast.
+
+int main() {
+    char buf[4] = {1, 2, 3, 4};
+    void* v = (void*)buf;
+    char* c = (char*)v;
+    if (c[0] != 1) return 1;
+    if (c[1] != 2) return 2;
+    if (c[2] != 3) return 3;
+    if (c[3] != 4) return 4;
+    // String-literal cast to const char* exercises the
+    // QualifiedType(const, BuiltinType) → PointerType chain.
+    const char* s = (const char*)"hi";
+    if (s[0] != 'h') return 5;
+    if (s[1] != 'i') return 6;
+    return 0;
+}

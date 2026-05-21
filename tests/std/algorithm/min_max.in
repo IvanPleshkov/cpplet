@@ -1,0 +1,25 @@
+// `std::min` / `max` / `clamp` / `min_element` / `max_element`.
+
+#include <algorithm>
+
+int main() {
+    if (std::min(3, 7) != 3) return 1;
+    if (std::max(3, 7) != 7) return 2;
+    if (std::min(5, 5) != 5) return 3;
+    if (std::clamp(0, 1, 10) != 1) return 4;
+    if (std::clamp(5, 1, 10) != 5) return 5;
+    if (std::clamp(20, 1, 10) != 10) return 6;
+
+    int arr[] = {3, 1, 4, 1, 5, 9, 2, 6};
+    int* b = arr;
+    int* e = arr + 8;
+
+    int* mn = std::min_element(b, e);
+    if (mn == nullptr) return 7;
+    if (*mn != 1) return 8;
+
+    int* mx = std::max_element(b, e);
+    if (mx == nullptr) return 9;
+    if (*mx != 9) return 10;
+    return 0;
+}

@@ -1,0 +1,44 @@
+// `static constexpr Type name = TypeName(arg);` inside a class body
+// must form a VarDecl. The `TypeName(arg)` functional-cast init
+// doesn't get pre-folded into a CallExpr because `func-call` refuses
+// to fire in ClassBody by design (declarations there share the
+// `Name (params)` silhouette). Pre-fix, the surrounding `var-decl`
+// rule then bailed (it expected a single Expr at slot +3), `binary-
+// op` greedily ate the `=` (forming `Name = TypeName` BinaryOp), and
+// the class member never registered — `return name;` from another
+// member fn faulted as "ambiguous or unresolved name".
+//
+// Canonical instance: `static constexpr size_type npos =
+// size_type(-1);` in `<string_view>` — the only way to spell
+// "size_t max" inline without literal-suffix gymnastics.
+//
+// Fix extends `var-decl`'s with-init form: when the standard
+// `[Type, Name, =, Expr, ;]` check rejects and we're inside a
+// ClassBody, look at slots `[+3=NameRef, +4=ParenExpr/ParenGroup,
+// +5=;]` and synthesise a CallExpr from `NameRef + paren-tail`.
+// Then the constexpr-init fold in `lower_name_ref` /
+// `lower_qualified_name` walks the CallExpr-of-builtin shape and
+// emits the int literal.
+
+class X {
+public:
+    using size_type = unsigned long;
+    static constexpr size_type npos = size_type(-1);
+    constexpr size_type ret() const { return npos; }
+};
+
+template<class T>
+class Y {
+public:
+    using size_type = unsigned long;
+    static constexpr size_type npos = size_type(-1);
+    constexpr size_type ret() const { return npos; }
+};
+
+int main() {
+    X x;
+    if (x.ret() != (unsigned long)(-1)) return 1;
+    Y<int> y;
+    if (y.ret() != (unsigned long)(-1)) return 2;
+    return 0;
+}

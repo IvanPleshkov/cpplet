@@ -1,0 +1,15 @@
+// `std::span(std::array&)` conversion ctor.
+
+#include <span>
+#include <array>
+
+int main() {
+    std::array<int, 4> a{11, 22, 33, 44};
+    std::span<int> s(a);
+    if (s.size() != 4) return 1;
+    if (s[0] != 11) return 2;
+    if (s[3] != 44) return 3;
+    s[1] = 99;
+    if (a[1] != 99) return 4;
+    return 0;
+}

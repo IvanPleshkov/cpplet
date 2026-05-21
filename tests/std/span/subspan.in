@@ -1,0 +1,26 @@
+// `std::span::first` / `last` / `subspan` produce sub-views into
+// the same backing storage.
+
+#include <span>
+
+int main() {
+    int arr[] = {10, 20, 30, 40, 50};
+    int* p = arr;
+    std::span<int> s{p, (unsigned long)5};
+
+    std::span<int> head = s.first((unsigned long)2);
+    if (head.size() != 2) return 1;
+    if (head[0] != 10) return 2;
+    if (head[1] != 20) return 3;
+
+    std::span<int> tail = s.last((unsigned long)2);
+    if (tail.size() != 2) return 4;
+    if (tail[0] != 40) return 5;
+    if (tail[1] != 50) return 6;
+
+    std::span<int> mid = s.subspan((unsigned long)1, (unsigned long)3);
+    if (mid.size() != 3) return 7;
+    if (mid[0] != 20) return 8;
+    if (mid[2] != 40) return 9;
+    return 0;
+}

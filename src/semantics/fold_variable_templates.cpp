@@ -714,6 +714,37 @@ NodePtr try_inline_class_member(
     if (!sub.ok || !sub.tree) return nullptr;
     sub.tree->start_loc = qname.start_loc;
     sub.tree->end_loc = qname.end_loc;
+    // Post-substitute literal-init unwrap. `static constexpr T name
+    // = T(literal);` (canonical `<string_view>::npos = size_type(-1)`
+    // shape) lands here as `CallExpr(NameRef T-alias,
+    // ArgList(IntegerLit | UnaryOp(-/+/~, IntegerLit)))`. The
+    // substituted CallExpr inlined verbatim into the consumer body
+    // fails downstream because the T-alias NameRef is class-scope
+    // only — the lowerer outside that scope can't resolve it as a
+    // functional cast. Peel the CallExpr down to the bare
+    // (possibly sign-applied) literal so the inlined value is a
+    // plain constant the lowerer always understands. CB-32.
+    if (sub.tree->kind == NodeKind::CallExpr
+        && sub.tree->children.size() >= 2
+        && sub.tree->children[1]
+        && sub.tree->children[1]->kind == NodeKind::ArgList
+        && sub.tree->children[1]->children.size() == 1
+        && sub.tree->children[1]->children[0]) {
+        Node* arg = sub.tree->children[1]->children[0].get();
+        const bool is_lit =
+            (arg->kind == NodeKind::IntegerLit)
+            || (arg->kind == NodeKind::UnaryOp
+                && !arg->children.empty()
+                && arg->children[0]
+                && arg->children[0]->kind == NodeKind::IntegerLit);
+        if (is_lit) {
+            NodePtr lit_owned =
+                std::move(sub.tree->children[1]->children[0]);
+            lit_owned->start_loc = qname.start_loc;
+            lit_owned->end_loc = qname.end_loc;
+            return lit_owned;
+        }
+    }
     return std::move(sub.tree);
 }
 

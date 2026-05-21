@@ -1,0 +1,13 @@
+// `std::strncmp` lexicographic comparison capped at `count`.
+
+#include <cstring>
+
+int main() {
+    if (std::strncmp("abc", "abc", 3) != 0) return 1;
+    if (std::strncmp("abcd", "abce", 3) != 0) return 2;
+    if (std::strncmp("abcd", "abce", 4) >= 0) return 3;
+    if (std::strncmp("abc", "abd", 2) != 0) return 4;
+    if (std::strncmp("abc", "abd", 3) >= 0) return 5;
+    if (std::strncmp("", "", 5) != 0) return 6;
+    return 0;
+}

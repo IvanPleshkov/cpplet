@@ -1,0 +1,16 @@
+// `std::memmove` handles overlapping ranges (`memcpy` doesn't).
+
+#include <cstring>
+
+int main() {
+    char buf[10] = {'a', 'b', 'c', 'd', 'e', '\0', '\0', '\0', '\0', '\0'};
+    std::memmove(buf + 2, buf, 5);
+    if (buf[0] != 'a') return 1;
+    if (buf[1] != 'b') return 2;
+    if (buf[2] != 'a') return 3;
+    if (buf[3] != 'b') return 4;
+    if (buf[4] != 'c') return 5;
+    if (buf[5] != 'd') return 6;
+    if (buf[6] != 'e') return 7;
+    return 0;
+}

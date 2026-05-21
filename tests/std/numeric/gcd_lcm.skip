@@ -1,0 +1,1 @@
+CB-28 + CB-29 — gcd body uses `R a = m < 0 ? R(-m) : R(m);` which hits both the ternary-in-init parser gap and the alias-template-id `R(x)` functional-cast gap. See plan/std/compiler-blockers.md#cb-28 and #cb-29.

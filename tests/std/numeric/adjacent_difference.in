@@ -1,0 +1,18 @@
+// `std::adjacent_difference` per cppreference. Writes [a0, a1-a0, a2-a1, ...].
+
+#include <numeric>
+
+int main() {
+    int in[] = {2, 4, 6, 8, 10};
+    int out[5] = {0, 0, 0, 0, 0};
+    int* ib = in;
+    int* ie = in + 5;
+    int* ob = out;
+    std::adjacent_difference(ib, ie, ob);
+    if (out[0] != 2) return 1;
+    if (out[1] != 2) return 2;
+    if (out[2] != 2) return 3;
+    if (out[3] != 2) return 4;
+    if (out[4] != 2) return 5;
+    return 0;
+}

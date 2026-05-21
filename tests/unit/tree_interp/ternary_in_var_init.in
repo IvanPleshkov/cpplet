@@ -1,0 +1,25 @@
+// `T x = cond ? a : b;` must parse as a VarDecl whose init is the
+// ternary, with `=` as the decl separator. Pre-fix the binary-op
+// rule's higher-precedence-defer check missed the `?` discriminator
+// (`op_precedence(Question)` returns 0), so `=` greedily folded
+// `x = cond` first, the ternary `?` then sat in front of the
+// orphaned `cond` half, and the surrounding statement bubbled up as
+// "unsupported statement kind". CB-28.
+//
+// Fix in `binary-op`: defer the assignment-class operator
+// (precedence ≤ 10) when the slot after RHS is `?`. The ternary
+// folds first, then var-decl claims `T x = TernaryExpr ;`.
+
+int main() {
+    int m = -7;
+    int a = m < 0 ? -m : m;
+    if (a != 7) return 1;
+    int b = m > 0 ? m : -m;
+    if (b != 7) return 2;
+    // Sanity: the bare ternary in return / assign positions still
+    // parses (they were already working).
+    int c = 0;
+    c = m < 0 ? 1 : 2;
+    if (c != 1) return 3;
+    return 0;
+}

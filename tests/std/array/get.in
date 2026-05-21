@@ -1,0 +1,13 @@
+// `std::get<I>(arr)` for `std::array`.
+
+#include <array>
+
+int main() {
+    std::array<int, 4> a{10, 20, 30, 40};
+    if (std::get<0>(a) != 10) return 1;
+    if (std::get<1>(a) != 20) return 2;
+    if (std::get<3>(a) != 40) return 3;
+    std::get<2>(a) = 99;
+    if (a[2] != 99) return 4;
+    return 0;
+}

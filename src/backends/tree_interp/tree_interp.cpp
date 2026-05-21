@@ -1937,7 +1937,17 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
                 if (r.status == FlowStatus::Broken)   break;
                 // Continued falls through to the step — `continue` in
                 // a for-loop still runs the step before re-testing.
-                rvalue(*n.children[2]);
+                // The step is normally an Expr (`++i`); when the source
+                // was a comma-separated post-iter (`++i, ++j`) the
+                // lowerer wraps the operands in a `Block` of
+                // ExprStmts, which `rvalue` can't evaluate. Route
+                // Block iters through `run_stmt` instead.
+                if (n.children[2]
+                    && n.children[2]->kind == IrKind::Block) {
+                    run_stmt(*n.children[2]);
+                } else {
+                    rvalue(*n.children[2]);
+                }
             }
             return {};
         }

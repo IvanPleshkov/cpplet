@@ -16,24 +16,22 @@
         (BuiltinType int)
         (NameRef c)
         (IntegerLit 3))
-      (BuiltinType int)
-      (ExprStmt
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r1)
         (TernaryExpr
-          (BinaryOp =
-            (NameRef r1)
-            (BinaryOp >
-              (NameRef a)
-              (IntegerLit 0)))
+          (BinaryOp >
+            (NameRef a)
+            (IntegerLit 0))
           (NameRef b)
           (NameRef c)))
-      (BuiltinType int)
-      (ExprStmt
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r2)
         (TernaryExpr
-          (BinaryOp =
-            (NameRef r2)
-            (BinaryOp >
-              (NameRef a)
-              (IntegerLit 0)))
+          (BinaryOp >
+            (NameRef a)
+            (IntegerLit 0))
           (TernaryExpr
             (BinaryOp >
               (NameRef a)
@@ -41,14 +39,13 @@
             (NameRef a)
             (NameRef b))
           (NameRef c)))
-      (BuiltinType int)
-      (ExprStmt
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r3)
         (TernaryExpr
-          (BinaryOp =
-            (NameRef r3)
-            (BinaryOp >
-              (NameRef a)
-              (IntegerLit 0)))
+          (BinaryOp >
+            (NameRef a)
+            (IntegerLit 0))
           (NameRef b)
           (TernaryExpr
             (BinaryOp >
@@ -64,12 +61,11 @@
             (NameRef a)
             (NameRef b)
             (NameRef c))))
-      (BuiltinType int)
-      (ExprStmt
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r5)
         (TernaryExpr
-          (BinaryOp =
-            (NameRef r5)
-            (NameRef a))
+          (NameRef a)
           (NameRef b)
           (ParenExpr
             (CommaExpr

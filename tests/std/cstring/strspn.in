@@ -1,0 +1,21 @@
+// `std::strspn` / `strcspn` measure the prefix length matching /
+// not matching the charset. `strpbrk` finds the first match.
+
+#include <cstring>
+
+int main() {
+    if (std::strspn("abcdef", "abc") != 3) return 1;
+    if (std::strspn("xyz", "abc") != 0) return 2;
+    if (std::strspn("aabbcc", "abc") != 6) return 3;
+    if (std::strspn("", "abc") != 0) return 4;
+
+    if (std::strcspn("abcdef", "de") != 3) return 5;
+    if (std::strcspn("abc", "xyz") != 3) return 6;
+    if (std::strcspn("", "abc") != 0) return 7;
+
+    const char* p = std::strpbrk("hello world", "ow");
+    if (p == nullptr) return 8;
+    if (*p != 'o') return 9;
+    if (std::strpbrk("abc", "xyz") != nullptr) return 10;
+    return 0;
+}

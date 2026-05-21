@@ -2187,6 +2187,189 @@ private:
                             }
                         }
                     }
+                    // Primary-template fallback: the class instance
+                    // wasn't materialised in `module_->classes`, so
+                    // there's no inst_scope to look the member up in.
+                    // Reach into the primary class template, find the
+                    // member-alias by leaf name, and substitute its
+                    // target with the TemplateId's args bound to the
+                    // primary's params. Required when the member-alias
+                    // is consumed only as a "trait" through a nested
+                    // `using` chain (`using R = typename
+                    // CTBase<M, N>::type;`) — nothing else asks for
+                    // CTBase<int, int> directly, so it never enters the
+                    // class registry. CB-29.
+                    if (!inner_t) {
+                        const Node& tid = *t.children[0];
+                        if (tid.children.size() >= 2
+                            && tid.children[0]
+                            && tid.children[0]->kind == NodeKind::NameRef) {
+                            const Declaration* primary =
+                                tid.children[0]->resolved_decl;
+                            // Skip when the primary has partial
+                            // specialisations: matching the right
+                            // partial spec for the given TemplateId
+                            // args is the picker's job, and walking
+                            // only the primary body would yield the
+                            // wrong member-alias target (e.g.
+                            // `remove_reference<int&>` would chase
+                            // through the primary's `using type = T;`
+                            // and return `int&` instead of letting
+                            // the `<T&>` partial spec strip the ref).
+                            bool primary_has_partial_specs = false;
+                            if (primary) {
+                                LookupRequest psreq;
+                                psreq.path = {tid.children[0]->text};
+                                psreq.from_scope = current_scope_
+                                    ? current_scope_ : &st_.root();
+                                psreq.kind = LookupKind::Ordinary;
+                                LookupResult psres = lookup(st_, psreq);
+                                for (const Declaration* dd : psres.candidates) {
+                                    if (!dd) continue;
+                                    if (dd->is_specialization
+                                        || dd->specialization_of) {
+                                        primary_has_partial_specs = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (primary && primary->ast_node
+                                && primary->ast_node->kind
+                                        == NodeKind::ClassDecl
+                                && primary->template_decl_node
+                                && !primary_has_partial_specs) {
+                                const Node& tdecl =
+                                    *primary->template_decl_node;
+                                if (tdecl.kind == NodeKind::TemplateDecl
+                                    && tdecl.children.size() >= 2) {
+                                    SubstitutionMap mapping;
+                                    const Node& cparams =
+                                        *tdecl.children[0];
+                                    const Node& cargs =
+                                        *tid.children[1];
+                                    if (cparams.kind == NodeKind::TemplateParamList
+                                        && cargs.kind == NodeKind::TemplateArgList) {
+                                        for (std::size_t k = 0;
+                                             k < cparams.children.size()
+                                                && k < cargs.children.size();
+                                             ++k) {
+                                            const Node& pn =
+                                                *cparams.children[k];
+                                            const Node* nm = nullptr;
+                                            if (pn.kind == NodeKind::TemplateTypeParam
+                                                && !pn.children.empty()
+                                                && pn.children[0]
+                                                && pn.children[0]->kind
+                                                        == NodeKind::NameRef) {
+                                                nm = pn.children[0].get();
+                                            } else if (pn.kind == NodeKind::TemplateNonTypeParam
+                                                       && pn.children.size() >= 2
+                                                       && pn.children[1]
+                                                       && pn.children[1]->kind
+                                                                == NodeKind::NameRef) {
+                                                nm = pn.children[1].get();
+                                            }
+                                            if (!nm) continue;
+                                            mapping[nm->text] =
+                                                cargs.children[k].get();
+                                        }
+                                    }
+                                    // Walk the primary's ClassBody for
+                                    // a UsingAliasDecl / TypedefDecl
+                                    // whose leaf name matches.
+                                    const std::string_view leaf =
+                                        t.children.back()->text;
+                                    const Node& cdecl =
+                                        *primary->ast_node;
+                                    const Node* body = nullptr;
+                                    for (const auto& c : cdecl.children) {
+                                        if (c && c->kind == NodeKind::ClassBody) {
+                                            body = c.get();
+                                            break;
+                                        }
+                                    }
+                                    // Identity-stub gate: `using type = T;`
+                                    // where T is one of the primary's
+                                    // template params. The fallback can
+                                    // safely substitute and return for
+                                    // BuiltinType / class args (CB-29's
+                                    // CTBase usage), but reference- /
+                                    // cv-qualified args land on the
+                                    // semantically wrong answer (stub
+                                    // doesn't actually decay). In those
+                                    // cases bail and let the caller see
+                                    // null — matches the pre-fix
+                                    // behaviour that the make_pair_basic
+                                    // test relied on.
+                                    auto is_identity_stub =
+                                        [&](const Node& target_body) -> bool {
+                                        if (target_body.kind != NodeKind::NameRef) {
+                                            return false;
+                                        }
+                                        return mapping.count(target_body.text) != 0;
+                                    };
+                                    auto arg_has_ref_or_cv =
+                                        [](const Node& arg) -> bool {
+                                        return arg.kind == NodeKind::ReferenceType
+                                            || arg.kind == NodeKind::QualifiedType;
+                                    };
+                                    if (body) {
+                                        for (const auto& m : body->children) {
+                                            if (!m) continue;
+                                            if (m->kind == NodeKind::UsingAliasDecl
+                                                && m->children.size() >= 2
+                                                && m->children[0]
+                                                && m->children[0]->kind
+                                                        == NodeKind::NameRef
+                                                && m->children[0]->text == leaf) {
+                                                if (is_identity_stub(*m->children[1])) {
+                                                    auto it = mapping.find(
+                                                        m->children[1]->text);
+                                                    if (it != mapping.end()
+                                                        && it->second
+                                                        && arg_has_ref_or_cv(*it->second)) {
+                                                        break;
+                                                    }
+                                                }
+                                                SubstitutionResult sr =
+                                                    substitute(*m->children[1], mapping);
+                                                if (sr.ok && sr.tree) {
+                                                    if (TypePtr peeled = lower_type(*sr.tree)) {
+                                                        return peeled;
+                                                    }
+                                                }
+                                                break;
+                                            }
+                                            if (m->kind == NodeKind::TypedefDecl
+                                                && m->children.size() >= 2
+                                                && m->children[1]
+                                                && m->children[1]->kind
+                                                        == NodeKind::NameRef
+                                                && m->children[1]->text == leaf) {
+                                                if (is_identity_stub(*m->children[0])) {
+                                                    auto it = mapping.find(
+                                                        m->children[0]->text);
+                                                    if (it != mapping.end()
+                                                        && it->second
+                                                        && arg_has_ref_or_cv(*it->second)) {
+                                                        break;
+                                                    }
+                                                }
+                                                SubstitutionResult sr =
+                                                    substitute(*m->children[0], mapping);
+                                                if (sr.ok && sr.tree) {
+                                                    if (TypePtr peeled = lower_type(*sr.tree)) {
+                                                        return peeled;
+                                                    }
+                                                }
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 // Alias chase: `using B = …;` or `typedef … B;`. The
                 // lookup here does a direct lookup (not
@@ -3127,7 +3310,28 @@ private:
             cond_expr = cond_ast.children[0].get();
         }
         for_node->children.push_back(to_rvalue(lower_expr(*cond_expr)));
-        for_node->children.push_back(to_rvalue(lower_expr(*n.children[2])));
+        // Iter slot: a comma-separated post-iter
+        // (`for (; cond; ++i, ++j)`) parses as `CommaExpr(++i, ++j)`.
+        // The standard semantics is "evaluate each for-side-effect,
+        // discard the result", so lower as a `Block` of ExprStmts
+        // (no rvalue read on intermediate operands) rather than
+        // wrapping in `to_rvalue` (which the Block kind doesn't
+        // satisfy).
+        const Node& iter_ast = *n.children[2];
+        if (iter_ast.kind == NodeKind::CommaExpr) {
+            auto iter_block = make_node(IrKind::Block, iter_ast);
+            for (const auto& e : iter_ast.children) {
+                if (!e) continue;
+                IrNodePtr ir = lower_expr(*e);
+                if (!ir) continue;
+                auto stmt = make_node(IrKind::ExprStmt, *e);
+                stmt->children.push_back(std::move(ir));
+                iter_block->children.push_back(std::move(stmt));
+            }
+            for_node->children.push_back(std::move(iter_block));
+        } else {
+            for_node->children.push_back(to_rvalue(lower_expr(iter_ast)));
+        }
         for_node->children.push_back(lower_stmt(*n.children[3]));
 
         auto& init_frame = block_locals_.back();
@@ -3311,6 +3515,25 @@ private:
     IrNodePtr lower_for_init(const Node& n) {
         if (n.kind == NodeKind::VarDecl) return lower_var_decl(n);
         if (n.kind == NodeKind::ExprStmt) return lower_expr_stmt(n);
+        // Multi-declarator init `for (int i = 0, j = 10; …; …)` —
+        // the for-stmt rule wraps the N VarDecls in a `Block` so
+        // ForStmt stays at 4 children. Lower each VarDecl into the
+        // emitted IR Block so the locals come into scope. Without
+        // this, the init Block lowered to an EMPTY IR Block and the
+        // cond / iter NameRefs to `i` / `j` placeholder'd as
+        // "ambiguous or unresolved name".
+        if (n.kind == NodeKind::Block) {
+            auto block = make_node(IrKind::Block, n);
+            for (const auto& c : n.children) {
+                if (!c) continue;
+                if (c->kind == NodeKind::VarDecl) {
+                    block->children.push_back(lower_var_decl(*c));
+                } else if (c->kind == NodeKind::ExprStmt) {
+                    block->children.push_back(lower_expr_stmt(*c));
+                }
+            }
+            return block;
+        }
         return make_node(IrKind::Block, n);
     }
 
@@ -5691,6 +5914,98 @@ private:
         }
     }
 
+    // Fold a constexpr-variable's initializer expression into an IR
+    // constant node, when the shape is one of a small recognised set
+    // of literal-or-cast-of-literal forms. Returns null if the init
+    // doesn't reduce to a constant via these shapes — callers fall
+    // back to the surrounding placeholder. Bounded by `depth` so a
+    // pathological self-referential init (shouldn't be legal, but
+    // defend) doesn't recurse forever.
+    //
+    // Shapes recognised (post-ParenExpr / post-substitute):
+    //   IntegerLit / BoolLit / FloatLit               — direct
+    //   ParenExpr(inner)                              — peel
+    //   UnaryOp(`-` / `+` / `~`, IntegerLit)          — negate / etc.
+    //   CastExpr(BuiltinType, inner)                  — type-stamp
+    //   CallExpr(BuiltinType, ArgList(inner))         — functional cast
+    //   CallExpr(NameRef alias-to-builtin,
+    //            ArgList(inner))                      — `size_type(-1)`
+    // The functional-cast / CastExpr forms preserve `inner`'s payload
+    // but stamp the source-level builtin type on the resulting IR
+    // const so downstream comparisons see the right width / signedness.
+    IrNodePtr fold_constexpr_init(const Node& init, const Node& loc_src,
+                                  int depth = 0) {
+        if (depth > 4) return nullptr;
+        if (init.kind == NodeKind::ParenExpr) {
+            if (init.children.empty() || !init.children[0]) return nullptr;
+            return fold_constexpr_init(*init.children[0], loc_src, depth + 1);
+        }
+        if (init.kind == NodeKind::IntegerLit) {
+            auto out = make_node(IrKind::IntConst, loc_src);
+            out->int_value = init.int_value;
+            out->type = module_->types.int_t(32, true);
+            return out;
+        }
+        if (init.kind == NodeKind::BoolLit) {
+            auto out = make_node(IrKind::BoolConst, loc_src);
+            out->bool_value = (init.keyword_id == KeywordId::True);
+            out->type = module_->types.bool_t();
+            return out;
+        }
+        if (init.kind == NodeKind::FloatLit) {
+            auto out = make_node(IrKind::FloatConst, loc_src);
+            out->float_value = init.float_value;
+            out->type = module_->types.float_t(64);
+            return out;
+        }
+        if (init.kind == NodeKind::UnaryOp
+            && !init.children.empty() && init.children[0]
+            && (init.punct_id == PunctuatorId::Minus
+                || init.punct_id == PunctuatorId::Plus
+                || init.punct_id == PunctuatorId::Tilde)) {
+            IrNodePtr inner = fold_constexpr_init(*init.children[0], loc_src,
+                                                    depth + 1);
+            if (!inner || inner->kind != IrKind::IntConst) return nullptr;
+            std::int64_t v = inner->int_value;
+            switch (init.punct_id) {
+                case PunctuatorId::Minus: v = -v; break;
+                case PunctuatorId::Plus:           break;
+                case PunctuatorId::Tilde: v = ~v; break;
+                default: return nullptr;
+            }
+            inner->int_value = v;
+            return inner;
+        }
+        // Cast / functional-cast to a builtin type — peel and stamp.
+        const Node* cast_type = nullptr;
+        const Node* cast_arg = nullptr;
+        if (init.kind == NodeKind::CastExpr
+            && init.children.size() >= 2
+            && init.children[0] && init.children[1]) {
+            cast_type = init.children[0].get();
+            cast_arg = init.children[1].get();
+        } else if (init.kind == NodeKind::CallExpr
+                   && init.children.size() >= 2
+                   && init.children[0] && init.children[1]
+                   && init.children[1]->kind == NodeKind::ArgList
+                   && init.children[1]->children.size() == 1
+                   && init.children[1]->children[0]) {
+            cast_type = init.children[0].get();
+            cast_arg = init.children[1]->children[0].get();
+        }
+        if (cast_type && cast_arg) {
+            IrNodePtr inner = fold_constexpr_init(*cast_arg, loc_src,
+                                                    depth + 1);
+            if (!inner) return nullptr;
+            TypePtr tgt = lower_type(*cast_type);
+            if (tgt) {
+                inner->type = tgt;
+            }
+            return inner;
+        }
+        return nullptr;
+    }
+
     IrNodePtr lower_name_ref(const Node& n) {
         if (!current_scope_) return placeholder(n, "no enclosing scope");
         // Phase-1 binding fast path: when `mark_dependent_names` already
@@ -5758,31 +6073,29 @@ private:
                 if (d->is_constexpr && d->ast_node) {
                     const Node* vd = d->ast_node;
                     const Node* init = nullptr;
+                    const Node* var_type = nullptr;
                     if (vd->kind == NodeKind::VarDecl
                         && vd->children.size() >= 3
                         && vd->children[2]) {
                         init = vd->children[2].get();
+                        var_type = vd->children[0].get();
                     }
                     if (init) {
-                        if (init->kind == NodeKind::IntegerLit) {
-                            auto out = make_node(IrKind::IntConst, n);
-                            out->int_value = init->int_value;
-                            out->type = module_->types.int_t(32, true);
-                            return out;
+                        // Anchor `current_scope_` to the declaring
+                        // class's scope so `fold_constexpr_init` /
+                        // `lower_type` lookups of class-scope aliases
+                        // (`size_type` etc.) resolve. See the
+                        // matching note in `lower_qualified_name`.
+                        Scope* saved_scope = current_scope_;
+                        if (d->owning_scope) current_scope_ = d->owning_scope;
+                        IrNodePtr folded = fold_constexpr_init(*init, n);
+                        if (folded && var_type) {
+                            if (TypePtr declared = lower_type(*var_type)) {
+                                folded->type = declared;
+                            }
                         }
-                        if (init->kind == NodeKind::BoolLit) {
-                            auto out = make_node(IrKind::BoolConst, n);
-                            out->bool_value =
-                                (init->keyword_id == KeywordId::True);
-                            out->type = module_->types.bool_t();
-                            return out;
-                        }
-                        if (init->kind == NodeKind::FloatLit) {
-                            auto out = make_node(IrKind::FloatConst, n);
-                            out->float_value = init->float_value;
-                            out->type = module_->types.float_t(64);
-                            return out;
-                        }
+                        current_scope_ = saved_scope;
+                        if (folded) return folded;
                     }
                 }
             }
@@ -5861,12 +6174,36 @@ private:
             && d->ast_node) {
             const Node* vd = d->ast_node;
             const Node* init = nullptr;
+            const Node* var_type = nullptr;
             if (vd->kind == NodeKind::VarDecl
                 && vd->children.size() >= 3
                 && vd->children[2]) {
                 init = vd->children[2].get();
+                var_type = vd->children[0].get();
             }
             if (init) {
+                // The init / var_type may reference class-scope
+                // aliases (`using size_type = unsigned long;` then
+                // `static constexpr size_type npos = size_type(-1);`).
+                // Lookups inside `fold_constexpr_init` / `lower_type`
+                // resolve names via `current_scope_`; pin it to the
+                // declaring class's scope while folding, then restore.
+                // Without this, `X<int>::npos` accessed from `main`
+                // can't see `size_type` and the fold returns null —
+                // surfacing as "call target unresolved" / "qualified-
+                // name: unresolved" on every `static constexpr T name
+                // = T(literal);` in a class template, blocking
+                // `<string_view>::npos` and the rest of CB-32.
+                Scope* saved_scope = current_scope_;
+                if (d->owning_scope) current_scope_ = d->owning_scope;
+                IrNodePtr folded = fold_constexpr_init(*init, n);
+                if (folded && var_type) {
+                    if (TypePtr declared = lower_type(*var_type)) {
+                        folded->type = declared;
+                    }
+                }
+                current_scope_ = saved_scope;
+                if (folded) return folded;
                 if (init->kind == NodeKind::IntegerLit) {
                     auto out = make_node(IrKind::IntConst, n);
                     out->int_value = init->int_value;
@@ -7793,15 +8130,59 @@ private:
                     return a == b;
                 };
                 // Score each candidate against the AST args. Accept
-                // candidates whose declared user-param count is at
-                // least the call's arg count — trailing default
-                // arguments fill the gap. The arity-matches lambda
-                // in find_method enforces the same; we only have to
-                // mirror the upper bound here.
+                // candidates whose required-param count ≤ arg count ≤
+                // total-param count — trailing default arguments fill
+                // the gap. Mirrors find_method's arity_matches lambda
+                // (derives required / total from the source AST
+                // ParamList so trailing-defaulted slots count as
+                // required when no `= …` is present, optional when
+                // there is). Without the LOWER bound, a 5-arg
+                // overload survives the 3-arg call alongside its
+                // 3-arg sibling (both score the first 3 params
+                // identically) and the tiebreak ambig's. Surfaces in
+                // CB-31's `<string_view>::compare` overload set
+                // (3-arg `compare(p, n, sv)` ambig'd by 5-arg
+                // `compare(p, n, sv, p2, n2)`).
+                auto candidate_arity_ok =
+                    [&args_ast](Function* m) -> bool {
+                    if (!m->ast_back) {
+                        // No AST → trust m->params; skip lower bound.
+                        const std::size_t user_pc = m->params.size() >= 1
+                            ? m->params.size() - 1 : 0;
+                        return user_pc >= args_ast.children.size();
+                    }
+                    const Node& fa = *m->ast_back;
+                    const Node* pl = nullptr;
+                    if ((fa.kind == NodeKind::FuncDef
+                          || fa.kind == NodeKind::FuncDecl)
+                        && fa.children.size() >= 3
+                        && fa.children[2]
+                        && fa.children[2]->kind == NodeKind::ParamList) {
+                        pl = fa.children[2].get();
+                    }
+                    if (!pl) {
+                        const std::size_t user_pc = m->params.size() >= 1
+                            ? m->params.size() - 1 : 0;
+                        return user_pc >= args_ast.children.size();
+                    }
+                    std::size_t total = 0;
+                    std::size_t required = 0;
+                    for (const auto& pd : pl->children) {
+                        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                        ++total;
+                        const bool has_default = pd->children.size() >= 3
+                                                  && pd->children[2];
+                        if (!has_default) ++required;
+                    }
+                    return args_ast.children.size() >= required
+                           && args_ast.children.size() <= total;
+                };
+
                 Function* best = nullptr;
                 int best_score = -1;
                 bool best_ambig = false;
                 for (Function* m : hits) {
+                    if (!candidate_arity_ok(m)) continue;
                     const std::size_t user_param_count = m->params.size() >= 1
                         ? m->params.size() - 1 : 0;
                     if (user_param_count < args_ast.children.size()) continue;
@@ -7851,6 +8232,23 @@ private:
                         if (at && pt_peeled) {
                             if (types_structurally_match(at, pt_peeled)) {
                                 sum += 40;
+                            } else if (at->kind == pt_peeled->kind
+                                       && (at->kind == TypeKind::Int
+                                            || at->kind == TypeKind::Float
+                                            || at->kind == TypeKind::Bool)) {
+                                // Same-kind scalar conversion (e.g.
+                                // `int` literal vs `char` / `unsigned
+                                // long` param). Implicit conversion
+                                // exists; score positive but lower
+                                // than exact match so an exact match
+                                // still wins. Without this tier,
+                                // `find('h')` (arg int) ties between
+                                // `find(CharT)` (param Int char) and
+                                // `find(basic_string_view)` (param
+                                // Struct, no conversion path) since
+                                // both scored 0 — and the call became
+                                // an "ambiguous member" diagnostic.
+                                sum += 15;
                             } else if ((at->kind == TypeKind::Struct
                                          || at->kind == TypeKind::Int
                                          || at->kind == TypeKind::Float
@@ -7860,6 +8258,21 @@ private:
                                 sum -= 20;
                             } else if (at->kind == TypeKind::Pointer
                                        && pt_peeled->kind != TypeKind::Pointer) {
+                                sum -= 20;
+                            } else if (at->kind == TypeKind::Struct
+                                       && pt_peeled->kind != TypeKind::Struct) {
+                                // Struct arg against scalar / pointer
+                                // param has no implicit conversion;
+                                // penalise so a struct-typed sibling
+                                // wins outright.
+                                sum -= 20;
+                            } else if ((at->kind == TypeKind::Int
+                                         || at->kind == TypeKind::Float
+                                         || at->kind == TypeKind::Bool)
+                                       && pt_peeled->kind == TypeKind::Struct) {
+                                // Scalar arg against Struct param —
+                                // no conversion. Penalise so a
+                                // matching-kind sibling wins.
                                 sum -= 20;
                             }
                         }

@@ -1,0 +1,19 @@
+// `std::array::fill` and `::swap`.
+
+#include <array>
+
+int main() {
+    std::array<int, 4> a{0, 0, 0, 0};
+    a.fill(7);
+    if (a[0] != 7) return 1;
+    if (a[3] != 7) return 2;
+
+    std::array<int, 3> b{1, 2, 3};
+    std::array<int, 3> c{9, 8, 7};
+    b.swap(c);
+    if (b[0] != 9) return 3;
+    if (b[2] != 7) return 4;
+    if (c[0] != 1) return 5;
+    if (c[2] != 3) return 6;
+    return 0;
+}

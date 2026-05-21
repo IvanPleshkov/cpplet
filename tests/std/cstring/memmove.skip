@@ -1,0 +1,1 @@
+CB-33 — `(char*)dest` C-style cast from `void*` inside `memmove` body. See plan/std/compiler-blockers.md#cb-33.

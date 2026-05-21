@@ -4558,21 +4558,24 @@
                   (TemplateArgList
                     (NameRef T))))))
           (ClassBody struct)))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw consteval)
-      (BuiltinType bool)
-      (NameRef is_within_lifetime)
-      (ParenGroup
-        (QualifiedType const
-          (NameRef T))
-        (TokenPunct *))
-      (TokenKw noexcept)
-      (Block
-        (ExprStmt
-          (ThrowExpr
-            (IntegerLit 0))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (DeclModifierList
+          (TokenKw consteval)
+          (FuncDef
+            (BuiltinType bool)
+            (NameRef is_within_lifetime)
+            (ParamList
+              (ParamDecl
+                (PointerType
+                  (QualifiedType const
+                    (NameRef T)))))
+            (Block
+              (ExprStmt
+                (ThrowExpr
+                  (IntegerLit 0)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

@@ -35,6 +35,19 @@ public:
         }
 
         const Node* next = peek(p, i, 3);
+        // `?` ternary: defer when the current op is assignment-class
+        // (precedence ≤ ternary's). `a = b ? c : d` must parse as
+        // `a = (b ? c : d)`; without this defer, binary-op fires
+        // `a = b` first (since op_precedence(?) returns 0 here and
+        // the higher-prec defer below misses it), leaving the
+        // surrounding `? c : d` orphaned and the enclosing VarDecl
+        // never forms. CB-28: blocks every `T x = cond ? a : b;`
+        // declarator-init shape — canonical `<numeric>::gcd` body
+        // (`R a = m < 0 ? R(-m) : R(m);`) hits this.
+        if (is_punct(next, PunctuatorId::Question)
+            && my_prec <= 10) {  // assignment / compound-assign tier
+            return {};
+        }
         if (next && next->kind == NodeKind::TokenPunct
             && op_precedence(next->punct_id) > my_prec) {
             // `>` after the right operand is normally a comparison

@@ -1,0 +1,12 @@
+// `std::array::at` returns the element when in-range and throws
+// (modelled as `throw 0;` in cpplet) when out-of-range.
+
+#include <array>
+
+int main() {
+    std::array<int, 3> a{11, 22, 33};
+    if (a.at(0) != 11) return 1;
+    if (a.at(1) != 22) return 2;
+    if (a.at(2) != 33) return 3;
+    return 0;
+}

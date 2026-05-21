@@ -1292,7 +1292,23 @@ int rank_args_vec(const Declaration& cand,
     const Scope* param_scope = cand.owning_scope;
     for (std::size_t i = 0; i < args.size(); ++i) {
         NodePtr inferred = infer_type(*args[i], st, scope);
-        if (!inferred) continue;
+        if (!inferred) {
+            // Arg's type can't be inferred — overwhelmingly because
+            // it references a still-dependent template parameter
+            // during primary-template-body resolution. A *concrete*
+            // candidate (this function ranks only concretes; templates
+            // route through `rank_template_candidate`) with concrete
+            // param types cannot legally match an unknown-typed arg,
+            // so reject the candidate. Without this rejection the
+            // primary-walk would silently pick whichever concrete
+            // ranked best by the remaining args, and the substitute
+            // step would carry the wrong `resolved_decl` into the
+            // instance — see e.g. `array<T,N>::operator==`'s inner
+            // `x[i] == y[i]` resolving to `exception_ptr`'s defaulted
+            // `operator==` because that's a concrete candidate with
+            // no work to do when both args have unknown type. CB-30.
+            return kRankIncompat;
+        }
         const Node* param_type = param_type_at(cand, static_cast<int>(i));
         if (!param_type) return kRankIncompat;
         const bool lv = is_lvalue_arg(*args[i]);

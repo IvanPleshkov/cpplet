@@ -1,0 +1,32 @@
+// `X<int>::npos` where `npos = size_type(-1)` inside a class
+// template must resolve from outside the class to the literal
+// value. Pre-fix, `fold_variable_templates::try_inline_class_member`
+// inlined the substituted `CallExpr(NameRef size_type, ArgList(-1))`
+// verbatim into the consumer body. The consumer's scope didn't
+// see `size_type` (it's class-scoped), and `lower_call_expr` raised
+// "call target unresolved". CB-32.
+//
+// Fix at the inlining site: when the substituted init has the
+// `CallExpr(NameRef, ArgList(IntegerLit | UnaryOp(-/+/~,
+// IntegerLit)))` shape (canonical functional-cast-to-literal), peel
+// the CallExpr off and inline just the bare literal — the lowerer
+// always understands a literal.
+//
+// `lower_qualified_name` / `lower_name_ref` also now anchor
+// `current_scope_` to the declaring class's scope while invoking
+// `fold_constexpr_init`, so the standalone `X::npos` /
+// unqualified `npos` paths can chase class-scope aliases too.
+
+template<class T>
+struct X {
+    using size_type = unsigned long;
+    static constexpr size_type npos = size_type(-1);
+};
+
+int main() {
+    unsigned long n = X<int>::npos;
+    if (n != (unsigned long)(-1)) return 1;
+    unsigned long m = X<char>::npos;
+    if (m != (unsigned long)(-1)) return 2;
+    return 0;
+}

@@ -1,0 +1,22 @@
+// `std::is_sorted`.
+
+#include <algorithm>
+
+int main() {
+    int sorted[] = {1, 2, 3, 4, 5};
+    int unsorted[] = {1, 3, 2, 4, 5};
+    int dup[] = {1, 2, 2, 3};
+    int empty[1] = {0};
+
+    int* sb = sorted; int* se = sorted + 5;
+    int* ub = unsorted; int* ue = unsorted + 5;
+    int* db = dup; int* de = dup + 4;
+    int* eb = empty;
+
+    if (!std::is_sorted(sb, se)) return 1;
+    if (std::is_sorted(ub, ue)) return 2;
+    if (!std::is_sorted(db, de)) return 3;
+    if (!std::is_sorted(eb, eb)) return 4;
+    if (!std::is_sorted(sb, sb)) return 5;
+    return 0;
+}

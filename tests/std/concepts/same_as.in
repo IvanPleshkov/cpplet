@@ -1,0 +1,17 @@
+// `std::same_as<T, U>` is symmetric and transitive.
+
+#include <concepts>
+
+template<class T, class U>
+constexpr int same_check() {
+    if constexpr (std::same_as<T, U>) return 1;
+    return 0;
+}
+
+int main() {
+    if (same_check<int, int>() != 1) return 1;
+    if (same_check<int, long>() != 0) return 2;
+    if (same_check<const int, int>() != 0) return 3;
+    if (same_check<char, char>() != 1) return 4;
+    return 0;
+}

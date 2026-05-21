@@ -22,7 +22,7 @@ public:
     }
     // Peeks up to `i+4` for the with-init / direct-init / brace-init
     // forms (`Type Name = Expr ;` is 5 children — pivot + 4 lookahead).
-    std::size_t lookforward() const override { return 4; }
+    std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* n = peek(p, i, 1);
@@ -42,13 +42,70 @@ public:
         if (is_punct(third, PunctuatorId::Assign)) {
             const Node* e = peek(p, i, 3);
             const Node* s = peek(p, i, 4);
-            if (!e || !is_expr_kind(e->kind)) return {};
-            if (!is_punct(s, PunctuatorId::Semicolon)) return {};
-            auto rep = fresh(NodeKind::VarDecl, *t, *s);
-            rep->children.push_back(std::move(p.children[i]));
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
-            return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
+            if (e && is_expr_kind(e->kind)
+                && is_punct(s, PunctuatorId::Semicolon)) {
+                auto rep = fresh(NodeKind::VarDecl, *t, *s);
+                rep->children.push_back(std::move(p.children[i]));
+                rep->children.push_back(
+                    std::move(p.children[index_alive_offset(p, i, 1)]));
+                rep->children.push_back(
+                    std::move(p.children[index_alive_offset(p, i, 3)]));
+                return {index_alive_offset(p, i, 4) + 1 - i,
+                        std::move(rep)};
+            }
+            // Functional-cast init inside ClassBody:
+            // `Type Name = TypeName(args);` doesn't get its
+            // `TypeName(args)` folded into a CallExpr because
+            // `func-call` refuses to fire in ClassBody by design
+            // (declarations there share the `Name (params)`
+            // silhouette). Synthesise the CallExpr here when the
+            // shape is unambiguous (single ParenExpr or
+            // single-ArgList ParenGroup tail), then close the
+            // VarDecl with a 6-slot consume.
+            if (p.kind == NodeKind::ClassBody
+                && e && e->kind == NodeKind::NameRef) {
+                const Node* tail = peek(p, i, 4);
+                bool tail_ok = false;
+                if (tail && tail->kind == NodeKind::ParenExpr) {
+                    tail_ok = true;
+                } else if (tail && tail->kind == NodeKind::ParenGroup
+                           && tail->children.empty()) {
+                    tail_ok = true;
+                } else if (tail && tail->kind == NodeKind::ParenGroup
+                           && tail->children.size() == 1
+                           && tail->children[0]
+                           && tail->children[0]->kind == NodeKind::ArgList) {
+                    tail_ok = true;
+                }
+                if (!tail_ok) return {};
+                const Node* semi = peek(p, i, 5);
+                if (!is_punct(semi, PunctuatorId::Semicolon)) return {};
+                auto call = fresh(NodeKind::CallExpr, *e, *tail);
+                call->children.push_back(
+                    std::move(p.children[index_alive_offset(p, i, 3)]));
+                if (tail->kind == NodeKind::ParenExpr) {
+                    auto list = fresh(NodeKind::ArgList, *tail, *tail);
+                    list->children.push_back(
+                        std::move(p.children[index_alive_offset(p, i, 4)]
+                                      ->children[0]));
+                    call->children.push_back(std::move(list));
+                } else if (tail->children.empty()) {
+                    call->children.push_back(
+                        fresh(NodeKind::ArgList, *tail, *tail));
+                } else {
+                    call->children.push_back(
+                        std::move(p.children[index_alive_offset(p, i, 4)]
+                                      ->children[0]));
+                }
+                auto rep = fresh(NodeKind::VarDecl, *t, *semi);
+                rep->children.push_back(std::move(p.children[i]));
+                rep->children.push_back(
+                    std::move(p.children[index_alive_offset(p, i, 1)]));
+                rep->children.push_back(std::move(call));
+                return {index_alive_offset(p, i, 5) + 1 - i,
+                        std::move(rep)};
+            }
+            return {};
         }
         // Direct-init form: `Type Name ( Expr ) ;` or
         // `Type Name ( a, b, … ) ;`. paren-expr lifts the single-Expr

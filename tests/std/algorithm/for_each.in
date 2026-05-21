@@ -1,0 +1,20 @@
+// `std::for_each` / `for_each_n` apply a callable to each element.
+
+#include <algorithm>
+
+int total = 0;
+void add(int x) { total = total + x; }
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    int* b = arr;
+    int* e = arr + 5;
+    total = 0;
+    std::for_each(b, e, add);
+    if (total != 15) return 1;
+
+    total = 0;
+    std::for_each_n(b, 3, add);
+    if (total != 6) return 2;
+    return 0;
+}

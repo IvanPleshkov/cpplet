@@ -38,8 +38,17 @@ code until the upstream compiler session lifts the limitation.
 | [CB-21](#cb-21--member-overload-class-vs-pointer-in-class-template) | ✅ ~~`X<T>::foo(X<T>)` vs `X<T>::foo(const T*)`: calling with an `X<T>` lvalue picks the pointer overload~~ — landed (`pick_by_const` no longer drops same-fallback-bucket ambiguity; lower-side tiebreak narrows by structural arg-vs-param type compatibility — class-or-scalar arg against a pointer param scores a hard penalty, exact struct / int match wins. 3-way `foo(X) + foo(T) + foo(const T*)` and 2-way `foo(X) + foo(T)` shapes also resolve) | **critical** |
 | [CB-22](#cb-22--return-by-value-of-non-int-primitive-field-class-loses-class-type) | ✅ ~~`X b = a.method_returning_X();` where `X` has a non-`int` primitive field — `b.size()` afterwards faults as non-class~~ — landed (`lower_call_expr` now routes `target->is_constructor` through the Construct path with a fresh temp instead of threading the enclosing method's `this`) | **critical** |
 | [CB-23](#cb-23--unary--on-a-call-whose-first-arg-is-subscript--member--deref-in-conditional-context) | ✅ ~~`if (!fn(arr[0], 0))` (or `while (!fn(s[n], …))`) fails with "call callee shape not yet lowered"~~ — landed (parser-side; `unary-logical-sign` now defers when the operand is followed by `(…)` / `[…]`, letting postfix `func-call` / `subscript-expr` claim the chain first) | high |
-| [CB-24](#cb-24--unqualified-static-member-access-from-a-member-fn-body) | ✅ ~~`return npos;` inside a member fn body fails with "ambiguous or unresolved name" when `npos` is a `static constexpr` member of the same class~~ — landed (`lower_name_ref` now mirrors `lower_qualified_name`'s literal-init fold for constexpr-Variable lookups that miss `var_map_`/`global_var_map_`/`find_field`) | **critical** |
+| [CB-24](#cb-24--unqualified-static-member-access-from-a-member-fn-body) | ✅ ~~`return npos;` inside a member fn body fails with "ambiguous or unresolved name" when `npos` is a `static constexpr` member of the same class~~ — landed (`lower_name_ref` mirrors `lower_qualified_name`'s literal-init fold; the fold helper now also recognises `T(literal)` / `static_cast<T>(literal)` / `~|-|+` shapes — covers `npos = size_type(-1)`. The `var-decl` parser rule was extended to synthesise the CallExpr for `Type Name = TypeName(arg);` inside ClassBody, where `func-call` is forbidden by design) | **critical** |
 | [CB-25](#cb-25--return-by-value-of-multi-field-class-zeros-out-fields) | ✅ ~~CB-22 fixed the single-field crash; the multi-field shape no longer crashes but the returned class is **zero-initialised**~~ — landed (CB-22's Construct routing trusted the resolver-pinned `target` ctor; for multi-ctor classes this was the wrong overload — fix re-picks via `pick_constructor` by arg-type score) | **critical** |
+| [CB-26](#cb-26--char-literal-deduces-to-int-in-template-arg-context-overload) | ✅ ~~`a.foo('h')` on `X<char>::foo(CharT)` + `X<char>::foo(X)` fails as "ambiguous member"~~ — landed (CB-21's structural tiebreak adds a "same-kind scalar conversion" tier scoring `Int↔Int` / `Float↔Float` / `Bool↔Bool` partial match above pure mismatch, plus a symmetric scalar-vs-Struct penalty so a matching-kind sibling wins outright) | **critical** |
+| [CB-27](#cb-27--comma-operator-in-for-loop-post-iter) | ✅ ~~`for (; cond; ++i, ++j)` trips "unsupported statement kind"~~ — landed (for-stmt rule folds `Expr , Expr (, Expr)*` post-iter into a `CommaExpr`; lower routes Block-shaped iter through `run_stmt`; scope-builder ForStmt walks multi-decl init Block's children directly into the for-scope) | high |
+| [CB-28](#cb-28--ternary-in-declarator-init-position) | ✅ ~~`int a = cond ? x : y;` trips "unsupported statement kind"~~ — landed (parser-side; `binary-op` defers assignment-class operators when the next slot is `?`, letting ternary-expr fold the conditional before var-decl claims the `= Expr ;` shape) | high |
+| [CB-29](#cb-29--alias-template-id-as-functional-cast-r-x) ✅ | `R(m)` where `using R = common_type_t<M, N>;` (any alias-template-id) fails with "call target unresolved". Plain `int(m)` / `T(m)` (template-param) work; alias-template-id in functional-cast position doesn't resolve. Blocks `<numeric>::gcd` / `<numeric>::lcm` bodies that need explicit conversion to `common_type_t<M, N>` | medium |
+| [CB-30](#cb-30--operator-resolution-depends-on-unrelated-includes) ✅ | `std::array<int, 3> a, b; a == b` fails with "function 'operator==' has no body" when only `<array>` is included. Adding `#include <string>` or `#include <vector>` (in either order) clears it. Likely a name-lookup ordering gap that consumes the wrong (declaration-only) `operator==` candidate from one of `<compare>` / `<iterator>` until a later header re-declares + defines a sibling that breaks the tie. Blocks `<array>` equality tests in isolation | high |
+| [CB-31](#cb-31--member-overload-3-arg-narrowing-broken-by-unrelated-5-arg-sibling) | ✅ ~~3-way overload `foo(sz, sz, X)` + `foo(sz, sz, X, sz, sz)` + `foo(sz, sz, const T*)` with a 3-arg call reports "ambiguous member"~~ — landed (CB-21 tiebreak now mirrors `find_method::arity_matches` and enforces `args.size() ∈ [required, total]` derived from the source ParamList — the 5-arg sibling's `required=5` knocks it out of the tiebreak set) | **critical** |
+| [CB-32](#cb-32--qualified-static-member-access-on-class-template-from-outside) | ✅ ~~`std::string_view::npos` (qualified access from outside the class) fails with "call target unresolved"~~ — landed (`fold_variable_templates::try_inline_class_member` now peels the post-substitute `CallExpr(NameRef alias, ArgList(literal))` shape down to the bare literal so the inlined value the consumer sees is a plain constant — class-scope alias names never escape into the consumer's lookup) | high |
+| [CB-33](#cb-33--c-style-cast-on-void-pointer) ✅ | `(char*)v` where `v: void*` fails with "unsupported statement kind". Implicit `void* v = buf;` works; only the explicit C-style cast back trips. Blocks every `<cstring>` body that takes `void*` (`memcpy`, `memmove`, `memset`, `memchr`, `memcmp`). Also blocks `(const char*)"hello"` literal-cast forms | high |
+| [CB-34](#cb-34--calling-template-deduced-function-pointer-callable-fails) ✅ | `template<class F> int call(int x, F f) { return f(x); }` invoked with a free function (`call(4, is_even)`) reports "call target unresolved" on `f(x)`. The callable is passed in but the body can't dispatch through it. Blocks every `<algorithm>` body that takes a `UnaryPredicate` / `Generator` / `BinaryOp` (`find_if`, `count_if`, `all_of`, `for_each`, `copy_if`, `generate`, `transform`, …) — the majority of `<algorithm>` | **critical** |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -650,6 +659,10 @@ int main() {
 - CB-22 ✅ landed
 - CB-24 ✅ landed
 - CB-25 ✅ landed
+- CB-26 ✅ landed
+- CB-31 ✅ landed
+- CB-32 ✅ landed
+- CB-34 ✅ landed
 
 **High (blocks specific large surfaces):**
 - CB-1 ✅ landed
@@ -660,9 +673,14 @@ int main() {
 - CB-9 ✅ landed
 - CB-15 ✅ landed
 - CB-23 ✅ landed
+- CB-27 ✅ landed
+- CB-28 ✅ landed
+- CB-33 ✅ landed
+- CB-30 ✅ landed
 
 **Medium (idiomatic test-side, workaround via local var possible):**
 - CB-2 ✅ landed
+- CB-29 ✅ landed
 - CB-16 ✅ landed
 - CB-20 ✅ landed
 
@@ -1319,3 +1337,523 @@ int main() {
     return (int)b.size();
 }
 ```
+
+
+## CB-26 — Char literal deduces to `int` in template-arg-context overload
+
+**Status: ✅ landed.** Lower-side fix in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp)'s CB-21 structural
+tiebreak.
+
+Root cause: CB-21's tiebreak only scored `Type-exact match` (+40)
+or `kind-incompatible penalty` (-20). A `char`-literal `'h'`
+deduces to `Int(32, signed)` in cpplet. The candidates score:
+  - `foo(CharT)` where `CharT = char`: param is `Int(8, signed)`
+    — same kind but different bits → fell into the "no match, no
+    penalty" middle case → +0.
+  - `foo(X)`: param is `Struct(X<char>)` — different kind → also
+    +0.
+The candidates tied at zero, `best_ambig=true`, and the call was
+flagged "ambiguous member".
+
+Fix adds two more tiers between exact-match and the
+struct/pointer penalty:
+  - **Same-kind scalar conversion** (`Int↔Int`, `Float↔Float`,
+    `Bool↔Bool` with different width / signedness) → +15. Lets
+    `int → char` / `unsigned → size_t` etc. score positive while
+    keeping the exact match preferred.
+  - **Scalar-vs-Struct penalty** (`Int/Float/Bool` arg against
+    `Struct` param, OR `Struct` arg against non-`Struct` param)
+    → -20. Symmetric to the existing scalar-vs-Pointer rule.
+For `foo(CharT)` vs `foo(X)` with an int arg, the new scores are
+`+15` vs `-20`, and `foo(CharT)` wins.
+
+Pinned by
+[`tests/unit/tree_interp/char_literal_overload_narrow.in`](../../tests/unit/tree_interp/char_literal_overload_narrow.in)
+covering 3-way `foo(T) + foo(X) + foo(const T*)` with char-literal,
+struct-lvalue, and string-literal args.
+
+**Repro (now returns 1):**
+
+```cpp
+template<class T>
+struct X {
+    constexpr X() {}
+    constexpr int foo(T c) const { return 1; }
+    constexpr int foo(X o) const { return 2; }
+};
+int main() {
+    X<char> a;
+    return a.foo('h');
+}
+```
+
+
+## CB-27 — Comma operator in for-loop post-iter
+
+`for (; cond; ++i, ++j)` (any comma-separated post-iter expression)
+fails with "unsupported statement kind" on the `for` statement. Comma
+operator in other positions (function arg list — separator, not
+operator) is unrelated and works.
+
+Most `<numeric>` and `<algorithm>` reference implementations walk
+two iterators in lock-step via the comma form. Without it, every
+body needs an in-body `++` on the second iterator, which is verbose
+and divergent from cppreference.
+
+**Repro (fails — expected exit 17):**
+
+```cpp
+int main() {
+    int a = 0, b = 10;
+    for (int i = 0; i < 5; ++i, --b) a = a + i;
+    return a + b;             // ❌ "unsupported statement kind"
+}
+```
+
+**Counter (passes):**
+
+```cpp
+int main() {
+    int a = 0, b = 10;
+    for (int i = 0; i < 5; ++i) { a = a + i; --b; }
+    return a + b;             // ✅ returns 17
+}
+```
+
+Blocks `<numeric>` `inner_product`, `partial_sum`,
+`adjacent_difference`, `iota` (canonical body shape). Surfaces in
+every parallel-iter walk; `<algorithm>` (`transform`, `copy`, …)
+will hit it next.
+
+
+## CB-28 — Ternary in declarator-init position
+
+`int a = cond ? x : y;` fails with "unsupported statement kind".
+`return cond ? x : y;` works. `int a; a = cond ? x : y;` parses
+without error but yields the wrong runtime value — the assignment
+seems to bind `a = x` first and then ignore the ternary, or
+similar mis-precedence in the AST.
+
+**Repro (fails — expected exit 7):**
+
+```cpp
+int main() {
+    int m = -7;
+    int a = m < 0 ? -m : m;   // ❌ "unsupported statement kind"
+    return a;
+}
+```
+
+**Counters:**
+
+```cpp
+int main() {
+    int m = -7;
+    return m < 0 ? -m : m;    // ✅ exit 7
+}
+```
+
+```cpp
+int main() {
+    int m = -7;
+    int a;
+    a = m < 0 ? -m : m;       // ⚠ no parse error, but exit 0 (wrong)
+    return a;
+}
+```
+
+The wrong-runtime-value variant is the more interesting facet — it
+suggests the rule-rewriting parser is mis-classifying part of the
+ternary as something else (perhaps `a = m` is a complete statement,
+with the rest dangling).
+
+Blocks `<numeric>::gcd`'s canonical `R a = m < 0 ? R(-m) : R(m);`
+absolute-value setup, every cppreference body shape using
+init-from-ternary.
+
+
+## CB-29 — Alias-template-id as functional cast `R(x)`
+
+`R(m)` where `using R = common_type_t<M, N>;` (any alias-template-id
+in functional-cast position) fails with "call target unresolved".
+
+Direct functional casts work — `int(m)` and `T(m)` (`T` a template
+parameter) both resolve. Only the alias-template-id form misses.
+The alias is presumably recognised as a typedef-name for type
+lookup but not for the `Name(args)` construction shape.
+
+**Repro (fails):**
+
+```cpp
+#include "type_traits"
+template<class M, class N>
+constexpr std::common_type_t<M, N> mk(M m, N n) {
+    using R = std::common_type_t<M, N>;
+    R a = R(m);                  // ❌ "call target unresolved" on R(m)
+    return a;
+}
+int main() { return mk(12, 18); }
+```
+
+**Counter:**
+
+```cpp
+template<class T>
+constexpr T mk(T m) {
+    T a = T(m);                  // ✅ T (template param) works
+    return a;
+}
+int main() { return mk(7); }
+```
+
+Blocks `<numeric>::gcd` / `<numeric>::lcm` bodies that need
+explicit narrowing to the `common_type_t<M, N>` result type.
+
+**Status: ✅ landed.** Root cause in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp) `lower_type` for
+`QualifiedName` with `TemplateId` head (CB-29). The path at line
+2152 only resolved `Cls<args>::member` when `Cls<args>` was
+already an instantiated class in `module_->classes` — fine for
+direct member-typedef uses that the eager instantiator picks up,
+but a trait that's reached ONLY through a using-alias chain
+(`using R = common_type_t<M, N>;` → `using common_type_t<M, N> =
+typename common_type<M, N>::type;` → never directly touches
+`common_type<int, int>`) leaves the class unmaterialised. The
+lookup then returned null and `R(m)`'s callee lowering hit
+"call target unresolved" because `lower_type(R)` couldn't ground
+the alias chain.
+
+Added a primary-template fallback after the instance-scope path:
+when no instance is found, reach into the primary class template
+via the head NameRef's `resolved_decl`, walk its `ClassBody` for
+a `UsingAliasDecl` (or `TypedefDecl`) whose leaf name matches,
+build a substitution map from primary params → TemplateId args,
+and `substitute + lower_type` the member-alias target. Mirrors
+the alias-template fallback further down in the TemplateId
+branch (~L2350), but on the QualifiedName-with-TemplateId path
+that was missing it.
+
+Two guards keep the fallback from over-firing:
+
+1. **Partial-spec gate** — when the primary has any user-written
+   partial specialisations (detected via lookup on the primary's
+   name + `is_specialization`/`specialization_of`), bail out.
+   Picking the right partial-spec for the TemplateId args is the
+   overload picker's job; walking only the primary body would
+   yield the wrong member-alias target (e.g.
+   `remove_reference<int&>::type` would chase through the
+   primary's identity `using type = T;` and return `int&` instead
+   of letting the `<T&>` partial spec strip the reference).
+
+2. **Identity-stub gate** — when the member-alias body is just a
+   `NameRef` to one of the primary's template params (an
+   incomplete-trait stub like `decay`'s `using type = T;`), AND
+   the bound TemplateId arg has a reference or cv-qualifier at
+   the top, bail. The fallback would produce a literal ref/cv
+   type — semantically wrong for a trait that's supposed to
+   strip those qualifiers. The pre-fix behaviour was for those
+   cases to return null and let the partial-spec body's field-
+   typing produce `?` fields, which the interp tolerates; the
+   gate preserves that masking until a deeper alias-resolution
+   pass lands. Doesn't affect CB-29's CTBase case because there
+   the bound arg is a plain `int` (no ref/cv).
+
+Side-effect: the test golden for `coroutine_template_promise`
+captured a pre-fix set of class instantiations that the
+instantiator pulled in because the alias-chain resolution
+forced them. With the fallback, fewer classes need to be
+materialised; the new dump has a shorter class list. The test
+checks for clean compilation, not the exact class list, so
+regenerated.
+
+Regression: [`tests/unit/tree_interp/alias_template_id_functional_cast.in`](../../tests/unit/tree_interp/alias_template_id_functional_cast.in)
+— two-stage alias chain `R = CT<M, N>` → `CT<M, N> = typename
+CTBase<M, N>::type` with `CTBase` never directly instantiated.
+
+
+## CB-30 — Operator-resolution depends on unrelated includes
+
+`std::array<int, 3> a, b; a == b;` fails with "function 'operator==' has no body" when only `<array>` is included. Adding `<string>` or `<vector>` clears it. Order of includes doesn't matter — either before or after `<array>` works.
+
+The `<array>` header itself declares the templated `operator==` with a real body. None of its transitive includes (`<cstddef>`, `<iterator>`, `<type_traits>`, `<utility>`, `<tuple>`, `<compare>`, `<initializer_list>`, `<algorithm>`) unblock it. Only headers that themselves *contain a same-name operator== template body* (`<string>` has several with `throw 0;` bodies for `basic_string`; `<vector>` has the spec-correct body) seem to.
+
+This points at name lookup picking the wrong (declaration-only) operator== candidate from one of the deps when a later header doesn't re-introduce a candidate that pushes the picker toward the right body.
+
+**Repro (fails):**
+
+```cpp
+#include "array"
+int main() {
+    std::array<int, 3> a{1, 2, 3};
+    std::array<int, 3> b{1, 2, 3};
+    return (a == b) ? 0 : 1;     // ❌ "function 'operator==' has no body"
+}
+```
+
+**Counter (passes):**
+
+```cpp
+#include "array"
+#include "string"      // or "vector"
+int main() {
+    std::array<int, 3> a{1, 2, 3};
+    std::array<int, 3> b{1, 2, 3};
+    return (a == b) ? 0 : 1;     // ✅ exit 0
+}
+```
+
+The standalone `<array>` user should not need to also include
+`<string>`. Blocks `tests/std/array/equality` in isolation.
+
+**Status: ✅ landed.** Root cause not actually about include
+order: the `<array>::operator==` template body's inner
+`x[i] == y[i]` was resolving against the WRONG concrete
+`operator==` candidate during the primary-template walk (where
+`x[i]` and `y[i]` are still dependent `T&`). The concrete that
+won the score was the defaulted-friend
+`operator==(const exception_ptr&, const exception_ptr&)
+noexcept = default;` from `<exception>` — its IR Function has
+no params and no body (defaulted-comparison lowering is
+incomplete for `= default` friends), and at interp time the
+"function 'operator==' has no body" diagnostic fired. Adding
+`<string>` shifted candidate counts so the wrong-pin didn't
+survive (just incidentally — not a name-lookup ordering issue).
+
+Real bug in [`src/semantics/overload.cpp`](../../src/semantics/overload.cpp)
+`rank_args_vec` (CB-30): the loop silently skipped args whose
+type couldn't be inferred (`if (!inferred) continue;`). A
+concrete candidate (`rank_args_vec` only ranks concretes;
+templates route through `rank_template_candidate`) with
+concrete param types should NOT match an unknown-typed arg —
+that's a partial-deduction state and rejecting is correct per
+the standard. The skip let the defaulted-friend rank as 0
+("no work to do for either arg") and beat every other
+candidate. Replaced `continue` with `return kRankIncompat`.
+
+Side-effect: `tests/unit/tree_ir/coroutine_template_promise`
+golden had captured the pre-fix IR where some BinaryOp Eqs in
+`<coroutine>` headers lowered to `Call operator==` (wrong-pin).
+With the gate, those revert to the builtin `BinaryOp Eq`.
+Regenerated.
+
+Regression: [`tests/unit/tree_interp/array_equality_isolated.in`](../../tests/unit/tree_interp/array_equality_isolated.in)
+— `std::array<int,3>` equality with only `<array>` included.
+
+
+## CB-31 — Member overload 3-arg narrowing broken by unrelated 5-arg sibling
+
+CB-18 added arg-count narrowing; CB-21 added structural arg-type
+narrowing. When 3 same-name member overloads exist where two of the
+three share both arity (3) and `X` parameter shape — the canonical
+`<string_view>::compare` set is the trigger — the picker fails to
+narrow and reports "ambiguous member".
+
+The disruptor is the 5-arg `compare(p, n, X, p2, n2)` sibling. With
+just the two 3-arg overloads (X variant + const-T* variant) the pick
+is clean; adding the 5-arg X variant tips the picker into
+ambiguity. The picker likely sees the 5-arg X as a "better arity-X
+match" candidate and abstains.
+
+**Repro (fails — expected exit 30):**
+
+```cpp
+template<class T>
+struct X {
+    using sz = unsigned long;
+    constexpr X() {}
+    constexpr int foo(sz a, sz b, X s) const { return 30; }
+    constexpr int foo(sz a, sz b, X s, sz c, sz d) const { return 50; }
+    constexpr int foo(sz a, sz b, const T* s) const { return 31; }
+};
+int main() {
+    X<char> a;
+    X<char> b;
+    return a.foo(0, 0, b);   // ❌ "ambiguous member 'foo'"
+}
+```
+
+**Counter (passes — exit 30):**
+
+Drop the 5-arg overload and the 3-arg pair resolves cleanly.
+
+Blocks `<string_view>::compare(p, n, sv)` overload picks (the 5-arg
+`compare(p, n, sv, p2, n2)` sibling is the disruptor), and by
+extension `<string_view>::starts_with(sv)` / `ends_with(sv)` whose
+canonical bodies call the 3-arg compare.
+
+
+## CB-32 — Qualified static-member access on class template from outside
+
+`std::string_view::npos` (qualified access from outside the class)
+fails with "call target unresolved" — even just reading the value
+into a local — when `npos = size_type(-1)` initialiser routes
+through a `using size_type = ...;` alias inside a **class template**
+specialisation.
+
+Non-template class with the same shape (alias + functional cast
+init) works.
+
+**Repro (fails):**
+
+```cpp
+template<class T>
+struct X {
+    using size_type = unsigned long;
+    static constexpr size_type npos = size_type(-1);
+};
+int main() {
+    unsigned long n = X<int>::npos;   // ❌ "call target unresolved"
+    return n == 0 ? 1 : 0;
+}
+```
+
+**Counter (passes):**
+
+```cpp
+struct X {                            // non-template
+    using sz = unsigned long;
+    static constexpr sz npos = sz(-1);
+};
+int main() {
+    unsigned long n = X::npos;        // ✅ returns 0 (npos is huge ≠ 0)
+    return n == 0 ? 1 : 0;
+}
+```
+
+Blocks `<string_view>::npos` consumer code — every
+`if (sv.find(c) != std::string_view::npos)` style line.
+
+
+## CB-33 — C-style cast on void pointer
+
+`(char*)v` where `v: void*` (explicit C-style cast from void
+pointer to typed pointer) fails with "unsupported statement kind".
+Implicit `void* v = buf;` works; only the explicit cast back trips.
+
+`(const char*)"hello"` (string literal to const char* via C-style
+cast) hits the same path — also reports the error.
+
+**Repro (fails):**
+
+```cpp
+int main() {
+    char buf[4] = {1, 2, 3, 4};
+    void* v = (void*)buf;        // ❌ "unsupported statement kind"
+    char* c = (char*)v;
+    return c[1];
+}
+```
+
+**Counter (passes):**
+
+```cpp
+int main() {
+    char buf[4] = {1, 2, 3, 4};
+    void* v = buf;               // ✅ implicit conversion works
+    return 0;
+}
+```
+
+Blocks every `<cstring>` body taking `void*` (`memcpy`, `memmove`,
+`memset`, `memchr`, `memcmp`) — the canonical libc shape needs
+`char* d = (char*)dest;` to walk the bytes.
+
+**Status: ✅ landed.** Two converging fixes:
+
+1. [`src/parser/rules/pointer_type.cpp`](../../src/parser/rules/pointer_type.cpp)
+   — name-less pointer type at ParenGroup tail. Pre-fix the rule's
+   name-less branch (line 59) required a TokenPunct slot AFTER `*`
+   to commit, but inside `(void*)` the `*` is the last child of
+   the ParenGroup so `peek(p, i, 2)` returns nullptr. Added a new
+   branch: when `name == nullptr && p.kind == ParenGroup`, fold
+   the trailing `[Type, *]` into a `PointerType`. Covers `(void*)`
+   / `(const char*)` / `(int*)` casts and also fixes unnamed
+   pointer parameters `void f(int*)` as a side-effect.
+
+2. [`src/parser/rules/cast_builtin.cpp`](../../src/parser/rules/cast_builtin.cpp)
+   — was restricted to a single BuiltinType inside the ParenGroup.
+   Widened with `is_pure_builtin_type_spec` helper that walks the
+   type spec and accepts BuiltinType / QualifiedType / PointerType
+   / ArrayType chains with no NameRef anywhere — `(void*)`,
+   `(const char*)`, `(int*)`, `(unsigned char*)`, `(int[N])` all
+   qualify. NameRef-based shapes like `(MyClass*)p` still defer to
+   `cast-unary-ambig` / `named-cast` because they're ambiguous
+   with `(func)(args)` calls.
+
+Side-effects: two existing parser goldens
+(`expr_sizeof_noexcept.expected`, `operator_overload_full.expected`)
+were capturing the pre-fix broken state — `sizeof(int*)` now
+correctly folds to `SizeofType(PointerType(int))`, and
+`void operator delete(void*);` now folds to a full `FuncDecl`.
+Both regenerated. A third
+(`structured_bindings_variants.expected`) pulled `<utility>` via
+`-I std` and similarly improved — the `is_within_lifetime`
+template body now folds cleanly because its unnamed `const T*`
+param folds. Regenerated.
+
+Regression: [`tests/unit/tree_interp/c_style_cast_void_ptr.in`](../../tests/unit/tree_interp/c_style_cast_void_ptr.in)
+— exercises both `(void*)` ↔ `(char*)` ping-pong on an array and
+`(const char*)"literal"` cast on a string literal.
+
+
+## CB-34 — Calling template-deduced function-pointer callable fails
+
+When a template fn takes a callable `F` and calls it inside the
+body, the call fails with "call target unresolved" if `F` was
+deduced from a free function passed by value (the usual `<algorithm>`
+shape).
+
+The same body works with a lambda or function-object class — only
+function-pointer deduction misses.
+
+**Repro (fails):**
+
+```cpp
+template<class F>
+int call(int x, F f) { return f(x); }
+bool is_even(int x) { return (x & 1) == 0; }
+int main() {
+    return call(4, is_even) ? 1 : 0;   // ❌ "call target unresolved" inside call's body
+}
+```
+
+Blocks the bulk of `<algorithm>` — `find_if`, `find_if_not`,
+`count_if`, `all_of`, `any_of`, `none_of`, `for_each`,
+`for_each_n`, `copy_if`, `remove_if`, `replace_if`, `transform`,
+`generate`, `generate_n`, every `*_if` variant, etc. — every
+`<numeric>` body that takes a `BinaryOp` / `UnaryOp` similarly.
+
+**Status: ✅ landed.** Root cause in
+[`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)
+`deduce_pattern`'s bare-T case (CB-34). `infer_type` for a free-
+function NameRef returns bare `FunctionType(ret, params)` — this
+is intentional so `auto fp = freefunc;` can be decayed in
+`resolve_auto`. But the same value-shape was flowing through to
+template deduction: a `template<class F> void call(int, F f)`
+invoked with `is_even` bound `F = FunctionType(Bool, Int32)`, the
+substituted Param ended up as a bare FunctionType, and the body's
+`f(x)` raised "call target unresolved" — the lowerer's call-target
+chase only understands `Pointer(Function(...))`, not a bare
+function type. Per [temp.deduct.call]/4 + [conv.func], function-
+to-pointer decay must apply in deduction context (mirroring the
+array-to-pointer decay the `T*`-pattern branch already had at
+L825-829 of `deduce.cpp`).
+
+Fix in `deduce_pattern`'s bare-T branch: when first binding T,
+check if `arg` is `FunctionType` or `ArrayType`; if so, synthesise
+a `PointerType` wrapper (for arrays, point to the element type;
+for functions, point to the function type itself) and bind T to
+that decayed type. The substituted Param now lowers as a function
+pointer, and the body's `f(x)` call routes through the standard
+fn-ptr-call path.
+
+Strict partial-spec deduction skips this decay (per
+[temp.deduct.partial], specialisations compare literal shapes),
+matching how the existing array-to-pointer decay on `T*` patterns
+is gated by `!strict_partial_spec`.
+
+Regression: [`tests/unit/tree_interp/template_deduce_fn_to_ptr.in`](../../tests/unit/tree_interp/template_deduce_fn_to_ptr.in)
+— two distinct free-function callables (`is_even` returning bool,
+`doubled` returning int) deduced into a `template<class F> int
+call(int, F f)` and invoked inside the body.

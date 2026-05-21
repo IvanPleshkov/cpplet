@@ -272,12 +272,13 @@
         (ParamList
           (ParamDecl
             (BuiltinType unsigned long int))))
-      (BuiltinType void)
-      (OperatorName operator delete)
-      (ParenGroup
+      (FuncDecl
         (BuiltinType void)
-        (TokenPunct *))
-      (TokenPunct ;)))
+        (OperatorName operator delete)
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (BuiltinType void)))))))
   (NameRef V)
   (TokenKw operator)
   (StringLit "")

@@ -1,1 +1,1 @@
-CB-25 — `starts_with(basic_string_view sv)` body chains through `substr(...).compare(...)` which returns a zero-initialised string_view (multi-field RVO gap). See plan/std/compiler-blockers.md#cb-25.
+CB-31 — `ends_with(sv)` body chains through `compare(size_ - sv.size_, npos, sv)` which is ambiguous due to the 5-arg compare sibling disrupting the structural-narrowing tiebreak. See plan/std/compiler-blockers.md#cb-31.

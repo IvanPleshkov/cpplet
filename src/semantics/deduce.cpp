@@ -789,6 +789,31 @@ bool deduce_pattern(const Node& pattern,
         && type_param_names.count(pattern.text)) {
         auto it = mapping.find(pattern.text);
         if (it == mapping.end()) {
+            // [temp.deduct.call]/4: function-to-pointer decay applies
+            // when matching a bare-T pattern. `infer_type` returns
+            // bare `FunctionType(ret, params)` for a free-function
+            // NameRef (to support `auto fp = freefunc;` decay in
+            // `resolve_auto`); in template-deduction context we wrap
+            // it in PointerType so the deduced T is `R(*)(Args)`
+            // instead of `R(Args)`. Same idea for array-to-pointer.
+            if (!strict_partial_spec
+                && (arg.kind == NodeKind::FunctionType
+                     || arg.kind == NodeKind::ArrayType)) {
+                auto decayed = std::make_unique<Node>();
+                decayed->kind = NodeKind::PointerType;
+                decayed->start_loc = arg.start_loc;
+                decayed->end_loc = arg.end_loc;
+                if (arg.kind == NodeKind::ArrayType
+                    && !arg.children.empty()
+                    && arg.children[0]) {
+                    decayed->children.push_back(deep_copy(*arg.children[0]));
+                } else {
+                    decayed->children.push_back(deep_copy(arg));
+                }
+                owned_storage.push_back(std::move(decayed));
+                mapping[pattern.text] = owned_storage.back().get();
+                return true;
+            }
             owned_storage.push_back(deep_copy(arg));
             mapping[pattern.text] = owned_storage.back().get();
             return true;

@@ -1,0 +1,17 @@
+// `std::midpoint` per cppreference. Integer overload rounds toward `a`.
+
+#include <numeric>
+
+int main() {
+    if (std::midpoint(0, 10) != 5) return 1;
+    if (std::midpoint(10, 0) != 5) return 2;
+    if (std::midpoint(3, 4) != 3) return 3;
+    if (std::midpoint(4, 3) != 4) return 4;
+    if (std::midpoint(-2, 2) != 0) return 5;
+    int arr[] = {10, 20, 30, 40, 50};
+    int* a = arr;
+    int* b = arr + 5;
+    int* m = std::midpoint(a, b);
+    if (*m != 30) return 6;
+    return 0;
+}

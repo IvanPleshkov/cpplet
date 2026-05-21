@@ -1,0 +1,24 @@
+// `std::span<T>` basic ctor / size / empty / element access.
+// Brace-init is used because `span(It, size_type)` is marked
+// `explicit(Extent != dynamic_extent)` and tree-interp doesn't yet
+// peel the conditional-explicit attribute for paren-init.
+
+#include <span>
+
+int main() {
+    int arr[] = {10, 20, 30, 40, 50};
+    int* p = arr;
+    std::span<int> s{p, (unsigned long)5};
+    if (s.size() != 5) return 1;
+    if (s.empty()) return 2;
+    if (s[0] != 10) return 3;
+    if (s[4] != 50) return 4;
+    if (s.front() != 10) return 5;
+    if (s.back() != 50) return 6;
+    if (s.data() != p) return 7;
+
+    std::span<int> empty_s;
+    if (!empty_s.empty()) return 8;
+    if (empty_s.size() != 0) return 9;
+    return 0;
+}

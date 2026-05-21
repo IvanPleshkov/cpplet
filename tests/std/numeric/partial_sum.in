@@ -1,0 +1,17 @@
+// `std::partial_sum` per cppreference. Writes running totals.
+
+#include <numeric>
+
+int main() {
+    int in[] = {1, 2, 3, 4};
+    int out[4] = {0, 0, 0, 0};
+    int* ib = in;
+    int* ie = in + 4;
+    int* ob = out;
+    std::partial_sum(ib, ie, ob);
+    if (out[0] != 1) return 1;
+    if (out[1] != 3) return 2;
+    if (out[2] != 6) return 3;
+    if (out[3] != 10) return 4;
+    return 0;
+}

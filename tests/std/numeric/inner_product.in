@@ -1,0 +1,15 @@
+// `std::inner_product` per cppreference. Dot product of two ranges.
+
+#include <numeric>
+
+int main() {
+    int a[] = {1, 2, 3};
+    int b[] = {4, 5, 6};
+    int* ab = a;
+    int* ae = a + 3;
+    int* bb = b;
+    // 1*4 + 2*5 + 3*6 = 4 + 10 + 18 = 32
+    if (std::inner_product(ab, ae, bb, 0) != 32) return 1;
+    if (std::inner_product(ab, ae, bb, 100) != 132) return 2;
+    return 0;
+}

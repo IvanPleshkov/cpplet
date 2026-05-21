@@ -1,0 +1,20 @@
+// `std::fill` / `fill_n`. `generate` is blocked on CB-34.
+
+#include <algorithm>
+
+int main() {
+    int arr[5] = {0, 0, 0, 0, 0};
+    int* b = arr;
+    int* e = arr + 5;
+    std::fill(b, e, 7);
+    if (arr[0] != 7) return 1;
+    if (arr[4] != 7) return 2;
+
+    int arr2[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int* b2 = arr2;
+    std::fill_n(b2, 3, 99);
+    if (arr2[0] != 99) return 3;
+    if (arr2[2] != 99) return 4;
+    if (arr2[3] != 0) return 5;
+    return 0;
+}

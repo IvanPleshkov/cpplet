@@ -1,0 +1,16 @@
+// `std::span<T>` is a view over mutable storage — writes through
+// the span reach the original buffer.
+
+#include <span>
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    int* p = arr;
+    std::span<int> s{p, (unsigned long)5};
+    s[0] = 100;
+    s[4] = 500;
+    if (arr[0] != 100) return 1;
+    if (arr[4] != 500) return 2;
+    if (arr[2] != 3) return 3;
+    return 0;
+}

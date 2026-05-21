@@ -1,1 +1,1 @@
-CB-24 — `return npos;` inside `find(CharT)` body hits unqualified-static-member lookup gap. Match-found path works; no-match path returns npos and faults. See plan/std/compiler-blockers.md#cb-24.
+CB-32 — `std::string_view::npos` qualified access from outside fails on class-template-with-alias-typed-static-member-init. See plan/std/compiler-blockers.md#cb-32.

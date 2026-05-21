@@ -1,0 +1,33 @@
+// `for (; cond; ++i, ++j)` (comma operator in for post-iter) must
+// execute both step expressions on each iteration. Pre-fix, the
+// for-stmt rule looked for ONE trailing bare-Expr iter slot, hit a
+// `,` token instead, and bailed — surfacing as "unsupported
+// statement kind" on the whole for. CB-27.
+//
+// Fix in for-stmt: when the trailing iter slot is followed (going
+// left-to-right inside the header) by a `,`-then-Expr run, collect
+// all into a single `CommaExpr` and use that as the iter. The IR
+// lowerer then routes the `CommaExpr` through `Block(ExprStmt …)`
+// so the interpreter runs each step for its side-effect.
+// Multi-declarator init `int i = 0, j = 10` is exercised too —
+// scope-builder's ForStmt case had to walk the multi-decl Block's
+// children DIRECTLY into the for-statement scope, otherwise the
+// inner Block opened a sub-scope and the cond / iter NameRefs to
+// `i` / `j` placeholder'd as "ambiguous or unresolved name".
+
+int main() {
+    int s = 0;
+    for (int i = 0, j = 10; i < 3; ++i, ++j) {
+        s += j;
+    }
+    if (s != 33) return 1;  // 10+11+12
+    // The freestanding-iter form (no multi-decl init) — exercises
+    // just the comma-in-post folding.
+    int t = 0;
+    int a = 0, b = 100;
+    for (; a < 3; ++a, --b) {
+        t += b;
+    }
+    if (t != 297) return 2;  // 100+99+98
+    return 0;
+}

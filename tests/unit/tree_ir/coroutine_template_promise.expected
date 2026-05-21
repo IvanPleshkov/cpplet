@@ -195,10 +195,10 @@
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Call operator==
+            (BinaryOp Eq
               (Placeholder "member is not a data field" @25:96)
               (Placeholder "member is not a data field" @25:107))
-            (Call operator==
+            (BinaryOp Eq
               (Placeholder "member is not a data field" @25:118)
               (Placeholder "member is not a data field" @25:134)))))))
   (Function operator== constexpr
@@ -601,7 +601,7 @@
     (Body
       (Block
         (Return
-          (Call operator==
+          (BinaryOp Eq
             (Call address
               (UnaryOp AddrOf
                 (VarRef x)))
@@ -939,8 +939,10 @@
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block)))
-  (Function declval<T>)
-  (Function declval<U>)
+  (Function declval<T>
+    (Returns (Reference ?)))
+  (Function declval<U>
+    (Returns (Reference ?)))
   (Function aligned_storage::~aligned_storage
     (Returns (Void))
     (Param this (Pointer (Struct aligned_storage)))

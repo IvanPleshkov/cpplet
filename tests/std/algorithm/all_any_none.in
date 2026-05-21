@@ -1,0 +1,30 @@
+// `std::all_of` / `any_of` / `none_of`.
+
+#include <algorithm>
+
+bool is_positive(int x) { return x > 0; }
+bool is_negative(int x) { return x < 0; }
+bool is_zero(int x) { return x == 0; }
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    int* b = arr;
+    int* e = arr + 5;
+
+    if (!std::all_of(b, e, is_positive)) return 1;
+    if (std::all_of(b, e, is_negative)) return 2;
+
+    if (!std::any_of(b, e, is_positive)) return 3;
+    if (std::any_of(b, e, is_negative)) return 4;
+
+    if (!std::none_of(b, e, is_negative)) return 5;
+    if (std::none_of(b, e, is_positive)) return 6;
+    if (!std::none_of(b, e, is_zero)) return 7;
+
+    int empty[1] = {0};
+    int* eb = empty;
+    if (!std::all_of(eb, eb, is_positive)) return 8;
+    if (std::any_of(eb, eb, is_positive)) return 9;
+    if (!std::none_of(eb, eb, is_positive)) return 10;
+    return 0;
+}

@@ -111,6 +111,21 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
+        // Name-less pointer type inside a ParenGroup with NO trailing
+        // slot — the `*` is the last child of `(T*)`. Used by C-style
+        // casts on pointer-to-builtin (`(void*)`, `(const char*)`,
+        // `(int*)`) and by unnamed pointer parameters (`void f(int*)`).
+        // Without this branch the ParenGroup keeps `[Type, *]` as
+        // siblings and downstream rules can't recognise the cast shape.
+        if (!name && p.kind == NodeKind::ParenGroup) {
+            if (i > 0) {
+                const Node* prev = peek(p, i, -1);
+                if (prev && is_expr_kind(prev->kind)) return {};
+            }
+            auto rep = fresh(NodeKind::PointerType, *t, *star);
+            rep->children.push_back(std::move(p.children[i]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        }
         // `T* const Name` — trailing `const` on the pointer itself.
         // Fold `[Type, *, const]` into `QualifiedType(const,
         // PointerType(T))`, leaving the trailing Name + initializer
