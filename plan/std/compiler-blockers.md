@@ -57,7 +57,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-39](#cb-39--spec-picker-rejects-type-alias-requests) ✅ | `lim<UL>` against spec `lim<unsigned long>` (where `using UL = unsigned long`) silently picked the primary because `types_equal` compared `BuiltinType` against `NameRef` without alias-peeling. Same for `numeric_limits<std::size_t>` (where `size_t = decltype(sizeof(0))`). Surfaced as `max()` returning 0 or "method not found" in trait bodies. Fix: spec picker now peels using-alias / typedef hops on request args, and recognises `decltype(sizeof(...))` as `unsigned long`. Lower-side class lookup gets the same retry. The nested-trait member-alias case (`<vector>::max_size`) still pending | high |
 | [CB-43](#cb-43--static-constexpr-member-init-via-nested-using-alias-fails) ✅ | `template<class R> struct radd { using type = rat<R::num>; static constexpr int num = type::num; };` — `radd<X>::num` faulted "qualified-name: unresolved". `try_inline_class_member` substituted primary params into `num`'s init but left in-class `using` aliases (`type`) unsubstituted (they aren't template params). Fix: after substituting primary params, walk the result and replace each in-class `using X = Y;` NameRef with `Y` re-substituted. Note: the canonical `<ratio>` shape `ratio<R1::num * R2::den + ..., ...>` still fails to parse (parser ambiguity on `<` in template args containing `::` + binary ops); filed separately as CB-44 | high |
 | [CB-41](#cb-41--stdmovex-inlining-defeats-member-op-ref-binding-tie-break) ✅ | `dst = std::move(src)` ranked copy and move op= as a tie because the picker couldn't reduce `remove_reference_t<T>` past its alias body and fell back to `kRankConversion=30` for both candidates. Fix: `conversion_rank` now reduces well-known structural traits (`remove_reference_t`, `remove_cv_t`, `remove_const_t`, `remove_volatile_t`) at the top — per [meta.trans] these are purely structural ops on types. Tests pinned: unit `std_move_dispatch.in` + std `move_assign.in` (restored to canonical `std::move`) | high |
-| [CB-42](#cb-42--c17-default-template-arg-sfinae-not-probed-by-picker) | C++17 SFINAE via unnamed default template arg (`class = enable_if_t<…>`) not honored — picker doesn't probe substitution failure into defaults. C++20 `requires` clause works (used by CB-38 fix). Workaround: use `requires` instead of `enable_if_t` SFINAE | low |
+| [CB-42](#cb-42--c17-default-template-arg-sfinae-not-probed-by-picker) ✅ | C++17 SFINAE via unnamed default template arg (`class = enable_if_t<…>`) wasn't honored — picker didn't probe substitution failure into defaults. Fix: `rank_template_candidate` walks template params after deduction; for each `enable_if_t<X>` default it evaluates `X` via `evaluate_constraint` (var-templates / intrinsics / logical ops all fold via the same path). A literal `false` drops the candidate, matching the standard's substitution-failure semantics | low |
 | [CB-44](#cb-44--parser-ambiguity-on--in-template-args-with--binary-ops) ✅ | Parser closed `<` as a comparison before the trailing `,` / `>` were seen when template args mixed `Cls::member` accesses with binary operators (`ratio<R1::num + R2::num, R1::den * R2::den>`). Fix: `binary-op` defers on `<` when a matching `>` with a `,` at depth 0 is reachable; `pointer-type` defers on `Cls::member * NameRef` inside template-arg context. `<ratio>::ratio_add` family now parses canonically; arithmetic test unskipped | low |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
@@ -2433,45 +2433,50 @@ int main() {
 }
 ```
 
-## CB-42 — C++17 default-template-arg SFINAE not probed by picker
+## CB-42 ✅ — C++17 default-template-arg SFINAE not probed by picker
 
 `template<class T, class = enable_if_t<!is_integral_v<T>>> void f(T)`
-— cpplet's picker substitutes `T = int` into the deduced
-mapping but does not probe the default template arg of the
-trailing unnamed param. The substitution `enable_if_t<false>`
-should fail (no `type` member on the primary `enable_if<false>`),
-which is the SFINAE signal the standard expects.
+— cpplet's picker bound `T = int` into the deduced mapping but
+did not probe the default template arg of the trailing unnamed
+param. The substitution `enable_if_t<false>` should fail (no
+`type` member on the primary `enable_if<false>`), the SFINAE
+signal the standard expects.
 
-cpplet's `evaluate_constraint` handles the C++20 `requires`
-clause via `Declaration::constraint_expr`. The C++17 default-
-template-arg form has no constraint_expr — the SFINAE is supposed
-to fall out of substitution failure at deduction time. The
-deduce path (`deduce_template_args` in [src/semantics/deduce.cpp](src/semantics/deduce.cpp))
-populates the mapping but doesn't substitute defaults to check
-well-formedness.
+**Fix** ([src/semantics/overload.cpp](src/semantics/overload.cpp), `rank_template_candidate`):
+after `deduce_template_args` succeeds, walk the template's params.
+For each `TemplateTypeParam` whose default is an `enable_if_t<X>`
+(unqualified or `std::enable_if_t<X>`), feed `X` to the existing
+`evaluate_constraint` machinery — concept-ids, var-templates
+(`is_integral_v<T>`), intrinsics (`__is_integral`), and logical
+ops all fold via the same per-atom substitute path. A satisfied
+result (X evaluates to `true`) keeps the candidate; an
+unsatisfied result drops it via `kRankIncompat`, matching the
+substitution-failure shape the standard prescribes.
 
-**Repro (fails — picks template, returns 1; should pick concrete,
-return 2):**
+Per [meta.trans] / [meta.help] both `enable_if_t<X>` and
+`enable_if<X, T>::type` are pure structural ops on `X`; the
+bool-predicate evaluation is sufficient to detect failure
+without materialising the full `enable_if<false, T>` instance
+chain.
+
+**Repro (now passes — picks concrete = 2 for integer args, picks
+template = 1 for float args):**
 
 ```cpp
 #include <type_traits>
-template<class T, class = std::enable_if_t<!std::is_integral_v<T>>>
-int g(T, T) { return 1; }
-int g(unsigned long, const int&) { return 2; }
-int main() { return g(3, 42); }
+template<class T,
+         class = std::enable_if_t<!std::is_integral_v<T>>>
+int g(T a, T b) { return 1; }
+int g(unsigned long n, const int& v) { return 2; }
+int main() {
+    if (g(3, 42) != 2) return 1;          // integer → concrete
+    if (g(1.5f, 2.5f) != 1) return 2;     // float   → template
+    return 0;
+}
 ```
 
-Workaround: C++20 `requires` form does the same thing in modern
-std headers and is honored by cpplet (CB-38). Filed as a lower-
-priority follow-up — needed only if C++17-style SFINAE in user
-code is required to disambiguate.
-
-Fix path: in `rank_template_candidate`, after `deduce_template_args`,
-walk every template param. For each with a default, substitute the
-default through `out_mapping` via `substitute()` — if `ok=false`,
-or if the resulting type expression resolves to an ill-formed
-member access (e.g. `enable_if<false, void>::type`), drop the
-candidate.
+Test pinned:
+[`tests/unit/tree_interp/sfinae_enable_if_t_default.in`](../../tests/unit/tree_interp/sfinae_enable_if_t_default.in).
 
 ## CB-44 ✅ — Parser ambiguity on `<` in template args with `::` + binary ops
 

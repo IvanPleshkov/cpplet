@@ -98,6 +98,30 @@ public:
                 break;
             }
         }
+        // Pending C-style cast: `(int)<Expr> ;` — the preceding live
+        // sibling is a ParenGroup with a pure builtin-type spec, so
+        // `cast-builtin` is still about to claim `<Expr>` as the
+        // cast's operand. Without this defer, expr-stmt wraps the
+        // operand in ExprStmt and the outer cast strands as a raw
+        // ParenGroup. Common shape: chained C-casts like
+        // `(int)(long long)x;` form the inner CastExpr first and
+        // would race the outer cast against expr-stmt. CB-cmath#4.
+        if (i > 0) {
+            for (std::size_t j = i; j-- > 0; ) {
+                const Node* prev = p.children[j].get();
+                if (!prev) continue;
+                if (prev->kind == NodeKind::ParenGroup
+                    && prev->children.size() == 1
+                    && prev->children[0]
+                    && (prev->children[0]->kind == NodeKind::BuiltinType
+                         || prev->children[0]->kind == NodeKind::PointerType
+                         || prev->children[0]->kind == NodeKind::QualifiedType
+                         || prev->children[0]->kind == NodeKind::ArrayType)) {
+                    return {};
+                }
+                break;
+            }
+        }
         auto rep = fresh(NodeKind::ExprStmt, *e, *s);
         rep->children.push_back(std::move(p.children[i]));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};

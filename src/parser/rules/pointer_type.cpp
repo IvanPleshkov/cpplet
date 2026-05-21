@@ -295,6 +295,19 @@ public:
                     || is_punct(prev, PunctuatorId::Colon)) {
                     return {};
                 }
+                // Pending C-style cast left of `Name * Name` — the
+                // ParenGroup carries a pure-builtin type spec
+                // (`(double) q * y`), so the `*` is multiplication
+                // following the cast's operand, never a pointer
+                // declarator. Defer for cast-builtin to land first.
+                if (prev->kind == NodeKind::ParenGroup
+                    && prev->children.size() == 1
+                    && prev->children[0]
+                    && (prev->children[0]->kind == NodeKind::BuiltinType
+                         || prev->children[0]->kind == NodeKind::PointerType
+                         || prev->children[0]->kind == NodeKind::QualifiedType)) {
+                    return {};
+                }
             }
         }
 

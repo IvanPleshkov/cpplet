@@ -24,8 +24,12 @@ struct DerivedND : NoDefault { using NoDefault::NoDefault; };
 static_assert(ctor0<int>::value);
 static_assert(ctor1<int, int>::value);
 static_assert(!ctor1<int, void*>::value);
-static_assert(assign<int, int>::value);
-static_assert(!assign<int, void*>::value);
+// `is_assignable<T, U>` is false when T isn't a reference per
+// [meta.unary.prop] — `declval<int>() = X` is ill-formed because
+// `int` isn't an lvalue. Probe accordingly: `int&` is assignable
+// from `int`; `int` isn't.
+static_assert(assign<int&, int>::value);
+static_assert(!assign<int&, void*>::value);
 
 // User class with a default ctor (implicit on aggregate).
 static_assert(ctor0<Defaulted>::value);

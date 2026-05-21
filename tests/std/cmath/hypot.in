@@ -1,0 +1,26 @@
+// `std::hypot(x, y) == sqrt(x*x + y*y)`; 3-arg overload similar.
+
+#include <cmath>
+
+int main() {
+    // 3-4-5 Pythagorean triple.
+    if (std::hypot(3.0, 4.0) != 5.0) return 1;
+    if (std::hypot(4.0, 3.0) != 5.0) return 2;
+    // 5-12-13.
+    if (std::hypot(5.0, 12.0) != 13.0) return 3;
+    // 8-15-17.
+    if (std::hypot(8.0, 15.0) != 17.0) return 4;
+
+    if (std::hypot(0.0, 5.0) != 5.0) return 5;
+    if (std::hypot(7.0, 0.0) != 7.0) return 6;
+
+    // Signs don't matter — magnitudes do.
+    if (std::hypot(-3.0, 4.0) != 5.0) return 7;
+    if (std::hypot(3.0, -4.0) != 5.0) return 8;
+
+    // 3-arg: 1-4-8-9 Pythagorean quadruple.
+    if (std::hypot(1.0, 4.0, 8.0) != 9.0) return 9;
+    // 2-3-6-7 Pythagorean quadruple.
+    if (std::hypot(2.0, 3.0, 6.0) != 7.0) return 10;
+    return 0;
+}

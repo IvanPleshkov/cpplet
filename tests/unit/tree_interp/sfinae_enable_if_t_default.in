@@ -1,0 +1,34 @@
+// CB-42 — C++17 SFINAE via unnamed default template arg
+// (`class = enable_if_t<P<T>>`). Standard pre-C++20 pattern for
+// constraining a function template; cpplet's picker previously
+// didn't probe substitution into default template args, leaving
+// the template viable even when the constraint folded to false.
+//
+// Fix: `rank_template_candidate` now walks the template's params
+// after deduction. For each param whose default is an
+// `enable_if_t<X>` shape, it evaluates `X` via the existing
+// `evaluate_constraint` machinery — concept-ids, var-templates
+// (`is_integral_v<T>`), intrinsics (`__is_integral`), logical
+// ops all fold through the same path. When `X` resolves to a
+// literal `false`, the candidate is dropped (kRankIncompat),
+// mirroring the standard's substitution-failure semantics.
+
+#include <type_traits>
+
+template<class T,
+         class = std::enable_if_t<!std::is_integral_v<T>>>
+int g(T a, T b) { return 1; }   // non-integral path
+
+int g(unsigned long n, const int& v) { return 2; }  // integral path
+
+int main() {
+    // Integer args: template's enable_if_t<!is_integral_v<int>>
+    // folds to `enable_if_t<false>` → SFINAE failure → only the
+    // concrete overload survives.
+    if (g(3, 42) != 2) return 11;
+    // Float args: enable_if_t<!is_integral_v<float>> →
+    // `enable_if_t<true>` → template viable, exact rank beats
+    // the concrete's two-conversion path.
+    if (g(1.5f, 2.5f) != 1) return 22;
+    return 0;
+}

@@ -1,1 +1,0 @@
-CB-35 — `starts_with(sv)` body's `compare(0, sv.size_, sv)` chained through `substr(p, n).compare(s)` faults inside the inner compare body. See plan/std/compiler-blockers.md#cb-35.

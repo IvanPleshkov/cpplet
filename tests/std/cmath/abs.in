@@ -1,16 +1,15 @@
 // `std::abs` / `fabs` for floating-point types.
-// Negative double literals lose precision in tree-interp
-// (`double x = -3.5;` → -3.0), so we build negatives via subtraction.
 
 #include <cmath>
 
 int main() {
     if (std::fabs(3.5) != 3.5) return 1;
-    double neg = 0.0 - 3.5;
-    if (std::fabs(neg) != 3.5) return 2;
+    if (std::fabs(-3.5) != 3.5) return 2;
     if (std::fabs(0.0) != 0.0) return 3;
     if (std::abs(7.25) != 7.25) return 4;
-    double n2 = 0.0 - 7.25;
-    if (std::abs(n2) != 7.25) return 5;
+    if (std::abs(-7.25) != 7.25) return 5;
+
+    float f = -2.5f;
+    if (std::fabs(f) != 2.5f) return 6;
     return 0;
 }

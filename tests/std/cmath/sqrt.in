@@ -1,0 +1,25 @@
+// `std::sqrt` via Newton-Raphson. ~30 iterations gives well below
+// 1 ulp for the inputs we exercise; allow a tiny epsilon at the
+// comparison site.
+
+#include <cmath>
+
+int main() {
+    if (std::sqrt(4.0) != 2.0) return 1;
+    if (std::sqrt(9.0) != 3.0) return 2;
+    if (std::sqrt(16.0) != 4.0) return 3;
+    if (std::sqrt(25.0) != 5.0) return 4;
+    if (std::sqrt(100.0) != 10.0) return 5;
+    if (std::sqrt(0.0) != 0.0) return 6;
+    if (std::sqrt(1.0) != 1.0) return 7;
+
+    // Non-perfect squares — compare via a tight tolerance.
+    double r = std::sqrt(2.0);
+    double err = r * r - 2.0;
+    if (err < 0) err = -err;
+    if (err > 0.0000001) return 8;
+
+    r = std::sqrt(0.25);
+    if (r != 0.5) return 9;
+    return 0;
+}

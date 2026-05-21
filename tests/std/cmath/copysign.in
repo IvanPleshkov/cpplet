@@ -1,0 +1,15 @@
+// `std::copysign(x, y)` returns `|x|` with the sign of `y`.
+
+#include <cmath>
+
+int main() {
+    if (std::copysign(3.0, 1.0) != 3.0) return 1;
+    if (std::copysign(3.0, -1.0) != -3.0) return 2;
+    if (std::copysign(-3.0, 1.0) != 3.0) return 3;
+    if (std::copysign(-3.0, -1.0) != -3.0) return 4;
+
+    if (std::copysign(0.0, -1.0) != 0.0) return 5;  // -0.0 == 0.0
+    if (std::copysign(7.5, 2.0) != 7.5) return 6;
+    if (std::copysign(7.5, -0.001) != -7.5) return 7;
+    return 0;
+}

@@ -37,6 +37,19 @@ public:
         if (op->punct_id != PunctuatorId::Star
             && op->punct_id != PunctuatorId::Amp) return {};
         if (!rhs || !is_expr_kind(rhs->kind)) return {};
+        // `name (args) * x` — the leading `(args)` is a call's arg
+        // list, not a cast-of-unary parens. Defer so func-call folds
+        // first; the resulting CallExpr then participates as the
+        // left operand of a regular `BinaryOp *` chain. Surfaces in
+        // `<cmath>`-style bodies via `(int)(f(n) * 100)` — without
+        // this defer, the inner `(n) * 100` got eaten as an
+        // Ambiguous {CastExpr | BinaryOp} chain and `f` stranded.
+        if (i > 0) {
+            const Node* before = peek(p, i, -1);
+            if (before && before->kind == NodeKind::NameRef) {
+                return {};
+            }
+        }
 
         const Node& inner = *lhs->children[0];
 

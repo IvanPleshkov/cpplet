@@ -1,0 +1,23 @@
+// `std::numbers::pi_v<T>` templated variants — usable per-precision.
+
+#include <numbers>
+
+int main() {
+    double d_pi = std::numbers::pi_v<double>;
+    if (d_pi < 3.14) return 1;
+    if (d_pi > 3.15) return 2;
+
+    float f_pi = std::numbers::pi_v<float>;
+    if (f_pi < 3.14f) return 3;
+    if (f_pi > 3.15f) return 4;
+
+    double d_e = std::numbers::e_v<double>;
+    if (d_e < 2.71) return 5;
+    if (d_e > 2.72) return 6;
+
+    // pi * pi vs the inverse roundtrip-ish.
+    double pi_sq = d_pi * d_pi;
+    if (pi_sq < 9.8) return 7;
+    if (pi_sq > 9.9) return 8;
+    return 0;
+}

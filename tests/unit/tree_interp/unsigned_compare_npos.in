@@ -1,0 +1,37 @@
+// Unsigned integer comparison must use unsigned semantics.
+// `static_cast<size_t>(-1)` (the canonical `string_view::npos`) is
+// the max unsigned value, so `2u < npos` must be true. Tree-interp
+// previously stuffed the int64 payload through a SIGNED comparison
+// — the sign-extended -1 then made `2u < -1` evaluate to FALSE,
+// which broke every `string_view::ends_with(sv) → compare(p, npos,
+// sv) → substr(p, npos)` chain that relied on the clamping
+// `len < npos` test.
+//
+// Fix: BinaryOp comparison / division checks whether either
+// operand's declared type is `Int{unsigned}` and routes through a
+// uint64 path when so. The `tree_interp` value carries the
+// post-conversion `TypePtr`, so the check is local.
+
+int main() {
+    unsigned long npos = static_cast<unsigned long>(-1);
+
+    // The bug: 2 < npos previously evaluated false.
+    if (!(2UL < npos)) return 1;
+    if (!(0UL < npos)) return 2;
+    if (!(npos > 0UL)) return 3;
+
+    // Equality stayed correct in both signed / unsigned readings.
+    if (npos != static_cast<unsigned long>(-1)) return 4;
+
+    // Division / modulo of `npos` must also pick the unsigned
+    // semantics — npos / 2 is half of UINT64_MAX, not -1/2 == 0.
+    unsigned long half = npos / 2UL;
+    if (half == 0UL) return 5;
+    if (half >= npos) return 6;
+
+    // Signed operand path still negative-aware.
+    long m = -3;
+    if (!(m < 0)) return 7;
+
+    return 0;
+}

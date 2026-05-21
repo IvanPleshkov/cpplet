@@ -1492,20 +1492,53 @@ Value Interpreter::eval_bin_op(BinOp op, const IrNode& n) {
     }
     const std::int64_t li = to_int(l);
     const std::int64_t ri = to_int(r);
+    // Unsigned comparison / division: when EITHER operand's
+    // declared type is an unsigned Int, the standard's "usual
+    // arithmetic conversions" promote both to the common unsigned
+    // type, so `size_t(-1)` (the canonical `npos`) compares
+    // greater than every positive `size_t` value. Without this
+    // check the int64 payload's sign-bit dominates and
+    // `2u < size_t(-1)` evaluates to false.
+    const auto is_unsigned = [](const Value& v) {
+        return v.type
+            && v.type->kind == TypeKind::Int
+            && !v.type->int_.sgn;
+    };
+    const bool unsigned_cmp = is_unsigned(l) || is_unsigned(r);
+    const std::uint64_t lu = static_cast<std::uint64_t>(li);
+    const std::uint64_t ru = static_cast<std::uint64_t>(ri);
     switch (op) {
         case BinOp::Add: out.payload = li + ri; return out;
         case BinOp::Sub: out.payload = li - ri; return out;
         case BinOp::Mul: out.payload = li * ri; return out;
         case BinOp::Div:
             if (ri == 0) fail(n, "division by zero");
-            out.payload = li / ri; return out;
+            if (unsigned_cmp) {
+                out.payload = static_cast<std::int64_t>(lu / ru);
+            } else {
+                out.payload = li / ri;
+            }
+            return out;
         case BinOp::Mod:
             if (ri == 0) fail(n, "modulo by zero");
-            out.payload = li % ri; return out;
-        case BinOp::Lt: out.payload = (li <  ri); return out;
-        case BinOp::Le: out.payload = (li <= ri); return out;
-        case BinOp::Gt: out.payload = (li >  ri); return out;
-        case BinOp::Ge: out.payload = (li >= ri); return out;
+            if (unsigned_cmp) {
+                out.payload = static_cast<std::int64_t>(lu % ru);
+            } else {
+                out.payload = li % ri;
+            }
+            return out;
+        case BinOp::Lt:
+            out.payload = unsigned_cmp ? (lu <  ru) : (li <  ri);
+            return out;
+        case BinOp::Le:
+            out.payload = unsigned_cmp ? (lu <= ru) : (li <= ri);
+            return out;
+        case BinOp::Gt:
+            out.payload = unsigned_cmp ? (lu >  ru) : (li >  ri);
+            return out;
+        case BinOp::Ge:
+            out.payload = unsigned_cmp ? (lu >= ru) : (li >= ri);
+            return out;
         case BinOp::Eq: out.payload = (li == ri); return out;
         case BinOp::Ne: out.payload = (li != ri); return out;
         case BinOp::BitAnd: out.payload = li & ri; return out;
@@ -1552,7 +1585,19 @@ Value Interpreter::eval_unary_op(const IrNode& n) {
     switch (n.un_op) {
         case UnOp::Neg: {
             Value v; v.type = n.type;
-            v.payload = -to_int(rvalue(*n.children[0]));
+            Value src = rvalue(*n.children[0]);
+            // Float / double operand: negate as double so the
+            // fractional part survives. The previous unconditional
+            // `to_int` path truncated `double x = -3.5;` to `-3.0`,
+            // losing every fractional bit on any unary minus. Math
+            // header `<cmath>` worked around this by writing
+            // `0.0 - x` everywhere; treating the float case
+            // properly here removes the need for that.
+            if (auto* d = std::get_if<double>(&src.payload)) {
+                v.payload = -*d;
+            } else {
+                v.payload = -to_int(src);
+            }
             return v;
         }
         case UnOp::BitNot: {

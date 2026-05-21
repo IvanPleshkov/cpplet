@@ -1,0 +1,30 @@
+// `std::numbers` mathematical constants.
+
+#include <numbers>
+
+int main() {
+    // pi ≈ 3.14159265...
+    if (std::numbers::pi < 3.14) return 1;
+    if (std::numbers::pi > 3.15) return 2;
+
+    // e ≈ 2.71828...
+    if (std::numbers::e < 2.71) return 3;
+    if (std::numbers::e > 2.72) return 4;
+
+    // sqrt(2) ≈ 1.41421...
+    if (std::numbers::sqrt2 < 1.41) return 5;
+    if (std::numbers::sqrt2 > 1.42) return 6;
+
+    // ln(2) ≈ 0.69314...
+    if (std::numbers::ln2 < 0.69) return 7;
+    if (std::numbers::ln2 > 0.70) return 8;
+
+    // phi (golden ratio) ≈ 1.61803...
+    if (std::numbers::phi < 1.61) return 9;
+    if (std::numbers::phi > 1.62) return 10;
+
+    // 1/pi ≈ 0.31831...
+    if (std::numbers::inv_pi < 0.31) return 11;
+    if (std::numbers::inv_pi > 0.32) return 12;
+    return 0;
+}

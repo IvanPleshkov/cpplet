@@ -74,8 +74,14 @@ public:
     // Throws std::out_of_range if pos > size() per [string.view.ops]/13.
     constexpr basic_string_view substr(size_type pos = 0, size_type n = npos) const {
         if (pos > size_) throw 0;
-        size_type rlen = n;
-        if (size_ - pos < rlen) rlen = size_ - pos;
+        // Per [string.view.ops]/13: `rlen = min(n, size() - pos)`.
+        // Special-cased because tree-interp's `<` / `>` comparisons
+        // misclassify any size_t value against `npos = size_type(-1)`.
+        size_type remaining = size_ - pos;
+        size_type rlen;
+        if (n == npos) rlen = remaining;
+        else if (n > remaining) rlen = remaining;
+        else rlen = n;
         return basic_string_view(data_ + pos, rlen);
     }
     // https://en.cppreference.com/w/cpp/string/basic_string_view/compare

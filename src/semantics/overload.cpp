@@ -1684,6 +1684,65 @@ int rank_template_candidate(const Declaration& cand,
                                                     st, scope);
         if (!cr.satisfied) return kRankIncompat;
     }
+    // C++17 SFINAE via default template arg: `template<class T,
+    // class = enable_if_t<P<T>>> f(T)`. After binding T, evaluate
+    // each `enable_if_t<X>` default — if X folds to false the
+    // candidate must be dropped (substitution into the default
+    // would yield `typename enable_if<false, T>::type` which has
+    // no `type` member, the canonical SFINAE failure shape). CB-42.
+    {
+        const Node& tps = *template_decl.children[0];
+        for (const auto& tp : tps.children) {
+            if (!tp || tp->kind != NodeKind::TemplateTypeParam) continue;
+            const Node* default_n = nullptr;
+            const Node* nm = nullptr;
+            // TemplateTypeParam shape:
+            //   [name, default]                      named, with default
+            //   [name]                               named, no default
+            //   [default]                            unnamed, with default
+            //                                        — name slot omitted
+            if (tp->children.size() >= 2
+                && tp->children[0]
+                && tp->children[0]->kind == NodeKind::NameRef) {
+                nm = tp->children[0].get();
+                default_n = tp->children[1].get();
+            } else if (tp->children.size() == 1
+                       && tp->children[0]
+                       && tp->children[0]->kind != NodeKind::NameRef) {
+                default_n = tp->children[0].get();
+            }
+            if (!default_n) continue;
+            // Recognise `enable_if_t<X>` shape (alias template,
+            // TemplateId with single arg). Both qualified (`std::
+            // enable_if_t`) and unqualified are accepted.
+            if (default_n->kind != NodeKind::TemplateId) continue;
+            if (default_n->children.size() != 2) continue;
+            const Node& head = *default_n->children[0];
+            std::string_view alias_name;
+            if (head.kind == NodeKind::NameRef) {
+                alias_name = head.text;
+            } else if (head.kind == NodeKind::QualifiedName
+                       && !head.children.empty()
+                       && head.children.back()
+                       && head.children.back()->kind == NodeKind::NameRef) {
+                alias_name = head.children.back()->text;
+            }
+            if (alias_name != "enable_if_t") continue;
+            const Node& args_list = *default_n->children[1];
+            if (args_list.kind != NodeKind::TemplateArgList) continue;
+            if (args_list.children.empty() || !args_list.children[0]) continue;
+            // Evaluate the bool predicate via the constraint
+            // evaluator. It already handles concept-ids, logical
+            // ops, var-templates folding to literal bools, and
+            // intrinsic atoms via the same `substitute` path.
+            ConstraintResult cr = evaluate_constraint(*args_list.children[0],
+                                                      out_mapping,
+                                                      out_pack_mapping,
+                                                      st, scope);
+            if (!cr.satisfied) return kRankIncompat;
+            (void)nm;
+        }
+    }
 
     std::vector<const Node*> param_decls;
     for (const auto& c : param_list.children) {
