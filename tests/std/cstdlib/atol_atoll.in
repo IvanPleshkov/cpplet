@@ -1,0 +1,21 @@
+// `std::atol` / `std::atoll`: parse base-10 integers.
+
+#include <cstdlib>
+
+int main() {
+    if (std::atol("12345") != 12345L) return 1;
+    if (std::atol("-789") != -789L) return 2;
+    if (std::atol("0") != 0L) return 3;
+
+    if (std::atoll("9876543210") != 9876543210LL) return 4;
+    if (std::atoll("-1000000000") != -1000000000LL) return 5;
+
+    // Leading whitespace is allowed.
+    if (std::atol("   42") != 42L) return 6;
+    // First non-digit terminates.
+    if (std::atol("12x34") != 12L) return 7;
+    // Empty / non-numeric returns 0.
+    if (std::atol("") != 0L) return 8;
+    if (std::atol("abc") != 0L) return 9;
+    return 0;
+}

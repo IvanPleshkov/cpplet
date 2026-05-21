@@ -1,0 +1,44 @@
+// `std::set_union` / `set_intersection` / `set_difference` /
+// `set_symmetric_difference` / `includes` on sorted ranges.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3, 4, 5};
+    int b[] = {3, 4, 5, 6, 7};
+    int dst[20] = {0};
+
+    // set_union: 1 2 3 4 5 6 7 (7 elements)
+    int* e = std::set_union(a, a + 5, b, b + 5, dst);
+    if (e - dst != 7) return 1;
+    int exp_u[] = {1, 2, 3, 4, 5, 6, 7};
+    for (int i = 0; i < 7; ++i) if (dst[i] != exp_u[i]) return 2;
+
+    // set_intersection: 3 4 5
+    int dst2[10] = {0};
+    int* e2 = std::set_intersection(a, a + 5, b, b + 5, dst2);
+    if (e2 - dst2 != 3) return 3;
+    if (dst2[0] != 3 || dst2[1] != 4 || dst2[2] != 5) return 4;
+
+    // set_difference (a \ b): 1 2
+    int dst3[10] = {0};
+    int* e3 = std::set_difference(a, a + 5, b, b + 5, dst3);
+    if (e3 - dst3 != 2) return 5;
+    if (dst3[0] != 1 || dst3[1] != 2) return 6;
+
+    // set_symmetric_difference: 1 2 6 7
+    int dst4[10] = {0};
+    int* e4 = std::set_symmetric_difference(a, a + 5, b, b + 5, dst4);
+    if (e4 - dst4 != 4) return 7;
+    if (dst4[0] != 1 || dst4[1] != 2 || dst4[2] != 6 || dst4[3] != 7) return 8;
+
+    // includes
+    int sub[] = {2, 3, 4};
+    if (!std::includes(a, a + 5, sub, sub + 3)) return 9;
+    int not_sub[] = {2, 9};
+    if (std::includes(a, a + 5, not_sub, not_sub + 2)) return 10;
+    // Empty subrange: always included.
+    int* es = nullptr;
+    if (!std::includes(a, a + 5, es, es)) return 11;
+    return 0;
+}

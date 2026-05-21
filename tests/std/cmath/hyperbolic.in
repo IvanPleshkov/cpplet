@@ -1,0 +1,34 @@
+// `std::sinh` / `cosh` / `tanh` / `asinh` / `acosh` / `atanh`.
+// Composed from `exp` / `log` / `sqrt`, so tolerance is wider.
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 0.001;
+}
+
+int main() {
+    if (!approx(std::sinh(0.0), 0.0)) return 1;
+    if (!approx(std::sinh(1.0), 1.175201194)) return 2;
+    if (!approx(std::sinh(-1.0), -1.175201194)) return 3;
+
+    if (!approx(std::cosh(0.0), 1.0)) return 4;
+    if (!approx(std::cosh(1.0), 1.543080635)) return 5;
+    if (!approx(std::cosh(-1.0), 1.543080635)) return 6;
+
+    if (!approx(std::tanh(0.0), 0.0)) return 7;
+    if (!approx(std::tanh(1.0), 0.761594156)) return 8;
+    if (!approx(std::tanh(-1.0), -0.761594156)) return 9;
+
+    if (!approx(std::asinh(0.0), 0.0)) return 10;
+    if (!approx(std::asinh(1.0), 0.881373587)) return 11;
+
+    if (!approx(std::acosh(1.0), 0.0)) return 12;
+    if (!approx(std::acosh(2.0), 1.316957897)) return 13;
+
+    if (!approx(std::atanh(0.0), 0.0)) return 14;
+    if (!approx(std::atanh(0.5), 0.549306144)) return 15;
+    return 0;
+}

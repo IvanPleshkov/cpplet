@@ -1,0 +1,25 @@
+// `std::strrchr`: find rightmost occurrence of a character.
+
+#include <cstring>
+
+int main() {
+    const char* s = "hello world hello";
+    const char* p = std::strrchr(s, 'h');
+    // Expect pointer to second 'h' at index 12.
+    if (p == nullptr) return 1;
+    if ((p - s) != 12) return 2;
+    if (*p != 'h') return 3;
+
+    // Right-most 'o'.
+    const char* q = std::strrchr(s, 'o');
+    if ((q - s) != 16) return 4;
+
+    // Not found.
+    if (std::strrchr(s, 'z') != nullptr) return 5;
+
+    // null terminator: returns pointer to it.
+    const char* nt = std::strrchr(s, '\0');
+    if (nt == nullptr) return 6;
+    if ((nt - s) != 17) return 7;
+    return 0;
+}

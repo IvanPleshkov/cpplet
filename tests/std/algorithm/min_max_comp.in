@@ -1,0 +1,20 @@
+// Two-arg `std::min`/`std::max` and three-arg comparator overloads.
+// initializer_list overload deferred — multi-element brace-init is
+// not yet supported by tree-interp ("multi-element brace-init not
+// yet supported").
+
+#include <algorithm>
+
+int main() {
+    if (std::min(3, 5) != 3) return 1;
+    if (std::min(5, 3) != 3) return 2;
+    if (std::min(5, 5) != 5) return 3;
+    if (std::max(3, 5) != 5) return 4;
+    if (std::max(5, 3) != 5) return 5;
+
+    // Comparator: by greater, "min" picks larger.
+    auto gt = [](int a, int b) { return a > b; };
+    if (std::min(3, 5, gt) != 5) return 6;
+    if (std::max(3, 5, gt) != 3) return 7;
+    return 0;
+}

@@ -1,0 +1,23 @@
+// `std::exp2(x) = 2^x`, `std::expm1(x) = exp(x) - 1`.
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 0.001;
+}
+
+int main() {
+    if (!approx(std::exp2(0.0), 1.0)) return 1;
+    if (!approx(std::exp2(1.0), 2.0)) return 2;
+    if (!approx(std::exp2(2.0), 4.0)) return 3;
+    if (!approx(std::exp2(3.0), 8.0)) return 4;
+    if (!approx(std::exp2(0.5), 1.414213562)) return 5;
+    if (!approx(std::exp2(-1.0), 0.5)) return 6;
+
+    if (!approx(std::expm1(0.0), 0.0)) return 7;
+    if (!approx(std::expm1(1.0), 1.718281828)) return 8;
+    if (!approx(std::expm1(-1.0), -0.632120559)) return 9;
+    return 0;
+}

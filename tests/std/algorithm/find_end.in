@@ -1,0 +1,29 @@
+// `std::find_end`: find LAST occurrence of subrange [s_first, s_last) in
+// [first, last).
+
+#include <algorithm>
+
+int main() {
+    int hay[] = {1, 2, 3, 4, 1, 2, 3, 9, 1, 2};
+    int needle[] = {1, 2};
+    // Last "1, 2" starts at index 8.
+    int* p = std::find_end(hay, hay + 10, needle, needle + 2);
+    if (p - hay != 8) return 1;
+
+    // Pattern at the very start (and nowhere else).
+    int hay2[] = {5, 6, 7, 8};
+    int n2[] = {5, 6};
+    int* p2 = std::find_end(hay2, hay2 + 4, n2, n2 + 2);
+    if (p2 - hay2 != 0) return 2;
+
+    // Pattern not found returns `last`.
+    int n3[] = {99};
+    int* p3 = std::find_end(hay2, hay2 + 4, n3, n3 + 1);
+    if (p3 != hay2 + 4) return 3;
+
+    // Empty needle returns `last` per cppreference (C++20 onward).
+    int* n4 = nullptr;
+    int* p4 = std::find_end(hay2, hay2 + 4, n4, n4);
+    if (p4 != hay2 + 4) return 4;
+    return 0;
+}

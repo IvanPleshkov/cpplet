@@ -1,0 +1,24 @@
+// `std::span::first(N)` / `last(N)` non-template overloads.
+
+#include <span>
+
+int main() {
+    int data[6] = {10, 20, 30, 40, 50, 60};
+    int* p = data;
+    std::span<int> s{p, (unsigned long)6};
+    if (s.size() != 6) return 1;
+
+    auto pref = s.first(3);
+    if (pref.size() != 3) return 2;
+    if (pref[0] != 10) return 3;
+    if (pref[1] != 20) return 4;
+    if (pref[2] != 30) return 5;
+
+    auto suf = s.last(2);
+    if (suf.size() != 2) return 6;
+    if (suf[0] != 50) return 7;
+    if (suf[1] != 60) return 8;
+
+    if (s.size_bytes() != 6 * sizeof(int)) return 9;
+    return 0;
+}

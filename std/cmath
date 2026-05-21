@@ -287,24 +287,45 @@ inline double atan2(double y, double x) {
 inline float atan2(float y, float x) { return (float)atan2((double)y, (double)x); }
 inline long double atan2(long double y, long double x) { return (long double)atan2((double)y, (double)x); }
 
-float sinh(float) { throw 0; }
-double sinh(double) { throw 0; }
-long double sinh(long double) { throw 0; }
-float cosh(float) { throw 0; }
-double cosh(double) { throw 0; }
-long double cosh(long double) { throw 0; }
-float tanh(float) { throw 0; }
-double tanh(double) { throw 0; }
-long double tanh(long double) { throw 0; }
-float asinh(float) { throw 0; }
-double asinh(double) { throw 0; }
-long double asinh(long double) { throw 0; }
-float acosh(float) { throw 0; }
-double acosh(double) { throw 0; }
-long double acosh(long double) { throw 0; }
-float atanh(float) { throw 0; }
-double atanh(double) { throw 0; }
-long double atanh(long double) { throw 0; }
+// Hyperbolic — defined in terms of exp/log per their canonical identities.
+inline double sinh(double x) {
+    double ex = exp(x);
+    double enx = exp(-x);
+    return (ex - enx) / 2.0;
+}
+inline float sinh(float x) { return (float)sinh((double)x); }
+inline long double sinh(long double x) { return (long double)sinh((double)x); }
+inline double cosh(double x) {
+    double ex = exp(x);
+    double enx = exp(-x);
+    return (ex + enx) / 2.0;
+}
+inline float cosh(float x) { return (float)cosh((double)x); }
+inline long double cosh(long double x) { return (long double)cosh((double)x); }
+inline double tanh(double x) {
+    // tanh(x) = (e^x - e^-x) / (e^x + e^-x). For large |x|, saturates.
+    double ex = exp(x);
+    double enx = exp(-x);
+    return (ex - enx) / (ex + enx);
+}
+inline float tanh(float x) { return (float)tanh((double)x); }
+inline long double tanh(long double x) { return (long double)tanh((double)x); }
+// Inverse hyperbolic via canonical log forms.
+inline double asinh(double x) { return log(x + sqrt(x * x + 1.0)); }
+inline float asinh(float x) { return (float)asinh((double)x); }
+inline long double asinh(long double x) { return (long double)asinh((double)x); }
+inline double acosh(double x) {
+    if (x < 1.0) return 0.0;
+    return log(x + sqrt(x * x - 1.0));
+}
+inline float acosh(float x) { return (float)acosh((double)x); }
+inline long double acosh(long double x) { return (long double)acosh((double)x); }
+inline double atanh(double x) {
+    if (x <= -1.0 || x >= 1.0) return 0.0;
+    return 0.5 * log((1.0 + x) / (1.0 - x));
+}
+inline float atanh(float x) { return (float)atanh((double)x); }
+inline long double atanh(long double x) { return (long double)atanh((double)x); }
 
 float erf(float) { throw 0; }
 double erf(double) { throw 0; }

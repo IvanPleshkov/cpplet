@@ -3062,3 +3062,48 @@ properly for that signature on tree-interp's slot model.
 constants work — behavioral tests can avoid `unsigned` extrema
 for now.
 
+## CB-62 — `remove_reference_t<const T&>` loses the `const`
+
+```cpp
+#include <type_traits>
+int main() {
+    using R = std::remove_reference_t<const int&>;
+    return std::is_same_v<R, const int> ? 0 : 1;   // returns 1
+}
+```
+
+Stripping the reference should yield `const int`. Tree-interp
+produces a type the picker treats as distinct from `const int`.
+`remove_const_t<const int>` → `int` works in isolation, as does
+`remove_reference_t<int&>` → `int`. Only the const-qualified
+reference path breaks.
+
+This cascades into `remove_cvref_t<const T&>` and `decay_t<const T&>`
+not collapsing to `T`. Also blocks `add_pointer_t<int>` (which
+goes through `remove_reference_t<T>*` internally).
+
+Workaround: peel ref/cv manually in templates that need the
+result; the basic single-step traits work fine.
+
+## CB-63 — `auto` local from iterator subtraction doesn't unify with templated `D`
+
+```cpp
+template<class It, class D, class Compare>
+void f(It it, D hole, D n, Compare comp);
+
+template<class It, class Compare>
+void g(It first, It last, Compare comp) {
+    auto n = last - first;           // n : ptrdiff_t (deduced from int* - int*)
+    f(first, n - n, n - 1, comp);    // ❌ "call target unresolved"
+}
+```
+
+Replacing `auto n` with `typename iterator_traits<It>::difference_type n`
+and binding intermediate `D zero = 0;`, `D nm1 = n - 1;` as explicit
+locals makes the call resolve. So the gap is template-arg deduction
+for `D` when the operands are `auto`-deduced expressions of `ptrdiff_t`
+shape — probably the picker doesn't see those as one of the
+deduceable type slots.
+
+Workaround used in `<algorithm>` heap helpers: spell the type out.
+

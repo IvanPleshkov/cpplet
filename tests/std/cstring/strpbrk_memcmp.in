@@ -1,0 +1,25 @@
+// `std::strpbrk` and `std::memcmp`.
+
+#include <cstring>
+
+int main() {
+    const char* s = "hello world";
+    const char* p = std::strpbrk(s, "aeiou");
+    // First vowel is 'e' at index 1.
+    if (p == nullptr) return 1;
+    if ((p - s) != 1) return 2;
+    if (*p != 'e') return 3;
+
+    if (std::strpbrk(s, "xyz") != nullptr) return 4;
+
+    // memcmp
+    char a[5] = {1, 2, 3, 4, 5};
+    char b[5] = {1, 2, 3, 4, 5};
+    char c[5] = {1, 2, 4, 4, 5};
+    if (std::memcmp(a, b, 5) != 0) return 5;
+    if (std::memcmp(a, c, 5) >= 0) return 6;  // c > a at position 2
+    if (std::memcmp(c, a, 5) <= 0) return 7;
+    // Equal on prefix length.
+    if (std::memcmp(a, c, 2) != 0) return 8;
+    return 0;
+}

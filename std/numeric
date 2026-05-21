@@ -124,7 +124,17 @@ template<class InputIt, class OutputIt, class T> constexpr OutputIt exclusive_sc
     }
     return d_first;
 }
-template<class InputIt, class OutputIt, class T, class BinaryOp> constexpr OutputIt exclusive_scan(InputIt, InputIt, OutputIt, T, BinaryOp) { throw 0; }
+template<class InputIt, class OutputIt, class T, class BinaryOp>
+constexpr OutputIt exclusive_scan(InputIt first, InputIt last, OutputIt d_first, T init, BinaryOp op) {
+    while (first != last) {
+        T sum = init;
+        init = op(init, *first);
+        *d_first = sum;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/algorithm/inclusive_scan
 // Writes `a0, a0+a1, a0+a1+a2, ...` (prefix sums including the
 // current input).
@@ -142,11 +152,58 @@ template<class InputIt, class OutputIt> constexpr OutputIt inclusive_scan(InputI
     }
     return d_first;
 }
-template<class InputIt, class OutputIt, class BinaryOp> constexpr OutputIt inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp) { throw 0; }
-template<class InputIt, class OutputIt, class BinaryOp, class T> constexpr OutputIt inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp, T) { throw 0; }
+template<class InputIt, class OutputIt, class BinaryOp>
+constexpr OutputIt inclusive_scan(InputIt first, InputIt last, OutputIt d_first, BinaryOp op) {
+    if (first == last) return d_first;
+    auto sum = *first;
+    *d_first = sum;
+    ++first;
+    ++d_first;
+    while (first != last) {
+        sum = op(sum, *first);
+        *d_first = sum;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
+template<class InputIt, class OutputIt, class BinaryOp, class T>
+constexpr OutputIt inclusive_scan(InputIt first, InputIt last, OutputIt d_first, BinaryOp op, T init) {
+    while (first != last) {
+        init = op(init, *first);
+        *d_first = init;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 
-template<class InputIt, class OutputIt, class T, class UnaryOp, class BinaryOp> constexpr OutputIt transform_exclusive_scan(InputIt, InputIt, OutputIt, T, BinaryOp, UnaryOp) { throw 0; }
-template<class InputIt, class OutputIt, class BinaryOp, class UnaryOp> constexpr OutputIt transform_inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp, UnaryOp) { throw 0; }
+template<class InputIt, class OutputIt, class T, class UnaryOp, class BinaryOp>
+constexpr OutputIt transform_exclusive_scan(InputIt first, InputIt last, OutputIt d_first, T init, BinaryOp bop, UnaryOp uop) {
+    while (first != last) {
+        T sum = init;
+        init = bop(init, uop(*first));
+        *d_first = sum;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
+template<class InputIt, class OutputIt, class BinaryOp, class UnaryOp>
+constexpr OutputIt transform_inclusive_scan(InputIt first, InputIt last, OutputIt d_first, BinaryOp bop, UnaryOp uop) {
+    if (first == last) return d_first;
+    auto sum = uop(*first);
+    *d_first = sum;
+    ++first;
+    ++d_first;
+    while (first != last) {
+        sum = bop(sum, uop(*first));
+        *d_first = sum;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 template<class InputIt, class OutputIt, class BinaryOp, class UnaryOp, class T> constexpr OutputIt transform_inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp, UnaryOp, T) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/algorithm/iota

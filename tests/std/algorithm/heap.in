@@ -1,0 +1,37 @@
+// `std::make_heap` / `push_heap` / `pop_heap` / `sort_heap` / `is_heap`
+// build a binary max-heap (default ordering: less => max at root).
+
+#include <algorithm>
+
+int main() {
+    int a[] = {3, 1, 4, 1, 5, 9, 2, 6};
+    std::make_heap(a, a + 8);
+    if (!std::is_heap(a, a + 8)) return 1;
+    // Root must be the max (9).
+    if (a[0] != 9) return 2;
+
+    // pop_heap moves max to last position, restores heap on prefix.
+    std::pop_heap(a, a + 8);
+    if (a[7] != 9) return 3;
+    if (!std::is_heap(a, a + 7)) return 4;
+
+    // push_heap: add element at the end then sift up.
+    int b[] = {5, 4, 3, 2, 1, 99};  // first 5 form a heap; 99 is the new tail
+    if (!std::is_heap(b, b + 5)) return 5;
+    std::push_heap(b, b + 6);
+    if (!std::is_heap(b, b + 6)) return 6;
+    if (b[0] != 99) return 7;
+
+    // sort_heap turns the heap into a sorted (ascending) range.
+    int c[] = {3, 1, 4, 1, 5, 9, 2, 6, 5, 3};
+    std::make_heap(c, c + 10);
+    std::sort_heap(c, c + 10);
+    int expected[] = {1, 1, 2, 3, 3, 4, 5, 5, 6, 9};
+    for (int i = 0; i < 10; ++i) if (c[i] != expected[i]) return 8 + i;
+
+    // is_heap_until: empty range or sorted range with only first elt.
+    int d[] = {5, 3, 4, 9, 1};  // 5,3,4 OK; 9 violates (parent 5 < 9)
+    int* p = std::is_heap_until(d, d + 5);
+    if (p != d + 3) return 30;
+    return 0;
+}

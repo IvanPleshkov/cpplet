@@ -1,0 +1,23 @@
+// `std::back_inserter`: an output iterator that calls push_back.
+
+#include <iterator>
+#include <vector>
+#include <algorithm>
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5};
+    std::vector<int> v;
+    std::copy(src, src + 5, std::back_inserter(v));
+    if (v.size() != 5) return 1;
+    for (int i = 0; i < 5; ++i) if (v[i] != src[i]) return 2 + i;
+
+    // Use back_inserter directly.
+    std::vector<int> w;
+    auto it = std::back_inserter(w);
+    *it = 10; ++it;
+    *it = 20; ++it;
+    *it = 30; ++it;
+    if (w.size() != 3) return 7;
+    if (w[0] != 10 || w[1] != 20 || w[2] != 30) return 8;
+    return 0;
+}

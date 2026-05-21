@@ -1,0 +1,1 @@
+CB-? — `back_insert_iterator(Container& x) : container(&x) {}` member init isn't binding `container` from `&x`; subsequent `*it = v` derefs null. Likely tree-interp ctor-init from reference-to-pointer gap.

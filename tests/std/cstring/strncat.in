@@ -1,0 +1,24 @@
+// `std::strncat` appends up to n chars from src, then a null terminator.
+
+#include <cstring>
+
+int main() {
+    char buf[20];
+    buf[0] = 'h'; buf[1] = 'i'; buf[2] = '\0';
+    std::strncat(buf, " there!", 6);  // append " there" (6 chars), then '\0'
+    // Result is "hi there"
+    if (std::strcmp(buf, "hi there") != 0) return 1;
+
+    // n larger than src: copies whole src.
+    char b2[20];
+    b2[0] = 'a'; b2[1] = '\0';
+    std::strncat(b2, "bc", 100);
+    if (std::strcmp(b2, "abc") != 0) return 2;
+
+    // n == 0: no change.
+    char b3[20];
+    b3[0] = 'x'; b3[1] = '\0';
+    std::strncat(b3, "yz", 0);
+    if (std::strcmp(b3, "x") != 0) return 3;
+    return 0;
+}

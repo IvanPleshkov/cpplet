@@ -1,0 +1,17 @@
+// `std::vector::insert(pos, T&&)`. Currently CB-59-dependent: the
+// canonical body does `*pos = static_cast<T&&>(x)` which yields 0
+// on the unfixed binary.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1);
+    v.push_back(3);
+    v.insert(v.begin(), 9);
+    if (v.size() != 3) return 1;
+    if (v[0] != 9) return 2;
+    if (v[1] != 1) return 3;
+    if (v[2] != 3) return 4;
+    return 0;
+}

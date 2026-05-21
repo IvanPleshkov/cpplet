@@ -1,0 +1,29 @@
+// `std::shift_left` / `shift_right`: in-place shift by n positions.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3, 4, 5};
+    int* new_end = std::shift_left(a, a + 5, 2);
+    if (new_end - a != 3) return 1;
+    if (a[0] != 3) return 2;
+    if (a[1] != 4) return 3;
+    if (a[2] != 5) return 4;
+
+    int b[] = {1, 2, 3};
+    int* p = std::shift_left(b, b + 3, 0);
+    if (p != b + 3) return 5;
+    if (b[0] != 1) return 6;
+
+    int c[] = {1, 2, 3};
+    int* q = std::shift_left(c, c + 3, 5);
+    if (q != c) return 7;
+
+    int d[] = {1, 2, 3, 4, 5};
+    int* nb = std::shift_right(d, d + 5, 2);
+    if (nb - d != 2) return 8;
+    if (d[2] != 1) return 9;
+    if (d[3] != 2) return 10;
+    if (d[4] != 3) return 11;
+    return 0;
+}

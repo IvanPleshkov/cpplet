@@ -1,0 +1,18 @@
+// `std::chrono::duration::zero()` / `min()` / `max()` static factories;
+// compare without using count() (CB-48-blocked).
+
+#include <chrono>
+
+int main() {
+    auto z = std::chrono::seconds::zero();
+    std::chrono::seconds zero_check(0);
+    if (z != zero_check) return 1;
+
+    // min/max produce extrema (period 1s).
+    auto mn = std::chrono::seconds::min();
+    auto mx = std::chrono::seconds::max();
+    if (mn > z) return 2;
+    if (mx < z) return 3;
+    if (mn >= mx) return 4;
+    return 0;
+}
