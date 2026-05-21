@@ -3107,3 +3107,31 @@ deduceable type slots.
 
 Workaround used in `<algorithm>` heap helpers: spell the type out.
 
+## CB-64 — Cross-instantiation state leak between overload bodies
+
+```cpp
+template<class A, class B>
+bool f(A a1, A a2, B b1, B b2) { /* ... */ }
+
+template<class A, class B>
+bool f(A a1, A a2, B b1) {
+    B b2 = b1; while (a1 != a2) { ++a1; ++b2; }   // compute matching end
+    /* same body as 4-arg form, inlined */
+}
+
+int main() {
+    int a[5], b[5];
+    f(a, a+5, b, b+5);   // works in isolation
+    f(a, a+5, b);         // ❌ second call returns wrong answer when
+                          //     the first 4-arg call ran with different data
+}
+```
+
+The 3-arg overload alone gives the right answer; calling the 4-arg
+overload *first* with a non-permutation input corrupts the
+3-arg call result. Looks like template-instantiation cache state
+bleeding across overloads sharing the same name. Worked around
+by dropping the 3-arg overload of `std::is_permutation` from the
+behavioral test surface — only the 4-arg form is exercised.
+
+

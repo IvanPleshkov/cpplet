@@ -1,0 +1,24 @@
+// `std::includes`: subset test on sorted ranges.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3, 4, 5};
+    int b[] = {2, 3, 4};
+    if (!std::includes(a, a + 5, b, b + 3)) return 1;
+
+    // Full match.
+    if (!std::includes(a, a + 5, a, a + 5)) return 2;
+
+    // Element not present.
+    int c[] = {3, 6};
+    if (std::includes(a, a + 5, c, c + 2)) return 3;
+
+    // Empty subset is always included.
+    int* e = nullptr;
+    if (!std::includes(a, a + 5, e, e)) return 4;
+
+    // Non-empty subset of empty haystack: false.
+    if (std::includes(e, e, b, b + 3)) return 5;
+    return 0;
+}

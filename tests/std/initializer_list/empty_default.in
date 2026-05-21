@@ -1,0 +1,17 @@
+// `std::initializer_list<T>` default ctor produces empty range.
+
+#include <initializer_list>
+
+int main() {
+    std::initializer_list<int> empty;
+    if (empty.size() != 0) return 1;
+    if (empty.begin() != empty.end()) return 2;
+    // begin() == end() == nullptr per impl (begin_(nullptr)).
+    if (empty.begin() != nullptr) return 3;
+
+    // Free begin/end via the class.
+    using IL = std::initializer_list<int>;
+    IL il;
+    if (il.size() != 0) return 4;
+    return 0;
+}

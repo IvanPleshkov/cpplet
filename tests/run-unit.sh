@@ -14,6 +14,9 @@
 #   <name>.expected — combined stdout + stderr; absent ≡ assert empty
 #   <name>.exit     — expected exit code; absent ≡ 0
 #
+# Parallelism: workers run via `xargs -P`. Override with
+# `JOBS=N tests/run-unit.sh` (default: hw.ncpu / nproc).
+#
 set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -22,6 +25,7 @@ CPPLET="${REPO_ROOT}/cpplet"
 # (`tests/unit/.../foo.in` rather than the user's absolute home path).
 cd "${REPO_ROOT}"
 UNIT_DIR="tests/unit"
+JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 
 if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
@@ -129,25 +133,51 @@ check_tree_interp() {
     return 1
 }
 
+# Per-test results land in a temp dir, one file per test, named so a
+# lexicographic `cat *` produces deterministic output regardless of
+# the order workers finished in.
+RESULTS_DIR="$(mktemp -d)"
+trap 'rm -rf "${RESULTS_DIR}"' EXIT
+
+# Worker: process one `<test>.in`. Output goes to a per-test file in
+# RESULTS_DIR (not stdout) so concurrent workers don't interleave their
+# PASS/FAIL/diff blocks.
+run_one() {
+    local in_file="$1"
+    local kind
+    kind="$(basename "$(dirname "${in_file}")")"
+    local rel="${in_file#${UNIT_DIR}/}"
+    local res_file="${RESULTS_DIR}/${rel//\//_}"
+    if [[ "${kind}" == "tree_interp" ]]; then
+        check_tree_interp "${in_file}" "${rel}" > "${res_file}"
+    else
+        check_dump "${kind}" "${in_file}" "${rel}" > "${res_file}"
+    fi
+}
+
+# xargs invokes `bash -c '...'` per item; the worker helpers and the
+# few env-vars they reference cross the process boundary via `export`.
+export -f run_one check_dump check_tree_interp run_dump_for read_extra_args
+export CPPLET UNIT_DIR RESULTS_DIR
+
+find "${UNIT_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print0 \
+    | xargs -0 -n 1 -P "${JOBS}" -I {} bash -c 'run_one "$@"' _ {}
+
+# Stitch results back in deterministic order — filenames in RESULTS_DIR
+# encode the test's path (slashes → underscores), so a lexicographic
+# `cat *` mirrors the sequential runner's old output ordering.
+if compgen -G "${RESULTS_DIR}/*" > /dev/null; then
+    cat "${RESULTS_DIR}"/*
+fi
+
 passed=0
 failed=0
-for in_file in "${UNIT_DIR}"/*/*.in; do
-    [[ -f "${in_file}" ]] || continue
-    kind="$(basename "$(dirname "${in_file}")")"
-    rel="${in_file#${UNIT_DIR}/}"
-    if [[ "${kind}" == "tree_interp" ]]; then
-        if check_tree_interp "${in_file}" "${rel}"; then
-            passed=$((passed + 1))
-        else
-            failed=$((failed + 1))
-        fi
-    else
-        if check_dump "${kind}" "${in_file}" "${rel}"; then
-            passed=$((passed + 1))
-        else
-            failed=$((failed + 1))
-        fi
-    fi
+for f in "${RESULTS_DIR}"/*; do
+    [[ -f "${f}" ]] || continue
+    case "$(head -n 1 "${f}")" in
+        PASS\ *|SKIP\ *) passed=$((passed + 1)) ;;
+        FAIL\ *)         failed=$((failed + 1)) ;;
+    esac
 done
 
 echo

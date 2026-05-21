@@ -1,0 +1,12 @@
+// `std::clamp(v, lo, hi)` clips v to [lo, hi].
+
+#include <algorithm>
+
+int main() {
+    if (std::clamp(5, 0, 10) != 5) return 1;
+    if (std::clamp(-5, 0, 10) != 0) return 2;
+    if (std::clamp(15, 0, 10) != 10) return 3;
+    if (std::clamp(0, 0, 10) != 0) return 4;
+    if (std::clamp(10, 0, 10) != 10) return 5;
+    return 0;
+}

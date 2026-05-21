@@ -387,15 +387,30 @@ long long llrint(long double) { throw 0; }
 float frexp(float, int*) { throw 0; }
 double frexp(double, int*) { throw 0; }
 long double frexp(long double, int*) { throw 0; }
-float ldexp(float, int) { throw 0; }
-double ldexp(double, int) { throw 0; }
-long double ldexp(long double, int) { throw 0; }
-float modf(float, float*) { throw 0; }
-double modf(double, double*) { throw 0; }
-long double modf(long double, long double*) { throw 0; }
-float scalbn(float, int) { throw 0; }
-double scalbn(double, int) { throw 0; }
-long double scalbn(long double, int) { throw 0; }
+// ldexp(x, n) = x * 2^n. Composed via the existing exp2 helper.
+inline double ldexp(double x, int n) { return x * exp2((double)n); }
+inline float ldexp(float x, int n) { return (float)ldexp((double)x, n); }
+inline long double ldexp(long double x, int n) { return (long double)ldexp((double)x, n); }
+// modf(x, *iptr): splits into integer and fractional parts (same sign as x).
+inline double modf(double x, double* iptr) {
+    double ipart = trunc(x);
+    *iptr = ipart;
+    return x - ipart;
+}
+inline float modf(float x, float* iptr) {
+    float ipart = trunc(x);
+    *iptr = ipart;
+    return x - ipart;
+}
+inline long double modf(long double x, long double* iptr) {
+    long double ipart = trunc(x);
+    *iptr = ipart;
+    return x - ipart;
+}
+// scalbn(x, n) ≡ ldexp(x, n) for binary FLT_RADIX (the typical case).
+inline double scalbn(double x, int n) { return ldexp(x, n); }
+inline float scalbn(float x, int n) { return (float)ldexp((double)x, n); }
+inline long double scalbn(long double x, int n) { return (long double)ldexp((double)x, n); }
 float scalbln(float, long) { throw 0; }
 double scalbln(double, long) { throw 0; }
 long double scalbln(long double, long) { throw 0; }

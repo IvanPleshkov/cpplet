@@ -1,0 +1,18 @@
+// `std::prev_permutation`: step to the next lex-smaller permutation.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {3, 2, 1};
+    bool r = std::prev_permutation(a, a + 3);
+    if (!r) return 1;
+    // From {3,2,1}, prev is {3,1,2}.
+    if (a[0] != 3 || a[1] != 1 || a[2] != 2) return 2;
+
+    int b[] = {1, 2, 3};
+    bool wrapped = std::prev_permutation(b, b + 3);
+    if (wrapped) return 3;
+    // Wraps to {3,2,1}.
+    if (b[0] != 3 || b[1] != 2 || b[2] != 1) return 4;
+    return 0;
+}

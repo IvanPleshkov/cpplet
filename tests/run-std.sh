@@ -20,6 +20,11 @@
 #                      Skipped tests are reported as `SKIP` and counted
 #                      separately from PASS/FAIL.
 #
+# Parallelism: workers run via `xargs -P`. Override the worker count
+# with `JOBS=N tests/run-std.sh` (default: hw.ncpu / nproc). Each test
+# runs cpplet as a separate process, so concurrency is bounded only by
+# CPU — no shared state.
+#
 set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -29,39 +34,46 @@ REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 CPPLET="${CPPLET:-${REPO_ROOT}/cpplet}"
 cd "${REPO_ROOT}"
 STD_DIR="tests/std"
+JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 
 if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
     exit 2
 fi
 
-passed=0
-failed=0
-skipped=0
-for in_file in "${STD_DIR}"/*/*.in; do
-    [[ -f "${in_file}" ]] || continue
-    rel="${in_file#${STD_DIR}/}"
-    expected="${in_file%.in}.expected"
-    exit_file="${in_file%.in}.exit"
-    skip_file="${in_file%.in}.skip"
+# Per-test results land in a temp dir, one file per test, named so a
+# lexicographic `cat *` produces deterministic output regardless of
+# the order workers finished in.
+RESULTS_DIR="$(mktemp -d)"
+trap 'rm -rf "${RESULTS_DIR}"' EXIT
+
+# Worker: process one `<test>.in`. Output goes to a per-test file in
+# RESULTS_DIR (not stdout) so concurrent workers don't interleave their
+# PASS/FAIL/diff blocks.
+run_one() {
+    local in_file="$1"
+    local rel="${in_file#${STD_DIR}/}"
+    local expected="${in_file%.in}.expected"
+    local exit_file="${in_file%.in}.exit"
+    local skip_file="${in_file%.in}.skip"
+    local res_file="${RESULTS_DIR}/${rel//\//_}"
 
     if [[ -f "${skip_file}" ]]; then
-        reason="$(head -n 1 "${skip_file}")"
-        echo "SKIP ${rel} (${reason})"
-        skipped=$((skipped + 1))
-        continue
+        local reason="$(head -n 1 "${skip_file}")"
+        echo "SKIP ${rel} (${reason})" > "${res_file}"
+        return
     fi
 
-    actual_file="$(mktemp)"
+    local actual_file="$(mktemp)"
     "${CPPLET}" --execute -I std "${in_file}" > "${actual_file}" 2>&1
-    actual_exit=$?
+    local actual_exit=$?
 
-    expected_exit=0
+    local expected_exit=0
     if [[ -f "${exit_file}" ]]; then
         expected_exit="$(cat "${exit_file}")"
     fi
 
-    output_ok=1
+    local output_ok=1
     if [[ -f "${expected}" ]]; then
         if ! diff -u "${expected}" "${actual_file}" > /dev/null; then
             output_ok=0
@@ -70,25 +82,54 @@ for in_file in "${STD_DIR}"/*/*.in; do
         output_ok=0
     fi
 
-    if [[ ${output_ok} -eq 1 && "${actual_exit}" == "${expected_exit}" ]]; then
-        echo "PASS ${rel}"
-        passed=$((passed + 1))
-    else
-        echo "FAIL ${rel}"
-        if [[ ${output_ok} -eq 0 ]]; then
-            if [[ -f "${expected}" ]]; then
-                diff -u "${expected}" "${actual_file}" | sed 's/^/  /'
-            else
-                echo "  unexpected output (expected empty):"
-                sed 's/^/    /' "${actual_file}"
+    {
+        if [[ ${output_ok} -eq 1 && "${actual_exit}" == "${expected_exit}" ]]; then
+            echo "PASS ${rel}"
+        else
+            echo "FAIL ${rel}"
+            if [[ ${output_ok} -eq 0 ]]; then
+                if [[ -f "${expected}" ]]; then
+                    diff -u "${expected}" "${actual_file}" | sed 's/^/  /'
+                else
+                    echo "  unexpected output (expected empty):"
+                    sed 's/^/    /' "${actual_file}"
+                fi
+            fi
+            if [[ "${actual_exit}" != "${expected_exit}" ]]; then
+                echo "  exit: expected ${expected_exit}, got ${actual_exit}"
             fi
         fi
-        if [[ "${actual_exit}" != "${expected_exit}" ]]; then
-            echo "  exit: expected ${expected_exit}, got ${actual_exit}"
-        fi
-        failed=$((failed + 1))
-    fi
+    } > "${res_file}"
     rm -f "${actual_file}"
+}
+
+# xargs invokes `bash -c '...'` per item; the worker function and the
+# few variables it references have to cross the process boundary via
+# `export`.
+export -f run_one
+export CPPLET STD_DIR RESULTS_DIR
+
+# Drive the workers. `-print0 | xargs -0` survives spaces in paths.
+find "${STD_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print0 \
+    | xargs -0 -n 1 -P "${JOBS}" -I {} bash -c 'run_one "$@"' _ {}
+
+# Stitch results back in deterministic order — filenames in RESULTS_DIR
+# encode the test's path (slashes → underscores), so a lexicographic
+# `cat *` mirrors the sequential runner's old output ordering.
+if compgen -G "${RESULTS_DIR}/*" > /dev/null; then
+    cat "${RESULTS_DIR}"/*
+fi
+
+passed=0
+failed=0
+skipped=0
+for f in "${RESULTS_DIR}"/*; do
+    [[ -f "${f}" ]] || continue
+    case "$(head -n 1 "${f}")" in
+        PASS\ *) passed=$((passed + 1)) ;;
+        FAIL\ *) failed=$((failed + 1)) ;;
+        SKIP\ *) skipped=$((skipped + 1)) ;;
+    esac
 done
 
 echo

@@ -1,0 +1,14 @@
+// `std::totally_ordered<T>`: a type with a strict total ordering via `<`.
+
+#include <concepts>
+
+template<class T> constexpr bool to_() { return std::totally_ordered<T>; }
+
+int main() {
+    if (!to_<int>()) return 1;
+    if (!to_<double>()) return 2;
+    if (!to_<char>()) return 3;
+    // unsigned still totally ordered.
+    if (!to_<unsigned>()) return 4;
+    return 0;
+}

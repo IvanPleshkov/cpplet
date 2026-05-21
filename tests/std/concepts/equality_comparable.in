@@ -1,0 +1,16 @@
+// `std::equality_comparable<T>`.
+
+#include <concepts>
+
+struct WithEq { int x; bool operator==(const WithEq&) const = default; };
+
+template<class T> constexpr bool ec() { return std::equality_comparable<T>; }
+
+int main() {
+    if (!ec<int>()) return 1;
+    if (!ec<bool>()) return 2;
+    if (!ec<double>()) return 3;
+    if (!ec<const char*>()) return 4;
+    if (!ec<WithEq>()) return 5;
+    return 0;
+}

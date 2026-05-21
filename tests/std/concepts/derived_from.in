@@ -1,0 +1,20 @@
+// `std::derived_from<D, B>`.
+
+#include <concepts>
+
+struct Base {};
+struct Mid : Base {};
+struct Derived : Mid {};
+struct Other {};
+
+template<class D, class B> constexpr bool df() { return std::derived_from<D, B>; }
+
+int main() {
+    if (!df<Derived, Base>()) return 1;
+    if (!df<Mid, Base>()) return 2;
+    if (!df<Derived, Mid>()) return 3;
+    if (df<Base, Derived>()) return 4;        // not derived
+    if (df<Other, Base>()) return 5;          // unrelated
+    if (!df<Base, Base>()) return 6;          // T derives from itself per spec
+    return 0;
+}

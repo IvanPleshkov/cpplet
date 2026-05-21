@@ -1,0 +1,30 @@
+// `std::ldexp(x, n) = x * 2^n`, `std::modf` splits into int/frac.
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 0.001;
+}
+
+int main() {
+    if (!approx(std::ldexp(1.0, 3), 8.0)) return 1;
+    if (!approx(std::ldexp(1.5, 4), 24.0)) return 2;
+    if (!approx(std::ldexp(2.0, -1), 1.0)) return 3;
+    if (!approx(std::ldexp(0.0, 5), 0.0)) return 4;
+
+    double ipart;
+    double frac = std::modf(3.75, &ipart);
+    if (ipart != 3.0) return 5;
+    if (!approx(frac, 0.75)) return 6;
+
+    double i2;
+    double f2 = std::modf(-2.25, &i2);
+    if (i2 != -2.0) return 7;
+    if (!approx(f2, -0.25)) return 8;
+
+    // scalbn ≡ ldexp for binary radix.
+    if (!approx(std::scalbn(1.0, 4), 16.0)) return 9;
+    return 0;
+}

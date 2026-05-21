@@ -1,0 +1,15 @@
+// `string_view::ends_with`.
+
+#include <string_view>
+
+int main() {
+    std::string_view s("hello world");
+    if (!s.ends_with("world")) return 1;
+    if (!s.ends_with("d")) return 2;
+    if (s.ends_with("hello")) return 3;
+    if (!s.ends_with('d')) return 4;
+    if (s.ends_with('a')) return 5;
+    // Empty suffix is always true.
+    if (!s.ends_with("")) return 6;
+    return 0;
+}

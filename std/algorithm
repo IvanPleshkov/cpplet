@@ -1210,12 +1210,88 @@ constexpr bool next_permutation(BidirIt first, BidirIt last, Compare comp) {
     }
 }
 // https://en.cppreference.com/w/cpp/algorithm/prev_permutation
-template<class BidirIt> constexpr bool prev_permutation(BidirIt, BidirIt) { throw 0; }
+template<class BidirIt>
+constexpr bool prev_permutation(BidirIt first, BidirIt last) {
+    if (first == last) return false;
+    BidirIt i = last;
+    --i;
+    if (i == first) return false;
+    while (true) {
+        BidirIt prev = i;
+        --i;
+        if (*prev < *i) {
+            BidirIt j = last;
+            --j;
+            while (!(*j < *i)) --j;
+            auto tmp = *i; *i = *j; *j = tmp;
+            BidirIt p = prev;
+            BidirIt q = last;
+            while (p != q) {
+                --q;
+                if (p == q) break;
+                auto t2 = *p; *p = *q; *q = t2;
+                ++p;
+            }
+            return true;
+        }
+        if (i == first) {
+            BidirIt p = first;
+            BidirIt q = last;
+            while (p != q) {
+                --q;
+                if (p == q) break;
+                auto t2 = *p; *p = *q; *q = t2;
+                ++p;
+            }
+            return false;
+        }
+    }
+}
 template<class BidirIt, class Compare> constexpr bool prev_permutation(BidirIt, BidirIt, Compare) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/is_permutation
-template<class ForwardIt1, class ForwardIt2> constexpr bool is_permutation(ForwardIt1, ForwardIt1, ForwardIt2) { throw 0; }
+// True iff [first2, ...) is a permutation of [first1, last1). O(n^2)
+// per-value count comparison — correctness over speed.
+template<class ForwardIt1, class ForwardIt2>
+constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, ForwardIt2 last2) {
+    ForwardIt1 i1 = first1; ForwardIt2 i2 = first2;
+    while (i1 != last1 && i2 != last2) { ++i1; ++i2; }
+    if (i1 != last1 || i2 != last2) return false;
+    for (ForwardIt1 it = first1; it != last1; ++it) {
+        bool seen = false;
+        for (ForwardIt1 k = first1; k != it; ++k) {
+            if (*k == *it) { seen = true; break; }
+        }
+        if (seen) continue;
+        int c1 = 0;
+        for (ForwardIt1 k = it; k != last1; ++k) if (*k == *it) ++c1;
+        int c2 = 0;
+        for (ForwardIt2 k = first2; k != last2; ++k) if (*k == *it) ++c2;
+        if (c1 != c2) return false;
+    }
+    return true;
+}
+template<class ForwardIt1, class ForwardIt2>
+constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2) {
+    // Compute matching last2 via element-by-element walk.
+    ForwardIt2 last2 = first2;
+    ForwardIt1 it = first1;
+    while (it != last1) { ++it; ++last2; }
+    // Inline the 4-arg algorithm to avoid an extra template lookup.
+    for (ForwardIt1 j = first1; j != last1; ++j) {
+        bool seen = false;
+        for (ForwardIt1 k = first1; k != j; ++k) {
+            if (*k == *j) { seen = true; break; }
+        }
+        if (seen) continue;
+        int c1 = 0;
+        for (ForwardIt1 k = j; k != last1; ++k) if (*k == *j) ++c1;
+        int c2 = 0;
+        for (ForwardIt2 k = first2; k != last2; ++k) if (*k == *j) ++c2;
+        if (c1 != c2) return false;
+    }
+    return true;
+}
 template<class ForwardIt1, class ForwardIt2, class BinaryPredicate> constexpr bool is_permutation(ForwardIt1, ForwardIt1, ForwardIt2, BinaryPredicate) { throw 0; }
-template<class ForwardIt1, class ForwardIt2> constexpr bool is_permutation(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2) { throw 0; }
 template<class ForwardIt1, class ForwardIt2, class BinaryPredicate> constexpr bool is_permutation(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2, BinaryPredicate) { throw 0; }
 // https://en.cppreference.com/w/cpp/algorithm/unique
 template<class ForwardIt, class BinaryPredicate> constexpr ForwardIt unique_copy(ForwardIt, ForwardIt, BinaryPredicate) { throw 0; }

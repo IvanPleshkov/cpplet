@@ -1,0 +1,15 @@
+// `std::chrono::treat_as_floating_point<Rep>::value` is true for floating
+// types, false for integral.
+
+#include <chrono>
+
+int main() {
+    if (std::chrono::treat_as_floating_point<float>::value != true) return 1;
+    if (std::chrono::treat_as_floating_point<double>::value != true) return 2;
+    if (std::chrono::treat_as_floating_point<int>::value != false) return 3;
+    if (std::chrono::treat_as_floating_point<long>::value != false) return 4;
+
+    if (!std::chrono::treat_as_floating_point_v<float>) return 5;
+    if (std::chrono::treat_as_floating_point_v<int>) return 6;
+    return 0;
+}

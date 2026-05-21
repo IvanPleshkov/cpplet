@@ -1,0 +1,19 @@
+// `std::destructible<T>` / `std::default_initializable<T>`.
+
+#include <concepts>
+
+struct S {};
+struct WithDtor { ~WithDtor() noexcept {} };
+
+template<class T> constexpr bool de() { return std::destructible<T>; }
+template<class T> constexpr bool di() { return std::default_initializable<T>; }
+
+int main() {
+    if (!de<int>()) return 1;
+    if (!de<S>()) return 2;
+    if (!de<WithDtor>()) return 3;
+
+    if (!di<int>()) return 4;
+    if (!di<S>()) return 5;
+    return 0;
+}
