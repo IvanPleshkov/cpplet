@@ -17,6 +17,20 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName || k == NodeKind::OperatorName || k == NodeKind::TemplateId; }
+    // Position 2 is `(params)` — accepts ParenGroup (raw) or
+    // ParenExpr (single-folded). is_func_param_paren in apply also
+    // accepts a few ParamList wrappers but those resolve back to a
+    // ParenGroup-shaped slot at i+2.
+    bool accepts_third_kind(NodeKind k) const override {
+        return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr;
+    }
+    // Trailing slots after the param ParenGroup: optional cv-/ref-
+    // qualifiers, noexcept, override/final, attributes, throw-spec,
+    // `= 0`/`= default`/`= delete`, terminating `;`. Cap at 12 to
+    // mark the rule bounded — enables scan_pos advancement +
+    // dirty-window propagation so we don't re-scan the whole block
+    // on every fixpoint pass.
+    std::size_t lookforward() const override { return 12; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* n = peek(p, i, 1);

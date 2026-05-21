@@ -16,6 +16,9 @@ public:
     std::string_view name() const override { return "requires-expr"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Requires; }
+    // `requires [(params)]? Block` — at most 2 alive slots beyond the
+    // keyword. Bound enables scan_pos tracking.
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Requires)) return {};

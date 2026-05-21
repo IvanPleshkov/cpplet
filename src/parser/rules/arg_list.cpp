@@ -14,6 +14,19 @@ class ArgListRule : public Rule {
 public:
     std::string_view name() const override { return "arg-list"; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    // Body fires at i=0 only, requiring first to be expr/type and
+    // second to be `,`. Surface to dispatcher so 99%-fail positions
+    // get bitmap-filtered before apply runs.
+    bool accepts_first_kind(NodeKind k) const override {
+        return is_expr_kind(k) || is_type_kind(k);
+    }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::TokenPunct;
+    }
+    bool accepts_second_punct_id(PunctuatorId pid) const override {
+        return pid == PunctuatorId::Comma;
+    }
+    std::size_t lookforward() const override { return 1; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (i != 0) return {};
         if (p.children.size() < 3) return {};

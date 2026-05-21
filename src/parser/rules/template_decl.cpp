@@ -22,6 +22,9 @@ public:
     std::string_view name() const override { return "template-param-list"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::Template; }
+    // Position 2 is always `<` opening the template-param list.
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Less; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* tkw = peek(p, i);
         const Node* lt = peek(p, i, 1);
