@@ -118,6 +118,44 @@ public:
                 return {};
             }
         }
+        // `Name < ... , ... >` — the trailing comma at depth 0
+        // proves this `<` opens a template-arg list, not a
+        // comparison (no binary form admits a top-level comma).
+        // Defer so the inner ops (`R1::num + R2::num`) ripen into
+        // BinaryOp nodes before `template-id-typed` folds the
+        // surrounding `<…>`. CB-44 — without this, the canonical
+        // `<ratio>::ratio_add` shape
+        // `ratio<R1::num * R2::den + ..., R1::den * R2::den>`
+        // had `<` eaten as a comparison and the `using` lost its
+        // alias body.
+        if (o->punct_id == PunctuatorId::Less
+            && (l->kind == NodeKind::NameRef
+                 || l->kind == NodeKind::QualifiedName)) {
+            int depth = 1;
+            bool saw_comma = false;
+            bool closed = false;
+            for (std::size_t k = index_alive_offset(p, i, 2);
+                 k < p.children.size(); ++k) {
+                const Node* x = peek(p, k);
+                if (!x) continue;
+                if (is_punct(x, PunctuatorId::Less)) {
+                    ++depth;
+                } else if (is_punct(x, PunctuatorId::Greater)) {
+                    if (--depth == 0) { closed = true; break; }
+                } else if (is_punct(x, PunctuatorId::RightShift)) {
+                    depth -= 2;
+                    if (depth <= 0) { closed = true; break; }
+                } else if (is_punct(x, PunctuatorId::Comma)
+                            && depth == 1) {
+                    saw_comma = true;
+                } else if (is_punct(x, PunctuatorId::Semicolon)
+                            || is_punct(x, PunctuatorId::LeftBrace)
+                            || is_punct(x, PunctuatorId::RightBrace)) {
+                    break;
+                }
+            }
+            if (closed && saw_comma) return {};
+        }
         // `lhs OP rhs {…}` / `lhs OP rhs (…)` — the right operand is
         // a type-shape / NameRef followed by an unfolded brace-init
         // (`Block` / `{`) or a not-yet-folded ParenGroup (`(` / a

@@ -1,0 +1,36 @@
+// CB-43 — static constexpr member initialised from an in-class
+// `using` alias's static member. The `<ratio>` shape.
+//
+//   template<class R> struct radd {
+//       using type = rat<R::num>;
+//       static constexpr int num = type::num;   // <-- alias chain
+//   };
+//
+// Pre-fix: `radd<X>::num` faulted "qualified-name: unresolved".
+// The static-member fold path (`try_inline_class_member` in
+// `fold_variable_templates`) substituted the primary template's
+// params into the init expression but left in-class type aliases
+// (`type`) unsubstituted — `substitute()` only fires on dependent
+// NameRefs, and `type` is a member-scope name, not a template
+// param. The lowerer then saw `type::num` outside the class scope
+// and bailed.
+//
+// Fix: after substituting primary params, the fold now walks the
+// substituted result and replaces each in-class `using X = Y;`
+// NameRef with `Y` re-substituted under the same mapping. The
+// chain collapses to the underlying type's member access — here
+// `rat<2>::num` — which the existing class-member fold reduces
+// to the literal.
+
+template<int N> struct rat {
+    static constexpr int num = N;
+};
+
+template<class R> struct radd {
+    using type = rat<R::num>;
+    static constexpr int num = type::num;
+};
+
+int main() {
+    return radd<rat<7>>::num;
+}

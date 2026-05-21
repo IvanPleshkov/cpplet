@@ -1,1 +1,6 @@
-CB-43-adjacent — `ratio_equal<A, B>::value` (`integral_constant`-derived) likely hits a similar nested-static-via-typedef lookup. See plan/std/compiler-blockers.md#cb-43.
+`ratio_equal<ratio<1,2>, ratio<2,4>>::value` returns false in cpplet's
+`<ratio>` because the header compares num/den literally without
+reducing to canonical form. Per [ratio.cmp] the comparison should
+hold for equivalent (reduced) ratios. std/ratio implementation needs
+a gcd-based reduction in `ratio_add`'s `type` alias. Separate from
+the compiler-side parser/picker bugs.

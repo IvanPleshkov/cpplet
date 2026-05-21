@@ -1,0 +1,36 @@
+// CB-44 — `Tmpl<args>` arg-list parser ambiguity. The parser used
+// to close `<` as a less-than comparison before the trailing `,`
+// and `>` were seen for template args containing `::` member
+// accesses combined with binary operators — the canonical
+// `<ratio>::ratio_add` shape:
+//
+//   using type = ratio<R1::num * R2::den + R2::num * R1::den,
+//                      R1::den * R2::den>;
+//
+// Pre-fix, this parsed as `BinaryOp<` with the inner ops dangling
+// outside, leaving the `using` alias malformed and the surrounding
+// class template's body never folding.
+//
+// Two-part fix:
+//   * `binary-op` defers on `Name<...>`-shape `<` when a matching
+//     `>` at depth 0 with a trailing `,` is reachable — that proves
+//     the `<` opens a template-arg list.
+//   * `pointer-type` defers on `Type * Name :: Name` inside an
+//     unfolded template-arg list — `A::x * B::y` there is
+//     multiplication, not a pointer-declarator with a qualified
+//     name.
+
+template<int N, int D> struct rat {
+    static constexpr int num = N;
+    static constexpr int den = D;
+};
+
+template<class R1, class R2>
+struct radd {
+    using type = rat<R1::num * R2::den + R2::num * R1::den,
+                     R1::den * R2::den>;
+};
+
+int main() {
+    return 0;
+}

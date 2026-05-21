@@ -185,9 +185,31 @@ public:
                 // QualifiedName. Only valid at decl-scope — inside a
                 // ParenGroup, `Type * Name :: Name` is overwhelmingly
                 // an expression (`a * b::c`), not a qualified
-                // declarator, so defer there.
+                // declarator, so defer there. Same goes for an
+                // unfolded template-arg list — `Cls<A::x * B::y>`
+                // is `A::x` multiplied by `B::y`, never an out-of-
+                // line declarator. CB-44.
                 case PunctuatorId::ScopeResolution:
-                    if (p.kind != NodeKind::ParenGroup) right_ok = true;
+                    if (p.kind == NodeKind::ParenGroup) break;
+                    {
+                        bool in_template = false;
+                        int lt_depth = 0;
+                        for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
+                            const Node* prev = peek(p, static_cast<std::size_t>(k));
+                            if (!prev) continue;
+                            if (is_punct(prev, PunctuatorId::Semicolon)
+                                || is_punct(prev, PunctuatorId::LeftBrace)) {
+                                break;
+                            }
+                            if (is_punct(prev, PunctuatorId::Greater)) {
+                                ++lt_depth;
+                            } else if (is_punct(prev, PunctuatorId::Less)) {
+                                if (lt_depth > 0) { --lt_depth; }
+                                else { in_template = true; break; }
+                            }
+                        }
+                        if (!in_template) right_ok = true;
+                    }
                     break;
                 default:
                     break;

@@ -55,9 +55,10 @@ code until the upstream compiler session lifts the limitation.
 | [CB-37](#cb-37--bool-to-int-implicit-conversion-yields-0) ✅ | `int x = true;` yields `x == 0`; `return true;` from an `int main()` exits with status 0; `(int)true` likewise yields 0. The IR carries the value as a `BoolConst true` with no `Convert` wrapper; the interp's `Assign` stuffs the bool payload into the int slot without integral promotion per [conv.prom]/6. Other bool contexts (ternary condition, `if`, `b + 0`) work because they read the bool through paths that don't widen the payload. Blocks `<vector>::operator=` POCCA / POCMA bool-condition tests in any form that needs the value to compare equal to 1, and trip-wires anywhere `bool` flows into an integral context | high |
 | [CB-38](#cb-38--assigninputit-inputit-template-picks-over-size_type-const-t--with-integral-args) ✅ | `v.assign(3, 42)` was picking `template<class InputIt> assign(InputIt, InputIt)` instead of the `(size_type, const T&)` concrete overload. Resolved by using the C++20 `requires (!is_integral_v<InputIt>)` clause in `<vector>` — cpplet's picker already honors `requires` via `evaluate_constraint` on the template's `constraint_expr`. The C++17 default-template-arg `enable_if_t` form is still not probed by the picker — filed as CB-42 | **critical** |
 | [CB-39](#cb-39--spec-picker-rejects-type-alias-requests) ✅ | `lim<UL>` against spec `lim<unsigned long>` (where `using UL = unsigned long`) silently picked the primary because `types_equal` compared `BuiltinType` against `NameRef` without alias-peeling. Same for `numeric_limits<std::size_t>` (where `size_t = decltype(sizeof(0))`). Surfaced as `max()` returning 0 or "method not found" in trait bodies. Fix: spec picker now peels using-alias / typedef hops on request args, and recognises `decltype(sizeof(...))` as `unsigned long`. Lower-side class lookup gets the same retry. The nested-trait member-alias case (`<vector>::max_size`) still pending | high |
-| [CB-43](#cb-43--static-constexpr-member-init-via-nested-using-alias-fails) | `template<class R1, class R2> struct radd { using type = rat<...>; static constexpr int num = type::num; … };` — `radd<A, B>::num` fails with "qualified-name: unresolved". The static member's initialiser references an in-class `using type = ...;` alias and reads *its* static member; the resolver doesn't ground that chain. Direct `radd<A, B>::type::num` likewise misses. Blocks `<ratio>::ratio_add` / `_subtract` / `_multiply` / `_divide` consumer code | high |
+| [CB-43](#cb-43--static-constexpr-member-init-via-nested-using-alias-fails) ✅ | `template<class R> struct radd { using type = rat<R::num>; static constexpr int num = type::num; };` — `radd<X>::num` faulted "qualified-name: unresolved". `try_inline_class_member` substituted primary params into `num`'s init but left in-class `using` aliases (`type`) unsubstituted (they aren't template params). Fix: after substituting primary params, walk the result and replace each in-class `using X = Y;` NameRef with `Y` re-substituted. Note: the canonical `<ratio>` shape `ratio<R1::num * R2::den + ..., ...>` still fails to parse (parser ambiguity on `<` in template args containing `::` + binary ops); filed separately as CB-44 | high |
 | [CB-41](#cb-41--stdmovex-inlining-defeats-member-op-ref-binding-tie-break) ✅ | `dst = std::move(src)` ranked copy and move op= as a tie because the picker couldn't reduce `remove_reference_t<T>` past its alias body and fell back to `kRankConversion=30` for both candidates. Fix: `conversion_rank` now reduces well-known structural traits (`remove_reference_t`, `remove_cv_t`, `remove_const_t`, `remove_volatile_t`) at the top — per [meta.trans] these are purely structural ops on types. Tests pinned: unit `std_move_dispatch.in` + std `move_assign.in` (restored to canonical `std::move`) | high |
 | [CB-42](#cb-42--c17-default-template-arg-sfinae-not-probed-by-picker) | C++17 SFINAE via unnamed default template arg (`class = enable_if_t<…>`) not honored — picker doesn't probe substitution failure into defaults. C++20 `requires` clause works (used by CB-38 fix). Workaround: use `requires` instead of `enable_if_t` SFINAE | low |
+| [CB-44](#cb-44--parser-ambiguity-on--in-template-args-with--binary-ops) ✅ | Parser closed `<` as a comparison before the trailing `,` / `>` were seen when template args mixed `Cls::member` accesses with binary operators (`ratio<R1::num + R2::num, R1::den * R2::den>`). Fix: `binary-op` defers on `<` when a matching `>` with a `,` at depth 0 is reachable; `pointer-type` defers on `Cls::member * NameRef` inside template-arg context. `<ratio>::ratio_add` family now parses canonically; arithmetic test unskipped | low |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -2283,38 +2284,53 @@ resolved. Blocks `<vector>::max_size` body until the trait-side
 chase grounds out.
 
 
-## CB-43 — Static constexpr member init via nested using-alias fails
+## CB-43 ✅ — Static constexpr member init via nested using-alias fails
 
 A class template whose static constexpr member is initialised from
-an in-class `using` alias's static member — the `<ratio>` shape — has
-its qualified-name lookup miss when the consumer accesses the
+an in-class `using` alias's static member — the `<ratio>` shape —
+had its qualified-name lookup miss when the consumer accessed the
 re-exported member.
 
-**Repro (fails):**
+**Root cause**: `try_inline_class_member`
+([src/semantics/fold_variable_templates.cpp](src/semantics/fold_variable_templates.cpp))
+substituted the primary template's params into the static member's
+init expression, but left in-class `using` aliases (`type`)
+unsubstituted — `substitute()` only fires on dependent NameRefs,
+and `type` is a member-scope name, not a template param. The
+lowerer then saw `type::num` outside the class scope and bailed
+with "qualified-name: unresolved".
+
+**Fix**: After substituting primary params, walk the result and
+replace each in-class `using X = Y;` NameRef with `Y` re-
+substituted under the same primary-param mapping. Subsequent
+fold passes then reduce the now-concrete `Cls<...>::member` chain
+to the literal.
+
+**Repro (now passes — returns 7):**
 
 ```cpp
-template<int N, int D> struct rat {
+template<int N> struct rat {
     static constexpr int num = N;
-    static constexpr int den = D;
 };
-template<class R1, class R2> struct radd {
-    using type = rat<R1::num * R2::den + R2::num * R1::den, R1::den * R2::den>;
+template<class R> struct radd {
+    using type = rat<R::num>;
     static constexpr int num = type::num;
-    static constexpr int den = type::den;
 };
 int main() {
-    using A = rat<1, 2>;
-    using B = rat<1, 3>;
-    using S = radd<A, B>;
-    return S::num;                  // ❌ "qualified-name: unresolved"
+    return radd<rat<7>>::num;       // → 7
 }
 ```
 
-Both `S::num` and the direct `radd<A, B>::num` lookup fail. The
-`S::type::num` two-step form also fails.
+Test pinned:
+[`tests/unit/tree_interp/in_class_alias_static_member.in`](../../tests/unit/tree_interp/in_class_alias_static_member.in).
 
-Blocks `<ratio>::ratio_add` / `_subtract` / `_multiply` / `_divide`
-consumer code — every `ratio_xxx<>::num` access.
+The canonical `<ratio>` shape
+(`ratio<R1::num * R2::den + R2::num * R1::den, R1::den * R2::den>`)
+still fails — the parser closes `<` as comparison before the
+trailing `,` is seen, so the alias body lands malformed. Filed
+separately as CB-44. With parens (`ratio<(...), (...)>`) the
+fold works; the std/ratio header would need parens to enable the
+arithmetic tests.
 
 
 ## CB-40 ✅ — Member `operator=` picker rejects copy overload for lvalue arg
@@ -2456,3 +2472,66 @@ default through `out_mapping` via `substitute()` — if `ok=false`,
 or if the resulting type expression resolves to an ill-formed
 member access (e.g. `enable_if<false, void>::type`), drop the
 candidate.
+
+## CB-44 ✅ — Parser ambiguity on `<` in template args with `::` + binary ops
+
+`using type = ratio<R1::num * R2::den + R2::num * R1::den,
+R1::den * R2::den>;` — cpplet's parser closed the `<` as a less-
+than comparison before the trailing `,` and `>` were seen, so
+the `using` decl landed malformed. The `using` keyword, name,
+and `=` got separated from the rest as raw tokens; what should
+have been a TemplateId arg-list came out as a chain of
+`BinaryOp <`, `BinaryOp +`, `BinaryOp *`, comma-tokens, etc.
+
+**Two-part fix** (both in the parser rules):
+
+1. [`src/parser/rules/binary_op.cpp`](src/parser/rules/binary_op.cpp):
+   `BinaryOp` defers on `Name < ...` when a matching `>` at depth
+   0 with a `,` at depth 0 is reachable before any statement
+   terminator. The presence of a depth-0 comma proves the `<`
+   opens a template-arg list — no binary form admits a top-level
+   comma there. Inner ops (`R1::num + R2::num`, etc.) then ripen
+   into BinaryOp nodes and `template-id-typed` folds the outer
+   `<…>` on a later pass.
+
+2. [`src/parser/rules/pointer_type.cpp`](src/parser/rules/pointer_type.cpp):
+   `PointerType`'s ScopeResolution branch (`Cls * Name::Name`)
+   defers when inside an unfolded template-arg list — `A::x *
+   B::y` there is always multiplication, never a pointer-
+   declarator with a qualified name. Without this, the partial
+   `R1::den * R2::den` got mis-parsed as `PointerType(R1::den) +
+   QualifiedName(R2, den)` and the surrounding TemplateId never
+   formed.
+
+**Companion fix in `fold_variable_templates`**: chain-aliases
+(`using Sum = ratio_add<A,B>::type;`) now register their
+QualifiedName-of-TemplateId target in `type_aliases` and
+`try_inline_class_member` inlines that step before doing its
+own class-member lookup. Required so `Sum::num` after the
+ratio chain folds end-to-end.
+
+**Repro (now passes — `ratio_add<A,B>::num` folds to 5):**
+
+```cpp
+#include <ratio>
+int main() {
+    using A = std::ratio<1, 2>;
+    using B = std::ratio<1, 3>;
+    using Sum = std::ratio_add<A, B>::type;
+    return Sum::num;        // → 5
+}
+```
+
+Tests pinned:
+- Unit:
+  [`tests/unit/parser/template_id_in_class_member_alias.in`](../../tests/unit/parser/template_id_in_class_member_alias.in)
+  pins the parser side.
+- Std:
+  [`tests/std/ratio/arithmetic.in`](../../tests/std/ratio/arithmetic.in)
+  now passes end-to-end (skip removed).
+
+Remaining limitation: `Tmpl<T[], X>` shapes — `T[]` inside
+template-args doesn't fold into ArrayType before
+`template-id-typed` runs. The expected parse for `extent<T[], 0>`
+partial specs still leaks raw `<`/`>`/brackets. Filed as a
+known parser corner; doesn't block any current consumer.

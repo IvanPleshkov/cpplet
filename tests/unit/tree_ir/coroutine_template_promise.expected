@@ -52,6 +52,8 @@
     (Methods operator() ~integral_constant<size_t, 0>))
   (Class integral_constant<size_t, 1>
     (Methods operator() ~integral_constant<size_t, 1>))
+  (Class extent<T, <expr>>
+    (Methods ~extent<T, <expr>>))
   (Class add_lvalue_reference<void>
     (Methods ~add_lvalue_reference<void>))
   (Class add_lvalue_reference<const void>
@@ -1074,6 +1076,11 @@
   (Function integral_constant<size_t, 1>::~integral_constant<size_t, 1>
     (Returns (Void))
     (Param this (Pointer (Struct integral_constant<size_t, 1>)))
+    (Body
+      (Block)))
+  (Function extent<T, <expr>>::~extent<T, <expr>>
+    (Returns (Void))
+    (Param this (Pointer (Struct extent<T, <expr>>)))
     (Body
       (Block)))
   (Function add_lvalue_reference<void>::~add_lvalue_reference<void>

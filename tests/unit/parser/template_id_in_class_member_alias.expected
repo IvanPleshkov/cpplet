@@ -1,0 +1,69 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N))
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef D)))
+    (ClassDecl struct
+      (NameRef rat)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType int)
+            (NameRef num)
+            (NameRef N)))
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType int)
+            (NameRef den)
+            (NameRef D))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R1))
+      (TemplateTypeParam class
+        (NameRef R2)))
+    (ClassDecl struct
+      (NameRef radd)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type)
+          (TemplateId
+            (NameRef rat)
+            (TemplateArgList
+              (BinaryOp +
+                (BinaryOp *
+                  (QualifiedName
+                    (NameRef R1)
+                    (NameRef num))
+                  (QualifiedName
+                    (NameRef R2)
+                    (NameRef den)))
+                (BinaryOp *
+                  (QualifiedName
+                    (NameRef R2)
+                    (NameRef num))
+                  (QualifiedName
+                    (NameRef R1)
+                    (NameRef den))))
+              (BinaryOp *
+                (QualifiedName
+                  (NameRef R1)
+                  (NameRef den))
+                (QualifiedName
+                  (NameRef R2)
+                  (NameRef den)))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (IntegerLit 0)))))

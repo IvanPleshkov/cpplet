@@ -6,6 +6,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <functional>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -271,9 +272,16 @@ void collect_type_aliases(const Node& n, TargetMaps& out) {
     if (n.kind == NodeKind::UsingAliasDecl && n.children.size() >= 2) {
         const Node& name = *n.children[0];
         const Node* target = n.children[1].get();
+        // Register aliases whose target is a TemplateId (canonical
+        // class-template shape) OR a QualifiedName that points to a
+        // member alias (`using Sum = ratio_add<A,B>::type;`). The
+        // QualifiedName form's downstream consumer (`Sum::num`)
+        // re-inlines the member alias before doing its own member
+        // lookup. CB-44.
         if (name.kind == NodeKind::NameRef
             && target
-            && target->kind == NodeKind::TemplateId) {
+            && (target->kind == NodeKind::TemplateId
+                || target->kind == NodeKind::QualifiedName)) {
             if (out.type_aliases.find(name.text) == out.type_aliases.end()) {
                 out.type_aliases[name.text] = target;
             }
@@ -590,6 +598,8 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
 // `using` alias (e.g. `using two_t = integral_constant<int, 2>`).
 // On match, returns the EXPR with template parameters substituted
 // by the call args.
+NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps);
+
 NodePtr try_inline_value_alias(
     const Node& qname,
     const TargetMaps& maps) {
@@ -624,10 +634,20 @@ NodePtr try_inline_class_member(
     if (leaf.kind != NodeKind::NameRef) return nullptr;
     const Node* head_raw = qname.children[qname.children.size() - 2].get();
     if (!head_raw) return nullptr;
-    // Peel `using` aliases on a bare-NameRef head one hop.
+    // Peel `using` aliases on a bare-NameRef head one hop. The
+    // alias's target may itself be a QualifiedName-of-TemplateId
+    // (`using Sum = ratio_add<A,B>::type;`); inline that member-
+    // alias step to recover the underlying TemplateId.
+    NodePtr inlined_owner;
     if (head_raw->kind == NodeKind::NameRef) {
         auto it = maps.type_aliases.find(head_raw->text);
         if (it != maps.type_aliases.end()) head_raw = it->second;
+    }
+    if (head_raw && head_raw->kind == NodeKind::QualifiedName) {
+        if (NodePtr inlined = try_inline_type_alias(*head_raw, maps)) {
+            inlined_owner = std::move(inlined);
+            head_raw = inlined_owner.get();
+        }
     }
     if (!head_raw || head_raw->kind != NodeKind::TemplateId) return nullptr;
     if (head_raw->children.size() < 2) return nullptr;
@@ -706,6 +726,52 @@ NodePtr try_inline_class_member(
     SubstitutionPackMap pack_map;
     SubstitutionResult sub = substitute(*init, mapping, pack_map);
     if (!sub.ok || !sub.tree) return nullptr;
+    // In-class type aliases: `struct radd { using type = rat<…>;
+    // static constexpr int num = type::num; };`. After substituting
+    // primary params, the init can still carry NameRef references to
+    // an in-class `using` alias (`type`) — those aren't template
+    // params so `substitute()` leaves them unchanged. The lowerer
+    // then sees `type::num` outside the class scope and can't
+    // resolve it. Walk the substituted result and replace each
+    // alias-name NameRef with the post-substituted alias target.
+    // CB-43.
+    std::unordered_map<std::string_view, const Node*> inner_aliases;
+    for (const auto& c : cd->children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : c->children) {
+            if (!member || member->kind != NodeKind::UsingAliasDecl)
+                continue;
+            if (member->children.size() < 2) continue;
+            const Node* alias_name = member->children[0].get();
+            const Node* alias_target = member->children[1].get();
+            if (!alias_name || !alias_target) continue;
+            if (alias_name->kind != NodeKind::NameRef) continue;
+            inner_aliases[alias_name->text] = alias_target;
+        }
+    }
+    if (!inner_aliases.empty()) {
+        std::vector<NodePtr> alias_storage;
+        std::function<void(Node&)> rewrite = [&](Node& n) {
+            for (auto& c : n.children) {
+                if (!c) continue;
+                if (c->kind == NodeKind::NameRef) {
+                    auto it = inner_aliases.find(c->text);
+                    if (it != inner_aliases.end()) {
+                        SubstitutionResult sa = substitute(
+                            *it->second, mapping, pack_map);
+                        if (sa.ok && sa.tree) {
+                            sa.tree->start_loc = c->start_loc;
+                            sa.tree->end_loc = c->end_loc;
+                            c = std::move(sa.tree);
+                            continue;
+                        }
+                    }
+                }
+                rewrite(*c);
+            }
+        };
+        rewrite(*sub.tree);
+    }
     sub.tree->start_loc = qname.start_loc;
     sub.tree->end_loc = qname.end_loc;
     // Post-substitute literal-init unwrap. `static constexpr T name

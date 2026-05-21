@@ -1,1 +1,0 @@
-CB-43 — `ratio_add<A, B>::num` static-via-nested-using-alias lookup fails. See plan/std/compiler-blockers.md#cb-43.

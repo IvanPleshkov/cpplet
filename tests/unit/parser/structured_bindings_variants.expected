@@ -1400,19 +1400,18 @@
       (BracketGroup)
       (TokenPunct >)
       (TokenPunct :)
-      (BinaryOp <
+      (TemplateId
         (NameRef integral_constant)
-        (NameRef size_t))
-      (TokenPunct ,)
-      (BinaryOp +
-        (QualifiedName
-          (TemplateId
-            (NameRef rank)
-            (TemplateArgList
-              (NameRef T)))
-          (NameRef value))
-        (IntegerLit 1))
-      (TokenPunct >)
+        (TemplateArgList
+          (NameRef size_t)
+          (BinaryOp +
+            (QualifiedName
+              (TemplateId
+                (NameRef rank)
+                (TemplateArgList
+                  (NameRef T)))
+              (NameRef value))
+            (IntegerLit 1))))
       (ClassBody struct)
       (TokenPunct ;)
       (TemplateDecl
@@ -1464,9 +1463,9 @@
         (TemplateTypeParam class
           (NameRef T)))
       (TokenKw struct)
-      (BinaryOp <
-        (NameRef extent)
-        (NameRef T))
+      (NameRef extent)
+      (TokenPunct <)
+      (NameRef T)
       (BracketGroup)
       (TokenPunct ,)
       (IntegerLit 0)
@@ -1508,22 +1507,21 @@
           (BuiltinType unsigned int)
           (NameRef N)))
       (TokenKw struct)
-      (BinaryOp <
-        (NameRef extent)
-        (NameRef T))
+      (NameRef extent)
+      (TokenPunct <)
+      (NameRef T)
       (BracketGroup)
       (TokenPunct ,)
       (NameRef N)
       (TokenPunct >)
       (TokenPunct :)
-      (BinaryOp <
+      (TemplateId
         (NameRef extent)
-        (NameRef T))
-      (TokenPunct ,)
-      (BinaryOp -
-        (NameRef N)
-        (IntegerLit 1))
-      (TokenPunct >)
+        (TemplateArgList
+          (NameRef T)
+          (BinaryOp -
+            (NameRef N)
+            (IntegerLit 1))))
       (ClassBody struct)
       (TokenPunct ;)
       (TemplateDecl
@@ -6464,26 +6462,24 @@
         (TemplateTypeParam class
           (NameRef T)))
       (TokenKw constexpr)
-      (BinaryOp &&
-        (BinaryOp <
-          (NameRef conditional_t)
-          (UnaryOp !
+      (TemplateId
+        (NameRef conditional_t)
+        (TemplateArgList
+          (BinaryOp &&
+            (UnaryOp !
+              (TemplateId
+                (NameRef is_nothrow_move_constructible_v)
+                (TemplateArgList
+                  (NameRef T))))
             (TemplateId
-              (NameRef is_nothrow_move_constructible_v)
+              (NameRef is_copy_constructible_v)
               (TemplateArgList
-                (NameRef T)))))
-        (TemplateId
-          (NameRef is_copy_constructible_v)
-          (TemplateArgList
+                (NameRef T))))
+          (ReferenceType
+            (QualifiedType const
+              (NameRef T)))
+          (ReferenceType
             (NameRef T))))
-      (TokenPunct ,)
-      (ReferenceType
-        (QualifiedType const
-          (NameRef T)))
-      (TokenPunct ,)
-      (ReferenceType
-        (NameRef T))
-      (TokenPunct >)
       (CallExpr
         (NameRef move_if_noexcept)
         (ArgList
@@ -6492,32 +6488,27 @@
             (NameRef x))))
       (TokenKw noexcept)
       (Block
-        (TokenKw return)
-        (TokenKw static_cast)
-        (TokenPunct <)
-        (BinaryOp &&
-          (BinaryOp <
-            (NameRef conditional_t)
-            (UnaryOp !
-              (TemplateId
-                (NameRef is_nothrow_move_constructible_v)
-                (TemplateArgList
-                  (NameRef T)))))
-          (TemplateId
-            (NameRef is_copy_constructible_v)
-            (TemplateArgList
-              (NameRef T))))
-        (TokenPunct ,)
-        (ReferenceType
-          (QualifiedType const
-            (NameRef T)))
-        (TokenPunct ,)
-        (ReferenceType
-          (NameRef T))
-        (TokenPunct >>)
-        (ParenExpr
-          (NameRef x))
-        (TokenPunct ;))
+        (ReturnStmt
+          (NamedCast static_cast
+            (TemplateId
+              (NameRef conditional_t)
+              (TemplateArgList
+                (BinaryOp &&
+                  (UnaryOp !
+                    (TemplateId
+                      (NameRef is_nothrow_move_constructible_v)
+                      (TemplateArgList
+                        (NameRef T))))
+                  (TemplateId
+                    (NameRef is_copy_constructible_v)
+                    (TemplateArgList
+                      (NameRef T))))
+                (ReferenceType
+                  (QualifiedType const
+                    (NameRef T)))
+                (ReferenceType
+                  (NameRef T))))
+            (NameRef x))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
