@@ -202,11 +202,19 @@
         (Return
           (BinaryOp LogicalAnd
             (BinaryOp Eq
-              (Placeholder "member is not a data field" @25:96)
-              (Placeholder "member is not a data field" @25:107))
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef w))))
             (BinaryOp Eq
-              (Placeholder "member is not a data field" @25:118)
-              (Placeholder "member is not a data field" @25:134)))))))
+              (LValueToRValue
+                (FieldAccess partial_ordering.is_ordered
+                  (VarRef v)))
+              (LValueToRValue
+                (FieldAccess partial_ordering.is_ordered
+                  (VarRef w)))))))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
@@ -214,9 +222,13 @@
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member is not a data field" @26:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Eq
-              (Placeholder "member is not a data field" @26:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator< constexpr
     (Returns (Bool))
@@ -225,9 +237,13 @@
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member is not a data field" @27:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Lt
-              (Placeholder "member is not a data field" @27:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator> constexpr
     (Returns (Bool))
@@ -236,9 +252,13 @@
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member is not a data field" @28:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Gt
-              (Placeholder "member is not a data field" @28:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator<= constexpr
     (Returns (Bool))
@@ -247,9 +267,13 @@
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member is not a data field" @29:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Le
-              (Placeholder "member is not a data field" @29:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator>= constexpr
     (Returns (Bool))
@@ -258,9 +282,13 @@
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member is not a data field" @30:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Ge
-              (Placeholder "member is not a data field" @30:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator< constexpr
     (Returns (Bool))
@@ -317,10 +345,19 @@
   (Function operator<=> constexpr
     (Returns (Struct partial_ordering))
     (Param v (Struct partial_ordering))
+    (Local __tmp_0 (Struct partial_ordering))
     (Body
       (Block
         (Return
-          (Placeholder "call target unresolved" @36:94)))))
+          (Construct partial_ordering
+            (UnaryOp Neg
+              (Placeholder "member-access on non-class type" @36:137))
+            (Placeholder "member-access on non-class type" @36:147)))
+        (Cleanup
+          (ExprStmt
+            (Call ~partial_ordering
+              (UnaryOp AddrOf
+                (VarRef __tmp_0))))))))
   (Function weak_ordering::weak_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct weak_ordering)))
@@ -341,7 +378,9 @@
       (Block
         (Return
           (BinaryOp Eq
-            (Placeholder "member is not a data field" @54:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
@@ -350,7 +389,9 @@
       (Block
         (Return
           (BinaryOp Lt
-            (Placeholder "member is not a data field" @55:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator> constexpr
     (Returns (Bool))
@@ -359,7 +400,9 @@
       (Block
         (Return
           (BinaryOp Gt
-            (Placeholder "member is not a data field" @56:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator<= constexpr
     (Returns (Bool))
@@ -368,7 +411,9 @@
       (Block
         (Return
           (BinaryOp Le
-            (Placeholder "member is not a data field" @57:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator>= constexpr
     (Returns (Bool))
@@ -377,7 +422,9 @@
       (Block
         (Return
           (BinaryOp Ge
-            (Placeholder "member is not a data field" @58:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
@@ -426,10 +473,18 @@
   (Function operator<=> constexpr
     (Returns (Struct weak_ordering))
     (Param v (Struct weak_ordering))
+    (Local __tmp_0 (Struct weak_ordering))
     (Body
       (Block
         (Return
-          (Placeholder "call target unresolved" @64:88)))))
+          (Construct weak_ordering
+            (UnaryOp Neg
+              (Placeholder "member-access on non-class type" @64:128))))
+        (Cleanup
+          (ExprStmt
+            (Call ~weak_ordering
+              (UnaryOp AddrOf
+                (VarRef __tmp_0))))))))
   (Function strong_ordering::strong_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct strong_ordering)))
@@ -450,7 +505,9 @@
       (Block
         (Return
           (BinaryOp Eq
-            (Placeholder "member is not a data field" @83:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
@@ -459,7 +516,9 @@
       (Block
         (Return
           (BinaryOp Lt
-            (Placeholder "member is not a data field" @84:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator> constexpr
     (Returns (Bool))
@@ -468,7 +527,9 @@
       (Block
         (Return
           (BinaryOp Gt
-            (Placeholder "member is not a data field" @85:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator<= constexpr
     (Returns (Bool))
@@ -477,7 +538,9 @@
       (Block
         (Return
           (BinaryOp Le
-            (Placeholder "member is not a data field" @86:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator>= constexpr
     (Returns (Bool))
@@ -486,7 +549,9 @@
       (Block
         (Return
           (BinaryOp Ge
-            (Placeholder "member is not a data field" @87:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
@@ -535,10 +600,18 @@
   (Function operator<=> constexpr
     (Returns (Struct strong_ordering))
     (Param v (Struct strong_ordering))
+    (Local __tmp_0 (Struct strong_ordering))
     (Body
       (Block
         (Return
-          (Placeholder "call target unresolved" @93:92)))))
+          (Construct strong_ordering
+            (UnaryOp Neg
+              (Placeholder "member-access on non-class type" @93:134))))
+        (Cleanup
+          (ExprStmt
+            (Call ~strong_ordering
+              (UnaryOp AddrOf
+                (VarRef __tmp_0))))))))
   (Function is_eq constexpr
     (Returns (Bool))
     (Param c (Struct partial_ordering))
@@ -1248,6 +1321,46 @@
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block)))
+  (GlobalVar less (Struct partial_ordering)
+    (Construct partial_ordering
+      (UnaryOp Neg
+        (IntConst 1))
+      (BoolConst true)))
+  (GlobalVar equivalent (Struct partial_ordering)
+    (Construct partial_ordering
+      (IntConst 0)
+      (BoolConst true)))
+  (GlobalVar greater (Struct partial_ordering)
+    (Construct partial_ordering
+      (IntConst 1)
+      (BoolConst true)))
+  (GlobalVar unordered (Struct partial_ordering)
+    (Construct partial_ordering
+      (IntConst 0)
+      (BoolConst false)))
+  (GlobalVar less (Struct weak_ordering)
+    (Construct weak_ordering
+      (UnaryOp Neg
+        (IntConst 1))))
+  (GlobalVar equivalent (Struct weak_ordering)
+    (Construct weak_ordering
+      (IntConst 0)))
+  (GlobalVar greater (Struct weak_ordering)
+    (Construct weak_ordering
+      (IntConst 1)))
+  (GlobalVar less (Struct strong_ordering)
+    (Construct strong_ordering
+      (UnaryOp Neg
+        (IntConst 1))))
+  (GlobalVar equal (Struct strong_ordering)
+    (Construct strong_ordering
+      (IntConst 0)))
+  (GlobalVar equivalent (Struct strong_ordering)
+    (Construct strong_ordering
+      (IntConst 0)))
+  (GlobalVar greater (Struct strong_ordering)
+    (Construct strong_ordering
+      (IntConst 1)))
   (GlobalVar strong_order (Struct __strong_order_fn)
     (Construct __strong_order_fn))
   (GlobalVar weak_order (Struct __weak_order_fn)

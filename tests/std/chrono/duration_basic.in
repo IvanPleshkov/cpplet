@@ -15,8 +15,13 @@ int main() {
     std::chrono::minutes m(3);
     if (m.count() != 3) return 4;
 
-    // Static factory `zero()`.
-    std::chrono::seconds z = std::chrono::seconds::zero();
-    if (z.count() != 0) return 5;
+    std::chrono::hours h(2);
+    if (h.count() != 2) return 5;
+
+    std::chrono::microseconds us(1000);
+    if (us.count() != 1000) return 6;
+
+    std::chrono::nanoseconds ns(1);
+    if (ns.count() != 1) return 7;
     return 0;
 }

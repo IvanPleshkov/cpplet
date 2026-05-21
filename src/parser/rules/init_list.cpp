@@ -81,8 +81,13 @@ public:
             // `Type Name` declarator (its left neighbour is a type-
             // shape node). Restricted to declaration / block contexts
             // so an inline `name { … }` in expression position doesn't
-            // accidentally re-classify.
-            else if (prev && prev->kind == NodeKind::NameRef && i >= 2
+            // accidentally re-classify. QualifiedName also accepted
+            // for out-of-class static-member definitions
+            // (`inline constexpr X X::less{-1};` at namespace scope).
+            else if (prev
+                     && (prev->kind == NodeKind::NameRef
+                          || prev->kind == NodeKind::QualifiedName)
+                     && i >= 2
                      && (is_decl_scope_kind(p.kind)
                           || p.kind == NodeKind::Block
                           || p.kind == NodeKind::ClassBody)) {

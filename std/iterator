@@ -305,7 +305,7 @@ constexpr reverse_iterator<Iterator> make_reverse_iterator(Iterator i) { return 
 template<class Container>
 class back_insert_iterator {
 protected:
-    Container* container = nullptr;
+    Container* container;
 public:
     using iterator_category = output_iterator_tag;
     using value_type = void;
@@ -313,9 +313,10 @@ public:
     using pointer = void;
     using reference = void;
     using container_type = Container;
+    using __vt = typename Container::value_type;
     constexpr explicit back_insert_iterator(Container& x) : container(&x) {}
-    constexpr back_insert_iterator& operator=(const typename Container::value_type& value) { container->push_back(value); return *this; }
-    constexpr back_insert_iterator& operator=(typename Container::value_type&& value) { container->push_back(static_cast<typename Container::value_type&&>(value)); return *this; }
+    constexpr back_insert_iterator& operator=(const __vt& value) { container->push_back(value); return *this; }
+    constexpr back_insert_iterator& operator=(__vt&& value) { container->push_back(static_cast<__vt&&>(value)); return *this; }
     constexpr back_insert_iterator& operator*() { return *this; }
     constexpr back_insert_iterator& operator++() { return *this; }
     constexpr back_insert_iterator operator++(int) { return *this; }

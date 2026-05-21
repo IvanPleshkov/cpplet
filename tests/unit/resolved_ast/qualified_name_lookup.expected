@@ -41,13 +41,12 @@
           (Block
             (ReturnStmt
               (NameRef s -> s@12:12)))))))
-  (BuiltinType int)
-  (BinaryOp =
+  (VarDecl
+    (BuiltinType int)
     (QualifiedName -> s@12:12
       (NameRef C -> C@10:1)
       (NameRef s))
     (IntegerLit 0))
-  (TokenPunct ;)
   (FuncDef
     (BuiltinType int)
     (NameRef use)

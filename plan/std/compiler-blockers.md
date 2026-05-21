@@ -73,7 +73,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-55](#cb-55--stdnext-second-arg-doesnt-bridge-to-iterator_traitsdifference_type) | `std::next(it, 3)` (or `std::next(it, n)` with `n: long`) reports "call target unresolved" — the int literal / explicit `long` arg doesn't bridge to `iterator_traits<InputIt>::difference_type` (= `ptrdiff_t`). Default `std::next(it)` (using the default value) works. Same shape for `std::prev(it, n)`. Forces `advance`-based chains for multi-step shifts | medium |
 | [CB-56](#cb-56--stdbeginend-raw-array-overload-not-preferred) | `std::end(arr)` / `std::size(arr)` / `std::empty(arr)` where `arr` is `T[N]` mis-route to the `template<class C>` container overload (which tries `c.end()` / `c.size()`) instead of the `T (&)[N]` specialisation. Picker doesn't prefer the more-specific array-reference overload | low |
 | [CB-57](#cb-57--unsigned-shift-overflow-not-truncated-to-ts-bit-width) | ✅ ~~`0x10u << 28` for `unsigned int` yields `0x1_0000_0000` instead of `0`~~ — landed (tree-interp `BitShl` now masks to LHS bit-width when the LHS slot type is unsigned; var-decl and call slots pin the declared type so the mask sees the right width; integer-literal suffixes `u`/`l`/`ll` now thread from lexer through AST through deduce / IR so `0x80000000u` round-trips as `unsigned int` and `std::rotl(0x80000000u, 1)` deduces `T = unsigned int`) | medium |
-| [CB-58](#cb-58--static-const-member-defined-out-of-class-doesnt-resolve) | `struct X { static const X less; }; inline constexpr X X::less{-1};` — qualified `X::less` access fails ("member-access on non-class type" / "qualified-name: unresolved"). The out-of-class `inline constexpr` definition doesn't bind to the in-class declaration. Blocks `<compare>::strong_ordering::less` / `weak_ordering::less` / `partial_ordering::less` etc. — every 3-way-ordering category constant | high |
+| [CB-58](#cb-58--static-const-member-defined-out-of-class-doesnt-resolve) | ✅ ~~`struct X { static const X less; }; inline constexpr X X::less{-1};` — qualified `X::less` access fails ("member-access on non-class type" / "qualified-name: unresolved"). The out-of-class `inline constexpr` definition doesn't bind to the in-class declaration. Blocks `<compare>::strong_ordering::less` / `weak_ordering::less` / `partial_ordering::less` etc. — every 3-way-ordering category constant~~ — landed. Out-of-line `Type Cls::name{...}` now parses into a `VarDecl` (var-decl / init-list / expr-stmt rule extensions for QualifiedName declarators), `register_var_decl` re-points the in-class Declaration at the out-of-line VarDecl so the initializer is reachable, `lookup()` prefers the body-bearing class scope over the forward, and IR `collect_globals_inner` + `resolve_class_decl` follow the same forward-vs-body preference | high |
 | [CB-59](#cb-59--assign-from-static_castt-yields-zero) | ✅ ~~`a = static_cast<int&&>(b);` leaves `a == 0` instead of `a == 7`~~ — landed (tree-interp `Assign` and `VarDecl` now deref a Reference-typed rvalue payload when the destination slot isn't itself a reference; pre-fix the `bind_ref → AddrOf` IR shape was carrying a `Value*` payload that got copied verbatim into the primitive slot). `std::swap<T>` for primitives works | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
@@ -3079,6 +3079,8 @@ int main() {
 
 ## CB-58 — Static const member defined out-of-class doesn't resolve
 
+**Status: ✅ landed.** Minimal repro now passes:
+
 ```cpp
 struct X {
     int v;
@@ -3087,22 +3089,86 @@ struct X {
 inline constexpr X X::less{-1};
 
 int main() {
-    int x = X::less.v;   // ❌ "member-access on non-class type"
+    int x = X::less.v;   // returns 0 (was: "member-access on non-class type")
     return x == -1 ? 0 : 1;
 }
 ```
 
-The in-class `static const X less;` declaration and the out-of-class
-`inline constexpr X X::less{-1};` definition aren't being linked by
-qualified-name lookup. `X::less` is treated as if it were unresolved.
+Four converging fixes — the out-of-class definition wasn't even
+parsing into a `VarDecl` before:
 
-`<compare>` uses exactly this idiom for the category sentinels —
-`strong_ordering::less`, `weak_ordering::equivalent`,
-`partial_ordering::unordered`, etc. Blocks every test that reads
-these constants directly.
+- **Parser — accept QualifiedName as a var-decl declarator**
+  ([`src/parser/rules/var_decl.cpp`](../../src/parser/rules/var_decl.cpp)).
+  `accepts_second_kind` previously demanded `NameRef`; relaxed to
+  also allow `QualifiedName` in Root / NamespaceBody parents (the
+  only legal positions for `Type Cls::name` declarators). Without
+  this, the `inline constexpr X X::less{...}` shape stayed as
+  loose tokens at namespace scope.
+- **Parser — `init-list` rule sees a QualifiedName declarator**
+  ([`src/parser/rules/init_list.cpp`](../../src/parser/rules/init_list.cpp)).
+  The brace-init reclassification (`Block` → `InitList`) only
+  fired when `prev` was a bare `NameRef`. Extended to also accept
+  `QualifiedName`.
+- **Parser — `expr-stmt` defers to the pending out-of-line var-decl**
+  ([`src/parser/rules/expr_stmt.cpp`](../../src/parser/rules/expr_stmt.cpp)).
+  Inside a namespace body (initially shaped as a `Block` before
+  `namespace-decl` rewraps it), `expr-stmt` was grabbing the
+  `InitList ;` tail and producing `ExprStmt(InitList)` before
+  var-decl could fold the four slots. Added a guard: skip when
+  the preceding live sibling is a `QualifiedName` preceded by a
+  type-shape node — that's the pending var-decl's tail.
+- **Semantics — `register_var_decl` re-points the in-class Decl
+  at the out-of-line VarDecl**
+  ([`src/semantics/scope_builder.cpp`](../../src/semantics/scope_builder.cpp)).
+  Out-of-line definition no longer registers a new `Declaration`
+  in the namespace scope; instead, it looks up the in-class
+  `static const T name;` via qualified path, swaps its
+  `ast_node` to the out-of-line `VarDecl` so the initializer is
+  reachable from the in-class entry, and propagates `is_constexpr`
+  + `is_inline` (the standard semantics of `inline constexpr T
+  Cls::name{…};`). The wrapping `DeclModifierList`'s flag-hoist
+  pass walks the namespace's `by_name` looking for a Decl with
+  the wrapped `ast_node`, but our in-class Decl lives in the
+  CLASS scope — so we set the flags directly.
+- **Semantics — `lookup()` prefers the body-bearing class scope
+  over the forward**
+  ([`src/semantics/lookup.cpp`](../../src/semantics/lookup.cpp)).
+  Multi-component qualified lookups (`std::strong_ordering::less`)
+  hit the forward + body redeclaration split in two places: the
+  first-component scope pick (line 411-ff) and the intermediate-
+  step pick (line 461-ff). Both treated the forward's empty class
+  scope vs the body's non-empty class scope as ambiguous and
+  bailed. Both now prefer the non-empty (body-bearing) scope and
+  only flag ambiguity when neither resolves the empty-vs-non-
+  empty tiebreak.
+- **IR — `collect_globals_inner` handles QualifiedName declarators**
+  ([`src/ir/lower.cpp`](../../src/ir/lower.cpp)). For the out-of-
+  line shape the surrounding namespace scope can't find the Decl
+  by simple `name_n.text` — `name_n` is a `QualifiedName`. Walks
+  the qualified path and matches by `ast_node == &n` so the
+  in-class Decl (whose `ast_node` was re-pointed above) gets a
+  `GlobalVar` entry in the same map.
+- **IR — `resolve_class_decl` prefers the body-bearing class
+  Decl and falls back to a pinned `resolved_decl`**
+  ([`src/ir/lower.cpp`](../../src/ir/lower.cpp)). Same
+  forward + body asymmetry inside the IR: each find_direct
+  bucket returns both Decls and the first was the (member-less)
+  forward. Now picks the one with a `ClassBody` child, and
+  additionally trusts a NameRef's pre-pinned `resolved_decl`
+  when the unqualified name isn't reachable from the current
+  scope chain — including the case where the resolver pinned a
+  same-named ctor whose `owning_scope` is the class scope (step
+  one level out to recover the class type Decl).
 
-`static constexpr T name{...};` (in-class with initialiser) works;
-only the split declaration + out-of-class definition shape misses.
+Test pinned: the
+[`tests/std/compare/strong_ordering.in`](../../tests/std/compare/strong_ordering.in)
+/ `weak_ordering.in` / `partial_ordering.in` suite was the
+original motivating use case. Those tests are
+[std-test-runner-owned](../../tests/std/) and remain skipped at
+the time of this change while the parallel std session
+re-validates them; the compiler-side fixes above unblock them
+end-to-end on the minimal repro and pave the path for the suite
+to be unskipped once the std session runs.
 
 
 ## CB-59 — Assign from `static_cast<T&&>(...)` yields zero
@@ -3511,3 +3577,93 @@ picked up reliably for `a == b` calls; see
 [`tests/unit/tree_interp/binop_via_using_alias.in`](../../tests/unit/tree_interp/binop_via_using_alias.in)'s
 test cases for a probe. That's a separate `hidden_friends` wiring
 issue, not the alias-peel CB-70 covers.
+
+## CB-71 — Member compound-op / unary-op on `chrono::duration` corrupts struct slot
+
+```cpp
+#include <chrono>
+int main() {
+    std::chrono::seconds s(10);
+    ++s;                           // or s += other; or -s
+    return (int)s.count();         // ❌ "FieldAccess parent is not a struct value"
+}
+```
+
+After a member-defined compound op (`operator+=`, `operator++`,
+`operator-=`, `operator-()`, etc.) executes on a `duration` lvalue,
+the next access to `s.rep_` via `count()` reports the slot as
+non-struct. Free-function `operator+(a, b)` and `operator-(a, b)`
+(which return new values by value) work fine.
+
+The difference is that compound forms take `duration&` and return
+`*this` — likely the `*this`-return path leaves the slot in a
+reference-typed state the field-access can't peel.
+
+Blocks: `<chrono>` compound assignment, `<chrono>` unary minus/plus,
+likely any class that uses the same self-mutate-return-`*this`
+pattern.
+
+## CB-72 — Templated forwarding-ref ctor `__builtin_addressof(static_cast<T&>(u))` yields null
+
+```cpp
+template<class T>
+struct refwrap {
+    T* ptr_;
+    template<class U> refwrap(U&& u) : ptr_(__builtin_addressof(static_cast<T&>(u))) {}
+};
+
+int main() {
+    int x = 42;
+    refwrap<int> r(x);
+    return r.ptr_ == nullptr ? 1 : 0;   // ❌ returns 1
+}
+```
+
+CB-66 fixed the **non-templated** `H(Box& x) : container(&x)` ctor
+shape — that one was a parser bug. This is a different ctor shape:
+
+- ctor is a **member template** (`template<class U>`)
+- param type is a **forwarding ref** (`U&&`), not a plain `T&`
+- init expression chains **`__builtin_addressof(static_cast<T&>(u))`**
+
+Direct `B(Box& x) : container(&x)` works; this nested-init from a
+template U&& parameter leaves `ptr_` null. Likely the static_cast
+into `T&` doesn't reach the `__builtin_addressof` lowering when
+the binding is from a templated forwarding-ref slot.
+
+Blocks: `std::reference_wrapper`, `std::ref`, `std::cref` —
+canonical libstdc++/libc++ refwrap impl matches this exact shape.
+
+## CB-73 — `operator=` overload with template-dependent param type doesn't resolve
+
+```cpp
+#include <vector>
+template<class C>
+struct sink {
+    C* container;
+    using vt = typename C::value_type;
+    constexpr explicit sink(C& x) : container(&x) {}
+    constexpr sink& operator=(const vt& v) { container->push_back(v); return *this; }
+};
+
+int main() {
+    std::vector<int> v;
+    sink<std::vector<int>> s(v);
+    int ten = 10;
+    s = ten;                         // ❌ op= silently doesn't fire
+    return v.size() == 1 ? 0 : 1;    // returns 1 (size == 0)
+}
+```
+
+Picker doesn't bridge an `int` lvalue argument to a parameter of
+type `const typename C::value_type&` even when the `using vt = ...`
+alias is in scope. Same shape with concrete `const int& v` works.
+Same shape with named method (`push(...)` instead of `operator=`)
+also works — so the gap is in operator-dispatch + template-dependent
+param type combination.
+
+Blocks: `std::back_insert_iterator::operator=` (output iterator
+contract: `*it = v`), `std::front_insert_iterator`,
+`std::insert_iterator` — the entire output-iterator family.
+
+

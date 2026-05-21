@@ -1,0 +1,25 @@
+// CB-58 regression — out-of-class `inline constexpr T Cls::name{init};`
+// definition links to the in-class `static const T name;` declaration
+// and the qualified-name `Cls::name` is reachable as a global.
+//
+// Tests the full chain end-to-end: parser (var-decl with QualifiedName
+// declarator + InitList tail + DeclModifierList wrapping), scope-
+// builder (re-point in-class Decl's `ast_node` to the out-of-line
+// VarDecl), IR `collect_globals_inner` (register GlobalVar for the
+// QualifiedName declarator), `resolve_class_decl` (pick the body-
+// bearing ClassDecl over the forward, even though they share a name).
+
+struct X {
+    int v;
+    static const X less;
+    static const X greater;
+};
+
+inline constexpr X X::less{-1};
+inline constexpr X X::greater{1};
+
+int main() {
+    if (X::less.v != -1) return 1;
+    if (X::greater.v != 1) return 2;
+    return 0;
+}

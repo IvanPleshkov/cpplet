@@ -5242,51 +5242,51 @@
                       (MemberAccess .
                         (NameRef v)
                         (NameRef is_ordered))))))))))
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef partial_ordering)
-      (QualifiedName
-        (NameRef partial_ordering)
-        (NameRef less))
-      (Block
-        (UnaryOp -
-          (IntegerLit 1))
-        (TokenPunct ,)
-        (BoolLit true))
-      (TokenPunct ;)
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef partial_ordering)
-      (QualifiedName
-        (NameRef partial_ordering)
-        (NameRef equivalent))
-      (Block
-        (IntegerLit 0)
-        (TokenPunct ,)
-        (BoolLit true))
-      (TokenPunct ;)
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef partial_ordering)
-      (QualifiedName
-        (NameRef partial_ordering)
-        (NameRef greater))
-      (Block
-        (IntegerLit 1)
-        (TokenPunct ,)
-        (BoolLit true))
-      (TokenPunct ;)
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef partial_ordering)
-      (QualifiedName
-        (NameRef partial_ordering)
-        (NameRef unordered))
-      (Block
-        (IntegerLit 0)
-        (TokenPunct ,)
-        (BoolLit false))
-      (TokenPunct ;)
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef partial_ordering)
+          (QualifiedName
+            (NameRef partial_ordering)
+            (NameRef less))
+          (InitList
+            (UnaryOp -
+              (IntegerLit 1))
+            (BoolLit true))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef partial_ordering)
+          (QualifiedName
+            (NameRef partial_ordering)
+            (NameRef equivalent))
+          (InitList
+            (IntegerLit 0)
+            (BoolLit true))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef partial_ordering)
+          (QualifiedName
+            (NameRef partial_ordering)
+            (NameRef greater))
+          (InitList
+            (IntegerLit 1)
+            (BoolLit true))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef partial_ordering)
+          (QualifiedName
+            (NameRef partial_ordering)
+            (NameRef unordered))
+          (InitList
+            (IntegerLit 0)
+            (BoolLit false))))
       (ClassDecl class
         (NameRef weak_ordering)
         (ClassBody class
@@ -5557,34 +5557,37 @@
                           (MemberAccess .
                             (NameRef v)
                             (NameRef value))))))))))))
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef weak_ordering)
-      (QualifiedName
-        (NameRef weak_ordering)
-        (NameRef less))
-      (Block
-        (UnaryOp -
-          (IntegerLit 1)))
-      (TokenPunct ;)
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef weak_ordering)
-      (QualifiedName
-        (NameRef weak_ordering)
-        (NameRef equivalent))
-      (Block
-        (IntegerLit 0))
-      (TokenPunct ;)
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef weak_ordering)
-      (QualifiedName
-        (NameRef weak_ordering)
-        (NameRef greater))
-      (Block
-        (IntegerLit 1))
-      (TokenPunct ;)
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef weak_ordering)
+          (QualifiedName
+            (NameRef weak_ordering)
+            (NameRef less))
+          (InitList
+            (UnaryOp -
+              (IntegerLit 1)))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef weak_ordering)
+          (QualifiedName
+            (NameRef weak_ordering)
+            (NameRef equivalent))
+          (InitList
+            (IntegerLit 0))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef weak_ordering)
+          (QualifiedName
+            (NameRef weak_ordering)
+            (NameRef greater))
+          (InitList
+            (IntegerLit 1))))
       (ClassDecl class
         (NameRef strong_ordering)
         (ClassBody class
@@ -5870,43 +5873,47 @@
                           (MemberAccess .
                             (NameRef v)
                             (NameRef value))))))))))))
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef strong_ordering)
-      (QualifiedName
-        (NameRef strong_ordering)
-        (NameRef less))
-      (Block
-        (UnaryOp -
-          (IntegerLit 1)))
-      (TokenPunct ;)
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef strong_ordering)
-      (QualifiedName
-        (NameRef strong_ordering)
-        (NameRef equal))
-      (Block
-        (IntegerLit 0))
-      (TokenPunct ;)
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef strong_ordering)
-      (QualifiedName
-        (NameRef strong_ordering)
-        (NameRef equivalent))
-      (Block
-        (IntegerLit 0))
-      (TokenPunct ;)
-      (TokenKw inline)
-      (TokenKw constexpr)
-      (NameRef strong_ordering)
-      (QualifiedName
-        (NameRef strong_ordering)
-        (NameRef greater))
-      (Block
-        (IntegerLit 1))
-      (TokenPunct ;)
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef strong_ordering)
+          (QualifiedName
+            (NameRef strong_ordering)
+            (NameRef less))
+          (InitList
+            (UnaryOp -
+              (IntegerLit 1)))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef strong_ordering)
+          (QualifiedName
+            (NameRef strong_ordering)
+            (NameRef equal))
+          (InitList
+            (IntegerLit 0))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef strong_ordering)
+          (QualifiedName
+            (NameRef strong_ordering)
+            (NameRef equivalent))
+          (InitList
+            (IntegerLit 0))))
+      (DeclModifierList
+        (TokenKw inline)
+        (TokenKw constexpr)
+        (VarDecl
+          (NameRef strong_ordering)
+          (QualifiedName
+            (NameRef strong_ordering)
+            (NameRef greater))
+          (InitList
+            (IntegerLit 1))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef

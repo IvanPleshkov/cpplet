@@ -1,0 +1,27 @@
+// `std::exception` base class with virtual `what()`. `bad_exception` /
+// `nested_exception` derive from it.
+
+#include <exception>
+#include <cstring>
+
+struct MyError : std::exception {
+    const char* what() const noexcept override { return "my-error"; }
+};
+
+int main() {
+    std::exception base;
+    const char* w = base.what();
+    if (w == nullptr) return 1;
+    if (std::strcmp(w, "exception") != 0) return 2;
+
+    std::bad_exception be;
+    if (std::strcmp(be.what(), "bad_exception") != 0) return 3;
+
+    MyError me;
+    if (std::strcmp(me.what(), "my-error") != 0) return 4;
+
+    // Polymorphic dispatch.
+    std::exception* poly = &me;
+    if (std::strcmp(poly->what(), "my-error") != 0) return 5;
+    return 0;
+}

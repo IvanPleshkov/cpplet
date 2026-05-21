@@ -1,0 +1,26 @@
+// `<stdexcept>` exception hierarchy. Ctor from `const char*` round-trips
+// through what(). (Mixed-class state-leak observed when interleaving
+// what() calls with new ctors of sibling classes — same CB-64 family.)
+
+#include <stdexcept>
+#include <cstring>
+
+int main() {
+    std::logic_error le("bad logic");
+    if (std::strcmp(le.what(), "bad logic") != 0) return 1;
+
+    std::runtime_error re("runtime fail");
+    if (std::strcmp(re.what(), "runtime fail") != 0) return 2;
+
+    // Polymorphic dispatch to base.
+    std::exception* base = &le;
+    if (std::strcmp(base->what(), "bad logic") != 0) return 3;
+
+    std::exception* base2 = &re;
+    if (std::strcmp(base2->what(), "runtime fail") != 0) return 4;
+
+    // logic_error is a subclass of exception.
+    std::logic_error* lp = &le;
+    if (std::strcmp(lp->what(), "bad logic") != 0) return 5;
+    return 0;
+}

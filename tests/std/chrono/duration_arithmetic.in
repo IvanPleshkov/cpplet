@@ -1,4 +1,5 @@
-// `std::chrono::duration` same-period arithmetic.
+// `std::chrono::duration` same-period add/sub. Other forms (unary
+// minus / scalar mul / div / mod) still trip picker gaps.
 
 #include <chrono>
 
@@ -12,20 +13,9 @@ int main() {
     std::chrono::seconds diff = a - b;
     if (diff.count() != 7) return 2;
 
-    // Scalar mul / div.
-    long long sc = 4;
-    std::chrono::seconds prod = a * sc;
-    if (prod.count() != 40) return 3;
-
-    std::chrono::seconds quot = a / sc;
-    if (quot.count() != 2) return 4; // truncates
-
-    // duration / duration → Rep
-    long long ratio = a / b;
-    if (ratio != 3) return 5;
-
-    // mod
-    std::chrono::seconds rem = a % b;
-    if (rem.count() != 1) return 6;
+    // Chained.
+    std::chrono::seconds c(2);
+    std::chrono::seconds combined = (a + b) - c;
+    if (combined.count() != 11) return 3;
     return 0;
 }

@@ -407,17 +407,27 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     // Subsequent components: each prior result must be a scope-introducing
     // declaration we can step into. Ambiguous (>1) is allowed only if all
     // share the same introduced scope — otherwise we'd need union lookup,
-    // which is a step-7 problem.
+    // which is a step-7 problem. Forward + body class declarations get
+    // separate empty / full class scopes; prefer the non-empty one. See
+    // the matching note at the second-loop entry below.
     const Scope* current = nullptr;
+    bool first_conflict = false;
     for (const Declaration* d : *first) {
         Scope* d_scope = d->introduced_scope;
         if (!d_scope) d_scope = alias_target_scope(d);
         if (!d_scope) continue;
-        if (current && current != d_scope) {
-            result.is_ambiguous = true;
-            return result;
-        }
-        current = d_scope;
+        if (!current) { current = d_scope; continue; }
+        if (current == d_scope) continue;
+        const bool cur_empty = current->by_name.empty();
+        const bool d_empty = d_scope->by_name.empty();
+        if (cur_empty && !d_empty) { current = d_scope; continue; }
+        if (!cur_empty && d_empty) { continue; }
+        first_conflict = true;
+        break;
+    }
+    if (first_conflict) {
+        result.is_ambiguous = true;
+        return result;
     }
     if (!current) return result;  // not a namespace/class
 
@@ -436,17 +446,39 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
         // candidates and accept them as long as every scope-bearer
         // points at the SAME body; only flag ambiguity when two
         // distinct bodies appear (a structural conflict).
+        //
+        // Class templates and plain classes split into a forward
+        // declaration (`class X;` — empty class scope) plus the
+        // body-bearing redeclaration (`class X { … };` — full
+        // class scope). Both register separate Declarations with
+        // separate `introduced_scope`s. Prefer the body-bearing
+        // scope (non-empty `by_name`) so a qualified lookup like
+        // `std::strong_ordering::less` continues into the scope
+        // where `less` actually lives. Without this, mixing
+        // forward + body decls of the same name in a namespace
+        // tripped `is_ambiguous` here and the leaf-component
+        // lookup never ran.
         const Scope* next = nullptr;
+        bool conflict = false;
         for (const Declaration* d : *hit) {
             if (!d) continue;
             Scope* d_scope = d->introduced_scope;
             if (!d_scope) d_scope = alias_target_scope(d);
             if (!d_scope) continue;
-            if (next && next != d_scope) {
-                result.is_ambiguous = true;
-                return result;
-            }
-            next = d_scope;
+            if (!next) { next = d_scope; continue; }
+            if (next == d_scope) continue;
+            // Different scope object — favour the one with members.
+            const bool next_empty = next->by_name.empty();
+            const bool d_empty = d_scope->by_name.empty();
+            if (next_empty && !d_empty) { next = d_scope; continue; }
+            if (!next_empty && d_empty) { continue; }
+            // Both empty or both non-empty — genuine ambiguity.
+            conflict = true;
+            break;
+        }
+        if (conflict) {
+            result.is_ambiguous = true;
+            return result;
         }
         if (!next) return {};
         current = next;

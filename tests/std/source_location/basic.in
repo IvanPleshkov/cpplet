@@ -1,0 +1,15 @@
+// `std::source_location`: default-constructed state. `current()` is
+// `consteval` and tree-interp's evaluator can't fold its builtin chain
+// yet (line 0 / nullptr file / nullptr function on default).
+
+#include <source_location>
+
+int main() {
+    std::source_location loc;
+    if (loc.line() != 0) return 1;
+    if (loc.column() != 0) return 2;
+    // file_name() / function_name() on default is implementation-defined,
+    // but `line() == 0` is the contractually-required default per
+    // [support.srcloc.cons]/3.
+    return 0;
+}

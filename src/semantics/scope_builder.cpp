@@ -546,9 +546,69 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
 }
 
 // VarDecl children = (Type, Name) or (Type, Name, Init).
+//
+// Out-of-line static-member definition path: when `Name` is a
+// `QualifiedName` (`X::less` for `inline constexpr X X::less{-1};`
+// at namespace scope), this VarDecl is the *definition* of a
+// previously-declared in-class static data member. We don't add a
+// new Declaration to `parent`; instead we look up the in-class
+// Declaration via the qualified path and re-point its `ast_node`
+// at the out-of-line VarDecl so downstream IR lowering reads the
+// initializer from here. The in-class side carried only the
+// `static const T name;` forward declaration with no init.
 void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent) {
     if (vd.children.size() < 2) return;
-    const std::string_view nm = name_of(*vd.children[1], st);
+    const Node& name_slot = *vd.children[1];
+    if (name_slot.kind == NodeKind::QualifiedName) {
+        // Build the lookup path from the QualifiedName parts. Skip
+        // the body walk: an out-of-line static-member init isn't a
+        // scope-introducing form for the surrounding namespace.
+        std::vector<std::string_view> path;
+        for (const auto& c : name_slot.children) {
+            if (!c || c->kind != NodeKind::NameRef) return;
+            path.push_back(c->text);
+        }
+        if (path.size() < 2) return;
+        LookupRequest req;
+        req.path = std::move(path);
+        req.from_scope = parent;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.found_any() || res.is_ambiguous) return;
+        Declaration* in_class = nullptr;
+        for (const Declaration* d : res.candidates) {
+            if (d && d->kind == DeclKind::Variable) {
+                in_class = const_cast<Declaration*>(d);
+                break;
+            }
+        }
+        if (!in_class) return;
+        // Re-point the in-class Declaration at the out-of-line VarDecl
+        // so the initializer is reachable from the in-class entry.
+        // The IR lowerer reads `Declaration::ast_node->children[2]`
+        // to find the init; before this, the in-class ast_node was
+        // a no-init `static const T name;` shape.
+        in_class->ast_node = &vd;
+        // Mark the in-class Decl as `is_constexpr` / `is_inline` —
+        // the surrounding `DeclModifierList(inline, constexpr, …)`
+        // wrapper's flag-hoisting pass walks the OUT-OF-LINE parent
+        // scope's `by_name` looking for a Decl whose `ast_node` is
+        // the wrapped VarDecl, but our in-class Decl lives in the
+        // CLASS scope and isn't visible to that walk. Apply the
+        // common `inline constexpr T Cls::name{…};` flags directly
+        // — these are the standard semantics for an out-of-line
+        // static-member definition with `inline constexpr`. The
+        // less common forms (out-of-line non-constexpr definitions)
+        // remain a future enhancement.
+        in_class->is_constexpr = true;
+        in_class->is_inline = true;
+        // Walk the init for scope-introducing forms inside it.
+        if (vd.children.size() >= 3) {
+            visit(st, *vd.children[2], parent);
+        }
+        return;
+    }
+    const std::string_view nm = name_of(name_slot, st);
     if (nm.empty()) return;
 
     Declaration* decl = st.make_declaration(nm, DeclKind::Variable,

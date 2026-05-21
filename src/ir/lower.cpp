@@ -1169,18 +1169,49 @@ private:
             case NodeKind::VarDecl: {
                 if (n.children.size() < 2 || !n.children[1]) return;
                 const Node& name_n = *n.children[1];
-                if (name_n.kind != NodeKind::NameRef) return;
-                // Find the Declaration registered against this VarDecl
-                // in the parent scope's `by_name`. scope_builder
-                // pinned it there at registration time.
+                // Find the Declaration registered against this VarDecl.
+                // For an out-of-line static-member definition the
+                // declarator is a QualifiedName (`X::less`) — the
+                // Declaration lives in the class scope, not in
+                // `parent_scope`. `register_var_decl` re-pointed the
+                // in-class Decl's `ast_node` to this out-of-line
+                // VarDecl, so the lookup-by-ast_node check still
+                // matches; we just need to walk the qualified path
+                // to reach the right scope.
                 Declaration* d = nullptr;
-                if (parent_scope) {
+                if (name_n.kind == NodeKind::NameRef && parent_scope) {
                     if (auto it = parent_scope->by_name.find(name_n.text);
                         it != parent_scope->by_name.end()) {
                         for (Declaration* cand : it->second) {
                             if (cand && cand->ast_node == &n) {
                                 d = cand;
                                 break;
+                            }
+                        }
+                    }
+                } else if (name_n.kind == NodeKind::QualifiedName
+                           && parent_scope) {
+                    std::vector<std::string_view> path;
+                    bool ok = true;
+                    for (const auto& c : name_n.children) {
+                        if (!c || c->kind != NodeKind::NameRef) {
+                            ok = false; break;
+                        }
+                        path.push_back(c->text);
+                    }
+                    if (ok && path.size() >= 2) {
+                        LookupRequest req;
+                        req.path = std::move(path);
+                        req.from_scope = parent_scope;
+                        req.kind = LookupKind::Ordinary;
+                        LookupResult res = lookup(st_, req);
+                        if (res.found_any() && !res.is_ambiguous) {
+                            for (const Declaration* cand : res.candidates) {
+                                if (cand && cand->kind == DeclKind::Variable
+                                    && cand->ast_node == &n) {
+                                    d = const_cast<Declaration*>(cand);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -3123,20 +3154,103 @@ private:
         // without registering a second Declaration in class_scope
         // (which would re-enter the template instantiator for self-
         // referential template bodies and never terminate).
+        //
+        // Forward + body redeclaration handling: when a class is
+        // first forward-declared (`class S;`) and later defined
+        // (`class S { … };`) in the same scope, both create
+        // separate Declarations sharing the same name. Pick the
+        // body-bearing one so downstream `Class::fields` /
+        // `find_method` walks see the full member set. Without
+        // this, friend bodies referencing class fields (`a.v` on
+        // an `S` operand) fail field lookup when the forward Decl
+        // (empty class scope) wins the find_direct bucket race.
+        auto has_class_body = [](const Declaration* d) -> bool {
+            if (!d || !d->ast_node) return false;
+            if (d->ast_node->kind != NodeKind::ClassDecl) return false;
+            for (const auto& c : d->ast_node->children) {
+                if (c && c->kind == NodeKind::ClassBody) return true;
+            }
+            return false;
+        };
+        auto pick_best_class = [&](const std::vector<Declaration*>& hits)
+                                  -> const Declaration* {
+            const Declaration* fallback = nullptr;
+            for (const Declaration* d : hits) {
+                if (d->kind != DeclKind::Type
+                    || !d->ast_node
+                    || d->ast_node->kind != NodeKind::ClassDecl) continue;
+                if (has_class_body(d)) return d;
+                if (!fallback) fallback = d;
+            }
+            return fallback;
+        };
         if (name.kind == NodeKind::NameRef) {
             const std::string_view nm = name.text;
             for (const Scope* s = current_scope_ ? current_scope_ : &st_.root();
                  s; s = s->parent) {
                 const auto* hit = s->find_direct(nm);
                 if (!hit) continue;
-                for (const Declaration* d : *hit) {
-                    if (d->kind == DeclKind::Type
-                        && d->ast_node
-                        && d->ast_node->kind == NodeKind::ClassDecl) {
-                        return d;
+                if (const Declaration* d = pick_best_class(*hit)) return d;
+                // Non-type hit at this scope — keep walking upward.
+            }
+            // Scope-chain fallback when the name isn't reachable from
+            // the current scope (e.g. `std::strong_ordering` NameRef
+            // appearing as the deduced type of a local in `main`,
+            // where unqualified `strong_ordering` doesn't resolve).
+            // The resolver pinned `resolved_decl` at phase-1 lookup
+            // through the original qualified-name expression — trust
+            // it. Two flavours:
+            //   * pinned at the class Type Decl → use as-is, but
+            //     prefer the body-bearing sibling if forward.
+            //   * pinned at a ctor Function whose `owning_scope` is
+            //     a Class (the in-class ctor declaration). The
+            //     resolver sometimes lands on a same-named ctor
+            //     when both the class type and its ctor share the
+            //     identifier. Step out to the owning class scope's
+            //     owning_decl which IS the class Type Decl.
+            if (name.resolved_decl
+                && name.resolved_decl->ast_node) {
+                const Declaration* d = name.resolved_decl;
+                if (d->kind == DeclKind::Function
+                    && d->owning_scope
+                    && d->owning_scope->kind == ScopeKind::Class
+                    && d->owning_scope->owning_decl) {
+                    const Declaration* owner =
+                        d->owning_scope->owning_decl;
+                    if (owner->kind == DeclKind::Type
+                        && owner->ast_node
+                        && owner->ast_node->kind
+                            == NodeKind::ClassDecl) {
+                        if (has_class_body(owner)) return owner;
+                        if (owner->owning_scope) {
+                            const auto* hit =
+                                owner->owning_scope->find_direct(
+                                    name.text);
+                            if (hit) {
+                                if (const Declaration* better =
+                                        pick_best_class(*hit)) {
+                                    return better;
+                                }
+                            }
+                        }
+                        return owner;
                     }
                 }
-                // Non-type hit at this scope — keep walking upward.
+                if (d->kind == DeclKind::Type
+                    && d->ast_node->kind == NodeKind::ClassDecl) {
+                    if (has_class_body(d)) return d;
+                    if (d->owning_scope) {
+                        const auto* hit =
+                            d->owning_scope->find_direct(name.text);
+                        if (hit) {
+                            if (const Declaration* better =
+                                    pick_best_class(*hit)) {
+                                return better;
+                            }
+                        }
+                    }
+                    return d;
+                }
             }
             return nullptr;
         }
@@ -3155,14 +3269,12 @@ private:
         req.kind = LookupKind::Ordinary;
         LookupResult res = lookup(st_, req);
         if (!res.found_any() || res.is_ambiguous) return nullptr;
+        std::vector<Declaration*> hits;
+        hits.reserve(res.candidates.size());
         for (const Declaration* d : res.candidates) {
-            if (d->kind == DeclKind::Type
-                && d->ast_node
-                && d->ast_node->kind == NodeKind::ClassDecl) {
-                return d;
-            }
+            hits.push_back(const_cast<Declaration*>(d));
         }
-        return nullptr;
+        return pick_best_class(hits);
     }
 
     // =========================================================================

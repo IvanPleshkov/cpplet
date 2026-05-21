@@ -98,6 +98,28 @@ public:
                 break;
             }
         }
+        // Pending out-of-line static-member definition:
+        // `Type Cls::name InitList ;` is a var-decl whose third slot
+        // is an InitList. Inside a namespace body (still in Block
+        // shape before namespace-decl converts it) expr-stmt would
+        // otherwise grab the `InitList ;` first and leave the
+        // var-decl rule with `Type Cls::name ExprStmt(InitList)` —
+        // not a recognised shape. Defer when the preceding live
+        // sibling is a QualifiedName preceded by a type-shape node.
+        if (e->kind == NodeKind::InitList && i > 0) {
+            const Node* prev = nullptr;
+            for (std::size_t j = i; j-- > 0; ) {
+                if (p.children[j]) { prev = p.children[j].get(); break; }
+            }
+            if (prev && prev->kind == NodeKind::QualifiedName) {
+                // Walk one more live sibling back to confirm a type.
+                for (std::size_t j = i; j-- > 0; ) {
+                    if (!p.children[j] || p.children[j].get() == prev) continue;
+                    if (is_type_kind(p.children[j]->kind)) return {};
+                    break;
+                }
+            }
+        }
         // Pending C-style cast: `(int)<Expr> ;` — the preceding live
         // sibling is a ParenGroup with a pure builtin-type spec, so
         // `cast-builtin` is still about to claim `<Expr>` as the

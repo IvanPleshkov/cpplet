@@ -1,0 +1,31 @@
+// `std::chrono::duration<Rep, Period>::count()` returns the underlying
+// representation. Test across all the standard typedefs.
+
+#include <chrono>
+
+int main() {
+    // Various periods, all backed by int64.
+    std::chrono::nanoseconds  ns(7);
+    std::chrono::microseconds us(13);
+    std::chrono::milliseconds ms(500);
+    std::chrono::seconds      s(42);
+    std::chrono::minutes      m(3);
+    std::chrono::hours        h(2);
+
+    if (ns.count() != 7) return 1;
+    if (us.count() != 13) return 2;
+    if (ms.count() != 500) return 3;
+    if (s.count() != 42) return 4;
+    if (m.count() != 3) return 5;
+    if (h.count() != 2) return 6;
+
+    // Custom-Rep durations: float-backed.
+    using float_seconds = std::chrono::duration<double>;
+    float_seconds fs(1.5);
+    if (fs.count() != 1.5) return 7;
+
+    // Negative reps.
+    std::chrono::seconds neg(-100);
+    if (neg.count() != -100) return 8;
+    return 0;
+}

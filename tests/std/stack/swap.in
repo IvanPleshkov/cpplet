@@ -1,0 +1,22 @@
+// `std::stack<T, Container>::swap` exchanges underlying containers.
+
+#include <stack>
+#include <vector>
+
+int main() {
+    std::stack<int, std::vector<int>> a;
+    a.push(1);
+    a.push(2);
+
+    std::stack<int, std::vector<int>> b;
+    b.push(10);
+    b.push(20);
+    b.push(30);
+
+    a.swap(b);
+    if (a.size() != 3) return 1;
+    if (a.top() != 30) return 2;
+    if (b.size() != 2) return 3;
+    if (b.top() != 2) return 4;
+    return 0;
+}

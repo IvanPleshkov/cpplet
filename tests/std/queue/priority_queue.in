@@ -1,0 +1,41 @@
+// `std::priority_queue<T>` max-heap by default (uses std::less).
+// Backed by std::vector + heap algorithms.
+
+#include <queue>
+
+int main() {
+    std::priority_queue<int> pq;
+    if (!pq.empty()) return 1;
+    if (pq.size() != 0) return 2;
+
+    pq.push(3);
+    pq.push(1);
+    pq.push(4);
+    pq.push(1);
+    pq.push(5);
+    pq.push(9);
+    pq.push(2);
+
+    if (pq.size() != 7) return 3;
+    // Max-heap → top is the largest.
+    if (pq.top() != 9) return 4;
+
+    pq.pop();
+    if (pq.top() != 5) return 5;
+    if (pq.size() != 6) return 6;
+
+    pq.pop();
+    if (pq.top() != 4) return 7;
+
+    // Pop the rest in descending order.
+    int prev = pq.top();
+    pq.pop();
+    while (!pq.empty()) {
+        int v = pq.top();
+        if (v > prev) return 8;
+        prev = v;
+        pq.pop();
+    }
+    if (pq.size() != 0) return 9;
+    return 0;
+}

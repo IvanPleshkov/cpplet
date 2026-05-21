@@ -1,1 +1,1 @@
-CB-48 — depends on `s.count()` working. See plan/std/compiler-blockers.md#cb-48.
+CB-71 — `s += other` / `++s` etc. on `chrono::duration` corrupt the struct slot (subsequent `count()` hits "FieldAccess parent is not a struct value"). Add/sub via free operator+/- works. See plan/std/compiler-blockers.md#cb-71.

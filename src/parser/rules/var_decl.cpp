@@ -11,8 +11,15 @@ class VarDeclRule : public Rule {
 public:
     std::string_view name() const override { return "var-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
-    // Position +1 must be the declarator NameRef — narrow on second.
-    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
+    // Position +1 carries the declarator. Accept NameRef (the
+    // common case) and QualifiedName (out-of-class static-member
+    // definition — `inline constexpr X X::less{-1};` at namespace
+    // scope; the QualifiedName variant is gated by parent-kind
+    // below to Root / NamespaceBody, where class-qualified
+    // declarators are legal).
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+    }
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
@@ -28,7 +35,15 @@ public:
         const Node* n = peek(p, i, 1);
         const Node* third = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
-        if (!n || n->kind != NodeKind::NameRef) return {};
+        if (!n) return {};
+        // Out-of-class declarator (`Type Cls::name`) only makes
+        // sense at namespace / file scope. ClassBody fields and
+        // function-body locals never carry one.
+        const bool is_qualified_decl = (n->kind == NodeKind::QualifiedName);
+        if (n->kind != NodeKind::NameRef && !is_qualified_decl) return {};
+        if (is_qualified_decl
+            && p.kind != NodeKind::Root
+            && p.kind != NodeKind::NamespaceBody) return {};
         if (!third) return {};
 
         // No-init form: `Type Name ;`

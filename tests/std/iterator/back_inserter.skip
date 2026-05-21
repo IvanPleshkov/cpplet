@@ -1,1 +1,1 @@
-CB-66 — `back_insert_iterator(Container& x) : container(&x) {}` member init isn't binding `container` from `&x`; subsequent `*it = v` derefs null. See plan/std/compiler-blockers.md#cb-66.
+CB-73 — `back_insert_iterator::operator=(const typename C::value_type&)` doesn't fire for `int` arg. CB-66 (ctor-init bind) is landed; new blocker is operator= overload with template-dependent param type. See plan/std/compiler-blockers.md#cb-73.

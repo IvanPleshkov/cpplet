@@ -1,1 +1,0 @@
-CB-47 — Multi-element brace-init of `std::initializer_list<T>` not synthesised. See plan/std/compiler-blockers.md#cb-47.

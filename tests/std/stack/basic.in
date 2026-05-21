@@ -1,0 +1,31 @@
+// `std::stack<T, Container>` LIFO adapter. Default container is `deque`
+// which isn't yet impl'd; explicit `vector` selects a working backend.
+
+#include <stack>
+#include <vector>
+
+int main() {
+    std::stack<int, std::vector<int>> s;
+    if (!s.empty()) return 1;
+    if (s.size() != 0) return 2;
+
+    s.push(10);
+    s.push(20);
+    s.push(30);
+    if (s.empty()) return 3;
+    if (s.size() != 3) return 4;
+    if (s.top() != 30) return 5;
+
+    s.pop();
+    if (s.size() != 2) return 6;
+    if (s.top() != 20) return 7;
+
+    // Mutate via top().
+    s.top() = 99;
+    if (s.top() != 99) return 8;
+
+    s.pop();
+    s.pop();
+    if (!s.empty()) return 9;
+    return 0;
+}

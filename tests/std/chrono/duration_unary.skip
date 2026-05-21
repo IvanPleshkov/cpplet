@@ -1,1 +1,2 @@
-CB-48 — depends on `s.count()` working. See plan/std/compiler-blockers.md#cb-48.
+CB-71 — unary `-` / `+` on `chrono::duration` trips "FieldAccess parent is not a struct value". Same struct-slot-corruption family as duration_compound. See plan/std/compiler-blockers.md#cb-71.
+
