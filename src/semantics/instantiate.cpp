@@ -183,6 +183,30 @@ void collect_templates(const Node& n,
     for (const auto& c : n.children) collect_templates(*c, out);
 }
 
+// Collect alias-template declarations keyed by the alias name.
+// Used by `scan_for_requests` to expand `bool_constant<false>` ->
+// `integral_constant<bool, false>` so the underlying class instance
+// gets queued for materialisation. Without this, alias chains that
+// land on a class template (`true_type` / `false_type` /
+// `unwrap_reference_t<…>`) end up with the class instance
+// missing from the registry and lower-time member lookups
+// (`false_type::value`) fail with "qualified-name: unresolved".
+void collect_alias_templates(const Node& n,
+                              std::unordered_map<std::string_view, const Node*>& out) {
+    if (n.kind == NodeKind::TemplateDecl && n.children.size() >= 2) {
+        const Node* wrapped_p = template_wrapped_decl(n);
+        if (wrapped_p && wrapped_p->kind == NodeKind::UsingAliasDecl
+            && !wrapped_p->children.empty()
+            && wrapped_p->children[0]->kind == NodeKind::NameRef) {
+            std::string_view nm = wrapped_p->children[0]->text;
+            if (!nm.empty() && out.find(nm) == out.end()) {
+                out[nm] = &n;
+            }
+        }
+    }
+    for (const auto& c : n.children) collect_alias_templates(*c, out);
+}
+
 bool build_mapping(const Node& template_decl, const Node& template_id,
                     SubstitutionMap& out, SubstitutionPackMap& out_packs) {
     if (template_decl.children.size() < 2) return false;
@@ -343,7 +367,9 @@ struct Request {
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
-                       std::deque<Request>& queue) {
+                       std::deque<Request>& queue,
+                       const std::unordered_map<std::string_view, const Node*>* alias_templates = nullptr,
+                       std::vector<NodePtr>* expanded_storage = nullptr) {
     if (n.kind == NodeKind::TemplateId && n.children.size() >= 2) {
         const std::string_view nm = template_name_of(n);
         auto it = templates.find(nm);
@@ -367,10 +393,55 @@ void scan_for_requests(const Node& n,
             if (ok) {
                 queue.push_back(Request{it->second, &n, nullptr, depth});
             }
+        } else if (alias_templates) {
+            // Alias-template expansion. `bool_constant<false>` is
+            // `using bool_constant = integral_constant<bool, B>;` —
+            // not in `templates` (which only holds class / func
+            // templates). Substitute the alias body with the
+            // TemplateId's args bound to the alias's params and
+            // re-scan the result so the underlying class instance
+            // (`integral_constant<bool, false>`) lands in the
+            // queue. Restricted to bodies whose top-level shape is a
+            // bare class TemplateId — bodies shaped like
+            // `typename X<T>::type` (QualifiedName-headed) are
+            // skipped to avoid materialising identity-stub member
+            // chains that would reintroduce ref/cv types into
+            // pair / make_pair / decay paths.
+            auto ait = alias_templates->find(nm);
+            if (ait != alias_templates->end()
+                && !has_dependent(*n.children[1])) {
+                const Node& tdecl = *ait->second;
+                if (tdecl.children.size() >= 2) {
+                    const Node* wrapped =
+                        template_wrapped_decl(tdecl);
+                    if (wrapped
+                        && wrapped->kind == NodeKind::UsingAliasDecl
+                        && wrapped->children.size() >= 2
+                        && wrapped->children[1]
+                        && wrapped->children[1]->kind == NodeKind::TemplateId) {
+                        const Node& body = *wrapped->children[1];
+                        SubstitutionMap mapping;
+                        SubstitutionPackMap pack_map;
+                        if (build_mapping(tdecl, n, mapping, pack_map)) {
+                            SubstitutionResult sub =
+                                substitute(body, mapping, pack_map);
+                            if (sub.ok && sub.tree && expanded_storage) {
+                                const Node* expanded = sub.tree.get();
+                                expanded_storage->push_back(std::move(sub.tree));
+                                scan_for_requests(*expanded, templates,
+                                                   depth, queue,
+                                                   alias_templates,
+                                                   expanded_storage);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     for (const auto& c : n.children) {
-        scan_for_requests(*c, templates, depth, queue);
+        scan_for_requests(*c, templates, depth, queue,
+                           alias_templates, expanded_storage);
     }
 }
 
@@ -1587,6 +1658,13 @@ int instantiate_all(SymbolTable& st,
                     int max_depth) {
     std::unordered_map<std::string_view, const Node*> templates;
     collect_templates(root, templates);
+    std::unordered_map<std::string_view, const Node*> alias_templates;
+    collect_alias_templates(root, alias_templates);
+    // Storage for substituted alias-template bodies — keeps the
+    // synthesised nodes alive across the whole instantiate_all
+    // walk. Local `NodePtr`s would dangle after each
+    // scan_for_requests call returned.
+    std::vector<NodePtr> alias_expanded_storage;
 
     std::deque<Request> queue;
     // Only explicit-TemplateId requests are pre-materialised here.
@@ -1595,7 +1673,8 @@ int instantiate_all(SymbolTable& st,
     // ordering tie-breaks across overloaded function templates work
     // uniformly (an earlier batch-pass version pre-picked one template
     // by name and hid the rest from the picker).
-    scan_for_requests(root, templates, /*depth=*/1, queue);
+    scan_for_requests(root, templates, /*depth=*/1, queue,
+                       &alias_templates, &alias_expanded_storage);
 
     // Pick up instances created previously (e.g. by the C3 picker
     // through `instantiate_on_demand` during a prior
@@ -1613,7 +1692,8 @@ int instantiate_all(SymbolTable& st,
         }
         inst->scan_done = true;
         scan_for_requests(*inst->tree, templates,
-                          inst->depth + 1, queue);
+                          inst->depth + 1, queue,
+                          &alias_templates, &alias_expanded_storage);
     }
 
     int created = 0;
@@ -1649,7 +1729,8 @@ int instantiate_all(SymbolTable& st,
         // grow the worklist by a constant forever.
         if (inst->scan_done) continue;
         inst->scan_done = true;
-        scan_for_requests(*inst->tree, templates, req.depth + 1, queue);
+        scan_for_requests(*inst->tree, templates, req.depth + 1, queue,
+                          &alias_templates, &alias_expanded_storage);
     }
 
     return created;

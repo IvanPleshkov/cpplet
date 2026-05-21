@@ -1,0 +1,19 @@
+// `std::ratio<N, D>` exposes `num` and `den` as compile-time
+// constants. Convenience aliases (`milli`, `kilo`, etc.) are
+// `ratio<num, den>` instances.
+
+#include <ratio>
+
+int main() {
+    using R = std::ratio<3, 4>;
+    if (R::num != 3) return 1;
+    if (R::den != 4) return 2;
+
+    if (std::milli::num != 1) return 3;
+    if (std::milli::den != 1000) return 4;
+    if (std::kilo::num != 1000) return 5;
+    if (std::kilo::den != 1) return 6;
+    if (std::mega::num != 1000000) return 7;
+    if (std::centi::den != 100) return 8;
+    return 0;
+}

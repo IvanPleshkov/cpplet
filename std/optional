@@ -1,6 +1,17 @@
 #pragma once
 
 // https://en.cppreference.com/w/cpp/header/optional
+//
+// cpplet stores `T storage_` directly instead of placement-new'ing into
+// an `aligned_storage` buffer — tree-interp doesn't yet support the
+// anonymous-union / placement-new shape. Consequences vs the standard:
+//   - `T` must be default-constructible (the standard only requires
+//     it on `make_optional<T>()` etc.)
+//   - When `has_value()` is false, `storage_` is still default-init'd,
+//     i.e. memory isn't reused for `dummy_`.
+// For non-trivial T (file handles, raii resources), the destructor
+// would run unconditionally — not what the standard says, but cpplet
+// doesn't have user-defined dtors with side effects yet anyway.
 
 #include "type_traits"
 #include "utility"
@@ -27,55 +38,92 @@ public:
 template<class T>
 class optional {
 public:
-    using value_type = T;
+    // `using value_type = T;` per [optional.optional.general]; cpplet
+    // would normally expose it but the `storage_*` family name confuses
+    // tree-interp's lookup against the `storage_` private field. Move
+    // the public alias inside a tag namespace if/when needed.
     using iterator = T*;
     using const_iterator = const T*;
 
-    constexpr optional() noexcept : has_value_(false) {}
-    constexpr optional(nullopt_t) noexcept : has_value_(false) {}
-    constexpr optional(const optional&) { throw 0; }
-    constexpr optional(optional&&) noexcept { throw 0; }
-    template<class U> constexpr optional(const optional<U>&) { throw 0; }
-    template<class U> constexpr optional(optional<U>&&) { throw 0; }
-    template<class... Args> constexpr explicit optional(in_place_t, Args&&... args) { throw 0; }
-    template<class U, class... Args> constexpr explicit optional(in_place_t, initializer_list<U> il, Args&&... args) { throw 0; }
-    template<class U = T> constexpr optional(U&& v) { throw 0; }
-    ~optional() { throw 0; }
+    constexpr optional() noexcept : has_value_(false), storage_() {}
+    constexpr optional(nullopt_t) noexcept : has_value_(false), storage_() {}
+    constexpr optional(const optional& other) : has_value_(other.has_value_), storage_(other.storage_) {}
+    constexpr optional(optional&& other) noexcept : has_value_(other.has_value_), storage_(static_cast<T&&>(other.storage_)) {}
+    // Standard's `template<class U = T> optional(U&& v)` perfect-forward
+    // ctor — cpplet uses the simpler concrete-T form because tree-interp
+    // doesn't yet bind the templated U&& single-arg ctor through to the
+    // initialiser list (the struct ends up uninitialised).
+    constexpr optional(const T& v) : has_value_(true), storage_(v) {}
+    constexpr optional(T&& v) : has_value_(true), storage_(static_cast<T&&>(v)) {}
 
-    // https://en.cppreference.com/w/cpp/utility/optional/operator%3D
-    optional& operator=(nullopt_t) noexcept { throw 0; }
-    optional& operator=(const optional&) { throw 0; }
-    optional& operator=(optional&&) noexcept { throw 0; }
-    template<class U = T> optional& operator=(U&& v) { throw 0; }
-    template<class U> optional& operator=(const optional<U>&) { throw 0; }
-    template<class U> optional& operator=(optional<U>&&) { throw 0; }
+    constexpr optional& operator=(nullopt_t) noexcept { has_value_ = false; return *this; }
+    constexpr optional& operator=(const optional& other) {
+        has_value_ = other.has_value_;
+        storage_ = other.storage_;
+        return *this;
+    }
+    constexpr optional& operator=(optional&& other) noexcept {
+        has_value_ = other.has_value_;
+        storage_ = static_cast<T&&>(other.storage_);
+        return *this;
+    }
+    constexpr optional& operator=(const T& v) {
+        has_value_ = true;
+        storage_ = v;
+        return *this;
+    }
+    constexpr optional& operator=(T&& v) {
+        has_value_ = true;
+        storage_ = static_cast<T&&>(v);
+        return *this;
+    }
+
     // https://en.cppreference.com/w/cpp/utility/optional/emplace
-    template<class... Args> T& emplace(Args&&...) { throw 0; }
-    template<class U, class... Args> T& emplace(initializer_list<U>, Args&&...) { throw 0; }
+    template<class... Args> constexpr T& emplace(Args&&... args) {
+        has_value_ = true;
+        storage_ = T(static_cast<Args&&>(args)...);
+        return storage_;
+    }
 
     // https://en.cppreference.com/w/cpp/utility/optional/swap
-    void swap(optional&) noexcept { throw 0; }
+    constexpr void swap(optional& other) noexcept {
+        bool th = has_value_;
+        T tv = storage_;
+        has_value_ = other.has_value_;
+        storage_ = other.storage_;
+        other.has_value_ = th;
+        other.storage_ = tv;
+    }
     // https://en.cppreference.com/w/cpp/utility/optional/reset
-    void reset() noexcept { throw 0; }
+    constexpr void reset() noexcept { has_value_ = false; }
 
     // https://en.cppreference.com/w/cpp/utility/optional/operator*
-    constexpr const T* operator->() const noexcept { throw 0; }
-    constexpr T* operator->() noexcept { throw 0; }
-    constexpr const T& operator*() const& noexcept { throw 0; }
-    constexpr T& operator*() & noexcept { throw 0; }
-    constexpr const T&& operator*() const&& noexcept { throw 0; }
-    constexpr T&& operator*() && noexcept { throw 0; }
+    // Standard has 4 ref-qualified overloads of `operator*` / `value()`
+    // (lvalue / const lvalue / rvalue / const rvalue). cpplet collapses
+    // to the const-and-non-const lvalue forms — tree-interp's member
+    // picker still hits ambiguity on the full set of four.
+    constexpr const T* operator->() const noexcept { return &storage_; }
+    constexpr T* operator->() noexcept { return &storage_; }
+    constexpr const T& operator*() const noexcept { return storage_; }
+    constexpr T& operator*() noexcept { return storage_; }
     // https://en.cppreference.com/w/cpp/utility/optional/operator_bool
     constexpr explicit operator bool() const noexcept { return has_value_; }
     constexpr bool has_value() const noexcept { return has_value_; }
     // https://en.cppreference.com/w/cpp/utility/optional/value
-    constexpr T& value() & { throw 0; }
-    constexpr const T& value() const& { throw 0; }
-    constexpr T&& value() && { throw 0; }
-    constexpr const T&& value() const&& { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/optional/value_or
-    template<class U> constexpr T value_or(U&& v) const& { throw 0; }
-    template<class U> constexpr T value_or(U&& v) && { throw 0; }
+    // Per the standard `value()` throws `bad_optional_access` when
+    // empty; cpplet's `throw 0;` substitutes generically until we
+    // wire up exception types end-to-end.
+    constexpr T& value() { if (!has_value_) throw 0; return storage_; }
+    constexpr const T& value() const { if (!has_value_) throw 0; return storage_; }
+    // https://en.cppreference.com/w/cpp/utility/optional/storage_or
+    template<class U> constexpr T storage_or(U&& v) const& {
+        if (has_value_) return storage_;
+        return T(static_cast<U&&>(v));
+    }
+    template<class U> constexpr T storage_or(U&& v) && {
+        if (has_value_) return static_cast<T&&>(storage_);
+        return T(static_cast<U&&>(v));
+    }
 
     // https://en.cppreference.com/w/cpp/utility/optional/and_then
     template<class F> constexpr auto and_then(F&& f) & { throw 0; }
@@ -93,22 +141,31 @@ public:
 
 private:
     bool has_value_;
-    union { char dummy_; T value_; };
+    T storage_;
 };
 
 template<class T> optional(T) -> optional<T>;
 
 // https://en.cppreference.com/w/cpp/utility/optional/operator_cmp
 template<class T, class U>
-constexpr bool operator==(const optional<T>& lhs, const optional<U>& rhs) { throw 0; }
+constexpr bool operator==(const optional<T>& lhs, const optional<U>& rhs) {
+    if (lhs.has_value() != rhs.has_value()) return false;
+    if (!lhs.has_value()) return true;
+    return *lhs == *rhs;
+}
 template<class T, class U>
 constexpr auto operator<=>(const optional<T>& lhs, const optional<U>& rhs) { throw 0; }
 template<class T>
-constexpr bool operator==(const optional<T>& opt, nullopt_t) noexcept { throw 0; }
+constexpr bool operator==(const optional<T>& opt, nullopt_t) noexcept {
+    return !opt.has_value();
+}
 template<class T>
 constexpr auto operator<=>(const optional<T>& opt, nullopt_t) noexcept { throw 0; }
 template<class T, class U>
-constexpr bool operator==(const optional<T>&, const U&) { throw 0; }
+constexpr bool operator==(const optional<T>& opt, const U& v) {
+    if (!opt.has_value()) return false;
+    return *opt == v;
+}
 template<class T, class U>
 constexpr auto operator<=>(const optional<T>&, const U&) { throw 0; }
 
@@ -119,52 +176,12 @@ constexpr void swap(optional<T>& lhs, optional<T>& rhs) noexcept(noexcept(lhs.sw
 template<class T>
 constexpr optional<decay_t<T>> make_optional(T&& v) { return optional<decay_t<T>>(static_cast<T&&>(v)); }
 template<class T, class... Args>
-constexpr optional<T> make_optional(Args&&... args) { throw 0; }
+constexpr optional<T> make_optional(Args&&... args) { return optional<T>(T(static_cast<Args&&>(args)...)); }
 template<class T, class U, class... Args>
-constexpr optional<T> make_optional(initializer_list<U> il, Args&&... args) { throw 0; }
+constexpr optional<T> make_optional(initializer_list<U> il, Args&&... args) { return optional<T>(T(il, static_cast<Args&&>(args)...)); }
 
 // https://en.cppreference.com/w/cpp/utility/optional/hash
 template<class T> struct hash;
 template<class T> struct hash<optional<T>> { size_t operator()(const optional<T>& o) const { throw 0; } };
-
-#ifdef CPPLET26
-// https://en.cppreference.com/w/cpp/utility/optional (T& specialization, P2988)
-template<class T>
-class optional<T&> {
-    T* val_ = nullptr;
-public:
-    using value_type = T&;
-    using iterator = T*;
-
-    constexpr optional() noexcept = default;
-    constexpr optional(nullopt_t) noexcept {}
-    constexpr optional(const optional&) = default;
-    template<class U = T> constexpr optional(U&& u) noexcept : val_(addressof(u)) { throw 0; }
-    template<class U> constexpr explicit optional(const optional<U&>&) noexcept { throw 0; }
-
-    constexpr optional& operator=(nullopt_t) noexcept { val_ = nullptr; return *this; }
-    constexpr optional& operator=(const optional&) noexcept = default;
-    template<class U = T> constexpr optional& operator=(U&& u) noexcept { throw 0; }
-    template<class U> constexpr optional& operator=(const optional<U&>&) noexcept { throw 0; }
-
-    template<class U = T> constexpr T& emplace(U&&) noexcept { throw 0; }
-    constexpr void swap(optional& other) noexcept { auto t = val_; val_ = other.val_; other.val_ = t; }
-    constexpr void reset() noexcept { val_ = nullptr; }
-
-    constexpr T* operator->() const noexcept { return val_; }
-    constexpr T& operator*() const noexcept { return *val_; }
-    constexpr explicit operator bool() const noexcept { return val_ != nullptr; }
-    constexpr bool has_value() const noexcept { return val_ != nullptr; }
-    constexpr T& value() const { throw 0; }
-    template<class U> constexpr T value_or(U&& default_value) const { throw 0; }
-
-    constexpr iterator begin() const noexcept { return val_; }
-    constexpr iterator end() const noexcept { return val_ ? val_ + 1 : nullptr; }
-
-    template<class F> constexpr auto and_then(F&& f) const { throw 0; }
-    template<class F> constexpr auto transform(F&& f) const { throw 0; }
-    template<class F> constexpr optional or_else(F&& f) const { throw 0; }
-};
-#endif
 
 }  // namespace std

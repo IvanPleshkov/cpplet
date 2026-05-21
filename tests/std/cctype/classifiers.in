@@ -1,0 +1,39 @@
+// `std::isdigit` / `isxdigit` / `isalpha` / `isupper` / `islower` /
+// `isalnum`.
+
+#include <cctype>
+
+int main() {
+    if (!std::isdigit('0')) return 1;
+    if (!std::isdigit('5')) return 2;
+    if (!std::isdigit('9')) return 3;
+    if (std::isdigit('a')) return 4;
+    if (std::isdigit(' ')) return 5;
+
+    if (!std::isxdigit('0')) return 6;
+    if (!std::isxdigit('a')) return 7;
+    if (!std::isxdigit('F')) return 8;
+    if (std::isxdigit('g')) return 9;
+    if (std::isxdigit(' ')) return 10;
+
+    if (!std::isupper('A')) return 11;
+    if (!std::isupper('Z')) return 12;
+    if (std::isupper('a')) return 13;
+    if (std::isupper('5')) return 14;
+
+    if (!std::islower('a')) return 15;
+    if (!std::islower('z')) return 16;
+    if (std::islower('A')) return 17;
+    if (std::islower('5')) return 18;
+
+    if (!std::isalpha('A')) return 19;
+    if (!std::isalpha('m')) return 20;
+    if (std::isalpha('5')) return 21;
+    if (std::isalpha(' ')) return 22;
+
+    if (!std::isalnum('A')) return 23;
+    if (!std::isalnum('5')) return 24;
+    if (std::isalnum(' ')) return 25;
+    if (std::isalnum('!')) return 26;
+    return 0;
+}

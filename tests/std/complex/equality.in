@@ -1,0 +1,23 @@
+// `std::complex` `operator==` (complex-complex, complex-scalar).
+
+#include <complex>
+
+int main() {
+    std::complex<double> a(3.0, 4.0);
+    std::complex<double> b(3.0, 4.0);
+    std::complex<double> c(3.0, 5.0);
+    std::complex<double> d(2.0, 4.0);
+
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    if (a == d) return 3;
+
+    // Complex-vs-scalar equality requires imag==0.
+    std::complex<double> real_only(7.0);
+    if (!(real_only == 7.0)) return 4;
+    if (real_only == 8.0) return 5;
+
+    if (!(7.0 == real_only)) return 6;
+    if (a == 3.0) return 7;
+    return 0;
+}

@@ -1,36 +1,79 @@
 #pragma once
 
 // https://en.cppreference.com/w/cpp/header/cctype
+//
+// Behaviour matches the "C" locale per [cctype.is]/1: the predicates
+// classify the seven-bit ASCII subset only; per-byte input outside
+// `[0, 127] ∪ {EOF}` is treated as if it were ASCII. cpplet does not
+// support a locale-switching path, so this is also the only
+// behaviour.
 
 namespace std {
 
-// https://en.cppreference.com/w/cpp/string/byte/isalnum
-int isalnum(int ch) { throw 0; }
-// https://en.cppreference.com/w/cpp/string/byte/isalpha
-int isalpha(int ch) { throw 0; }
-// https://en.cppreference.com/w/cpp/string/byte/islower
-int islower(int ch) { throw 0; }
-// https://en.cppreference.com/w/cpp/string/byte/isupper
-int isupper(int ch) { throw 0; }
 // https://en.cppreference.com/w/cpp/string/byte/isdigit
-int isdigit(int ch) { throw 0; }
+inline int isdigit(int ch) {
+    return ch >= '0' && ch <= '9';
+}
 // https://en.cppreference.com/w/cpp/string/byte/isxdigit
-int isxdigit(int ch) { throw 0; }
-// https://en.cppreference.com/w/cpp/string/byte/iscntrl
-int iscntrl(int ch) { throw 0; }
-// https://en.cppreference.com/w/cpp/string/byte/isgraph
-int isgraph(int ch) { throw 0; }
+inline int isxdigit(int ch) {
+    return (ch >= '0' && ch <= '9')
+        || (ch >= 'a' && ch <= 'f')
+        || (ch >= 'A' && ch <= 'F');
+}
+// https://en.cppreference.com/w/cpp/string/byte/islower
+inline int islower(int ch) {
+    return ch >= 'a' && ch <= 'z';
+}
+// https://en.cppreference.com/w/cpp/string/byte/isupper
+inline int isupper(int ch) {
+    return ch >= 'A' && ch <= 'Z';
+}
+// https://en.cppreference.com/w/cpp/string/byte/isalpha
+inline int isalpha(int ch) {
+    return isupper(ch) || islower(ch);
+}
+// https://en.cppreference.com/w/cpp/string/byte/isalnum
+inline int isalnum(int ch) {
+    return isalpha(ch) || isdigit(ch);
+}
 // https://en.cppreference.com/w/cpp/string/byte/isspace
-int isspace(int ch) { throw 0; }
+// `isspace`: space, form-feed, newline, carriage-return, h-tab, v-tab.
+inline int isspace(int ch) {
+    return ch == ' ' || ch == '\f' || ch == '\n'
+        || ch == '\r' || ch == '\t' || ch == '\v';
+}
 // https://en.cppreference.com/w/cpp/string/byte/isblank
-int isblank(int ch) { throw 0; }
+inline int isblank(int ch) {
+    return ch == ' ' || ch == '\t';
+}
+// https://en.cppreference.com/w/cpp/string/byte/iscntrl
+inline int iscntrl(int ch) {
+    return (ch >= 0 && ch <= 0x1F) || ch == 0x7F;
+}
 // https://en.cppreference.com/w/cpp/string/byte/isprint
-int isprint(int ch) { throw 0; }
+// Printable = ASCII space (0x20) through tilde (0x7E).
+inline int isprint(int ch) {
+    return ch >= 0x20 && ch <= 0x7E;
+}
+// https://en.cppreference.com/w/cpp/string/byte/isgraph
+// Like `isprint` but excludes the space character.
+inline int isgraph(int ch) {
+    return ch >= 0x21 && ch <= 0x7E;
+}
 // https://en.cppreference.com/w/cpp/string/byte/ispunct
-int ispunct(int ch) { throw 0; }
+// Printable, not alphanumeric, not whitespace.
+inline int ispunct(int ch) {
+    return isgraph(ch) && !isalnum(ch);
+}
 // https://en.cppreference.com/w/cpp/string/byte/tolower
-int tolower(int ch) { throw 0; }
+inline int tolower(int ch) {
+    if (ch >= 'A' && ch <= 'Z') return ch + 32;
+    return ch;
+}
 // https://en.cppreference.com/w/cpp/string/byte/toupper
-int toupper(int ch) { throw 0; }
+inline int toupper(int ch) {
+    if (ch >= 'a' && ch <= 'z') return ch - 32;
+    return ch;
+}
 
 }  // namespace std

@@ -1,0 +1,41 @@
+// `std::isspace` / `isblank` / `iscntrl` / `isprint` / `isgraph` /
+// `ispunct`.
+
+#include <cctype>
+
+int main() {
+    if (!std::isspace(' ')) return 1;
+    if (!std::isspace('\t')) return 2;
+    if (!std::isspace('\n')) return 3;
+    if (std::isspace('a')) return 4;
+
+    if (!std::isblank(' ')) return 5;
+    if (!std::isblank('\t')) return 6;
+    if (std::isblank('\n')) return 7;
+    if (std::isblank('a')) return 8;
+
+    if (!std::iscntrl('\n')) return 9;
+    if (!std::iscntrl('\t')) return 10;
+    if (!std::iscntrl(0)) return 11;
+    if (std::iscntrl('a')) return 12;
+    if (std::iscntrl(' ')) return 13;
+
+    if (!std::isprint(' ')) return 14;
+    if (!std::isprint('a')) return 15;
+    if (!std::isprint('5')) return 16;
+    if (std::isprint('\n')) return 17;
+    if (std::isprint(0)) return 18;
+
+    if (!std::isgraph('a')) return 19;
+    if (!std::isgraph('!')) return 20;
+    if (std::isgraph(' ')) return 21;
+    if (std::isgraph('\n')) return 22;
+
+    if (!std::ispunct('!')) return 23;
+    if (!std::ispunct('.')) return 24;
+    if (!std::ispunct(',')) return 25;
+    if (std::ispunct('a')) return 26;
+    if (std::ispunct(' ')) return 27;
+    if (std::ispunct('5')) return 28;
+    return 0;
+}

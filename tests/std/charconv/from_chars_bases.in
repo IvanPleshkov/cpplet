@@ -1,0 +1,30 @@
+// `std::from_chars` with non-default bases.
+
+#include <charconv>
+
+int main() {
+    const char* s1 = "1010";
+    int v = 0;
+    std::from_chars_result r = std::from_chars(s1, s1 + 4, v, 2);
+    if (r.ec != static_cast<std::errc>(0)) return 1;
+    if (v != 10) return 2;
+
+    const char* s2 = "ff";
+    int v2 = 0;
+    std::from_chars_result r2 = std::from_chars(s2, s2 + 2, v2, 16);
+    if (r2.ec != static_cast<std::errc>(0)) return 3;
+    if (v2 != 255) return 4;
+
+    const char* s3 = "cafe";
+    int v3 = 0;
+    std::from_chars_result r3 = std::from_chars(s3, s3 + 4, v3, 16);
+    if (r3.ec != static_cast<std::errc>(0)) return 5;
+    if (v3 != 0xCAFE) return 6;
+
+    const char* s4 = "100";
+    int v4 = 0;
+    std::from_chars_result r4 = std::from_chars(s4, s4 + 3, v4, 8);
+    if (r4.ec != static_cast<std::errc>(0)) return 7;
+    if (v4 != 64) return 8;
+    return 0;
+}

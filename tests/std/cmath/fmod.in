@@ -1,0 +1,12 @@
+// `std::fmod` returns `x - n*y` where `n` is the integer quotient
+// truncated toward zero.
+
+#include <cmath>
+
+int main() {
+    if (std::fmod(10.0, 3.0) != 1.0) return 1;
+    if (std::fmod(10.5, 2.5) != 0.5) return 2;
+    if (std::fmod(0.0, 3.0) != 0.0) return 3;
+    if (std::fmod(5.0, 0.0) != 0.0) return 4;
+    return 0;
+}

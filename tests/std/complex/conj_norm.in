@@ -1,0 +1,25 @@
+// `std::conj` flips imag sign; `std::norm` returns squared modulus.
+
+#include <complex>
+
+int main() {
+    std::complex<double> z(3.0, 4.0);
+
+    std::complex<double> c = std::conj(z);
+    if (c.real() != 3.0) return 1;
+    if (c.imag() != (0.0 - 4.0)) return 2;
+
+    // norm(3 + 4i) = 9 + 16 = 25
+    if (std::norm(z) != 25.0) return 3;
+
+    std::complex<double> zero;
+    if (std::norm(zero) != 0.0) return 4;
+
+    std::complex<double> c2 = std::conj(std::conj(z));
+    if (c2.real() != 3.0) return 5;
+    if (c2.imag() != 4.0) return 6;
+
+    if (std::real(z) != 3.0) return 7;
+    if (std::imag(z) != 4.0) return 8;
+    return 0;
+}

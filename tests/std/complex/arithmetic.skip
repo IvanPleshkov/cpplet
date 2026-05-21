@@ -1,0 +1,1 @@
+Free `operator+(complex<T>, complex<T>) -> complex<T>` returns a value that the caller treats as non-struct on subsequent member access. Likely a CB-25-adjacent case (return-by-value of class template from a free function template). Not yet narrowed to a numbered CB.

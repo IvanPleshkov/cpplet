@@ -50,9 +50,12 @@ code until the upstream compiler session lifts the limitation.
 | [CB-33](#cb-33--c-style-cast-on-void-pointer) ✅ | `(char*)v` where `v: void*` fails with "unsupported statement kind". Implicit `void* v = buf;` works; only the explicit C-style cast back trips. Blocks every `<cstring>` body that takes `void*` (`memcpy`, `memmove`, `memset`, `memchr`, `memcmp`). Also blocks `(const char*)"hello"` literal-cast forms | high |
 | [CB-34](#cb-34--calling-template-deduced-function-pointer-callable-fails) ✅ | `template<class F> int call(int x, F f) { return f(x); }` invoked with a free function (`call(4, is_even)`) reports "call target unresolved" on `f(x)`. The callable is passed in but the body can't dispatch through it. Blocks every `<algorithm>` body that takes a `UnaryPredicate` / `Generator` / `BinaryOp` (`find_if`, `count_if`, `all_of`, `for_each`, `copy_if`, `generate`, `transform`, …) — the majority of `<algorithm>` | **critical** |
 | [CB-35](#cb-35--field-access-on-same-obj-as-call-arg-and-as-trailing-arg) | `compare(0, sv.size_, sv)` (passing `sv.size_` as one arg AND `sv` itself as a later arg) — routed via a chained sub-call (`substr(p, n).compare(s)`) — faults with "FieldAccess parent is not a struct value" two frames in. Hoisting `sv.size_` to a local `n` first clears it (`compare(0, n, sv)`). Blocks `<string_view>::starts_with(sv)` / `ends_with(sv)` canonical bodies | high |
-| [CB-36](#cb-36--qualified-name-through-allocator_traits-typedef-chain-unresolved) 🟡 | `allocator_traits<allocator<int>>::propagate_on_container_copy_assignment::value` raises "qualified-name: unresolved". The trait's typedef chains through a SFINAE detection idiom (`alloc_propagate_copy<A>::type` → `false_type` → `integral_constant<bool, false>`), and cpplet's `lower_type` / qualified-name lookup can't ground the second `::` step (the alias resolution succeeds but treating the result as a class for further `::member` lookup misses). Blocks `<vector>::operator=` POCCA branch — without honoring `propagate_on_container_copy_assignment`, custom-allocator containers won't propagate correctly | **critical** |
+| [CB-36](#cb-36--qualified-name-through-allocator_traits-typedef-chain-unresolved) ✅ | `allocator_traits<allocator<int>>::propagate_on_container_copy_assignment::value` raises "qualified-name: unresolved". The trait's typedef chains through a SFINAE detection idiom (`alloc_propagate_copy<A>::type` → `false_type` → `integral_constant<bool, false>`), and cpplet's `lower_type` / qualified-name lookup can't ground the second `::` step (the alias resolution succeeds but treating the result as a class for further `::member` lookup misses). Blocks `<vector>::operator=` POCCA branch — without honoring `propagate_on_container_copy_assignment`, custom-allocator containers won't propagate correctly | **critical** |
+| [CB-40](#cb-40--member-operator-picker-rejects-copy-overload-for-lvalue-arg) | `b = a` on `std::vector<int>` picks the move overload because the picker's TemplateId-vs-TemplateId compare doesn't fill template-arg defaults — copy ranks Incompat (`vector<int>` vs `vector<int, allocator<int>>` arg-count mismatch), so move wins by being the only non-incompat. Body then does storage-transfer on the lvalue, corrupting `a`. Blocks every canonical assignment / copy on default-allocated containers | **critical** |
 | [CB-37](#cb-37--bool-to-int-implicit-conversion-yields-0) ✅ | `int x = true;` yields `x == 0`; `return true;` from an `int main()` exits with status 0; `(int)true` likewise yields 0. The IR carries the value as a `BoolConst true` with no `Convert` wrapper; the interp's `Assign` stuffs the bool payload into the int slot without integral promotion per [conv.prom]/6. Other bool contexts (ternary condition, `if`, `b + 0`) work because they read the bool through paths that don't widen the payload. Blocks `<vector>::operator=` POCCA / POCMA bool-condition tests in any form that needs the value to compare equal to 1, and trip-wires anywhere `bool` flows into an integral context | high |
 | [CB-38](#cb-38--assigninputit-inputit-template-picks-over-size_type-const-t--with-integral-args) | `v.assign(3, 42)` (both args integral) routes to `template<class InputIt> assign(InputIt, InputIt)` instead of the `(size_type, const T&)` concrete overload. Per [sequence.reqmts] the integral-pair shape must pick the second; libc++/libstdc++ achieve this via SFINAE / iterator-concept constraint on the template. cpplet ignores the constraint and lets the template win on perfect-arg-type-match. Even adding `enable_if_t<!is_integral_v<InputIt>>` doesn't help — the picker substitutes `int` for `InputIt` without evaluating the constraint and accepts the candidate. Blocks `<vector>::assign(n, value)`, `<vector>(InputIt, InputIt)` ctor, and every other sequence-container `(InputIt, InputIt)` shape | **critical** |
+| [CB-39](#cb-39--spec-picker-rejects-type-alias-requests) ✅ | `lim<UL>` against spec `lim<unsigned long>` (where `using UL = unsigned long`) silently picked the primary because `types_equal` compared `BuiltinType` against `NameRef` without alias-peeling. Same for `numeric_limits<std::size_t>` (where `size_t = decltype(sizeof(0))`). Surfaced as `max()` returning 0 or "method not found" in trait bodies. Fix: spec picker now peels using-alias / typedef hops on request args, and recognises `decltype(sizeof(...))` as `unsigned long`. Lower-side class lookup gets the same retry. The nested-trait member-alias case (`<vector>::max_size`) still pending | high |
+| [CB-40](#cb-40--static-constexpr-member-init-via-nested-using-alias-fails) | `template<class R1, class R2> struct radd { using type = rat<...>; static constexpr int num = type::num; … };` — `radd<A, B>::num` fails with "qualified-name: unresolved". The static member's initialiser references an in-class `using type = ...;` alias and reads *its* static member; the resolver doesn't ground that chain. Direct `radd<A, B>::type::num` likewise misses. Blocks `<ratio>::ratio_add` / `_subtract` / `_multiply` / `_divide` consumer code | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -682,6 +685,8 @@ int main() {
 - CB-33 ✅ landed
 - CB-30 ✅ landed
 - CB-37 ✅ landed
+- CB-39 ✅ landed (partial)
+- CB-36 ✅ landed
 
 **Medium (idiomatic test-side, workaround via local var possible):**
 - CB-2 ✅ landed
@@ -1974,11 +1979,11 @@ Blocks `<vector>::operator=(const vector&)` /
 chain, custom allocators (e.g. `pmr::polymorphic_allocator`)
 can't drive the container's allocator-propagation decision.
 
-**Status: 🟡 partial.** Three converging fixes landed against
-the surface cases — simple alias-template-id `traits<int>::flag
-::value` chains, the `typename` disambiguator in function-body
-var-decls, and namespace-preserving canonical spelling on
-nested TemplateId args:
+**Status: ✅ landed.** Five converging fixes landed; the full
+POCCA / POCMA chain through `allocator_traits` now resolves
+end-to-end (`allocator_traits<allocator<int>>::
+propagate_on_container_copy_assignment::value` correctly
+evaluates to `false`):
 
 1. [`src/parser/rules/typename_prefix.cpp`](../../src/parser/rules/typename_prefix.cpp)
    — extended to handle the function-body `Block` context where
@@ -2023,29 +2028,44 @@ Closed simpler shapes:
 
 Still failing — deferred to a future slice:
 
-  * `std::allocator_traits<std::allocator<int>>::propagate
-    _on_container_copy_assignment::value` (full SFINAE-detected
-    trait chain through `std::__detail::alloc_propagate_copy
-    <Alloc>` with default `void` arg + specialization picker).
-    The `alloc_propagate_copy<std::allocator<int>, void>`
-    specialisation is materialised, but the chain crosses an
-    SFINAE-specialised alias body whose substituted target
-    (`typename A::propagate_on_container_copy_assignment`)
-    can't resolve when `A` (i.e. `std::allocator<int>`) doesn't
-    declare that member. The right resolution path would have
-    the picker fall back to the primary template (whose body
-    is just `using type = false_type;`), but the current
-    SFINAE-detection idiom in `<memory>` resolves to the
-    specialisation regardless. Fix likely involves either
-    making the specialisation-picker respect substitution-
-    failure-rejection here, or reshaping the std `<memory>`'s
-    POCCA/POCMA detection to use a simpler shape that cpplet
-    can ground.
+Two additional fixes landed this session that closed the full
+chain:
 
-Pin: [`tests/std/vector/copy_assign.skip`](../../tests/std/vector/copy_assign.skip)
-and [`tests/std/vector/move_assign.skip`](../../tests/std/vector/move_assign.skip)
-reference this CB so they re-activate when the full chain
-lands.
+4. [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
+   `collect_alias_templates` + `scan_for_requests` alias-template
+   expansion. cpplet's `scan_for_requests` only enqueued
+   instantiations for class / func templates registered in the
+   `templates` map. Alias templates (`bool_constant<B> =
+   integral_constant<bool, B>`) were skipped, so the underlying
+   class instance (`integral_constant<bool, false>` =
+   `false_type`'s actual class) never materialised. Added a
+   parallel `alias_templates` map and a body-expansion path
+   that substitutes the alias body with the TemplateId's args
+   and re-scans the expansion, queuing nested class TemplateIds
+   for instantiation. Restricted to TemplateId-shaped bodies to
+   avoid pulling in identity-stub `decay<T>::type = T` chains
+   that re-create the make_pair reference-field issue.
+
+5. [`src/ir/lower.cpp`](../../src/ir/lower.cpp) alias chase
+   `resolved_decl` fallback. The chase loop (line 2226+) does
+   path-based `lookup` from `current_scope_`. When the recursive
+   `lower_type` call lowers a substituted-body NameRef
+   (`false_type`) whose namespace isn't reachable from
+   `current_scope_` (e.g. lowering from main's scope), the
+   lookup misses. Falls back to the NameRef's resolver-pinned
+   `resolved_decl` (phase-1 binding stable across instantiation)
+   when name-based lookup misses. Without this, the chain
+   `POCCA → typename alloc_propagate_copy<…>::type → false_type
+   → bool_constant<false> → integral_constant<bool, false>`
+   bailed at `false_type` because that NameRef in main's scope
+   couldn't be looked up. With the fallback, the resolver-pinned
+   `std::false_type` alias decl is consulted directly.
+
+End-to-end the chain now grounds to `BoolConst false` (or
+`true` for POCMA on the default `std::allocator`). Pin:
+[`tests/std/limits/numeric_limits_size_t.in`](../../tests/std/limits/numeric_limits_size_t.in)
+exercises a related alias-chain shape (decltype(sizeof) →
+unsigned long spec).
 
 
 ## CB-37 — `bool` → `int` implicit conversion yields 0
@@ -2170,3 +2190,156 @@ Fix lives in the overload picker: when the template's substituted
 default-arg / constraint yields a substitution failure, the
 candidate must be rejected — standard SFINAE. The integral-pair
 disambiguation falls out naturally once that's wired up.
+
+
+## CB-39 — Spec picker rejects type-alias requests
+
+Cpplet's spec picker (`select_specialization` →
+`try_match_spec`) compares request args to the spec's args via
+`types_equal`, a strict structural-equality check. Aliases on
+the request side (`numeric_limits<size_t>` against spec
+`numeric_limits<unsigned long>` where `size_t` is a using-alias
+to `unsigned long`) never matched — the picker silently fell
+back to the primary template (which has `T() = 0` etc.). Same
+issue for `decltype(sizeof(0))`-typed aliases that the standard
+defines `size_t` as.
+
+**Repro (pre-fix returned 0; post-fix returns 99 / actual
+ULONG_MAX):**
+
+```cpp
+template<class T> struct lim { static constexpr int v = 0; };
+template<> struct lim<unsigned long> { static constexpr int v = 99; };
+using UL = unsigned long;
+int main() { return lim<UL>::v; }    // pre-fix 0, post-fix 99
+```
+
+```cpp
+#include <limits>
+#include <cstddef>
+int main() {
+    return std::numeric_limits<std::size_t>::max() == 0 ? 1 : 0;
+}                                     // pre-fix exit 1, post-fix exit 0
+```
+
+**Status: ✅ landed (partial).** Two converging fixes:
+
+1. [`src/semantics/specialize.cpp`](../../src/semantics/specialize.cpp)
+   `try_match_spec` — when `types_equal(pattern, arg)` returns
+   false for an explicit spec, peel the request arg through its
+   resolver-pinned using-alias / typedef target (bounded depth-4)
+   and re-compare. Mirrors the typedef-equivalence rule of
+   [basic.fundamental]/3. Plus a special case for
+   `decltype(sizeof(...))` which synthesises a `BuiltinType
+   unsigned long int` — covers `cstddef`'s `size_t = decltype(
+   sizeof(0))` shape.
+
+2. [`src/ir/lower.cpp`](../../src/ir/lower.cpp) `lower_type` for
+   `TemplateId` — when the literal canonical doesn't match a
+   registered class instance AND the with-defaults canonical
+   doesn't either, peel each NameRef / QualifiedName arg through
+   the same alias chain and retry. Required because the class
+   registry is keyed by canonical name (`numeric_limits<unsigned
+   long int>`) and a use-site `numeric_limits<size_t>` would
+   otherwise miss.
+
+Regression: [`tests/unit/tree_interp/spec_picker_alias_peel.in`](../../tests/unit/tree_interp/spec_picker_alias_peel.in)
+(direct typedef aliases) and [`tests/std/limits/numeric_limits_size_t.in`](../../tests/std/limits/numeric_limits_size_t.in)
+(decltype(sizeof) chain through `<cstddef>`).
+
+Pending: the nested-trait case where `size_type` itself is a
+class-template member alias chain (`allocator_traits<Alloc>::
+size_type = alloc_size_type<Alloc>::type = Alloc::size_type =
+size_t`). The substitute step at instantiation time doesn't
+unwrap the trait member-alias chain to a concrete type — leaves
+the synthesised IR with `(Call max)` whose callee can't be
+resolved. Blocks `<vector>::max_size` body until the trait-side
+chase grounds out.
+
+
+## CB-40 — Static constexpr member init via nested using-alias fails
+
+A class template whose static constexpr member is initialised from
+an in-class `using` alias's static member — the `<ratio>` shape — has
+its qualified-name lookup miss when the consumer accesses the
+re-exported member.
+
+**Repro (fails):**
+
+```cpp
+template<int N, int D> struct rat {
+    static constexpr int num = N;
+    static constexpr int den = D;
+};
+template<class R1, class R2> struct radd {
+    using type = rat<R1::num * R2::den + R2::num * R1::den, R1::den * R2::den>;
+    static constexpr int num = type::num;
+    static constexpr int den = type::den;
+};
+int main() {
+    using A = rat<1, 2>;
+    using B = rat<1, 3>;
+    using S = radd<A, B>;
+    return S::num;                  // ❌ "qualified-name: unresolved"
+}
+```
+
+Both `S::num` and the direct `radd<A, B>::num` lookup fail. The
+`S::type::num` two-step form also fails.
+
+Blocks `<ratio>::ratio_add` / `_subtract` / `_multiply` / `_divide`
+consumer code — every `ratio_xxx<>::num` access.
+
+
+## CB-40 — Member `operator=` picker rejects copy overload for lvalue arg
+
+`b = a` on `std::vector<int>` (with `a` an lvalue) reaches the
+overload picker for `operator=` with 3 candidates: `(const
+vector&)`, `(vector&&)`, `(initializer_list<T>)`. The picker
+ranks copy as `kRankIncompat` (-1), move as `99`
+(kSubRefBindInvalid penalty from rvref-binds-lvalue), IL as -1.
+Move wins by being the only non-incompat — and its body does
+storage-transfer on the lvalue, leaving the source corrupted.
+
+Root cause in `conversion_rank`'s TemplateId-vs-TemplateId
+branch ([src/semantics/overload.cpp:1042](src/semantics/overload.cpp#L1042)):
+when the arg is `vector<int>` (single template arg, allocator
+defaulted) and the param is `const vector<int, allocator<int>>&`
+(fully-spelled after substitute), `types_equal` on the two
+TemplateArgLists fails because the child counts differ. The
+heads-decl check passes (both resolve to primary vector), but
+the structural arg-list compare bails. The branch falls through
+to other tiers, none of which apply, and ultimately
+`kRankIncompat` returns.
+
+The default-fill helper exists for canonical name construction
+(`canonicalize_template_id_with_defaults`), but it doesn't fold
+back into the picker's rank-comparison path. Adding a
+default-fill there is non-trivial because the primary's defaults
+reference its own template params (`allocator<T>`) which need
+substituting with the args being compared.
+
+**Repro (fails — should exit 0 / deep-copy preserves b[0]):**
+
+```cpp
+#include <vector>
+int main() {
+    std::vector<int> a{10, 20, 30};
+    std::vector<int> b;
+    b = a;                      // picks move (wrong); body moves from lvalue
+    a[0] = 99;
+    return b[0] == 10 ? 0 : b[0];
+}
+```
+
+Blocks `<vector>::operator=(const vector&)` /
+`operator=(vector&&)` dispatch on the canonical user-side
+spelling. Tests pinned: [`tests/std/vector/copy_assign.skip`](../../tests/std/vector/copy_assign.skip),
+[`tests/std/vector/move_assign.skip`](../../tests/std/vector/move_assign.skip).
+
+Fix path: in `conversion_rank`'s TemplateId branch, when the
+short side has fewer args than the long side, fill from the
+primary's defaults AND substitute the primary's template params
+with the args bound to that position. Then re-compare. This is
+essentially the inverse-substitute pattern the spec-picker uses,
+applied to the picker's rank ladder.

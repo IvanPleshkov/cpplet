@@ -1,0 +1,20 @@
+// `std::to_chars` reports `value_too_large` when the buffer is too
+// small.
+
+#include <charconv>
+
+int main() {
+    char buf[2];
+    std::to_chars_result r = std::to_chars(buf, buf + 2, 12345);
+    if (r.ec != std::errc::value_too_large) return 1;
+    if (r.ptr != buf + 2) return 2;
+
+    // Buffer exactly fits "42".
+    char buf2[2];
+    std::to_chars_result r2 = std::to_chars(buf2, buf2 + 2, 42);
+    if (r2.ec != static_cast<std::errc>(0)) return 3;
+    if (r2.ptr != buf2 + 2) return 4;
+    if (buf2[0] != '4') return 5;
+    if (buf2[1] != '2') return 6;
+    return 0;
+}

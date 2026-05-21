@@ -1,0 +1,33 @@
+// `std::from_chars` for `int`.
+
+#include <charconv>
+
+int main() {
+    const char* s1 = "42";
+    int v = 0;
+    std::from_chars_result r = std::from_chars(s1, s1 + 2, v);
+    if (r.ec != static_cast<std::errc>(0)) return 1;
+    if (v != 42) return 2;
+    if (r.ptr != s1 + 2) return 3;
+
+    const char* s2 = "100abc";
+    int v2 = 0;
+    std::from_chars_result r2 = std::from_chars(s2, s2 + 6, v2);
+    if (r2.ec != static_cast<std::errc>(0)) return 4;
+    if (v2 != 100) return 5;
+    if (r2.ptr != s2 + 3) return 6;
+
+    const char* s3 = "-7";
+    int v3 = 0;
+    std::from_chars_result r3 = std::from_chars(s3, s3 + 2, v3);
+    if (r3.ec != static_cast<std::errc>(0)) return 7;
+    if (v3 != (0 - 7)) return 8;
+
+    const char* s4 = "abc";
+    int v4 = 99;
+    std::from_chars_result r4 = std::from_chars(s4, s4 + 3, v4);
+    if (r4.ec != std::errc::invalid_argument) return 9;
+    if (r4.ptr != s4) return 10;
+    if (v4 != 99) return 11;
+    return 0;
+}

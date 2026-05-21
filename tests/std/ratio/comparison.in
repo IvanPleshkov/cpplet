@@ -1,0 +1,25 @@
+// `std::ratio_equal` / `_less` / `_greater` family.
+
+#include <ratio>
+
+int main() {
+    using A = std::ratio<1, 2>;
+    using B = std::ratio<2, 4>;
+    using C = std::ratio<1, 3>;
+
+    if (!std::ratio_equal<A, B>::value) return 1;
+    if (std::ratio_not_equal<A, B>::value) return 2;
+    if (std::ratio_equal<A, C>::value) return 3;
+
+    if (!std::ratio_less<C, A>::value) return 4;
+    if (std::ratio_less<A, C>::value) return 5;
+    if (std::ratio_less<A, B>::value) return 6;
+
+    if (!std::ratio_greater<A, C>::value) return 7;
+    if (!std::ratio_less_equal<A, B>::value) return 8;
+    if (!std::ratio_greater_equal<A, B>::value) return 9;
+
+    if (!std::ratio_equal_v<A, B>) return 10;
+    if (std::ratio_less_v<A, C>) return 11;
+    return 0;
+}

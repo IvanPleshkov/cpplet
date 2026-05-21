@@ -1,0 +1,29 @@
+// `std::to_chars` with non-default bases.
+
+#include <charconv>
+#include <cstring>
+
+int main() {
+    char buf[16];
+
+    // base 2
+    std::to_chars_result r = std::to_chars(buf, buf + 16, 10, 2);
+    *r.ptr = '\0';
+    if (std::strcmp(buf, "1010") != 0) return 1;
+
+    // base 16
+    std::to_chars_result r2 = std::to_chars(buf, buf + 16, 255, 16);
+    *r2.ptr = '\0';
+    if (std::strcmp(buf, "ff") != 0) return 2;
+
+    // base 16 with larger value
+    std::to_chars_result r3 = std::to_chars(buf, buf + 16, 0xCAFE, 16);
+    *r3.ptr = '\0';
+    if (std::strcmp(buf, "cafe") != 0) return 3;
+
+    // base 8
+    std::to_chars_result r4 = std::to_chars(buf, buf + 16, 64, 8);
+    *r4.ptr = '\0';
+    if (std::strcmp(buf, "100") != 0) return 4;
+    return 0;
+}

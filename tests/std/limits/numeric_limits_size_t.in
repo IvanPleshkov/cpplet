@@ -1,0 +1,19 @@
+// `std::numeric_limits<std::size_t>::max()` should resolve to the
+// `unsigned long`-specialised spec and return ULONG_MAX.
+//
+// `size_t` is defined in `<cstddef>` as
+// `using size_t = decltype(sizeof(0));`. The spec picker now
+// peels the using-alias chain on the request side (and recognises
+// `decltype(sizeof(...))` as `unsigned long`) so the lookup hits
+// the `numeric_limits<unsigned long>` spec instead of falling
+// back to the primary (whose `max()` returns `T() = 0`).
+
+#include <limits>
+#include <cstddef>
+
+int main() {
+    std::size_t m = std::numeric_limits<std::size_t>::max();
+    if (m == 0) return 1;
+    if (m + 1 != 0) return 2;  // unsigned overflow wraps to 0
+    return 0;
+}

@@ -1,0 +1,26 @@
+// `std::bit_and` / `bit_or` / `bit_xor`. `bit_not` over `unsigned
+// char` skipped — tree-interp doesn't truncate `~uchar` to 8 bits
+// at assignment, so the result compares unequal to its literal byte.
+
+#include <functional>
+
+int main() {
+    std::bit_and<int> a;
+    if (a(0xF0, 0x0F) != 0) return 1;
+    if (a(0xFF, 0xFF) != 0xFF) return 2;
+    if (a(0xF0, 0xFF) != 0xF0) return 3;
+
+    std::bit_or<int> o;
+    if (o(0xF0, 0x0F) != 0xFF) return 4;
+    if (o(0xF0, 0xF0) != 0xF0) return 5;
+
+    std::bit_xor<int> x;
+    if (x(0xF0, 0x0F) != 0xFF) return 6;
+    if (x(0xFF, 0xFF) != 0) return 7;
+    if (x(0xA5, 0xFF) != 0x5A) return 8;
+
+    // bit_not over int works because no narrowing is involved.
+    std::bit_not<int> n;
+    if (n(0) != -1) return 9;
+    return 0;
+}

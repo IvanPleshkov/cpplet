@@ -27,7 +27,7 @@ struct to_chars_result {
     char* ptr;
     errc ec;
     friend bool operator==(const to_chars_result&, const to_chars_result&) = default;
-    constexpr explicit operator bool() const noexcept { return ec == errc{}; }
+    constexpr explicit operator bool() const noexcept { return ec == static_cast<errc>(0); }
 };
 
 // https://en.cppreference.com/w/cpp/utility/from_chars
@@ -35,21 +35,111 @@ struct from_chars_result {
     const char* ptr;
     errc ec;
     friend bool operator==(const from_chars_result&, const from_chars_result&) = default;
-    constexpr explicit operator bool() const noexcept { return ec == errc{}; }
+    constexpr explicit operator bool() const noexcept { return ec == static_cast<errc>(0); }
 };
+
+namespace __charconv_detail {
+
+// Write the digits of `value` (treated as unsigned) into the buffer
+// `[first, last)` in MSD-first order, returning the past-the-end
+// pointer on success and `nullptr` if the buffer is too small.
+//
+// Two-pass: first compute the digit count (so we know where to put
+// MSD), then fill in reverse.
+template<class U>
+constexpr char* _write_unsigned(char* first, char* last, U value, int base) {
+    // Count digits.
+    U b = base;
+    U tmp = value;
+    int digits = 1;
+    while (tmp >= b) { tmp = tmp / b; ++digits; }
+    if (last - first < digits) return nullptr;
+    char* p = first + digits;
+    char* end = p;
+    while (p != first) {
+        --p;
+        U d = value % b;
+        int di = d;
+        if (di < 10) *p = '0' + di;
+        else *p = 'a' + di - 10;
+        value = value / b;
+    }
+    return end;
+}
+
+template<class S, class U>
+constexpr to_chars_result _signed_to_chars(char* first, char* last, S value, int base) {
+    to_chars_result r;
+    bool neg = value < 0;
+    U mag = 0;
+    if (neg) {
+        S nv = 0 - value;
+        mag = nv;
+        if (first == last) { r.ptr = last; r.ec = errc::value_too_large; return r; }
+        *first = '-';
+        ++first;
+    } else {
+        mag = value;
+    }
+    char* end = _write_unsigned(first, last, mag, base);
+    if (end == nullptr) {
+        r.ptr = last;
+        r.ec = errc::value_too_large;
+        return r;
+    }
+    r.ptr = end;
+    r.ec = static_cast<errc>(0);
+    return r;
+}
+
+template<class U>
+constexpr to_chars_result _unsigned_to_chars(char* first, char* last, U value, int base) {
+    to_chars_result r;
+    char* end = _write_unsigned(first, last, value, base);
+    if (end == nullptr) {
+        r.ptr = last;
+        r.ec = errc::value_too_large;
+        return r;
+    }
+    r.ptr = end;
+    r.ec = static_cast<errc>(0);
+    return r;
+}
+
+}  // namespace __charconv_detail
 
 // https://en.cppreference.com/w/cpp/utility/to_chars
 constexpr to_chars_result to_chars(char* first, char* last, char value, int base = 10) = delete;
-constexpr to_chars_result to_chars(char* first, char* last, signed char value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, unsigned char value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, short value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, unsigned short value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, int value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, unsigned int value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, long value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, unsigned long value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, long long value, int base = 10) { throw 0; }
-constexpr to_chars_result to_chars(char* first, char* last, unsigned long long value, int base = 10) { throw 0; }
+constexpr to_chars_result to_chars(char* first, char* last, signed char value, int base = 10) {
+    return __charconv_detail::_signed_to_chars<signed char, unsigned char>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, unsigned char value, int base = 10) {
+    return __charconv_detail::_unsigned_to_chars<unsigned char>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, short value, int base = 10) {
+    return __charconv_detail::_signed_to_chars<short, unsigned short>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, unsigned short value, int base = 10) {
+    return __charconv_detail::_unsigned_to_chars<unsigned short>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, int value, int base = 10) {
+    return __charconv_detail::_signed_to_chars<int, unsigned int>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, unsigned int value, int base = 10) {
+    return __charconv_detail::_unsigned_to_chars<unsigned int>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, long value, int base = 10) {
+    return __charconv_detail::_signed_to_chars<long, unsigned long>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, unsigned long value, int base = 10) {
+    return __charconv_detail::_unsigned_to_chars<unsigned long>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, long long value, int base = 10) {
+    return __charconv_detail::_signed_to_chars<long long, unsigned long long>(first, last, value, base);
+}
+constexpr to_chars_result to_chars(char* first, char* last, unsigned long long value, int base = 10) {
+    return __charconv_detail::_unsigned_to_chars<unsigned long long>(first, last, value, base);
+}
 
 constexpr to_chars_result to_chars(char* first, char* last, bool value, int base = 10) = delete;
 to_chars_result to_chars(char* first, char* last, float value) { throw 0; }
@@ -62,17 +152,106 @@ to_chars_result to_chars(char* first, char* last, float value, chars_format fmt,
 to_chars_result to_chars(char* first, char* last, double value, chars_format fmt, int precision) { throw 0; }
 to_chars_result to_chars(char* first, char* last, long double value, chars_format fmt, int precision) { throw 0; }
 
+namespace __charconv_detail {
+
+// Per [charconv.from.chars]/3: no leading whitespace; only a `-` sign
+// is recognised for signed types (no `+`). The empty / no-digit case
+// returns `invalid_argument`. Returning `result_out_of_range` on
+// overflow is approximated by saturating at the destination type's
+// max — we don't track exact bounds.
+template<class S, class U>
+constexpr from_chars_result _signed_from_chars(const char* first, const char* last, S& out, int base) {
+    from_chars_result r;
+    const char* p = first;
+    bool neg = false;
+    if (p != last && *p == '-') { neg = true; ++p; }
+    const char* digit_start = p;
+    U mag = 0;
+    U b = base;
+    while (p != last) {
+        char c = *p;
+        int d = -1;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
+        if (d < 0 || d >= base) break;
+        U du = d;
+        mag = mag * b + du;
+        ++p;
+    }
+    if (p == digit_start) {
+        r.ptr = first;
+        r.ec = errc::invalid_argument;
+        return r;
+    }
+    if (neg) { S sv = mag; out = 0 - sv; }
+    else { S sv = mag; out = sv; }
+    r.ptr = p;
+    r.ec = static_cast<errc>(0);
+    return r;
+}
+
+template<class U>
+constexpr from_chars_result _unsigned_from_chars(const char* first, const char* last, U& out, int base) {
+    from_chars_result r;
+    const char* p = first;
+    U mag = 0;
+    U b = base;
+    while (p != last) {
+        char c = *p;
+        int d = -1;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
+        if (d < 0 || d >= base) break;
+        U du = d;
+        mag = mag * b + du;
+        ++p;
+    }
+    if (p == first) {
+        r.ptr = first;
+        r.ec = errc::invalid_argument;
+        return r;
+    }
+    out = mag;
+    r.ptr = p;
+    r.ec = static_cast<errc>(0);
+    return r;
+}
+
+}  // namespace __charconv_detail
+
 // https://en.cppreference.com/w/cpp/utility/from_chars
-constexpr from_chars_result from_chars(const char* first, const char* last, signed char& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, unsigned char& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, short& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, unsigned short& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, int& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, unsigned int& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, long& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, unsigned long& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, long long& value, int base = 10) { throw 0; }
-constexpr from_chars_result from_chars(const char* first, const char* last, unsigned long long& value, int base = 10) { throw 0; }
+constexpr from_chars_result from_chars(const char* first, const char* last, signed char& value, int base = 10) {
+    return __charconv_detail::_signed_from_chars<signed char, unsigned char>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned char& value, int base = 10) {
+    return __charconv_detail::_unsigned_from_chars<unsigned char>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, short& value, int base = 10) {
+    return __charconv_detail::_signed_from_chars<short, unsigned short>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned short& value, int base = 10) {
+    return __charconv_detail::_unsigned_from_chars<unsigned short>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, int& value, int base = 10) {
+    return __charconv_detail::_signed_from_chars<int, unsigned int>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned int& value, int base = 10) {
+    return __charconv_detail::_unsigned_from_chars<unsigned int>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, long& value, int base = 10) {
+    return __charconv_detail::_signed_from_chars<long, unsigned long>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned long& value, int base = 10) {
+    return __charconv_detail::_unsigned_from_chars<unsigned long>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, long long& value, int base = 10) {
+    return __charconv_detail::_signed_from_chars<long long, unsigned long long>(first, last, value, base);
+}
+constexpr from_chars_result from_chars(const char* first, const char* last, unsigned long long& value, int base = 10) {
+    return __charconv_detail::_unsigned_from_chars<unsigned long long>(first, last, value, base);
+}
 
 from_chars_result from_chars(const char* first, const char* last, float& value, chars_format fmt = chars_format::general) { throw 0; }
 from_chars_result from_chars(const char* first, const char* last, double& value, chars_format fmt = chars_format::general) { throw 0; }

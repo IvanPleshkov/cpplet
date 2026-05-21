@@ -1,0 +1,1 @@
+Free `operator/(complex<T>, complex<T>)` either returns non-struct or computes denom incorrectly — division by zero raised mid-call. Likely the same CB-25-adjacent return-by-value gap as `arithmetic`.

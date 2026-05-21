@@ -1,0 +1,18 @@
+// `std::div` returns quotient and remainder for integer division.
+
+#include <cstdlib>
+
+int main() {
+    std::div_t r = std::div(17, 5);
+    if (r.quot != 3) return 1;
+    if (r.rem != 2) return 2;
+
+    std::div_t r2 = std::div(-7, 2);
+    if (r2.quot != -3) return 3;
+    if (r2.rem != -1) return 4;
+
+    std::ldiv_t lr = std::ldiv(100L, 7L);
+    if (lr.quot != 14L) return 5;
+    if (lr.rem != 2L) return 6;
+    return 0;
+}

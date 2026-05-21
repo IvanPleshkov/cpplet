@@ -1,0 +1,17 @@
+// `std::atoi` / `atol` / `atoll`.
+
+#include <cstdlib>
+
+int main() {
+    if (std::atoi("42") != 42) return 1;
+    if (std::atoi("-7") != -7) return 2;
+    if (std::atoi("+13") != 13) return 3;
+    if (std::atoi("   100abc") != 100) return 4;
+    if (std::atoi("") != 0) return 5;
+    if (std::atoi("hello") != 0) return 6;
+    if (std::atoi("0") != 0) return 7;
+
+    if (std::atol("123456") != 123456L) return 8;
+    if (std::atoll("9876543210") != 9876543210LL) return 9;
+    return 0;
+}

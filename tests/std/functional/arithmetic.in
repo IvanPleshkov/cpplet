@@ -1,0 +1,26 @@
+// `std::plus` / `minus` / `multiplies` / `divides` / `modulus` /
+// `negate` operator wrappers.
+
+#include <functional>
+
+int main() {
+    std::plus<int> p;
+    if (p(3, 4) != 7) return 1;
+
+    std::minus<int> m;
+    if (m(10, 3) != 7) return 2;
+
+    std::multiplies<int> mul;
+    if (mul(6, 7) != 42) return 3;
+
+    std::divides<int> d;
+    if (d(20, 4) != 5) return 4;
+
+    std::modulus<int> mod;
+    if (mod(17, 5) != 2) return 5;
+
+    std::negate<int> n;
+    if (n(7) != -7) return 6;
+    if (n(0) != 0) return 7;
+    return 0;
+}

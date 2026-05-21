@@ -1,0 +1,26 @@
+// `std::ratio_add` / `_subtract` / `_multiply` / `_divide` produce
+// the canonical reduced-form ratio type.
+
+#include <ratio>
+
+int main() {
+    using A = std::ratio<1, 2>;
+    using B = std::ratio<1, 3>;
+
+    using Sum = std::ratio_add<A, B>::type;
+    if (Sum::num != 5) return 1;
+    if (Sum::den != 6) return 2;
+
+    using Diff = std::ratio_subtract<A, B>::type;
+    if (Diff::num != 1) return 3;
+    if (Diff::den != 6) return 4;
+
+    using Prod = std::ratio_multiply<A, B>::type;
+    if (Prod::num != 1) return 5;
+    if (Prod::den != 6) return 6;
+
+    using Quot = std::ratio_divide<A, B>::type;
+    if (Quot::num != 3) return 7;
+    if (Quot::den != 2) return 8;
+    return 0;
+}

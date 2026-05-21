@@ -89,10 +89,72 @@ bool try_match_spec(const Declaration& spec,
         (pack_pos == SIZE_MAX) ? 0
                                 : (spec_args.children.size() - pack_pos - 1);
 
+    // Peel a single using-alias / typedef hop off a NameRef arg.
+    // Mirrors the standard's typedef-equivalence rule: spec match
+    // against `numeric_limits<size_t>` succeeds when the
+    // user-written spec is `numeric_limits<unsigned long>` and
+    // `size_t = unsigned long`. Uses the resolver-pinned
+    // `resolved_decl` chain so the SymbolTable doesn't need to
+    // be threaded down. Returns nullptr when no peel was applied.
+    //
+    // Also handles the `decltype(sizeof(...))` → `unsigned long`
+    // shape used by `cstddef`'s `using size_t =
+    // decltype(sizeof(0));` declaration. Synthesised storage is
+    // appended to `out.mapping_storage` so the returned
+    // `BuiltinType` stays alive for the rest of the match.
+    auto peel_alias_once = [&](const Node& n) -> const Node* {
+        const Declaration* d = n.resolved_decl;
+        if (!d && n.kind == NodeKind::QualifiedName
+            && !n.children.empty() && n.children.back()) {
+            d = n.children.back()->resolved_decl;
+        }
+        if (!d || !d->ast_node) return nullptr;
+        const Node& ad = *d->ast_node;
+        const Node* target = nullptr;
+        if (ad.kind == NodeKind::UsingAliasDecl
+            && ad.children.size() >= 2 && ad.children[1]) {
+            target = ad.children[1].get();
+        } else if (ad.kind == NodeKind::TypedefDecl
+                   && ad.children.size() >= 2 && ad.children[0]) {
+            target = ad.children[0].get();
+        }
+        if (!target) return nullptr;
+        // `decltype(sizeof(X))` / `decltype(sizeof X)` produces the
+        // `size_t` integer type, which cpplet treats as `unsigned
+        // long`. Synthesise the BuiltinType so the spec picker can
+        // match `numeric_limits<unsigned long>` against
+        // `numeric_limits<size_t>` end-to-end.
+        if (target->kind == NodeKind::DecltypeExpr
+            && !target->children.empty()
+            && target->children[0]
+            && (target->children[0]->kind == NodeKind::SizeofExpr
+                 || target->children[0]->kind == NodeKind::SizeofType)) {
+            auto syn = std::make_unique<Node>();
+            syn->kind = NodeKind::BuiltinType;
+            syn->keyword_id = KeywordId::Int;
+            syn->type_modifiers = kTypeModUnsigned | kTypeModLong;
+            syn->start_loc = target->start_loc;
+            syn->end_loc = target->end_loc;
+            const Node* raw = syn.get();
+            out.mapping_storage.push_back(std::move(syn));
+            return raw;
+        }
+        return target;
+    };
     auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
         if (spec_tp.empty()) {
-            // Explicit spec — literal equality.
-            return types_equal(pattern, arg);
+            // Explicit spec — literal equality, with bounded
+            // alias-peeling on the arg side so `size_t = unsigned
+            // long` aliases match the `unsigned long` spec arg.
+            if (types_equal(pattern, arg)) return true;
+            const Node* cur = &arg;
+            for (int depth = 0; depth < 4; ++depth) {
+                const Node* peeled = peel_alias_once(*cur);
+                if (!peeled || peeled == cur) break;
+                cur = peeled;
+                if (types_equal(pattern, *cur)) return true;
+            }
+            return false;
         }
         return deduce_pattern_public(pattern, arg, spec_tp,
                                       out.spec_mapping,

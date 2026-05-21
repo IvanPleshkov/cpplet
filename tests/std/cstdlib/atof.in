@@ -1,0 +1,14 @@
+// `std::atof` (decimal-only minimal implementation, no exponent).
+
+#include <cstdlib>
+
+int main() {
+    double d = std::atof("3.5");
+    if (d != 3.5) return 1;
+    if (std::atof("0") != 0.0) return 2;
+    if (std::atof("-2.25") != -2.25) return 3;
+    if (std::atof("100") != 100.0) return 4;
+    if (std::atof("0.5") != 0.5) return 5;
+    if (std::atof("   7.25  ") != 7.25) return 6;
+    return 0;
+}

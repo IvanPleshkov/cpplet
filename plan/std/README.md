@@ -75,10 +75,10 @@ Last refreshed: 2026-05-20.
 |--------|:-----:|:-----:|-------|
 | `<string>` | 🟥 | 260/460 | |
 | [`<string_view>`](string_view.md) | 🚧 | 51/121 | Declarations complete; `char_traits<*>` bodies in `<string>` shipped; runtime blocked on [CB-1](compiler-blockers.md#cb-1--value-initialisation-of-a-primitive-via-a-using-alias) + [CB-3](compiler-blockers.md#cb-3--static-method-on-explicit-class-template-specialisation-via-include) |
-| `<charconv>` | 🟥 | 32/57 | |
+| [`<charconv>`](charconv.md) | 🟡 | 22/57 | All 10 integer `to_chars` / `from_chars` overloads real (bases 2–36); float family still stubbed |
 | `<format>` | 🟥 | 69/198 | |
 | `<print>` | 🟥 | 16/23 | |
-| `<cctype>` | 🟥 | 14/15 | |
+| `<cctype>` | ✅ | 0/15 | All ASCII classifiers + `tolower`/`toupper` implemented |
 | `<cwchar>` | 🟥 | 64/68 | |
 | `<cwctype>` | 🟥 | 18/21 | |
 | `<cstring>` | 🟥 | 27/28 | |
@@ -193,8 +193,8 @@ Last refreshed: 2026-05-20.
 | Header | State | Ratio | Notes |
 |--------|:-----:|:-----:|-------|
 | `<complex>` | 🟥 | 64/155 | |
-| `<cmath>` | 🟥 | 273/276 | |
-| `<cstdlib>` | 🟥 | 43/43 | |
+| [`<cmath>`](math.md) | 🟡 | 263/276 | `abs` / `fabs` / `fmax` / `fmin` / `fdim` / `fma` / `fmod` / `floor` / `ceil` / `trunc` / `round` real for `double`; float / long-double overloads stubbed (header-local forwarder quirk) |
+| `<cstdlib>` | 🟡 | 33/43 | `abs` / `labs` / `llabs` / `div` family + `atoi` / `atol` / `atoll` / `atof` real |
 | `<cfenv>` | 🟥 | 11/14 | |
 | `<ratio>` | ✅ | 0/43 | Pure compile-time arithmetic |
 

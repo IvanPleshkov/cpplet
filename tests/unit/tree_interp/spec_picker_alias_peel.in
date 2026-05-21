@@ -1,0 +1,34 @@
+// Specialisation picker now peels using-aliases / typedefs on the
+// request side before literal-equality matching the spec args.
+// Pre-fix, `lim<UL>` where `using UL = unsigned long;` and the
+// only spec is `lim<unsigned long>` resolved to the PRIMARY
+// (v=0) because `types_equal(unsigned long, UL)` compared
+// `BuiltinType(unsigned long)` against `NameRef(UL)` and bailed
+// on the kind mismatch. Now `try_match_spec` follows the
+// resolver-pinned `resolved_decl` chain one hop on the arg side
+// when types_equal fails, so the typedef-equivalence rule of
+// the standard kicks in.
+//
+// Doesn't unify through `decltype(sizeof(0))` yet — `size_t`
+// resolves to a decltype-target rather than a direct
+// `unsigned long`, and we'd need decltype-folding for that
+// case. Standalone typedef aliases work end-to-end here.
+
+template<class T> struct lim { static constexpr int v = 0; };
+template<> struct lim<unsigned long> { static constexpr int v = 99; };
+template<> struct lim<int> { static constexpr int v = 42; };
+
+using UL = unsigned long;
+using I  = int;
+
+int main() {
+    // Direct match (no aliasing) — sanity.
+    if (lim<unsigned long>::v != 99) return 1;
+    if (lim<int>::v != 42) return 2;
+    // Through using-alias — pre-fix returned 0 (primary).
+    if (lim<UL>::v != 99) return 3;
+    if (lim<I>::v != 42) return 4;
+    // Primary still wins when no spec matches.
+    if (lim<float>::v != 0) return 5;
+    return 0;
+}

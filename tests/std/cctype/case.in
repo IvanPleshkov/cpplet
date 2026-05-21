@@ -1,0 +1,20 @@
+// `std::tolower` / `toupper` ASCII case conversion.
+
+#include <cctype>
+
+int main() {
+    if (std::tolower('A') != 'a') return 1;
+    if (std::tolower('Z') != 'z') return 2;
+    if (std::tolower('M') != 'm') return 3;
+    if (std::tolower('a') != 'a') return 4;
+    if (std::tolower('5') != '5') return 5;
+    if (std::tolower(' ') != ' ') return 6;
+
+    if (std::toupper('a') != 'A') return 7;
+    if (std::toupper('z') != 'Z') return 8;
+    if (std::toupper('m') != 'M') return 9;
+    if (std::toupper('A') != 'A') return 10;
+    if (std::toupper('5') != '5') return 11;
+    if (std::toupper(' ') != ' ') return 12;
+    return 0;
+}

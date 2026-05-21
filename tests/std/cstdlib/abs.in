@@ -1,0 +1,17 @@
+// `std::abs` / `labs` / `llabs`.
+
+#include <cstdlib>
+
+int main() {
+    if (std::abs(5) != 5) return 1;
+    if (std::abs(-5) != 5) return 2;
+    if (std::abs(0) != 0) return 3;
+    if (std::labs(-100L) != 100L) return 4;
+    if (std::llabs(-1234567890123LL) != 1234567890123LL) return 5;
+
+    long lv = -42;
+    if (std::abs(lv) != 42L) return 6;
+    long long llv = -7;
+    if (std::abs(llv) != 7LL) return 7;
+    return 0;
+}

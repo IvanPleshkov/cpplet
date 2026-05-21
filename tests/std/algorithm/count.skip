@@ -1,1 +1,0 @@
-`count` body uses `typename iterator_traits<InputIt>::difference_type n = 0;` — qualified nested type from template-param-instantiated traits fails inside template fn body. Not yet filed as a numbered CB.

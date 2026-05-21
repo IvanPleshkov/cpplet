@@ -2440,18 +2440,39 @@ private:
                             ? current_scope_ : &st_.root();
                         req.kind = LookupKind::Ordinary;
                         LookupResult res = lookup(st_, req);
-                        if (!res.found_any() || res.is_ambiguous) break;
                         const Declaration* alias = nullptr;
-                        for (const Declaration* dd : res.candidates) {
-                            if (!dd || !dd->ast_node) continue;
-                            if (dd->kind != DeclKind::Type
-                                && dd->kind != DeclKind::TypeAlias) continue;
-                            if (!alias_scope_eligible(dd)) continue;
+                        if (res.found_any() && !res.is_ambiguous) {
+                            for (const Declaration* dd : res.candidates) {
+                                if (!dd || !dd->ast_node) continue;
+                                if (dd->kind != DeclKind::Type
+                                    && dd->kind != DeclKind::TypeAlias) continue;
+                                if (!alias_scope_eligible(dd)) continue;
+                                const NodeKind ak = dd->ast_node->kind;
+                                if (ak == NodeKind::UsingAliasDecl
+                                    || ak == NodeKind::TypedefDecl) {
+                                    alias = dd;
+                                    break;
+                                }
+                            }
+                        }
+                        // Fallback when name-based lookup misses
+                        // (we may be lowering a substituted body
+                        // whose current_scope_ doesn't reach the
+                        // alias's namespace): use the resolver-
+                        // pinned `resolved_decl` from phase-1
+                        // lookup. The NameRef leaf of cur carries
+                        // this binding for any non-dependent name.
+                        if (!alias && cur->kind == NodeKind::NameRef
+                            && cur->resolved_decl
+                            && cur->resolved_decl->ast_node) {
+                            const Declaration* dd = cur->resolved_decl;
                             const NodeKind ak = dd->ast_node->kind;
-                            if (ak == NodeKind::UsingAliasDecl
-                                || ak == NodeKind::TypedefDecl) {
+                            if ((dd->kind == DeclKind::Type
+                                  || dd->kind == DeclKind::TypeAlias)
+                                && (ak == NodeKind::UsingAliasDecl
+                                     || ak == NodeKind::TypedefDecl)
+                                && alias_scope_eligible(dd)) {
                                 alias = dd;
-                                break;
                             }
                         }
                         if (!alias) break;
@@ -2518,6 +2539,105 @@ private:
                     for (const auto& cls : module_->classes) {
                         if (cls && cls->name == canonical_with_defaults) {
                             return a.struct_of(cls.get());
+                        }
+                    }
+                }
+                // Alias-peeled retry: when the canonical didn't
+                // match, peel any NameRef/QualifiedName argument
+                // through its resolver-pinned using-alias / typedef
+                // (mirrors the spec-picker's alias hop) and retry
+                // the lookup. Required for `numeric_limits<size_t>`
+                // — the typedef `size_t = decltype(sizeof(0))`
+                // standard-equivalent to `unsigned long`, and the
+                // class registry holds `numeric_limits<unsigned
+                // long int>`. Without the peel the lookup misses
+                // and downstream calls (`numeric_limits<size_t>::
+                // max()`) raise "method not found".
+                if (t.children.size() >= 2 && t.children[1]
+                    && t.children[1]->kind == NodeKind::TemplateArgList) {
+                    auto peel_arg_alias =
+                        [](const Node& n) -> const Node* {
+                        const Declaration* d = n.resolved_decl;
+                        if (!d && n.kind == NodeKind::QualifiedName
+                            && !n.children.empty()
+                            && n.children.back()) {
+                            d = n.children.back()->resolved_decl;
+                        }
+                        if (!d || !d->ast_node) return nullptr;
+                        const Node& ad = *d->ast_node;
+                        if (ad.kind == NodeKind::UsingAliasDecl
+                            && ad.children.size() >= 2
+                            && ad.children[1]) {
+                            return ad.children[1].get();
+                        }
+                        if (ad.kind == NodeKind::TypedefDecl
+                            && ad.children.size() >= 2
+                            && ad.children[0]) {
+                            return ad.children[0].get();
+                        }
+                        return nullptr;
+                    };
+                    bool any_peeled = false;
+                    Node peeled_tid;
+                    peeled_tid.kind = NodeKind::TemplateId;
+                    peeled_tid.children.push_back(deep_copy(*t.children[0]));
+                    NodePtr peeled_args = std::make_unique<Node>();
+                    peeled_args->kind = NodeKind::TemplateArgList;
+                    for (const auto& arg : t.children[1]->children) {
+                        if (!arg) continue;
+                        const Node* peeled = nullptr;
+                        if (arg->kind == NodeKind::NameRef
+                            || arg->kind == NodeKind::QualifiedName) {
+                            const Node* cur = arg.get();
+                            for (int depth = 0; depth < 4; ++depth) {
+                                const Node* next = peel_arg_alias(*cur);
+                                if (!next || next == cur) break;
+                                cur = next;
+                                peeled = next;
+                            }
+                            // Decltype(sizeof(X)) → unsigned long.
+                            if (peeled
+                                && peeled->kind == NodeKind::DecltypeExpr
+                                && !peeled->children.empty()
+                                && peeled->children[0]
+                                && (peeled->children[0]->kind == NodeKind::SizeofExpr
+                                     || peeled->children[0]->kind == NodeKind::SizeofType)) {
+                                auto bt = std::make_unique<Node>();
+                                bt->kind = NodeKind::BuiltinType;
+                                bt->keyword_id = KeywordId::Int;
+                                bt->type_modifiers =
+                                    kTypeModUnsigned | kTypeModLong;
+                                peeled_args->children.push_back(std::move(bt));
+                                any_peeled = true;
+                                continue;
+                            }
+                        }
+                        if (peeled) {
+                            peeled_args->children.push_back(deep_copy(*peeled));
+                            any_peeled = true;
+                        } else {
+                            peeled_args->children.push_back(deep_copy(*arg));
+                        }
+                    }
+                    if (any_peeled) {
+                        peeled_tid.children.push_back(std::move(peeled_args));
+                        std::string canonical_peeled;
+                        if (canonicalize_template_id(peeled_tid, canonical_peeled)) {
+                            for (const auto& cls : module_->classes) {
+                                if (cls && cls->name == canonical_peeled) {
+                                    return a.struct_of(cls.get());
+                                }
+                            }
+                            std::string canonical_peeled_def;
+                            if (canonicalize_template_id_with_defaults(
+                                    peeled_tid, canonical_peeled_def)
+                                && canonical_peeled_def != canonical_peeled) {
+                                for (const auto& cls : module_->classes) {
+                                    if (cls && cls->name == canonical_peeled_def) {
+                                        return a.struct_of(cls.get());
+                                    }
+                                }
+                            }
                         }
                     }
                 }

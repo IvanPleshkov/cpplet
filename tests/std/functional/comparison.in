@@ -1,0 +1,34 @@
+// `std::equal_to` / `not_equal_to` / `less` / `greater` /
+// `less_equal` / `greater_equal`.
+
+#include <functional>
+
+int main() {
+    std::equal_to<int> eq;
+    if (!eq(5, 5)) return 1;
+    if (eq(3, 7)) return 2;
+
+    std::not_equal_to<int> ne;
+    if (ne(5, 5)) return 3;
+    if (!ne(3, 7)) return 4;
+
+    std::less<int> lt;
+    if (!lt(3, 7)) return 5;
+    if (lt(7, 3)) return 6;
+    if (lt(5, 5)) return 7;
+
+    std::greater<int> gt;
+    if (!gt(7, 3)) return 8;
+    if (gt(3, 7)) return 9;
+
+    std::less_equal<int> le;
+    if (!le(5, 5)) return 10;
+    if (!le(3, 5)) return 11;
+    if (le(7, 5)) return 12;
+
+    std::greater_equal<int> ge;
+    if (!ge(5, 5)) return 13;
+    if (!ge(7, 5)) return 14;
+    if (ge(3, 5)) return 15;
+    return 0;
+}

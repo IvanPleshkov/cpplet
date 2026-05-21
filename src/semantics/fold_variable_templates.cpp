@@ -357,12 +357,6 @@ void collect_indirect_value_aliases(const Node& n, TargetMaps& out,
                     == out.value_alias_classes.end()) {
                 std::string_view base_name =
                     class_decl_base_template_name(*cd, out.type_aliases);
-                if (nm == "uses_allocator" || nm == "__impl") {
-                    std::fprintf(stderr, "indirect: class='%.*s' base='%.*s' in_map=%d\n",
-                                 (int)nm.size(), nm.data(),
-                                 (int)base_name.size(), base_name.data(),
-                                 (int)out.value_alias_classes.count(base_name));
-                }
                 if (!base_name.empty()
                     && (out.value_alias_classes.count(base_name)
                         || base_name == "bool_constant"

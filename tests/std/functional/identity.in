@@ -1,0 +1,15 @@
+// `std::identity` returns its argument unchanged.
+
+#include <functional>
+
+int main() {
+    std::identity id;
+    if (id(7) != 7) return 1;
+    if (id(-3) != -3) return 2;
+
+    int v = 42;
+    int& r = id(v);
+    if (&r != &v) return 3;
+    if (r != 42) return 4;
+    return 0;
+}

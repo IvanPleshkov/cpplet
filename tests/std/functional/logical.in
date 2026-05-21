@@ -1,0 +1,22 @@
+// `std::logical_and` / `logical_or` / `logical_not`.
+
+#include <functional>
+
+int main() {
+    std::logical_and<bool> a;
+    if (!a(true, true)) return 1;
+    if (a(true, false)) return 2;
+    if (a(false, true)) return 3;
+    if (a(false, false)) return 4;
+
+    std::logical_or<bool> o;
+    if (!o(true, true)) return 5;
+    if (!o(true, false)) return 6;
+    if (!o(false, true)) return 7;
+    if (o(false, false)) return 8;
+
+    std::logical_not<bool> n;
+    if (n(true)) return 9;
+    if (!n(false)) return 10;
+    return 0;
+}

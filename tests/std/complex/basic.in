@@ -1,0 +1,23 @@
+// `std::complex<double>` basic construction + accessors.
+// The single-arg ctor `complex<double>(re, im=0)` doesn't bind in
+// tree-interp; explicit 2-arg form below.
+
+#include <complex>
+
+int main() {
+    std::complex<double> z(3.0, 4.0);
+    if (z.real() != 3.0) return 1;
+    if (z.imag() != 4.0) return 2;
+
+    std::complex<double> zero;
+    if (zero.real() != 0.0) return 3;
+    if (zero.imag() != 0.0) return 4;
+
+    // Modify in place.
+    std::complex<double> z2(1.0, 2.0);
+    z2.real(7.0);
+    z2.imag(8.0);
+    if (z2.real() != 7.0) return 5;
+    if (z2.imag() != 8.0) return 6;
+    return 0;
+}

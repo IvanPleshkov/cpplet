@@ -91,3 +91,43 @@
     (UnaryOp !
       (BoolLit false))))
 
+== Instance: integral_constant<bool, true> ==
+(ClassDecl struct
+  (NameRef integral_constant<bool, true>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef value)
+        (BoolLit true)))
+    (TokenKw constexpr)
+    (OperatorName operator T)
+    (ParenGroup)
+    (TokenKw const)
+    (TokenKw noexcept)
+    (Block
+      (ReturnStmt
+        (BoolLit true)))))
+
+== Instance: integral_constant<bool, false> ==
+(ClassDecl struct
+  (NameRef integral_constant<bool, false>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef value)
+        (BoolLit false)))
+    (TokenKw constexpr)
+    (OperatorName operator T)
+    (ParenGroup)
+    (TokenKw const)
+    (TokenKw noexcept)
+    (Block
+      (ReturnStmt
+        (BoolLit false)))))
+

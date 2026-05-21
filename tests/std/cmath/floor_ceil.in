@@ -1,0 +1,24 @@
+// `std::floor` / `ceil` / `trunc` / `round`. Negative-double
+// literals lose precision in tree-interp, so negatives are built
+// via subtraction.
+
+#include <cmath>
+
+int main() {
+    if (std::floor(3.7) != 3.0) return 1;
+    if (std::floor(3.0) != 3.0) return 2;
+    double n37 = 0.0 - 3.7;
+    if (std::floor(n37) != -4.0) return 3;
+
+    if (std::ceil(3.2) != 4.0) return 4;
+    if (std::ceil(3.0) != 3.0) return 5;
+    if (std::ceil(n37) != -3.0) return 6;
+
+    if (std::trunc(3.7) != 3.0) return 7;
+    if (std::trunc(n37) != -3.0) return 8;
+
+    if (std::round(3.4) != 3.0) return 9;
+    if (std::round(3.5) != 4.0) return 10;
+    if (std::round(3.6) != 4.0) return 11;
+    return 0;
+}
