@@ -1,6 +1,7 @@
 #include "parser/parser.h"
 
 #include "parser/driver.h"
+#include "parser/pipeline.h"
 #include "parser/rule.h"
 #include "parser/rule_helpers.h"
 #include "parser/skeleton.h"
@@ -186,6 +187,56 @@ void prefold_groups(Node& root) {
     root.children = std::move(stack.front().children);
 }
 
+// ============================================================================
+// Phase implementations
+// ============================================================================
+//
+// Each phase wraps one of the three things `parse_tokens_spike` did
+// inline before: pre-fold, the optional skeleton walk, and the
+// rule-engine fixpoint. They live in this anonymous namespace because
+// `parse_tokens_spike` is their only consumer right now; if a second
+// caller appears (e.g. a test harness wanting to inspect intermediate
+// AST state), they can be promoted to pipeline.cpp.
+
+class PreFoldPhase : public Phase {
+public:
+    std::string_view name() const override { return "pre-fold"; }
+    void run(Node& root) override { prefold_groups(root); }
+};
+
+// Wraps `run_skeleton_pass` from skeleton.h. The skeleton is itself
+// gated by `CPPLET_HYBRID_SKEL=1` internally; this phase always runs
+// the function and the function no-ops when the env var is unset.
+// Keeping the env-var check inside the skeleton (not here) means
+// pipelines built elsewhere don't have to know about the gate.
+class SkeletonPhase : public Phase {
+public:
+    std::string_view name() const override { return "skeleton"; }
+    void run(Node& root) override { run_skeleton_pass(root); }
+};
+
+// Owns a `TreeRewriter` over its rule set and runs it to fixpoint.
+// Exposed via `rewriter()` so the caller can fish out per-pass
+// counters for diagnostics (parse-stats env reporting). The
+// long-term direction is to move stats into the phase itself, but
+// for the initial refactor we keep stats at the call site.
+class RuleFixpointPhase : public Phase {
+public:
+    explicit RuleFixpointPhase(std::vector<RulePtr> rules,
+                                std::string_view phase_name = "rule-fixpoint")
+        : rewriter_(std::move(rules)), name_(phase_name) {}
+
+    std::string_view name() const override { return name_; }
+    void run(Node& root) override { rewriter_.run(root); }
+
+    TreeRewriter& rewriter() { return rewriter_; }
+    void set_step_trace(std::FILE* f) { rewriter_.set_step_trace(f); }
+
+private:
+    TreeRewriter rewriter_;
+    std::string_view name_;
+};
+
 }  // namespace
 
 NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
@@ -200,33 +251,36 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         if (tok.kind == TokenKind::EndOfFile) continue;
         root->children.push_back(wrap_token_as_node(tok));
     }
-    prefold_groups(*root);
-    // Hybrid skeleton fast-path lives in src/parser/skeleton.cpp.
-    // Runs after pre-fold, before the main rule engine. Composes
-    // leaf rules (TokenId→NameRef, type-kw→BuiltinType) inline,
-    // then walks decl scope and folds namespace/class/func/ctor/
-    // using/typedef shapes via direct calls into extracted
-    // *_logic::try_match functions and Rule objects.
+
+    // Build the pipeline. Default shape: pre-fold → rule-fixpoint.
+    // With CPPLET_HYBRID_SKEL=1 (and force_pure_rules off): a
+    // SkeletonPhase slots in between. `--pure-rules` keeps the
+    // minimal two-phase pipeline so CI can diff against it for
+    // consistency.
     //
-    // Two-pass design (TreeRewriter compose-subset → skeleton →
-    // full TreeRewriter) was explored on 2026-05-22 and crashed:
-    // rules in the subset depend transitively on rules outside it
-    // (func_def needs param_list, param_list needs binary_op for
-    // default args, …). Replicating the dispatcher's priority
-    // semantics outside the dispatcher is not viable. See
-    // plan/parser/hybrid-parser.md.
-    //
-    // Opt-in via env var so the spine stays exercisable for
-    // experiments without polluting the default pipeline.
+    // We keep a raw pointer to the rule-fixpoint phase so the
+    // post-run stats block can reach its TreeRewriter — the
+    // Pipeline owns the lifetime via unique_ptr, this pointer is
+    // borrow-only.
+    Pipeline pipeline;
+    pipeline.add(std::make_unique<PreFoldPhase>());
+    bool hybrid_on = false;
     if (!opts.force_pure_rules) {
         if (const char* s = std::getenv("CPPLET_HYBRID_SKEL");
             s && s[0] == '1') {
-            run_skeleton_pass(*root);
+            hybrid_on = true;
         }
     }
-    TreeRewriter rewriter(spike_rules());
-    rewriter.set_step_trace(opts.step_trace);
-    rewriter.run(*root);
+    if (hybrid_on) {
+        pipeline.add(std::make_unique<SkeletonPhase>());
+    }
+    auto rfp = std::make_unique<RuleFixpointPhase>(spike_rules());
+    rfp->set_step_trace(opts.step_trace);
+    RuleFixpointPhase* rfp_ptr = rfp.get();
+    pipeline.add(std::move(rfp));
+    pipeline.run(*root);
+
+    TreeRewriter& rewriter = rfp_ptr->rewriter();
     if (const char* s = std::getenv("CPPLET_PARSER_STATS"); s && s[0] == '1') {
         std::fprintf(stderr,
                      "[parser-stats] passes=%zu apps=%zu apply_calls=%zu "
