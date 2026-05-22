@@ -369,6 +369,63 @@ A productive next attempt would either:
    triggers fire (per the "When to commit to full skeleton"
    section above).
 
+### Follow-up (same day) — coverage extension
+
+The negative-result discussion above prompted: *the skeleton only
+wired 7 of the 12 extracted rules. Standard-library headers are
+~90% templated. Without template-decl in the skeleton, every
+templated declaration falls back to the rule engine — that's most
+of what `<vector>` is.*
+
+Two cheap additions were applied:
+
+1. **Template-decl dispatch.** At `TokenKw(template)`, the skeleton
+   now (a) folds `template < params >` via
+   `template_param_list_logic::try_match`, (b) recursively calls
+   `try_decl_at` on the next position to fold the wrapped decl
+   (class / func / ctor), then (c) wraps the pair into
+   `TemplateDecl` via `template_decl_logic::try_match`.
+2. **Fresh-decl-start guard.** A boolean `fresh` flag tracked
+   alongside the walk. Only attempt a fold when `fresh == true`
+   (i.e. the previous slot was a `;`, a completed decl node, or
+   start-of-scope). Without this, the skeleton would mis-fold
+   `type declval()` inside `typename T::type declval()` because
+   it ran fold attempts on every NameRef regardless of context.
+
+Re-measured:
+
+| Input | `apply_calls` Δ | `inner_iters` Δ | Wall-clock Δ |
+|---|---:|---:|---:|
+| `<vector>`+main | −6%  | −6.5% | ~4% (within noise) |
+| `<algorithm>`+`<vector>`+loop | −7% | −8% | ~4% (within noise) |
+| `tests/stress/graphlib.cpp` (C-with-classes, no templates) | −31% | −9% | <20 ms baseline |
+
+Regressions: down from 43 to **1**. The remaining failure is
+`tests/unit/parser/scoped_enum_underlying.in` — specifically the
+`using enum Color;` line. With leaves canonicalised early, the
+rule engine fires `enum-decl` (forward-decl shape) before
+`using-directive` at the `using` position, splitting
+`using enum X ;` into `(using) (EnumDecl X)`. Fixing this would
+require either a left-context check in `enum-decl` (rule change)
+or having the skeleton ALSO fold using-directive shapes
+(another rule extraction).
+
+**Net read:** coverage matters a lot. Each additional rule wired
+into the skeleton picks off more rule-engine work. But wall-clock
+moves only ~4% per round at this scope, because the rule
+engine's optimised pipeline already does this work efficiently
+per-position; we're shaving constant factors, not changing
+big-O. To get a meaningful win, we'd need to fold the
+**leaf-and-type composer** rules (pointer-type, reference-type,
+qualified-name, template-id, multi-keyword type composition) so
+the skeleton can recognise more decl shapes — at which point
+we're firmly in the "build the full ~1500-line spine" regime.
+
+The v2 skeleton (`template-decl` + fresh-start guard) is left
+landed-in-worktree but still DISABLED by default. Tests:
+826/2 unit, 338/0 std with `CPPLET_HYBRID_SKEL=1`. The remaining
+regression is documented; `--pure-rules` continues to gate it.
+
 ---
 
 ## References

@@ -9,13 +9,18 @@
 // Forward declarations of extracted *_logic::try_match functions.
 // Each rule file defines its detection logic in a namespace; we
 // re-declare here without pulling in a heavy aggregate header.
-namespace func_def_logic        { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
-namespace func_decl_logic       { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
-namespace class_decl_logic      { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
-namespace ctor_def_logic        { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
-namespace ctor_decl_logic       { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
-namespace namespace_decl_logic  { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
-namespace enum_decl_logic       { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace func_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace func_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace ctor_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace ctor_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace namespace_decl_logic     { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace enum_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace template_param_list_logic {
+    struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; };
+    std::optional<Match> try_match(Node& p, std::size_t i);
+}
+namespace template_decl_logic      { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 
 using namespace rules;
 
@@ -127,6 +132,41 @@ bool try_decl_at(Node& parent, std::size_t i) {
                         return true;
                     }
                     return false;
+                case KeywordId::Template: {
+                    // Two-phase: fold TemplateParamList first, then
+                    // try to fold the wrapped decl recursively, then
+                    // wrap the pair into TemplateDecl.
+                    auto pl_m = template_param_list_logic::try_match(parent, i);
+                    if (!pl_m) return false;
+                    // template_param_list_logic returns a Match WITHOUT
+                    // a `trailing` token for the simple case
+                    // (no `>>` split). We commit it like a normal
+                    // match — `trailing` would matter only if a
+                    // nested template-id consumes it.
+                    parent.children[i] = std::move(pl_m->node);
+                    parent.children.refresh_kind(i);
+                    if (pl_m->consumed > 1) {
+                        parent.children.erase_tomb_range(i + 1, i + pl_m->consumed);
+                    }
+                    ++g_skel_matches;
+                    if (pl_m->trailing) {
+                        // Unhandled corner — leave for rule engine.
+                        return true;
+                    }
+                    // Recurse: fold the wrapped decl at next alive
+                    // position. try_decl_at will look there for
+                    // class/func/etc.
+                    std::size_t j = index_alive_offset(parent, i, 1);
+                    if (j != static_cast<std::size_t>(-1)) {
+                        try_decl_at(parent, j);
+                    }
+                    // Now wrap [TemplateParamList, decl] into
+                    // TemplateDecl.
+                    if (auto td_m = template_decl_logic::try_match(parent, i)) {
+                        commit_match(parent, i, *td_m);
+                    }
+                    return true;
+                }
                 default:
                     return false;
             }
@@ -214,25 +254,63 @@ void recurse_into_body(Node& produced) {
     }
 }
 
+// True when this position is the start of a fresh decl, i.e. the
+// previous slot is a `;`, a complete declaration node, or doesn't
+// exist (start-of-scope). Without this guard, the skeleton would
+// fold every NameRef it encounters — including identifiers in the
+// middle of `typename T::type declval()`, where `type` is part of a
+// qualified return-type, not a fresh func name.
+bool is_decl_terminator(const Node* c) {
+    if (!c) return true;
+    if (c->kind == NodeKind::TokenPunct
+        && c->punct_id == PunctuatorId::Semicolon) return true;
+    switch (c->kind) {
+        case NodeKind::NamespaceDecl:
+        case NodeKind::ClassDecl:
+        case NodeKind::EnumDecl:
+        case NodeKind::FuncDecl:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDecl:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDecl:
+        case NodeKind::DtorDef:
+        case NodeKind::TemplateDecl:
+        case NodeKind::TypedefDecl:
+        case NodeKind::UsingAliasDecl:
+        case NodeKind::UsingDirective:
+        case NodeKind::ConceptDecl:
+        case NodeKind::StaticAssertDecl:
+        case NodeKind::AccessSpec:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void walk_decl_scope(Node& parent, bool is_class_scope) {
     canon_leaves_at_scope(parent);
+    bool fresh = true;
     std::size_t i = 0;
     while (i < parent.children.size()) {
-        if (!parent.children[i]) { ++i; continue; }
+        auto& slot = parent.children[i];
+        if (!slot) { ++i; continue; }
         ++g_skel_positions;
-        const bool matched = is_class_scope
-            ? try_class_member_at(parent, i)
-            : try_decl_at(parent, i);
-        if (matched) {
-            recurse_into_body(*parent.children[i]);
-            // Move past the new node (consumed children are
-            // tombstones; rule engine treats them transparently).
-            // For pure decl-scope we don't need to re-check this
-            // position — the produced kind (FuncDef, ClassDecl,
-            // etc.) is terminal at this level.
-            ++i;
-            continue;
+        if (fresh) {
+            const bool matched = is_class_scope
+                ? try_class_member_at(parent, i)
+                : try_decl_at(parent, i);
+            if (matched) {
+                recurse_into_body(*parent.children[i]);
+                // Produced decl is a terminator itself; stay fresh.
+                fresh = true;
+                ++i;
+                continue;
+            }
         }
+        // Not folded — update fresh flag based on what THIS slot is.
+        // A `;` or already-formed decl means the NEXT position is
+        // fresh. Anything else means we're mid-decl.
+        fresh = is_decl_terminator(parent.children[i].get());
         ++i;
     }
 }
