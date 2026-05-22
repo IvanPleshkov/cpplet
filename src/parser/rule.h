@@ -158,3 +158,12 @@ using RulePtr = std::unique_ptr<Rule>;
 // The full rule list, in priority order. The driver tries them top-to-
 // bottom at each position; first match wins.
 std::vector<RulePtr> spike_rules();
+
+// Subset of `spike_rules()` containing only `is_leaf_conversion() ==
+// true` rules: name-ref, the 6 literal types, and `this-expr`. These
+// have NO cross-rule dependencies — each replaces one TokenX with a
+// typed leaf and cannot retroactively enable any other rule. Safe to
+// run as a standalone phase BEFORE the main rule fixpoint, e.g. to
+// give the hybrid skeleton canonical NameRef leaves to match decl
+// shapes against.
+std::vector<RulePtr> leaf_conversion_rules();

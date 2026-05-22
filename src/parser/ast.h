@@ -716,6 +716,14 @@ struct Node {
     // Initialized to false (a fresh node always needs at least one
     // step() before it can be considered clean).
     bool parse_clean = false;
+    // Owning TreeRewriter instance's epoch when parse_clean was set.
+    // Stale across instances: a clean mark from rewriter A is
+    // meaningless to rewriter B since B has a different rule set
+    // and may match where A didn't. The driver checks
+    // `parse_clean_epoch == self.epoch_` lazily during descent and
+    // invalidates the flag on mismatch. Avoids an O(N) up-front
+    // tree walk per run().
+    std::uint32_t parse_clean_epoch = 0;
     // Variadic-template marker: set on `TemplateTypeParam` /
     // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it
     // as a parameter pack (`typename... Ts` / `Args... args`). The

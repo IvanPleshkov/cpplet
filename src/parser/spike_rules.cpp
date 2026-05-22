@@ -23,6 +23,31 @@
 //      expression rules so the contained Expr forms first.
 //   8) Top-level constructors (`class-decl`, `func-def`, `namespace-
 //      decl`) are last so they see fully-formed bodies.
+// Subset of `spike_rules()` containing only the `is_leaf_conversion()
+// == true` rules. Order doesn't matter inside this subset — each
+// rule fires at most once per slot and they don't compete. The
+// pipeline runs this as Phase 1 (`LeafConversionPhase`) before the
+// skeleton walk so the skeleton sees `NameRef` / `IntegerLit` /
+// `FloatLit` / `CharLit` / `StringLit` / `BoolLit` / `NullPtrLit` /
+// `ThisExpr` instead of raw `TokenId` / `TokenIntLit` / etc.
+//
+// Note: these rules remain in `spike_rules()` too. The pure-rules
+// path (--pure-rules) skips the leaf phase and runs them via the
+// main fixpoint's leaf-fast-path, preserving baseline behaviour for
+// the CI consistency gate.
+std::vector<RulePtr> leaf_conversion_rules() {
+    std::vector<RulePtr> rules;
+    rules.push_back(make_int_literal_rule());
+    rules.push_back(make_float_literal_rule());
+    rules.push_back(make_string_literal_rule());
+    rules.push_back(make_char_literal_rule());
+    rules.push_back(make_bool_literal_rule());
+    rules.push_back(make_nullptr_literal_rule());
+    rules.push_back(make_name_ref_rule());
+    rules.push_back(make_this_expr_rule());
+    return rules;
+}
+
 std::vector<RulePtr> spike_rules() {
     std::vector<RulePtr> rules;
     rules.push_back(make_type_keyword_rule());

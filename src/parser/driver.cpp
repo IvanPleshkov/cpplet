@@ -2,6 +2,7 @@
 
 #include "parser/rule_helpers.h"
 
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +56,12 @@ static void fill_punct_filter(PositionDispatch& slot, Predicate accepts) {
 }
 
 TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)) {
+    // Process-wide epoch counter. Starts at 1 so that nodes with the
+    // default `parse_clean_epoch == 0` are always treated as having a
+    // stale clean mark on first encounter. 32 bits = 4B distinct
+    // rewriters per process; we'll wrap if anyone hits that.
+    static std::atomic<std::uint32_t> next_epoch{1};
+    epoch_ = next_epoch.fetch_add(1, std::memory_order_relaxed);
     kind_count_ = 128;  // NodeKind / PunctuatorId / KeywordId all fit in 7 bits.
     dispatch_.assign(rules_.size(), RuleDispatch{});
     per_rule_apply_calls.assign(rules_.size(), 0);
@@ -795,6 +802,13 @@ bool TreeRewriter::step(Node& node) {
         // converges in 1-2 passes locally but takes 5-6 outer
         // passes globally due to inter-level effects, so most clean
         // subtrees get walked redundantly 4-5 times.
+        // Lazy invalidation: a clean mark set by a previous
+        // TreeRewriter instance (different epoch) can't be trusted —
+        // that rewriter's rule set may have failed to match in
+        // subtrees ours could match. Clear so the descent proceeds.
+        if (c->parse_clean && c->parse_clean_epoch != epoch_) {
+            c->parse_clean = false;
+        }
         if (c->parse_clean) continue;
         if (step(*c)) changed = true;
     }
@@ -913,6 +927,7 @@ bool TreeRewriter::step(Node& node) {
     // scan_rule_in_block, which clears `parse_clean` on the new
     // replacement and on any inserted trailing nodes.
     node.parse_clean = !(changed || fired_here);
+    node.parse_clean_epoch = epoch_;
     const std::size_t step_iters = inner_iters - inner_iters_at_entry;
     const std::size_t step_passes = outer_passes - outer_passes_at_entry;
     const std::size_t step_apps = total_applications - apps_at_entry;

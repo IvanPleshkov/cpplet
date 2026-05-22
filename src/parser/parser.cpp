@@ -252,16 +252,32 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         root->children.push_back(wrap_token_as_node(tok));
     }
 
-    // Build the pipeline. Default shape: pre-fold → rule-fixpoint.
-    // With CPPLET_HYBRID_SKEL=1 (and force_pure_rules off): a
-    // SkeletonPhase slots in between. `--pure-rules` keeps the
-    // minimal two-phase pipeline so CI can diff against it for
-    // consistency.
+    // Build the pipeline.
     //
-    // We keep a raw pointer to the rule-fixpoint phase so the
-    // post-run stats block can reach its TreeRewriter — the
-    // Pipeline owns the lifetime via unique_ptr, this pointer is
-    // borrow-only.
+    // Pure-rules path (--pure-rules):
+    //   pre-fold → main-fixpoint(spike_rules)
+    // The historical two-step shape. Acts as the consistency gate
+    // against hybrid output.
+    //
+    // Hybrid path (CPPLET_HYBRID_SKEL=1):
+    //   pre-fold → leaf-conversion → skeleton → main-fixpoint
+    // The leaf phase runs the 8 `is_leaf_conversion()` rules to
+    // fixpoint so the skeleton sees canonical NameRef / literal
+    // leaves instead of raw tokens. Composed types (PointerType,
+    // QualifiedName, TemplateId, …) are NOT pre-composed — they
+    // have circular soft dependencies on expression-folding rules
+    // and can't be lifted into a standalone phase reliably (see
+    // plan/parser/hybrid-parser.md).
+    //
+    // The main rule-fixpoint still includes all rules, including
+    // the leaf rules — they'll be no-ops after the leaf phase has
+    // run, costing only the dispatcher's accept-first kind filter
+    // pass. Keeping them in spike_rules() preserves identical
+    // pure-rules behaviour.
+    //
+    // The borrow-only raw pointer to the rule-fixpoint phase lets
+    // the post-run stats block reach its TreeRewriter. Pipeline
+    // owns the unique_ptr lifetime.
     Pipeline pipeline;
     pipeline.add(std::make_unique<PreFoldPhase>());
     bool hybrid_on = false;
@@ -272,9 +288,12 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         }
     }
     if (hybrid_on) {
+        pipeline.add(std::make_unique<RuleFixpointPhase>(
+            leaf_conversion_rules(), "leaf-conversion"));
         pipeline.add(std::make_unique<SkeletonPhase>());
     }
-    auto rfp = std::make_unique<RuleFixpointPhase>(spike_rules());
+    auto rfp = std::make_unique<RuleFixpointPhase>(spike_rules(),
+                                                    "main-fixpoint");
     rfp->set_step_trace(opts.step_trace);
     RuleFixpointPhase* rfp_ptr = rfp.get();
     pipeline.add(std::move(rfp));

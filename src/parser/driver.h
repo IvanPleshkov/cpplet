@@ -122,6 +122,12 @@ private:
     // Optional per-node trace sink. Null = no tracing.
     std::FILE* step_trace_ = nullptr;
     std::size_t kind_count_ = 0;
+    // Per-instance epoch for `Node::parse_clean_epoch`. Each
+    // TreeRewriter gets a unique value from a process-wide counter
+    // so clean marks from a different rewriter are detected as
+    // stale during descent and lazily cleared. Avoids an explicit
+    // O(N) tree walk at the start of every run().
+    std::uint32_t epoch_ = 0;
     // One RuleDispatch per rule — bundles every precomputed filter,
     // mask, anchor, parent-kind table and the rule's lookforward.
     std::vector<RuleDispatch> dispatch_;
