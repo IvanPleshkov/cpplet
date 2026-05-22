@@ -630,12 +630,22 @@ void walk_recursive(Node& parent) {
     // in expression contexts.
     compose_types_at_scope(parent);
 
-    // Step 4: at decl-scope, fold decls.
+    // Step 4: at decl-scope, fold decls. Block is NOT included —
+    // the `T x(y)` shape inside function bodies is ambiguous (var-
+    // decl with paren-init vs func-decl with type-param), and
+    // skeleton's try_decl_at can't reproduce the dispatcher's
+    // priority-first resolution. Block-scope decls stay in main
+    // fixpoint where the ambiguity machinery handles them.
     const bool is_decl_scope =
         parent.kind == NodeKind::Root
         || parent.kind == NodeKind::NamespaceBody;
     const bool is_class_scope = parent.kind == NodeKind::ClassBody;
     if (is_decl_scope || is_class_scope) {
+        // Composer pass tombstoned consumed slots — some downstream
+        // rules (using_directive, …) use raw indexing instead of
+        // alive-offset peeks and trip on tombstones. Compact before
+        // walk_decl_scope_impl so the rules see contiguous children.
+        parent.children.compact();
         walk_decl_scope_impl(parent, is_class_scope);
     }
 }

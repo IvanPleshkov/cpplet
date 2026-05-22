@@ -443,6 +443,15 @@ std::vector<RulePtr> spike_rules() {
         if (n == "array-type") continue;
         if (n == "operator-name") continue;
         if (n == "access-spec") continue;
+        // Tried removing decl rules: var-decl / typedef-decl /
+        // using-alias / using-directive / concept-decl /
+        // static-assert-decl all accept Block as parent (can appear
+        // inside function bodies). Skeleton's walk_decl_scope_impl
+        // only handles Root / NamespaceBody / ClassBody decl scopes;
+        // it doesn't dispatch decl rules inside Block. So main
+        // fixpoint must keep these rules to handle block-scope decls.
+        // Could extend skeleton to Block-scope decl dispatch as a
+        // future improvement.
         // qualified-name + template-id-typed kept in main fixpoint:
         // - qualified-name: removal breaks reflection-splice semantic
         //   tests (template arg deduction needs the qname formed by
