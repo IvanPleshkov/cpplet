@@ -147,6 +147,22 @@ const KwDeclRules& kw_decl_rules() {
     return r;
 }
 
+// Type-led decl-shape rules — fire when leading slot is a Type
+// (BuiltinType / NameRef-as-type / PointerType / …). Tried AFTER
+// func-def / func-decl extracted logic in try_decl_at.
+struct TypeLedDeclRules {
+    RulePtr var_decl;
+    RulePtr multi_decl;
+};
+
+const TypeLedDeclRules& type_led_decl_rules() {
+    static const TypeLedDeclRules r {
+        make_var_decl_rule(),
+        make_multi_decl_rule(),
+    };
+    return r;
+}
+
 bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
     RuleResult r = rule.apply(parent, i);
     if (!r.replacement) return false;
@@ -395,6 +411,8 @@ bool try_decl_at(Node& parent, std::size_t i) {
         case NodeKind::ReferenceType:
         case NodeKind::QualifiedType:
         case NodeKind::TemplateId:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
         // NameRef-as-type also lands here (e.g. `MyType foo();`).
         // is_type_kind() in the rule's try_match validates this.
         case NodeKind::NameRef:
@@ -407,8 +425,16 @@ bool try_decl_at(Node& parent, std::size_t i) {
                 commit_match(parent, i, *m);
                 return true;
             }
-            // var-decl, multi-decl, abbreviated-templates not yet
-            // skeleton-extracted — fall through to rule engine.
+            // Var-decl shapes: `T x ;`, `T x = expr ;`, `T x{init};`
+            // etc. Common in std headers (member fields, namespace
+            // constants, alias-typedef-style declarations). Skeleton
+            // dispatches to the Rule object — its accepts_parent_kind
+            // already filters to Root/NamespaceBody/Block/ClassBody.
+            const auto& tld = type_led_decl_rules();
+            if (try_apply_at(*tld.var_decl, parent, i)) return true;
+            // Multi-decl: `T a, b, c;`, `constexpr T a = 1, b = 2;`.
+            // Fires when a `,` separator appears in a decl-shaped slot.
+            if (try_apply_at(*tld.multi_decl, parent, i)) return true;
             return false;
         }
         default:
@@ -448,6 +474,16 @@ void walk_recursive(Node& parent);
 // fold every NameRef it encounters — including identifiers in the
 // middle of `typename T::type declval()`, where `type` is part of a
 // qualified return-type, not a fresh func name.
+//
+// Note on decl-modifier keywords (static/inline/constexpr/…): they
+// sit BEFORE a decl and conceptually should preserve fresh-ness for
+// the next slot. We tried marking them fresh-preserving but broke
+// `namespace v1::inline v2 {…}` (C++20 nested-inline form) where
+// `inline` is a marker inside a qualified namespace path, not a
+// modifier on the next decl. Conservative answer: leave modifier
+// kws as NOT preserving fresh-ness; main rule fixpoint handles
+// `static T x;` etc. via its decl-modifier rule on whatever the
+// outer dispatch produced.
 bool is_decl_terminator(const Node* c) {
     if (!c) return true;
     if (c->kind == NodeKind::TokenPunct
@@ -469,6 +505,8 @@ bool is_decl_terminator(const Node* c) {
         case NodeKind::ConceptDecl:
         case NodeKind::StaticAssertDecl:
         case NodeKind::AccessSpec:
+        case NodeKind::VarDecl:
+        case NodeKind::DeclModifierList:
             return true;
         default:
             return false;
