@@ -483,6 +483,32 @@ std::vector<RulePtr> spike_rules_hybrid_post() {
     kept.reserve(all.size());
     for (auto& r : all) {
         if (r->is_leaf_conversion()) continue;
+        // Composer rules the skeleton covers fully:
+        const std::string_view n = r->name();
+        // Composer rules:
+        if (n == "qualified-type-const") continue;
+        if (n == "template-disambiguator") continue;
+        if (n == "typename-prefix") continue;
+        if (n == "member-pointer-type") continue;
+        // pointer-type / reference-type / array-type tried and
+        // reverted: skeleton folds the easy cases but the rule
+        // engine catches edge cases (e.g. `T* arr[N]` style, where
+        // pointer-type needs to chain with array-type and the
+        // local fixpoint order differs from dispatcher's).
+
+        // Structural decl rules — skeleton dispatches via
+        // *_logic::try_match in try_decl_at. Tried removing them
+        // wholesale; massive regressions. The skeleton only walks
+        // Root / NamespaceBody / ClassBody at decl-scope; some
+        // cases need decl rules to fire AFTER another rule has
+        // produced the inner shape (e.g. DeclModifierList wrapping
+        // requires the inner FuncDef to re-fire-check). Keep them
+        // in main fixpoint as a safety net.
+        // qualified-name tried and reverted: skeleton folds chains
+        // like `a::b::c`, but some cases need a composer to run
+        // AFTER an expression-level rule (e.g. reflection splice
+        // produces a QualifiedName component the rule then extends).
+        // Stays in main fixpoint.
         kept.push_back(std::move(r));
     }
     return kept;
