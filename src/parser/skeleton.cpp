@@ -77,6 +77,27 @@ const LeafRules& leaf_rules() {
     return r;
 }
 
+// Phase B step 1: single composer rule — qualified-name. Folds
+// `NameRef :: NameRef` (and chains) into a QualifiedName at every
+// container level. Conservative starting point: qualified-name
+// doesn't depend on expression vs type disambiguation (the `::`
+// punctuator is unambiguous), so it should fire safely anywhere.
+//
+// We keep it separate from leaf_rules so the kind-dispatch in
+// compose_leaves_at_scope doesn't need to know about it — composers
+// run in their own scope-level pass.
+struct ComposerRules {
+    RulePtr qualified_name;
+};
+
+const ComposerRules& composer_rules() {
+    static const ComposerRules r {
+        make_qualified_name_rule(),
+    };
+    return r;
+}
+
+
 // Extra decl-shape rules dispatched on keyword leads. These are all
 // short, keyword-led rules that work on canonical leaves and don't
 // depend on complex composer interactions: they fire OR they fail
@@ -111,10 +132,52 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
     if (r.consumed > 1) {
         parent.children.erase_tomb_range(i + 1, i + r.consumed);
     }
-    (void)r.trailing;
-    (void)r.trailing_extra;
+    // Trailing handling mirrors what TreeRewriter does inside the
+    // dispatcher (see driver.cpp ~line 600). template-id-typed
+    // splits a `>>` digraph into the closing `>` (consumed) plus a
+    // trailing `>` that must be returned to the parent so an outer
+    // template-id can close on it. Without this insertion, nested
+    // template-ids like `bool_constant<is_v<X, Y>>` lose the outer
+    // close and the outer `<` survives as a TokenPunct.
+    const bool had_trailing = static_cast<bool>(r.trailing);
+    if (r.trailing) {
+        if (r.consumed >= 2 && i + 1 < parent.children.size()
+            && !parent.children[i + 1]) {
+            // Reuse the first tombstone slot we just opened.
+            parent.children[i + 1] = std::move(r.trailing);
+            parent.children.refresh_kind(i + 1);
+        } else {
+            parent.children.insert(parent.children.begin() + i + 1,
+                                    std::move(r.trailing));
+        }
+    }
+    if (!r.trailing_extra.empty()) {
+        std::size_t insert_pos = i + (had_trailing ? 2 : 1);
+        for (auto& extra : r.trailing_extra) {
+            if (!extra) continue;
+            parent.children.insert(parent.children.begin() + insert_pos,
+                                    std::move(extra));
+            ++insert_pos;
+        }
+    }
     ++g_skel_canon;
     return true;
+}
+
+// Run qualified-name composer at this container level. Iterates
+// to a fixpoint because chains like `a::b::c` need two passes:
+// first fold `a::b` to QualifiedName, then `QualifiedName::c` to
+// the extended QualifiedName.
+void compose_qualified_names_at_scope(Node& parent) {
+    const Rule& r = *composer_rules().qualified_name;
+    bool any;
+    do {
+        any = false;
+        for (std::size_t i = 0; i < parent.children.size(); ++i) {
+            if (!parent.children[i]) continue;
+            if (try_apply_at(r, parent, i)) any = true;
+        }
+    } while (any);
 }
 
 // Canonicalise leaves in one forward pass at this container level.
@@ -404,8 +467,11 @@ void walk_recursive(Node& parent) {
 
     // Step 1: canon leaves at this container level.
     compose_leaves_at_scope(parent);
+    // Step 2: fold qualified-name chains. Safe at every container
+    // because `::` is unambiguous.
+    compose_qualified_names_at_scope(parent);
 
-    // Step 2: at decl-scope, fold decls. Otherwise just recurse.
+    // Step 3: at decl-scope, fold decls. Otherwise just recurse.
     const bool is_decl_scope =
         parent.kind == NodeKind::Root
         || parent.kind == NodeKind::NamespaceBody;
