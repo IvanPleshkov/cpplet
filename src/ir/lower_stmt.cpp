@@ -1,0 +1,1287 @@
+#include "ir/lower_internal.h"
+
+// Statement + variable-declaration lowering.
+//
+//   lower_stmt                  — top-level dispatcher.
+//   lower_block / _if / _while  — composite stmt nodes.
+//     / _for / _try / _catch_clause / _for_init
+//   lower_break / _continue     — control flow stoppers.
+//     / _goto / _label
+//   lower_return                — propagates scope-exit dtor tails.
+//   lower_expr_stmt / _throw    — expression-as-statement wrappers.
+//   emit_local_dtor_call        — single-local dtor emission used
+//                                 by `lower_return` and scope-exit.
+//   lower_var_decl              — by far the biggest of the group;
+//                                 picks ctor / aggregate-init /
+//                                 default-init path for each VarDecl.
+//   emit_array_assigns          — element-wise init for array
+//                                 VarDecls with brace-init lists.
+//   ctor_param_score            — per-arg scoring used by
+//                                 `pick_constructor`.
+//   lower_structured_binding_decl — `auto [a, b, c] = init;`
+//                                 desugar.
+//   unwrap_for_match            — peel cv/ref for catch-clause type
+//                                 matching.
+//   class_of_catch_type         — receiver class from a catch-clause
+//                                 type spec.
+
+namespace ir {
+namespace detail {
+
+IrNodePtr Lowerer::lower_stmt(const Node& n) {
+    Scope* saved = current_scope_;
+    if (Scope* s = st_.scope_for(&n)) current_scope_ = s;
+    IrNodePtr out;
+    switch (n.kind) {
+        case NodeKind::Block:        out = lower_block(n); break;
+        case NodeKind::IfStmt:       out = lower_if(n); break;
+        case NodeKind::WhileStmt:    out = lower_while(n); break;
+        case NodeKind::ForStmt:      out = lower_for(n); break;
+        case NodeKind::ReturnStmt:   out = lower_return(n); break;
+        case NodeKind::BreakStmt:    out = lower_break(n); break;
+        case NodeKind::ContinueStmt: out = lower_continue(n); break;
+        case NodeKind::GotoStmt:     out = lower_goto(n); break;
+        case NodeKind::LabelStmt:    out = lower_label(n); break;
+        case NodeKind::TryStmt:      out = lower_try(n); break;
+        case NodeKind::ExprStmt:     out = lower_expr_stmt(n); break;
+        case NodeKind::VarDecl:      out = lower_var_decl(n); break;
+        case NodeKind::DeclModifierList: {
+            // In-body modified declaration — `static int x;`,
+            // `constexpr int _42 = ...;`, etc. The wrapper is
+            // produced by `decl-modifier` when it fires inside
+            // a function Block. Lower the wrapped decl directly;
+            // modifiers we care about for compile-time semantics
+            // (constexpr / static / consteval) are tracked
+            // separately via the inner Variable's flags or via
+            // the constexpr-local init map. Lifetime / dtor
+            // behaviour is unchanged.
+            const Node* w = nullptr;
+            if (!n.children.empty()) {
+                for (std::size_t k = n.children.size(); k > 0; --k) {
+                    if (n.children[k - 1]
+                        && n.children[k - 1]->kind != NodeKind::TokenKw) {
+                        w = n.children[k - 1].get();
+                        break;
+                    }
+                }
+            }
+            if (w) {
+                out = lower_stmt(*w);
+            } else {
+                out = make_node(IrKind::Block, n);
+            }
+            break;
+        }
+        case NodeKind::StructuredBindingDecl:
+            out = lower_structured_binding_decl(n); break;
+        case NodeKind::StaticAssertDecl: {
+            // `static_assert` inside a function body. Collect it
+            // into `module_->static_asserts` so the compile-time
+            // check still fires, and emit a no-op IR Block for
+            // the runtime — `static_assert`'s operand is an
+            // unevaluated operand per [dcl.pre]/11, no side
+            // effects to execute. The condition's lookups
+            // resolve through `current_scope_` (the enclosing
+            // Block's scope), matching how top-level
+            // `static_assert`s capture their declaration scope.
+            //
+            // Local constexpr variables referenced inside the
+            // condition need to be folded to their initializers
+            // before lowering — the compile-time evaluator runs
+            // outside main()'s flow and can't read a runtime
+            // local's storage. Clone the condition AST and
+            // substitute every `NameRef` whose `resolved_decl`
+            // is a `DeclKind::Variable` marked `is_constexpr`
+            // with a deep copy of its initializer expression.
+            if (!n.children.empty() && n.children[0]) {
+                NodePtr cond_clone = deep_copy(*n.children[0]);
+                substitute_constexpr_locals(*cond_clone);
+                StaticAssert sa;
+                sa.loc = n.start_loc;
+                sa.ast_back = &n;
+                sa.cond = to_rvalue(lower_expr(*cond_clone));
+                if (n.children.size() >= 2 && n.children[1]
+                    && n.children[1]->kind == NodeKind::StringLit) {
+                    sa.message = n.children[1]->text;
+                }
+                module_->static_asserts.push_back(std::move(sa));
+            }
+            out = make_node(IrKind::Block, n);
+            break;
+        }
+        case NodeKind::TypedefDecl:
+        case NodeKind::UsingAliasDecl:
+            // Type aliases declared inside a function body have no
+            // runtime effect — the alias is consumed by name
+            // lookup / scope. Emit an empty Block so lowering
+            // moves on; semantics already registered the alias.
+            out = make_node(IrKind::Block, n);
+            break;
+        default:
+            out = placeholder(n, "unsupported statement kind");
+            break;
+    }
+    current_scope_ = saved;
+    return out;
+}
+
+IrNodePtr Lowerer::lower_block(const Node& n) {
+    auto out = make_node(IrKind::Block, n);
+    block_locals_.emplace_back();
+    for (const auto& c : n.children) {
+        if (c) out->children.push_back(lower_stmt(*c));
+    }
+    // Scope-exit dtor calls — reverse declaration order. Lives in
+    // `cleanup`, not in `children`: the interpreter's Block evaluator
+    // runs `cleanup` on every exit path (normal completion, Return,
+    // Break, Continue — and Throw / Goto once those land) so RAII
+    // unwinding is uniform across flow statuses without each jump
+    // needing to inline its own cleanup sequence.
+    auto& locals = block_locals_.back();
+    for (auto it = locals.rbegin(); it != locals.rend(); ++it) {
+        if (auto dtor = emit_local_dtor_call(*it, n)) {
+            out->cleanup.push_back(std::move(dtor));
+        }
+    }
+    block_locals_.pop_back();
+    return out;
+}
+
+IrNodePtr Lowerer::lower_if(const Node& n) {
+    if (n.children.size() < 2) return placeholder(n, "if missing parts");
+    auto out = make_node(IrKind::If, n);
+    out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
+    out->children.push_back(lower_stmt(*n.children[1]));
+    if (n.children.size() >= 3 && n.children[2]) {
+        out->children.push_back(lower_stmt(*n.children[2]));
+    }
+    return out;
+}
+
+IrNodePtr Lowerer::lower_while(const Node& n) {
+    if (n.children.size() < 2) return placeholder(n, "while missing parts");
+    auto out = make_node(IrKind::While, n);
+    out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
+    out->children.push_back(lower_stmt(*n.children[1]));
+    return out;
+}
+
+IrNodePtr Lowerer::lower_for(const Node& n) {
+    if (n.children.size() < 4) return placeholder(n, "for missing parts");
+    // Push a synthetic frame so `for (T x = …; …;) { … }` scopes x
+    // to the for-stmt rather than leaking it to the enclosing
+    // block. If the init declares a destructible local, this
+    // frame catches it; the enclosing wrap-Block emits its dtor
+    // when the For exits (normally or via break).
+    block_locals_.emplace_back();
+    auto for_node = make_node(IrKind::For, n);
+    for_node->children.push_back(lower_for_init(*n.children[0]));
+    const Node& cond_ast = *n.children[1];
+    const Node* cond_expr = &cond_ast;
+    if (cond_ast.kind == NodeKind::ExprStmt && !cond_ast.children.empty()) {
+        cond_expr = cond_ast.children[0].get();
+    }
+    for_node->children.push_back(to_rvalue(lower_expr(*cond_expr)));
+    // Iter slot: a comma-separated post-iter
+    // (`for (; cond; ++i, ++j)`) parses as `CommaExpr(++i, ++j)`.
+    // The standard semantics is "evaluate each for-side-effect,
+    // discard the result", so lower as a `Block` of ExprStmts
+    // (no rvalue read on intermediate operands) rather than
+    // wrapping in `to_rvalue` (which the Block kind doesn't
+    // satisfy).
+    const Node& iter_ast = *n.children[2];
+    if (iter_ast.kind == NodeKind::CommaExpr) {
+        auto iter_block = make_node(IrKind::Block, iter_ast);
+        for (const auto& e : iter_ast.children) {
+            if (!e) continue;
+            IrNodePtr ir = lower_expr(*e);
+            if (!ir) continue;
+            auto stmt = make_node(IrKind::ExprStmt, *e);
+            stmt->children.push_back(std::move(ir));
+            iter_block->children.push_back(std::move(stmt));
+        }
+        for_node->children.push_back(std::move(iter_block));
+    } else {
+        for_node->children.push_back(to_rvalue(lower_expr(iter_ast)));
+    }
+    for_node->children.push_back(lower_stmt(*n.children[3]));
+
+    auto& init_frame = block_locals_.back();
+    if (init_frame.empty()) {
+        block_locals_.pop_back();
+        return for_node;
+    }
+    // Wrap-Block scopes the for-init local to the for-statement.
+    // The dtor goes into the wrap's `cleanup`, so it fires whether
+    // the For exits normally, via break, or propagates Return out.
+    auto wrap = make_node(IrKind::Block, n);
+    wrap->children.push_back(std::move(for_node));
+    for (auto it = init_frame.rbegin(); it != init_frame.rend(); ++it) {
+        if (auto dtor = emit_local_dtor_call(*it, n)) {
+            wrap->cleanup.push_back(std::move(dtor));
+        }
+    }
+    block_locals_.pop_back();
+    return wrap;
+}
+
+// Break / continue / return jump nodes are emitted bare. RAII
+// cleanup for any frames they unwind through is handled at
+// runtime: each Block on the propagation path runs its own
+// `cleanup` before passing the flow status up. The lowerer no
+// longer needs to know which frames a jump traverses.
+IrNodePtr Lowerer::lower_break(const Node& n) {
+    return make_node(IrKind::Break, n);
+}
+
+IrNodePtr Lowerer::lower_continue(const Node& n) {
+    return make_node(IrKind::Continue, n);
+}
+
+// `goto LABEL ;` → IrKind::Goto with `label_name` set. The AST
+// shape is `GotoStmt(NameRef LABEL)`. If the label child is
+// missing or shaped wrong we still emit a Goto with an empty
+// label name — the interpreter never matches it and propagates
+// out of every Block, terminating evaluation with a clean
+// "label not found" diagnostic at the top.
+IrNodePtr Lowerer::lower_goto(const Node& n) {
+    auto out = make_node(IrKind::Goto, n);
+    if (!n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef) {
+        out->label_name = n.children[0]->text;
+    }
+    return out;
+}
+
+// `LABEL: stmt` → IrKind::Label with `label_name` set and the
+// wrapped statement as its child. AST shape is
+// `LabelStmt(NameRef LABEL, Stmt body)`. Executing the Label at
+// runtime simply runs `body`; the label itself is a marker the
+// enclosing Block targets when dispatching a Goto.
+IrNodePtr Lowerer::lower_label(const Node& n) {
+    auto out = make_node(IrKind::Label, n);
+    if (!n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef) {
+        out->label_name = n.children[0]->text;
+    }
+    if (n.children.size() >= 2 && n.children[1]) {
+        out->children.push_back(lower_stmt(*n.children[1]));
+    }
+    return out;
+}
+
+// Strip top-level Reference from a catch-clause type so the
+// host-side matcher compares against the bare underlying type.
+// `catch (const T&)` matches the same set of thrown objects as
+// `catch (T)`; the cv-qualifier doesn't survive `lower_type`
+// either (we don't model cv on IR types yet).
+TypePtr Lowerer::unwrap_for_match(TypePtr t) const {
+    while (t && t->kind == TypeKind::Reference) t = t->pointee;
+    return t;
+}
+
+// Resolve the Class* a catch-type refers to so the runtime can
+// walk the is-public-base-of relation. For `catch (Base& b)`
+// the unwrapped type is `Struct(Base)`; for `catch (Base* b)`
+// it's `Pointer(Struct(Base))` and we still want Base's Class*.
+Class* Lowerer::class_of_catch_type(const TypePtr& t) const {
+    if (!t) return nullptr;
+    const Type* probe = t;
+    if (probe->kind == TypeKind::Pointer && probe->pointee) {
+        probe = probe->pointee;
+    }
+    if (probe->kind == TypeKind::Struct) return probe->class_def;
+    return nullptr;
+}
+
+IrNodePtr Lowerer::lower_try(const Node& n) {
+    // AST shape: TryStmt(MemInitList? body CatchClause+). The
+    // mem-init list only shows up for ctor function-try-blocks;
+    // when present we drop it for now (ctor mem-init semantics
+    // under try is a later refinement). Body is the first
+    // non-MemInitList child; remaining children are catch clauses.
+    auto out = make_node(IrKind::Try, n);
+    std::size_t idx = 0;
+    if (idx < n.children.size() && n.children[idx]
+        && n.children[idx]->kind == NodeKind::MemInitList) {
+        ++idx;
+    }
+    if (idx < n.children.size() && n.children[idx]) {
+        out->children.push_back(lower_stmt(*n.children[idx]));
+        ++idx;
+    } else {
+        out->children.push_back(make_node(IrKind::Block, n));
+    }
+    for (; idx < n.children.size(); ++idx) {
+        const Node* cc = n.children[idx].get();
+        if (!cc || cc->kind != NodeKind::CatchClause) continue;
+        out->children.push_back(lower_catch_clause(*cc));
+    }
+    return out;
+}
+
+IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
+    auto out = make_node(IrKind::Catch, n);
+    // Wildcard form `catch(...)`: parser tags the CatchClause node
+    // with `punct_id == Ellipsis` and the only child is the body.
+    const bool wildcard = (n.punct_id == PunctuatorId::Ellipsis);
+    std::size_t body_idx = 0;
+    if (!wildcard && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::ParamDecl) {
+        const Node& pd = *n.children[0];
+        // Param shape: [Type, NameRef?]. Name is optional —
+        // `catch (const E&)` declares the handler param without a
+        // binding name, in which case we still need the type for
+        // matching but no Variable.
+        TypePtr full_t = nullptr;
+        if (!pd.children.empty() && pd.children[0]) {
+            full_t = lower_type(*pd.children[0]);
+        }
+        out->type = unwrap_for_match(full_t);
+        out->class_ref = class_of_catch_type(out->type);
+        if (pd.children.size() >= 2 && pd.children[1]
+            && pd.children[1]->kind == NodeKind::NameRef) {
+            auto v = std::make_unique<Variable>();
+            v->name = pd.children[1]->text;
+            // Keep the declared type (Reference and all) so the
+            // interpreter binds by-ref through the existing
+            // Reference-auto-deref machinery. The handler's stable
+            // storage lives in `Interpreter::exception_storage_`
+            // for the duration of the handler body; the binding's
+            // env slot stores `Value{Reference, Value*=&storage}`.
+            v->type = full_t;
+            v->start_loc = pd.start_loc;
+            v->ast_back = &pd;
+            Variable* v_ptr = v.get();
+            out->var_ref = v_ptr;
+            param_decl_map_.emplace(&pd, v_ptr);
+            current_fn_->locals.push_back(std::move(v));
+            // Register in var_map_ so NameRefs inside the handler
+            // body resolve to this Variable. The scope-builder
+            // already declared the handler param as a Variable
+            // Declaration in the CatchClause's scope; we find it
+            // by walking that scope's direct entries.
+            if (Scope* catch_scope = st_.scope_for(&n)) {
+                const auto* decls = catch_scope->find_direct(
+                    pd.children[1]->text);
+                if (decls) {
+                    for (Declaration* d : *decls) {
+                        if (d->ast_node == &pd) {
+                            var_map_[d] = v_ptr;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        body_idx = 1;
+    }
+    if (body_idx < n.children.size() && n.children[body_idx]) {
+        out->children.push_back(lower_stmt(*n.children[body_idx]));
+    } else {
+        out->children.push_back(make_node(IrKind::Block, n));
+    }
+    return out;
+}
+
+IrNodePtr Lowerer::lower_for_init(const Node& n) {
+    if (n.kind == NodeKind::VarDecl) return lower_var_decl(n);
+    if (n.kind == NodeKind::ExprStmt) return lower_expr_stmt(n);
+    // Multi-declarator init `for (int i = 0, j = 10; …; …)` —
+    // the for-stmt rule wraps the N VarDecls in a `Block` so
+    // ForStmt stays at 4 children. Lower each VarDecl into the
+    // emitted IR Block so the locals come into scope. Without
+    // this, the init Block lowered to an EMPTY IR Block and the
+    // cond / iter NameRefs to `i` / `j` placeholder'd as
+    // "ambiguous or unresolved name".
+    if (n.kind == NodeKind::Block) {
+        auto block = make_node(IrKind::Block, n);
+        for (const auto& c : n.children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::VarDecl) {
+                block->children.push_back(lower_var_decl(*c));
+            } else if (c->kind == NodeKind::ExprStmt) {
+                block->children.push_back(lower_expr_stmt(*c));
+            }
+        }
+        return block;
+    }
+    return make_node(IrKind::Block, n);
+}
+
+IrNodePtr Lowerer::lower_return(const Node& n) {
+    // Bare Return node. Cleanup for every live local on the way
+    // out fires automatically: each enclosing Block runs its
+    // `cleanup` when this Return's Returned-flow propagates past
+    // it. Any temps materialised by the return expression sit in
+    // the immediately-enclosing Block's frame and so destruct
+    // *after* the Return value has been evaluated — the correct
+    // order, since the dtor must observe the temp's constructed
+    // state.
+    auto out = make_node(IrKind::Return, n);
+    if (!n.children.empty() && n.children[0]) {
+        // Brace-elided return: `return {a, b};` against a function
+        // returning a class type T is aggregate-init of T. The
+        // generic InitList lowering can't reach the return type,
+        // so route through `lower_class_construct` with the
+        // function's class return type when the operand is a
+        // multi-element InitList.
+        TypePtr ret_t = current_fn_ ? current_fn_->return_type : nullptr;
+        const Node& operand = *n.children[0];
+        IrNodePtr expr;
+        if (operand.kind == NodeKind::InitList
+            && operand.children.size() >= 2
+            && ret_t && ret_t->kind == TypeKind::Struct
+            && ret_t->class_def) {
+            expr = lower_class_construct(operand, ret_t->class_def, ret_t);
+        } else {
+            expr = lower_expr(operand);
+        }
+        if (ret_t && ret_t->kind == TypeKind::Reference) {
+            // Return-by-reference: yield the bound storage as a
+            // `Value*`, mirroring how reference parameters are
+            // passed. The caller turns it back into a place when
+            // the call result is used as an lvalue.
+            out->children.push_back(bind_ref(std::move(expr), ret_t, n));
+        } else {
+            IrNodePtr rv = to_rvalue(std::move(expr));
+            rv = promote_integral_if_needed(ret_t, std::move(rv), n);
+            out->children.push_back(std::move(rv));
+        }
+    }
+    return out;
+}
+
+// Build the complete destruction sequence for a class-typed
+// local. The local is the most-derived object of its scope, so
+// after `Call(~T)` we emit one `Call(~V)` per virtual base
+// subobject in reverse construction order. Returns null when
+// the local has no resolvable dtor — implicit-dtor synthesis
+// populates one for every class, so a null here points at a
+// synthesis miss.
+IrNodePtr Lowerer::emit_local_dtor_call(Variable* local, const Node& src) {
+    if (!local || !local->type
+        || local->type->kind != TypeKind::Struct
+        || !local->type->class_def) {
+        return nullptr;
+    }
+    Class* cls = local->type->class_def;
+    Function* dtor = find_dtor(cls);
+    if (!dtor) return nullptr;
+    auto fresh_local_lvalue = [&]() -> IrNodePtr {
+        auto var_ref = make_node(IrKind::VarRef, src);
+        var_ref->var_ref = local;
+        var_ref->type = local->type;
+        return var_ref;
+    };
+    return build_complete_destruction(
+        cls, local->type, dtor, fresh_local_lvalue, src);
+}
+
+IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
+    // `throw expr;` parses as ExprStmt(ThrowExpr(expr)). At
+    // statement position we lower directly to IrKind::Throw so
+    // the unwinding flows up through the interpreter's host-side
+    // try/catch wrappers instead of being treated as a normal
+    // expression. ThrowExpr inside a sub-expression (e.g. as a
+    // ternary arm) still hits the lower_expr placeholder path —
+    // a rare shape, deferred.
+    if (n.children.size() == 1 && n.children[0]
+        && n.children[0]->kind == NodeKind::ThrowExpr) {
+        return lower_throw(*n.children[0]);
+    }
+    auto out = make_node(IrKind::ExprStmt, n);
+    if (!n.children.empty() && n.children[0]) {
+        out->children.push_back(lower_expr(*n.children[0]));
+    }
+    return out;
+}
+
+IrNodePtr Lowerer::lower_throw(const Node& n) {
+    auto out = make_node(IrKind::Throw, n);
+    if (!n.children.empty() && n.children[0]) {
+        auto operand = to_rvalue(lower_expr(*n.children[0]));
+        out->type = operand->type;
+        out->children.push_back(std::move(operand));
+    }
+    return out;
+}
+
+// Append per-element assignment IR for an array-typed lvalue prefix
+// `lhs_prefix` (e.g. `Subscript(VarRef(v), k)`). When `elem_ast` is
+// itself an `InitList` and `elem_type` is an array, recurse —
+// emits nested `Subscript(Subscript(v, k), j) = e_kj` for 2D / N-D
+// C-array brace-init like `int a[2][3] = {{1,2,3},{4,5,6}};`.
+// Otherwise builds an `Assign(lhs_prefix, lower_expr(elem_ast))`
+// ExprStmt.
+void Lowerer::emit_array_assigns(IrNode& block,
+                          const Node& elem_ast,
+                          IrNodePtr lhs_prefix,
+                          TypePtr elem_type,
+                          const Node& src) {
+    if (elem_ast.kind == NodeKind::InitList
+        && elem_type
+        && elem_type->kind == TypeKind::Array) {
+        TypePtr inner_type = elem_type->array.elem;
+        const std::uint32_t inner_len = elem_type->array.size;
+        // Save lhs_prefix's IR layout so we can reproduce it per
+        // sub-index. `lhs_prefix` is consumed once; subsequent
+        // siblings re-build via the helper.
+        auto build_prefix = [&]() -> IrNodePtr {
+            // Deep-clone the Subscript/VarRef chain. Tree-IR nodes
+            // own their children, so a structural clone is needed.
+            std::function<IrNodePtr(const IrNode&)> clone =
+                [&](const IrNode& n) -> IrNodePtr {
+                auto out = make_node(n.kind, src);
+                out->type = n.type;
+                out->var_ref = n.var_ref;
+                out->callee = n.callee;
+                out->class_ref = n.class_ref;
+                out->field_index = n.field_index;
+                out->int_value = n.int_value;
+                out->float_value = n.float_value;
+                out->un_op = n.un_op;
+                out->bin_op = n.bin_op;
+                for (auto& c : n.children) {
+                    if (c) out->children.push_back(clone(*c));
+                }
+                return out;
+            };
+            return clone(*lhs_prefix);
+        };
+        for (std::size_t j = 0;
+             j < elem_ast.children.size() && j < inner_len; ++j) {
+            const Node* sub_ast = elem_ast.children[j].get();
+            if (!sub_ast) continue;
+            auto subscript = make_node(IrKind::Subscript, src);
+            subscript->type = inner_type;
+            subscript->children.push_back(build_prefix());
+            auto idx = make_node(IrKind::IntConst, src);
+            idx->int_value = static_cast<std::int64_t>(j);
+            idx->type = module_->types.int_t(32, true);
+            subscript->children.push_back(std::move(idx));
+            emit_array_assigns(block, *sub_ast,
+                                std::move(subscript), inner_type, src);
+        }
+        return;
+    }
+    auto rhs = to_rvalue(lower_expr(elem_ast));
+    if (!rhs) return;
+    auto assign = make_node(IrKind::Assign, src);
+    assign->type = elem_type;
+    assign->children.push_back(std::move(lhs_prefix));
+    assign->children.push_back(std::move(rhs));
+    auto stmt = make_node(IrKind::ExprStmt, src);
+    stmt->children.push_back(std::move(assign));
+    block.children.push_back(std::move(stmt));
+}
+
+IrNodePtr Lowerer::lower_var_decl(const Node& n) {
+    if (n.children.size() < 2) return placeholder(n, "var-decl missing parts");
+    const Node& name_n = *n.children[1];
+    if (name_n.kind != NodeKind::NameRef) {
+        return placeholder(n, "var-decl name not NameRef");
+    }
+    auto v = std::make_unique<Variable>();
+    v->name = name_n.text;
+    v->type = lower_type(*n.children[0]);
+    // `int arr[] = {…};` — size-deduced array. `lower_type`
+    // returns null for an `ArrayType` without an explicit size
+    // child, so we lift the count from the InitList and synthesize
+    // an Array type of that size. Without this the local stays
+    // typed as `?` and any subscript / element-init lowering bails.
+    if (!v->type
+        && n.children[0]
+        && n.children[0]->kind == NodeKind::ArrayType
+        && !n.children[0]->children.empty()
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::InitList) {
+        TypePtr elem = lower_type(*n.children[0]->children[0]);
+        if (elem) {
+            v->type = module_->types.array_of(
+                elem,
+                static_cast<std::uint32_t>(
+                    n.children[2]->children.size()));
+        }
+    }
+    v->start_loc = n.start_loc;
+    v->ast_back = &n;
+    Variable* v_ptr = v.get();
+    current_fn_->locals.push_back(std::move(v));
+
+    if (current_scope_) {
+        const auto* decls = current_scope_->find_direct(name_n.text);
+        if (decls) {
+            for (Declaration* d : *decls) {
+                if (d->ast_node == &n) {
+                    var_map_[d] = v_ptr;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Brace-init for class types: `Point p = {7, 13};` (aggregate)
+    // or `Point p = {.x = 7};` (designated). Standard says aggregate
+    // init: each top-level InitList element initialises the
+    // corresponding field. Desugars at the IR level into a Block of
+    // (default-init VarDecl, per-field Assigns). Fires even for a
+    // single-element InitList (`One x{13}`) — without this the
+    // generic init-path lowers `{13}` as a scalar IntConst and the
+    // VarDecl stores `13` instead of a struct value.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::InitList) {
+        // Empty brace `A a{}` — value-init. If the class has a
+        // user-declared default ctor, call it; otherwise leave
+        // the default-init VarDecl alone (storage already zeroed
+        // via `default_value`).
+        if (n.children[2]->children.empty()) {
+            if (auto block = build_class_ctor_call_block(
+                    n, v_ptr, *n.children[2])) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+            // Fall through to the generic VarDecl emission below.
+        }
+    }
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::InitList
+        && !n.children[2]->children.empty()) {
+        // `Pair p{Pair{3,4}}` — a single-element InitList whose
+        // element is already of the variable's struct type is
+        // copy-initialisation, not aggregate init. Without this
+        // guard we'd try to assign the Pair element to field 0
+        // (an int) and silently produce wrong IR. Probe the
+        // element by lowering it: its type is the most reliable
+        // signal we have. If it matches the variable's class, fall
+        // through to the generic init path so the value flows
+        // through `to_rvalue` and copy-constructs `p`.
+        bool copy_init_single = false;
+        const Node& il = *n.children[2];
+        if (il.children.size() == 1 && il.children[0]) {
+            IrNodePtr probe = lower_expr(*il.children[0]);
+            if (probe && probe->type
+                && probe->type->kind == TypeKind::Struct
+                && probe->type->class_def == v_ptr->type->class_def) {
+                copy_init_single = true;
+            }
+        }
+        if (!copy_init_single) {
+            // CB-47: when the variable IS itself
+            // `std::initializer_list<E>`, synthesise backing
+            // storage and bind the IL view directly. This shape
+            // would otherwise tumble through the IL-ctor-call /
+            // class-ctor-call / aggregate-init fallbacks (none
+            // of which know how to populate the IL's `begin_` /
+            // `size_` from a brace list) and end up as a bare
+            // VarDecl with default-init storage.
+            {
+                const std::string_view cls_name =
+                    v_ptr->type->class_def->name;
+                if (cls_name.size() >= 17
+                    && cls_name.substr(0, 17) == "initializer_list<") {
+                    if (auto block = build_il_var_init_block(
+                            n, v_ptr, *n.children[2])) {
+                        if (!block_locals_.empty()) {
+                            block_locals_.back().push_back(v_ptr);
+                        }
+                        return block;
+                    }
+                }
+            }
+            // [over.match.list]/1: for brace-init, a ctor taking
+            // a single `initializer_list<E>` is preferred over
+            // per-element matching. Build the IL value (backing
+            // array + struct holding {begin_, size_}) and emit a
+            // single-arg ctor call.
+            {
+                Class* il_cls = nullptr;
+                if (Function* ctor =
+                        pick_il_constructor(v_ptr->type->class_def,
+                                              il_cls)) {
+                    if (auto block = build_il_ctor_call_block(
+                            n, v_ptr, *n.children[2], ctor, il_cls)) {
+                        if (!block_locals_.empty()) {
+                            block_locals_.back().push_back(v_ptr);
+                        }
+                        return block;
+                    }
+                }
+            }
+            // [dcl.init.list]/3.6: aggregate init is only valid
+            // when T is an aggregate — and "aggregate" excludes
+            // any class with a user-declared / user-provided
+            // constructor. So when a matching ctor exists for
+            // this arity, prefer the ctor-call path; only fall
+            // back to aggregate when no user ctor matches.
+            // `A(int p, int q) : x(p*2), y(q+100) {}` followed by
+            // `A a{4, 5}` previously did aggregate (assigning
+            // 4 / 5 directly into the fields) — silently
+            // bypassing the ctor's logic. Now the matching
+            // ctor runs and the user gets `x=8, y=105`.
+            if (auto block = build_class_ctor_call_block(
+                    n, v_ptr, *n.children[2])) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+            if (auto block =
+                    build_class_brace_init_block(n, v_ptr, *n.children[2])) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+        }
+    }
+    // Paren-init for class types: `A a(8, 9);` parses as
+    // `VarDecl(A, a, ParenGroup(ArgList(...)))`; `A a(7);`
+    // (single arg) folds to `VarDecl(A, a, ParenExpr(IntegerLit
+    // 7))` because the unary-paren rule fires before arg-list
+    // can wrap. Both shapes need to land on the ctor-call path.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]) {
+        const Node* init = n.children[2].get();
+        // ArgList nested inside ParenGroup — `A a(8, 9)`.
+        if (init->kind == NodeKind::ParenGroup
+            && !init->children.empty()
+            && init->children[0]
+            && init->children[0]->kind == NodeKind::ArgList) {
+            if (auto block = build_class_ctor_call_block(
+                    n, v_ptr, *init->children[0])) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+        } else if (init->kind == NodeKind::ParenExpr
+                    && !init->children.empty()
+                    && init->children[0]) {
+            // Single-arg `A a(7)` folds the inner expression as a
+            // `ParenExpr`. The helper expects a node whose
+            // children are the call args, so reuse the
+            // ParenExpr's children list — its single child IS the
+            // sole argument.
+            if (auto block = build_class_ctor_call_block(
+                    n, v_ptr, *init)) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+        }
+    }
+    // Multi-element brace-init for arrays: `int v[3] = {1, 2, 3};`,
+    // including nested forms like `int v[2][3] = {{1,2,3},{4,5,6}};`
+    // and trailing-elision shapes like `int v[3][2] = {{1,2}};`
+    // (missing elements zero-init via `default_value`).
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Array
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::InitList) {
+        const Node& init_list = *n.children[2];
+        auto block = make_node(IrKind::Block, n);
+        // 1. Default-init VarDecl — gives us the array's storage.
+        auto vd = make_node(IrKind::VarDecl, n);
+        vd->var_ref = v_ptr;
+        block->children.push_back(std::move(vd));
+        // 2. Per-element Assigns: subscript[i] = init_list[i].
+        //    Standard rule [dcl.init.aggr]/4: missing trailing
+        //    elements value-initialise — `default_value` already
+        //    zero-inits all slots, so we only emit assigns for
+        //    elements actually present.
+        TypePtr elem_type = v_ptr->type->array.elem;
+        // Build a `Subscript(VarRef(v), k)` lvalue prefix for
+        // each top-level element. Nested InitList → recursive
+        // subscript chain handled by `emit_array_assigns`.
+        auto make_var_ref = [&]() {
+            auto vr = make_node(IrKind::VarRef, n);
+            vr->var_ref = v_ptr;
+            vr->type = v_ptr->type;
+            return vr;
+        };
+        for (std::size_t k = 0;
+             k < init_list.children.size()
+              && k < v_ptr->type->array.size;
+             ++k) {
+            const Node* elem_ast = init_list.children[k].get();
+            if (!elem_ast) continue;
+            auto subscript = make_node(IrKind::Subscript, n);
+            subscript->type = elem_type;
+            subscript->children.push_back(make_var_ref());
+            {
+                auto idx_const = make_node(IrKind::IntConst, n);
+                idx_const->int_value = static_cast<std::int64_t>(k);
+                idx_const->type = module_->types.int_t(32, true);
+                subscript->children.push_back(std::move(idx_const));
+            }
+            emit_array_assigns(*block, *elem_ast,
+                                std::move(subscript), elem_type, n);
+        }
+        return block;
+    }
+
+    auto out = make_node(IrKind::VarDecl, n);
+    out->var_ref = v_ptr;
+    if (n.children.size() >= 3 && n.children[2]) {
+        // `std::initializer_list<T> il = {…}` — we have no
+        // backing-storage synthesis at the IR level yet, so a
+        // multi-element brace init would land as a placeholder.
+        // Emit a bare VarDecl (default-init) instead — the
+        // static_assert path reads through `substitute_constexpr_
+        // locals` and handles `.size()` / `.begin()` / subscript
+        // off the InitList directly, so the runtime slot's value
+        // doesn't matter for compile-time checks. Runtime uses
+        // would still hit a placeholder if the variable is read,
+        // making the limitation visible at the read site.
+        const Node& init_ast = *n.children[2];
+        // Peel `const` / `volatile` wrapper to find the
+        // underlying `TemplateId initializer_list<…>` — `auto`
+        // deduction adds a `QualifiedType const` shell, but the
+        // backing-storage gap is the same either way.
+        const Node* ty_probe = n.children[0].get();
+        while (ty_probe
+                && ty_probe->kind == NodeKind::QualifiedType
+                && !ty_probe->children.empty()) {
+            ty_probe = ty_probe->children[0].get();
+        }
+        auto template_head_leaf = [](const Node* tid) -> const Node* {
+            // The head of a TemplateId is either a bare NameRef
+            // (`initializer_list<E>`) or a QualifiedName whose
+            // last component names the template
+            // (`std::initializer_list<E>`). Peel to the trailing
+            // NameRef.
+            if (!tid || tid->kind != NodeKind::TemplateId
+                || tid->children.empty()
+                || !tid->children[0]) return nullptr;
+            const Node* head = tid->children[0].get();
+            if (head->kind == NodeKind::NameRef) return head;
+            if (head->kind == NodeKind::QualifiedName
+                && !head->children.empty()
+                && head->children.back()
+                && head->children.back()->kind == NodeKind::NameRef) {
+                return head->children.back().get();
+            }
+            return nullptr;
+        };
+        const Node* il_leaf = template_head_leaf(ty_probe);
+        const bool il_var = il_leaf
+            && il_leaf->text == "initializer_list"
+            && init_ast.kind == NodeKind::InitList
+            && init_ast.children.size() >= 1;
+        if (il_var
+            && v_ptr->type
+            && v_ptr->type->kind == TypeKind::Struct
+            && v_ptr->type->class_def) {
+            if (auto block = build_il_var_init_block(
+                    n, v_ptr, init_ast)) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+        }
+        if (!il_var) {
+            auto init = lower_expr(*n.children[2]);
+            // Captureless lambda → function pointer conversion
+            // (C++11). When the destination is a `Pointer(Function)`
+            // and the source is a closure-class lvalue whose
+            // operator() body doesn't depend on `this` (no
+            // captures, no `[*this]`), the standard provides an
+            // implicit conversion to a static function pointer.
+            // The IR-side trick is simple: take the closure's
+            // operator() function as a `FuncAddr`. The call site
+            // routes through the function-pointer call path,
+            // which lower_call_expr emits without a `this` arg —
+            // matching what the captureless body expects.
+            if (v_ptr->type
+                && v_ptr->type->kind == TypeKind::Pointer
+                && v_ptr->type->pointee
+                && v_ptr->type->pointee->kind == TypeKind::Function
+                && init && init->type
+                && init->type->kind == TypeKind::Struct
+                && init->type->class_def
+                && (init->kind == IrKind::VarRef
+                     || init->kind == IrKind::Construct)) {
+                Class* cls = init->type->class_def;
+                if (cls->fields.empty()) {
+                    // Captureless — find the operator() method
+                    // and emit its address.
+                    bool ambig = false;
+                    Function* method = find_method(
+                        cls, std::string_view("operator()"),
+                        ambig, /*receiver_is_const=*/false);
+                    if (method) {
+                        auto out_addr = make_node(IrKind::FuncAddr, n);
+                        out_addr->callee = method;
+                        // Build the function-pointer type: same
+                        // return / param shape as the method
+                        // (minus `this`).
+                        std::vector<TypePtr> param_types;
+                        for (std::size_t i = 1;
+                             i < method->params.size(); ++i) {
+                            if (method->params[i]) {
+                                param_types.push_back(
+                                    method->params[i]->type);
+                            }
+                        }
+                        TypePtr fn_t = module_->types.function_of(
+                            method->return_type, param_types);
+                        out_addr->type =
+                            module_->types.pointer_to(fn_t);
+                        init = std::move(out_addr);
+                    }
+                }
+            }
+            const bool is_ref = v_ptr->type
+                && v_ptr->type->kind == TypeKind::Reference;
+            if (is_ref) {
+                out->children.push_back(
+                    bind_ref(std::move(init), v_ptr->type, n));
+            } else {
+                IrNodePtr rv = to_rvalue(std::move(init));
+                rv = promote_integral_if_needed(v_ptr->type, std::move(rv), n);
+                out->children.push_back(std::move(rv));
+            }
+        }
+    }
+    // Register the local with the current Block so its dtor fires
+    // at scope exit. Reference locals don't own their referent and
+    // are excluded — the bound object's owner runs its own dtor.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && !block_locals_.empty()) {
+        block_locals_.back().push_back(v_ptr);
+    }
+    return out;
+}
+
+// Per-arg compatibility score against a ctor's user param at
+// index `param_idx` (skipping the synth `this`). Higher = better.
+// Returns -1 to reject (param's type is known and incompatible).
+int Lowerer::ctor_param_score(const Function& ctor,
+                      std::size_t param_idx,
+                      const TypePtr& arg_type) {
+    if (param_idx + 1 >= ctor.params.size()) return -1;
+    const Variable& pv = *ctor.params[param_idx + 1];
+    TypePtr pt = pv.type;
+    // Peel one level of reference on BOTH sides: `const T&` /
+    // `T&&` params bind to a T arg, and an arg coming from a
+    // ref-returning expression (`static_cast<T&&>(x)`) carries
+    // a `Reference` type slot that we likewise need to peel
+    // before comparing.
+    if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+    TypePtr at = arg_type;
+    if (at && at->kind == TypeKind::Reference) at = at->pointee;
+    // The param type didn't lower (carries the class instance's
+    // own self-reference, e.g. `const vector&` inside `vector`,
+    // where lower_type returns `Reference(nullptr)`). Fall back
+    // to AST inspection: read the param-decl's type AST and look
+    // for a NameRef matching the arg's class / BuiltinType
+    // matching the arg's builtin kind.
+    if (!pt && pv.ast_back
+        && !pv.ast_back->children.empty()
+        && pv.ast_back->children[0]) {
+        const Node* pty = pv.ast_back->children[0].get();
+        // Peel QualifiedType (const / volatile) + ReferenceType.
+        while (pty && (pty->kind == NodeKind::QualifiedType
+                       || pty->kind == NodeKind::ReferenceType)) {
+            if (pty->children.empty()) break;
+            pty = pty->children[0].get();
+        }
+        if (!pty) return 1;
+        if (pty->kind == NodeKind::NameRef && at
+            && at->kind == TypeKind::Struct
+            && at->class_def) {
+            std::string_view cn = at->class_def->name;
+            // Same leaf identifier or matching full-instance
+            // name prefix (`vector<int, allocator<int>>` vs
+            // `vector`). NameRef text is the unsubstituted
+            // primary's identifier; compare its prefix.
+            if (cn.size() >= pty->text.size()
+                && cn.substr(0, pty->text.size()) == pty->text) {
+                return 90;
+            }
+            return -1;
+        }
+        if (pty->kind == NodeKind::BuiltinType && at
+            && (at->kind == TypeKind::Int
+                || at->kind == TypeKind::Float
+                || at->kind == TypeKind::Bool)) {
+            return 50;
+        }
+        // Conservative: param-type AST in a shape we don't yet
+        // analyze (PointerType, TemplateId, etc.). Accept with
+        // low score so unambiguous matches still win.
+        return 1;
+    }
+    if (!pt) return 1;
+    if (!at) return 1;
+    // Both lowered. Compare structurally.
+    if (pt->kind == TypeKind::Struct
+        && at->kind == TypeKind::Struct
+        && pt->class_def
+        && pt->class_def == at->class_def) {
+        // Disambiguate copy vs move ctor: cpplet's IR collapses
+        // both `T&` and `T&&` to `TypeKind::Reference`, so we
+        // peek the param-decl AST's `ReferenceType.punct_id` to
+        // tell lvalue-ref (`&` = `Amp`) from rvalue-ref (`&&` =
+        // `LogicalAnd`). The arg's value category isn't tracked
+        // by the IR either; preferring lvalue-ref param matches
+        // the C++ rule for the common lvalue-arg case, and
+        // rvalue-arg call sites can still be supported once
+        // value-category tracking lands.
+        bool is_rvalue_ref = false;
+        if (pv.ast_back
+            && !pv.ast_back->children.empty()
+            && pv.ast_back->children[0]) {
+            const Node* pty = pv.ast_back->children[0].get();
+            if (pty && pty->kind == NodeKind::ReferenceType
+                && pty->punct_id == PunctuatorId::LogicalAnd) {
+                is_rvalue_ref = true;
+            }
+        }
+        // Detect xvalue / rref-producing arg: the un-peeled
+        // arg type is `Reference(Struct)`, signalling a
+        // `static_cast<T&&>(...)` or a ref-returning call's
+        // result. In that case prefer the move ctor; otherwise
+        // (plain Struct lvalue) prefer the copy ctor.
+        const bool arg_is_rref = arg_type
+            && arg_type->kind == TypeKind::Reference;
+        if (is_rvalue_ref) {
+            return arg_is_rref ? 110 : 80;
+        }
+        return arg_is_rref ? 90 : 100;
+    }
+    if (pt->kind == TypeKind::Struct
+        && at->kind != TypeKind::Struct) {
+        return -1;
+    }
+    if (at->kind == TypeKind::Struct
+        && pt->kind != TypeKind::Struct) {
+        return -1;
+    }
+    // Both builtin / pointer — trust the builtin conversion path.
+    if (pt->kind == at->kind) return 60;
+    return 30;
+}
+
+// Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
+// produced IR is a Block:
+//   1. A hidden `__sb_N` local of the initializer's type — copies
+//      the source value (or binds it as a reference when the
+//      binding-decl uses `auto&` / `const auto&`).
+//   2. One reference-typed local per binding name. Each is
+//      initialised with `AddrOf(FieldAccess(__sb, i))` for class
+//      sources or `AddrOf(Subscript(__sb, i))` for array sources,
+//      so reading / writing the binding flows through to the
+//      element. Bindings stay references uniformly; the source-
+//      level `auto` vs `auto&` distinction is captured by what
+//      `__sb` holds (copy vs reference).
+IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
+    if (n.children.size() < 3) {
+        return placeholder(n, "structured-binding: missing parts");
+    }
+    const Node& type_spec = *n.children[0];
+    const Node& bracket = *n.children[1];
+    const Node& init_ast = *n.children[2];
+    if (bracket.kind != NodeKind::BracketGroup) {
+        return placeholder(n, "structured-binding: bracket missing");
+    }
+
+    // Lower the initializer. For `auto&` / `const auto&` the
+    // synthesized `__sb` binds as a reference; for plain `auto`
+    // it copies. We detect the reference form by walking the
+    // type spec for a ReferenceType wrapper.
+    IrNodePtr init_ir = lower_expr(init_ast);
+    if (!init_ir) {
+        return placeholder(n, "structured-binding: init didn't lower");
+    }
+    bool wants_ref = type_spec_has_reference(type_spec);
+    TypePtr src_type = init_ir->type;
+    if (!src_type) {
+        return placeholder(n, "structured-binding: init has no type");
+    }
+    // Resolve the source's class (for aggregate decomposition)
+    // or its element type (for array decomposition).
+    Class* src_class = nullptr;
+    TypePtr array_elem;
+    std::uint32_t array_size = 0;
+    if (src_type->kind == TypeKind::Struct) {
+        src_class = src_type->class_def;
+    } else if (src_type->kind == TypeKind::Array) {
+        array_elem = src_type->array.elem;
+        array_size = src_type->array.size;
+        // Arrays aren't value-copyable in cpplet's runtime model
+        // (`to_rvalue` decays them to pointers). Force the
+        // hidden `__sb` to bind by reference so its storage
+        // stays array-shaped and Subscript indexes through it
+        // directly. The user-level `auto` vs `auto&` distinction
+        // is invisible here — bindings still alias the source.
+        wants_ref = true;
+    } else {
+        return placeholder(n, "structured-binding: source isn't a "
+                               "class aggregate or built-in array");
+    }
+
+    auto wrap_block = make_node(IrKind::Block, n);
+
+    // Build the hidden `__sb` local.
+    std::string sb_name = "__sb_";
+    sb_name.append(std::to_string(temp_counter_++));
+    auto sb_var = std::make_unique<Variable>();
+    sb_var->name = st_.intern(sb_name);
+    sb_var->type = wants_ref
+                        ? module_->types.reference_to(src_type)
+                        : src_type;
+    sb_var->start_loc = n.start_loc;
+    sb_var->ast_back = &n;
+    Variable* sb_ptr = sb_var.get();
+    current_fn_->locals.push_back(std::move(sb_var));
+    // Stack-class temps get their dtor run at scope exit — same
+    // path the regular `lower_var_decl` walks for class locals.
+    if (!wants_ref
+        && sb_ptr->type
+        && sb_ptr->type->kind == TypeKind::Struct
+        && sb_ptr->type->class_def
+        && !block_locals_.empty()) {
+        block_locals_.back().push_back(sb_ptr);
+    }
+
+    // `VarDecl(__sb) = bind/copy of init`.
+    auto sb_decl = make_node(IrKind::VarDecl, n);
+    sb_decl->var_ref = sb_ptr;
+    sb_decl->children.push_back(wants_ref
+        ? bind_ref(std::move(init_ir), sb_ptr->type, n)
+        : to_rvalue(std::move(init_ir)));
+    wrap_block->children.push_back(std::move(sb_decl));
+
+    // For class sources, locate the own-field slots in the
+    // class's complete layout — bindings address each in order.
+    // `field_origin` is meant to be parallel to `fields` but a
+    // partially-materialised template instance can have a
+    // shorter `field_origin` vector; bound the iteration to the
+    // shorter of the two so the indexed access stays safe.
+    std::vector<std::size_t> own_slots;
+    if (src_class) {
+        const std::size_t n_pair =
+            std::min(src_class->fields.size(),
+                      src_class->field_origin.size());
+        for (std::size_t k = 0; k < n_pair; ++k) {
+            if (src_class->field_origin[k] == src_class) {
+                own_slots.push_back(k);
+            }
+        }
+    }
+
+    // Iterate binding names and emit a reference-typed local per
+    // position. Each binding's Declaration carries the field's
+    // type via `synthesized_type` (set by scope-builder).
+    std::size_t bind_idx = 0;
+    for (const auto& c : bracket.children) {
+        if (!c || c->kind != NodeKind::NameRef) continue;
+        // Find the binding's Declaration in scope so we can
+        // register the IR Variable in `var_map_` keyed by it.
+        Declaration* decl = nullptr;
+        if (current_scope_) {
+            const auto* hit = current_scope_->find_direct(c->text);
+            if (hit) {
+                for (Declaration* d : *hit) {
+                    if (d->ast_node == &n) { decl = d; break; }
+                }
+            }
+        }
+        // Element type comes from the source: own-field type for
+        // class, element type for array.
+        TypePtr elem_type;
+        if (src_class) {
+            if (bind_idx < own_slots.size()) {
+                elem_type = src_class->fields[own_slots[bind_idx]].type;
+            }
+        } else if (array_elem) {
+            if (bind_idx < array_size) elem_type = array_elem;
+        }
+        if (!elem_type) {
+            ++bind_idx;
+            continue;
+        }
+        TypePtr ref_type = module_->types.reference_to(elem_type);
+
+        auto bvar = std::make_unique<Variable>();
+        bvar->name = c->text;
+        bvar->type = ref_type;
+        bvar->start_loc = c->start_loc;
+        bvar->ast_back = &n;
+        Variable* bvar_ptr = bvar.get();
+        current_fn_->locals.push_back(std::move(bvar));
+        if (decl) var_map_[decl] = bvar_ptr;
+
+        // Build `AddrOf(<element-lvalue>)` for the binding's
+        // initialiser. Class: FieldAccess on __sb's deref; array:
+        // Subscript. The IR-level type on the VarRef matches the
+        // shape the interpreter will see after `place_of` auto-
+        // derefs a reference — Subscript / FieldAccess branch on
+        // this static type to pick the right access path.
+        auto sb_ref = make_node(IrKind::VarRef, n);
+        sb_ref->var_ref = sb_ptr;
+        TypePtr ref_static_type = sb_ptr->type;
+        if (ref_static_type
+            && ref_static_type->kind == TypeKind::Reference
+            && ref_static_type->pointee) {
+            ref_static_type = ref_static_type->pointee;
+        }
+        sb_ref->type = ref_static_type;
+
+        IrNodePtr element;
+        if (src_class) {
+            auto fa = make_node(IrKind::FieldAccess, n);
+            fa->class_ref = src_class;
+            fa->field_index = static_cast<std::uint32_t>(
+                own_slots[bind_idx]);
+            fa->type = elem_type;
+            fa->children.push_back(std::move(sb_ref));
+            element = std::move(fa);
+        } else {
+            auto sub = make_node(IrKind::Subscript, n);
+            sub->type = elem_type;
+            sub->children.push_back(std::move(sb_ref));
+            auto idx = make_node(IrKind::IntConst, n);
+            idx->type = module_->types.int_t(32, true);
+            idx->int_value = static_cast<std::int64_t>(bind_idx);
+            sub->children.push_back(std::move(idx));
+            element = std::move(sub);
+        }
+        auto addr = make_node(IrKind::UnaryOp, n);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = ref_type;
+        addr->children.push_back(std::move(element));
+
+        auto bdecl = make_node(IrKind::VarDecl, n);
+        bdecl->var_ref = bvar_ptr;
+        bdecl->children.push_back(std::move(addr));
+        wrap_block->children.push_back(std::move(bdecl));
+
+        ++bind_idx;
+    }
+    return wrap_block;
+}
+
+}  // namespace detail
+}  // namespace ir

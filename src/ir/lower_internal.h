@@ -1,0 +1,1173 @@
+#pragma once
+
+// Internal-only header for the AST -> Tree IR lowering pass.
+// Not for use outside src/ir/ — the public entry point is
+// `ir::lower_to_ir` declared in `ir/lower.h`. This header carries
+// the `Lowerer` class so the implementation can be split across
+// multiple .cpp files in src/ir/.
+
+#include "ir/lower.h"
+
+#include "diagnostics/diagnostics.h"
+#include "ir/ir.h"
+#include "parser/ast.h"
+#include "semantics/constraint.h"
+#include "semantics/declaration.h"
+#include "semantics/deduce.h"
+#include "semantics/instantiate.h"
+#include "semantics/lookup.h"
+#include "semantics/resolver.h"
+#include "semantics/scope.h"
+#include "semantics/substitute.h"
+#include "semantics/symbol_table.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace ir {
+namespace detail {
+
+// True if any descendant NameRef carries `is_dependent`. Used by the
+// class-scope alias-chase gate in `lower_type`: primary-template
+// bodies (`using reference = T&;`) carry a dependent `T`; the
+// substituted instance carries the concrete leaf (`int`) so the
+// chase is safe.
+bool tree_has_dependent_name_ref(const Node& n);
+
+bool is_lvalue_kind(IrKind k);
+
+class Lowerer {
+public:
+    Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg)
+        : st_(st), diag_(diag), reg_(reg) {}
+
+    std::unique_ptr<Module> lower(const Node& root) {
+        module_ = std::make_unique<Module>();
+        // Three sweeps over the AST plus a body sweep:
+        //   A1: create empty ir::Class for every ClassDecl
+        //   A2: resolve `bases` (now that every class is known)
+        //   A3: flatten fields & methods (own + inherited)
+        //   B:  collect free functions + methods into Functions
+        //   C:  lower function bodies
+        collect_classes(root);
+        // Template instances live in the InstanceRegistry, not under
+        // root. Walk their substituted subtrees so generated
+        // ClassDecls / FuncDefs get IR alongside source-level ones.
+        for (const auto& inst : reg_.entries()) {
+            if (inst && !inst->pruned && inst->tree) {
+                collect_classes(*inst->tree);
+            }
+        }
+        resolve_class_bases();
+        flatten_class_fields(root);
+        collect_functions(root);
+        for (const auto& inst : reg_.entries()) {
+            if (!inst || inst->pruned || !inst->tree) continue;
+            // Member-template-of-class-template instance: when the
+            // resolver routed instantiation through
+            // `instantiate_on_demand(..., outer_class_inst=...)`,
+            // the instance's `decl->owning_scope` points at the
+            // substituted class instance's scope. Walk through to
+            // the IR Class so the new method gets `owning_class`
+            // + a `this` param.
+            // Static member templates (e.g. `allocator_traits::
+            // construct<T, Args...>`) stay free-function-shaped at
+            // IR time — no `this` param. Non-static member templates
+            // (e.g. `vector<P>::emplace_back<int, int>`) become real
+            // methods of the substituted outer class.
+            Class* inst_owning = nullptr;
+            const bool inst_is_static_member =
+                inst->decl
+                && inst->decl->specialization_of
+                && inst->decl->specialization_of->is_static_member;
+            if (!inst_is_static_member
+                && inst->decl && inst->decl->owning_scope
+                && inst->decl->owning_scope->kind == ScopeKind::Class
+                && inst->decl->owning_scope->owning_decl
+                && inst->decl->owning_scope->owning_decl->ast_node) {
+                auto it = class_ast_to_ir_.find(
+                    inst->decl->owning_scope->owning_decl->ast_node);
+                if (it != class_ast_to_ir_.end()) {
+                    inst_owning = it->second;
+                }
+            }
+            if (inst_owning
+                && (inst->tree->kind == NodeKind::FuncDef
+                    || inst->tree->kind == NodeKind::FuncDecl)) {
+                collect_one_function(*inst->tree, inst_owning, {});
+            } else if (inst_owning
+                && inst->tree->kind == NodeKind::DeclModifierList) {
+                if (const Node* w = wrapped_decl(*inst->tree)) {
+                    if (w->kind == NodeKind::FuncDef
+                        || w->kind == NodeKind::FuncDecl) {
+                        DeclMods mods = collect_mods(*inst->tree);
+                        collect_one_function(*w, inst_owning, mods);
+                        continue;
+                    }
+                }
+                collect_functions(*inst->tree);
+            } else {
+                collect_functions(*inst->tree);
+            }
+        }
+        register_cpplet_intrinsic_stubs();   // B3 Tier 2c — synth stub
+                                              // Function* for each
+                                              // __cpplet_coro_* builtin
+                                              // so the tree-interp can
+                                              // intercept by Function name.
+        synthesize_implicit_destructors();  // every class gets one;
+                                            // must run AFTER user dtors
+                                            // are collected and BEFORE
+                                            // method/vtable flattening
+                                            // so derived classes inherit
+                                            // the synthetic dtor too.
+        flatten_class_methods();   // inherits methods from bases — must
+                                   // run AFTER collect_functions
+        build_vtables();           // depends on every class's methods
+                                   // being known and on `is_virtual`
+                                   // already propagated to Function
+        collect_globals(root);                 // namespace-scope VarDecls
+                                               // → `module_->globals`; lets
+                                               // `lower_name_ref` /
+                                               // `lower_qualified_name`
+                                               // emit `GlobalRef` for
+                                               // user-level globals like
+                                               // `std::cout`.
+        lower_bodies();
+        lower_global_initializers();           // lower each global's init
+                                               // AFTER bodies so an init
+                                               // that calls a function
+                                               // resolves cleanly.
+        lower_member_initializers();           // lowers `int x = 5;` /
+                                               // `int z{42};` member
+                                               // defaults captured at
+                                               // flatten time so the
+                                               // interpreter can apply
+                                               // them when constructing
+                                               // fresh class Values.
+        append_member_destruction_to_dtors();  // walks every dtor body
+                                               // and appends per-field
+                                               // dtor calls (in reverse
+                                               // declaration order).
+                                               // Runs after body lowering
+                                               // so user-written `return`
+                                               // statements have already
+                                               // been wired with their
+                                               // local-cleanup tails.
+        // Static asserts last: their conditions may reference
+        // functions / classes the earlier phases just populated.
+        collect_static_asserts(root, &st_.root());
+        for (const auto& f : module_->functions) {
+            if (f && f->name == "main" && !f->owning_class) {
+                module_->entry = f.get();
+                break;
+            }
+        }
+        return std::move(module_);
+    }
+
+private:
+    // =========================================================================
+    // Phase A — classes
+    // =========================================================================
+
+    void collect_classes(const Node& n);
+
+    void resolve_class_bases();
+
+    void resolve_one_base(Class& cls, const Node& base_spec);
+
+    void flatten_class_fields(const Node& /*root*/);
+
+    void flatten_class_methods();
+
+    // Two virtuals match for "override" purposes if they share a
+    // name, take the same param-type sequence (excluding the
+    // implicit `this`, which is `Base*` vs `Derived*`), and have the
+    // same return type. Covariant returns and `const` qualifiers are
+    // ignored for V1 — extend when a real program needs them.
+    static bool matches_override(Function* base, Function* derived);
+
+    // Build each class's vtable. Classes are iterated in module order;
+    // bases appear before derived (collect_classes preserves source
+    // order, and C++ forbids inheriting from a not-yet-defined class),
+    // so a class's bases are guaranteed to have their vtables ready
+    // when we get to it. For multi-inheritance with virtuals we
+    // append every base's vtable in BaseSpec order — slot dispatch
+    // through the first base stays correct; dispatch through later
+    // bases would need multi-vtable + this-pointer adjustment and
+    // sits with Phase 5e.
+    void build_vtables();
+
+    static bool is_data_member_decl(const Node& n);
+
+    static const Node* find_classbody(const Node& cd);
+
+    // =========================================================================
+    // Phase B — functions
+    // =========================================================================
+
+    void collect_functions(const Node& n);
+
+    // Modifiers a function's DeclModifierList wrapper can carry. Only
+    // the ones IR currently models are tracked; others are absorbed
+    // silently so adding new modifiers doesn't break the lower.
+    struct DeclMods {
+        bool is_constexpr = false;
+        bool is_consteval = false;
+        bool is_inline = false;
+        bool is_virtual = false;
+        bool is_friend = false;
+        // `static` on a class member function suppresses the implicit
+        // `this` parameter; allocator_traits's `allocate` /
+        // `deallocate` / `construct` / `destroy` are the path
+        // exercising this. Without it, a vector ctor's
+        // `allocator_traits<Allocator>::allocate(a, n)` lowers as a
+        // two-arg call into a three-param IR Function (`this, a, n`)
+        // and reads the wrong slot for `n` — yielding either
+        // garbage or a segfault.
+        bool is_static = false;
+    };
+
+    DeclMods collect_mods(const Node& dml);
+
+    // Last non-TokenKw child of a DeclModifierList — the actual
+    // wrapped declaration (FuncDef / ClassDecl / etc.). ChildList
+    // doesn't expose reverse iterators, so scan from the back via
+    // index.
+    static const Node* wrapped_decl(const Node& dml);
+
+    void collect_one_function(const Node& fn_ast, Class* owning, DeclMods mods);
+
+    // Destructors don't go through ParamList — `DtorDef` is
+    // `(NameRef, Block)`, `DtorDecl` is `(NameRef)`. We synthesise a
+    // void-returning Function with the implicit `this` parameter and
+    // mark `is_destructor` so override matching can pair `~Base` with
+    // `~Derived` despite their differing names. No invocation site
+    // exists yet (RAII is Phase 5+); this purely wires the vtable
+    // annotation for `virtual ~T()`.
+    // Constructor: emit an IR Function with implicit `this` first
+    // param and the ctor's source params after. Body lowering picks
+    // up the MemInitList + Block via `lower_bodies` (CtorDef shape
+    // handled in the function-body dispatcher there). No `this`
+    // synth is needed for the source — the existing
+    // `seed_param_var_map` walk for FuncDef indexes user params at
+    // offset 1 already.
+    void collect_one_constructor(const Node& ctor_ast, Class* owning, DeclMods mods);
+
+    void collect_one_destructor(const Node& dtor_ast, Class* owning, DeclMods mods);
+
+    // =========================================================================
+    // Implicit destructor synthesis. Every class needs a dtor Function
+    // so scope-exit cleanup can call something — classes without a
+    // user-defined `~T()` get an empty Function here. Member-wise
+    // destruction lands in `append_member_destruction_to_dtors` after
+    // body lowering, so both user-written and synthetic dtors share
+    // the same per-field-dtor tail.
+    // =========================================================================
+
+    // B3 Tier 2c — for each `__cpplet_coro_*` compiler-builtin
+    // Declaration that scope-builder injected, synth a stub
+    // `ir::Function` and register it in `fn_ast_to_ir_`. The stub's
+    // body stays empty — the tree-interp's `Call` evaluator looks
+    // at the callee's name and dispatches the intrinsic behaviour
+    // before falling through to the body. Without this, lower_call
+    // can't resolve a callee for the AST's `__cpplet_coro_*(...)`
+    // expressions and emits a "call target unresolved" placeholder.
+    void register_cpplet_intrinsic_stubs();
+
+    // Walk the resolved AST for `VarDecl`s sitting at namespace scope
+    // (Root / NamespaceDecl bodies). Each one becomes a `GlobalVar`
+    // entry in `module_->globals`; the Declaration → GlobalVar*
+    // mapping in `global_var_map_` lets later expression lowering emit
+    // `IrKind::GlobalRef`. Initializer lowering is deferred to
+    // `lower_global_initializers` so functions referenced from the
+    // init have already been collected.
+    //
+    // `parent_scope` carries the scope each child VarDecl is
+    // registered in — Root nodes start with the global scope; the
+    // NamespaceDecl case descends into its `introduced_scope` so
+    // VarDecls inside `namespace ns { … }` look up correctly.
+    void collect_globals(const Node& n);
+    void collect_globals_inner(const Node& n, Scope* parent_scope);
+
+    // After bodies are lowered, walk the namespace-scope VarDecls
+    // again and lower their initializer expressions. Class-typed
+    // brace-init reuses the same machinery as in-body var-decls
+    // (`build_class_brace_init_block` — wrapped here to yield a
+    // plain rvalue rather than a Block of assigns; for V1 we just
+    // store the InitList as `Construct` if the type is a class).
+    void lower_global_initializers();
+
+    void synthesize_implicit_destructors();
+
+    // Lower the AST nodes captured at flatten time for each Field's
+    // default member initializer (`int x = 5;` / `int z{42};`) into
+    // standalone IR. Runs after function bodies so the existing
+    // `lower_expr` machinery has all the type / scope state it needs.
+    // The interpreter consults `Class::field_init_ir` when default-
+    // constructing a Value of class type — see
+    // `Interpreter::default_value` in tree_interp.cpp.
+    void lower_member_initializers();
+
+    // Lower `{e0, e1, …}` / `{.a = e0, .b = e1, …}` against the class
+    // type `cls` into an `IrKind::Construct` node — children are the
+    // arg values in the class's own-field declaration order; the
+    // interpreter walks `class_ref->fields` and materialises a
+    // ValueList. Returns null if any element doesn't lower or the
+    // designated form references an unknown field.
+    IrNodePtr lower_class_construct(const Node& init_list, Class* cls, TypePtr cls_type);
+
+    // Walk every dtor body and append `Call(member_dtor, &this->field)`
+    // for each class-typed field, in reverse declaration order. Runs
+    // after `lower_bodies` so user-written code (including any
+    // already-injected scope-exit dtor calls for the dtor's own locals)
+    // sits ahead of the member-destruction tail. Reverse order matches
+    // the C++ rule from [class.dtor].
+    void append_member_destruction_to_dtors();
+
+    // Build `Call(~Base, &this->base_subobject)`. The base subobject
+    // lives at the slot in `derived->fields` whose origin == base;
+    // FieldAccess into that slot yields the nested base Value, and
+    // taking its address gives the `Base*` the dtor expects. With the
+    // nested layout, the base dtor then indexes into its own subobj
+    // payload using its own (subobj-mode) field indices — no offset
+    // arithmetic on the pointer.
+    IrNodePtr emit_base_dtor_call(Variable* this_var, Class* derived, Class* base, Function* base_dtor);
+
+    // Build the complete destruction sequence for a member subobject
+    // located at `this->field[field_idx]` of static type
+    // `cls->fields[field_idx].type`. Issues the primary
+    // `Call(~MemberType, &this->field)` and, since member subobjects
+    // are themselves complete objects (their virtual bases are owned
+    // by the member, not by the enclosing class), follows up with one
+    // call per virtual base in reverse construction order.
+    IrNodePtr emit_member_dtor_call(Variable* this_var, Class* cls, std::size_t field_idx, Function* member_dtor);
+
+    // Common helper: emit `Call(~T)` followed by `Call(~V)` for each
+    // virtual base subobject of T, in reverse `virtual_subobjects`
+    // order. Each call uses a fresh lvalue built by `lv_factory` (the
+    // IR doesn't share subtrees, so every Call gets its own copy of
+    // the addressee expression). Returns either a single ExprStmt
+    // (no vbases) or a Block wrapping the sequence.
+    template <typename Factory>
+    IrNodePtr build_complete_destruction(Class* obj_cls, TypePtr obj_type,
+                                          Function* primary_dtor,
+                                          Factory lv_factory,
+                                          const Node& src) {
+        auto seq = make_node(IrKind::Block, src);
+        auto emit = [&](IrNodePtr lvalue, TypePtr lv_type, Function* d) {
+            auto addr = make_node(IrKind::UnaryOp, src);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = module_->types.pointer_to(lv_type);
+            addr->children.push_back(std::move(lvalue));
+            auto call = make_node(IrKind::Call, src);
+            call->callee = d;
+            call->type = module_->types.void_t();
+            call->children.push_back(std::move(addr));
+            auto stmt = make_node(IrKind::ExprStmt, src);
+            stmt->children.push_back(std::move(call));
+            seq->children.push_back(std::move(stmt));
+        };
+        // Primary dtor: receive `&local` directly.
+        emit(lv_factory(), obj_type, primary_dtor);
+        // Virtual base subobjects live at specific slots in
+        // `obj_cls->fields` (the nested layout). Navigate to each
+        // vbase slot before calling its dtor so the `this` it
+        // receives points at the actual vbase Value, not the
+        // most-derived storage root.
+        if (obj_cls) {
+            for (auto it = obj_cls->virtual_subobjects.rbegin();
+                 it != obj_cls->virtual_subobjects.rend(); ++it) {
+                Class* vbase = *it;
+                if (!vbase) continue;
+                Function* vd = find_dtor(vbase);
+                if (!vd) continue;
+                std::size_t slot_idx = SIZE_MAX;
+                for (std::size_t i = 0; i < obj_cls->fields.size(); ++i) {
+                    if (obj_cls->field_origin[i] == vbase) {
+                        slot_idx = i;
+                        break;
+                    }
+                }
+                if (slot_idx == SIZE_MAX) continue;
+                auto lv = lv_factory();
+                auto fa = make_node(IrKind::FieldAccess, src);
+                fa->class_ref = obj_cls;
+                fa->field_index = static_cast<std::uint32_t>(slot_idx);
+                TypePtr vb_type = module_->types.struct_of(vbase);
+                fa->type = vb_type;
+                fa->children.push_back(std::move(lv));
+                emit(std::move(fa), vb_type, vd);
+            }
+        }
+        if (seq->children.size() == 1) {
+            return std::move(seq->children.front());
+        }
+        return seq;
+    }
+
+    // Locate the destructor for a class. Prefers the class's own dtor
+    // (user-defined or implicit-synthesised); falls back to inherited
+    // — but every class gets its own implicit dtor synthesised before
+    // this is called, so inherited fallback should never trigger.
+    static Function* find_dtor(Class* cls);
+
+    // =========================================================================
+    // Phase D — static_assert collection (after bodies are lowered so
+    // the conditions can reference fully-lowered functions / classes).
+    // =========================================================================
+
+    void collect_static_asserts(const Node& n, Scope* scope);
+
+    // =========================================================================
+    // Phase C — bodies
+    // =========================================================================
+
+    void lower_bodies();
+
+    void bind_callsites_in_body(const Node& root);
+
+    // Build a Block holding one `Assign(FieldAccess(*this, idx), expr)`
+    // ExprStmt per `MemInit(field_name, ArgList(expr))` in the
+    // ctor's mem-init-list. Mem-inits that name a base class (rather
+    // than a data member) are skipped — base-class ctor delegation
+    // isn't wired up yet; the body still runs but inherited subobject
+    // init falls back to default_value (a known gap, separate fix).
+    IrNodePtr build_ctor_mem_init_prologue(const Node& mem_init_list, const Function& fn);
+
+    void seed_param_var_map(Function& fn, const Node& fn_ast);
+
+    // =========================================================================
+    // Type lowering
+    // =========================================================================
+
+    std::int64_t sizeof_of_type(TypePtr t) const;
+
+    TypePtr lower_type(const Node& t);
+
+    const Node* template_decl_of_head(const Node& head);
+
+    bool canonicalize_template_id_with_defaults(const Node& tid, std::string& out);
+
+    bool canonicalize_template_id(const Node& tid, std::string& out);
+    bool canonicalize_template_id(const Node& tid, std::string& out, bool preserve_ns);
+
+    bool spell_arg(const Node& a, std::string& out);
+
+    const Declaration* resolve_class_decl(const Node& name);
+
+    // =========================================================================
+    // Statement / expression lowering
+    // =========================================================================
+
+    // Walk `cond` and replace each `NameRef` whose `resolved_decl`
+    // is a `DeclKind::Variable` with `is_constexpr` set by a deep
+    // copy of the initializer expression. Used to pre-fold local
+    // constexpr references inside in-body `static_assert`
+    // conditions — compile-time evaluation runs outside the
+    // function's flow, so a `VarRef` to a runtime local would read
+    // an uninitialised slot. The substitution is shallow on the
+    // initializer side: if the initializer itself references
+    // further constexpr locals, we recurse after the replacement.
+    void substitute_constexpr_locals(Node& cond);
+    // Visited-set guard prevents runaway recursion when a constexpr
+    // local's initializer references another (already-being-expanded)
+    // constexpr local — e.g. `constexpr auto begin = sv.begin();
+    // static_assert(*begin == 'a');` where the chain through `sv`'s
+    // init repeatedly re-enters through the same Declaration*.
+    void substitute_constexpr_locals_impl(Node& cond, std::unordered_set<const Declaration*>& in_progress);
+
+    IrNodePtr lower_stmt(const Node& n);
+
+    IrNodePtr lower_block(const Node& n);
+
+    IrNodePtr lower_if(const Node& n);
+
+    IrNodePtr lower_while(const Node& n);
+
+    IrNodePtr lower_for(const Node& n);
+
+    // Break / continue / return jump nodes are emitted bare. RAII
+    // cleanup for any frames they unwind through is handled at
+    // runtime: each Block on the propagation path runs its own
+    // `cleanup` before passing the flow status up. The lowerer no
+    // longer needs to know which frames a jump traverses.
+    IrNodePtr lower_break(const Node& n);
+
+    IrNodePtr lower_continue(const Node& n);
+
+    // `goto LABEL ;` → IrKind::Goto with `label_name` set. The AST
+    // shape is `GotoStmt(NameRef LABEL)`. If the label child is
+    // missing or shaped wrong we still emit a Goto with an empty
+    // label name — the interpreter never matches it and propagates
+    // out of every Block, terminating evaluation with a clean
+    // "label not found" diagnostic at the top.
+    IrNodePtr lower_goto(const Node& n);
+
+    // `LABEL: stmt` → IrKind::Label with `label_name` set and the
+    // wrapped statement as its child. AST shape is
+    // `LabelStmt(NameRef LABEL, Stmt body)`. Executing the Label at
+    // runtime simply runs `body`; the label itself is a marker the
+    // enclosing Block targets when dispatching a Goto.
+    IrNodePtr lower_label(const Node& n);
+
+    // Strip top-level Reference from a catch-clause type so the
+    // host-side matcher compares against the bare underlying type.
+    // `catch (const T&)` matches the same set of thrown objects as
+    // `catch (T)`; the cv-qualifier doesn't survive `lower_type`
+    // either (we don't model cv on IR types yet).
+    TypePtr unwrap_for_match(TypePtr t) const;
+
+    // Resolve the Class* a catch-type refers to so the runtime can
+    // walk the is-public-base-of relation. For `catch (Base& b)`
+    // the unwrapped type is `Struct(Base)`; for `catch (Base* b)`
+    // it's `Pointer(Struct(Base))` and we still want Base's Class*.
+    Class* class_of_catch_type(const TypePtr& t) const;
+
+    IrNodePtr lower_try(const Node& n);
+
+    IrNodePtr lower_catch_clause(const Node& n);
+
+    IrNodePtr lower_for_init(const Node& n);
+
+    IrNodePtr lower_return(const Node& n);
+
+    // Build the complete destruction sequence for a class-typed
+    // local. The local is the most-derived object of its scope, so
+    // after `Call(~T)` we emit one `Call(~V)` per virtual base
+    // subobject in reverse construction order. Returns null when
+    // the local has no resolvable dtor — implicit-dtor synthesis
+    // populates one for every class, so a null here points at a
+    // synthesis miss.
+    IrNodePtr emit_local_dtor_call(Variable* local, const Node& src);
+
+    IrNodePtr lower_expr_stmt(const Node& n);
+
+    IrNodePtr lower_throw(const Node& n);
+
+    // Append per-element assignment IR for an array-typed lvalue prefix
+    // `lhs_prefix` (e.g. `Subscript(VarRef(v), k)`). When `elem_ast` is
+    // itself an `InitList` and `elem_type` is an array, recurse —
+    // emits nested `Subscript(Subscript(v, k), j) = e_kj` for 2D / N-D
+    // C-array brace-init like `int a[2][3] = {{1,2,3},{4,5,6}};`.
+    // Otherwise builds an `Assign(lhs_prefix, lower_expr(elem_ast))`
+    // ExprStmt.
+    void emit_array_assigns(IrNode& block, const Node& elem_ast, IrNodePtr lhs_prefix, TypePtr elem_type, const Node& src);
+
+    IrNodePtr lower_var_decl(const Node& n);
+
+    // Build the unrolled IR for `T name = { e0, e1, … };` or the
+    // designated form `{ .a = …, .b = … }` against a class type:
+    //
+    //   Block {
+    //     VarDecl name (Struct T)             ← default-init
+    //     Assign FieldAccess(name, 0) = e0
+    //     Assign FieldAccess(name, 1) = e1
+    //     …
+    //   }
+    //
+    // For designators, the field index comes from the class's own
+    // data members (looked up by name). For positional elements, the
+    // index walks the class's own data members in source order.
+    // Returns null if anything looks unhandled — caller falls back
+    // to the regular var-decl lowering (which emits a placeholder).
+    // Pick a constructor of `cls` whose declared params match
+    // `arg_count`. Default arguments make `params.size() - defaults`
+    // ≤ arg_count ≤ params.size() viable; for V1 we just match exact
+    // arity. Returns nullptr when no unique ctor matches.
+    Function* pick_constructor(Class* cls, std::size_t arg_count);
+
+    // Per-arg compatibility score against a ctor's user param at
+    // index `param_idx` (skipping the synth `this`). Higher = better.
+    // Returns -1 to reject (param's type is known and incompatible).
+    int ctor_param_score(const Function& ctor, std::size_t param_idx, const TypePtr& arg_type);
+
+    // Type-aware ctor pick. Filters by arg count then scores each
+    // candidate against the supplied arg types; picks the strict
+    // best. Falls back to the arity-only variant when arg_types is
+    // empty (no type info available at the call site).
+    // Count the trailing user-params (i.e. excluding the implicit
+    // `this` at slot 0) that carry default-init expressions in the
+    // ctor's source AST. CtorDef shape: [NameRef, ParamList, …]; each
+    // ParamDecl has 3 children when a default is present, 2
+    // otherwise. Returns 0 for synthesised ctors without an
+    // accessible AST (defaulted / implicit copy / move) — those
+    // require exact arity.
+    std::size_t ctor_trailing_defaults(const Function& ctor);
+
+    Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types);
+
+    // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
+    // when `cls` has a user-declared ctor with matching arity. Returns
+    // nullptr when no ctor is found — caller falls through to the
+    // existing aggregate / placeholder paths. `args_holder` is the
+    // node carrying the call-side argument children (an `InitList` for
+    // `A a{4, 5}`, an `ArgList` for `A a(4, 5)`).
+    // Pick a constructor whose first non-default param has IR
+    // type `Struct(initializer_list<E>)`. Returns the ctor and
+    // sets `out_il_cls` to the initializer_list class instance
+    // (so callers can find its `begin_` / `size_` fields). Multi-
+    // param IL ctors are allowed if the trailing params have
+    // default args — `vector(initializer_list<T>, Allocator =
+    // Allocator())` fits the common case.
+    Function* pick_il_constructor(Class* cls, Class*& out_il_cls);
+
+    // Find an own-field by name in `cls`'s own field list, skipping
+    // inherited base slots.
+    bool find_own_field(Class* cls, std::string_view name, std::uint32_t& out_idx, TypePtr& out_type);
+
+    // Synthesise `Block(
+    //     VarDecl(__il_arr),
+    //     for k in 0..N-1: Assign(Subscript(__il_arr, k), elem_k),
+    //     VarDecl(__il_obj),
+    //     Assign(FieldAccess(__il_obj, begin_), &__il_arr[0]),
+    //     Assign(FieldAccess(__il_obj, size_), N),
+    //     VarDecl(user),
+    //     ExprStmt(Call(ctor, &user, __il_obj)),
+    //  )`
+    // when the matched ctor takes an `initializer_list<E>` by value
+    // and the call site is a brace-init. The user's `v_ptr` Variable
+    // ends up holding the ctor's effect on its `this` storage.
+    // CB-47: `std::initializer_list<E> il{e0, e1, …};` — synthesise
+    // backing storage and bind the user's variable as the IL view.
+    //
+    //   Block {
+    //     E[N] __il_arr;
+    //     __il_arr[k] = e_k …
+    //     <user> il;                       ← default-init (begin_=0,size_=0)
+    //     il.begin_ = &__il_arr[0];
+    //     il.size_  = N;
+    //   }
+    //
+    // Returns null if the IL class's expected `begin_` / `size_`
+    // fields can't be located (silently falls back to the bare
+    // VarDecl path so existing constexpr-only consumers keep
+    // working).
+    IrNodePtr build_il_var_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& init_list);
+
+    // CB-47 call-site form. The arg is a brace-init `{e0, e1, ...}`
+    // and the callee param's type is `initializer_list<E>`. We
+    // synthesise a hidden IL local + backing array in the current
+    // function's locals, run the setup as part of an ExprBlock, and
+    // yield the IL local's lvalue as the trailing expression so the
+    // surrounding call-arg site (rvalue OR reference bind) sees a
+    // legitimate IL identity. Mirrors `build_il_var_init_block`
+    // structurally but the user-visible IL variable is replaced by
+    // a synthetic one.
+    IrNodePtr build_il_call_arg_block(const Node& init_list, TypePtr il_type);
+
+    IrNodePtr build_il_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& init_list, Function* ctor, Class* il_cls);
+
+    // Member-template ctor instantiation fallback. Walks the class
+    // body for `template<class U…> Cls(…params…)` ctors, deduces the
+    // template args from the call's arg expressions, and triggers
+    // `instantiate_on_demand`. Returns the resulting concrete ctor
+    // Function on success, nullptr when no match. CB-72.
+    Function* try_instantiate_ctor_template(Class* cls, const Node& args_holder, const Node& loc_src);
+
+    IrNodePtr build_class_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
+
+    IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
+
+    // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
+    // produced IR is a Block:
+    //   1. A hidden `__sb_N` local of the initializer's type — copies
+    //      the source value (or binds it as a reference when the
+    //      binding-decl uses `auto&` / `const auto&`).
+    //   2. One reference-typed local per binding name. Each is
+    //      initialised with `AddrOf(FieldAccess(__sb, i))` for class
+    //      sources or `AddrOf(Subscript(__sb, i))` for array sources,
+    //      so reading / writing the binding flows through to the
+    //      element. Bindings stay references uniformly; the source-
+    //      level `auto` vs `auto&` distinction is captured by what
+    //      `__sb` holds (copy vs reference).
+    IrNodePtr lower_structured_binding_decl(const Node& n);
+
+    // True iff `type_spec` has a `ReferenceType` wrapper anywhere
+    // along the chain (`auto&`, `auto&&`, `const auto&`).
+    static bool type_spec_has_reference(const Node& t);
+
+    IrNodePtr lower_expr(const Node& n);
+
+    // Recursive AST constexpr evaluator for integral expressions.
+    // Used by `fold_constexpr_init` to evaluate trait-style class
+    // member initializers like `ratio<N, D>::num` whose substituted
+    // bodies mix BinaryOps, TernaryExprs, and calls into other
+    // constexpr functions (`std::__ratio_gcd(...)`). Returns the
+    // computed value, or `std::nullopt` if the expression doesn't
+    // reduce — caller falls back to other folds / placeholders.
+    //
+    // `vars` carries parameter bindings during function-call
+    // recursion (param name → bound int value).
+    // `active_calls` guards against runaway constexpr recursion;
+    // depth-capped at 64 to bound any pathological case.
+    std::optional<std::int64_t> eval_int_constexpr(const Node& expr, std::unordered_map<std::string_view, std::int64_t>& vars, std::unordered_set<const Node*>& active_calls, int depth = 0);
+
+    // Fold a constexpr-variable's initializer expression into an IR
+    // constant node, when the shape is one of a small recognised set
+    // of literal-or-cast-of-literal forms. Returns null if the init
+    // doesn't reduce to a constant via these shapes — callers fall
+    // back to the surrounding placeholder. Bounded by `depth` so a
+    // pathological self-referential init (shouldn't be legal, but
+    // defend) doesn't recurse forever.
+    //
+    // Shapes recognised (post-ParenExpr / post-substitute):
+    //   IntegerLit / BoolLit / FloatLit               — direct
+    //   ParenExpr(inner)                              — peel
+    //   UnaryOp(`-` / `+` / `~`, IntegerLit)          — negate / etc.
+    //   CastExpr(BuiltinType, inner)                  — type-stamp
+    //   CallExpr(BuiltinType, ArgList(inner))         — functional cast
+    //   CallExpr(NameRef alias-to-builtin,
+    //            ArgList(inner))                      — `size_type(-1)`
+    // The functional-cast / CastExpr forms preserve `inner`'s payload
+    // but stamp the source-level builtin type on the resulting IR
+    // const so downstream comparisons see the right width / signedness.
+    IrNodePtr fold_constexpr_init(const Node& init, const Node& loc_src, int depth = 0);
+
+    IrNodePtr lower_name_ref(const Node& n);
+
+    // QualifiedName in expression position (`ns::value`, `Cls::s_count`,
+    // `E::Red`, `[: ^^ns :]::value` post-splicer-fold). cpplet relies on
+    // `mark_dependent_names` to have pinned `resolved_decl` on the
+    // QualifiedName (or its leaf NameRef); we route through the leaf's
+    // Declaration to dispatch to the right IR shape. Today only the
+    // common scalar-yielding kinds are wired — enumerator, builtin-typed
+    // constexpr variable; broader globals defer alongside cpplet's
+    // GlobalVar IR work.
+    IrNodePtr lower_qualified_name(const Node& n);
+
+    // Build a FieldAccess chain `Deref(this)`.f[path[0]].f[path[1]]…
+    // navigating nested base subobjects to reach the targeted field.
+    IrNodePtr synthesize_this_field_access(const Node& src, const std::vector<std::size_t>& path);
+
+    // Walk `path` from `obj` (a struct lvalue of class `cls`), wrapping
+    // each step in a FieldAccess. `subobj_after_first` flips the layout
+    // we index into after the first step — the entry-level uses
+    // complete layout (vbases + nv); subsequent steps use the nested
+    // subobject's nv_fields, matching the storage shape that the
+    // subobject Values were built with.
+    IrNodePtr build_field_chain(IrNodePtr obj, Class* cls, const std::vector<std::size_t>& path, bool subobj_after_first, const Node& src);
+
+    // Build a `Call` to `target` for the operator-overload form of a
+    // BinaryOp. Member operators consume LHS as `this` and RHS as the
+    // single parameter; free operators take both sides as call args.
+    // Each arg is bound according to the param's static type — by
+    // value via `to_rvalue` for non-reference params, or via
+    // `bind_ref` for `T&` / `const T&` params.
+    IrNodePtr lower_overloaded_bin_op(const Node& n, Function* target);
+
+    Function* resolve_binary_op_target(const Node& n);
+
+    Function* resolve_call_target_free(const Node& n, const Node& callee);
+
+    IrNodePtr lower_binary_op(const Node& n);
+
+    Function* resolve_unary_op_target(const Node& n);
+
+    IrNodePtr lower_unary_op(const Node& n);
+
+    // Looks up a field in `cls`'s flattened list.
+    //
+    // The flat field list has one entry per physical subobject's
+    // field, so:
+    //   - A derived class that *shadows* a base field has two indices
+    //     for the same name — one in a base subobject (origin != cls),
+    //     one in cls itself. Own wins; bases shadowed.
+    //   - A diamond non-virtual inheritance gives two indices for the
+    //     same inherited name, both with origin == the shared
+    //     ancestor. Two physical subobjects → access ambiguous.
+    //   - Linear inheritance has exactly one slot per inherited name.
+    //
+    // Strategy: if `cls` itself declares the name, take it. Otherwise
+    // count inherited slots with that name; >1 → ambiguous.
+    // Path through nested base subobjects to reach a named field.
+    // The first index keys into `cls->fields` (the complete layout —
+    // vbase slots + non-virtual base slots + own fields). Subsequent
+    // indices key into the base/vbase slot's own nv_fields layout
+    // (subobj mode — vbases of the recursive class are skipped, so
+    // diamonds resolve to the single most-derived vbase copy).
+    bool find_field(Class* cls, std::string_view name, std::vector<std::size_t>& out_path, bool& out_ambiguous);
+
+    enum class Mode { Complete, Subobj };
+
+    // Compute the path from `start` to its `target` base subobject
+    // (direct, transitive, or virtual). Returns false if `target`
+    // isn't reachable; sets `ambig` if multiple distinct paths reach
+    // it (legal-but-rejected per C++ ambiguity rules). `start == target`
+    // yields an empty path.
+    bool path_to_subobject(Class* start, Class* target, std::vector<std::size_t>& out_path, bool& out_ambiguous);
+
+    void path_to_subobject_collect(Class* cls, Class* target, Mode mode, std::vector<std::size_t> path_so_far, std::vector<std::vector<std::size_t>>& hits);
+
+    void find_field_collect(Class* cls, std::string_view name, Mode mode, std::vector<std::size_t> path_so_far, std::vector<std::vector<std::size_t>>& hits);
+
+    static bool is_vbase_slot(Class* cls, std::size_t slot_idx);
+
+    // Does the source-level type carried by `decl_ast` (a ParamDecl /
+    // VarDecl / FieldDecl) start with a top-level `const`? Peels one
+    // ReferenceType layer because `const T&` stores const on the
+    // pointee, but the receiver bound through such a reference is
+    // const-qualified for overload-resolution purposes.
+    static bool decl_ast_type_is_const(const Node& decl_ast);
+
+    // Pointee-const probe for an AST pointer expression: returns
+    // true when the static type of the pointed-to object carries a
+    // top-level `const`. Used by the `p->method()` shape to decide
+    // whether `*p` resolves to the `T m()` or `T m() const` overload.
+    bool ast_pointer_deref_is_const(const Node& ptr_expr);
+
+    // Receiver-const probe for the AST-side. The IR strips cv-
+    // qualifiers, so we walk the source-level shape to ask "is this
+    // expression's static type top-level const?" before picking
+    // between the `T foo()` / `T foo() const` overload pair.
+    // Conservative: anything we don't recognise yields non-const,
+    // which keeps existing call sites picking the same non-const
+    // overload they did before this helper landed.
+    bool ast_receiver_is_const(const Node& expr);
+
+    // Same shadowing / ambiguity rules but for methods. Two flat
+    // method slots with the same name → ambiguous (covers both the
+    // distinct-definitions case and the diamond case where the SAME
+    // Function* appears twice via two inheritance paths).
+    // `receiver_is_const` lets us disambiguate the `T foo()` /
+    // `T foo() const` overload pair by the receiver's const-ness:
+    // a const receiver picks the const overload; a non-const
+    // receiver prefers the non-const overload but accepts a const
+    // fallback. Without this hook, std-container shapes that
+    // declare both overloads (`vector::begin`, `unordered_set::end`,
+    // …) trip the bare same-name ambiguity check.
+    Function* find_method(Class* cls, std::string_view name, bool& out_ambiguous, bool receiver_is_const = false, int call_arg_count = -1);
+
+    Class* class_of(const IrNode& expr);
+
+    IrNodePtr lower_member_access(const Node& n);
+
+    Function* resolve_member_call_target_pinned(const Node& method_ast);
+
+    Function* resolve_subscript_target(const Node& n);
+
+    IrNodePtr lower_subscript_expr(const Node& n);
+
+    IrNodePtr lower_new_expr(const Node& n);
+
+    IrNodePtr lower_delete_expr(const Node& n);
+
+    void emit_ambiguous_member(const Node& src, const Class& cls, std::string_view name);
+
+    IrNodePtr lower_call_expr(const Node& n);
+
+    void lower_call_args(const Node& call_ast, IrNode& call_out, IrNodePtr this_arg);
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+
+    IrNodePtr make_node(IrKind k, const Node& src) {
+        auto n = std::make_unique<IrNode>();
+        n->kind = k;
+        n->start_loc = src.start_loc;
+        n->ast_back = &src;
+        return n;
+    }
+
+    IrNodePtr placeholder(const Node& src, std::string_view reason) {
+        auto n = make_node(IrKind::Placeholder, src);
+        n->placeholder_reason = st_.intern(std::string(reason));
+        return n;
+    }
+
+    // Wrap `expr` in a `Convert` node when the target storage type
+    // (`target_t`) is a non-bool integral and the expression's
+    // payload is `Bool`. Mirrors [conv.prom]/6 — `bool` promotes to
+    // `int` with `false → 0`, `true → 1`. Without the wrap, the
+    // interp's `Assign` / `Return` would shove the bool payload into
+    // an int slot and subsequent reads would see 0 regardless of
+    // the source value (CB-37). Symmetric int → bool also runs
+    // through here so `bool b = 5;` lands as `true`.
+    IrNodePtr promote_integral_if_needed(TypePtr target_t, IrNodePtr expr, const Node& src) {
+        if (!expr || !target_t || !expr->type) return expr;
+        const bool target_is_bool = target_t->kind == TypeKind::Bool;
+        const bool target_is_int = target_t->kind == TypeKind::Int;
+        const bool expr_is_bool = expr->type->kind == TypeKind::Bool;
+        const bool expr_is_int = expr->type->kind == TypeKind::Int;
+        if ((target_is_int && expr_is_bool)
+            || (target_is_bool && expr_is_int)) {
+            auto cv = make_node(IrKind::Convert, src);
+            cv->type = target_t;
+            cv->children.push_back(std::move(expr));
+            return cv;
+        }
+        return expr;
+    }
+
+    IrNodePtr to_rvalue(IrNodePtr expr) {
+        if (!expr) return expr;
+        // Reference-returning calls behave as lvalues — the returned
+        // payload is a `Value*` pointing at the bound storage, and the
+        // tree-interp's `place_of(Call)` path auto-derefs to the
+        // referent. Without wrapping in LValueToRValue here, an `int v
+        // = a1[0]` where `operator[]` returns `T&` would store the
+        // raw `Value*` into `v`'s int-typed slot.
+        const bool is_ref_call = (expr->kind == IrKind::Call
+                                   || expr->kind == IrKind::VirtualCall)
+                                  && expr->type
+                                  && expr->type->kind == TypeKind::Reference;
+        const bool is_lv = is_lvalue_kind(expr->kind)
+                              || (expr->kind == IrKind::UnaryOp
+                                   && expr->un_op == UnOp::Deref)
+                              || is_ref_call;
+        if (!is_lv) return expr;
+        // Array-to-pointer decay: an array lvalue used in an
+        // rvalue context becomes a pointer to its first element
+        // (`T[N]` → `T*` per [conv.array]). We emit `&arr[0]`
+        // explicitly so the existing Subscript / AddrOf paths cover
+        // every downstream interpretation. `sizeof(arr)` would
+        // need a separate non-decaying read path, which we don't
+        // model yet.
+        if (expr->type && expr->type->kind == TypeKind::Array) {
+            return decay_array_to_pointer(std::move(expr));
+        }
+        auto wrap = std::make_unique<IrNode>();
+        wrap->kind = IrKind::LValueToRValue;
+        wrap->start_loc = expr->start_loc;
+        wrap->ast_back = expr->ast_back;
+        wrap->type = expr->type;
+        wrap->children.push_back(std::move(expr));
+        return wrap;
+    }
+
+    IrNodePtr decay_array_to_pointer(IrNodePtr arr_lvalue) {
+        TypePtr elem = arr_lvalue->type->array.elem;
+        if (!elem) return arr_lvalue;
+        const Node* src = arr_lvalue->ast_back;
+        auto fake_src_holder = (const Node*)nullptr;
+        if (!src) src = fake_src_holder;
+        // make_node demands a Node&; reuse the array lvalue's
+        // source location when present, else fall back to a
+        // best-effort default by reusing the existing node's loc.
+        SourceLocation loc = arr_lvalue->start_loc;
+
+        auto zero = std::make_unique<IrNode>();
+        zero->kind = IrKind::IntConst;
+        zero->int_value = 0;
+        zero->type = module_->types.int_t(32, true);
+        zero->start_loc = loc;
+        zero->ast_back = src;
+
+        auto sub = std::make_unique<IrNode>();
+        sub->kind = IrKind::Subscript;
+        sub->type = elem;
+        sub->start_loc = loc;
+        sub->ast_back = src;
+        sub->children.push_back(std::move(arr_lvalue));
+        sub->children.push_back(std::move(zero));
+
+        auto addr = std::make_unique<IrNode>();
+        addr->kind = IrKind::UnaryOp;
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(elem);
+        addr->start_loc = loc;
+        addr->ast_back = src;
+        addr->children.push_back(std::move(sub));
+        return addr;
+    }
+
+    // Reference binding: produce the `Value*` the reference cell will
+    // store. If the source is an lvalue, take its address. If the
+    // source is a prvalue, materialise it into a hidden temp (so
+    // `T&& r = expr;` / `const T& r = expr;` give the reference real
+    // storage to bind to). If the source is already a reference-
+    // typed rvalue (e.g. a call returning `T&`), keep it — the
+    // payload is already `Value*`.
+    IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src) {
+        if (!expr) return expr;
+        const bool is_lv = is_lvalue_kind(expr->kind)
+                              || (expr->kind == IrKind::UnaryOp
+                                   && expr->un_op == UnOp::Deref);
+        if (is_lv) {
+            auto addr = make_node(IrKind::UnaryOp, src);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = ref_type;
+            addr->children.push_back(std::move(expr));
+            return addr;
+        }
+        // Reference-valued rvalue (e.g. Call returning `T&`) carries
+        // a `Value*` payload already — bind it directly.
+        if (expr->type
+            && expr->type->kind == TypeKind::Reference) {
+            return expr;
+        }
+        // Prvalue of an addressable type — materialise it.
+        TypePtr underlying = ref_type ? ref_type->pointee : expr->type;
+        if (!underlying) return expr;  // nothing to bind to, fall through
+        auto mat = make_materialize(std::move(expr), underlying, src);
+        auto addr = make_node(IrKind::UnaryOp, src);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = ref_type;
+        addr->children.push_back(std::move(mat));
+        return addr;
+    }
+
+    // If `expr` is a class-typed prvalue (not already an lvalue and
+    // not already a Materialize / Deref-via-pointer), wrap it in a
+    // Materialize so it has an addressable identity. Non-class
+    // prvalues fall through unchanged — int prvalues are fine to
+    // store in a Value with primitive payload, and they aren't used
+    // as the receiver of member access in C++.
+    IrNodePtr materialize_if_class_prvalue(IrNodePtr expr, const Node& src) {
+        if (!expr || !expr->type) return expr;
+        if (expr->type->kind != TypeKind::Struct) return expr;
+        if (is_lvalue_kind(expr->kind)) return expr;
+        if (expr->kind == IrKind::UnaryOp
+            && expr->un_op == UnOp::Deref) return expr;
+        TypePtr underlying = expr->type;
+        return make_materialize(std::move(expr), underlying, src);
+    }
+
+    // Build a `Materialize(rvalue)` node backed by a freshly-
+    // allocated temp Variable in the current function's locals.
+    // Class-typed temps are registered with `block_locals_` so the
+    // scope-exit cleanup tail emits their dtor in the usual reverse
+    // order. The temp's lifetime extends until the end of the
+    // enclosing block — slightly longer than the standard
+    // full-expression rule, but the difference only matters when a
+    // reference is bound to the temp (in which case the standard
+    // already extends the lifetime to match the reference), so this
+    // covers the cases that actually matter for V1.
+    IrNodePtr make_materialize(IrNodePtr rvalue, TypePtr underlying,
+                               const Node& src) {
+        if (!current_fn_ || !rvalue || !underlying) return rvalue;
+        auto var = std::make_unique<Variable>();
+        std::string nm = "__tmp_";
+        nm.append(std::to_string(temp_counter_++));
+        var->name = st_.intern(nm);
+        var->type = underlying;
+        var->start_loc = src.start_loc;
+        var->ast_back = &src;
+        Variable* var_ptr = var.get();
+        current_fn_->locals.push_back(std::move(var));
+
+        if (underlying->kind == TypeKind::Struct
+            && underlying->class_def
+            && !block_locals_.empty()) {
+            block_locals_.back().push_back(var_ptr);
+        }
+
+        auto mat = make_node(IrKind::Materialize, src);
+        mat->var_ref = var_ptr;
+        mat->type = underlying;
+        mat->children.push_back(std::move(rvalue));
+        return mat;
+    }
+
+    static bool map_bin_op(PunctuatorId p, BinOp& out) {
+        switch (p) {
+            case PunctuatorId::Plus:           out = BinOp::Add; return true;
+            case PunctuatorId::Minus:          out = BinOp::Sub; return true;
+            case PunctuatorId::Star:           out = BinOp::Mul; return true;
+            case PunctuatorId::Slash:          out = BinOp::Div; return true;
+            case PunctuatorId::Percent:        out = BinOp::Mod; return true;
+            case PunctuatorId::Less:           out = BinOp::Lt; return true;
+            case PunctuatorId::LessEqual:      out = BinOp::Le; return true;
+            case PunctuatorId::Greater:        out = BinOp::Gt; return true;
+            case PunctuatorId::GreaterEqual:   out = BinOp::Ge; return true;
+            case PunctuatorId::Equal:          out = BinOp::Eq; return true;
+            case PunctuatorId::NotEqual:       out = BinOp::Ne; return true;
+            case PunctuatorId::LogicalAnd:     out = BinOp::LogicalAnd; return true;
+            case PunctuatorId::LogicalOr:      out = BinOp::LogicalOr; return true;
+            case PunctuatorId::Amp:            out = BinOp::BitAnd; return true;
+            case PunctuatorId::Pipe:           out = BinOp::BitOr; return true;
+            case PunctuatorId::Caret:          out = BinOp::BitXor; return true;
+            case PunctuatorId::LeftShift:      out = BinOp::BitShl; return true;
+            case PunctuatorId::RightShift:     out = BinOp::BitShr; return true;
+            default: return false;
+        }
+    }
+
+    static bool map_un_op(PunctuatorId p, bool postfix, UnOp& out) {
+        switch (p) {
+            case PunctuatorId::Minus:      out = UnOp::Neg; return true;
+            case PunctuatorId::LogicalNot: out = UnOp::LogicalNot; return true;
+            case PunctuatorId::Tilde:      out = UnOp::BitNot; return true;
+            case PunctuatorId::Amp:        out = UnOp::AddrOf; return true;
+            case PunctuatorId::Star:       out = UnOp::Deref; return true;
+            case PunctuatorId::PlusPlus:
+                out = postfix ? UnOp::PostInc : UnOp::PreInc; return true;
+            case PunctuatorId::MinusMinus:
+                out = postfix ? UnOp::PostDec : UnOp::PreDec; return true;
+            default: return false;
+        }
+    }
+
+    // =========================================================================
+    // State
+    // =========================================================================
+
+    SymbolTable& st_;
+    Diagnostics& diag_;
+    InstanceRegistry& reg_;
+    std::unique_ptr<Module> module_;
+
+    Function* current_fn_ = nullptr;
+    Class*    current_class_ = nullptr;
+    Variable* this_var_ = nullptr;
+    Scope*    current_scope_ = nullptr;
+
+    std::unordered_map<const Node*, Variable*>  param_decl_map_;
+    std::unordered_map<const Node*, Function*>  fn_ast_to_ir_;
+    std::unordered_map<const Node*, Class*>     class_ast_to_ir_;
+    std::unordered_map<const Declaration*, Variable*> var_map_;
+    // Two-pass refactor: pre-computed per-call-site
+    // overload-resolution result, keyed by AST Node*. Populated by
+    // `bind_callsites_in_body` at the start of each `lower_bodies`
+    // iteration (before `lower_stmt` walks the body). The
+    // `lower_*` handler for each supported AST kind consults this
+    // side-table first; a miss falls back to the inline
+    // `resolve_*_target` helper so the binding pass can be
+    // extended one shape at a time without breaking working
+    // sites.
+    //
+    // Currently populated for:
+    //   BinaryOp   — user-defined member operator (slice 1).
+    //   CallExpr   — free-function / static-resolved call via
+    //                NameRef / QualifiedName / TemplateId callee
+    //                (slice 2).
+    std::unordered_map<const Node*, Function*> callsite_target_;
+    // Namespace-scope variables (`std::cout` etc.). Keyed by the
+    // Declaration so qualified-name / name-ref lookups can find the
+    // associated `GlobalVar` and emit `IrKind::GlobalRef`. The
+    // GlobalVar itself lives in `module_->globals`.
+    std::unordered_map<const Declaration*, GlobalVar*> global_var_map_;
+
+    struct BodyJob {
+        Function* fn;
+        const Node* fn_ast;
+        Class* owning;
+    };
+    std::vector<BodyJob> pending_bodies_;
+
+    // Per-Block stacks of destructible locals — one frame per
+    // enclosing block being lowered. `lower_block` pushes an empty
+    // frame on entry, pops on exit and appends scope-exit dtor calls.
+    // `lower_var_decl` registers class-typed locals into the topmost
+    // frame. `lower_return` walks the whole stack innermost-first to
+    // emit dtor calls for every live local before the actual return.
+    std::vector<std::vector<Variable*>> block_locals_;
+
+    // Bumped each time `make_materialize` synthesises a temp Variable.
+    // Per-function counter so temp names like `__tmp_3` are unique
+    // within a function; collisions across functions are fine since
+    // names are diagnostic-only at this point.
+    std::size_t temp_counter_ = 0;
+};
+
+}  // namespace detail
+}  // namespace ir

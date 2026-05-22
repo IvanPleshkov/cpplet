@@ -1,0 +1,1697 @@
+#include "ir/lower_internal.h"
+
+// Expression lowering.
+//
+//   lower_expr             — the main dispatcher; switches on
+//                            `n.kind` and routes to the per-kind
+//                            handler. Handles all the simple
+//                            shapes inline (literals, casts,
+//                            sizeof, ternary, paren, ...) and
+//                            delegates the bigger ones to their
+//                            own files.
+//   lower_name_ref         — NameRef -> VarRef / GlobalRef /
+//                            FuncAddr / enumerator constant.
+//   lower_qualified_name   — `A::B::name` walk + final resolution.
+//   fold_constexpr_init    — fold a constexpr Variable's init
+//                            expression into a literal IR.
+//   eval_int_constexpr     — recursive integer-only constexpr eval
+//                            for static_assert / array bounds.
+//   type_spec_has_reference — small AST predicate used by the
+//                              dispatcher.
+
+namespace ir {
+namespace detail {
+
+// True iff `type_spec` has a `ReferenceType` wrapper anywhere
+// along the chain (`auto&`, `auto&&`, `const auto&`).
+bool Lowerer::type_spec_has_reference(const Node& t) {
+    if (t.kind == NodeKind::ReferenceType) return true;
+    if (t.kind == NodeKind::QualifiedType
+        && !t.children.empty()) {
+        return type_spec_has_reference(*t.children[0]);
+    }
+    return false;
+}
+
+IrNodePtr Lowerer::lower_expr(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::IntegerLit: {
+            auto out = make_node(IrKind::IntConst, n);
+            out->int_value = n.int_value;
+            // Honour the lexed suffix: `0u` is unsigned int, `0l`
+            // is long, `0ll` is long long. Without this the IR
+            // hard-typed every literal as signed int32, so
+            // `0x10u << 28` came back as 0x1'0000'0000 instead of
+            // wrapping to 0.
+            const bool is_unsigned =
+                (n.type_modifiers & kTypeModUnsigned) != 0;
+            std::uint8_t bits = 32;
+            if (n.type_modifiers & kTypeModLongLong) bits = 64;
+            else if (n.type_modifiers & kTypeModLong) bits = 64;
+            out->type = module_->types.int_t(bits, !is_unsigned);
+            return out;
+        }
+        case NodeKind::BoolLit: {
+            // BoolLit's truth value is carried in keyword_id
+            // (True / False) — int_value is unused at the parser
+            // side. Reading int_value here would always yield 0.
+            auto out = make_node(IrKind::BoolConst, n);
+            out->bool_value = (n.keyword_id == KeywordId::True);
+            out->type = module_->types.bool_t();
+            return out;
+        }
+        case NodeKind::FloatLit: {
+            auto out = make_node(IrKind::FloatConst, n);
+            out->float_value = n.float_value;
+            out->type = module_->types.float_t(64);
+            return out;
+        }
+        case NodeKind::CharLit: {
+            // Character literal — `text` holds the decoded UTF-8
+            // bytes (single code unit for ASCII, multi-byte for
+            // higher Unicode that we treat as the byte sequence's
+            // first cell). Plain `'a'` is `int` per [lex.ccon]/3
+            // but cpplet's tree-interp doesn't distinguish int8 vs
+            // int32 at the Value level — we keep the canonical
+            // `int` type so arithmetic with char operands matches
+            // the standard's integer promotion.
+            auto out = make_node(IrKind::IntConst, n);
+            out->int_value = n.text.empty()
+                              ? 0
+                              : static_cast<std::int64_t>(
+                                    static_cast<std::uint8_t>(n.text[0]));
+            out->type = module_->types.int_t(32, true);
+            return out;
+        }
+        case NodeKind::NullPtrLit: {
+            // `nullptr` literal. Static type is `std::nullptr_t`,
+            // implicitly converts to any pointer type via [conv.ptr].
+            // We synthesise a `Pointer(Void)` type here; the
+            // surrounding context (var-decl / call / return) wraps
+            // with `Convert` to the target pointer type when needed.
+            auto out = make_node(IrKind::NullPtrConst, n);
+            out->type = module_->types.pointer_to(
+                module_->types.void_t());
+            return out;
+        }
+        case NodeKind::StringLit: {
+            // `"hello"` / `L"hello"` / `u"hello"` / `U"hello"` /
+            // `u8"hello"`. `text` is already lex-decoded (escapes
+            // resolved, adjacent literals concatenated) and
+            // stored as raw little-endian bytes — one byte per
+            // code unit for char / u8, two bytes for char16_t,
+            // four bytes for wchar_t (our chosen width) / char32_t.
+            // The element type comes from the source prefix
+            // stashed on `keyword_id` (see `wrap_token_as_node`
+            // and the `string-literal` rule).
+            int char_bits = 8;
+            bool char_is_signed = true;
+            switch (n.keyword_id) {
+                case KeywordId::WCharT:  char_bits = 32; char_is_signed = true;  break;
+                case KeywordId::Char32T: char_bits = 32; char_is_signed = false; break;
+                case KeywordId::Char16T: char_bits = 16; char_is_signed = false; break;
+                case KeywordId::Char8T:  char_bits = 8;  char_is_signed = false; break;
+                case KeywordId::Char:
+                default:                 char_bits = 8;  char_is_signed = true;  break;
+            }
+            auto out = make_node(IrKind::StringConst, n);
+            out->text = n.text;
+            // Stash the element width on the IR node so the
+            // tree-interp's `StringConst` materialiser knows
+            // how many lex bytes to fold into each cell. Reuse
+            // `field_index` (an existing uint32_t scratch slot
+            // on IrNode) for the bit-width; the materialiser
+            // checks the pointee's `int_.bits` first when set
+            // and falls back to this when the type lookup
+            // misses (defensive).
+            out->field_index = static_cast<std::uint32_t>(char_bits);
+            TypePtr char_t = module_->types.int_t(char_bits, char_is_signed);
+            out->type = module_->types.pointer_to(char_t);
+            return out;
+        }
+        case NodeKind::NameRef:
+            return lower_name_ref(n);
+        case NodeKind::QualifiedName:
+            return lower_qualified_name(n);
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast: {
+            // `(T)x` / `static_cast<T>(x)` / `const_cast<T>(x)` /
+            // `reinterpret_cast<T>(x)`. Most cases are type-only
+            // (cv-strips, pointer reinterprets, integral width
+            // changes that the tree-interp's int64 payload
+            // already covers). For the narrow case of integer ⇄
+            // floating-point conversion we DO need a runtime
+            // conversion so subsequent arithmetic picks the
+            // right path — `static_cast<long long>(3.14)` must
+            // land as the integer `3` not the float `3.14`.
+            // Wrap in `IrKind::Convert` only when the kind
+            // actually changes; otherwise return the operand
+            // with the cast's result type stamped on top.
+            if (n.children.size() < 2) {
+                return placeholder(n, "cast: missing parts");
+            }
+            TypePtr target_type = lower_type(*n.children[0]);
+            // Reference target (`static_cast<T&&>(lvalue)` /
+            // `static_cast<const T&>(lvalue)`): the result is a
+            // bound reference, not a value read. Route the
+            // operand through `bind_ref` so the IR carries an
+            // honest `Value*` payload (AddrOf of the lvalue) —
+            // the move ctor's reference param needs this to
+            // mean "share storage with the source", not "copy
+            // the source's value".
+            if (target_type
+                && target_type->kind == TypeKind::Reference) {
+                IrNodePtr operand_lv = lower_expr(*n.children[1]);
+                if (!operand_lv) {
+                    return placeholder(n, "cast: operand didn't lower");
+                }
+                return bind_ref(std::move(operand_lv), target_type, n);
+            }
+            IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
+            if (!inner) return placeholder(n, "cast: operand didn't lower");
+            if (!target_type) return inner;
+            // `__builtin_bit_cast`-routed shape carries
+            // `n.int_value == 1` (set in intrinsics.cpp's fold).
+            // Always emit a Convert with the same marker so the
+            // tree-interp eval does bit-pattern reinterpretation
+            // rather than value-preserving conversion. The
+            // standard `bit_cast` rule (same sizeof on both sides)
+            // is enforced at sema time by the user — here we just
+            // thread the marker through.
+            if (n.int_value == 1) {
+                auto cv = make_node(IrKind::Convert, n);
+                cv->type = target_type;
+                cv->int_value = 1;
+                cv->children.push_back(std::move(inner));
+                return cv;
+            }
+            const bool target_is_fp =
+                target_type->kind == TypeKind::Float;
+            const bool target_is_int =
+                target_type->kind == TypeKind::Int
+                || target_type->kind == TypeKind::Bool;
+            const bool target_is_bool_strict =
+                target_type->kind == TypeKind::Bool;
+            const bool target_is_int_strict =
+                target_type->kind == TypeKind::Int;
+            const bool inner_is_fp =
+                inner->type && inner->type->kind == TypeKind::Float;
+            const bool inner_is_int =
+                inner->type
+                && (inner->type->kind == TypeKind::Int
+                     || inner->type->kind == TypeKind::Bool);
+            const bool inner_is_bool_strict =
+                inner->type && inner->type->kind == TypeKind::Bool;
+            const bool inner_is_int_strict =
+                inner->type && inner->type->kind == TypeKind::Int;
+            if ((target_is_fp && inner_is_int)
+                || (target_is_int && inner_is_fp)
+                || (target_is_int_strict && inner_is_bool_strict)
+                || (target_is_bool_strict && inner_is_int_strict)) {
+                // Bool ↔ Int crossings need the Convert too —
+                // [conv.prom]/6 promotes `bool` to `int` with
+                // `false → 0, true → 1`. Without the wrap the
+                // interp would stuff a Bool payload into an Int
+                // slot. CB-37.
+                auto cv = make_node(IrKind::Convert, n);
+                cv->type = target_type;
+                cv->children.push_back(std::move(inner));
+                return cv;
+            }
+            // Int-to-int signedness / width adjust: when target
+            // and inner are both Int but differ in bit-width or
+            // signedness, emit a Convert so the interp can mask
+            // the int64 payload into the target's range.
+            // Required for `(unsigned char)c1 < (unsigned char)c2`
+            // (char_traits<char>::lt's standard "compare as
+            // unsigned" idiom for bytes ≥ 0x80) — without the
+            // Convert, the cast was a no-op type-restamp and the
+            // comparison ran with the signed-char int64 payload.
+            if (target_type->kind == TypeKind::Int
+                && inner->type
+                && inner->type->kind == TypeKind::Int
+                && (inner->type->int_.bits != target_type->int_.bits
+                    || inner->type->int_.sgn != target_type->int_.sgn)) {
+                auto cv = make_node(IrKind::Convert, n);
+                cv->type = target_type;
+                cv->children.push_back(std::move(inner));
+                return cv;
+            }
+            inner->type = target_type;
+            return inner;
+        }
+        case NodeKind::ReflectionExpr: {
+            // C1 Tier 1+. `^^X` produces a `std::meta::info`
+            // prvalue. The runtime payload is the
+            // `^^X`-site's id in the SymbolTable's reflection
+            // registry (set by `fold_reflection_operator`,
+            // stashed on `n.int_value`). At AST-fold time,
+            // metafunctions still read identity from
+            // `n.resolved_decl` directly; the id is consulted
+            // only when a metafunction's argument is a non-
+            // literal info (variable / function-result info).
+            //
+            // `info` is a class with a single `int id_` field;
+            // emitting the id as a plain IntConst here works
+            // because the var-decl-from-prvalue path stores the
+            // int into the struct's first slot (single-field
+            // layout). When `info` grows additional fields, we
+            // switch to a struct-shaped IR literal.
+            auto out = make_node(IrKind::IntConst, n);
+            out->int_value = n.int_value;
+            out->type = module_->types.int_t(32, true);
+            return out;
+        }
+        case NodeKind::ThisExpr: {    // `this` inside a method body resolves to the
+            // synthetic `this` parameter (a `Pointer(Struct(C))`
+            // local set up by `collect_one_function`).
+            if (!this_var_) return placeholder(n, "this outside a method");
+            auto out = make_node(IrKind::VarRef, n);
+            out->var_ref = this_var_;
+            out->type = this_var_->type;
+            return out;
+        }
+        case NodeKind::BinaryOp:
+            return lower_binary_op(n);
+        case NodeKind::UnaryOp:
+        case NodeKind::PostfixUnaryOp:
+            return lower_unary_op(n);
+        case NodeKind::CallExpr:
+            return lower_call_expr(n);
+        case NodeKind::MemberAccess:
+            return lower_member_access(n);
+        case NodeKind::SubscriptExpr:
+            return lower_subscript_expr(n);
+        case NodeKind::NewExpr:
+            return lower_new_expr(n);
+        case NodeKind::DeleteExpr:
+            return lower_delete_expr(n);
+        case NodeKind::ParenExpr:
+            if (!n.children.empty() && n.children[0]) {
+                return lower_expr(*n.children[0]);
+            }
+            return placeholder(n, "empty paren-expr");
+        case NodeKind::LambdaExpr: {
+            // `lower_lambdas` synthesizes a closure class for each
+            // LambdaExpr and tags the expr with the class name in
+            // `n.text`. The lambda value itself is a prvalue
+            // construction of that class — fields are filled from
+            // the capture list. For an empty `[]` capture this is
+            // a default-construct. Captures by-value / by-ref are
+            // not yet plumbed here.
+            if (n.text.empty()) {
+                return placeholder(n, "lambda: no synth class");
+            }
+            LookupRequest req;
+            req.path = {n.text};
+            req.from_scope = current_scope_
+                ? current_scope_ : const_cast<Scope*>(&st_.root());
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st_, req);
+            if (!res.found_any() || res.is_ambiguous
+                || res.candidates.size() != 1) {
+                return placeholder(n, "lambda: closure class not found");
+            }
+            const Declaration* d = res.candidates.front();
+            if (!d || !d->ast_node) {
+                return placeholder(n, "lambda: closure decl missing");
+            }
+            auto cls_it = class_ast_to_ir_.find(d->ast_node);
+            if (cls_it == class_ast_to_ir_.end()) {
+                return placeholder(n, "lambda: closure IR not built");
+            }
+            Class* cls = cls_it->second;
+            TypePtr ct = module_->types.struct_of(cls);
+            auto out = make_node(IrKind::Construct, n);
+            out->class_ref = cls;
+            out->type = ct;
+            // Pass capture values aligned with the closure's
+            // own-field order. The CaptureList sits at
+            // `n.children[0]`; `bind_capture_types` laid out one
+            // field per capture entry in the same order. For
+            // `[this]`, the corresponding value is the enclosing
+            // method's `this` pointer (a VarRef on `this_var_`);
+            // for `[x]` value capture, the outer variable's
+            // rvalue. By-reference (`[&x]`) and init captures
+            // (`[v = expr]`) aren't routed yet.
+            const Node* cap_list = (n.children.empty()
+                                      || !n.children[0])
+                ? nullptr : n.children[0].get();
+            if (cap_list
+                && cap_list->kind == NodeKind::CaptureList) {
+                const std::size_t own_field_count = [&]{
+                    std::size_t k = 0;
+                    for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                        if (i < cls->field_origin.size()
+                            && cls->field_origin[i] != cls) continue;
+                        ++k;
+                    }
+                    return k;
+                }();
+                out->children.reserve(own_field_count);
+                std::size_t filled = 0;
+                for (const auto& cap_ptr : cap_list->children) {
+                    if (!cap_ptr) continue;
+                    const Node& cap = *cap_ptr;
+                    if (filled >= own_field_count) break;
+                    // C++20 pack capture: after pack expansion
+                    // a single Capture holds N NameRef children
+                    // (`vs_0`, `vs_1`, … from the original
+                    // `[vs...]`). Each maps to a separate closure
+                    // field. Lower one Construct arg per child
+                    // by VarRef on the outer-named variable.
+                    // The per-instance closure synthesis in
+                    // `instantiate.cpp` paired field names with
+                    // these NameRef texts.
+                    //
+                    // Disambiguator vs init-captures `[v = x]`
+                    // (also two-NameRef Capture shape): for an
+                    // init-capture the first child is the
+                    // field-name NameRef pinned at the closure
+                    // class's own field Declaration. Pack
+                    // expansion leaves NameRefs pointing at
+                    // outer-scope Variable decls instead, so
+                    // checking `children[0]->resolved_decl`'s
+                    // owning scope tells the two apart.
+                    // The parser marks pack-source Captures with
+                    // `punct_id = Ellipsis`; that survives the
+                    // substitution that expands `xs...` into N
+                    // NameRef children, so we can spot pack
+                    // captures even after expansion.
+                    if (cap.keyword_id != KeywordId::This
+                        && cap.punct_id == PunctuatorId::Ellipsis
+                        && cap.children.size() >= 1
+                        && std::all_of(cap.children.begin(),
+                                        cap.children.end(),
+                                        [](const NodePtr& p) {
+                                            return p && p->kind
+                                                == NodeKind::NameRef;
+                                        })) {
+                        // Pack-init capture (`[args = vs...]`)
+                        // also has Ellipsis punct_id but with a
+                        // leading field-name NameRef. The parser
+                        // stashes the pack name on `cap.text`
+                        // for pack-init Captures; we skip the
+                        // first child in that case and use the
+                        // remaining children as Construct args.
+                        std::size_t start_idx =
+                            cap.text.empty() ? 0 : 1;
+                        for (std::size_t ci = start_idx;
+                             ci < cap.children.size(); ++ci) {
+                            const auto& nm_ptr = cap.children[ci];
+                            if (filled >= own_field_count) break;
+                            if (!nm_ptr) continue;
+                            const Node& nm = *nm_ptr;
+                            Variable* outer_var = nullptr;
+                            if (current_scope_) {
+                                for (Scope* s = current_scope_;
+                                     s != nullptr; s = s->parent) {
+                                    const auto* decls =
+                                        s->find_direct(nm.text);
+                                    if (!decls) continue;
+                                    for (Declaration* dd : *decls) {
+                                        if (dd->kind != DeclKind::Variable)
+                                            continue;
+                                        if (dd->owning_scope
+                                            && dd->owning_scope->kind
+                                                 == ScopeKind::Class)
+                                            continue;
+                                        auto it = var_map_.find(dd);
+                                        if (it != var_map_.end()) {
+                                            outer_var = it->second;
+                                            break;
+                                        }
+                                    }
+                                    if (outer_var) break;
+                                }
+                            }
+                            if (outer_var) {
+                                auto vr = make_node(IrKind::VarRef, n);
+                                vr->var_ref = outer_var;
+                                vr->type = outer_var->type;
+                                out->children.push_back(
+                                    to_rvalue(std::move(vr)));
+                            } else {
+                                out->children.push_back(nullptr);
+                            }
+                            ++filled;
+                        }
+                        continue;
+                    }
+                    if (cap.keyword_id == KeywordId::This) {
+                        // Outer this — emit a VarRef rvalue on
+                        // the current method's `this_var_`. If
+                        // we're not inside a method, leave the
+                        // slot null (Construct uses default-init).
+                        // `[*this]` (cap.is_pack true) wants the
+                        // OBJECT, not the pointer; we deref the
+                        // outer-this pointer to land on the
+                        // value.
+                        // Nested-lambda case: when the enclosing
+                        // method's `this` is itself a closure
+                        // (`this_var_` points at an outer
+                        // closure class that has its own
+                        // `__this` field), forward THAT field —
+                        // the user-visible "outer this" lives
+                        // there, not in the closure pointer
+                        // itself. Without this, an inner
+                        // `[this]` capture inside a
+                        // `[this]`-capturing lambda would
+                        // receive the outer closure pointer
+                        // (`__lambda_X*`) which doesn't match
+                        // the inner closure's `__this` field
+                        // type (`EnclosingClass*`).
+                        if (this_var_ && this_var_->type
+                            && this_var_->type->kind == TypeKind::Pointer
+                            && this_var_->type->pointee
+                            && this_var_->type->pointee->kind
+                                 == TypeKind::Struct
+                            && this_var_->type->pointee->class_def) {
+                            Class* cur_cls =
+                                this_var_->type->pointee->class_def;
+                            std::size_t this_field_idx = SIZE_MAX;
+                            for (std::size_t i = 0;
+                                 i < cur_cls->fields.size(); ++i) {
+                                if (i < cur_cls->field_origin.size()
+                                    && cur_cls->field_origin[i]
+                                         != cur_cls) continue;
+                                if (cur_cls->fields[i].name == "__this") {
+                                    this_field_idx = i;
+                                    break;
+                                }
+                            }
+                            if (this_field_idx != SIZE_MAX) {
+                                auto self_ref = make_node(IrKind::VarRef, n);
+                                self_ref->var_ref = this_var_;
+                                self_ref->type = this_var_->type;
+                                auto deref = make_node(IrKind::UnaryOp, n);
+                                deref->un_op = UnOp::Deref;
+                                deref->type = this_var_->type->pointee;
+                                deref->children.push_back(
+                                    to_rvalue(std::move(self_ref)));
+                                auto fa = make_node(IrKind::FieldAccess, n);
+                                fa->class_ref = cur_cls;
+                                fa->field_index =
+                                    static_cast<std::uint32_t>(
+                                        this_field_idx);
+                                fa->type =
+                                    cur_cls->fields[this_field_idx].type;
+                                fa->children.push_back(std::move(deref));
+                                out->children.push_back(
+                                    to_rvalue(std::move(fa)));
+                                ++filled;
+                                continue;
+                            }
+                        }
+                        if (this_var_) {
+                            auto vr = make_node(IrKind::VarRef, n);
+                            vr->var_ref = this_var_;
+                            vr->type = this_var_->type;
+                            if (cap.is_pack
+                                && this_var_->type
+                                && this_var_->type->kind
+                                     == TypeKind::Pointer
+                                && this_var_->type->pointee) {
+                                // `[*this]` — store the object
+                                // by value. Deref the outer-this
+                                // pointer so the construct arg is
+                                // the lvalue object, which
+                                // `to_rvalue` then copies into the
+                                // closure's field.
+                                auto deref = make_node(IrKind::UnaryOp, n);
+                                deref->un_op = UnOp::Deref;
+                                deref->type = this_var_->type->pointee;
+                                deref->children.push_back(
+                                    to_rvalue(std::move(vr)));
+                                out->children.push_back(
+                                    to_rvalue(std::move(deref)));
+                            } else {
+                                out->children.push_back(
+                                    to_rvalue(std::move(vr)));
+                            }
+                        } else {
+                            out->children.push_back(nullptr);
+                        }
+                        ++filled;
+                        continue;
+                    }
+                    if (cap.children.empty()) continue;
+                    const Node& cap_name = *cap.children[0];
+                    if (cap_name.kind != NodeKind::NameRef) continue;
+                    // Init-capture `[v = expr]` / `[&v = expr]`
+                    // — lower the expr. For by-ref init the
+                    // closure field is a Reference; we need to
+                    // bind to the expr's lvalue rather than
+                    // rvalue-load it.
+                    if (cap.children.size() >= 2 && cap.children[1]) {
+                        IrNodePtr init_ir = lower_expr(*cap.children[1]);
+                        if (cap.is_pack) {
+                            // Same field-type lookup as in plain
+                            // ref capture below.
+                            TypePtr ref_t;
+                            std::size_t target_field =
+                                out->children.size();
+                            std::size_t k = 0;
+                            for (std::size_t i = 0;
+                                 i < cls->fields.size(); ++i) {
+                                if (i < cls->field_origin.size()
+                                    && cls->field_origin[i]
+                                         != cls) continue;
+                                if (k == target_field) {
+                                    ref_t = cls->fields[i].type;
+                                    break;
+                                }
+                                ++k;
+                            }
+                            if (ref_t
+                                && ref_t->kind == TypeKind::Reference) {
+                                out->children.push_back(
+                                    bind_ref(std::move(init_ir),
+                                              ref_t, n));
+                                ++filled;
+                                continue;
+                            }
+                        }
+                        out->children.push_back(
+                            to_rvalue(std::move(init_ir)));
+                        ++filled;
+                        continue;
+                    }
+                    // Plain by-value `[x]` or by-ref `[&x]`
+                    // capture. Lookup the OUTER `x` directly —
+                    // `cap_name`'s `resolved_decl` was pinned at
+                    // the closure's own field (the lambda's body
+                    // scope shadows the outer name with the
+                    // field), so we can't rely on
+                    // `lower_expr(cap_name)` here. Walk the scope
+                    // chain starting at the lambda's enclosing
+                    // scope and pick the first Variable
+                    // declaration in our var_map.
+                    //
+                    // Nested-lambda twist: when this lambda is
+                    // being constructed inside another lambda's
+                    // `operator()`, the outer's locals don't
+                    // exist anymore — only the outer closure's
+                    // fields do. We synthesize `this->field` as
+                    // the source instead of `VarRef(outer_var)`.
+                    if (current_scope_) {
+                        IrNodePtr src_lvalue;
+                        TypePtr src_type;
+                        for (Scope* s = current_scope_; s != nullptr;
+                             s = s->parent) {
+                            const auto* decls = s->find_direct(cap_name.text);
+                            if (!decls) continue;
+                            bool stopped = false;
+                            for (Declaration* dd : *decls) {
+                                if (dd->kind != DeclKind::Variable) continue;
+                                if (dd->owning_scope
+                                    && dd->owning_scope->kind
+                                         == ScopeKind::Class) {
+                                    // Found in an enclosing
+                                    // closure class — read the
+                                    // field through `this`. Only
+                                    // applies when `this_var_`
+                                    // points at this very class.
+                                    if (!this_var_ || !this_var_->type
+                                        || this_var_->type->kind
+                                             != TypeKind::Pointer
+                                        || !this_var_->type->pointee
+                                        || this_var_->type->pointee->kind
+                                             != TypeKind::Struct) continue;
+                                    Class* this_cls =
+                                        this_var_->type->pointee->class_def;
+                                    if (!this_cls) continue;
+                                    // Confirm `this_cls` corresponds
+                                    // to the class scope holding
+                                    // this declaration.
+                                    auto cit = class_ast_to_ir_.find(
+                                        dd->owning_scope->ast_node);
+                                    if (cit == class_ast_to_ir_.end()
+                                        || cit->second != this_cls) continue;
+                                    // Find the field index by name.
+                                    std::size_t fidx = SIZE_MAX;
+                                    TypePtr ftype;
+                                    for (std::size_t i = 0;
+                                         i < this_cls->fields.size(); ++i) {
+                                        if (i < this_cls->field_origin.size()
+                                            && this_cls->field_origin[i]
+                                                 != this_cls) continue;
+                                        if (this_cls->fields[i].name
+                                              == cap_name.text) {
+                                            fidx = i;
+                                            ftype = this_cls->fields[i].type;
+                                            break;
+                                        }
+                                    }
+                                    if (fidx == SIZE_MAX) continue;
+                                    auto self_ref = make_node(IrKind::VarRef, n);
+                                    self_ref->var_ref = this_var_;
+                                    self_ref->type = this_var_->type;
+                                    auto deref = make_node(IrKind::UnaryOp, n);
+                                    deref->un_op = UnOp::Deref;
+                                    deref->type = this_var_->type->pointee;
+                                    deref->children.push_back(
+                                        to_rvalue(std::move(self_ref)));
+                                    auto fa = make_node(IrKind::FieldAccess, n);
+                                    fa->class_ref = this_cls;
+                                    fa->field_index =
+                                        static_cast<std::uint32_t>(fidx);
+                                    fa->type = ftype;
+                                    fa->children.push_back(std::move(deref));
+                                    src_lvalue = std::move(fa);
+                                    src_type = ftype;
+                                    stopped = true;
+                                    break;
+                                }
+                                auto it = var_map_.find(dd);
+                                if (it != var_map_.end()) {
+                                    Variable* outer_var = it->second;
+                                    auto vr = make_node(IrKind::VarRef, n);
+                                    vr->var_ref = outer_var;
+                                    vr->type = outer_var->type;
+                                    src_lvalue = std::move(vr);
+                                    src_type = outer_var->type;
+                                    stopped = true;
+                                    break;
+                                }
+                            }
+                            if (stopped) break;
+                        }
+                        if (src_lvalue) {
+                            IrNodePtr vr = std::move(src_lvalue);
+                            // By-ref capture (`[&x]`) — bind the
+                            // closure's reference field to the
+                            // outer variable's storage. `bind_ref`
+                            // takes the lvalue's address and types
+                            // it as the field's Reference type.
+                            if (cap.is_pack) {
+                                TypePtr ref_t;
+                                // The matching field's type lives
+                                // on the IR Class. Find it by
+                                // position — the i-th own-field
+                                // matches the i-th non-`this`
+                                // capture in order.
+                                std::size_t target_field =
+                                    out->children.size();
+                                std::size_t k = 0;
+                                for (std::size_t i = 0;
+                                     i < cls->fields.size(); ++i) {
+                                    if (i < cls->field_origin.size()
+                                        && cls->field_origin[i]
+                                             != cls) continue;
+                                    if (k == target_field) {
+                                        ref_t = cls->fields[i].type;
+                                        break;
+                                    }
+                                    ++k;
+                                }
+                                if (ref_t
+                                    && ref_t->kind
+                                         == TypeKind::Reference) {
+                                    out->children.push_back(
+                                        bind_ref(std::move(vr),
+                                                  ref_t, n));
+                                } else {
+                                    out->children.push_back(
+                                        to_rvalue(std::move(vr)));
+                                }
+                                ++filled;
+                                continue;
+                            }
+                            out->children.push_back(
+                                to_rvalue(std::move(vr)));
+                            ++filled;
+                            continue;
+                        }
+                    }
+                    // Fallback: leave the slot null so default-
+                    // init runs. Reference captures land here.
+                    out->children.push_back(nullptr);
+                    ++filled;
+                }
+            }
+            return out;
+        }
+        case NodeKind::TernaryExpr: {
+            if (n.children.size() < 3) {
+                return placeholder(n, "ternary missing operand");
+            }
+            auto cond = to_rvalue(lower_expr(*n.children[0]));
+            auto then_e = to_rvalue(lower_expr(*n.children[1]));
+            auto else_e = to_rvalue(lower_expr(*n.children[2]));
+            auto out = make_node(IrKind::Ternary, n);
+            // The arms' types may differ formally (e.g. one is
+            // `int` and the other is a class with an implicit
+            // conversion); cpplet's IR doesn't model the C++
+            // "common type" yet, so we copy the `then` arm's
+            // type as the result type. Tests in this stage
+            // (factorial-ternary recursion, `is_constant_evaluated`)
+            // always have homogeneous arm types.
+            out->type = then_e ? then_e->type : nullptr;
+            out->children.push_back(std::move(cond));
+            out->children.push_back(std::move(then_e));
+            out->children.push_back(std::move(else_e));
+            return out;
+        }
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofExpr: {
+            // `sizeof(T)` / `sizeof expr` — fold to an `IntConst`
+            // carrying the static byte-size of the operand's
+            // type. Tree-interp wouldn't have a value-of-type
+            // operation otherwise, and the result is required at
+            // compile time anyway (per [expr.sizeof]/1 the
+            // operand is an unevaluated operand). Sized using
+            // ir::Type's bit-width — `sizeof_of(TypePtr)`
+            // returns `bits/8` for Int/Float/Bool, the pointer
+            // size for Pointer/Reference, and the array-flat
+            // size for Array. Struct sizes are deferred (the
+            // Class layout pass isn't wired here yet); a
+            // pessimistic 1 keeps the result well-defined for
+            // `sizeof(T) >= N` probes without lying about
+            // larger-than-N (the static_assert that needs an
+            // exact value would fail in real C++ too on
+            // arbitrary cv-qual / packed configurations).
+            if (n.children.empty()) return placeholder(n, "sizeof: empty");
+            TypePtr operand_type = nullptr;
+            if (n.kind == NodeKind::SizeofType) {
+                operand_type = lower_type(*n.children[0]);
+            } else {
+                // Parser ambiguity: `sizeof(Empty)` produces
+                // SizeofExpr(NameRef Empty) because `(Empty)`
+                // first folds into a ParenExpr (single expr),
+                // even when `Empty` resolves to a Type. Detect
+                // that case here — when the operand is a
+                // NameRef / QualifiedName whose `resolved_decl`
+                // names a `DeclKind::Type` / `TypeAlias` — and
+                // re-route through `lower_type` instead of
+                // failing the expr lowering on a type name.
+                const Node& op = *n.children[0];
+                auto type_decl_of = [](const Node& nm) -> const Declaration* {
+                    const Declaration* d = nm.resolved_decl;
+                    if (!d && nm.kind == NodeKind::QualifiedName
+                        && !nm.children.empty()
+                        && nm.children.back()) {
+                        d = nm.children.back()->resolved_decl;
+                    }
+                    return d;
+                };
+                if ((op.kind == NodeKind::NameRef
+                      || op.kind == NodeKind::QualifiedName)
+                    && type_decl_of(op)
+                    && (type_decl_of(op)->kind == DeclKind::Type
+                         || type_decl_of(op)->kind == DeclKind::TypeAlias)) {
+                    operand_type = lower_type(op);
+                } else if (op.kind == NodeKind::BuiltinType
+                           || op.kind == NodeKind::TemplateId
+                           || op.kind == NodeKind::PointerType
+                           || op.kind == NodeKind::ReferenceType
+                           || op.kind == NodeKind::ArrayType
+                           || op.kind == NodeKind::QualifiedType) {
+                    // Post-substitution sizeof shape: `sizeof(T)`
+                    // inside a template body parses as
+                    // `SizeofExpr(NameRef T)`, then substitute
+                    // rewrites the NameRef into the bound type's
+                    // AST — BuiltinType, TemplateId, etc. The
+                    // operand is a type, not an expression, so
+                    // route through `lower_type` directly.
+                    operand_type = lower_type(op);
+                } else {
+                    IrNodePtr operand_ir = lower_expr(op);
+                    if (operand_ir) operand_type = operand_ir->type;
+                }
+            }
+            if (!operand_type) return placeholder(n, "sizeof: type unresolved");
+            std::int64_t bytes = sizeof_of_type(operand_type);
+            if (bytes < 0) return placeholder(n, "sizeof: type size unknown");
+            auto out = make_node(IrKind::IntConst, n);
+            out->int_value = bytes;
+            // `sizeof` yields `std::size_t` ([expr.sizeof]/6).
+            // cpplet's tree-interp folds size_t as 64-bit
+            // unsigned; we use that for the result.
+            out->type = module_->types.int_t(64, false);
+            return out;
+        }
+        case NodeKind::InitList: {
+            // V1 brace-init: only the single-element shape
+            // `T name{expr};` is honoured at the expression
+            // level — equivalent to `T name = expr;`. Empty
+            // `{}` falls back to default-init (no IR node;
+            // caller treats absent init as zero-init).
+            if (n.children.empty()) return nullptr;
+            if (n.children.size() == 1 && n.children[0]) {
+                return lower_expr(*n.children[0]);
+            }
+            return placeholder(n, "multi-element brace-init"
+                                   " not yet supported");
+        }
+        case NodeKind::TemplateId: {
+            // Concept-id used as a bool — `std::integral<T>` in
+            // a static_assert / `if constexpr` / runtime
+            // condition. We resolve the concept via the full
+            // `lookup()` machinery (qualified path supported),
+            // then evaluate the constraint expression to a
+            // BoolConst. Non-concept TemplateIds (class /
+            // variable template references) fall through to the
+            // default placeholder.
+            if (!n.children.empty()) {
+                const Node& head = *n.children[0];
+                const Declaration* concept_decl = nullptr;
+                // Pinned `resolved_decl` on the head wins —
+                // covers the case where a concept-id was
+                // substituted into expression position from a
+                // different namespace (e.g. trait-fold inlines
+                // `__has<T>` from `std::memory` into a user-scope
+                // static_assert; an unqualified lookup from the
+                // use site wouldn't reach the std-internal
+                // concept).
+                if (head.resolved_decl
+                    && head.resolved_decl->kind == DeclKind::Concept) {
+                    concept_decl = head.resolved_decl;
+                } else if (head.kind == NodeKind::QualifiedName
+                           && !head.children.empty()
+                           && head.children.back()
+                           && head.children.back()->resolved_decl
+                           && head.children.back()->resolved_decl->kind
+                                   == DeclKind::Concept) {
+                    concept_decl = head.children.back()->resolved_decl;
+                }
+                // Fallback: build the lookup path from the head's
+                // NameRef or QualifiedName components.
+                std::vector<std::string_view> path;
+                if (!concept_decl && head.kind == NodeKind::NameRef) {
+                    path.push_back(head.text);
+                } else if (!concept_decl
+                           && head.kind == NodeKind::QualifiedName) {
+                    for (const auto& c : head.children) {
+                        if (!c || c->kind != NodeKind::NameRef) {
+                            path.clear(); break;
+                        }
+                        path.push_back(c->text);
+                    }
+                }
+                if (!concept_decl && !path.empty()) {
+                    LookupRequest req;
+                    req.path = std::move(path);
+                    req.from_scope =
+                        current_scope_ ? current_scope_ : &st_.root();
+                    req.kind = LookupKind::Ordinary;
+                    LookupResult res = lookup(st_, req);
+                    if (res.found_any() && !res.is_ambiguous) {
+                        for (const Declaration* d : res.candidates) {
+                            if (d->kind == DeclKind::Concept) {
+                                concept_decl = d;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (concept_decl) {
+                    // Pin the resolved concept on the head so
+                    // `eval_concept_id` → `lookup_concept`'s
+                    // fast-path picks it up. Restore after the
+                    // eval — the AST isn't ours to mutate
+                    // permanently.
+                    Node* mutable_head =
+                        const_cast<Node*>(n.children[0].get());
+                    const Declaration* saved = mutable_head->resolved_decl;
+                    mutable_head->resolved_decl = concept_decl;
+                    Node* leaf_mut = nullptr;
+                    const Declaration* leaf_saved = nullptr;
+                    if (mutable_head->kind == NodeKind::QualifiedName
+                        && !mutable_head->children.empty()) {
+                        leaf_mut = mutable_head->children.back().get();
+                        if (leaf_mut) {
+                            leaf_saved = leaf_mut->resolved_decl;
+                            leaf_mut->resolved_decl = concept_decl;
+                        }
+                    }
+                    SubstitutionMap empty_m;
+                    SubstitutionPackMap empty_p;
+                    ConstraintResult cr = evaluate_constraint(
+                        n, empty_m, empty_p, st_, current_scope_);
+                    mutable_head->resolved_decl = saved;
+                    if (leaf_mut) leaf_mut->resolved_decl = leaf_saved;
+                    auto out = make_node(IrKind::BoolConst, n);
+                    out->bool_value = cr.satisfied;
+                    out->type = module_->types.bool_t();
+                    return out;
+                }
+            }
+            return placeholder(n, "unsupported template-id expr");
+        }
+        case NodeKind::RequiresExpr: {
+            // Inline `requires { … }` in an expression slot —
+            // `if constexpr (requires { a.x(); })` etc. The
+            // requires-expression has no template-param mapping
+            // at use site (it stands alone, no outer concept-id
+            // wraps it); evaluate against an empty mapping so
+            // `eval_requires_expr` runs the body's well-
+            // formedness checks against the local scope. The
+            // resulting bool folds into a constant the
+            // surrounding `if constexpr` can branch on.
+            SubstitutionMap empty_m;
+            SubstitutionPackMap empty_p;
+            ConstraintResult cr = evaluate_constraint(
+                n, empty_m, empty_p, st_, current_scope_);
+            auto out = make_node(IrKind::BoolConst, n);
+            out->bool_value = cr.satisfied;
+            out->type = module_->types.bool_t();
+            return out;
+        }
+        default:
+            return placeholder(n, "unsupported expression kind");
+    }
+}
+
+// Recursive AST constexpr evaluator for integral expressions.
+// Used by `fold_constexpr_init` to evaluate trait-style class
+// member initializers like `ratio<N, D>::num` whose substituted
+// bodies mix BinaryOps, TernaryExprs, and calls into other
+// constexpr functions (`std::__ratio_gcd(...)`). Returns the
+// computed value, or `std::nullopt` if the expression doesn't
+// reduce — caller falls back to other folds / placeholders.
+//
+// `vars` carries parameter bindings during function-call
+// recursion (param name → bound int value).
+// `active_calls` guards against runaway constexpr recursion;
+// depth-capped at 64 to bound any pathological case.
+std::optional<std::int64_t> Lowerer::eval_int_constexpr(
+    const Node& expr,
+    std::unordered_map<std::string_view, std::int64_t>& vars,
+    std::unordered_set<const Node*>& active_calls,
+    int depth) {
+    if (depth > 64) return std::nullopt;
+    switch (expr.kind) {
+        case NodeKind::IntegerLit:
+            return static_cast<std::int64_t>(expr.int_value);
+        case NodeKind::BoolLit:
+            return expr.keyword_id == KeywordId::True
+                ? std::int64_t{1} : std::int64_t{0};
+        case NodeKind::ParenExpr:
+            if (expr.children.empty() || !expr.children[0]) {
+                return std::nullopt;
+            }
+            return eval_int_constexpr(*expr.children[0], vars,
+                                        active_calls, depth + 1);
+        case NodeKind::UnaryOp: {
+            if (expr.children.empty() || !expr.children[0]) {
+                return std::nullopt;
+            }
+            auto inner = eval_int_constexpr(*expr.children[0], vars,
+                                              active_calls, depth + 1);
+            if (!inner) return std::nullopt;
+            switch (expr.punct_id) {
+                case PunctuatorId::Minus:        return -*inner;
+                case PunctuatorId::Plus:         return *inner;
+                case PunctuatorId::Tilde:        return ~*inner;
+                case PunctuatorId::LogicalNot:
+                    return *inner == 0
+                        ? std::int64_t{1} : std::int64_t{0};
+                default: return std::nullopt;
+            }
+        }
+        case NodeKind::BinaryOp: {
+            if (expr.children.size() != 2 || !expr.children[0]
+                || !expr.children[1]) return std::nullopt;
+            // Short-circuit for `&&` / `||`: don't evaluate RHS
+            // unless LHS doesn't decide the result.
+            if (expr.punct_id == PunctuatorId::LogicalAnd
+                || expr.punct_id == PunctuatorId::LogicalOr) {
+                auto lhs = eval_int_constexpr(*expr.children[0], vars,
+                                                active_calls, depth + 1);
+                if (!lhs) return std::nullopt;
+                const bool lb = (*lhs != 0);
+                if (expr.punct_id == PunctuatorId::LogicalAnd) {
+                    if (!lb) return std::int64_t{0};
+                } else {
+                    if (lb)  return std::int64_t{1};
+                }
+                auto rhs = eval_int_constexpr(*expr.children[1], vars,
+                                                active_calls, depth + 1);
+                if (!rhs) return std::nullopt;
+                return (*rhs != 0) ? std::int64_t{1} : std::int64_t{0};
+            }
+            auto lhs = eval_int_constexpr(*expr.children[0], vars,
+                                            active_calls, depth + 1);
+            if (!lhs) return std::nullopt;
+            auto rhs = eval_int_constexpr(*expr.children[1], vars,
+                                            active_calls, depth + 1);
+            if (!rhs) return std::nullopt;
+            switch (expr.punct_id) {
+                case PunctuatorId::Plus:         return *lhs + *rhs;
+                case PunctuatorId::Minus:        return *lhs - *rhs;
+                case PunctuatorId::Star:         return *lhs * *rhs;
+                case PunctuatorId::Slash:
+                    if (*rhs == 0) return std::nullopt;
+                    return *lhs / *rhs;
+                case PunctuatorId::Percent:
+                    if (*rhs == 0) return std::nullopt;
+                    return *lhs % *rhs;
+                case PunctuatorId::Less:
+                    return (*lhs <  *rhs) ? 1 : 0;
+                case PunctuatorId::Greater:
+                    return (*lhs >  *rhs) ? 1 : 0;
+                case PunctuatorId::LessEqual:
+                    return (*lhs <= *rhs) ? 1 : 0;
+                case PunctuatorId::GreaterEqual:
+                    return (*lhs >= *rhs) ? 1 : 0;
+                case PunctuatorId::Equal:
+                    return (*lhs == *rhs) ? 1 : 0;
+                case PunctuatorId::NotEqual:
+                    return (*lhs != *rhs) ? 1 : 0;
+                case PunctuatorId::Amp:          return *lhs & *rhs;
+                case PunctuatorId::Pipe:         return *lhs | *rhs;
+                case PunctuatorId::Caret:        return *lhs ^ *rhs;
+                case PunctuatorId::LeftShift:    return *lhs << *rhs;
+                case PunctuatorId::RightShift:   return *lhs >> *rhs;
+                default: return std::nullopt;
+            }
+        }
+        case NodeKind::TernaryExpr: {
+            if (expr.children.size() != 3) return std::nullopt;
+            auto cond = eval_int_constexpr(*expr.children[0], vars,
+                                             active_calls, depth + 1);
+            if (!cond) return std::nullopt;
+            const Node& branch = *cond
+                ? *expr.children[1] : *expr.children[2];
+            return eval_int_constexpr(branch, vars, active_calls,
+                                        depth + 1);
+        }
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
+            // Narrowing-aware integral cast support is overkill
+            // for trait initializers; just peel the cast and
+            // return the inner value.
+            if (expr.children.size() < 2 || !expr.children[1]) {
+                return std::nullopt;
+            }
+            return eval_int_constexpr(*expr.children[1], vars,
+                                        active_calls, depth + 1);
+        case NodeKind::NameRef: {
+            // Local param binding first (from a call recursion's
+            // frame): direct text match.
+            if (auto it = vars.find(expr.text); it != vars.end()) {
+                return it->second;
+            }
+            // Bound to a constexpr Variable (e.g. another class-
+            // scope static const, or a free constexpr global)?
+            // Recurse on its init.
+            if (expr.resolved_decl
+                && expr.resolved_decl->kind == DeclKind::Variable
+                && expr.resolved_decl->is_constexpr
+                && expr.resolved_decl->ast_node) {
+                const Node& vd = *expr.resolved_decl->ast_node;
+                if (vd.kind == NodeKind::VarDecl
+                    && vd.children.size() >= 3
+                    && vd.children[2]) {
+                    // Fresh `vars` map for the nested init —
+                    // class-scope statics aren't function params.
+                    std::unordered_map<std::string_view, std::int64_t>
+                        fresh;
+                    return eval_int_constexpr(*vd.children[2], fresh,
+                                                active_calls,
+                                                depth + 1);
+                }
+            }
+            return std::nullopt;
+        }
+        case NodeKind::QualifiedName: {
+            // `Cls<args>::name` / `ns::name` to a constexpr static
+            // var. Use the leaf's `resolved_decl` (set during
+            // name-resolution) to find the underlying Variable
+            // Declaration, then recurse on its init.
+            if (expr.children.empty()) return std::nullopt;
+            const Node& leaf = *expr.children.back();
+            const Declaration* d = leaf.resolved_decl
+                ? leaf.resolved_decl : expr.resolved_decl;
+            if (!d || d->kind != DeclKind::Variable
+                || !d->is_constexpr || !d->ast_node) {
+                return std::nullopt;
+            }
+            const Node& vd = *d->ast_node;
+            if (vd.kind != NodeKind::VarDecl
+                || vd.children.size() < 3
+                || !vd.children[2]) return std::nullopt;
+            std::unordered_map<std::string_view, std::int64_t> fresh;
+            return eval_int_constexpr(*vd.children[2], fresh,
+                                        active_calls, depth + 1);
+        }
+        case NodeKind::CallExpr: {
+            // `f(args)` where `f` resolves to a constexpr function
+            // with a `return EXPR;` body. Substitute args by name
+            // into a fresh `vars` frame and recurse on the return
+            // expression.
+            if (expr.children.size() != 2 || !expr.children[0]
+                || !expr.children[1]) return std::nullopt;
+            const Node& callee = *expr.children[0];
+            const Declaration* fn = nullptr;
+            if (callee.kind == NodeKind::NameRef) {
+                fn = callee.resolved_decl;
+            } else if (callee.kind == NodeKind::QualifiedName
+                        && !callee.children.empty()
+                        && callee.children.back()) {
+                fn = callee.children.back()->resolved_decl;
+                if (!fn) fn = callee.resolved_decl;
+            }
+            if (!fn || fn->kind != DeclKind::Function
+                || !fn->ast_node) return std::nullopt;
+            const Node& fdef = *fn->ast_node;
+            if (fdef.kind != NodeKind::FuncDef
+                || fdef.children.size() < 4) return std::nullopt;
+            // Recursion guard: at most 64 active call frames of
+            // the SAME FuncDef are tolerated (gcd / Euclidean
+            // chains terminate well within this), but flag a
+            // loop by tracking active call sets.
+            if (active_calls.count(&fdef) > 64) return std::nullopt;
+            const Node& params = *fdef.children[2];
+            const Node& body = *fdef.children[3];
+            if (params.kind != NodeKind::ParamList
+                || body.kind != NodeKind::Block) return std::nullopt;
+            const Node& args = *expr.children[1];
+            if (args.kind != NodeKind::ArgList) return std::nullopt;
+            if (args.children.size() != params.children.size()) {
+                return std::nullopt;
+            }
+            // Build the callee's vars frame by name.
+            std::unordered_map<std::string_view, std::int64_t> frame;
+            for (std::size_t i = 0; i < params.children.size(); ++i) {
+                const Node& pd = *params.children[i];
+                if (pd.kind != NodeKind::ParamDecl
+                    || pd.children.size() < 2
+                    || pd.children[1]->kind != NodeKind::NameRef) {
+                    return std::nullopt;
+                }
+                auto av = eval_int_constexpr(*args.children[i], vars,
+                                                active_calls, depth + 1);
+                if (!av) return std::nullopt;
+                frame[pd.children[1]->text] = *av;
+            }
+            // Body shape: `Block(ReturnStmt(EXPR))` — the only
+            // shape we evaluate. Multi-statement bodies are out
+            // of scope (would need full interp-time evaluation).
+            if (body.children.size() != 1
+                || !body.children[0]
+                || body.children[0]->kind != NodeKind::ReturnStmt
+                || body.children[0]->children.empty()
+                || !body.children[0]->children[0]) {
+                return std::nullopt;
+            }
+            active_calls.insert(&fdef);
+            auto r = eval_int_constexpr(
+                *body.children[0]->children[0], frame, active_calls,
+                depth + 1);
+            // Remove once — `unordered_set::insert` returns the
+            // existing slot for repeated calls but we just want
+            // the depth bound; track presence rather than count.
+            active_calls.erase(&fdef);
+            return r;
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
+// Fold a constexpr-variable's initializer expression into an IR
+// constant node, when the shape is one of a small recognised set
+// of literal-or-cast-of-literal forms. Returns null if the init
+// doesn't reduce to a constant via these shapes — callers fall
+// back to the surrounding placeholder. Bounded by `depth` so a
+// pathological self-referential init (shouldn't be legal, but
+// defend) doesn't recurse forever.
+//
+// Shapes recognised (post-ParenExpr / post-substitute):
+//   IntegerLit / BoolLit / FloatLit               — direct
+//   ParenExpr(inner)                              — peel
+//   UnaryOp(`-` / `+` / `~`, IntegerLit)          — negate / etc.
+//   CastExpr(BuiltinType, inner)                  — type-stamp
+//   CallExpr(BuiltinType, ArgList(inner))         — functional cast
+//   CallExpr(NameRef alias-to-builtin,
+//            ArgList(inner))                      — `size_type(-1)`
+// The functional-cast / CastExpr forms preserve `inner`'s payload
+// but stamp the source-level builtin type on the resulting IR
+// const so downstream comparisons see the right width / signedness.
+IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
+                              int depth) {
+    if (depth > 4) return nullptr;
+    if (init.kind == NodeKind::ParenExpr) {
+        if (init.children.empty() || !init.children[0]) return nullptr;
+        return fold_constexpr_init(*init.children[0], loc_src, depth + 1);
+    }
+    if (init.kind == NodeKind::IntegerLit) {
+        auto out = make_node(IrKind::IntConst, loc_src);
+        out->int_value = init.int_value;
+        out->type = module_->types.int_t(32, true);
+        return out;
+    }
+    if (init.kind == NodeKind::BoolLit) {
+        auto out = make_node(IrKind::BoolConst, loc_src);
+        out->bool_value = (init.keyword_id == KeywordId::True);
+        out->type = module_->types.bool_t();
+        return out;
+    }
+    if (init.kind == NodeKind::FloatLit) {
+        auto out = make_node(IrKind::FloatConst, loc_src);
+        out->float_value = init.float_value;
+        out->type = module_->types.float_t(64);
+        return out;
+    }
+    if (init.kind == NodeKind::UnaryOp
+        && !init.children.empty() && init.children[0]
+        && (init.punct_id == PunctuatorId::Minus
+            || init.punct_id == PunctuatorId::Plus
+            || init.punct_id == PunctuatorId::Tilde)) {
+        IrNodePtr inner = fold_constexpr_init(*init.children[0], loc_src,
+                                                depth + 1);
+        if (!inner || inner->kind != IrKind::IntConst) return nullptr;
+        std::int64_t v = inner->int_value;
+        switch (init.punct_id) {
+            case PunctuatorId::Minus: v = -v; break;
+            case PunctuatorId::Plus:           break;
+            case PunctuatorId::Tilde: v = ~v; break;
+            default: return nullptr;
+        }
+        inner->int_value = v;
+        return inner;
+    }
+    // Cast / functional-cast to a builtin type — peel and stamp.
+    const Node* cast_type = nullptr;
+    const Node* cast_arg = nullptr;
+    if (init.kind == NodeKind::CastExpr
+        && init.children.size() >= 2
+        && init.children[0] && init.children[1]) {
+        cast_type = init.children[0].get();
+        cast_arg = init.children[1].get();
+    } else if (init.kind == NodeKind::CallExpr
+               && init.children.size() >= 2
+               && init.children[0] && init.children[1]
+               && init.children[1]->kind == NodeKind::ArgList
+               && init.children[1]->children.size() == 1
+               && init.children[1]->children[0]) {
+        cast_type = init.children[0].get();
+        cast_arg = init.children[1]->children[0].get();
+    }
+    if (cast_type && cast_arg) {
+        IrNodePtr inner = fold_constexpr_init(*cast_arg, loc_src,
+                                                depth + 1);
+        if (!inner) return nullptr;
+        TypePtr tgt = lower_type(*cast_type);
+        if (tgt) {
+            inner->type = tgt;
+        }
+        return inner;
+    }
+    // Recursive integral-constexpr fallback: trait-style class
+    // member initializers (`ratio<N,D>::num =
+    // (N<0?-N:N)*sign*sign / __ratio_gcd(N,D)`) mix BinaryOp,
+    // TernaryExpr, and CallExpr into other constexpr functions.
+    // None of these shapes are claimed by the literal-only
+    // branches above. Try the recursive AST evaluator —
+    // succeeds when the expression reduces to a pure integral
+    // constant; returns null otherwise. CB-48 deeper half.
+    {
+        std::unordered_map<std::string_view, std::int64_t> vars;
+        std::unordered_set<const Node*> active_calls;
+        if (auto v = eval_int_constexpr(init, vars, active_calls)) {
+            auto out = make_node(IrKind::IntConst, loc_src);
+            out->int_value = *v;
+            out->type = module_->types.int_t(32, true);
+            return out;
+        }
+    }
+    return nullptr;
+}
+
+IrNodePtr Lowerer::lower_name_ref(const Node& n) {
+    if (!current_scope_) return placeholder(n, "no enclosing scope");
+    // Phase-1 binding fast path: when `mark_dependent_names` already
+    // captured a non-dependent Declaration on the NameRef, skip
+    // ordinary lookup entirely. This is both a perf win and the
+    // C++ [temp.res] guarantee that non-dependent names bind once
+    // at template definition and don't re-resolve at instance.
+    LookupResult res;
+    if (n.resolved_decl) {
+        res.candidates.push_back(const_cast<Declaration*>(n.resolved_decl));
+    } else {
+        LookupRequest req;
+        req.path = {n.text};
+        req.from_scope = current_scope_;
+        req.kind = LookupKind::Ordinary;
+        res = lookup(st_, req);
+    }
+
+    // First-pass: a single ordinary-lookup hit that names a known
+    // local / parameter or own class field.
+    if (res.candidates.size() == 1) {
+        const Declaration* d = res.candidates.front();
+        if (d->kind == DeclKind::Enumerator) {
+            // Enumerator-as-expression: scope-builder folded the
+            // value at registration time.
+            auto out = make_node(IrKind::IntConst, n);
+            out->int_value = d->enumerator_value;
+            out->type = module_->types.int_t(32, true);
+            return out;
+        }
+        if (d->kind == DeclKind::Variable) {
+            if (auto it = var_map_.find(d); it != var_map_.end()) {
+                auto out = make_node(IrKind::VarRef, n);
+                out->var_ref = it->second;
+                out->type = it->second->type;
+                return out;
+            }
+            if (auto it = global_var_map_.find(d);
+                it != global_var_map_.end()) {
+                auto out = make_node(IrKind::GlobalRef, n);
+                out->global_ref = it->second;
+                out->type = it->second->type;
+                return out;
+            }
+            // Class member found via ordinary lookup (own only).
+            if (current_class_ && this_var_
+                && d->ast_node
+                && d->owning_scope
+                && d->owning_scope->kind == ScopeKind::Class) {
+                std::vector<std::size_t> path;
+                bool ambiguous = false;
+                if (find_field(current_class_, n.text, path, ambiguous)) {
+                    return synthesize_this_field_access(n, path);
+                }
+            }
+            // `static constexpr` (or `static const`) class member
+            // referenced UNQUALIFIED from inside another member fn
+            // body — `return npos;` inside `X::find()` where `X`
+            // declares `static constexpr size_type npos = -1;`.
+            // The variable isn't in `var_map_` (no per-instance
+            // storage) or `global_var_map_` (it's class-scoped),
+            // and `find_field` skips statics (they don't occupy a
+            // field slot in the layout). Same literal-init fold
+            // the QualifiedName path uses for `X::npos`.
+            if (d->is_constexpr && d->ast_node) {
+                const Node* vd = d->ast_node;
+                const Node* init = nullptr;
+                const Node* var_type = nullptr;
+                if (vd->kind == NodeKind::VarDecl
+                    && vd->children.size() >= 3
+                    && vd->children[2]) {
+                    init = vd->children[2].get();
+                    var_type = vd->children[0].get();
+                }
+                if (init) {
+                    // Anchor `current_scope_` to the declaring
+                    // class's scope so `fold_constexpr_init` /
+                    // `lower_type` lookups of class-scope aliases
+                    // (`size_type` etc.) resolve. See the
+                    // matching note in `lower_qualified_name`.
+                    Scope* saved_scope = current_scope_;
+                    if (d->owning_scope) current_scope_ = d->owning_scope;
+                    IrNodePtr folded = fold_constexpr_init(*init, n);
+                    if (folded && var_type) {
+                        if (TypePtr declared = lower_type(*var_type)) {
+                            folded->type = declared;
+                        }
+                    }
+                    current_scope_ = saved_scope;
+                    if (folded) return folded;
+                }
+            }
+        }
+        // Function name in expression position — function-to-
+        // pointer decay per [conv.func]. Yields a `FuncAddr`
+        // typed as `Pointer(Function(ret, params))`. Both
+        // ordinary calls (`f(x)` — picker downstream rewrites
+        // to direct `Call`) and indirect uses (`int(*fp)(int) = f;`,
+        // `g(f);` where `g` takes a fn-ptr) flow through this
+        // path; the lower_call_expr layer collapses the direct-
+        // call case back to a known-callee `Call` so the
+        // common path doesn't go indirect.
+        if (d->kind == DeclKind::Function && d->ast_node) {
+            auto it = fn_ast_to_ir_.find(d->ast_node);
+            if (it != fn_ast_to_ir_.end()) {
+                Function* target = it->second;
+                auto out = make_node(IrKind::FuncAddr, n);
+                out->callee = target;
+                std::vector<TypePtr> param_types;
+                param_types.reserve(target->params.size());
+                for (const auto& pv : target->params) {
+                    if (pv) param_types.push_back(pv->type);
+                }
+                TypePtr fn_t = module_->types.function_of(
+                    target->return_type, std::move(param_types));
+                out->type = module_->types.pointer_to(fn_t);
+                return out;
+            }
+        }
+    }
+
+    // No ad-hoc inherited-member fallback here: `walk_chain` in
+    // [`lookup.cpp`](../semantics/lookup.cpp) now walks the
+    // transitive `Declaration::bases` chain when entering a Class
+    // scope, so the first-pass `find_field` block above already
+    // handles inherited names — the resolved Declaration is a
+    // base-class member, `find_field` returns its nested-subobject
+    // path, and we synthesise the `this->base.field` access. The
+    // ambiguity branch surfaces through `LookupResult::is_ambiguous`
+    // (set by walk_chain) plus `find_field`'s own diamond detection
+    // at the IR level.
+    return placeholder(n, "ambiguous or unresolved name");
+}
+
+// QualifiedName in expression position (`ns::value`, `Cls::s_count`,
+// `E::Red`, `[: ^^ns :]::value` post-splicer-fold). cpplet relies on
+// `mark_dependent_names` to have pinned `resolved_decl` on the
+// QualifiedName (or its leaf NameRef); we route through the leaf's
+// Declaration to dispatch to the right IR shape. Today only the
+// common scalar-yielding kinds are wired — enumerator, builtin-typed
+// constexpr variable; broader globals defer alongside cpplet's
+// GlobalVar IR work.
+IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
+    const Declaration* d = n.resolved_decl;
+    if (!d && !n.children.empty()) {
+        const Node* leaf = n.children.back().get();
+        if (leaf) d = leaf->resolved_decl;
+    }
+    // Multi-step qualified-name fallback. When the resolver
+    // couldn't pin `traits<int>::flag::value` end-to-end —
+    // typically because the alias `flag` has a dependent body
+    // (`typename test_struct<Alloc>::type`) that only grounds
+    // out after substitution, AND no `traits<int>` instance
+    // was materialised so `walk_chain` saw an unresolvable
+    // target — peel a prefix down to a `Struct`-typed
+    // `lower_type` result and look up the next component in
+    // that class's scope. Mirrors CB-29's primary-template
+    // fallback, but on the lower side (the resolver couldn't
+    // pin, so we walk the chain ourselves). CB-36.
+    if (!d && n.children.size() >= 2
+        && n.children.back()
+        && n.children.back()->kind == NodeKind::NameRef) {
+        // Walk the QualifiedName components left-to-right.
+        // Accumulate the lowered class type at each step.
+        // For each non-leaf component, look it up in the
+        // accumulated class scope; when it's a using-alias to
+        // a class type, recurse via `lower_type` on the target
+        // to ground out. The leaf gets a direct
+        // `find_direct(name)` lookup so static constexpr
+        // members like `value` (which `lower_type` wouldn't
+        // route to — it returns a TypePtr, not a Declaration)
+        // pin a `d` for the existing constexpr-fold path
+        // below.
+        const Scope* cur_scope = nullptr;
+        // First component bootstrap: lower_type returns the
+        // class for the head shape. Handles NameRef /
+        // QualifiedName / TemplateId heads.
+        if (n.children[0]) {
+            TypePtr head_t = lower_type(*n.children[0]);
+            if (head_t && head_t->kind == TypeKind::Struct
+                && head_t->class_def
+                && head_t->class_def->ast_back) {
+                cur_scope = st_.scope_for(head_t->class_def->ast_back);
+            }
+        }
+        // Intermediate components: each must be a type-bearing
+        // member of cur_scope (typedef / using-alias / nested
+        // class). Substitute through the alias chain via
+        // `lower_type` on the target body.
+        for (std::size_t i = 1;
+             cur_scope && i + 1 < n.children.size(); ++i) {
+            if (!n.children[i]
+                || n.children[i]->kind != NodeKind::NameRef) {
+                cur_scope = nullptr; break;
+            }
+            const auto* hit =
+                cur_scope->find_direct(n.children[i]->text);
+            if (!hit || hit->empty()) {
+                cur_scope = nullptr; break;
+            }
+            const Node* target = nullptr;
+            for (const Declaration* dd : *hit) {
+                if (!dd || !dd->ast_node) continue;
+                const Node& ad = *dd->ast_node;
+                if (ad.kind == NodeKind::UsingAliasDecl
+                    && ad.children.size() >= 2) {
+                    target = ad.children[1].get();
+                    break;
+                }
+                if (ad.kind == NodeKind::TypedefDecl
+                    && ad.children.size() >= 2) {
+                    target = ad.children[0].get();
+                    break;
+                }
+                if (ad.kind == NodeKind::ClassDecl) {
+                    // Nested class — step into its scope
+                    // directly.
+                    if (dd->introduced_scope) {
+                        cur_scope = dd->introduced_scope;
+                        if (cur_scope->kind != ScopeKind::Class) {
+                            for (const Scope* c : cur_scope->children) {
+                                if (c && c->kind == ScopeKind::Class) {
+                                    cur_scope = c; break;
+                                }
+                            }
+                        }
+                    }
+                    target = nullptr;
+                    break;
+                }
+            }
+            if (target) {
+                TypePtr step_t = lower_type(*target);
+                if (step_t && step_t->kind == TypeKind::Struct
+                    && step_t->class_def
+                    && step_t->class_def->ast_back) {
+                    cur_scope = st_.scope_for(
+                        step_t->class_def->ast_back);
+                } else {
+                    cur_scope = nullptr; break;
+                }
+            }
+        }
+        // Leaf lookup: find the static member by name.
+        if (cur_scope) {
+            const Node& leaf_n = *n.children.back();
+            const auto* hit =
+                cur_scope->find_direct(leaf_n.text);
+            if (hit && !hit->empty()) {
+                for (Declaration* dd : *hit) {
+                    if (!dd) continue;
+                    if (dd->kind == DeclKind::Variable
+                        && dd->is_constexpr) {
+                        d = dd;
+                        break;
+                    }
+                }
+                if (!d) d = hit->front();
+            }
+        }
+    }
+    if (!d) return placeholder(n, "qualified-name: unresolved");
+    if (d->kind == DeclKind::Enumerator) {
+        auto out = make_node(IrKind::IntConst, n);
+        out->int_value = d->enumerator_value;
+        out->type = module_->types.int_t(32, true);
+        return out;
+    }
+    // Constexpr / const variable with a simple literal
+    // initializer: fold to that literal directly. Covers the
+    // common `static constexpr T value = LITERAL;` case used
+    // by `bool_constant<…>::value` -style chains and by
+    // namespace-scope constexpr ints. We deliberately stay
+    // conservative — only `IntegerLit` / `BoolLit` /
+    // `FloatLit` / `NullPtrLit` initializers fold here, so a
+    // failed fold surfaces a placeholder rather than silently
+    // returning a wrong value.
+    if (d->kind == DeclKind::Variable && d->is_constexpr
+        && d->ast_node) {
+        const Node* vd = d->ast_node;
+        const Node* init = nullptr;
+        const Node* var_type = nullptr;
+        if (vd->kind == NodeKind::VarDecl
+            && vd->children.size() >= 3
+            && vd->children[2]) {
+            init = vd->children[2].get();
+            var_type = vd->children[0].get();
+        }
+        if (init) {
+            // The init / var_type may reference class-scope
+            // aliases (`using size_type = unsigned long;` then
+            // `static constexpr size_type npos = size_type(-1);`).
+            // Lookups inside `fold_constexpr_init` / `lower_type`
+            // resolve names via `current_scope_`; pin it to the
+            // declaring class's scope while folding, then restore.
+            // Without this, `X<int>::npos` accessed from `main`
+            // can't see `size_type` and the fold returns null —
+            // surfacing as "call target unresolved" / "qualified-
+            // name: unresolved" on every `static constexpr T name
+            // = T(literal);` in a class template, blocking
+            // `<string_view>::npos` and the rest of CB-32.
+            Scope* saved_scope = current_scope_;
+            if (d->owning_scope) current_scope_ = d->owning_scope;
+            IrNodePtr folded = fold_constexpr_init(*init, n);
+            if (folded && var_type) {
+                if (TypePtr declared = lower_type(*var_type)) {
+                    folded->type = declared;
+                }
+            }
+            current_scope_ = saved_scope;
+            if (folded) return folded;
+            if (init->kind == NodeKind::IntegerLit) {
+                auto out = make_node(IrKind::IntConst, n);
+                out->int_value = init->int_value;
+                out->type = module_->types.int_t(32, true);
+                return out;
+            }
+            if (init->kind == NodeKind::BoolLit) {
+                auto out = make_node(IrKind::BoolConst, n);
+                out->bool_value =
+                    (init->keyword_id == KeywordId::True);
+                out->type = module_->types.bool_t();
+                return out;
+            }
+            if (init->kind == NodeKind::FloatLit) {
+                auto out = make_node(IrKind::FloatConst, n);
+                out->float_value = init->float_value;
+                out->type = module_->types.float_t(64);
+                return out;
+            }
+        }
+    }
+    // Namespace-scope variable — `std::cout`, `std::cerr`, user
+    // globals. Emit a `GlobalRef` lvalue typed as the global's
+    // declared type.
+    if (d->kind == DeclKind::Variable) {
+        if (auto it = global_var_map_.find(d);
+            it != global_var_map_.end()) {
+            auto out = make_node(IrKind::GlobalRef, n);
+            out->global_ref = it->second;
+            out->type = it->second->type;
+            return out;
+        }
+        // Constexpr Variable with a literal init handled above.
+        // Any other Variable kind falls through to the placeholder.
+    }
+    // Function name in expression position via QualifiedName —
+    // `&std::foo` / `auto fp = std::foo;`. Same function-to-pointer
+    // decay as the NameRef path, just reached through QualifiedName.
+    if (d->kind == DeclKind::Function && d->ast_node) {
+        auto it = fn_ast_to_ir_.find(d->ast_node);
+        if (it != fn_ast_to_ir_.end()) {
+            Function* target = it->second;
+            auto out = make_node(IrKind::FuncAddr, n);
+            out->callee = target;
+            std::vector<TypePtr> param_types;
+            param_types.reserve(target->params.size());
+            for (const auto& pv : target->params) {
+                if (pv) param_types.push_back(pv->type);
+            }
+            TypePtr fn_t = module_->types.function_of(
+                target->return_type, std::move(param_types));
+            out->type = module_->types.pointer_to(fn_t);
+            return out;
+        }
+    }
+    // Future kinds (Type-via-conversion) plug in here. For now,
+    // fall back to a placeholder so the failure is loud and
+    // obviously not-an-enum.
+    return placeholder(n, "qualified-name expression: unsupported decl kind");
+}
+
+}  // namespace detail
+}  // namespace ir

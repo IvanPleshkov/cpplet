@@ -1,0 +1,698 @@
+#include "ir/lower_internal.h"
+
+// Two-pass refactor — binding pass.
+//
+// This file groups the per-call-site resolution helpers and the
+// walker that pre-populates the side-table. Each
+// `resolve_*_target` function takes an AST node and returns the
+// `Function*` to dispatch to (or nullptr when the site resolves
+// to a primitive op / aggregate-init / function-pointer call /
+// any other shape that's not a user-defined member).
+//
+// `bind_callsites_in_body` is called from `Lowerer::lower_bodies`
+// at the start of each per-function iteration. The `lower_*`
+// IR-emission paths consult `callsite_target_` first; on a miss
+// they fall back to live `resolve_*_target` so binding-pass gaps
+// (e.g. the speculative-LHS-lower path that needs runtime
+// `var_map_`) don't regress correctness.
+
+namespace ir {
+namespace detail {
+
+// Two-pass refactor (slice 1 — overloadable BinaryOp).
+// Walks a function body AST in lexical order; for every
+// `BinaryOp` node, runs `resolve_binary_op_target` and
+// memoises the result in `callsite_target_`. Called from
+// `lower_bodies` at the start of each per-function iteration,
+// AFTER the same state setup that `lower_stmt` will see
+// (`current_fn_` / `var_map_` / `current_scope_` / `this_var_`
+// / `block_locals_` cleared) — so the speculative `lower_expr`
+// calls inside `resolve_binary_op_target` see the same state
+// they would at lowering time.
+//
+// Doesn't descend into nested function bodies (FuncDef /
+// CtorDef / DtorDef / LambdaExpr) — those get their own
+// `pending_bodies_` entries and bind themselves.
+void Lowerer::bind_callsites_in_body(const Node& root) {
+    struct Walker {
+        Lowerer& self;
+        void visit(const Node& n) {
+            if (n.kind == NodeKind::BinaryOp) {
+                if (Function* tgt = self.resolve_binary_op_target(n)) {
+                    self.callsite_target_[&n] = tgt;
+                }
+            }
+            if (n.kind == NodeKind::CallExpr
+                && !n.children.empty()
+                && n.children[0]) {
+                const Node& callee = *n.children[0];
+                if (callee.kind == NodeKind::NameRef
+                    || callee.kind == NodeKind::TemplateId
+                    || callee.kind == NodeKind::QualifiedName) {
+                    if (Function* tgt = self.resolve_call_target_free(n, callee)) {
+                        self.callsite_target_[&n] = tgt;
+                    }
+                } else if (callee.kind == NodeKind::MemberAccess
+                           && callee.children.size() >= 2
+                           && callee.children[1]
+                           && callee.children[1]->kind == NodeKind::NameRef) {
+                    if (Function* tgt = self.resolve_member_call_target_pinned(
+                            *callee.children[1])) {
+                        self.callsite_target_[&n] = tgt;
+                    }
+                }
+            }
+            if (n.kind == NodeKind::UnaryOp
+                || n.kind == NodeKind::PostfixUnaryOp) {
+                if (Function* tgt = self.resolve_unary_op_target(n)) {
+                    self.callsite_target_[&n] = tgt;
+                }
+            }
+            if (n.kind == NodeKind::SubscriptExpr) {
+                if (Function* tgt = self.resolve_subscript_target(n)) {
+                    self.callsite_target_[&n] = tgt;
+                }
+            }
+            // Don't recurse into nested function bodies — they
+            // have their own bind/lower pair via
+            // `pending_bodies_`.
+            if (n.kind == NodeKind::FuncDef
+                || n.kind == NodeKind::CtorDef
+                || n.kind == NodeKind::DtorDef
+                || n.kind == NodeKind::LambdaExpr) {
+                return;
+            }
+            for (const auto& c : n.children) {
+                if (c) visit(*c);
+            }
+        }
+    };
+    Walker{*this}.visit(root);
+}
+
+// Compute the overload-resolved class operator target (member
+// `operator=`, `operator==`, etc) for a BinaryOp node. Returns
+// nullptr when the operator doesn't resolve to a user-defined
+// member — the caller falls back to primitive emission /
+// assign-special-case logic.
+//
+// Extracted from `lower_binary_op` so the same resolution can
+// run in the future binding pass (one place to maintain the
+// recovery chain instead of one-per-op-site).
+Function* Lowerer::resolve_binary_op_target(const Node& n) {
+    if (n.children.size() < 2) return nullptr;
+    Function* target = nullptr;
+    // Unresolved-decl fallback (CB-73): when `resolve_operator`
+    // didn't pin `n.resolved_decl` — typical when LHS is a
+    // class-template instance whose primary's member operator
+    // has a template-dependent parameter type
+    // (`typename C::value_type`), and `pick_best` couldn't rank
+    // the dependent param against a concrete RHS — try a
+    // direct member-operator lookup on the LHS's instance IR
+    // Class via `find_method`. Restricted to overloadable
+    // binary operators where the receiver naturally provides
+    // `this` (compound-assign, comparison, plain `=`, plain
+    // arithmetic on class lhs). The arity-1 form (LHS as
+    // `this`, RHS as explicit arg) keeps find_method's
+    // overload disambiguation aligned with the member's
+    // signature.
+    if (!n.resolved_decl) {
+        std::string_view op_name;
+        switch (n.punct_id) {
+            case PunctuatorId::Assign:        op_name = "operator="; break;
+            case PunctuatorId::PlusAssign:    op_name = "operator+="; break;
+            case PunctuatorId::MinusAssign:   op_name = "operator-="; break;
+            case PunctuatorId::StarAssign:    op_name = "operator*="; break;
+            case PunctuatorId::SlashAssign:   op_name = "operator/="; break;
+            case PunctuatorId::PercentAssign: op_name = "operator%="; break;
+            case PunctuatorId::AmpAssign:     op_name = "operator&="; break;
+            case PunctuatorId::PipeAssign:    op_name = "operator|="; break;
+            case PunctuatorId::CaretAssign:   op_name = "operator^="; break;
+            case PunctuatorId::LeftShiftAssign:
+                                              op_name = "operator<<="; break;
+            case PunctuatorId::RightShiftAssign:
+                                              op_name = "operator>>="; break;
+            default: break;
+        }
+        if (!op_name.empty()) {
+            Class* recv_cls = nullptr;
+            NodePtr recv_t = infer_type(*n.children[0], st_,
+                                          current_scope_);
+            // Detect the CB-76 shape: the LHS is a class-typed
+            // method call / operator chain whose AST `resolved_decl`
+            // points at the primary template. infer_type returns
+            // the primary's return-type spelling (the injected
+            // class name as a bare NameRef), which lower_type
+            // can't resolve because that primary class has no
+            // concrete IR Class. Recognise it as
+            // `Reference(NameRef-or-QualifiedName)` with no
+            // resolved_decl chain into the instance, and fall back
+            // to lowering the LHS as IR (which honors its own
+            // chain — `operator*` returns a Reference whose
+            // pointee is the receiver's concrete IR class). The
+            // narrow gate avoids double-lowering for plain LHSes
+            // (primitive `int = int`, simple member access) that
+            // would also emit the LHS's diagnostics twice.
+            bool template_chain_shape = false;
+            if (recv_t) {
+                const Node* probe = recv_t.get();
+                while (probe
+                       && (probe->kind == NodeKind::ReferenceType
+                            || probe->kind == NodeKind::QualifiedType)) {
+                    if (probe->children.empty()
+                        || !probe->children[0]) {
+                        probe = nullptr;
+                        break;
+                    }
+                    probe = probe->children[0].get();
+                }
+                if (probe) {
+                    TypePtr recv_irt = lower_type(*probe);
+                    recv_cls = (recv_irt
+                        && recv_irt->kind == TypeKind::Struct)
+                            ? recv_irt->class_def : nullptr;
+                    if (!recv_cls
+                        && recv_t->kind == NodeKind::ReferenceType
+                        && (probe->kind == NodeKind::NameRef
+                             || probe->kind == NodeKind::QualifiedName
+                             || probe->kind == NodeKind::TemplateId)) {
+                        template_chain_shape = true;
+                    }
+                }
+            }
+            if (!recv_cls && template_chain_shape) {
+                IrNodePtr lhs_ir = lower_expr(*n.children[0]);
+                if (lhs_ir && lhs_ir->type) {
+                    TypePtr lhs_t = lhs_ir->type;
+                    while (lhs_t
+                           && (lhs_t->kind == TypeKind::Reference
+                                || lhs_t->kind == TypeKind::Pointer)) {
+                        lhs_t = lhs_t->pointee;
+                    }
+                    if (lhs_t
+                        && lhs_t->kind == TypeKind::Struct
+                        && lhs_t->class_def) {
+                        recv_cls = lhs_t->class_def;
+                    }
+                }
+            }
+            // CB-76 follow-on: infer_type can return null for an
+            // LHS that's a member-operator chain whose own
+            // resolved_decl hasn't been pinned (`*it` where the
+            // UnaryOp's operator* dispatch happens at lower time
+            // via the `find_method` fallback). Restricted to
+            // UnaryOp / CallExpr shapes — these are
+            // operator-resolution chains whose return type IS a
+            // class reference; primitive field access via
+            // MemberAccess (`d.x` on a diamond-ambiguous member)
+            // would also pass `recv_t == null` but lowering the
+            // LHS twice prints the field-access diagnostic
+            // twice. Lower the LHS speculatively and peel its
+            // IR type's Reference / Pointer to recover the
+            // class.
+            if (!recv_cls) {
+                const Node& lhs_ast = *n.children[0];
+                const bool chain_shape =
+                    lhs_ast.kind == NodeKind::UnaryOp
+                    || lhs_ast.kind == NodeKind::CallExpr;
+                if (chain_shape) {
+                    IrNodePtr probe_lhs = lower_expr(lhs_ast);
+                    if (probe_lhs && probe_lhs->type) {
+                        TypePtr lhs_t = probe_lhs->type;
+                        while (lhs_t
+                               && (lhs_t->kind == TypeKind::Reference
+                                    || lhs_t->kind == TypeKind::Pointer)) {
+                            lhs_t = lhs_t->pointee;
+                        }
+                        if (lhs_t
+                            && lhs_t->kind == TypeKind::Struct
+                            && lhs_t->class_def) {
+                            recv_cls = lhs_t->class_def;
+                        }
+                    }
+                }
+            }
+            if (recv_cls) {
+                bool ambig = false;
+                target = find_method(recv_cls, op_name, ambig,
+                                      /*recv_is_const=*/false,
+                                      /*call_arg_count=*/1);
+                // Lvalue-vs-rvalue tie-break for assignment-class
+                // operators that overload on `const T&` and
+                // `T&&` (the canonical output-iterator shape —
+                // `back_insert_iterator::operator=(const __vt&)`
+                // + `operator=(__vt&&)`). `find_method` flags the
+                // pair as ambiguous because no argument-type
+                // match runs there; cpplet's IR doesn't model
+                // rvalue-vs-lvalue references separately either,
+                // so the tie-break runs at the AST level: walk
+                // the class's matching-name methods and pick the
+                // one whose ParamDecl's first param type is a
+                // `ReferenceType` with `punct_id == Amp` (lvalue
+                // ref), skipping `LogicalAnd` (rvalue ref). The
+                // RHS being an lvalue makes the lvalue-ref
+                // overload the one ordinary overload resolution
+                // would pick.
+                if (!target && ambig) {
+                    for (Function* m : recv_cls->methods) {
+                        if (!m || m->name != op_name) continue;
+                        if (m->owning_class != recv_cls) continue;
+                        if (!m->ast_back) continue;
+                        const Node& fn_ast = *m->ast_back;
+                        if (fn_ast.children.size() < 3) continue;
+                        const Node& pl = *fn_ast.children[2];
+                        if (pl.kind != NodeKind::ParamList) continue;
+                        // First user-visible ParamDecl.
+                        const Node* first_pd = nullptr;
+                        for (const auto& c : pl.children) {
+                            if (c && c->kind == NodeKind::ParamDecl) {
+                                first_pd = c.get();
+                                break;
+                            }
+                        }
+                        if (!first_pd || first_pd->children.empty()) continue;
+                        const Node* pt = first_pd->children[0].get();
+                        // Peel QualifiedType (const).
+                        while (pt && pt->kind == NodeKind::QualifiedType
+                               && !pt->children.empty()) {
+                            pt = pt->children[0].get();
+                        }
+                        // Lvalue-ref preferred over rvalue-ref.
+                        if (pt && pt->kind == NodeKind::ReferenceType
+                            && pt->punct_id == PunctuatorId::Amp) {
+                            target = m;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (n.resolved_decl && n.resolved_decl->ast_node) {
+        auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
+        if (it != fn_ast_to_ir_.end()) {
+            target = it->second;
+        } else if (n.resolved_decl->owning_scope
+                   && n.resolved_decl->owning_scope->kind
+                        == ScopeKind::Class) {
+            // Picker pinned the primary template's member
+            // operator overload (e.g. `vector<T,A>::operator=`);
+            // the lowerer holds the instance's method under a
+            // different ast_node. Find it via the LHS receiver's
+            // instance class. CB-40.
+            NodePtr recv_t = infer_type(*n.children[0], st_,
+                                          current_scope_);
+            Class* recv_cls = nullptr;
+            if (recv_t) {
+                const Node* probe = recv_t.get();
+                while (probe
+                       && (probe->kind == NodeKind::ReferenceType
+                            || probe->kind == NodeKind::QualifiedType)) {
+                    if (probe->children.empty() || !probe->children[0]) {
+                        probe = nullptr;
+                        break;
+                    }
+                    probe = probe->children[0].get();
+                }
+                if (probe) {
+                    TypePtr recv_irt = lower_type(*probe);
+                    recv_cls = (recv_irt
+                        && recv_irt->kind == TypeKind::Struct)
+                            ? recv_irt->class_def : nullptr;
+                }
+            }
+            // CB-76 follow-on: `infer_type` may return a
+            // ReferenceType wrapping a bare NameRef for the
+            // primary template (e.g.
+            // `back_insert_iterator&` from the primary
+            // `operator*()` return spelling), which
+            // `lower_type` cannot resolve to a concrete IR
+            // Class — the primary doesn't have one. Recover by
+            // speculatively lowering the LHS as IR (the
+            // operator-call chain produces a Reference whose
+            // pointee IS the concrete instance class). Same
+            // shape gate as the `!n.resolved_decl` fallback —
+            // UnaryOp / CallExpr only, so plain `x = y` or
+            // `arr[i] = y` paths don't lower the LHS twice.
+            if (!recv_cls) {
+                const Node& lhs_ast = *n.children[0];
+                const bool chain_shape =
+                    lhs_ast.kind == NodeKind::UnaryOp
+                    || lhs_ast.kind == NodeKind::CallExpr;
+                if (chain_shape) {
+                    IrNodePtr probe_lhs = lower_expr(lhs_ast);
+                    if (probe_lhs && probe_lhs->type) {
+                        TypePtr lhs_t = probe_lhs->type;
+                        while (lhs_t
+                               && (lhs_t->kind == TypeKind::Reference
+                                    || lhs_t->kind == TypeKind::Pointer)) {
+                            lhs_t = lhs_t->pointee;
+                        }
+                        if (lhs_t
+                            && lhs_t->kind == TypeKind::Struct
+                            && lhs_t->class_def) {
+                            recv_cls = lhs_t->class_def;
+                        }
+                    }
+                }
+            }
+            {
+                if (recv_cls) {
+                        std::string_view m_name =
+                            n.resolved_decl->name;
+                        bool ambig = false;
+                        int call_arg_count =
+                            static_cast<int>(n.children.size()) - 1;
+                        target = find_method(recv_cls, m_name, ambig,
+                                              /*recv_is_const=*/false,
+                                              call_arg_count);
+                        if (!target && ambig
+                            && n.resolved_decl->ast_node) {
+                            // Disambiguate by primary's chosen
+                            // first user-param shape (lvalue vs
+                            // rvalue ref, const-vs-non, plain
+                            // vs templated). Each candidate
+                            // method's `ast_back` is the
+                            // instantiator's clone — its first
+                            // user-param's ReferenceType punct_id
+                            // and child shape mirror the primary.
+                            const Node* primary_pl = nullptr;
+                            const Node& pdn = *n.resolved_decl->ast_node;
+                            if ((pdn.kind == NodeKind::FuncDef
+                                  || pdn.kind == NodeKind::FuncDecl)
+                                && pdn.children.size() >= 3
+                                && pdn.children[2]
+                                && pdn.children[2]->kind == NodeKind::ParamList) {
+                                primary_pl = pdn.children[2].get();
+                            }
+                            const Node* primary_p0 = nullptr;
+                            if (primary_pl) {
+                                for (const auto& pd : primary_pl->children) {
+                                    if (pd && pd->kind == NodeKind::ParamDecl) {
+                                        if (!pd->children.empty()) {
+                                            primary_p0 = pd->children[0].get();
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            auto ref_kind = [](const Node* t) -> int {
+                                if (!t) return -1;
+                                if (t->kind != NodeKind::ReferenceType) return 0;
+                                return (t->punct_id == PunctuatorId::LogicalAnd) ? 2 : 1;
+                            };
+                            auto param_under_ref =
+                                [](const Node* t) -> const Node* {
+                                if (!t) return nullptr;
+                                if (t->kind != NodeKind::ReferenceType) return t;
+                                return t->children.empty() ? nullptr
+                                                            : t->children[0].get();
+                            };
+                            auto is_const_qual = [](const Node* t) -> bool {
+                                return t
+                                    && t->kind == NodeKind::QualifiedType
+                                    && t->keyword_id == KeywordId::Const;
+                            };
+                            const int primary_rk = ref_kind(primary_p0);
+                            const Node* primary_under = param_under_ref(primary_p0);
+                            const bool primary_const = is_const_qual(primary_under);
+                            for (Function* m : recv_cls->methods) {
+                                if (m->name != m_name) continue;
+                                if (m->owning_class != recv_cls) continue;
+                                if (!m->ast_back) continue;
+                                const Node& mn = *m->ast_back;
+                                if (mn.children.size() < 3
+                                    || !mn.children[2]
+                                    || mn.children[2]->kind != NodeKind::ParamList)
+                                    continue;
+                                const Node* cand_p0 = nullptr;
+                                for (const auto& pd : mn.children[2]->children) {
+                                    if (pd && pd->kind == NodeKind::ParamDecl) {
+                                        if (!pd->children.empty()) {
+                                            cand_p0 = pd->children[0].get();
+                                        }
+                                        break;
+                                    }
+                                }
+                                if (ref_kind(cand_p0) != primary_rk) continue;
+                                const Node* cand_under = param_under_ref(cand_p0);
+                                if (is_const_qual(cand_under) != primary_const)
+                                    continue;
+                                target = m;
+                                break;
+                            }
+                        }
+                    }
+                }
+        }
+    }
+    return target;
+}
+
+// Two-pass refactor (slice 2 — CallExpr with NameRef /
+// QualifiedName / TemplateId callee). Resolves a "free call"
+// (free function, static-resolved member call, template
+// instance call) to its IR `Function*`. Returns nullptr when
+// the callee doesn't name a function (variable of fn-pointer
+// type, callable object, class type / functional cast,
+// builtin functional cast, etc.) — the caller's downstream
+// branches handle those.
+//
+// Extracted from `lower_call_expr` so the same resolution can
+// run in the binding pass (`bind_callsites_in_body`).
+Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
+    const Node* name_node = (callee.kind == NodeKind::NameRef)
+        ? &callee
+        : (callee.children.empty()
+            ? nullptr
+            : (callee.kind == NodeKind::QualifiedName
+                ? callee.children.back().get()
+                : callee.children[0].get()));
+    const Declaration* resolved = callee.resolved_decl;
+    if (!resolved && name_node) resolved = name_node->resolved_decl;
+    Function* target = nullptr;
+    if (resolved && resolved->ast_node) {
+        auto it = fn_ast_to_ir_.find(resolved->ast_node);
+        if (it != fn_ast_to_ir_.end()) target = it->second;
+    }
+    // Fallback for synth call sites that don't pre-populate
+    // `resolved_decl` (e.g. `lower_coroutines` emitting
+    // `__cpplet_set_current_frame(__frame)`): walk the scope
+    // chain by name. Filter the candidate set by arity when
+    // we know the call's argument count — a class with two
+    // overloads (e.g. `compare(X)` + `compare(int, X)`)
+    // would otherwise route every unqualified call to the
+    // first overload in source order, regardless of how
+    // many args the caller supplied. CB-35.
+    if (!target && current_scope_ && name_node
+        && name_node->kind == NodeKind::NameRef) {
+        LookupRequest req;
+        req.path = {name_node->text};
+        req.from_scope = current_scope_;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st_, req);
+        int call_arg_count = -1;
+        if (n.children.size() >= 2 && n.children[1]
+            && n.children[1]->kind == NodeKind::ArgList) {
+            call_arg_count = static_cast<int>(
+                n.children[1]->children.size());
+        }
+        auto arity_ok = [call_arg_count](const Declaration* d) {
+            if (call_arg_count < 0) return true;
+            if (!d || !d->ast_node) return true;
+            const Node& fa = *d->ast_node;
+            const Node* pl = nullptr;
+            if ((fa.kind == NodeKind::FuncDef
+                  || fa.kind == NodeKind::FuncDecl)
+                && fa.children.size() >= 3
+                && fa.children[2]
+                && fa.children[2]->kind == NodeKind::ParamList) {
+                pl = fa.children[2].get();
+            }
+            if (!pl) return true;
+            int total = 0;
+            int required = 0;
+            for (const auto& pd : pl->children) {
+                if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                ++total;
+                const bool has_default = pd->children.size() >= 3
+                                          && pd->children[2];
+                if (!has_default) ++required;
+            }
+            return call_arg_count >= required
+                && call_arg_count <= total;
+        };
+        if (res.found_any() && !res.is_ambiguous) {
+            for (const Declaration* d : res.candidates) {
+                if (d && d->ast_node && arity_ok(d)) {
+                    auto it = fn_ast_to_ir_.find(d->ast_node);
+                    if (it != fn_ast_to_ir_.end()) {
+                        target = it->second;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return target;
+}
+
+// Two-pass refactor (slice 3 — overloadable UnaryOp).
+// Compute the overload-resolved class operator target for a
+// UnaryOp / PostfixUnaryOp node. Returns nullptr when the
+// operator doesn't resolve to a user-defined member — caller
+// falls back to primitive emission.
+//
+// Cleaner shape than `resolve_binary_op_target`: no speculative
+// LHS lowering, just `infer_type` + `lower_type` + `find_method`
+// on both the unresolved-decl and resolved-decl-but-not-in-map
+// paths.
+Function* Lowerer::resolve_unary_op_target(const Node& n) {
+    if (n.children.empty()) return nullptr;
+    Function* target = nullptr;
+    // Unresolved-decl fallback (CB-71): when `resolve_operator`
+    // didn't pin `n.resolved_decl` — typical when the operand
+    // is a using-alias to a class-template instance (e.g.
+    // `chrono::seconds`, an alias for `duration<int64_t>`) and
+    // `try_member_operator`'s class-path lookup landed on the
+    // alias Decl instead of the underlying class — try a
+    // direct member-operator lookup on the operand's instance
+    // IR Class via `find_method`. Restricted to the unary
+    // overloadable operators (`++ -- * + - ~ !`) so primitive
+    // built-in unary ops on int/bool/etc. don't pay for an
+    // unnecessary class probe.
+    if (!n.resolved_decl) {
+        std::string_view op_name;
+        switch (n.punct_id) {
+            case PunctuatorId::PlusPlus:   op_name = "operator++"; break;
+            case PunctuatorId::MinusMinus: op_name = "operator--"; break;
+            case PunctuatorId::Star:       op_name = "operator*"; break;
+            case PunctuatorId::Plus:       op_name = "operator+"; break;
+            case PunctuatorId::Minus:      op_name = "operator-"; break;
+            case PunctuatorId::Tilde:      op_name = "operator~"; break;
+            case PunctuatorId::LogicalNot: op_name = "operator!"; break;
+            default: break;
+        }
+        if (!op_name.empty()) {
+            NodePtr recv_t = infer_type(*n.children[0], st_,
+                                          current_scope_);
+            if (recv_t) {
+                const Node* probe = recv_t.get();
+                while (probe
+                       && (probe->kind == NodeKind::ReferenceType
+                            || probe->kind == NodeKind::QualifiedType)) {
+                    if (probe->children.empty()
+                        || !probe->children[0]) {
+                        probe = nullptr;
+                        break;
+                    }
+                    probe = probe->children[0].get();
+                }
+                if (probe) {
+                    TypePtr recv_irt = lower_type(*probe);
+                    Class* recv_cls = (recv_irt
+                        && recv_irt->kind == TypeKind::Struct)
+                            ? recv_irt->class_def : nullptr;
+                    if (recv_cls) {
+                        bool ambig = false;
+                        target = find_method(recv_cls, op_name, ambig,
+                                              /*recv_is_const=*/false,
+                                              /*call_arg_count=*/0);
+                    }
+                }
+            }
+        }
+    }
+    if (n.resolved_decl && n.resolved_decl->ast_node) {
+        auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
+        if (it != fn_ast_to_ir_.end()) {
+            target = it->second;
+        } else if (n.resolved_decl->owning_scope
+                   && n.resolved_decl->owning_scope->kind
+                        == ScopeKind::Class) {
+            // Picker pinned the primary template's member
+            // operator (e.g. `back_insert_iterator<C>::operator*`);
+            // the lowerer holds the instance's method under a
+            // different ast_node. Mirror lower_binary_op's CB-40
+            // recovery for the unary case — look up the method
+            // on the operand's instance class via `find_method`.
+            NodePtr recv_t = infer_type(*n.children[0], st_,
+                                          current_scope_);
+            if (recv_t) {
+                const Node* probe = recv_t.get();
+                while (probe
+                       && (probe->kind == NodeKind::ReferenceType
+                            || probe->kind == NodeKind::QualifiedType)) {
+                    if (probe->children.empty() || !probe->children[0]) {
+                        probe = nullptr;
+                        break;
+                    }
+                    probe = probe->children[0].get();
+                }
+                if (probe) {
+                    TypePtr recv_irt = lower_type(*probe);
+                    Class* recv_cls = (recv_irt
+                        && recv_irt->kind == TypeKind::Struct)
+                            ? recv_irt->class_def : nullptr;
+                    if (recv_cls) {
+                        std::string_view m_name =
+                            n.resolved_decl->name;
+                        bool ambig = false;
+                        // Unary member operator: arity is 0
+                        // (PostfixUnaryOp's dummy `int` param is
+                        // synthetic — the IR call passes just
+                        // `this`).
+                        target = find_method(recv_cls, m_name, ambig,
+                                              /*recv_is_const=*/false,
+                                              /*call_arg_count=*/0);
+                    }
+                }
+            }
+        }
+    }
+    return target;
+}
+
+// Two-pass refactor (slice 5 — member-call pinned target).
+// Resolve the method for `obj.method(args)` / `obj->method(args)`
+// when the semantic phase pinned `method_ast.resolved_decl` and
+// the corresponding IR Function is already in `fn_ast_to_ir_`.
+// The find_method-on-receiver-class fallback that runs for
+// class-template instances (where the resolver pinned the
+// primary's overload but the IR holds the substituted method
+// under a different ast_node) stays inline in
+// `lower_call_expr` — it needs the receiver class which is
+// only known after lowering the receiver expression.
+Function* Lowerer::resolve_member_call_target_pinned(const Node& method_ast) {
+    if (!method_ast.resolved_decl
+        || !method_ast.resolved_decl->ast_node) {
+        return nullptr;
+    }
+    auto it = fn_ast_to_ir_.find(method_ast.resolved_decl->ast_node);
+    return (it != fn_ast_to_ir_.end()) ? it->second : nullptr;
+}
+
+// Two-pass refactor (slice 4 — SubscriptExpr).
+// Resolve the class `operator[]` target for a subscript node
+// whose receiver class is known at resolve-time. Only handles
+// the `resolved_decl`-pinned shape (where the semantic
+// overload resolver landed on the operator and the IR Function
+// is already in `fn_ast_to_ir_`). The class-template-receiver
+// fallback that has to lower the base expression to read its
+// IR type stays inline in `lower_subscript_expr` — it needs
+// lowering-time state that the binding pass doesn't carry.
+Function* Lowerer::resolve_subscript_target(const Node& n) {
+    if (!n.resolved_decl || !n.resolved_decl->ast_node) return nullptr;
+    const Node& fn_ast = *n.resolved_decl->ast_node;
+    if (fn_ast.kind != NodeKind::FuncDef
+        && fn_ast.kind != NodeKind::FuncDecl) return nullptr;
+    if (!n.resolved_decl->owning_scope
+        || n.resolved_decl->owning_scope->kind != ScopeKind::Class) {
+        return nullptr;
+    }
+    auto it = fn_ast_to_ir_.find(&fn_ast);
+    return (it != fn_ast_to_ir_.end()) ? it->second : nullptr;
+}
+
+}  // namespace detail
+}  // namespace ir

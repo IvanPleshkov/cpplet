@@ -1,0 +1,369 @@
+#include "ir/lower_internal.h"
+
+// Body-lowering driver and the per-body setup utilities.
+//
+//   lower_bodies               — the post-collection sweep that
+//                                walks `pending_bodies_` and lowers
+//                                each function/ctor/dtor body. Runs
+//                                `bind_callsites_in_body` first to
+//                                pre-populate the side table.
+//   build_ctor_mem_init_prologue — for a CtorDef, fold its
+//                                mem-init-list into a Block of
+//                                Assigns spliced before the body.
+//   seed_param_var_map         — index a Function's params into
+//                                `var_map_` so the body's
+//                                NameRefs resolve to the right
+//                                IR Variable.
+//   substitute_constexpr_locals — pre-fold uses of constexpr
+//                                locals inside `static_assert`
+//                                conditions, so the eval doesn't
+//                                need a runtime scope.
+//   substitute_constexpr_locals_impl — recursive worker for the
+//                                above.
+
+namespace ir {
+namespace detail {
+
+void Lowerer::lower_bodies() {
+    // Index-based iteration so on-demand member-template
+    // instantiations triggered during body lowering (CB-72 —
+    // ctor-template fallback in `build_class_ctor_call_block`)
+    // can push new jobs onto the queue without invalidating
+    // the iterator.
+    for (std::size_t job_idx = 0;
+         job_idx < pending_bodies_.size();
+         ++job_idx) {
+        // Copy by value — `pending_bodies_` may grow during this
+        // loop (e.g. CB-72's on-demand ctor-template
+        // instantiation), invalidating a reference.
+        const BodyJob job = pending_bodies_[job_idx];
+        current_fn_ = job.fn;
+        current_class_ = job.owning;
+        // The first synthetic param is `this` when owning_class is set
+        // AND the method is non-static. Static member functions skip
+        // the implicit-`this` synthesis in `collect_one_function`, so
+        // their first param is the first SOURCE param — not a `this`
+        // pointer. Without the `!is_static` guard, an unqualified
+        // call to a sibling static method inside a static method
+        // (e.g. `compare`'s `lt(s1[i], s2[i])` in
+        // `char_traits<char>`) treats the source param as `this`
+        // and prepends it as an extra arg.
+        this_var_ = (job.owning
+                      && !job.fn->is_static
+                      && !job.fn->params.empty())
+                        ? job.fn->params.front().get()
+                        : nullptr;
+        var_map_.clear();
+
+        const Node& fn_ast = *job.fn_ast;
+        const Node* body_ast = nullptr;
+        const Node* mem_init_list = nullptr;
+        if (fn_ast.kind == NodeKind::FuncDef
+            && fn_ast.children.size() >= 4) {
+            body_ast = fn_ast.children[3].get();
+        } else if (fn_ast.kind == NodeKind::DtorDef
+                   && fn_ast.children.size() >= 2) {
+            // `DtorDef` is `(NameRef, Block)` — no return-type or
+            // ParamList children. Body sits at index 1.
+            body_ast = fn_ast.children[1].get();
+        } else if (fn_ast.kind == NodeKind::CtorDef) {
+            // `CtorDef` shape: `(NameRef, ParamList,
+            // [MemInitList?, Block])`. Pick the Block child and
+            // capture the optional `MemInitList` sibling so the
+            // body lowering can prepend per-mem-init assigns
+            // (`: x(p*2), y(q+1)` → `this->x = p*2; this->y =
+            // q+1;`) before the user-written ctor body runs.
+            for (const auto& c : fn_ast.children) {
+                if (!c) continue;
+                if (c->kind == NodeKind::MemInitList) {
+                    mem_init_list = c.get();
+                } else if (c->kind == NodeKind::Block) {
+                    body_ast = c.get();
+                }
+            }
+        }
+        if (!body_ast) continue;  // decl-only
+
+        seed_param_var_map(*job.fn, fn_ast);
+        current_scope_ = st_.scope_for(&fn_ast);
+        block_locals_.clear();
+        temp_counter_ = 0;
+        // Two-pass refactor (slice 1): walk the body once to
+        // pre-resolve overloadable BinaryOps into
+        // `callsite_target_`, then walk it again via `lower_stmt`
+        // to emit IR. Lets `lower_binary_op` consult the side-
+        // table instead of redoing the resolved-decl /
+        // receiver-class fallback chain at every BinaryOp.
+        bind_callsites_in_body(*body_ast);
+        IrNodePtr body = lower_stmt(*body_ast);
+        if (mem_init_list && body
+            && body->kind == IrKind::Block
+            && job.owning) {
+            IrNodePtr prologue =
+                build_ctor_mem_init_prologue(*mem_init_list, *job.fn);
+            if (prologue) {
+                // Splice the prologue's children to the front of
+                // the body Block so the mem-init assigns run
+                // before the ctor body. Both are Blocks; we
+                // merge to avoid an extra scope-frame.
+                std::vector<IrNodePtr> merged;
+                merged.reserve(prologue->children.size()
+                                 + body->children.size());
+                for (auto& c : prologue->children) {
+                    merged.push_back(std::move(c));
+                }
+                for (auto& c : body->children) {
+                    merged.push_back(std::move(c));
+                }
+                body->children = std::move(merged);
+            }
+        }
+        job.fn->body = std::move(body);
+    }
+}
+
+// Build a Block holding one `Assign(FieldAccess(*this, idx), expr)`
+// ExprStmt per `MemInit(field_name, ArgList(expr))` in the
+// ctor's mem-init-list. Mem-inits that name a base class (rather
+// than a data member) are skipped — base-class ctor delegation
+// isn't wired up yet; the body still runs but inherited subobject
+// init falls back to default_value (a known gap, separate fix).
+IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
+                                         const Function& fn) {
+    Class* cls = fn.owning_class;
+    if (!cls) return nullptr;
+    Variable* this_param = fn.params.empty()
+                              ? nullptr : fn.params.front().get();
+    if (!this_param) return nullptr;
+    auto block = make_node(IrKind::Block, mem_init_list);
+    for (const auto& c : mem_init_list.children) {
+        if (!c || c->kind != NodeKind::MemInit) continue;
+        if (c->children.size() < 2) continue;
+        const Node& name_n = *c->children[0];
+        const Node& args_n = *c->children[1];
+        if (name_n.kind != NodeKind::NameRef) continue;
+        // Find the field by name in the class's own fields.
+        std::uint32_t field_idx = UINT32_MAX;
+        TypePtr field_type;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (i < cls->field_origin.size()
+                && cls->field_origin[i] != cls) continue;
+            if (cls->fields[i].name == name_n.text) {
+                field_idx = static_cast<std::uint32_t>(i);
+                field_type = cls->fields[i].type;
+                break;
+            }
+        }
+        if (field_idx == UINT32_MAX) continue;
+        // ArgList → first expression. C++ allows multiple args
+        // for class-typed fields invoking a ctor (`: p(a, b)`);
+        // V1 only handles a single expression. Multi-arg mem-
+        // inits to class-typed fields land as a placeholder via
+        // the empty-children fall-through.
+        if (args_n.kind != NodeKind::ArgList
+            || args_n.children.empty()
+            || !args_n.children[0]) continue;
+        const Node& init_expr = *args_n.children[0];
+        auto rhs = to_rvalue(lower_expr(init_expr));
+        if (!rhs) continue;
+        // `*this` lvalue → field access.
+        auto this_ref = make_node(IrKind::VarRef, *c);
+        this_ref->var_ref = this_param;
+        this_ref->type = this_param->type;
+        auto deref = make_node(IrKind::UnaryOp, *c);
+        deref->un_op = UnOp::Deref;
+        deref->type = module_->types.struct_of(cls);
+        deref->children.push_back(std::move(this_ref));
+        auto fa = make_node(IrKind::FieldAccess, *c);
+        fa->class_ref = cls;
+        fa->field_index = field_idx;
+        fa->type = field_type;
+        fa->children.push_back(std::move(deref));
+        auto assign = make_node(IrKind::Assign, *c);
+        assign->type = field_type;
+        assign->children.push_back(std::move(fa));
+        assign->children.push_back(std::move(rhs));
+        auto stmt = make_node(IrKind::ExprStmt, *c);
+        stmt->children.push_back(std::move(assign));
+        block->children.push_back(std::move(stmt));
+    }
+    return block;
+}
+
+void Lowerer::seed_param_var_map(Function& fn, const Node& fn_ast) {
+    // Dtors carry no ParamList in the AST — only `this` (synthesised
+    // in IR), no user params to seed. Skip cleanly.
+    if (fn_ast.kind == NodeKind::DtorDef) return;
+    // CtorDef shape: `(NameRef, ParamList, …)` — ParamList at
+    // children[1]. FuncDef: `(ReturnType, NameRef, ParamList, …)`
+    // — ParamList at children[2].
+    std::size_t pl_idx =
+        (fn_ast.kind == NodeKind::CtorDef
+          || fn_ast.kind == NodeKind::CtorDecl) ? 1 : 2;
+    if (pl_idx >= fn_ast.children.size()) return;
+    const Node& params_n = *fn_ast.children[pl_idx];
+    // Skip synth `this` (param 0 for non-static methods).
+    const std::size_t fn_param_offset =
+        (fn.owning_class && !fn.is_static) ? 1 : 0;
+    std::size_t i = 0;
+    for (const auto& pd_ptr : params_n.children) {
+        if (!pd_ptr || pd_ptr->kind != NodeKind::ParamDecl) continue;
+        if (pd_ptr->children.size() < 2) { ++i; continue; }
+        Variable* var = (fn_param_offset + i < fn.params.size())
+                            ? fn.params[fn_param_offset + i].get()
+                            : nullptr;
+        if (!var) { ++i; continue; }
+        Scope* fn_scope = st_.scope_for(&fn_ast);
+        if (fn_scope) {
+            const auto* decls = fn_scope->find_direct(
+                pd_ptr->children[1]->text);
+            if (decls) {
+                for (Declaration* d : *decls) {
+                    if (d->ast_node == pd_ptr.get()) {
+                        var_map_[d] = var;
+                        break;
+                    }
+                }
+            }
+        }
+        ++i;
+    }
+}
+
+// Walk `cond` and replace each `NameRef` whose `resolved_decl`
+// is a `DeclKind::Variable` with `is_constexpr` set by a deep
+// copy of the initializer expression. Used to pre-fold local
+// constexpr references inside in-body `static_assert`
+// conditions — compile-time evaluation runs outside the
+// function's flow, so a `VarRef` to a runtime local would read
+// an uninitialised slot. The substitution is shallow on the
+// initializer side: if the initializer itself references
+// further constexpr locals, we recurse after the replacement.
+void Lowerer::substitute_constexpr_locals(Node& cond) {
+    std::unordered_set<const Declaration*> in_progress;
+    substitute_constexpr_locals_impl(cond, in_progress);
+}
+
+// Visited-set guard prevents runaway recursion when a constexpr
+// local's initializer references another (already-being-expanded)
+// constexpr local — e.g. `constexpr auto begin = sv.begin();
+// static_assert(*begin == 'a');` where the chain through `sv`'s
+// init repeatedly re-enters through the same Declaration*.
+void Lowerer::substitute_constexpr_locals_impl(
+    Node& cond,
+    std::unordered_set<const Declaration*>& in_progress) {
+    for (auto& c : cond.children) {
+        if (c) substitute_constexpr_locals_impl(*c, in_progress);
+    }
+    if (cond.kind != NodeKind::NameRef) return;
+    const Declaration* d = cond.resolved_decl;
+    if (!d) return;
+    if (d->kind != DeclKind::Variable) return;
+    if (!d->ast_node) return;
+    if (in_progress.count(d)) return;
+    // The Declaration's `ast_node` points at the inner VarDecl
+    // (the DeclModifierList wrapper is unwrapped by
+    // scope_builder before the registration_target is set).
+    // VarDecl shape: [Type, NameRef, init?]. We need the init.
+    const Node* vd = d->ast_node;
+    const Node* init = nullptr;
+    if (vd->kind == NodeKind::VarDecl && vd->children.size() >= 3
+        && vd->children[2]) {
+        init = vd->children[2].get();
+    }
+    if (!init) return;
+    // Accept `constexpr` variables outright. For non-`constexpr`
+    // locals, also accept `const T x = …` when the type carries a
+    // `const` qualifier — the standard makes a const-qualified
+    // integral or class-typed variable initialised with a constant
+    // expression itself a constant expression, and we rely on the
+    // recursive substitution to fold whatever sub-expressions the
+    // init refers to. Without this, in-body `const X x{…};
+    // static_assert(x == …);` patterns trip the interpreter's
+    // "uninitialised variable" guard.
+    if (!d->is_constexpr) {
+        const Node* ty = vd->children.empty() ? nullptr
+                                              : vd->children[0].get();
+        bool type_is_const = false;
+        if (ty && ty->kind == NodeKind::QualifiedType
+            && ty->keyword_id == KeywordId::Const) {
+            type_is_const = true;
+        }
+        if (!type_is_const) return;
+    }
+    NodePtr replacement;
+    // Brace-init shape (`Type name{args}`) — the init slot is a
+    // raw `InitList`, which isn't a stand-alone expression. Wrap
+    // it back into a `CallExpr(Type, InitList)` so downstream
+    // lowering routes through the class-construct path. Single-
+    // element copy-init (`Type p{Type{…}}` after auto-deduction)
+    // is a special case: the element itself is the value, so
+    // unwrap and forward it as the replacement.
+    if (init->kind == NodeKind::InitList) {
+        // Single-element direct-list-init: `T x{Y}`. In C++17 this
+        // is copy-init when Y's type matches T (or converts to it),
+        // and aggregate-init filling T's first field when it
+        // doesn't. We can't ask the type system here, so use a
+        // syntactic heuristic — a literal in the element slot is
+        // almost always aggregate init (`Wrap w{5}` filling `.a`),
+        // while a non-literal expression is almost always copy
+        // init (`auto md{July/15}`, `auto p{Pair{3,4}}`,
+        // `auto q = f()`). For literals, keep the aggregate
+        // wrapping; for any other shape, forward the element
+        // directly. The aggregate-vs-copy distinction matters
+        // because the wrapper changes the `.member` lookup target.
+        auto is_literal_kind = [](NodeKind k) {
+            return k == NodeKind::IntegerLit
+                || k == NodeKind::FloatLit
+                || k == NodeKind::CharLit
+                || k == NodeKind::StringLit
+                || k == NodeKind::BoolLit
+                || k == NodeKind::NullPtrLit;
+        };
+        const Node* single_copy = nullptr;
+        if (init->children.size() == 1 && init->children[0]
+            && !is_literal_kind(init->children[0]->kind)) {
+            single_copy = init->children[0].get();
+        }
+        // Array-typed variable (`constexpr int arr[] = {…}`) and
+        // `std::initializer_list<T>` constexpr locals — the
+        // InitList itself is the value. We forward the InitList
+        // unchanged so the subscript / member-call shortcuts in
+        // `lower_subscript_expr` and `lower_call_expr` can read
+        // elements / `.size()` directly. Wrapping into
+        // `CallExpr(Type, InitList)` would just bury the shape
+        // further from those shortcuts.
+        const Node& var_ty = *vd->children[0];
+        const bool var_is_array = (var_ty.kind == NodeKind::ArrayType);
+        const bool var_is_init_list =
+            var_ty.kind == NodeKind::TemplateId
+            && !var_ty.children.empty()
+            && var_ty.children[0]
+            && var_ty.children[0]->kind == NodeKind::NameRef
+            && var_ty.children[0]->text == "initializer_list";
+        if (single_copy) {
+            replacement = deep_copy(*single_copy);
+        } else if (var_is_array || var_is_init_list) {
+            replacement = deep_copy(*init);
+        } else {
+            replacement = std::make_unique<Node>();
+            replacement->kind = NodeKind::CallExpr;
+            replacement->start_loc = init->start_loc;
+            replacement->end_loc = init->end_loc;
+            replacement->children.push_back(deep_copy(*vd->children[0]));
+            replacement->children.push_back(deep_copy(*init));
+        }
+    } else {
+        replacement = deep_copy(*init);
+    }
+    in_progress.insert(d);
+    substitute_constexpr_locals_impl(*replacement, in_progress);
+    in_progress.erase(d);
+    // Swap-in: replace `cond`'s fields with `replacement`'s.
+    // We can't reseat the unique_ptr from inside the callee
+    // (the parent owns it), so move-assign the contents.
+    cond = std::move(*replacement);
+}
+
+}  // namespace detail
+}  // namespace ir
