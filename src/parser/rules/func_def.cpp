@@ -1,110 +1,143 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
+#include <optional>
+
 using namespace rules;
 
+// ============================================================================
+// Reusable detection logic
+// ============================================================================
+//
+// PILOT: extracting the func-def shape-recognition + builder into a pure
+// callable, so a future hand-written recursive-descent parser can share
+// the body without duplicating the trailing-context machinery (cv/ref-
+// qualifiers, noexcept, override/final, trailing return type, requires
+// clause, function-try-block body).
+//
+// Contract:
+// - `parent` must contain the candidate slots at indices [start..start+11]
+//   roughly. Children may be tombstoned in between (the function walks
+//   alive-offset, same as the dispatcher firing path); the function
+//   never touches children OUTSIDE the matched range.
+// - On a successful match, the children in the matched range are
+//   moved INTO the returned node. Caller must treat them as consumed.
+// - On a non-match, `parent.children[...]` is untouched.
+//
+// This mirrors how the dispatcher calls `apply()`: parent is mutated
+// in place, consumed children are moved out, dispatcher tombstones them
+// at indices [start+1, start+consumed) afterwards.
+namespace func_def_logic {
+
+struct Match {
+    NodePtr node;
+    std::size_t consumed;
+};
+
+std::optional<Match> try_match(Node& p, std::size_t i) {
+    const Node* t = peek(p, i);
+    const Node* n = peek(p, i, 1);
+    const Node* pg = peek(p, i, 2);
+    if (!t || !is_type_kind(t->kind)) return std::nullopt;
+    if (!n || (n->kind != NodeKind::NameRef
+               && n->kind != NodeKind::QualifiedName
+               && n->kind != NodeKind::OperatorName
+               && n->kind != NodeKind::TemplateId)) return std::nullopt;
+    if (!is_func_param_paren(pg)) return std::nullopt;
+
+    auto advance = [&](std::size_t cur) -> std::size_t {
+        return index_alive_offset(p, cur, 1);
+    };
+    std::size_t after_pg = index_alive_offset(p, i, 3);
+    if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    bool is_const = false;
+    if (is_kw(p.children[after_pg].get(), KeywordId::Const)) {
+        is_const = true;
+        after_pg = advance(after_pg);
+        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    }
+    bool spec_noexcept = false;
+    after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
+    if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    bool fn_is_final = false;
+    while (true) {
+        const Node* t2 = p.children[after_pg].get();
+        if (t2 && t2->kind == NodeKind::NameRef
+            && (t2->text == "override" || t2->text == "final")) {
+            if (t2->text == "final") fn_is_final = true;
+            after_pg = advance(after_pg);
+            if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+            continue;
+        }
+        break;
+    }
+    std::size_t trailing_ret_idx = SIZE_MAX;
+    if (is_punct(p.children[after_pg].get(), PunctuatorId::Arrow)) {
+        const Node* trail = peek(p, after_pg, 1);
+        if (trail && is_type_kind(trail->kind)) {
+            trailing_ret_idx = index_alive_offset(p, after_pg, 1);
+            after_pg = index_alive_offset(p, after_pg, 2);
+            if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+        }
+    }
+    std::size_t req_kw_idx = SIZE_MAX;
+    std::size_t req_expr_idx = SIZE_MAX;
+    if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
+        const Node* e = peek(p, after_pg, 1);
+        if (!e || !is_expr_kind(e->kind)) return std::nullopt;
+        req_kw_idx = after_pg;
+        req_expr_idx = index_alive_offset(p, after_pg, 1);
+        after_pg = index_alive_offset(p, after_pg, 2);
+        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    }
+    const Node* b = p.children[after_pg].get();
+    if (!b || (b->kind != NodeKind::Block
+                && b->kind != NodeKind::TryStmt)) return std::nullopt;
+
+    auto rep = fresh(NodeKind::FuncDef, *t, *b);
+    if (is_const) rep->keyword_id = KeywordId::Const;
+    rep->is_noexcept = spec_noexcept;
+    rep->is_final = fn_is_final;
+    if (trailing_ret_idx != SIZE_MAX) {
+        rep->children.push_back(std::move(p.children[trailing_ret_idx]));
+    } else {
+        rep->children.push_back(std::move(p.children[i]));
+    }
+    rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+    rep->children.push_back(take_param_list_from(*p.children[index_alive_offset(p, i, 2)]));
+    rep->children.push_back(std::move(p.children[after_pg]));
+    if (req_expr_idx != SIZE_MAX) {
+        const Node& kw_n = *peek(p, req_kw_idx);
+        const Node& expr_n = *peek(p, req_expr_idx);
+        auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
+        rc->children.push_back(std::move(p.children[req_expr_idx]));
+        rep->children.push_back(std::move(rc));
+    }
+    return Match{std::move(rep), after_pg + 1 - i};
+}
+
+}  // namespace func_def_logic
+
+// ============================================================================
+// Rule-engine wrapper — thin adapter over the reusable logic.
+// ============================================================================
 namespace {
 
-// `[Type, Name, ParenGroup, [const]?, Block]` → FuncDef. Name may be
-// `NameRef` (ordinary) or `QualifiedName` (out-of-line member
-// definition). Optional trailing `const` is the member-function
-// qualifier; encoded on the FuncDef via `keyword_id == Const`.
 class FuncDefRule : public Rule {
 public:
     std::string_view name() const override { return "func-def"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName || k == NodeKind::OperatorName || k == NodeKind::TemplateId; }
-    // Position 2 = param ParenGroup / ParenExpr.
     bool accepts_third_kind(NodeKind k) const override {
         return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr;
     }
-    // Cap at 12 so the rule is bounded — same reasoning as func-decl
-    // (trailing cv/ref/noexcept/override/attrs/MemInitList + Block body).
     std::size_t lookforward() const override { return 12; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        const Node* t = peek(p, i);
-        const Node* n = peek(p, i, 1);
-        const Node* pg = peek(p, i, 2);
-        if (!t || !is_type_kind(t->kind)) return {};
-        // The name slot also accepts a TemplateId for explicit
-        // function-template specialisations (`template<> int f<int>(...)`).
-        if (!n || (n->kind != NodeKind::NameRef
-                   && n->kind != NodeKind::QualifiedName
-                   && n->kind != NodeKind::OperatorName
-                   && n->kind != NodeKind::TemplateId)) return {};
-        if (!is_func_param_paren(pg)) return {};
-
-        auto advance = [&](std::size_t cur) -> std::size_t {
-            return index_alive_offset(p, cur, 1);
-        };
-        std::size_t after_pg = index_alive_offset(p, i, 3);
-        if (after_pg == static_cast<std::size_t>(-1)) return {};
-        bool is_const = false;
-        if (is_kw(p.children[after_pg].get(), KeywordId::Const)) {
-            is_const = true;
-            after_pg = advance(after_pg);
-            if (after_pg == static_cast<std::size_t>(-1)) return {};
+        if (auto m = func_def_logic::try_match(p, i)) {
+            return {m->consumed, std::move(m->node)};
         }
-        bool spec_noexcept = false;
-        after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
-        if (after_pg == static_cast<std::size_t>(-1)) return {};
-        bool fn_is_final = false;
-        while (true) {
-            const Node* t2 = p.children[after_pg].get();
-            if (t2 && t2->kind == NodeKind::NameRef
-                && (t2->text == "override" || t2->text == "final")) {
-                if (t2->text == "final") fn_is_final = true;
-                after_pg = advance(after_pg);
-                if (after_pg == static_cast<std::size_t>(-1)) return {};
-                continue;
-            }
-            break;
-        }
-        std::size_t trailing_ret_idx = SIZE_MAX;
-        if (is_punct(p.children[after_pg].get(), PunctuatorId::Arrow)) {
-            const Node* trail = peek(p, after_pg, 1);
-            if (trail && is_type_kind(trail->kind)) {
-                trailing_ret_idx = index_alive_offset(p, after_pg, 1);
-                after_pg = index_alive_offset(p, after_pg, 2);
-                if (after_pg == static_cast<std::size_t>(-1)) return {};
-            }
-        }
-        std::size_t req_kw_idx = SIZE_MAX;
-        std::size_t req_expr_idx = SIZE_MAX;
-        if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
-            const Node* e = peek(p, after_pg, 1);
-            if (!e || !is_expr_kind(e->kind)) return {};
-            req_kw_idx = after_pg;
-            req_expr_idx = index_alive_offset(p, after_pg, 1);
-            after_pg = index_alive_offset(p, after_pg, 2);
-            if (after_pg == static_cast<std::size_t>(-1)) return {};
-        }
-        const Node* b = p.children[after_pg].get();
-        // Body is normally a Block, but a function-try-block puts a
-        // `try { … } catch (…) { … }` directly in the body slot.
-        if (!b || (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt)) return {};
-
-        auto rep = fresh(NodeKind::FuncDef, *t, *b);
-        if (is_const) rep->keyword_id = KeywordId::Const;
-        rep->is_noexcept = spec_noexcept;
-        rep->is_final = fn_is_final;
-        if (trailing_ret_idx != SIZE_MAX) {
-            rep->children.push_back(std::move(p.children[trailing_ret_idx]));
-        } else {
-            rep->children.push_back(std::move(p.children[i]));
-        }
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-        rep->children.push_back(take_param_list_from(*p.children[index_alive_offset(p, i, 2)]));
-        rep->children.push_back(std::move(p.children[after_pg]));
-        if (req_expr_idx != SIZE_MAX) {
-            const Node& kw_n = *peek(p, req_kw_idx);
-            const Node& expr_n = *peek(p, req_expr_idx);
-            auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
-            rc->children.push_back(std::move(p.children[req_expr_idx]));
-            rep->children.push_back(std::move(rc));
-        }
-        return {after_pg + 1 - i, std::move(rep)};
+        return {};
     }
 };
 
