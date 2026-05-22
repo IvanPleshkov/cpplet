@@ -1,0 +1,18 @@
+// `std::bit_width` edge cases.
+
+#include <bit>
+
+int main() {
+    if (std::bit_width(0u) != 0) return 1;
+    if (std::bit_width(1u) != 1) return 2;
+    if (std::bit_width(2u) != 2) return 3;
+    if (std::bit_width(3u) != 2) return 4;
+    if (std::bit_width(4u) != 3) return 5;
+    if (std::bit_width(7u) != 3) return 6;
+    if (std::bit_width(8u) != 4) return 7;
+    if (std::bit_width(255u) != 8) return 8;
+    if (std::bit_width(256u) != 9) return 9;
+    if (std::bit_width(1024u) != 11) return 10;
+    if (std::bit_width(65535u) != 16) return 11;
+    return 0;
+}

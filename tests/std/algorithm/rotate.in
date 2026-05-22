@@ -1,0 +1,35 @@
+// `std::rotate(first, middle, last)` shifts the range so `middle` becomes
+// the new first. `rotate_copy` writes the rotated sequence to a sink.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3, 4, 5};
+    int* nf = std::rotate(a, a + 2, a + 5);
+    // After: {3, 4, 5, 1, 2}. nf points to where original first (1) is — index 3.
+    if (a[0] != 3) return 1;
+    if (a[1] != 4) return 2;
+    if (a[2] != 5) return 3;
+    if (a[3] != 1) return 4;
+    if (a[4] != 2) return 5;
+    if (nf - a != 3) return 6;
+
+    // Rotate by 0 — no change.
+    int b[] = {10, 20, 30};
+    int* nf2 = std::rotate(b, b, b + 3);
+    if (nf2 != b + 3) return 7;
+    if (b[0] != 10) return 8;
+    if (b[2] != 30) return 9;
+
+    // rotate_copy.
+    int src[] = {1, 2, 3, 4, 5};
+    int dst[5] = {0, 0, 0, 0, 0};
+    int* end = std::rotate_copy(src, src + 2, src + 5, dst);
+    if (end - dst != 5) return 10;
+    if (dst[0] != 3) return 11;
+    if (dst[1] != 4) return 12;
+    if (dst[2] != 5) return 13;
+    if (dst[3] != 1) return 14;
+    if (dst[4] != 2) return 15;
+    return 0;
+}

@@ -1,0 +1,34 @@
+// `std::iota(first, last, value)` writes sequential values starting at `value`.
+
+#include <numeric>
+
+int main() {
+    int arr[5] = {0, 0, 0, 0, 0};
+    std::iota(arr, arr + 5, 10);
+    if (arr[0] != 10) return 1;
+    if (arr[1] != 11) return 2;
+    if (arr[2] != 12) return 3;
+    if (arr[3] != 13) return 4;
+    if (arr[4] != 14) return 5;
+
+    // Starting at 0.
+    int b[3] = {99, 99, 99};
+    std::iota(b, b + 3, 0);
+    if (b[0] != 0) return 6;
+    if (b[1] != 1) return 7;
+    if (b[2] != 2) return 8;
+
+    // Negative start.
+    int c[4] = {0, 0, 0, 0};
+    std::iota(c, c + 4, -2);
+    if (c[0] != -2) return 9;
+    if (c[1] != -1) return 10;
+    if (c[2] != 0) return 11;
+    if (c[3] != 1) return 12;
+
+    // Empty range — no writes.
+    int d[1] = {7};
+    std::iota(d, d, 0);
+    if (d[0] != 7) return 13;
+    return 0;
+}

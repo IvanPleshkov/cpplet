@@ -1,0 +1,34 @@
+// `std::sort` / `stable_sort` with custom comparators.
+
+#include <algorithm>
+
+struct Greater { bool operator()(int a, int b) const { return a > b; } };
+struct EvenFirst { bool operator()(int a, int b) const {
+    bool ae = a % 2 == 0;
+    bool be = b % 2 == 0;
+    if (ae != be) return ae;
+    return a < b;
+} };
+
+int main() {
+    int a[] = {3, 1, 4, 1, 5, 9, 2, 6};
+    Greater gt;
+    std::sort(a, a + 8, gt);
+    // Descending.
+    int exp[] = {9, 6, 5, 4, 3, 2, 1, 1};
+    for (int i = 0; i < 8; ++i) if (a[i] != exp[i]) return 1 + i;
+
+    // stable_sort with EvenFirst.
+    int b[] = {3, 4, 1, 6, 5, 2, 7, 8};
+    EvenFirst ef;
+    std::stable_sort(b, b + 8, ef);
+    // Evens first (sorted): 2, 4, 6, 8. Then odds (sorted): 1, 3, 5, 7.
+    int exp2[] = {2, 4, 6, 8, 1, 3, 5, 7};
+    for (int i = 0; i < 8; ++i) if (b[i] != exp2[i]) return 10 + i;
+
+    // sort already-sorted is no-op.
+    int c[] = {1, 2, 3, 4, 5};
+    std::sort(c, c + 5);
+    for (int i = 0; i < 5; ++i) if (c[i] != i + 1) return 30 + i;
+    return 0;
+}

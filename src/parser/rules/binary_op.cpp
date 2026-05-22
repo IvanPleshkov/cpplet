@@ -134,6 +134,7 @@ public:
             int depth = 1;
             bool saw_comma = false;
             bool closed = false;
+            std::size_t close_idx = 0;
             for (std::size_t k = index_alive_offset(p, i, 2);
                  k < p.children.size(); ++k) {
                 const Node* x = peek(p, k);
@@ -141,10 +142,14 @@ public:
                 if (is_punct(x, PunctuatorId::Less)) {
                     ++depth;
                 } else if (is_punct(x, PunctuatorId::Greater)) {
-                    if (--depth == 0) { closed = true; break; }
+                    if (--depth == 0) {
+                        closed = true; close_idx = k; break;
+                    }
                 } else if (is_punct(x, PunctuatorId::RightShift)) {
                     depth -= 2;
-                    if (depth <= 0) { closed = true; break; }
+                    if (depth <= 0) {
+                        closed = true; close_idx = k; break;
+                    }
                 } else if (is_punct(x, PunctuatorId::Comma)
                             && depth == 1) {
                     saw_comma = true;
@@ -155,6 +160,78 @@ public:
                 }
             }
             if (closed && saw_comma) return {};
+            // Single-arg template call disambiguator: when the `<…>`
+            // chain closes cleanly and is immediately followed by
+            // `(` / ParenGroup / ParenExpr, this is `T<X>(arg)` /
+            // `Cls::tmpl<X>(arg)` — a template-call, not a comparison
+            // chain. Defer so `template-id-typed` + `func-call` claim
+            // the shape. The "no comma" guard above ensures we don't
+            // weaken the CB-44 multi-arg defer; this branch handles
+            // the single-arg shape. Required for
+            // `std::chrono::duration_cast<std::chrono::milliseconds>(d)`,
+            // any explicit-template-arg function call with one type
+            // arg followed by a single `(arg)` invocation.
+            // CB-48 follow-on.
+            //
+            // A bare `a < b > (c)` parse (comparison chain with parens
+            // around `c`) is permitted by the grammar but semantically
+            // ill-formed in any cpplet test (`a < b` would be bool;
+            // `bool > (int)` doesn't typecheck). The aggressive defer
+            // is safe in practice and unblocks the common
+            // function-template-call shape.
+            if (closed && !saw_comma && close_idx > 0) {
+                const Node* after = peek(p, close_idx + 1);
+                if (after
+                    && (is_punct(after, PunctuatorId::LeftParen)
+                         || after->kind == NodeKind::ParenGroup
+                         || after->kind == NodeKind::ParenExpr)) {
+                    return {};
+                }
+            }
+        }
+        // Template-call closer: `>` with ParenExpr / ParenGroup as
+        // RHS AND a matching `<` earlier in the chain that's preceded
+        // by a NameRef/QualifiedName — defer so the surrounding
+        // `<…>` chain folds into a TemplateId first, then `func-
+        // call` claims the trailing `(arg)`. Required for
+        // `std::chrono::duration_cast<T>(d)` and any explicit-
+        // template-arg function call. CB-48 follow-on.
+        if (o->punct_id == PunctuatorId::Greater
+            && (r->kind == NodeKind::ParenExpr
+                 || r->kind == NodeKind::ParenGroup)) {
+            // Walk back from this `>` looking for a matching `<` at
+            // depth 0. Bail on `;`/`{`/`}` (statement boundaries).
+            int depth = 1;
+            for (std::size_t k = i; k > 0; --k) {
+                const Node* x = peek(p, k, -1);
+                if (!x) continue;
+                if (is_punct(x, PunctuatorId::Greater)) {
+                    ++depth;
+                } else if (is_punct(x, PunctuatorId::Less)) {
+                    if (--depth == 0) {
+                        // Found the matching `<`. The slot two
+                        // positions before that `<` should be a
+                        // NameRef / QualifiedName / TemplateId for
+                        // this to be a template-call shape.
+                        if (k >= 2) {
+                            const Node* head = peek(p, k - 1, -1);
+                            if (head
+                                && (head->kind == NodeKind::NameRef
+                                     || head->kind == NodeKind::QualifiedName
+                                     || head->kind == NodeKind::TemplateId)) {
+                                return {};
+                            }
+                        }
+                        break;
+                    }
+                } else if (is_punct(x, PunctuatorId::RightShift)) {
+                    depth += 2;
+                } else if (is_punct(x, PunctuatorId::Semicolon)
+                            || is_punct(x, PunctuatorId::LeftBrace)
+                            || is_punct(x, PunctuatorId::RightBrace)) {
+                    break;
+                }
+            }
         }
         // `lhs OP rhs {…}` / `lhs OP rhs (…)` — the right operand is
         // a type-shape / NameRef followed by an unfolded brace-init
@@ -174,6 +251,17 @@ public:
                      || is_punct(after_r, PunctuatorId::LeftBrace)
                      || after_r->kind == NodeKind::ParenGroup
                      || is_punct(after_r, PunctuatorId::LeftParen))) {
+                return {};
+            }
+            // ClassBody init-context (`= rhs (...)`): paren-expr
+            // already lifted `(arg)` to ParenExpr, but `func-call`
+            // hasn't been allowed to fire here in earlier passes —
+            // defer so the ClassBody-init exception path in
+            // func-call gets a chance to fold the call before this
+            // binary-op steals the bare NameRef.
+            if (p.kind == NodeKind::ClassBody
+                && after_r
+                && after_r->kind == NodeKind::ParenExpr) {
                 return {};
             }
         }

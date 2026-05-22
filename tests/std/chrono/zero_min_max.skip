@@ -1,1 +1,6 @@
-CB-48 family — `std::chrono::seconds::zero()` static member doesn't resolve, same root cause as `.count()` lookup gap. See plan/std/compiler-blockers.md#cb-48.
+CB-48 family — `std::chrono::seconds::zero()` static-method call
+through a using-alias chain. CB-48 deeper-half fixes the constexpr
+fold and parser-side template-call disambiguation, but the static
+member-method dispatch via alias chain (`seconds = duration<...>`,
+then `seconds::zero` resolving to the static `zero()` method) still
+fails at lookup. Tracked alongside the residual half of CB-48.

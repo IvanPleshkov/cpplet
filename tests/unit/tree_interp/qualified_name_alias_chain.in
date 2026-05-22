@@ -1,0 +1,30 @@
+// CB-48 deeper half — `lower_type` for QualifiedName follows
+// using-alias / typedef chains through multi-step paths whose
+// components themselves resolve through aliases.
+//
+// Specifically the shape `using P = D::period;` where `D` is itself
+// a using-alias to `duration<int, ratio<3, 7>>` — the `D::period`
+// chain needs to peel `D` to its TemplateId target, then look up
+// `period` in that class's body (where it's another using-alias to
+// `ratio<3, 7>`), then expose ratio's `num` / `den` members through
+// `P::num` / `P::den`.
+
+template<int N, int D>
+class my_ratio {
+public:
+    static constexpr int num = N;
+    static constexpr int den = D;
+};
+
+template<class Rep, class Period>
+class my_duration {
+public:
+    using rep = Rep;
+    using period = Period;
+};
+
+int main() {
+    using D = my_duration<int, my_ratio<3, 7>>;
+    using P = typename D::period;
+    return P::num + P::den == 10 ? 0 : 1;
+}

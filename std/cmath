@@ -380,28 +380,48 @@ inline double round(double x) {
 }
 inline float round(float x) { return (float)round((double)x); }
 inline long double round(long double x) { return (long double)round((double)x); }
-long lround(float) { throw 0; }
-long lround(double) { throw 0; }
-long lround(long double) { throw 0; }
-long long llround(float) { throw 0; }
-long long llround(double) { throw 0; }
-long long llround(long double) { throw 0; }
-float nearbyint(float) { throw 0; }
-double nearbyint(double) { throw 0; }
-long double nearbyint(long double) { throw 0; }
-float rint(float) { throw 0; }
-double rint(double) { throw 0; }
-long double rint(long double) { throw 0; }
-long lrint(float) { throw 0; }
-long lrint(double) { throw 0; }
-long lrint(long double) { throw 0; }
-long long llrint(float) { throw 0; }
-long long llrint(double) { throw 0; }
-long long llrint(long double) { throw 0; }
+// `lround`/`llround` — round-half-away-from-zero, return integer.
+inline long lround(double x) {
+    return (long)(x >= 0 ? x + 0.5 : x - 0.5);
+}
+inline long lround(float x) { return lround((double)x); }
+inline long lround(long double x) { return lround((double)x); }
+inline long long llround(double x) {
+    return (long long)(x >= 0 ? x + 0.5 : x - 0.5);
+}
+inline long long llround(float x) { return llround((double)x); }
+inline long long llround(long double x) { return llround((double)x); }
+// `nearbyint`/`rint` — round to int using current rounding mode (default:
+// round-half-to-even). cpplet uses round-half-away-from-zero for simplicity.
+inline double nearbyint(double x) {
+    return (double)(long long)(x >= 0 ? x + 0.5 : x - 0.5);
+}
+inline float nearbyint(float x) { return (float)nearbyint((double)x); }
+inline long double nearbyint(long double x) { return (long double)nearbyint((double)x); }
+inline double rint(double x) { return nearbyint(x); }
+inline float rint(float x) { return (float)rint((double)x); }
+inline long double rint(long double x) { return (long double)rint((double)x); }
+inline long lrint(double x) { return lround(x); }
+inline long lrint(float x) { return lrint((double)x); }
+inline long lrint(long double x) { return lrint((double)x); }
+inline long long llrint(double x) { return llround(x); }
+inline long long llrint(float x) { return llrint((double)x); }
+inline long long llrint(long double x) { return llrint((double)x); }
 
-float frexp(float, int*) { throw 0; }
-double frexp(double, int*) { throw 0; }
-long double frexp(long double, int*) { throw 0; }
+// `frexp(x, *exp)`: produces (m, e) such that x = m * 2^e, |m| in [0.5, 1).
+// Halve/double until in [0.5, 1) while tracking the exponent. Doesn't
+// handle ±inf / NaN / subnormals (cpplet has no FP classification).
+inline double frexp(double x, int* exp) {
+    if (x == 0.0) { *exp = 0; return 0.0; }
+    int e = 0;
+    double a = x < 0 ? -x : x;
+    while (a >= 1.0) { a = a / 2.0; ++e; }
+    while (a < 0.5)  { a = a * 2.0; --e; }
+    *exp = e;
+    return x < 0 ? -a : a;
+}
+inline float frexp(float x, int* exp) { return (float)frexp((double)x, exp); }
+inline long double frexp(long double x, int* exp) { return (long double)frexp((double)x, exp); }
 // ldexp(x, n) = x * 2^n. Composed via the existing exp2 helper.
 inline double ldexp(double x, int n) { return x * exp2((double)n); }
 inline float ldexp(float x, int n) { return (float)ldexp((double)x, n); }

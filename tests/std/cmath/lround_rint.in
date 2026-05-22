@@ -1,0 +1,26 @@
+// `std::lround` / `llround` / `nearbyint` / `rint` / `lrint` / `llrint`.
+
+#include <cmath>
+
+int main() {
+    if (std::lround(2.4) != 2L) return 1;
+    if (std::lround(2.5) != 3L) return 2;
+    if (std::lround(2.6) != 3L) return 3;
+    if (std::lround(-2.4) != -2L) return 4;
+    if (std::lround(-2.5) != -3L) return 5;
+    if (std::lround(0.0) != 0L) return 6;
+
+    if (std::llround(1000000000.5) != 1000000001LL) return 7;
+    if (std::llround(-1000000000.5) != -1000000001LL) return 8;
+
+    if (std::nearbyint(2.5) != 3.0) return 9;
+    if (std::nearbyint(-2.5) != -3.0) return 10;
+    if (std::nearbyint(1.0) != 1.0) return 11;
+
+    if (std::rint(3.7) != 4.0) return 12;
+    if (std::rint(-3.7) != -4.0) return 13;
+
+    if (std::lrint(5.5) != 6L) return 14;
+    if (std::llrint(-7.5) != -8LL) return 15;
+    return 0;
+}

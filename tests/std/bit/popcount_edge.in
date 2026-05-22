@@ -1,0 +1,26 @@
+// `std::popcount` edges across many bit patterns.
+
+#include <bit>
+
+int main() {
+    if (std::popcount(0u) != 0) return 1;
+    if (std::popcount(1u) != 1) return 2;
+    if (std::popcount(3u) != 2) return 3;
+    if (std::popcount(7u) != 3) return 4;
+    if (std::popcount(15u) != 4) return 5;
+    if (std::popcount(255u) != 8) return 6;
+    if (std::popcount(0xAAAAu) != 8) return 7;   // 10101010 10101010
+    if (std::popcount(0x5555u) != 8) return 8;   // 01010101 01010101
+    if (std::popcount(0xFF00u) != 8) return 9;
+    if (std::popcount(0x12345678u) != 13) return 10;
+
+    // has_single_bit: only one bit set.
+    if (!std::has_single_bit(1u)) return 11;
+    if (!std::has_single_bit(2u)) return 12;
+    if (!std::has_single_bit(4u)) return 13;
+    if (!std::has_single_bit(1024u)) return 14;
+    if (std::has_single_bit(0u)) return 15;
+    if (std::has_single_bit(3u)) return 16;
+    if (std::has_single_bit(255u)) return 17;
+    return 0;
+}

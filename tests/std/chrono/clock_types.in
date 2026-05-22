@@ -1,0 +1,24 @@
+// `<chrono>` clock classes: type aliases and `is_steady` constants.
+
+#include <chrono>
+
+int main() {
+    // `is_steady` is a compile-time bool.
+    if (std::chrono::system_clock::is_steady != false) return 1;
+    if (std::chrono::steady_clock::is_steady != true) return 2;
+
+    // `rep` aliases.
+    std::chrono::system_clock::rep r = 100;
+    if (r != 100) return 3;
+
+    std::chrono::steady_clock::rep sr = -50;
+    if (sr != -50) return 4;
+
+    // `duration` aliases — system_clock::duration uses nano period.
+    std::chrono::system_clock::duration d(500);
+    if (d.count() != 500) return 5;
+
+    std::chrono::steady_clock::duration sd(1000);
+    if (sd.count() != 1000) return 6;
+    return 0;
+}

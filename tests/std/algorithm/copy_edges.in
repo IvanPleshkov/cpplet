@@ -1,0 +1,45 @@
+// `std::copy` / `copy_n` / `copy_if` edge cases.
+
+#include <algorithm>
+
+struct IsEven { bool operator()(int x) const { return x % 2 == 0; } };
+
+int main() {
+    // Empty source.
+    int* e = nullptr;
+    int dst[3] = {1, 2, 3};
+    int* end = std::copy(e, e, dst);
+    if (end != dst) return 1;
+    if (dst[0] != 1) return 2;  // unchanged
+
+    // Source and destination distinct.
+    int src[] = {10, 20, 30};
+    int d2[5] = {0, 0, 0, 0, 0};
+    int* e2 = std::copy(src, src + 3, d2);
+    if (e2 - d2 != 3) return 3;
+    if (d2[0] != 10 || d2[1] != 20 || d2[2] != 30) return 4;
+    // Beyond end-of-copy unchanged.
+    if (d2[3] != 0 || d2[4] != 0) return 5;
+
+    // copy_n.
+    int d3[5] = {0, 0, 0, 0, 0};
+    int* e3 = std::copy_n(src, 2, d3);
+    if (e3 - d3 != 2) return 6;
+    if (d3[0] != 10 || d3[1] != 20) return 7;
+    if (d3[2] != 0) return 8;
+
+    // copy_n with n=0 doesn't write.
+    int d4[3] = {7, 7, 7};
+    int* e4 = std::copy_n(src, 0, d4);
+    if (e4 != d4) return 9;
+    if (d4[0] != 7) return 10;
+
+    // copy_if.
+    int mixed[] = {1, 2, 3, 4, 5, 6};
+    int d5[6] = {0, 0, 0, 0, 0, 0};
+    IsEven even;
+    int* e5 = std::copy_if(mixed, mixed + 6, d5, even);
+    if (e5 - d5 != 3) return 11;
+    if (d5[0] != 2 || d5[1] != 4 || d5[2] != 6) return 12;
+    return 0;
+}

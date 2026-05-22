@@ -1,0 +1,31 @@
+// `std::is_sorted_until` returns the first position breaking sort order.
+
+#include <algorithm>
+
+int main() {
+    int sorted[] = {1, 2, 3, 4, 5};
+    if (std::is_sorted_until(sorted, sorted + 5) != sorted + 5) return 1;
+
+    int broken[] = {1, 2, 3, 2, 5};
+    int* p = std::is_sorted_until(broken, broken + 5);
+    if (p != broken + 3) return 2;
+    if (*p != 2) return 3;
+
+    // Empty range.
+    int* e = nullptr;
+    if (std::is_sorted_until(e, e) != e) return 4;
+
+    // Single element.
+    int one[] = {42};
+    if (std::is_sorted_until(one, one + 1) != one + 1) return 5;
+
+    // With comparator (descending).
+    int desc[] = {5, 4, 3, 2, 1};
+    auto gt = [](int a, int b) { return a > b; };
+    if (std::is_sorted_until(desc, desc + 5, gt) != desc + 5) return 6;
+
+    int dbreak[] = {5, 4, 6, 2, 1};
+    int* dp = std::is_sorted_until(dbreak, dbreak + 5, gt);
+    if (dp != dbreak + 2) return 7;
+    return 0;
+}

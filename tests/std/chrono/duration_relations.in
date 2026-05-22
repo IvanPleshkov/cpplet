@@ -1,0 +1,33 @@
+// `<chrono>` cross-checks between SI-prefixed durations.
+
+#include <chrono>
+
+int main() {
+    // milliseconds and microseconds use the standard ratio<>.
+    std::chrono::milliseconds ms(500);
+    std::chrono::microseconds us(500000);
+    // Same time, different rep — counts differ.
+    if (ms.count() != 500) return 1;
+    if (us.count() != 500000) return 2;
+
+    // Comparisons within same unit work.
+    std::chrono::milliseconds ms2(1000);
+    if (!(ms < ms2)) return 3;
+
+    // Difference within same unit.
+    std::chrono::milliseconds diff = ms2 - ms;
+    if (diff.count() != 500) return 4;
+
+    // nanoseconds basic.
+    std::chrono::nanoseconds ns(1);
+    if (ns.count() != 1) return 5;
+
+    // Negative durations.
+    std::chrono::seconds neg(-7);
+    if (neg.count() != -7) return 6;
+
+    // Zero-value duration via default-constructed.
+    std::chrono::seconds zero;
+    if (zero.count() != 0) return 7;
+    return 0;
+}

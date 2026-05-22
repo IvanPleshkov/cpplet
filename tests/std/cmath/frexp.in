@@ -1,0 +1,45 @@
+// `std::frexp(x, *exp)` produces (m, e) such that x = m * 2^e, |m| ∈ [0.5, 1).
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 1e-9;
+}
+
+int main() {
+    int e;
+
+    // 8 = 0.5 * 2^4.
+    double m1 = std::frexp(8.0, &e);
+    if (e != 4) return 1;
+    if (!approx(m1, 0.5)) return 2;
+
+    // 0.25 = 0.5 * 2^-1.
+    double m2 = std::frexp(0.25, &e);
+    if (e != -1) return 3;
+    if (!approx(m2, 0.5)) return 4;
+
+    // 1.5 = 0.75 * 2^1.
+    double m3 = std::frexp(1.5, &e);
+    if (e != 1) return 5;
+    if (!approx(m3, 0.75)) return 6;
+
+    // 0: (0, 0).
+    double m4 = std::frexp(0.0, &e);
+    if (e != 0) return 7;
+    if (m4 != 0.0) return 8;
+
+    // Negative: -8 = -0.5 * 2^4.
+    double m5 = std::frexp(-8.0, &e);
+    if (e != 4) return 9;
+    if (!approx(m5, -0.5)) return 10;
+
+    // Round-trip with ldexp.
+    int ee;
+    double frac = std::frexp(13.5, &ee);
+    double back = std::ldexp(frac, ee);
+    if (!approx(back, 13.5)) return 11;
+    return 0;
+}

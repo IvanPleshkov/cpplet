@@ -1,0 +1,14 @@
+// `std::predicate<F, Args...>` — basic nullary predicate.
+
+#include <concepts>
+
+struct AlwaysTrue { bool operator()() const { return true; } };
+struct AlwaysFalse { bool operator()() const { return false; } };
+
+template<class F, class... Args> constexpr bool pred() { return std::predicate<F, Args...>; }
+
+int main() {
+    if (!pred<AlwaysTrue>()) return 1;
+    if (!pred<AlwaysFalse>()) return 2;
+    return 0;
+}

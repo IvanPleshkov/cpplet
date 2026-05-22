@@ -46,8 +46,11 @@ public:
         constexpr T* operator->() const { return &n->value; }
         constexpr iterator& operator++() { n = n->next; return *this; }
         constexpr iterator operator++(int) { iterator t = *this; n = n->next; return t; }
-        constexpr bool operator==(const iterator& o) const { return n == o.n; }
-        constexpr bool operator!=(const iterator& o) const { return n != o.n; }
+        // Hidden friends: canonical libstdc++/libc++ pattern and the
+        // form that works under cpplet — member `operator==` on a
+        // templated nested-struct's pointer field hits CB-81.
+        friend constexpr bool operator==(const iterator& a, const iterator& b) { return a.n == b.n; }
+        friend constexpr bool operator!=(const iterator& a, const iterator& b) { return a.n != b.n; }
     };
     struct const_iterator {
         const __node* n;
@@ -63,8 +66,8 @@ public:
         constexpr const T* operator->() const { return &n->value; }
         constexpr const_iterator& operator++() { n = n->next; return *this; }
         constexpr const_iterator operator++(int) { const_iterator t = *this; n = n->next; return t; }
-        constexpr bool operator==(const const_iterator& o) const { return n == o.n; }
-        constexpr bool operator!=(const const_iterator& o) const { return n != o.n; }
+        friend constexpr bool operator==(const const_iterator& a, const const_iterator& b) { return a.n == b.n; }
+        friend constexpr bool operator!=(const const_iterator& a, const const_iterator& b) { return a.n != b.n; }
     };
 
     // https://en.cppreference.com/w/cpp/container/forward_list/forward_list
@@ -237,10 +240,6 @@ public:
 
 private:
     __node* head_;
-    // Sentinel storage so `before_begin()` can return an iterator
-    // whose `++it` advances to the real head. The shape is a node-
-    // size dummy; the `value` field is never read.
-    char head_anchor_[sizeof(__node)] = {};
 };
 
 template<class T, class Allocator>

@@ -1,0 +1,22 @@
+// `std::mismatch` with binary predicate.
+
+#include <algorithm>
+
+struct DiffAt2 { bool operator()(int a, int b) const { int d = a - b; return d == 0 || d == 2 || d == -2; } };
+
+int main() {
+    int a[] = {1, 3, 5, 7, 9};
+    int b[] = {1, 3, 5, 8, 9};
+    DiffAt2 p;
+    // All elements pass `p` except (7,8) — diff = -1.
+    auto r = std::mismatch(a, a + 5, b, p);
+    if (r.first - a != 3) return 1;
+    if (r.second - b != 3) return 2;
+
+    // Both match: returns end-of-shorter.
+    int c[] = {1, 3, 5};
+    int d[] = {1, 3, 5};
+    auto r2 = std::mismatch(c, c + 3, d, p);
+    if (r2.first != c + 3) return 3;
+    return 0;
+}

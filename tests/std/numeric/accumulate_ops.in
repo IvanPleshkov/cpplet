@@ -1,0 +1,32 @@
+// `std::accumulate` with custom binary op.
+
+#include <numeric>
+
+struct Add { int operator()(int a, int b) const { return a + b; } };
+struct Mul { int operator()(int a, int b) const { return a * b; } };
+struct Max { int operator()(int a, int b) const { return a > b ? a : b; } };
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    Add add;
+    Mul mul;
+    Max max_op;
+
+    // Sum starting from 0.
+    if (std::accumulate(arr, arr + 5, 0) != 15) return 1;
+
+    // Product starting from 1.
+    if (std::accumulate(arr, arr + 5, 1, mul) != 120) return 2;
+
+    // Sum with init = 100.
+    if (std::accumulate(arr, arr + 5, 100, add) != 115) return 3;
+
+    // Max with init seed = INT_MIN substitute.
+    if (std::accumulate(arr, arr + 5, -1, max_op) != 5) return 4;
+
+    // Empty range → returns init.
+    int* e = nullptr;
+    if (std::accumulate(e, e, 42) != 42) return 5;
+    if (std::accumulate(e, e, 999, mul) != 999) return 6;
+    return 0;
+}

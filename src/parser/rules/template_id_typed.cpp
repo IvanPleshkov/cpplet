@@ -154,7 +154,21 @@ public:
                 // operator (`+`/`-`/`*`/`/`/`%`/`==`/`!=`/`<`/`>`/`<=`/
                 // `>=`/`<<`/`>>`/`&`/`|`/`^`/`&&`/`||`/...) since the
                 // OperatorName carrier is shape-uniform.
-                || after->kind == NodeKind::OperatorName) {
+                || after->kind == NodeKind::OperatorName
+                // `Cls::tmpl<X>(arg)` — explicit-template-arg call
+                // through a QualifiedName head. The qualified name is
+                // a strong signal that LHS is a real named entity
+                // (function template), not an arbitrary variable
+                // that could legitimately participate in a
+                // `a < b > (c)` comparison chain. Restricting this
+                // to QualifiedName-headed forms keeps the genuinely-
+                // ambiguous `a<b>(c)` (NameRef head) on the
+                // `template-id-ambig` path. Required for
+                // `std::chrono::duration_cast<seconds>(d)` and
+                // similar. CB-48 follow-on.
+                || ((after->kind == NodeKind::ParenExpr
+                      || after->kind == NodeKind::ParenGroup)
+                     && nm->kind == NodeKind::QualifiedName)) {
                 unambig_trailing = true;
             } else if (after->kind == NodeKind::TokenPunct) {
                 switch (after->punct_id) {

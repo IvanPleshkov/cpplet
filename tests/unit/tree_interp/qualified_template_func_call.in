@@ -1,0 +1,17 @@
+// CB-48 follow-on — `Cls::tmpl_fn<T>(arg)` parses as a function-
+// template call (explicit template argument), not as a comparison
+// chain `Cls::tmpl_fn < T > (arg)`. Pre-fix the `>` followed by a
+// ParenExpr was greedily folded by `binary-op` into `BinaryOp >`,
+// the surrounding `<` then took its `Type > (arg)` rhs as a
+// BinaryOp, and the template-id never formed.
+
+namespace ns {
+template<class T>
+T identity(T x) { return x; }
+}  // namespace ns
+
+int main() {
+    int x = 42;
+    int r = ns::identity<int>(x);
+    return r == 42 ? 0 : 1;
+}

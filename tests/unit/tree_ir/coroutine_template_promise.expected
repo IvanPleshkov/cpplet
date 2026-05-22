@@ -42,7 +42,7 @@
     (Methods await_ready await_suspend await_resume ~suspend_always))
   (Class __CoroFrame_foo
     (Field state (Int 32 signed))
-    (Field promise ?)
+    (Field promise (Struct promise_type))
     (Methods ~__CoroFrame_foo))
   (Class integral_constant<bool, true>
     (Methods operator() ~integral_constant<bool, true>))
@@ -813,6 +813,12 @@
   (Function __foo_resume
     (Returns (Void))
     (Param __frame (Pointer (Struct __CoroFrame_foo)))
+    (Local __tmp_0 (Struct suspend_never))
+    (Local __tmp_1 (Struct suspend_never))
+    (Local __tmp_2 (Struct suspend_never))
+    (Local __tmp_3 (Struct suspend_never))
+    (Local __tmp_4 (Struct suspend_never))
+    (Local __tmp_5 (Struct suspend_never))
     (Body
       (Block
         (If
@@ -835,7 +841,15 @@
           (Goto __coro_resume_2))
         (If
           (UnaryOp LogicalNot
-            (Placeholder "member-call on non-class type" @27:1))
+            (Call await_ready
+              (UnaryOp AddrOf
+                (Materialize
+                  (Call initial_suspend
+                    (UnaryOp AddrOf
+                      (FieldAccess __CoroFrame_foo.promise
+                        (UnaryOp Deref
+                          (LValueToRValue
+                            (VarRef __frame))))))))))
           (Block
             (ExprStmt
               (Assign
@@ -845,15 +859,43 @@
                       (VarRef __frame))))
                 (IntConst 1)))
             (ExprStmt
-              (Placeholder "member-call on non-class type" @27:1))
-            (Return)))
+              (Call await_suspend
+                (UnaryOp AddrOf
+                  (Materialize
+                    (Call initial_suspend
+                      (UnaryOp AddrOf
+                        (FieldAccess __CoroFrame_foo.promise
+                          (UnaryOp Deref
+                            (LValueToRValue
+                              (VarRef __frame))))))))
+                (LValueToRValue
+                  (VarRef __frame))))
+            (Return)
+            (Cleanup
+              (ExprStmt
+                (Call ~suspend_never
+                  (UnaryOp AddrOf
+                    (VarRef __tmp_1)))))))
         (Label __coro_resume_1
           (Block))
         (ExprStmt
-          (Placeholder "member-call on non-class type" @27:1))
+          (Call await_resume
+            (UnaryOp AddrOf
+              (Materialize
+                (Call initial_suspend
+                  (UnaryOp AddrOf
+                    (FieldAccess __CoroFrame_foo.promise
+                      (UnaryOp Deref
+                        (LValueToRValue
+                          (VarRef __frame))))))))))
         (Block
           (ExprStmt
-            (Placeholder "member-call on non-class type" @27:19))
+            (Call return_void
+              (UnaryOp AddrOf
+                (FieldAccess __CoroFrame_foo.promise
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame)))))))
           (Goto __coro_final))
         (Label __coro_final
           (Block))
@@ -867,7 +909,15 @@
               (IntConst 1))))
         (If
           (UnaryOp LogicalNot
-            (Placeholder "member-call on non-class type" @27:1))
+            (Call await_ready
+              (UnaryOp AddrOf
+                (Materialize
+                  (Call final_suspend
+                    (UnaryOp AddrOf
+                      (FieldAccess __CoroFrame_foo.promise
+                        (UnaryOp Deref
+                          (LValueToRValue
+                            (VarRef __frame))))))))))
           (Block
             (ExprStmt
               (Assign
@@ -877,12 +927,52 @@
                       (VarRef __frame))))
                 (IntConst 2)))
             (ExprStmt
-              (Placeholder "member-call on non-class type" @27:1))
-            (Return)))
+              (Call await_suspend
+                (UnaryOp AddrOf
+                  (Materialize
+                    (Call final_suspend
+                      (UnaryOp AddrOf
+                        (FieldAccess __CoroFrame_foo.promise
+                          (UnaryOp Deref
+                            (LValueToRValue
+                              (VarRef __frame))))))))
+                (LValueToRValue
+                  (VarRef __frame))))
+            (Return)
+            (Cleanup
+              (ExprStmt
+                (Call ~suspend_never
+                  (UnaryOp AddrOf
+                    (VarRef __tmp_4)))))))
         (Label __coro_resume_2
           (Block))
         (ExprStmt
-          (Placeholder "member-call on non-class type" @27:1)))))
+          (Call await_resume
+            (UnaryOp AddrOf
+              (Materialize
+                (Call final_suspend
+                  (UnaryOp AddrOf
+                    (FieldAccess __CoroFrame_foo.promise
+                      (UnaryOp Deref
+                        (LValueToRValue
+                          (VarRef __frame))))))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~suspend_never
+              (UnaryOp AddrOf
+                (VarRef __tmp_5))))
+          (ExprStmt
+            (Call ~suspend_never
+              (UnaryOp AddrOf
+                (VarRef __tmp_3))))
+          (ExprStmt
+            (Call ~suspend_never
+              (UnaryOp AddrOf
+                (VarRef __tmp_2))))
+          (ExprStmt
+            (Call ~suspend_never
+              (UnaryOp AddrOf
+                (VarRef __tmp_0))))))))
   (Function foo
     (Returns (Struct task<int>))
     (Local __frame (Pointer (Struct __CoroFrame_foo)))
@@ -903,7 +993,12 @@
             (LValueToRValue
               (VarRef __frame))))
         (VarDecl __ret
-          (Placeholder "member-call on non-class type" @27:1))
+          (Call get_return_object
+            (UnaryOp AddrOf
+              (FieldAccess __CoroFrame_foo.promise
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))))
         (ExprStmt
           (Call __cpplet_coro_resume
             (LValueToRValue
@@ -1203,7 +1298,13 @@
     (Returns (Void))
     (Param this (Pointer (Struct __CoroFrame_foo)))
     (Body
-      (Block)))
+      (Block
+        (ExprStmt
+          (Call ~promise_type
+            (UnaryOp AddrOf
+              (FieldAccess __CoroFrame_foo.promise
+                (UnaryOp Deref
+                  (VarRef this)))))))))
   (Function integral_constant<bool, true>::~integral_constant<bool, true>
     (Returns (Void))
     (Param this (Pointer (Struct integral_constant<bool, true>)))

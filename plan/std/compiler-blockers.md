@@ -75,6 +75,11 @@ code until the upstream compiler session lifts the limitation.
 | [CB-57](#cb-57--unsigned-shift-overflow-not-truncated-to-ts-bit-width) | ✅ ~~`0x10u << 28` for `unsigned int` yields `0x1_0000_0000` instead of `0`~~ — landed (tree-interp `BitShl` now masks to LHS bit-width when the LHS slot type is unsigned; var-decl and call slots pin the declared type so the mask sees the right width; integer-literal suffixes `u`/`l`/`ll` now thread from lexer through AST through deduce / IR so `0x80000000u` round-trips as `unsigned int` and `std::rotl(0x80000000u, 1)` deduces `T = unsigned int`) | medium |
 | [CB-58](#cb-58--static-const-member-defined-out-of-class-doesnt-resolve) | ✅ ~~`struct X { static const X less; }; inline constexpr X X::less{-1};` — qualified `X::less` access fails ("member-access on non-class type" / "qualified-name: unresolved"). The out-of-class `inline constexpr` definition doesn't bind to the in-class declaration. Blocks `<compare>::strong_ordering::less` / `weak_ordering::less` / `partial_ordering::less` etc. — every 3-way-ordering category constant~~ — landed. Out-of-line `Type Cls::name{...}` now parses into a `VarDecl` (var-decl / init-list / expr-stmt rule extensions for QualifiedName declarators), `register_var_decl` re-points the in-class Declaration at the out-of-line VarDecl so the initializer is reachable, `lookup()` prefers the body-bearing class scope over the forward, and IR `collect_globals_inner` + `resolve_class_decl` follow the same forward-vs-body preference | high |
 | [CB-59](#cb-59--assign-from-static_castt-yields-zero) | ✅ ~~`a = static_cast<int&&>(b);` leaves `a == 0` instead of `a == 7`~~ — landed (tree-interp `Assign` and `VarDecl` now deref a Reference-typed rvalue payload when the destination slot isn't itself a reference; pre-fix the `bind_ref → AddrOf` IR shape was carrying a `Value*` payload that got copied verbatim into the primitive slot). `std::swap<T>` for primitives works | high |
+| [CB-75](#cb-75--nested-struct-returned-from-template-class-method-loses-struct-ness) | ✅ ~~Nested struct returned by value from a class-template's method loses its struct identity at the call site (`auto n = o.make(&x); n.ptr` fails)~~ — landed. `injected.primary_class_scope` now walks past TemplateParams so the substitute()-time pin drop matches the primary's nested Decl, and `infer_type(CallExpr)` delegates to MemberAccess for the receiver-class return-type chase. Unblocks `forward_list::iterator` and family | high |
+| [CB-77](#cb-77--built-in--for-primitive-operands) | ✅ Built-in `a <=> b` on primitives lowers to a Ternary chain producing int `-1` / `0` / `1` — landed | medium |
+| [CB-78](#cb-78--__builtin_bit_castto-from) | ✅ `__builtin_bit_cast(To, from)` for IEEE-754 ↔ integer pairs via intrinsics fold + IR Convert with bit-cast marker + tree-interp `memcpy`-style copy — landed | medium |
+| [CB-79](#cb-79--rationn-d-num--den-dont-normalise-via-gcd) | ✅ ~~`ratio<2, 4>::num != 1` because std/ratio didn't normalise~~ — landed. Parser fix enables `static constexpr T v = call(N, D) + lit;` inside ClassBody (func-call now fires in init context; binary-op recognises ParenExpr defer); `std/ratio` updated to compute num/den via `std::__ratio_gcd`. `ratio<2,4> == ratio<1,2>` now true | medium |
+| [CB-80](#cb-80--explicit-template-arg-function-call-clstmpltargx-parsed-as-comparison-chain) | ✅ ~~`Cls::tmpl<X>(arg)` parsed as `(Cls::tmpl < X) > (arg)` comparison chain~~ — landed (parser-side; binary-op defers `>` followed by ParenExpr when a matching `<` after a QualifiedName/NameRef is found; template-id-typed accepts ParenExpr trailing for QualifiedName heads). `duration_cast<T>(d)` parses; deeper trait-member fold still gated as the CB-48 follow-on | medium |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -2884,6 +2889,67 @@ false). With the body fix, primitive `Eq` on full struct values
 returns true (via `to_int(ValueList) == 0` on both operands), so
 the test surfaces the latent operator-resolution gap.
 
+### CB-48 deeper-half — trait constexpr fold + multi-step QualifiedName chains
+
+**Status: ✅ landed (partial — full chrono `duration_cast` end-to-end still gated).**
+
+Two converging fixes in [`src/ir/lower.cpp`](../../src/ir/lower.cpp):
+
+1. **Recursive integral constexpr evaluator** (`eval_int_constexpr`).
+   `fold_constexpr_init` previously only handled literals /
+   unary-of-literals / cast-of-literals. Reading `R::v` for any
+   `static constexpr T v = (cond) ? -A : A * fn(B);` shape inside a
+   class template (e.g. `ratio<N,D>::num`'s gcd-normalisation
+   formula) failed with "qualified-name expression: unsupported
+   decl kind". The new recursive evaluator handles BinaryOp,
+   TernaryExpr, ParenExpr, UnaryOp, IntegerLit / BoolLit,
+   NameRef-to-param (call-frame bindings), CallExpr-to-constexpr-
+   function (substitutes args by name, recurses into the function's
+   `return EXPR;` body), NameRef / QualifiedName to another
+   constexpr Variable (recurses on its init), and CastExpr /
+   NamedCast (peel + return inner value). Depth-capped at 64 to
+   bound runaway constexpr recursion.
+
+2. **Manual chain walk in `lower_type`** for `QualifiedName`s whose
+   head is itself a using-alias (or a TemplateId / QualifiedName).
+   The existing flat `walk_chain` lookup can't traverse using-alias
+   bodies, so chains like `std::chrono::milliseconds::period::num`
+   (where `milliseconds` is a using-alias to a duration TemplateId
+   and `period` is another using-alias inside that duration) needed
+   per-component manual walking: at each step, `find_direct` the
+   name in the accumulated class / namespace scope; if the picked
+   Declaration is a using-alias or typedef, recursively `lower_type`
+   the alias target to land on the next class scope. The walk fires
+   only when the head is compound (`TemplateId` / `QualifiedName`)
+   or when the head NameRef's `resolved_decl` points to a using-
+   alias — single-step `n::size_type` shapes continue through the
+   regular alias chase.
+
+Tests pinned:
+- [`tests/unit/tree_interp/trait_member_constexpr_eval.in`](../../tests/unit/tree_interp/trait_member_constexpr_eval.in)
+  exercises `my_ratio<N,D>::num` reads with the gcd normalisation
+  formula across positive, negative-numerator, negative-denominator,
+  and default-D cases.
+- [`tests/unit/tree_interp/qualified_name_alias_chain.in`](../../tests/unit/tree_interp/qualified_name_alias_chain.in)
+  exercises `using D = duration<…>; using P = D::period; P::num`
+  through the multi-step alias chain.
+
+**Residual gap (chrono tests still skipped):**
+
+`tests/std/chrono/duration_cast.in` and `zero_min_max.in` still
+fail. The trace points at the substituted `duration_cast` body's
+`Period::num * ToPeriod::den` line: the QN-leaf NameRef `num`
+inside `ratio<1, 1>::num` gets ordinary-resolved to the surrounding
+local var `long long num = ...` declared on the same line (the
+local is in scope when the QN-leaf walk fires, even though the
+local is being declared by the very statement that contains the
+reference). The straightforward "make QN children > 0 defining"
+fix regressed `alias_value_init` and `cstdint` (single-step
+`n::size_type` callee shapes depend on the leaf being
+ordinary-resolved). The proper fix needs leaf-vs-QN resolution
+that suppresses the local-shadow lookup only when the QN-level
+walk has a valid candidate. Filed as the residual half of CB-48.
+
 
 ## CB-49 — `std::span` array-conversion ctor template doesn't deduce
 
@@ -3937,6 +4003,41 @@ remains gated on this follow-on.
 
 ## CB-75 — Nested struct returned from template-class method loses struct-ness
 
+**Status: ✅ landed.** Two converging fixes:
+
+1. [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp):
+   `injected.primary_class_scope` now walks past the TemplateParams
+   wrapper to land on the actual class body scope before being
+   handed to `substitute()`. Without this, the
+   `inside_primary_class` check in `substitute.cpp`'s CB-75 drop
+   never matched (the primary's `nested` Declaration's
+   `owning_scope` is the class body, not the TemplateParams
+   wrapper), so the resolved-decl pin on the substituted return
+   type stayed pointed at the primary's nested class instead of
+   getting dropped for mark_dependent_names to re-resolve at the
+   instance's scope.
+
+2. [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp):
+   `infer_type` for `CallExpr` whose callee is a `MemberAccess`
+   (i.e. `o.make(args)`) now delegates to `infer_type` on the
+   `MemberAccess` itself, which knows how to walk the receiver
+   class's scope. The MemberAccess case extended to also recognise
+   `FuncDef` / `FuncDecl` Declarations and return the function's
+   declared return type. Without this, `auto n = o.make(...)`
+   went unresolved through `resolve_auto`'s `infer_type` call (no
+   MemberAccess-callee branch existed for CallExpr), leaving the
+   var's auto type unbound and field access on `n` failing
+   downstream as "member-access on non-class type".
+
+Test pinned:
+[`tests/unit/tree_interp/nested_struct_returned_from_template_method.in`](../../tests/unit/tree_interp/nested_struct_returned_from_template_method.in)
+exercises the exact CB-75 repro shape.
+
+**Unblocked:** `std::forward_list` partial use — the iterator's
+nested struct identity is now preserved through `fl.begin()` /
+`fl.end()`. The remaining `forward_list/basic.in` failure is a
+separate iterator-arithmetic gap (see the test's `.skip` file).
+
 ```cpp
 template<class T>
 struct outer {
@@ -3952,18 +4053,9 @@ int main() {
     int x = 42;
     outer<int> o;
     auto n = o.make(&x);
-    return n.ptr == nullptr ? 1 : 0;   // ❌ "member-access on non-class type"
+    return n.ptr == nullptr ? 1 : 0;   // ✅ now returns 0
 }
 ```
-
-A `nested`-typed value returned by an outer-template method
-loses its struct identity at the call site. `n.ptr` field access
-errors with "member-access on non-class type". Same shape with
-`nested` defined outside the template works.
-
-Blocks: `forward_list::iterator`, `list::iterator`, any
-container that defines its iterator type as a nested struct inside
-the template — the canonical libstdc++/libc++ pattern.
 
 ## CB-76 — `*it = v` deref-then-assign doesn't dispatch op= chain
 
@@ -4023,4 +4115,186 @@ Unblocks: `std::back_inserter` / `std::front_inserter` /
 `std::insert_iterator` end-to-end use through `*it = v`. The
 matching `std::copy(src, src+n, std::back_inserter(v))` shape
 now propagates each element through the inserter's `operator=`.
+
+## CB-77 — Built-in `<=>` for primitive operands
+
+**Status: ✅ landed.**
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp)
+
+C++ spec models `a <=> b` on primitives as returning
+`std::strong_ordering` / `partial_ordering`. cpplet doesn't model
+those ordering classes inside the IR; instead `lower_binary_op`
+detects `PunctuatorId::Spaceship` on arithmetic / pointer operands
+and emits a Ternary chain that yields an int `-1` / `0` / `1`:
+
+```
+(a < b) ? -1 : ((a > b) ? 1 : 0)
+```
+
+Downstream consumers that compare the result against `0`
+(`r < 0`, `r == 0`, `r > 0`) read the right sign, which matches
+the contract of `strong_ordering` / `partial_ordering`
+comparisons in idiomatic use. Class-typed `<=>` operands continue
+to take the overloaded-operator path.
+
+Implementation reads each operand twice (e.g. once for the
+`<` test, once for the `>` test) via a recursive `mk_clone`
+helper that deep-copies the IR sub-tree — avoids re-running
+side effects.
+
+Test pinned:
+[`tests/unit/tree_interp/spaceship_int_builtin.in`](../../tests/unit/tree_interp/spaceship_int_builtin.in).
+
+## CB-78 — `__builtin_bit_cast(To, from)`
+
+**Status: ✅ landed.** Three converging fixes:
+
+1. [`src/semantics/intrinsics.cpp`](../../src/semantics/intrinsics.cpp):
+   `try_fold_intrinsic_call` recognises `__builtin_bit_cast` and
+   folds it to a `NamedCast` AST node with `int_value == 1` as a
+   bit-cast marker, carrying the destination type and source
+   expression as the two children.
+
+2. [`src/ir/lower.cpp`](../../src/ir/lower.cpp): `lower_named_cast`
+   propagates the bit-cast marker by emitting an `IrKind::Convert`
+   with the marker preserved.
+
+3. [`src/backends/tree_interp/tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp):
+   the Convert evaluator detects the marker and performs a
+   `std::memcpy`-style bit-preserving copy for the IEEE-754 ↔
+   integer pairs (`float` ↔ `int` at 32 bits, `double` ↔
+   `int64` at 64 bits); other shapes fall through to value-
+   preserving Convert.
+
+Test pinned:
+[`tests/unit/tree_interp/builtin_bit_cast.in`](../../tests/unit/tree_interp/builtin_bit_cast.in).
+
+## CB-79 — `ratio<N, D>::num` / `::den` don't normalise via gcd
+
+**Status: ✅ landed (compiler-side parser fix + std/ratio update).**
+
+Per `[ratio.ratio]/4`, `std::ratio<N, D>::num` and `::den` are
+reduced to lowest terms (sign carried on num). Pre-fix cpplet's
+`std/ratio` stored them verbatim because the canonical
+gcd-normalising init wouldn't parse: the class-body var-decl
+shape `static constexpr T v = call(N, D) + lit;` failed at the
+parser layer.
+
+Two converging fixes:
+
+1. [`src/parser/rules/func_call.cpp`](../../src/parser/rules/func_call.cpp):
+   `func-call` is gated to `is_sequence_kind(p.kind)` parents to
+   avoid mis-folding ctor declarations as calls inside ClassBody.
+   Added an exception: when the parent is ClassBody AND walking
+   back through prior siblings finds a `=` punct before any
+   statement-boundary token (`;` / `{` / `}` / `,`), we're in a
+   var-decl init position where calls are unambiguous. Let
+   `func-call` fire to fold `f(args)` into a CallExpr.
+
+2. [`src/parser/rules/binary_op.cpp`](../../src/parser/rules/binary_op.cpp):
+   extended the existing `Type {…} / (…)` defer to also recognise
+   ParenExpr (when `paren-expr` already lifted `(arg)` into
+   ParenExpr before the call could fold). Without the extension,
+   `binary-op` claimed `Type` as the rhs of a `Name + Type`
+   BinaryOp, leaving the trailing ParenExpr stranded.
+
+With the parser unblocked, `std/ratio` now defines a free
+`std::__ratio_gcd(intmax_t, intmax_t)` constexpr helper and
+computes `num` / `den` using sign + abs + gcd, matching the
+standard.
+
+Tests pinned:
+- [`tests/unit/tree_interp/class_body_init_with_call_and_binop.in`](../../tests/unit/tree_interp/class_body_init_with_call_and_binop.in)
+  exercises `static constexpr T v = call(N, D) + lit;` in a class
+  template; `R::v` reads the correct value at the consumer.
+- `tests/std/ratio/comparison.in` (skip file removed) now passes:
+  `ratio<1,2> == ratio<2,4>` returns true.
+
+## CB-80 — Explicit-template-arg function call `Cls::tmpl<X>(arg)` parsed as comparison chain
+
+**Status: ✅ landed (parser fix).** Same family as CB-44.
+
+`std::chrono::duration_cast<std::chrono::milliseconds>(one_sec)`
+was parsed as
+`(std::chrono::duration_cast < std::chrono::milliseconds) > (one_sec)`
+because:
+- The CB-44 defer for `<` only fires when a `,` is seen between
+  `<` and `>` at depth 0 (multi-arg template). For single-arg
+  template calls (`<X>`) there's no `,` to signal "this is a
+  template-arg list".
+- `template-id-typed`'s unambig-trailing check didn't recognise
+  ParenExpr after `>` as a strong template-call signal.
+
+Two converging fixes:
+
+1. [`src/parser/rules/binary_op.cpp`](../../src/parser/rules/binary_op.cpp):
+   defer `>` followed by ParenExpr / ParenGroup when walking back
+   through siblings finds a matching `<` whose preceding slot is a
+   NameRef / QualifiedName / TemplateId. Also added a forward-
+   walk for `<` to defer when the chain closes cleanly at `>`
+   followed by a ParenExpr.
+
+2. [`src/parser/rules/template_id_typed.cpp`](../../src/parser/rules/template_id_typed.cpp):
+   accept ParenExpr / ParenGroup after `>` as an unambig-trailing
+   context, but only when the LHS is a QualifiedName (qualified
+   names are a strong signal of a real named entity, not an
+   arbitrary variable that could participate in `a < b > (c)`
+   comparison). The bare-NameRef case stays on the
+   `template-id-ambig` path.
+
+Test pinned:
+[`tests/unit/tree_interp/qualified_template_func_call.in`](../../tests/unit/tree_interp/qualified_template_func_call.in)
+— `ns::identity<int>(x)` resolves to the template function.
+
+**Partial unblock:** `std::chrono::duration_cast<T>(d)` now parses
+and reaches function instantiation. The deeper half — evaluating
+`ratio<N, D>::num` inside a substituted body — still gates on
+adding a richer constexpr fold for class member traits whose
+inits include `std::__ratio_gcd(...)` and ternaries. Tracked as
+the deeper half of CB-48.
+
+## CB-81 — Field compare inside `operator==` returns wrong result
+
+```cpp
+template<class T>
+struct outer {
+    struct node { T value; node* next; };
+    node* head_;
+    struct iter {
+        node* n;
+        iter() : n(nullptr) {}
+        iter(node* p) : n(p) {}
+        bool operator==(const iter& o) const { return n == o.n; }
+    };
+    outer() : head_(nullptr) {}
+    void push(const T& v) {
+        node* p = new node;
+        p->value = v; p->next = head_;
+        head_ = p;
+    }
+    iter begin() { return iter(head_); }
+    iter end()   { return iter(nullptr); }
+};
+
+int main() {
+    outer<int> l; l.push(5);
+    auto b = l.begin();      // b.n == head node (non-null)
+    auto e = l.end();        // e.n == nullptr
+    return (b == e) ? 1 : 0;  // ❌ returns 1
+}
+```
+
+The same body in a **named** member function (`bool eq(const iter& o)
+const { return n == o.n; }`) returns the right answer. Inside
+`operator==`, the body sees `n == o.n` (and `n != o.n`, and even
+`if (n != o.n) return false;`) as if both sides were equal regardless
+of actual pointer values. Probably the `this` slot / `o` slot is
+being snapshot incorrectly when the operator== dispatch path
+sets up the call.
+
+Blocks: `forward_list::iterator::operator==`, and likely the iterator
+contract of any other linked container (`list`, `map::iterator`).
+Same shape via named methods works — but range-for and STL
+algorithms use `it != end()` directly.
+
 

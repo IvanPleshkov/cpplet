@@ -1,0 +1,22 @@
+// `std::nth_element(first, nth, last)`: after the call, `*nth` holds
+// the value that would be at that position if the range were fully
+// sorted. cpplet's impl actually sorts the whole range.
+
+#include <algorithm>
+
+int main() {
+    int arr[] = {5, 1, 9, 3, 7, 2, 8, 4, 6};
+    std::nth_element(arr, arr + 4, arr + 9);
+    // After: arr[4] should be 5 (median). Elements before <= 5, after >= 5.
+    if (arr[4] != 5) return 1;
+    for (int i = 0; i < 4; ++i) if (arr[i] > 5) return 2;
+    for (int i = 5; i < 9; ++i) if (arr[i] < 5) return 3;
+
+    // With comparator (descending).
+    int b[] = {5, 1, 9, 3, 7, 2, 8, 4, 6};
+    auto gt = [](int a, int b) { return a > b; };
+    std::nth_element(b, b + 0, b + 9, gt);
+    // arr[0] is the largest = 9.
+    if (b[0] != 9) return 4;
+    return 0;
+}

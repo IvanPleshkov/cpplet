@@ -1,0 +1,34 @@
+// `operator<=>` on built-in integers / pointers returns
+// `std::strong_ordering`; on floating-point returns `std::partial_ordering`.
+
+#include <compare>
+
+int main() {
+    // Integer comparison returns strong_ordering.
+    auto a = 1 <=> 2;
+    if (!(a < 0)) return 1;
+    if (a == 0) return 2;
+    if (a > 0) return 3;
+
+    auto b = 5 <=> 5;
+    if (b < 0) return 4;
+    if (!(b == 0)) return 5;
+    if (b > 0) return 6;
+
+    auto c = 10 <=> 3;
+    if (c < 0) return 7;
+    if (c == 0) return 8;
+    if (!(c > 0)) return 9;
+
+    // Floating-point.
+    auto d = 1.5 <=> 2.5;
+    if (!(d < 0)) return 10;
+
+    auto e = 3.14 <=> 3.14;
+    if (!(e == 0)) return 11;
+
+    // Char.
+    auto f = 'a' <=> 'b';
+    if (!(f < 0)) return 12;
+    return 0;
+}

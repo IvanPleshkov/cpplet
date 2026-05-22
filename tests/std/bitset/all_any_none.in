@@ -1,0 +1,40 @@
+// `std::bitset<N>::all() / any() / none()` checks.
+
+#include <bitset>
+
+int main() {
+    std::bitset<8> all_set;
+    all_set.set();
+    if (!all_set.all()) return 1;
+    if (!all_set.any()) return 2;
+    if (all_set.none()) return 3;
+    if (all_set.count() != 8) return 4;
+
+    std::bitset<8> empty;
+    if (empty.all()) return 5;
+    if (empty.any()) return 6;
+    if (!empty.none()) return 7;
+    if (empty.count() != 0) return 8;
+
+    std::bitset<8> some(0x0F);
+    if (some.all()) return 9;
+    if (!some.any()) return 10;
+    if (some.none()) return 11;
+    if (some.count() != 4) return 12;
+
+    // After flipping all bits.
+    std::bitset<8> flipped(0x0F);
+    flipped.flip();
+    if (flipped.to_ullong() != 0xF0) return 13;
+    if (flipped.count() != 4) return 14;
+
+    // Set individual bit.
+    std::bitset<8> b;
+    b.set(3);
+    if (!b.test(3)) return 15;
+    if (b.test(2)) return 16;
+    if (b.count() != 1) return 17;
+    b.reset(3);
+    if (b.any()) return 18;
+    return 0;
+}

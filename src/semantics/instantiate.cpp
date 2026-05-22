@@ -1471,6 +1471,24 @@ Instance* materialize_one(const Node& template_decl,
                 injected.decls[primary] = synth.get();
                 if (Scope* class_scope =
                         st.scope_for(primary->ast_node)) {
+                    // `scope_for(primary->ast_node)` can return the
+                    // TemplateParams wrapper interposed between the
+                    // outer scope and the class body. The substitute
+                    // walk compares an inner Decl's `owning_scope`
+                    // against this value to decide whether to drop a
+                    // primary-class-scope pin (CB-75 — nested types
+                    // inside `outer<T>`). Drill through TemplateParams
+                    // to land on the actual class body scope, so the
+                    // primary's `nested` Decl (owning_scope == class
+                    // body) matches.
+                    if (class_scope->kind != ScopeKind::Class) {
+                        for (Scope* c : class_scope->children) {
+                            if (c && c->kind == ScopeKind::Class) {
+                                class_scope = c;
+                                break;
+                            }
+                        }
+                    }
                     injected.primary_class_scope = class_scope;
                 }
                 // The class scope also holds Function-kind Declarations

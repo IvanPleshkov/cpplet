@@ -23,7 +23,51 @@ public:
         // this, after `binary-op` folds `(a) + (b)` into a BinaryOp,
         // func-call sees `[ParenExpr, ParenExpr]` inside the BinaryOp
         // and incorrectly produces a call.
-        if (!is_sequence_kind(p.kind)) return {};
+        // Exception: ClassBody is not a sequence kind (declarators
+        // there share the `Name(params)` silhouette with calls), but
+        // in an in-class-init context — a static / member var-decl
+        // init slot following `=` — the call shape is unambiguous.
+        // Allow func-call to fire when the immediately-preceding
+        // sibling is the `=` punct token. Without this, complex
+        // class-body inits like `static constexpr T v = f(N) + 1;`
+        // never fold their CallExpr (the bare NameRef survives, and
+        // the trailing `(...)` is misclassified as a stray
+        // ParenExpr / ParenGroup), blocking `<ratio>`-style gcd-
+        // based static normalization.
+        if (!is_sequence_kind(p.kind)) {
+            // Exception: ClassBody is not a sequence kind (declarators
+            // there share the `Name(params)` silhouette with calls), but
+            // in an in-class-init context — a static / member var-decl
+            // init slot — calls are unambiguous. Detect the context by
+            // walking back through prior siblings looking for a `=`
+            // punct token (the init separator). Stop on `;`, `{`, `}`,
+            // or any AlreadyClaimed declaration kind that would
+            // terminate the previous decl. Without this, complex
+            // class-body inits like
+            // `static constexpr T v = f(N) + 1;` /
+            // `static constexpr T v = N + f(N);` never fold their
+            // CallExpr (the bare NameRef survives, and the trailing
+            // `(...)` is misclassified as a stray ParenExpr / ctor
+            // declarator), blocking `<ratio>`-style gcd-based static
+            // normalization.
+            bool in_class_init = false;
+            if (p.kind == NodeKind::ClassBody) {
+                for (std::size_t k = i; k > 0; --k) {
+                    const Node* prev = peek(p, k, -1);
+                    if (!prev) continue;
+                    if (is_punct(prev, PunctuatorId::Assign)) {
+                        in_class_init = true; break;
+                    }
+                    if (is_punct(prev, PunctuatorId::Semicolon)
+                        || is_punct(prev, PunctuatorId::LeftBrace)
+                        || is_punct(prev, PunctuatorId::RightBrace)
+                        || is_punct(prev, PunctuatorId::Comma)) {
+                        break;
+                    }
+                }
+            }
+            if (!in_class_init) return {};
+        }
         const Node* callee = peek(p, i);
         const Node* tail = peek(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};

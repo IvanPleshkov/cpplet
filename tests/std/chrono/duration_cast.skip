@@ -1,1 +1,15 @@
-CB-48 — `duration_cast<seconds>(d)` reports "qualified-name expression: unsupported decl kind" — likely the same family as the `s.count()` method lookup gap. See plan/std/compiler-blockers.md#cb-48.
+CB-48 follow-on — major progress: parser disambiguates the
+`Cls::tmpl<X>(arg)` shape (CB-80), the constexpr-fold (CB-48
+deeper-half) now evaluates trait initializers like `ratio<N,D>::num`
+with their gcd-normalisation formula, and `lower_type` has a manual
+chain walk that follows compound `QualifiedName` heads (alias-of-
+alias-of-templateid chains land on the right class). What's still
+missing: lookup of `ToPeriod::den` inside the substituted
+`duration_cast` body finds the wrong leaf Declaration (a local var
+shadowing via ordinary lookup on the QN leaf NameRef inside the
+substituted function body). The deeper fix needs the
+mark_dependent_names walker to suppress ordinary lookup on QN
+children > 0 without regressing simpler one-step cases (the
+straightforward "make QN leaves defining" attempt regressed
+`alias_value_init` and `cstdint`). Tracked as the residual half of
+CB-48.

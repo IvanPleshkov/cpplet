@@ -1,1 +1,1 @@
-CB-75 — Nested struct inside a class template (e.g. `forward_list::iterator`) loses its struct-ness after being returned by value from a containing class's method. Subsequent `.ptr = head_` field-access reports "member-access on non-class type".
+CB-81 — `operator==` body on the nested iterator returns wrong result for pointer-field compare (named `eq()` works). CB-75 (nested struct return) is fixed; ctor binding works; the remaining gap is operator== dispatch corrupting the field-access snapshot. See plan/std/compiler-blockers.md#cb-81.

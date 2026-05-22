@@ -1,0 +1,28 @@
+// `std::reduce` is like `accumulate` but without the strict left-fold ordering.
+
+#include <numeric>
+
+struct Mul { int operator()(int a, int b) const { return a * b; } };
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+
+    // Default: sum starting from value_type().
+    int r1 = std::reduce(arr, arr + 5);
+    if (r1 != 15) return 1;
+
+    // With explicit init.
+    int r2 = std::reduce(arr, arr + 5, 10);
+    if (r2 != 25) return 2;
+
+    // With binary op (product).
+    Mul mul;
+    int r3 = std::reduce(arr, arr + 5, 1, mul);
+    if (r3 != 120) return 3;
+
+    // Empty.
+    int* e = nullptr;
+    if (std::reduce(e, e, 99) != 99) return 4;
+    if (std::reduce(e, e, 99, mul) != 99) return 5;
+    return 0;
+}

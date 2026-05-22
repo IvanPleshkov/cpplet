@@ -1,0 +1,22 @@
+// CB-75 — nested struct returned by value from a class-template's
+// method retains its struct identity at the call site so subsequent
+// field access works. Pre-fix the deduced-type `nested` NameRef
+// pinned to the primary template's nested Declaration (not the
+// instance's), and `auto n = ...` left `n`'s type unresolved.
+
+template<class T>
+struct outer {
+    struct nested {
+        T* ptr;
+        nested() : ptr(nullptr) {}
+        nested(T* p) : ptr(p) {}
+    };
+    nested make(T* p) { return nested(p); }
+};
+
+int main() {
+    int x = 42;
+    outer<int> o;
+    auto n = o.make(&x);
+    return n.ptr == nullptr ? 1 : 0;
+}

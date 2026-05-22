@@ -1,0 +1,43 @@
+// `std::find` / `find_if` / `find_if_not` edge cases.
+
+#include <algorithm>
+
+struct IsPositive { bool operator()(int x) const { return x > 0; } };
+struct IsZero { bool operator()(int x) const { return x == 0; } };
+
+int main() {
+    // Empty range.
+    int* e = nullptr;
+    if (std::find(e, e, 5) != e) return 1;
+
+    // Single element match.
+    int one[] = {5};
+    if (std::find(one, one + 1, 5) != one) return 2;
+    if (std::find(one, one + 1, 6) != one + 1) return 3;
+
+    // First / last position.
+    int arr[] = {1, 2, 3, 4, 5};
+    if (std::find(arr, arr + 5, 1) != arr) return 4;
+    if (std::find(arr, arr + 5, 5) != arr + 4) return 5;
+    if (std::find(arr, arr + 5, 99) != arr + 5) return 6;
+
+    // Duplicates — find first.
+    int dup[] = {1, 2, 3, 2, 1};
+    if (std::find(dup, dup + 5, 2) != dup + 1) return 7;
+
+    // find_if.
+    int mix[] = {-3, -2, -1, 0, 1, 2};
+    IsPositive pos;
+    int* p = std::find_if(mix, mix + 6, pos);
+    if (p != mix + 4) return 8;
+
+    // find_if_not.
+    IsZero zero;
+    int* p2 = std::find_if_not(mix, mix + 6, zero);
+    if (p2 != mix) return 9;  // first non-zero is at index 0
+
+    int allzero[] = {0, 0, 0};
+    int* p3 = std::find_if_not(allzero, allzero + 3, zero);
+    if (p3 != allzero + 3) return 10;
+    return 0;
+}

@@ -405,6 +405,22 @@ NodePtr infer_type(const Node& expr,
                     return ret;
                 }
             }
+            // MemberAccess-callee `o.method(args)`: the call's value
+            // type is the method's return type. Delegate to the
+            // MemberAccess branch which knows how to walk the receiver
+            // class's scope and pull the FuncDef's return-type AST.
+            // Required for `auto n = o.make(&x);` where `make` lives
+            // inside a class-template instance — without this, the
+            // CallExpr falls through every other branch and returns
+            // null, leaving `n`'s `auto` unresolved. CB-75.
+            if (expr.kind == NodeKind::CallExpr
+                && expr.children.size() >= 1
+                && expr.children[0]
+                && expr.children[0]->kind == NodeKind::MemberAccess) {
+                if (NodePtr ret = infer_type(*expr.children[0], st, scope)) {
+                    return ret;
+                }
+            }
             // Brace-init / functional-cast prvalue: `CallExpr(Type,
             // InitList | ArgList)` where the callee is a type-shape
             // node. The expression's type IS that type — return a
@@ -849,6 +865,23 @@ NodePtr infer_type(const Node& expr,
                     || d->ast_node->kind == NodeKind::ParamDecl) {
                     fd = d;
                     break;
+                }
+            }
+            // Member method (FuncDef / FuncDecl) — return type lives at
+            // children[0]. Required for `o.make` where `make` is a
+            // method of a class template instance and the method's
+            // NameRef has no `resolved_decl` set (no phase-1 pin); the
+            // unqualified-method-call path above won't fire, leaving the
+            // FuncDef-shaped Declaration to surface here. CB-75.
+            if (!fd) {
+                for (const Declaration* d : *hit) {
+                    if (!d || !d->ast_node) continue;
+                    if (d->ast_node->kind == NodeKind::FuncDef
+                        || d->ast_node->kind == NodeKind::FuncDecl) {
+                        if (!d->ast_node->children.empty()) {
+                            return deep_copy(*d->ast_node->children[0]);
+                        }
+                    }
                 }
             }
             if (!fd) fd = hit->front();

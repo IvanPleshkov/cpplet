@@ -1540,6 +1540,40 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     const std::string_view name = callee.text;
     if (name.size() < 4 || name.substr(0, 2) != "__") return nullptr;
 
+    // `__builtin_bit_cast(Type, expr)` — bit-preserving
+    // reinterpretation. The parser folds this as
+    // `CallExpr(NameRef __builtin_bit_cast, ArgList(Type, expr))`.
+    // We rewrite to a `NamedCast`-shaped node carrying the target
+    // type and the operand, then mark its IR Convert with
+    // `int_value == 1` so the interpreter does a bit-pattern copy
+    // rather than a value-preserving conversion. Built into the
+    // intrinsic-fold pass so `std::bit_cast` (whose body just
+    // delegates here) gets the same routing once the std-side
+    // body is wired.
+    auto is_type_shape = [](NodeKind k) {
+        return k == NodeKind::BuiltinType
+            || k == NodeKind::NameRef
+            || k == NodeKind::QualifiedName
+            || k == NodeKind::TemplateId
+            || k == NodeKind::PointerType
+            || k == NodeKind::ReferenceType
+            || k == NodeKind::QualifiedType
+            || k == NodeKind::ArrayType;
+    };
+    if (name == "__builtin_bit_cast" && args.children.size() == 2
+        && args.children[0] && args.children[1]
+        && is_type_shape(args.children[0]->kind)) {
+        auto cast = std::make_unique<Node>();
+        cast->kind = NodeKind::NamedCast;
+        cast->keyword_id = KeywordId::ReinterpretCast;
+        cast->start_loc = call.start_loc;
+        cast->end_loc = call.end_loc;
+        cast->int_value = 1;  // bit_cast marker; threaded through
+                              // to IR Convert in lower_named_cast.
+        cast->children.push_back(deep_copy(*args.children[0]));
+        cast->children.push_back(deep_copy(*args.children[1]));
+        return cast;
+    }
     // `__builtin_addressof(x)` — bypass any user-defined `operator&`.
     // We rewrite the call to `UnaryOp(AddrOf, deep_copy(x))`; the
     // regular lowering path then emits an IR address-of. cpplet's

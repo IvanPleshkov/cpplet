@@ -1,0 +1,22 @@
+// `__builtin_bit_cast<To>(from)` reinterprets the source's bit pattern
+// as the destination type without value conversion. Lowered as a
+// NamedCast with the `int_value == 1` marker; the interp runs a
+// memcpy-style copy when the IEEE-754 ↔ integer pair matches the
+// declared bit width.
+
+int main() {
+    // float → int (32-bit). 1.0f is 0x3F800000.
+    float f = 1.0f;
+    int   i = __builtin_bit_cast(int, f);
+    if (i != 0x3F800000) return 1;
+
+    // int → float round-trip.
+    float g = __builtin_bit_cast(float, i);
+    if (!(g > 0.999f && g < 1.001f)) return 2;
+
+    // 0.0f bit-casts to 0.
+    float z = 0.0f;
+    if (__builtin_bit_cast(int, z) != 0) return 3;
+
+    return 0;
+}

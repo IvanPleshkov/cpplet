@@ -7,13 +7,23 @@
 
 namespace std {
 
+constexpr intmax_t __ratio_gcd_impl(intmax_t a, intmax_t b) {
+    return b == 0 ? a : __ratio_gcd_impl(b, a % b);
+}
+constexpr intmax_t __ratio_gcd(intmax_t a, intmax_t b) {
+    return __ratio_gcd_impl(a < 0 ? -a : a, b < 0 ? -b : b);
+}
+
 // https://en.cppreference.com/w/cpp/numeric/ratio/ratio
+// Per [ratio.ratio]/4, `num` and `den` are reduced to lowest terms with the
+// sign carried on the numerator, so `ratio<2,4>::num == 1`, `::den == 2`.
 template<intmax_t N, intmax_t D = 1>
 class ratio {
 public:
-    static constexpr intmax_t num = N;
-    static constexpr intmax_t den = D;
-    using type = ratio<N, D>;
+    static constexpr intmax_t num = (N < 0 ? -N : N) * (D < 0 ? -1 : 1)
+        * (N < 0 ? -1 : 1) / std::__ratio_gcd(N, D);
+    static constexpr intmax_t den = (D < 0 ? -D : D) / std::__ratio_gcd(N, D);
+    using type = ratio<num, den>;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/ratio/ratio_add

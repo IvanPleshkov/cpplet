@@ -1,0 +1,26 @@
+// `std::adjacent_find` with binary predicate.
+
+#include <algorithm>
+
+struct DivBy { bool operator()(int a, int b) const { return b != 0 && a % b == 0; } };
+struct Equal { bool operator()(int a, int b) const { return a == b; } };
+
+int main() {
+    int arr[] = {3, 7, 14, 5, 25, 6};
+    DivBy by;
+    int* p = std::adjacent_find(arr, arr + 6, by);
+    // 14 / 7 == 2, but predicate is a%b==0 so we look for adjacent pair where second divides first.
+    // Pairs: (3,7) no, (7,14) 7%14=7 no, (14,5) 14%5=4 no, (5,25) 5%25=5 no, (25,6) 25%6=1 no.
+    // None match.
+    if (p != arr + 6) return 1;
+
+    int eq_arr[] = {1, 2, 2, 3};
+    Equal eq;
+    int* q = std::adjacent_find(eq_arr, eq_arr + 4, eq);
+    if (q != eq_arr + 1) return 2;
+
+    // Empty range.
+    int* e = nullptr;
+    if (std::adjacent_find(e, e, eq) != e) return 3;
+    return 0;
+}

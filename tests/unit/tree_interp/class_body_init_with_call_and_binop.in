@@ -1,0 +1,33 @@
+// CB-48 follow-on / ratio_equal normalization unblocked the parser
+// gap where `static constexpr T v = call(N) + lit;` inside a
+// class-template body fails to fold: `func-call` didn't fire in
+// ClassBody (declarator context, `Name(params)` looks like a ctor)
+// and `binary-op` didn't defer when the rhs NameRef was followed by
+// an already-ParenExpr-folded `(arg)`. The fix lets `func-call` fire
+// in ClassBody when in an init slot (after `=` and before `;`), and
+// extends binary-op's defer to recognise ParenExpr.
+//
+// The shape exercises `static constexpr T v = my_fn(N, D) + LIT;`
+// inside a class template, then reads `R::v` from outside.
+
+constexpr long long my_gcd(long long a, long long b) {
+    return b == 0 ? a : my_gcd(b, a % b);
+}
+
+template<long long N, long long D>
+class with_gcd {
+public:
+    static constexpr long long v = my_gcd(N, D) + 100;
+};
+
+int main() {
+    using R = with_gcd<12, 8>;       // gcd(12, 8) = 4, +100 = 104
+    long long x = R::v;
+    if (x != 104) return 1;
+
+    // Also exercise the `N op call(D)` shape (binary-op LHS is the
+    // template arg, RHS is the call — both sides exercised).
+    using R2 = with_gcd<6, 9>;       // gcd(6, 9) = 3, +100 = 103
+    if (R2::v != 103) return 2;
+    return 0;
+}

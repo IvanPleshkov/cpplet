@@ -1,0 +1,51 @@
+// CB-48 deeper half — `static constexpr T name = EXPR;` inside a
+// class template, where EXPR mixes BinaryOps, TernaryExprs, and
+// CallExprs into other constexpr functions, evaluates at fold time
+// when accessed via `Cls<...>::name` from outside.
+//
+// Before the fix, `fold_constexpr_init` only handled literals /
+// unary-of-literals / cast-of-literals. Reading `R::v` for any
+// `static constexpr T v = (cond) ? -A : A * fn(B);` shape inside a
+// class template failed with "qualified-name expression: unsupported
+// decl kind". The recursive integral evaluator added by CB-48
+// deeper-half handles BinaryOp, TernaryExpr, ParenExpr, UnaryOp,
+// IntegerLit / BoolLit, NameRef-to-param, CallExpr-to-constexpr-
+// function, NameRef / QualifiedName to another constexpr Variable,
+// and CastExpr / NamedCast (peel + return inner value).
+
+constexpr long long my_abs(long long x) { return x < 0 ? -x : x; }
+constexpr long long my_sign(long long x) { return x < 0 ? -1 : 1; }
+constexpr long long my_gcd_impl(long long a, long long b) {
+    return b == 0 ? a : my_gcd_impl(b, a % b);
+}
+constexpr long long my_gcd(long long a, long long b) {
+    return my_gcd_impl(my_abs(a), my_abs(b));
+}
+
+template<long long N, long long D = 1>
+class my_ratio {
+public:
+    static constexpr long long num = my_sign(N) * my_sign(D)
+        * my_abs(N) / my_gcd(N, D);
+    static constexpr long long den = my_abs(D) / my_gcd(N, D);
+};
+
+int main() {
+    using R1 = my_ratio<2, 4>;       // gcd = 2, num = 1, den = 2
+    if (R1::num != 1) return 1;
+    if (R1::den != 2) return 2;
+
+    using R2 = my_ratio<-6, 9>;      // gcd = 3, num = -2, den = 3
+    if (R2::num != -2) return 3;
+    if (R2::den != 3) return 4;
+
+    using R3 = my_ratio<6, -9>;      // gcd = 3, num = -2, den = 3
+    if (R3::num != -2) return 5;
+    if (R3::den != 3) return 6;
+
+    using R4 = my_ratio<7>;          // default D = 1; num = 7, den = 1
+    if (R4::num != 7) return 7;
+    if (R4::den != 1) return 8;
+
+    return 0;
+}

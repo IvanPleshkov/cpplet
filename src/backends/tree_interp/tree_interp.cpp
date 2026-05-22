@@ -1127,6 +1127,60 @@ Value Interpreter::rvalue(const IrNode& n) {
             // than the int64 storage type). Pointer / struct
             // conversions stay value-preserving and don't reach here.
             if (n.children.empty()) fail(n, "Convert missing operand");
+            // `__builtin_bit_cast` shape: `int_value == 1` flags
+            // a bit-preserving reinterpretation rather than the
+            // value-preserving Convert default. For float↔int of
+            // matching width the host's IEEE-754 layout is used:
+            // copy the 32 / 64 bit pattern across through a union.
+            // Mixed-width and pointer / struct cases land in the
+            // standard Convert path below (legal `bit_cast` on
+            // those would require a more general byte-level model).
+            if (n.int_value == 1 && n.type) {
+                Value v = rvalue(*n.children[0]);
+                Value out;
+                out.type = n.type;
+                const TypePtr src_t = v.type;
+                if (n.type->kind == TypeKind::Int
+                    && src_t && src_t->kind == TypeKind::Float) {
+                    if (auto* d = std::get_if<double>(&v.payload)) {
+                        if (src_t->float_.bits == 32) {
+                            float f = static_cast<float>(*d);
+                            std::uint32_t bits = 0;
+                            std::memcpy(&bits, &f, sizeof(bits));
+                            out.payload =
+                                static_cast<std::int64_t>(bits);
+                        } else {
+                            double dd = *d;
+                            std::uint64_t bits = 0;
+                            std::memcpy(&bits, &dd, sizeof(bits));
+                            out.payload =
+                                static_cast<std::int64_t>(bits);
+                        }
+                        return out;
+                    }
+                } else if (n.type->kind == TypeKind::Float
+                    && src_t && src_t->kind == TypeKind::Int) {
+                    if (auto* i = std::get_if<std::int64_t>(&v.payload)) {
+                        if (n.type->float_.bits == 32) {
+                            std::uint32_t bits =
+                                static_cast<std::uint32_t>(*i);
+                            float f = 0;
+                            std::memcpy(&f, &bits, sizeof(bits));
+                            out.payload = static_cast<double>(f);
+                        } else {
+                            std::uint64_t bits =
+                                static_cast<std::uint64_t>(*i);
+                            double d = 0;
+                            std::memcpy(&d, &bits, sizeof(bits));
+                            out.payload = d;
+                        }
+                        return out;
+                    }
+                }
+                // Fall through to value-preserving path on
+                // unhandled shape — at least returns a sensible
+                // value rather than crashing.
+            }
             Value v = rvalue(*n.children[0]);
             Value out;
             out.type = n.type;

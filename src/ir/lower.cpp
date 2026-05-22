@@ -13,7 +13,9 @@
 #include "semantics/symbol_table.h"
 
 #include <cstdint>
+#include <functional>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -2468,6 +2470,224 @@ private:
                     while (chase < 4
                            && (cur->kind == NodeKind::NameRef
                                 || cur->kind == NodeKind::QualifiedName)) {
+                        // QualifiedName cur (`A::B::…`) — manual chain
+                        // walk that follows using-alias / typedef
+                        // targets at each step. The plain `walk_chain`
+                        // lookup can't traverse using-alias bodies,
+                        // so chains like
+                        // `std::chrono::milliseconds::period::num`
+                        // (where `milliseconds` is a using-alias to a
+                        // duration TemplateId and `period` is itself a
+                        // using-alias) need this manual walk to land
+                        // on the underlying class instance. Each
+                        // component: ordinary find_direct; if it's a
+                        // using-alias / typedef, recursively
+                        // `lower_type` the target to land on the
+                        // class scope. CB-48 deeper half.
+                        //
+                        // Multi-step QualifiedName chains whose head
+                        // is a using-alias to a TemplateId or whose
+                        // head is itself a TemplateId / QualifiedName.
+                        // For single-step `n::size_type` paths the
+                        // existing flat-path lookup below handles
+                        // them; we only fire the manual walk when
+                        // the flat path can't (alias-of-alias chains
+                        // and TemplateId-headed QNs).
+                        bool need_manual_walk = false;
+                        if (cur->kind == NodeKind::QualifiedName
+                            && cur->children.size() >= 2
+                            && cur->children[0]) {
+                            if (cur->children[0]->kind != NodeKind::NameRef) {
+                                need_manual_walk = true;
+                            } else if (cur->children[0]->resolved_decl
+                                        && cur->children[0]->resolved_decl
+                                                ->ast_node) {
+                                const NodeKind hk =
+                                    cur->children[0]->resolved_decl
+                                        ->ast_node->kind;
+                                if (hk == NodeKind::UsingAliasDecl
+                                    || hk == NodeKind::TypedefDecl) {
+                                    need_manual_walk = true;
+                                }
+                            }
+                        }
+                        if (need_manual_walk) {
+                            // Bootstrap: when children[0] is a complex
+                            // head shape (TemplateId / QualifiedName),
+                            // recurse via lower_type to get its class
+                            // scope; otherwise start from the current
+                            // scope chain for the first NameRef walk.
+                            const Scope* step_scope = nullptr;
+                            std::size_t walk_start = 0;
+                            if (cur->children[0]
+                                && cur->children[0]->kind
+                                        != NodeKind::NameRef) {
+                                TypePtr h = lower_type(*cur->children[0]);
+                                if (h && h->kind == TypeKind::Struct
+                                    && h->class_def
+                                    && h->class_def->ast_back) {
+                                    step_scope = st_.scope_for(
+                                        h->class_def->ast_back);
+                                    if (step_scope
+                                        && step_scope->kind != ScopeKind::Class) {
+                                        for (const Scope* c
+                                                : step_scope->children) {
+                                            if (c && c->kind == ScopeKind::Class) {
+                                                step_scope = c; break;
+                                            }
+                                        }
+                                    }
+                                    walk_start = 1;
+                                    // Single-component QualifiedName
+                                    // (children = [<head>, leaf]): the
+                                    // head is the class we wanted; the
+                                    // remaining loop iter looks up the
+                                    // leaf in that class scope.
+                                } else {
+                                    break;
+                                }
+                            } else {
+                                step_scope = current_scope_
+                                    ? current_scope_ : &st_.root();
+                            }
+                            bool ok = true;
+                            for (std::size_t i = walk_start;
+                                 ok && i < cur->children.size(); ++i) {
+                                if (!cur->children[i]
+                                    || cur->children[i]->kind
+                                            != NodeKind::NameRef) {
+                                    ok = false; break;
+                                }
+                                const std::string_view nm =
+                                    cur->children[i]->text;
+                                // For the first component, walk the
+                                // scope chain upward to find any
+                                // enclosing match (covers locals,
+                                // params, then namespaces). For
+                                // subsequent components stay in the
+                                // accumulated step_scope.
+                                const std::vector<Declaration*>* hit = nullptr;
+                                // When walk_start == 0 and i == 0,
+                                // we're looking up the first component
+                                // by ordinary lookup (scope-chain walk
+                                // upward). For subsequent components
+                                // (or when walk_start > 0), stay in
+                                // the accumulated step_scope.
+                                if (i == 0 && walk_start == 0) {
+                                    for (const Scope* s = step_scope;
+                                         s; s = s->parent) {
+                                        if (auto* h = s->find_direct(nm)) {
+                                            if (!h->empty()) {
+                                                hit = h; break;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    hit = step_scope->find_direct(nm);
+                                }
+                                if (!hit || hit->empty()) {
+                                    ok = false; break;
+                                }
+                                const Declaration* picked = nullptr;
+                                for (const Declaration* dd : *hit) {
+                                    if (!dd || !dd->ast_node) continue;
+                                    const NodeKind pak = dd->ast_node->kind;
+                                    if (pak == NodeKind::UsingAliasDecl
+                                        || pak == NodeKind::TypedefDecl
+                                        || pak == NodeKind::ClassDecl
+                                        || dd->kind == DeclKind::Namespace) {
+                                        picked = dd;
+                                        break;
+                                    }
+                                }
+                                if (!picked) { ok = false; break; }
+                                const Node& ad = *picked->ast_node;
+                                const NodeKind ak = ad.kind;
+                                // Final component AND yields a Type
+                                // — fall through, the surrounding
+                                // chase loop deals with returning the
+                                // Struct.
+                                const bool is_last =
+                                    (i == cur->children.size() - 1);
+                                if (ad.kind == NodeKind::ClassDecl) {
+                                    if (picked->introduced_scope) {
+                                        const Scope* cs =
+                                            picked->introduced_scope;
+                                        if (cs->kind != ScopeKind::Class) {
+                                            for (const Scope* c :
+                                                    cs->children) {
+                                                if (c && c->kind
+                                                        == ScopeKind::Class) {
+                                                    cs = c; break;
+                                                }
+                                            }
+                                        }
+                                        step_scope = cs;
+                                    } else {
+                                        ok = false; break;
+                                    }
+                                    if (is_last) {
+                                        // resolve_class_decl below
+                                        // will pick up via the
+                                        // class_ast_to_ir_ map.
+                                        const Declaration* d2 = picked;
+                                        if (!d2 || !d2->ast_node) {
+                                            ok = false; break;
+                                        }
+                                        auto it2 = class_ast_to_ir_.find(
+                                            d2->ast_node);
+                                        if (it2 != class_ast_to_ir_.end()) {
+                                            return a.struct_of(it2->second);
+                                        }
+                                        ok = false; break;
+                                    }
+                                } else if (picked->kind == DeclKind::Namespace) {
+                                    if (picked->introduced_scope) {
+                                        step_scope = picked->introduced_scope;
+                                    } else {
+                                        ok = false; break;
+                                    }
+                                } else if (ak == NodeKind::UsingAliasDecl
+                                            || ak == NodeKind::TypedefDecl) {
+                                    const Node* alias_tgt = nullptr;
+                                    if (ak == NodeKind::UsingAliasDecl
+                                        && ad.children.size() >= 2) {
+                                        alias_tgt = ad.children[1].get();
+                                    } else if (ak == NodeKind::TypedefDecl
+                                                && ad.children.size() >= 2) {
+                                        alias_tgt = ad.children[0].get();
+                                    }
+                                    if (!alias_tgt) { ok = false; break; }
+                                    TypePtr alias_t = lower_type(*alias_tgt);
+                                    if (!alias_t
+                                        || alias_t->kind != TypeKind::Struct
+                                        || !alias_t->class_def
+                                        || !alias_t->class_def->ast_back) {
+                                        // Non-class alias target —
+                                        // give up the chain walk for
+                                        // this branch. (Future:
+                                        // primitive-typed aliases at
+                                        // the leaf could return the
+                                        // alias_t directly.)
+                                        ok = false; break;
+                                    }
+                                    if (is_last) return alias_t;
+                                    step_scope = st_.scope_for(
+                                        alias_t->class_def->ast_back);
+                                    if (!step_scope) {
+                                        ok = false; break;
+                                    }
+                                } else {
+                                    ok = false; break;
+                                }
+                            }
+                            // Walk didn't return — fall through to the
+                            // outer chase loop's remaining logic /
+                            // resolve_class_decl. Break out of the
+                            // chase loop since we've fully consumed
+                            // `cur` here.
+                            break;
+                        }
                         std::vector<std::string_view> path;
                         bool path_ok = true;
                         if (cur->kind == NodeKind::NameRef) {
@@ -5888,6 +6108,21 @@ private:
                 IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
                 if (!inner) return placeholder(n, "cast: operand didn't lower");
                 if (!target_type) return inner;
+                // `__builtin_bit_cast`-routed shape carries
+                // `n.int_value == 1` (set in intrinsics.cpp's fold).
+                // Always emit a Convert with the same marker so the
+                // tree-interp eval does bit-pattern reinterpretation
+                // rather than value-preserving conversion. The
+                // standard `bit_cast` rule (same sizeof on both sides)
+                // is enforced at sema time by the user — here we just
+                // thread the marker through.
+                if (n.int_value == 1) {
+                    auto cv = make_node(IrKind::Convert, n);
+                    cv->type = target_type;
+                    cv->int_value = 1;
+                    cv->children.push_back(std::move(inner));
+                    return cv;
+                }
                 const bool target_is_fp =
                     target_type->kind == TypeKind::Float;
                 const bool target_is_int =
@@ -6666,6 +6901,254 @@ private:
         }
     }
 
+    // Recursive AST constexpr evaluator for integral expressions.
+    // Used by `fold_constexpr_init` to evaluate trait-style class
+    // member initializers like `ratio<N, D>::num` whose substituted
+    // bodies mix BinaryOps, TernaryExprs, and calls into other
+    // constexpr functions (`std::__ratio_gcd(...)`). Returns the
+    // computed value, or `std::nullopt` if the expression doesn't
+    // reduce — caller falls back to other folds / placeholders.
+    //
+    // `vars` carries parameter bindings during function-call
+    // recursion (param name → bound int value).
+    // `active_calls` guards against runaway constexpr recursion;
+    // depth-capped at 64 to bound any pathological case.
+    std::optional<std::int64_t> eval_int_constexpr(
+        const Node& expr,
+        std::unordered_map<std::string_view, std::int64_t>& vars,
+        std::unordered_set<const Node*>& active_calls,
+        int depth = 0) {
+        if (depth > 64) return std::nullopt;
+        switch (expr.kind) {
+            case NodeKind::IntegerLit:
+                return static_cast<std::int64_t>(expr.int_value);
+            case NodeKind::BoolLit:
+                return expr.keyword_id == KeywordId::True
+                    ? std::int64_t{1} : std::int64_t{0};
+            case NodeKind::ParenExpr:
+                if (expr.children.empty() || !expr.children[0]) {
+                    return std::nullopt;
+                }
+                return eval_int_constexpr(*expr.children[0], vars,
+                                            active_calls, depth + 1);
+            case NodeKind::UnaryOp: {
+                if (expr.children.empty() || !expr.children[0]) {
+                    return std::nullopt;
+                }
+                auto inner = eval_int_constexpr(*expr.children[0], vars,
+                                                  active_calls, depth + 1);
+                if (!inner) return std::nullopt;
+                switch (expr.punct_id) {
+                    case PunctuatorId::Minus:        return -*inner;
+                    case PunctuatorId::Plus:         return *inner;
+                    case PunctuatorId::Tilde:        return ~*inner;
+                    case PunctuatorId::LogicalNot:
+                        return *inner == 0
+                            ? std::int64_t{1} : std::int64_t{0};
+                    default: return std::nullopt;
+                }
+            }
+            case NodeKind::BinaryOp: {
+                if (expr.children.size() != 2 || !expr.children[0]
+                    || !expr.children[1]) return std::nullopt;
+                // Short-circuit for `&&` / `||`: don't evaluate RHS
+                // unless LHS doesn't decide the result.
+                if (expr.punct_id == PunctuatorId::LogicalAnd
+                    || expr.punct_id == PunctuatorId::LogicalOr) {
+                    auto lhs = eval_int_constexpr(*expr.children[0], vars,
+                                                    active_calls, depth + 1);
+                    if (!lhs) return std::nullopt;
+                    const bool lb = (*lhs != 0);
+                    if (expr.punct_id == PunctuatorId::LogicalAnd) {
+                        if (!lb) return std::int64_t{0};
+                    } else {
+                        if (lb)  return std::int64_t{1};
+                    }
+                    auto rhs = eval_int_constexpr(*expr.children[1], vars,
+                                                    active_calls, depth + 1);
+                    if (!rhs) return std::nullopt;
+                    return (*rhs != 0) ? std::int64_t{1} : std::int64_t{0};
+                }
+                auto lhs = eval_int_constexpr(*expr.children[0], vars,
+                                                active_calls, depth + 1);
+                if (!lhs) return std::nullopt;
+                auto rhs = eval_int_constexpr(*expr.children[1], vars,
+                                                active_calls, depth + 1);
+                if (!rhs) return std::nullopt;
+                switch (expr.punct_id) {
+                    case PunctuatorId::Plus:         return *lhs + *rhs;
+                    case PunctuatorId::Minus:        return *lhs - *rhs;
+                    case PunctuatorId::Star:         return *lhs * *rhs;
+                    case PunctuatorId::Slash:
+                        if (*rhs == 0) return std::nullopt;
+                        return *lhs / *rhs;
+                    case PunctuatorId::Percent:
+                        if (*rhs == 0) return std::nullopt;
+                        return *lhs % *rhs;
+                    case PunctuatorId::Less:
+                        return (*lhs <  *rhs) ? 1 : 0;
+                    case PunctuatorId::Greater:
+                        return (*lhs >  *rhs) ? 1 : 0;
+                    case PunctuatorId::LessEqual:
+                        return (*lhs <= *rhs) ? 1 : 0;
+                    case PunctuatorId::GreaterEqual:
+                        return (*lhs >= *rhs) ? 1 : 0;
+                    case PunctuatorId::Equal:
+                        return (*lhs == *rhs) ? 1 : 0;
+                    case PunctuatorId::NotEqual:
+                        return (*lhs != *rhs) ? 1 : 0;
+                    case PunctuatorId::Amp:          return *lhs & *rhs;
+                    case PunctuatorId::Pipe:         return *lhs | *rhs;
+                    case PunctuatorId::Caret:        return *lhs ^ *rhs;
+                    case PunctuatorId::LeftShift:    return *lhs << *rhs;
+                    case PunctuatorId::RightShift:   return *lhs >> *rhs;
+                    default: return std::nullopt;
+                }
+            }
+            case NodeKind::TernaryExpr: {
+                if (expr.children.size() != 3) return std::nullopt;
+                auto cond = eval_int_constexpr(*expr.children[0], vars,
+                                                 active_calls, depth + 1);
+                if (!cond) return std::nullopt;
+                const Node& branch = *cond
+                    ? *expr.children[1] : *expr.children[2];
+                return eval_int_constexpr(branch, vars, active_calls,
+                                            depth + 1);
+            }
+            case NodeKind::CastExpr:
+            case NodeKind::NamedCast:
+                // Narrowing-aware integral cast support is overkill
+                // for trait initializers; just peel the cast and
+                // return the inner value.
+                if (expr.children.size() < 2 || !expr.children[1]) {
+                    return std::nullopt;
+                }
+                return eval_int_constexpr(*expr.children[1], vars,
+                                            active_calls, depth + 1);
+            case NodeKind::NameRef: {
+                // Local param binding first (from a call recursion's
+                // frame): direct text match.
+                if (auto it = vars.find(expr.text); it != vars.end()) {
+                    return it->second;
+                }
+                // Bound to a constexpr Variable (e.g. another class-
+                // scope static const, or a free constexpr global)?
+                // Recurse on its init.
+                if (expr.resolved_decl
+                    && expr.resolved_decl->kind == DeclKind::Variable
+                    && expr.resolved_decl->is_constexpr
+                    && expr.resolved_decl->ast_node) {
+                    const Node& vd = *expr.resolved_decl->ast_node;
+                    if (vd.kind == NodeKind::VarDecl
+                        && vd.children.size() >= 3
+                        && vd.children[2]) {
+                        // Fresh `vars` map for the nested init —
+                        // class-scope statics aren't function params.
+                        std::unordered_map<std::string_view, std::int64_t>
+                            fresh;
+                        return eval_int_constexpr(*vd.children[2], fresh,
+                                                    active_calls,
+                                                    depth + 1);
+                    }
+                }
+                return std::nullopt;
+            }
+            case NodeKind::QualifiedName: {
+                // `Cls<args>::name` / `ns::name` to a constexpr static
+                // var. Use the leaf's `resolved_decl` (set during
+                // name-resolution) to find the underlying Variable
+                // Declaration, then recurse on its init.
+                if (expr.children.empty()) return std::nullopt;
+                const Node& leaf = *expr.children.back();
+                const Declaration* d = leaf.resolved_decl
+                    ? leaf.resolved_decl : expr.resolved_decl;
+                if (!d || d->kind != DeclKind::Variable
+                    || !d->is_constexpr || !d->ast_node) {
+                    return std::nullopt;
+                }
+                const Node& vd = *d->ast_node;
+                if (vd.kind != NodeKind::VarDecl
+                    || vd.children.size() < 3
+                    || !vd.children[2]) return std::nullopt;
+                std::unordered_map<std::string_view, std::int64_t> fresh;
+                return eval_int_constexpr(*vd.children[2], fresh,
+                                            active_calls, depth + 1);
+            }
+            case NodeKind::CallExpr: {
+                // `f(args)` where `f` resolves to a constexpr function
+                // with a `return EXPR;` body. Substitute args by name
+                // into a fresh `vars` frame and recurse on the return
+                // expression.
+                if (expr.children.size() != 2 || !expr.children[0]
+                    || !expr.children[1]) return std::nullopt;
+                const Node& callee = *expr.children[0];
+                const Declaration* fn = nullptr;
+                if (callee.kind == NodeKind::NameRef) {
+                    fn = callee.resolved_decl;
+                } else if (callee.kind == NodeKind::QualifiedName
+                            && !callee.children.empty()
+                            && callee.children.back()) {
+                    fn = callee.children.back()->resolved_decl;
+                    if (!fn) fn = callee.resolved_decl;
+                }
+                if (!fn || fn->kind != DeclKind::Function
+                    || !fn->ast_node) return std::nullopt;
+                const Node& fdef = *fn->ast_node;
+                if (fdef.kind != NodeKind::FuncDef
+                    || fdef.children.size() < 4) return std::nullopt;
+                // Recursion guard: at most 64 active call frames of
+                // the SAME FuncDef are tolerated (gcd / Euclidean
+                // chains terminate well within this), but flag a
+                // loop by tracking active call sets.
+                if (active_calls.count(&fdef) > 64) return std::nullopt;
+                const Node& params = *fdef.children[2];
+                const Node& body = *fdef.children[3];
+                if (params.kind != NodeKind::ParamList
+                    || body.kind != NodeKind::Block) return std::nullopt;
+                const Node& args = *expr.children[1];
+                if (args.kind != NodeKind::ArgList) return std::nullopt;
+                if (args.children.size() != params.children.size()) {
+                    return std::nullopt;
+                }
+                // Build the callee's vars frame by name.
+                std::unordered_map<std::string_view, std::int64_t> frame;
+                for (std::size_t i = 0; i < params.children.size(); ++i) {
+                    const Node& pd = *params.children[i];
+                    if (pd.kind != NodeKind::ParamDecl
+                        || pd.children.size() < 2
+                        || pd.children[1]->kind != NodeKind::NameRef) {
+                        return std::nullopt;
+                    }
+                    auto av = eval_int_constexpr(*args.children[i], vars,
+                                                    active_calls, depth + 1);
+                    if (!av) return std::nullopt;
+                    frame[pd.children[1]->text] = *av;
+                }
+                // Body shape: `Block(ReturnStmt(EXPR))` — the only
+                // shape we evaluate. Multi-statement bodies are out
+                // of scope (would need full interp-time evaluation).
+                if (body.children.size() != 1
+                    || !body.children[0]
+                    || body.children[0]->kind != NodeKind::ReturnStmt
+                    || body.children[0]->children.empty()
+                    || !body.children[0]->children[0]) {
+                    return std::nullopt;
+                }
+                active_calls.insert(&fdef);
+                auto r = eval_int_constexpr(
+                    *body.children[0]->children[0], frame, active_calls,
+                    depth + 1);
+                // Remove once — `unordered_set::insert` returns the
+                // existing slot for repeated calls but we just want
+                // the depth bound; track presence rather than count.
+                active_calls.erase(&fdef);
+                return r;
+            }
+            default:
+                return std::nullopt;
+        }
+    }
+
     // Fold a constexpr-variable's initializer expression into an IR
     // constant node, when the shape is one of a small recognised set
     // of literal-or-cast-of-literal forms. Returns null if the init
@@ -6754,6 +7237,24 @@ private:
                 inner->type = tgt;
             }
             return inner;
+        }
+        // Recursive integral-constexpr fallback: trait-style class
+        // member initializers (`ratio<N,D>::num =
+        // (N<0?-N:N)*sign*sign / __ratio_gcd(N,D)`) mix BinaryOp,
+        // TernaryExpr, and CallExpr into other constexpr functions.
+        // None of these shapes are claimed by the literal-only
+        // branches above. Try the recursive AST evaluator —
+        // succeeds when the expression reduces to a pure integral
+        // constant; returns null otherwise. CB-48 deeper half.
+        {
+            std::unordered_map<std::string_view, std::int64_t> vars;
+            std::unordered_set<const Node*> active_calls;
+            if (auto v = eval_int_constexpr(init, vars, active_calls)) {
+                auto out = make_node(IrKind::IntConst, loc_src);
+                out->int_value = *v;
+                out->type = module_->types.int_t(32, true);
+                return out;
+            }
         }
         return nullptr;
     }
@@ -7704,6 +8205,88 @@ private:
             assign->children.push_back(std::move(lhs_lv));
             assign->children.push_back(std::move(op));
             return assign;
+        }
+        // Built-in three-way comparison `<=>` on primitive operands.
+        // The standard says `a <=> b` yields `std::strong_ordering`
+        // (or `partial_ordering` for floats). cpplet doesn't model
+        // the ordering classes inside the IR — instead we lower as
+        // a Ternary chain that yields an int with -1 / 0 / 1, which
+        // is what every downstream comparison-with-zero shape
+        // (`r < 0`, `r == 0`, `r > 0`) ultimately reads. Class-typed
+        // `<=>` operands take the overloaded-operator path above
+        // and aren't affected.
+        if (n.punct_id == PunctuatorId::Spaceship) {
+            auto lhs_lo = lower_expr(*n.children[0]);
+            auto rhs_lo = lower_expr(*n.children[1]);
+            if (!lhs_lo || !rhs_lo
+                || !lhs_lo->type || !rhs_lo->type) {
+                return placeholder(n, "spaceship: operand didn't lower");
+            }
+            const TypeKind lk = lhs_lo->type->kind;
+            const TypeKind rk = rhs_lo->type->kind;
+            const bool both_arith =
+                (lk == TypeKind::Int || lk == TypeKind::Bool
+                 || lk == TypeKind::Float)
+                && (rk == TypeKind::Int || rk == TypeKind::Bool
+                    || rk == TypeKind::Float);
+            const bool both_ptr =
+                lk == TypeKind::Pointer && rk == TypeKind::Pointer;
+            if (both_arith || both_ptr) {
+                TypePtr int_t = module_->types.int_t(32, true);
+                // Materialize lhs / rhs into vars so we can read
+                // each side twice without re-running side effects.
+                auto lhs_rv = to_rvalue(std::move(lhs_lo));
+                auto rhs_rv = to_rvalue(std::move(rhs_lo));
+                std::function<IrNodePtr(const IrNode&)> mk_clone =
+                    [&](const IrNode& src) -> IrNodePtr {
+                    auto c = make_node(src.kind, n);
+                    c->type = src.type;
+                    c->int_value = src.int_value;
+                    c->bool_value = src.bool_value;
+                    c->float_value = src.float_value;
+                    c->callee = src.callee;
+                    c->class_ref = src.class_ref;
+                    c->var_ref = src.var_ref;
+                    c->global_ref = src.global_ref;
+                    c->bin_op = src.bin_op;
+                    c->un_op = src.un_op;
+                    c->field_index = src.field_index;
+                    for (const auto& ch : src.children) {
+                        c->children.push_back(
+                            ch ? mk_clone(*ch) : IrNodePtr{});
+                    }
+                    return c;
+                };
+                auto cmp = [&](BinOp opb) {
+                    auto cmp_n = make_node(IrKind::BinaryOp, n);
+                    cmp_n->bin_op = opb;
+                    cmp_n->type = module_->types.bool_t();
+                    cmp_n->children.push_back(mk_clone(*lhs_rv));
+                    cmp_n->children.push_back(mk_clone(*rhs_rv));
+                    return cmp_n;
+                };
+                auto neg_one = make_node(IrKind::IntConst, n);
+                neg_one->type = int_t;
+                neg_one->int_value = -1;
+                auto pos_one = make_node(IrKind::IntConst, n);
+                pos_one->type = int_t;
+                pos_one->int_value = 1;
+                auto zero = make_node(IrKind::IntConst, n);
+                zero->type = int_t;
+                zero->int_value = 0;
+                auto inner = make_node(IrKind::Ternary, n);
+                inner->type = int_t;
+                inner->children.push_back(cmp(BinOp::Gt));
+                inner->children.push_back(std::move(pos_one));
+                inner->children.push_back(std::move(zero));
+                auto outer = make_node(IrKind::Ternary, n);
+                outer->type = int_t;
+                outer->children.push_back(cmp(BinOp::Lt));
+                outer->children.push_back(std::move(neg_one));
+                outer->children.push_back(std::move(inner));
+                return outer;
+            }
+            return placeholder(n, "spaceship: non-arith operands");
         }
         BinOp op;
         if (!map_bin_op(n.punct_id, op)) {

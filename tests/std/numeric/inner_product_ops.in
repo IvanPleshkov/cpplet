@@ -1,0 +1,34 @@
+// `std::inner_product` with custom binary ops.
+
+#include <numeric>
+
+struct Plus { int operator()(int a, int b) const { return a + b; } };
+struct Mul { int operator()(int a, int b) const { return a * b; } };
+struct Or { int operator()(int a, int b) const { return a | b; } };
+struct And { int operator()(int a, int b) const { return a & b; } };
+
+int main() {
+    int a[] = {1, 2, 3};
+    int b[] = {10, 20, 30};
+
+    // Default: sum of products = 1*10 + 2*20 + 3*30 = 10+40+90 = 140.
+    int r1 = std::inner_product(a, a + 3, b, 0);
+    if (r1 != 140) return 1;
+
+    // Custom ops: (init + a*b) with custom reduce/transform.
+    Plus plus;
+    Mul mul;
+    int r2 = std::inner_product(a, a + 3, b, 100, plus, mul);
+    // 100 + 10 + 40 + 90 = 240.
+    if (r2 != 240) return 2;
+
+    // Bitwise ops: init=0, reduce=or, transform=and.
+    int x[] = {0x0F, 0xF0, 0x55};
+    int y[] = {0x33, 0xCC, 0xFF};
+    Or or_op;
+    And and_op;
+    int r3 = std::inner_product(x, x + 3, y, 0, or_op, and_op);
+    // (0F&33) | (F0&CC) | (55&FF) = 03 | C0 | 55 = 0x03|0xC0|0x55 = 0xD7
+    if (r3 != 0xD7) return 3;
+    return 0;
+}

@@ -1,0 +1,35 @@
+// `std::string_view::substr` edge cases.
+
+#include <string_view>
+
+int main() {
+    std::string_view s("hello world");
+
+    // Full string (default pos=0, n=npos).
+    std::string_view full = s.substr();
+    if (full.size() != s.size()) return 1;
+
+    // From middle to end.
+    std::string_view suf = s.substr(6);
+    if (suf.size() != 5) return 2;
+    if (suf[0] != 'w') return 3;
+
+    // With length.
+    std::string_view sub = s.substr(0, 5);
+    if (sub.size() != 5) return 4;
+    if (sub[0] != 'h') return 5;
+    if (sub[4] != 'o') return 6;
+
+    // Zero length.
+    std::string_view empty = s.substr(3, 0);
+    if (!empty.empty()) return 7;
+
+    // Length exceeds → clamps to remaining.
+    std::string_view over = s.substr(6, 100);
+    if (over.size() != 5) return 8;
+
+    // pos == size: empty view at end.
+    std::string_view at_end = s.substr(11);
+    if (!at_end.empty()) return 9;
+    return 0;
+}
