@@ -236,6 +236,42 @@ validated proof-of-concept.
 5. **Match struct extends cleanly** for shape variants (e.g.,
    `template-param-list`'s `>>`-split trailing token).
 
+## CI consistency-check infrastructure (ready in advance)
+
+A `--pure-rules` CLI flag (and matching `ParserOptions::
+force_pure_rules` field on the parser entry point) is wired NOW.
+Today it is a no-op — only the rule-rewriting engine exists, so
+"forced pure" and "default" are the same code path. When the
+hybrid skeleton lands, the contract is:
+
+- Default: skeleton walks unambiguous top-level structure and
+  fast-paths via `*_logic::try_match`. Ambiguous fragments still
+  go through the rule engine.
+- With `--pure-rules`: skeleton fast-path is BYPASSED; entire
+  parse routes through the rule-rewriting engine.
+
+Validation strategy: run the full test suite once each way and
+assert AST equality. Both paths share the same `try_match`
+implementations, so divergence can only come from the skeleton
+spine's traversal / ambiguity routing decisions — easy to bisect.
+
+Shell sketch (once skeleton lands):
+
+```sh
+# Default mode — hybrid skeleton active where applicable.
+tests/run-unit.sh && tests/run-std.sh
+
+# Pure mode — rule-engine-only. Catches skeleton divergence.
+CPPLET_FLAGS=--pure-rules tests/run-unit.sh && \
+CPPLET_FLAGS=--pure-rules tests/run-std.sh
+```
+
+The flag is wired into `Compiler::set_force_pure_rules`, threaded
+through `ParserOptions::force_pure_rules` into
+`parse_tokens_spike`. See [`src/parser/parser.h`](
+../../src/parser/parser.h) for the struct definition and
+[`src/main.cpp`](../../src/main.cpp) for CLI parsing.
+
 What's NOT yet validated:
 
 1. Whether a full skeleton spine can be written in the projected

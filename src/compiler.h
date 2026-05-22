@@ -85,6 +85,14 @@ public:
     void set_cpp_standard(CppStandard s) { cpp_standard_ = s; }
     CppStandard cpp_standard() const { return cpp_standard_; }
 
+    // CI-validation hook for the hybrid parser. When set, parsing is
+    // forced through the pure rule-rewriting engine — any future
+    // hybrid skeleton fast-path is bypassed. Today this is a no-op
+    // (only the rule engine exists). Backs the CLI `--pure-rules`
+    // flag. See `plan/parser/hybrid-parser.md`.
+    void set_force_pure_rules(bool v) { force_pure_rules_ = v; }
+    bool force_pure_rules() const { return force_pure_rules_; }
+
 private:
     std::string input_path_;
     std::string output_path_;
@@ -95,4 +103,5 @@ private:
     Diagnostics diagnostics_;
     int max_instantiation_depth_ = 1024;
     CppStandard cpp_standard_ = CppStandard::Cpp26;
+    bool force_pure_rules_ = false;
 };
