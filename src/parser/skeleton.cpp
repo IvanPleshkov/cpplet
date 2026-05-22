@@ -32,30 +32,47 @@ std::size_t g_skel_matches = 0;
 std::size_t g_skel_positions = 0;
 std::size_t g_skel_canon = 0;
 
-// Conservative leaf canonicalisation at scope level. We re-use the
-// existing leaf rules (name-ref, type-kw) by calling them directly
-// — that preserves all their corner-case behaviour including multi-
-// kw composition (`unsigned long long`). We do NOT call the
-// composer-rule set (pointer-type, reference-type, qualified-name,
-// qualified-type-const, template-id) here even though they'd
-// further help: their cross-rule priority interactions are subtle
-// and reordering them outside the dispatcher's priority-first
-// algorithm produces incorrect AST shapes on inputs like
-// `const volatile B*` (where pointer-type must fire BETWEEN two
-// qualified-type-const folds, not before or after both).
+// Leaf-conversion rules — held as Rule objects so we can call them
+// inline at any tree depth without a separate TreeRewriter instance.
+// All are `is_leaf_conversion() == true` per their definitions: each
+// fires on a single child and produces a single typed leaf, with no
+// retroactive enablement of higher-priority rules.
 //
-// Net result: skeleton fires on `int main()` and `T foo()` shapes
-// but NOT on `T* foo()` or `Ns::T foo()` shapes — those go through
-// the rule engine.
+// Skeleton walks recursively (see walk_recursive) and canonicalises
+// leaves at every container level — Root, NamespaceBody, ClassBody,
+// Block, ParenGroup, BracketGroup, ArgList, ParamList, … — anywhere
+// a child slot might hold a raw TokenX. This subsumes what the
+// (now-removed) LeafConversionPhase used to do via a dedicated
+// TreeRewriter, but does it as part of skeleton's single tree pass
+// instead of as a separate phase.
+//
+// `type_kw` is treated specially: it composes multi-keyword type
+// sequences (`unsigned long long`) into a single BuiltinType, so it
+// must run BEFORE the per-token wrappers (name_ref doesn't apply to
+// TokenKw, but type_kw can chain forward — it consumes ≥1 keyword).
 struct LeafRules {
     RulePtr name_ref;
     RulePtr type_kw;
+    RulePtr int_lit;
+    RulePtr float_lit;
+    RulePtr string_lit;
+    RulePtr char_lit;
+    RulePtr bool_lit;
+    RulePtr nullptr_lit;
+    RulePtr this_expr;
 };
 
 const LeafRules& leaf_rules() {
     static const LeafRules r {
         make_name_ref_rule(),
         make_type_keyword_rule(),
+        make_int_literal_rule(),
+        make_float_literal_rule(),
+        make_string_literal_rule(),
+        make_char_literal_rule(),
+        make_bool_literal_rule(),
+        make_nullptr_literal_rule(),
+        make_this_expr_rule(),
     };
     return r;
 }
@@ -100,16 +117,44 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
     return true;
 }
 
+// Canonicalise leaves in one forward pass at this container level.
+// Each candidate kind (TokenKw / TokenId / TokenIntLit / …) is
+// matched against the relevant rule; the first match commits. Order
+// is irrelevant *between* literal categories (they're mutually
+// exclusive on TokenX kind), but type_kw must come before name_ref
+// — it can consume multiple keywords.
 void compose_leaves_at_scope(Node& parent) {
     const auto& r = leaf_rules();
-    // Single forward pass is enough: name-ref and type-kw are
-    // leaf-conversion rules that don't enable retrospective matches.
     for (std::size_t i = 0; i < parent.children.size(); ++i) {
         if (!parent.children[i]) continue;
-        // Try type-kw first (it may consume multiple keywords);
-        // then name-ref (single-token).
-        if (try_apply_at(*r.type_kw, parent, i)) continue;
-        try_apply_at(*r.name_ref, parent, i);
+        const NodeKind k = parent.children[i]->kind;
+        switch (k) {
+            case NodeKind::TokenKw:
+                // type_kw handles is-type-kw subset; this_expr handles `this`;
+                // bool_lit handles `true`/`false`; nullptr_lit handles `nullptr`.
+                if (try_apply_at(*r.type_kw, parent, i)) continue;
+                if (try_apply_at(*r.this_expr, parent, i)) continue;
+                if (try_apply_at(*r.bool_lit, parent, i)) continue;
+                if (try_apply_at(*r.nullptr_lit, parent, i)) continue;
+                break;
+            case NodeKind::TokenId:
+                try_apply_at(*r.name_ref, parent, i);
+                break;
+            case NodeKind::TokenIntLit:
+                try_apply_at(*r.int_lit, parent, i);
+                break;
+            case NodeKind::TokenFloatLit:
+                try_apply_at(*r.float_lit, parent, i);
+                break;
+            case NodeKind::TokenStringLit:
+                try_apply_at(*r.string_lit, parent, i);
+                break;
+            case NodeKind::TokenCharLit:
+                try_apply_at(*r.char_lit, parent, i);
+                break;
+            default:
+                break;
+        }
     }
 }
 
@@ -275,39 +320,8 @@ bool try_class_member_at(Node& parent, std::size_t i) {
     return try_decl_at(parent, i);
 }
 
-// Walk all alive positions of `parent` left-to-right, trying to
-// fold each. After a successful fold we DON'T re-check the produced
-// node from i — the dispatcher's restart-zero machinery and the
-// rule's own deferral logic mean re-matches at i are rare in
-// decl-scope contexts. If we miss a re-match, the rule engine
-// catches it on its next pass.
-//
-// `is_class_scope` selects whether to try ctor rules.
-void walk_decl_scope(Node& parent, bool is_class_scope);
-
-// After a successful match produces a node with a body that's a
-// further decl-scope (NamespaceBody, ClassBody) — or TemplateDecl
-// whose wrapped decl IS a class — recurse into that body.
-void recurse_into_body(Node& produced) {
-    if (produced.children.empty()) return;
-    for (auto& child : produced.children) {
-        if (!child) continue;
-        switch (child->kind) {
-            case NodeKind::NamespaceBody:
-                walk_decl_scope(*child, /*is_class_scope=*/false);
-                break;
-            case NodeKind::ClassBody:
-                walk_decl_scope(*child, /*is_class_scope=*/true);
-                break;
-            default:
-                // Recurse one level deeper for wrappers like
-                // NamespaceDecl > NamespaceBody, ClassDecl >
-                // ClassBody, TemplateDecl > ClassDecl > ClassBody.
-                recurse_into_body(*child);
-                break;
-        }
-    }
-}
+// Forward declaration — the recursive walker.
+void walk_recursive(Node& parent);
 
 // True when this position is the start of a fresh decl, i.e. the
 // previous slot is a `;`, a complete declaration node, or doesn't
@@ -342,31 +356,66 @@ bool is_decl_terminator(const Node* c) {
     }
 }
 
-void walk_decl_scope(Node& parent, bool is_class_scope) {
-    compose_leaves_at_scope(parent);
+// Walk decl-scope semantics: canon leaves first, then iterate L→R
+// trying to fold a decl at every "fresh" position (start-of-decl).
+// After a successful fold, recurse INTO the produced decl — its
+// inner containers (NamespaceBody, ClassBody, Block, ParenGroup,
+// ParamList, …) still need leaf canon + nested decl folding.
+void walk_decl_scope_impl(Node& parent, bool is_class_scope) {
     bool fresh = true;
-    std::size_t i = 0;
-    while (i < parent.children.size()) {
+    for (std::size_t i = 0; i < parent.children.size(); ++i) {
         auto& slot = parent.children[i];
-        if (!slot) { ++i; continue; }
+        if (!slot) continue;
         ++g_skel_positions;
         if (fresh) {
             const bool matched = is_class_scope
                 ? try_class_member_at(parent, i)
                 : try_decl_at(parent, i);
             if (matched) {
-                recurse_into_body(*parent.children[i]);
-                // Produced decl is a terminator itself; stay fresh.
+                walk_recursive(*parent.children[i]);
                 fresh = true;
-                ++i;
                 continue;
             }
         }
-        // Not folded — update fresh flag based on what THIS slot is.
+        // Not folded — update fresh flag and recurse into this slot.
         // A `;` or already-formed decl means the NEXT position is
         // fresh. Anything else means we're mid-decl.
         fresh = is_decl_terminator(parent.children[i].get());
-        ++i;
+        walk_recursive(*parent.children[i]);
+    }
+}
+
+// Recursive walker: visits every node in the tree, canonicalises
+// leaves at every container level, and runs decl-folding at decl-
+// scope (Root, NamespaceBody, ClassBody). This is the single
+// skeleton entry-point — previously split across walk_decl_scope +
+// recurse_into_body (which only recursed into NamespaceBody /
+// ClassBody) + a separate LeafConversionPhase TreeRewriter for
+// literals in non-decl containers.
+//
+// Recursing into ALREADY-FOLDED decls (FuncDef, ClassDecl, …) is
+// load-bearing: their inner containers (Block, ParenGroup) contain
+// raw tokens that the decl-folding logic moved in but did not
+// canonicalise. The main rule-fixpoint's leaf-fastpath would handle
+// them as fallback, but doing it here lets the rule engine see
+// canonical leaves on its first pass.
+void walk_recursive(Node& parent) {
+    if (parent.children.empty()) return;
+
+    // Step 1: canon leaves at this container level.
+    compose_leaves_at_scope(parent);
+
+    // Step 2: at decl-scope, fold decls. Otherwise just recurse.
+    const bool is_decl_scope =
+        parent.kind == NodeKind::Root
+        || parent.kind == NodeKind::NamespaceBody;
+    const bool is_class_scope = parent.kind == NodeKind::ClassBody;
+    if (is_decl_scope || is_class_scope) {
+        walk_decl_scope_impl(parent, is_class_scope);
+    } else {
+        for (auto& c : parent.children) {
+            if (c) walk_recursive(*c);
+        }
     }
 }
 
@@ -376,7 +425,7 @@ void run_skeleton_pass(Node& root) {
     g_skel_matches = 0;
     g_skel_positions = 0;
     g_skel_canon = 0;
-    walk_decl_scope(root, /*is_class_scope=*/false);
+    walk_recursive(root);
     if (const char* s = std::getenv("CPPLET_PARSER_STATS"); s && s[0] == '1') {
         std::fprintf(stderr,
                      "[skel-stats] matches=%zu positions_walked=%zu "

@@ -288,16 +288,17 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         }
     }
     if (hybrid_on) {
-        // Compose phase: runs leaves + type/name/template composers
-        // to fixpoint with the dispatcher's priority semantics
-        // intact. After this, the skeleton sees fully-composed Type
-        // and Name nodes (PointerType / ReferenceType /
-        // QualifiedType / QualifiedName / TemplateId / …) instead
-        // of raw token sequences. This is what enables the skeleton
-        // to recognise decl shapes like `T* foo()`, `Ns::T foo()`,
-        // `vector<int> foo()` which were impossible to fold in v3.
-        pipeline.add(std::make_unique<RuleFixpointPhase>(
-            compose_rules(), "compose"));
+        // Path 2 Phase A: skeleton walks the tree recursively,
+        // canonicalising leaves at every container level and folding
+        // decls at decl-scope. The earlier separate LeafConversion +
+        // Compose phases are gone — skeleton subsumes leaf canon
+        // (rules called inline, not via a separate TreeRewriter),
+        // and composer rules stay in the main fixpoint where their
+        // priority semantics resolve naturally.
+        //
+        // No double-work: leaves are canon'd ONCE during skeleton's
+        // recursive walk; main fixpoint's leaf-fastpath then no-ops
+        // on them.
         pipeline.add(std::make_unique<SkeletonPhase>());
     }
     auto rfp = std::make_unique<RuleFixpointPhase>(spike_rules(),
