@@ -64,7 +64,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-47](#cb-47--multi-element-brace-init-of-stdinitializer_list) | ✅ ~~`std::initializer_list<int> il{1, 2, 3};` reports "multi-element brace-init not yet supported"~~ — landed. Var-decl form via `build_il_var_init_block`; call-site form (`f({1, 2, 3})` against an `initializer_list<E>` parameter) via the new `IrKind::ExprBlock` (stmts + trailing expr) and `build_il_call_arg_block` in [`src/ir/lower.cpp`](../../src/ir/lower.cpp) — the helper synth's a hidden IL temp + backing array in the current function's locals and emits an ExprBlock whose trailing child is the temp's VarRef. Range-for over a brace-init (`for (int v : {7, 8, 9})`) is a separate gap — desugar emits `auto __range = {7,8,9};` and the IL-from-brace-auto rule isn't wired through `resolve_auto` | medium |
 | [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds) | ✅ ~~`std::chrono::seconds s(42); s.count();` reports "method not found"~~ — landed. Root cause: `<chrono>` splits `class duration` into a forward declaration (carrying the `Period = ratio<1>` default) and the body-bearing redeclaration. The instantiator's name-keyed template map kept the FIRST-seen TemplateDecl — the forward — so substitution produced a method-less ClassDecl. Fix in [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp): in `materialize_one`, when the picked primary's wrapped ClassDecl carries no ClassBody, walk sibling decls in the same scope and swap in the body-bearing one as the substitute source. Mapping stays keyed by template-param NAME (Rep / Period match across redecls), specs stay attached to whichever primary scope_builder linked them to | high |
 | [CB-70](#cb-70--operator-overload-resolution-fails-when-operand-is-typed-via-using-alias) | ✅ ~~`a == b` where both vars are typed via a `using` alias (e.g. `std::chrono::seconds = duration<int64_t>`) falls through to primitive `BinaryOp Eq` on the struct payload instead of resolving to the ADL-found `operator==<Rep, Period>(duration&, duration&)` template~~ — landed. Two converging gaps: ADL didn't recurse into the alias's target when collecting associated namespaces (fixed in [`src/semantics/adl.cpp`](../../src/semantics/adl.cpp)), and template-arg deduction's structural patterns (TemplateId / PointerType / ReferenceType / etc.) didn't peel non-template using-aliases on the arg side (fixed in [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)). `tests/std/chrono/duration_compare.in` unskipped | medium |
-| [CB-49](#cb-49--span-array-conversion-ctor-template-doesnt-deduce) | `std::span<int> s(a)` where `a: std::array<int, 4>` reports "function 'span<int, dynamic_extent>' has no body". The `template<class U, size_t N> span(array<U, N>&)` ctor isn't selected — likely a template-deduction-with-multiple-args gap | medium |
+| [CB-49](#cb-49--span-array-conversion-ctor-template-doesnt-deduce) | ✅ ~~`std::span<int> s(a)` where `a: std::array<int, 4>` reports "function 'span<int, dynamic_extent>' has no body"~~ — landed. Not a deduction gap as originally diagnosed — `pick_constructor`'s `ctor_param_score` accepted the copy ctor `span(const span&)` against an unrelated-class `Struct` arg (score 60 via the `pt->kind == at->kind` fallback), pre-empting the template-ctor fallback. Fix: return -1 for Struct-vs-Struct different-class pairs in `ctor_param_score`. `try_instantiate_ctor_template` then deduces the matching `span(array<U,N>&)` ctor | medium |
 | [CB-50](#cb-50--array-type-tn-in-template-arg-or-using-alias-doesnt-parse) | `std::is_array<int[5]>::value` and `using A = int[5];` both trip "unsupported statement kind". `int[N]` declarator works in normal local-var declarations (`int arr[5];`) but not in template-arg or `using` alias position. Blocks `is_array` / `is_bounded_array` / `is_unbounded_array` / `extent` / `rank` direct tests | low |
 | [CB-51](#cb-51--remove_volatile-and-remove_cv-dont-strip-volatile) | ✅ ~~`std::remove_volatile_t<volatile int>` doesn't reduce to `int`~~ — landed (deduce_pattern's `const T` strip-and-match generalised to also cover `volatile T`). `remove_cv_t<const volatile int>` still gates on a separate parser issue: `const volatile T` doesn't fold to a nested QualifiedType — the leading `const` is left as a stray TokenKw | low |
 | [CB-52](#cb-52--make_signed_t--make_unsigned_t-dont-swap-sign) | ✅ ~~`std::make_signed_t<unsigned int>` doesn't reduce to `int`~~ — landed. Root cause was `resolve_type_alias_head` / `inline_type_alias_target` only consulting `type_alias_classes`, which is populated when the PRIMARY class template carries `using type = X;` directly. For traits whose primary is an empty forward declaration and `using type` lives only in specs (`make_signed`, `make_unsigned`, `enable_if`), the lookup missed. Fix: fall back to the generic `class_templates` map; `select_specialization` then picks the spec and reads its `using type` | low |
@@ -2960,19 +2960,44 @@ walk has a valid candidate. Filed as the residual half of CB-48.
 
 ## CB-49 — `std::span` array-conversion ctor template doesn't deduce
 
+**Status: ✅ landed.**
+[`src/ir/lower_stmt.cpp`](../../src/ir/lower_stmt.cpp)
+
 ```cpp
 #include <span>
 #include <array>
 int main() {
     std::array<int, 4> a{11, 22, 33, 44};
-    std::span<int> s(a);              // ❌ "function 'span<int, dynamic_extent>' has no body"
-    return (int)s.size();
+    std::span<int> s(a);              // now picks span(array<U,N>&) ctor
+    return (int)s.size();              // returns 4
 }
 ```
 
-The `template<class U, size_t N> span(array<U, N>& arr)` ctor isn't
-selected — likely a template-deduction-with-multiple-template-args
-gap. Other span ctors (pointer + size, ptr-pair) work fine.
+Misdiagnosed in the original report — not actually a deduction
+gap. The matching ctor template
+`template<class U, size_t N> span(array<U,N>&)` deduces fine when
+reached. The reason it wasn't reached: `pick_constructor` walks
+concrete (non-template) ctors first; for `span<int>`'s
+concrete copy ctor `span(const span&)` against an
+`array<int,4>&` arg, both sides peel to `Struct` kind in
+`ctor_param_score`. The Struct-vs-Struct branch returned `60`
+(via the final fallback `pt->kind == at->kind`) when the
+classes DIDN'T match — treating the unrelated copy ctor as a
+viable candidate. With copy ctor selected,
+`try_instantiate_ctor_template` (the template-ctor fallback in
+`build_class_ctor_call_block`) never ran.
+
+Fix: `ctor_param_score` now returns `-1` (incompatible) for the
+Struct-vs-Struct different-class case. The earlier same-class
+branch (line 1038-1072) keeps handling legitimate copy/move
+matches and the `is_rvalue_ref` / `arg_is_rref` overload
+disambiguation; only the previously-overly-permissive fall-through
+path is tightened.
+
+`tests/std/span/from_array.in` (skip file removed) now passes.
+
+Test pinned:
+[`tests/unit/tree_interp/span_array_ctor_template_deduction.in`](../../tests/unit/tree_interp/span_array_ctor_template_deduction.in).
 
 
 ## CB-50 — Array type `T[N]` in template arg or `using` alias doesn't parse

@@ -1,0 +1,14 @@
+// `<linalg>` namespace-scope inline-constexpr tag constants (C++26).
+
+#include <linalg>
+
+int main() {
+    std::linalg::upper_triangle_t a = std::linalg::upper_triangle;
+    std::linalg::lower_triangle_t b = std::linalg::lower_triangle;
+    std::linalg::implicit_unit_diagonal_t c = std::linalg::implicit_unit_diagonal;
+    std::linalg::explicit_diagonal_t d = std::linalg::explicit_diagonal;
+    std::linalg::row_major_t e = std::linalg::row_major;
+    std::linalg::column_major_t f = std::linalg::column_major;
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return 0;
+}

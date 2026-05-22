@@ -1,0 +1,11 @@
+// `<mutex>` lock tag constants: `defer_lock`, `try_to_lock`, `adopt_lock`.
+
+#include <mutex>
+
+int main() {
+    std::defer_lock_t a = std::defer_lock;
+    std::try_to_lock_t b = std::try_to_lock;
+    std::adopt_lock_t c = std::adopt_lock;
+    (void)a; (void)b; (void)c;
+    return 0;
+}

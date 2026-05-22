@@ -1868,10 +1868,6 @@ struct dangling {
 template<class R> using borrowed_iterator_t = conditional_t<borrowed_range<R>, iterator_t<R>, dangling>;
 template<class R> using borrowed_subrange_t = conditional_t<borrowed_range<R>, subrange<iterator_t<R>>, dangling>;
 
-// https://en.cppreference.com/w/cpp/ranges/from_range
-struct from_range_t { explicit from_range_t() = default; };
-inline constexpr from_range_t from_range{};
-
 // https://en.cppreference.com/w/cpp/ranges/elements_of
 template<class R, class Allocator = allocator<byte>>
 struct elements_of {
@@ -1940,4 +1936,11 @@ inline constexpr __generate_random_fn generate_random{};
 
 namespace std {
 namespace views = ranges::views;
+
+// https://en.cppreference.com/w/cpp/ranges/from_range
+// Per [ranges.syn] / [ranges.from.range], `from_range_t` and the
+// inline-constexpr `from_range` are in namespace `std`, NOT
+// `std::ranges`.
+struct from_range_t { explicit from_range_t() = default; };
+inline constexpr from_range_t from_range{};
 }

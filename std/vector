@@ -619,8 +619,4 @@ struct formatter<vector<T, Allocator>, CharT> {
     template<class FormatContext> auto format(const vector<T, Allocator>&, FormatContext&) const { throw 0; }
 };
 
-// https://en.cppreference.com/w/cpp/ranges/from_range
-using ranges::from_range_t;
-using ranges::from_range;
-
 }  // namespace std

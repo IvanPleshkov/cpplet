@@ -1,0 +1,10 @@
+// `std::from_range` / `from_range_t` — namespace `std` tag for
+// range-aware container ctors per [ranges.from.range].
+
+#include <ranges>
+
+int main() {
+    std::from_range_t a = std::from_range;
+    (void)a;
+    return 0;
+}

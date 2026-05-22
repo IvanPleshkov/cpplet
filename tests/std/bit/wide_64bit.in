@@ -1,0 +1,29 @@
+// `<bit>` operations on 64-bit values (`unsigned long long`).
+
+#include <bit>
+
+int main() {
+    // bit_width across the full 64-bit range.
+    if (std::bit_width(0ULL) != 0) return 1;
+    if (std::bit_width(1ULL) != 1) return 2;
+    if (std::bit_width(0xFFFFULL) != 16) return 3;
+    if (std::bit_width(0xFFFFFFFFULL) != 32) return 4;
+    if (std::bit_width(0xFFFFFFFFFFFFFFFFULL) != 64) return 5;
+
+    // popcount across full 64-bit patterns.
+    if (std::popcount(0ULL) != 0) return 6;
+    if (std::popcount(0xFFFFFFFFFFFFFFFFULL) != 64) return 7;
+    if (std::popcount(0x5555555555555555ULL) != 32) return 8;
+    if (std::popcount(0xAAAAAAAAAAAAAAAAULL) != 32) return 9;
+
+    // countl_zero across wide ranges.
+    if (std::countl_zero(0ULL) != 64) return 10;
+    if (std::countl_zero(1ULL) != 63) return 11;
+    if (std::countl_zero(0xFFFFFFFFFFFFFFFFULL) != 0) return 12;
+
+    // countr_zero.
+    if (std::countr_zero(0ULL) != 64) return 13;
+    if (std::countr_zero(1ULL) != 0) return 14;
+    if (std::countr_zero(0x100000000ULL) != 32) return 15;
+    return 0;
+}

@@ -1,0 +1,13 @@
+// `<utility>` namespace-scope tag constants: `in_place`, `piecewise_construct`.
+
+#include <utility>
+
+int main() {
+    std::in_place_t a = std::in_place;
+    (void)a;
+
+    std::piecewise_construct_t b = std::piecewise_construct;
+    (void)b;
+
+    return 0;
+}

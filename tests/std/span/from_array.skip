@@ -1,1 +1,0 @@
-CB-49 — `std::span<int> s(a)` from `std::array<int, N>` doesn't deduce the array-conversion ctor template. See plan/std/compiler-blockers.md#cb-49.

@@ -1,0 +1,35 @@
+// CB-49 regression — `std::span<int> s(a)` where `a:
+// std::array<int, 4>` previously reported "function 'span<int,
+// dynamic_extent>' has no body" at runtime. The matching ctor
+// template `template<class U, size_t N> span(array<U, N>& arr)`
+// wasn't being selected.
+//
+// Root cause: `pick_constructor` walks the concrete (non-template)
+// ctors and scores them via `ctor_param_score`. For `span`'s
+// concrete `span(const span&)` copy ctor against an
+// `array<int, 4>&` arg, both sides peel to a `Struct` kind. The
+// Struct-vs-Struct branch in `ctor_param_score` then fell through
+// to a final `pt->kind == at->kind` check that returned 60 —
+// treating the unrelated-class copy ctor as a viable candidate
+// despite the class mismatch. With copy ctor selected,
+// `try_instantiate_ctor_template` (the template-ctor fallback)
+// never ran, so the actual `span(array<U,N>&)` was left
+// uninstantiated.
+//
+// Fix: `ctor_param_score` now returns -1 for the
+// Struct-vs-Struct different-class case (the same-class branch
+// above already handles the legitimate match). The picker then
+// rejects copy ctor, falls through to the template fallback, and
+// deduces U=int, N=4 from the `array<int,4>&` arg.
+
+#include <span>
+#include <array>
+
+int main() {
+    std::array<int, 4> a{11, 22, 33, 44};
+    std::span<int> s(a);
+    if ((int)s.size() != 4) return 1;
+    if (s[0] != 11) return 2;
+    if (s[3] != 44) return 3;
+    return 0;
+}

@@ -38,5 +38,13 @@ int main() {
     if (!std::chrono::month{12}.ok()) return 17;
     if (std::chrono::month{0}.ok()) return 18;
     if (std::chrono::month{13}.ok()) return 19;
+
+    // year::min() / year::max() relative to a contemporary year.
+    std::chrono::year ymin = std::chrono::year::min();
+    std::chrono::year ymax = std::chrono::year::max();
+    std::chrono::year y2024{2024};
+    if (ymin >= ymax) return 20;
+    if (!(ymin < y2024)) return 21;
+    if (!(ymax > y2024)) return 22;
     return 0;
 }

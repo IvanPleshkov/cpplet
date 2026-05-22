@@ -1078,6 +1078,20 @@ int Lowerer::ctor_param_score(const Function& ctor,
         && pt->kind != TypeKind::Struct) {
         return -1;
     }
+    // Both Struct but DIFFERENT classes — no concrete ctor takes
+    // `array<int,4>&` and binds via `const span&` etc. Reject so
+    // the template-ctor fallback (`try_instantiate_ctor_template`)
+    // gets a chance. CB-49 — `span<int> s(a)` where `a: array<int,
+    // 4>` previously picked the copy ctor here, leaving the
+    // matching `template<class U, size_t N> span(array<U,N>&)`
+    // ctor uninstantiated.
+    if (pt->kind == TypeKind::Struct
+        && at->kind == TypeKind::Struct) {
+        // The earlier same-class branch at line 1038 already
+        // returned for matching classes; reaching here means
+        // pt->class_def != at->class_def.
+        return -1;
+    }
     // Both builtin / pointer — trust the builtin conversion path.
     if (pt->kind == at->kind) return 60;
     return 30;
