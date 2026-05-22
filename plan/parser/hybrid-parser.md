@@ -1,0 +1,264 @@
+# Parser — hybrid skeleton + rule-rewriting (design exploration)
+
+Status: **exploratory** (pilot landed, full design not committed).
+
+The rule-rewriting parser ([`base.md`](base.md)) is the current production
+engine and proved its value: it parses C++26 cleanly, scales correctness
+through 821/0 unit + 310/0 std tests, and has reached a wall-clock floor
+of ~190ms parser-time on `<vector>+main` after the optimisation rounds
+documented in [`roadmap.md`](../roadmap.md).
+
+The architectural risk that's still on the table: **the parser is a
+unique research design** rather than the industrial-standard
+recursive-descent shape that clang / gcc / MSVC / edg use. If at some
+future scale (self-host of cpplet's own ~65k lines, IDE incremental
+re-parse, …) the rule-rewriting hits a wall, we want a path forward
+that doesn't require throwing away the existing rule code.
+
+This document captures the **hybrid design** that pilot experiments
+have validated: a hand-written recursive-descent **skeleton** that
+recognises the unambiguous global structure of C++ (declarations,
+statement boundaries) and delegates to the **existing rule logic**
+for the heavy-lifting parts (function-head trailing context, class
+heads, template parameters, …). The skeleton runs the rules' bodies
+without going through the rule-engine's fixpoint dispatcher.
+
+---
+
+## Why hybrid
+
+The two ends of the design space have known trade-offs:
+
+### Pure rule-rewriting (today)
+
+- **Pros**: ambiguity-as-data, declarative rule files, fast iteration,
+  proven to fold C++26.
+- **Cons**: every position is potentially a candidate for every rule;
+  dispatcher overhead is bounded but real; needs fixpoint convergence
+  passes for cross-level effects.
+
+### Pure recursive-descent (the industrial path)
+
+- **Pros**: O(N) parser cost, no fixpoint, straightforward error
+  recovery, natural fit for incremental re-parse.
+- **Cons**: hand-written grammar for all of C++ is **multi-thousand
+  lines of duplicate work** if rules already exist; needs separate
+  ambiguity handling (backtracking, predicates, manual two-token
+  lookahead for every `<` / `(` / `name name`).
+
+### Hybrid
+
+The unambiguous parts of C++ — namespace structure, class heads,
+function signatures, statement boundaries — are recognisable by a
+skeletal recursive-descent. The genuinely-ambiguous parts (`<`
+template-id-vs-comparison, `(` cast-vs-decl-vs-call) **still benefit
+from rule-rewriting's deferred-decision model**. Hybrid:
+
+- Skeleton walks top-level structure (Root → NamespaceDecl →
+  ClassDecl → member declarations → statement blocks).
+- At each declaration position, the skeleton calls into the SAME
+  `try_match` function the rule-engine calls. Rule logic is the
+  authority on shape recognition.
+- Inside expression contexts, the skeleton hands off to the
+  rule-engine (or eventually a Pratt expression parser) on the
+  enclosed range.
+
+**Net effect**: ~95% of typical input is handled in one O(N) pass
+by the skeleton; only the ~5% with real ambiguity routes through
+the rule-rewriting machinery.
+
+---
+
+## Pilot validation (current)
+
+Branch `parser-reuse-pilot` in the cpplet worktree has extracted
+12 heavy rules into pure `*_logic::try_match(Node& p, std::size_t i)`
+namespace functions, with thin `Rule` subclasses delegating to them.
+A standalone synthetic-parent harness ([`skel_pilot3.cpp`](
+../../../tmp/cpplet-reuse/skel_pilot3.cpp), not committed) calls
+each `try_match` from external code with manually-constructed
+parents — all 12 produce correct results without dispatcher
+involvement.
+
+| Rule | Shape | Status |
+|---|---|---|
+| `func-def` | `Type Name(params) trailing-spec Block` | ✅ extracted |
+| `func-decl` | `Type Name(params) trailing-spec ;` | ✅ extracted |
+| `class-decl` | `class\|struct\|union name? base? body ;` | ✅ extracted |
+| `ctor-def` | `Name(params) [: mem-inits]? body` | ✅ extracted |
+| `ctor-decl` | `Name(params) [= default\|delete]? ;` | ✅ extracted |
+| `namespace-decl` | `[inline]? namespace name? Block` | ✅ extracted |
+| `enum-decl` | `enum [class]? name? [: type]? { enumerators } ;` | ✅ extracted |
+| `requires-expr` | `requires (params)? Block` | ✅ extracted |
+| `template-param-list` | `template < params >` | ✅ extracted (with trailing-`>` for `>>` split) |
+| `template-decl` | `TemplateParamList [requires-clause]? decl` | ✅ extracted |
+| `catch-clause` | `catch ( param ) Block` | ✅ extracted |
+| `try-stmt` | `try [MemInitList]? Block CatchClause+` | ✅ extracted |
+| `throw-expr` | `throw [Expr]? ;` | ✅ extracted (bonus, part of `try_catch.cpp`) |
+
+Cost overhead across 12 rules: **average +7%** lines (range −4% to
++29%). Rules with substantial bodies amortize the contract-comment
+overhead well; short rules see the highest % overhead. Three rules
+got SHORTER after extraction (minor cleanup along the way).
+
+Wall-clock perf: **neutral**. The extraction adds an `if (auto m =
+...::try_match(...)) { return {m->consumed, std::move(m->node)}; }`
+wrapper — one extra `std::optional` move per rule firing, fully
+inlined in release mode.
+
+Tests: **821/0 unit + 310/0 std**, zero regressions.
+
+---
+
+## Why this works — boundary cleanness
+
+The key empirical finding from the pilot:
+
+**Rule bodies have ZERO coupling to dispatcher state.** They depend
+only on:
+- The `Node&` parent and starting position `i` (same as the
+  dispatcher's `apply` signature).
+- Pure helpers from `src/parser/rule_helpers.h`: `peek`,
+  `is_kw`, `is_punct`, `is_type_kind`, `is_expr_kind`,
+  `index_alive_offset`, `fresh`, `take_param_list_from`,
+  `absorb_exception_spec`, `at_member_decl_start`.
+- The mutation contract: on success, consumed children are moved
+  out of `p.children[…]`; on failure, parent is untouched.
+
+No rule reads or writes `scan_pos`, `dirty_windows`, `restart_to`,
+or any other dispatcher artefact. The dispatcher's responsibility
+is purely **WHERE** to call rules; the rule body decides **WHAT**
+to do at a given (parent, position).
+
+This means a skeleton parser can:
+1. Buffer already-parsed sub-trees into a synthetic `Node` parent.
+2. Call `*_logic::try_match(synth_parent, 0)`.
+3. Consume / advance accordingly.
+
+No additional API is needed.
+
+---
+
+## Skeleton design (sketch, not yet implemented)
+
+The skeleton is recursive-descent over the **already-pre-folded**
+input. Pre-fold ([`parser.cpp::prefold_groups`](
+../../src/parser/parser.cpp)) handles balanced brackets
+(`(…)` / `[…]` / `{…}`) in one O(N) pass; the skeleton operates
+on the resulting tree.
+
+```
+parse_root(Node& root):
+    walk root.children left-to-right
+    for each child:
+        match by leading token:
+            namespace      → parse_namespace_decl
+            template       → parse_template_head (recurses on inner decl)
+            class/struct/  → call class_decl_logic::try_match
+            enum           → call enum_decl_logic::try_match
+            using          → call using_alias_logic / using_directive_logic
+            Type-shape     → call func_def_logic or func_decl_logic or var_decl_logic
+                             (first one that matches; canonical
+                              ambiguity is small)
+            keyword-stmt   → call try_stmt_logic / if_stmt_logic / …
+            (other)        → fall through to rule-engine for ambiguous
+                              cases
+```
+
+The "fall through to rule-engine" path is critical: it preserves the
+correctness guarantee. The skeleton is **opportunistic** — it fast-
+paths the cases it can recognise unambiguously and defers the rest.
+In the worst case (input is 100% ambiguous), the skeleton consumes
+zero tokens and the rule-engine handles everything as today. In the
+best case (clean std-header-like declaration-only code), the
+skeleton consumes 100% in one pass.
+
+---
+
+## Cost projection
+
+With 12 rules already extracted (validated):
+
+| Component | Lines | Status |
+|---|---|---|
+| Extracted rule logic (12 rules) | ~1500 | ✅ pilot |
+| Wrapper overhead (+7% avg per rule) | +100 | ✅ pilot |
+| Additional 3-4 heavy rules (lambda, ctor variants, var-decl) | +500 | pending |
+| Skeleton spine — recursive-descent walker | ~1500 | pending |
+| Glue — buffer construction, dispatch | ~300 | pending |
+| **Net new code if we commit to full skeleton** | **~2400 строк** | |
+
+Maintenance: edit `try_match` per rule, both engines benefit.
+No bug-divergence risk for the extracted logic (it's the SAME
+code on both paths). Skeleton spine may diverge from rule-engine
+on edge cases until both stabilise — manageable through golden
+test coverage.
+
+---
+
+## When to commit to full skeleton
+
+Specific triggers, in priority order:
+
+1. **Self-host wall**. cpplet attempts to compile itself and the
+   parser portion exceeds ~10 seconds for the ~65k-line input. Not
+   yet tested — pending B7 codegen progress to enable.
+
+2. **IDE / language-server intent**. Skeleton naturally supports
+   incremental re-parse from a starting position (each declaration
+   is independent in the skeleton; the rule-engine's fixpoint model
+   doesn't have that locality). If cpplet ever grows toward
+   tooling, this is the natural enabler.
+
+3. **C++27 (or late C++26) fix that requires declaration-context
+   awareness at parse time**. Currently we punt declaration vs
+   expression to the resolver. If a future fix needs the parser
+   to know (e.g., for contracts evaluation, for reflection inside
+   declarations), skeleton-first becomes a correctness need rather
+   than a performance one.
+
+Until one of these fires, the current rule-rewriting parser is
+sufficient. The extraction work is **deliberately not** being
+committed to main — it lives in `parser-reuse-pilot` worktree as a
+validated proof-of-concept.
+
+---
+
+## What the pilot has already validated
+
+1. **Rule logic extracts cleanly** for all 12 rules tried, across
+   heterogeneous shapes (Type-led, keyword-led, template-cluster).
+2. **Cost is bounded** at ~7% lines average — not a doubling.
+3. **Boundary stays narrow** — only `rule_helpers.h` statics, no
+   dispatcher state.
+4. **Synthetic-parent invocation works** — `try_match` called from
+   external code produces correct results.
+5. **Match struct extends cleanly** for shape variants (e.g.,
+   `template-param-list`'s `>>`-split trailing token).
+
+What's NOT yet validated:
+
+1. Whether a full skeleton spine can be written in the projected
+   ~1500 lines (vs ballooning to 3000+).
+2. Whether `produces_raw_container=true` rules (currently
+   `namespace-decl`) need special skeleton handling for the
+   recursive step semantics, or whether the skeleton naturally
+   recurses on the new container.
+3. Whether the skeleton handles the genuine ambiguity boundary
+   gracefully — i.e., how cleanly it routes to the rule-engine
+   on ambiguous fragments.
+
+These open questions are why the pilot remains a pilot. A future
+session that needs the wall-clock or architectural benefits would
+start by addressing them in order.
+
+---
+
+## References
+
+- [`base.md`](base.md) — the rule-rewriting design that this hybrid
+  builds on top of.
+- [`parser-gaps.md`](../parser-gaps.md) — current correctness gaps.
+- [`roadmap.md`](../roadmap.md) — overall project priorities; this
+  document is currently under "not scheduled" but kept here for
+  when its triggers fire.

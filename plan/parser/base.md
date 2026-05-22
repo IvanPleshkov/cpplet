@@ -314,3 +314,27 @@ concrete and fixable. **Next file** in `plan/parser/`: self-host scope
 audit (`selfhost-scope.md`) to size the rest of the work, plus
 follow-up addressing the ambiguity test and the parser-diagnostic
 pass identified above.
+
+---
+
+## Future direction — hybrid skeleton
+
+The rule-rewriting model has scaled to all of C++26 and reached its
+performance floor through the optimisations documented in
+[`../roadmap.md`](../roadmap.md). The remaining architectural risk —
+that the rule-rewriting design is **uniquely cpplet's** and might not
+scale to industrial-grade perf — is addressed by a **hybrid
+skeleton + rule-rewriting** approach validated by pilot.
+
+See [`hybrid-parser.md`](hybrid-parser.md) for the full design. Short
+version: a hand-written recursive-descent walks the unambiguous
+top-level structure and delegates to the **existing rule logic**
+(extracted as `*_logic::try_match` functions) for shape recognition.
+Ambiguous fragments still route through the rule-engine. No code
+duplication between the two paths.
+
+Pilot has extracted 12 heavy rules with average +7% line overhead,
+zero test regressions, wall-clock neutral. Skeleton spine itself is
+not yet built — pending a concrete trigger (self-host wall, IDE
+intent, or a C++27 fix that requires parse-time declaration-context
+awareness).
