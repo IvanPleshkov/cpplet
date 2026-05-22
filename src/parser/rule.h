@@ -156,8 +156,17 @@ public:
 using RulePtr = std::unique_ptr<Rule>;
 
 // The full rule list, in priority order. The driver tries them top-to-
-// bottom at each position; first match wins.
+// bottom at each position; first match wins. Used by the --pure-rules
+// path.
 std::vector<RulePtr> spike_rules();
+
+// Hybrid main-fixpoint rule set: spike_rules() minus the rules that
+// the skeleton handles (leaves, type/name composers, structural decl
+// shapes). Run AFTER the skeleton in hybrid pipeline so it processes
+// only what the skeleton couldn't fold — primarily expression-level
+// content inside function bodies, ambiguity resolvers, and any
+// composer/decl shape the skeleton missed.
+std::vector<RulePtr> spike_rules_hybrid_post();
 
 // Subset of `spike_rules()` containing only `is_leaf_conversion() ==
 // true` rules: name-ref, the 6 literal types, and `this-expr`. These

@@ -460,3 +460,22 @@ std::vector<RulePtr> spike_rules() {
 
     return rules;
 }
+
+// Hybrid main-fixpoint rule set: spike_rules() minus the 8 leaf-
+// conversion rules. Skeleton's compose_leaves_at_scope canon's
+// every TokenX leaf in every container during its recursive walk,
+// so the dispatcher's leaf-fastpath sweep at main-fixpoint entry
+// is pure overhead — it would find every leaf already typed.
+//
+// Composers and decl rules stay in the main fixpoint as a safety
+// net for edge cases the skeleton might miss.
+std::vector<RulePtr> spike_rules_hybrid_post() {
+    auto all = spike_rules();
+    std::vector<RulePtr> kept;
+    kept.reserve(all.size());
+    for (auto& r : all) {
+        if (r->is_leaf_conversion()) continue;
+        kept.push_back(std::move(r));
+    }
+    return kept;
+}

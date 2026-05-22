@@ -288,21 +288,18 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         }
     }
     if (hybrid_on) {
-        // Path 2 Phase A: skeleton walks the tree recursively,
-        // canonicalising leaves at every container level and folding
-        // decls at decl-scope. The earlier separate LeafConversion +
-        // Compose phases are gone — skeleton subsumes leaf canon
-        // (rules called inline, not via a separate TreeRewriter),
-        // and composer rules stay in the main fixpoint where their
-        // priority semantics resolve naturally.
-        //
-        // No double-work: leaves are canon'd ONCE during skeleton's
-        // recursive walk; main fixpoint's leaf-fastpath then no-ops
-        // on them.
+        // Path 2 Phase E: skeleton handles leaves + type composers
+        // + all extracted decl shapes. Pipeline:
+        //   PreFold -> Skeleton -> MainFixpoint(reduced rules)
+        // The reduced rule set excludes everything skeleton already
+        // covered — that's the real win: main fixpoint per-position
+        // cost drops because fewer rules participate in the
+        // dispatcher's kind-mask check / inner-while loop.
         pipeline.add(std::make_unique<SkeletonPhase>());
     }
-    auto rfp = std::make_unique<RuleFixpointPhase>(spike_rules(),
-                                                    "main-fixpoint");
+    auto rfp = std::make_unique<RuleFixpointPhase>(
+        hybrid_on ? spike_rules_hybrid_post() : spike_rules(),
+        "main-fixpoint");
     rfp->set_step_trace(opts.step_trace);
     RuleFixpointPhase* rfp_ptr = rfp.get();
     pipeline.add(std::move(rfp));
