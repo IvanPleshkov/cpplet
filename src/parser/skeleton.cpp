@@ -95,11 +95,17 @@ const LeafRules& leaf_rules() {
 // semantics is tested against.
 struct ComposerRules {
     RulePtr qualified_name;
+    RulePtr template_disambiguator;
+    RulePtr typename_prefix;
+    RulePtr member_pointer_type;
 };
 
 const ComposerRules& composer_rules() {
     static const ComposerRules r {
         make_qualified_name_rule(),
+        make_template_disambiguator_rule(),
+        make_typename_prefix_rule(),
+        make_member_pointer_type_rule(),
     };
     return r;
 }
@@ -172,16 +178,26 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
 }
 
 // Run composer rules at this container level to a fixpoint.
-// Currently just qualified-name. Iterates because `a::b::c` needs
-// two rounds (inner first, then extend).
+// Order: template-disambiguator strips the `template` keyword in
+// `T::template X<args>` first (must run BEFORE qualified-name,
+// since qname needs uninterrupted NameRef::NameRef chains).
+// Then qualified-name folds chains.
 void compose_types_at_scope(Node& parent) {
-    const Rule& r = *composer_rules().qualified_name;
+    const auto& cr = composer_rules();
+    const Rule* rules[] = {
+        cr.template_disambiguator.get(),
+        cr.typename_prefix.get(),
+        cr.qualified_name.get(),
+        cr.member_pointer_type.get(),
+    };
     bool any;
     do {
         any = false;
-        for (std::size_t i = 0; i < parent.children.size(); ++i) {
-            if (!parent.children[i]) continue;
-            if (try_apply_at(r, parent, i)) any = true;
+        for (const Rule* rule : rules) {
+            for (std::size_t i = 0; i < parent.children.size(); ++i) {
+                if (!parent.children[i]) continue;
+                if (try_apply_at(*rule, parent, i)) any = true;
+            }
         }
     } while (any);
 }
