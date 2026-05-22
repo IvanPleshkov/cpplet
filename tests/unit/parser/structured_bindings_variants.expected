@@ -2890,18 +2890,15 @@
         (ClassDecl struct
           (NameRef add_pointer)
           (ClassBody struct
-            (TokenKw using)
-            (NameRef type)
-            (TokenPunct =)
-            (TokenKw typename)
-            (TemplateId
-              (NameRef remove_reference)
-              (TemplateArgList
-                (NameRef T)))
-            (TokenPunct ::)
-            (PointerType
-              (NameRef type))
-            (TokenPunct ;))))
+            (UsingAliasDecl
+              (NameRef type)
+              (PointerType
+                (QualifiedName
+                  (TemplateId
+                    (NameRef remove_reference)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (NameRef type)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -3241,14 +3238,9 @@
         (ClassDecl struct
           (NameRef underlying_type)
           (ClassBody struct
-            (TokenKw using)
-            (NameRef type)
-            (TokenPunct =)
-            (CtorDecl
-              (NameRef __underlying_type)
-              (ParamList
-                (ParamDecl
-                  (NameRef T)))))))
+            (UsingAliasDecl
+              (NameRef type)
+              (BuiltinType int)))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -7456,6 +7448,7 @@
           (TemplateArgList
             (NameRef T1)
             (NameRef T2))))
+      (TokenPunct ;)
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
