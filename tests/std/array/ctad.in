@@ -1,0 +1,23 @@
+// `std::array` class template argument deduction (CTAD):
+// `std::array a = {1,2,3}` deduces `array<int, 3>`.
+
+#include <array>
+
+int main() {
+    std::array a = {10, 20, 30, 40};
+    if (a.size() != 4) return 1;
+    if (a[0] != 10) return 2;
+    if (a[1] != 20) return 3;
+    if (a[3] != 40) return 4;
+
+    std::array d = {1.5, 2.5, 3.5};
+    if (d.size() != 3) return 5;
+    if (d[0] != 1.5) return 6;
+    if (d[2] != 3.5) return 7;
+
+    // Single element.
+    std::array one = {42};
+    if (one.size() != 1) return 8;
+    if (one[0] != 42) return 9;
+    return 0;
+}

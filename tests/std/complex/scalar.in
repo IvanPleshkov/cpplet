@@ -1,0 +1,28 @@
+// `std::complex` scalar arithmetic: complex op scalar.
+
+#include <complex>
+
+int main() {
+    std::complex<double> a(1.0, 2.0);
+
+    // Scalar mul.
+    std::complex<double> ax2 = a * 2.0;
+    if (ax2.real() != 2.0) return 1;
+    if (ax2.imag() != 4.0) return 2;
+
+    // Scalar div.
+    std::complex<double> ad2 = a / 2.0;
+    if (ad2.real() != 0.5) return 3;
+    if (ad2.imag() != 1.0) return 4;
+
+    // Add scalar.
+    std::complex<double> ap5 = a + 5.0;
+    if (ap5.real() != 6.0) return 5;
+    if (ap5.imag() != 2.0) return 6;
+
+    // Sub scalar.
+    std::complex<double> am1 = a - 1.0;
+    if (am1.real() != 0.0) return 7;
+    if (am1.imag() != 2.0) return 8;
+    return 0;
+}

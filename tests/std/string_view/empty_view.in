@@ -1,0 +1,20 @@
+// `std::string_view` empty / default / from-empty-cstring.
+
+#include <string_view>
+
+int main() {
+    std::string_view def;
+    if (!def.empty()) return 1;
+    if (def.size() != 0) return 2;
+    if (def.data() != nullptr) return 3;
+
+    std::string_view es("");
+    if (!es.empty()) return 4;
+    if (es.size() != 0) return 5;
+    if (es.data() == nullptr) return 6;  // points to ""
+
+    std::string_view nev("x");
+    if (nev.empty()) return 7;
+    if (nev.size() != 1) return 8;
+    return 0;
+}

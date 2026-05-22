@@ -218,6 +218,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -233,6 +234,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -248,6 +250,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -263,6 +266,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -278,6 +282,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -292,51 +297,72 @@
               (IntConst 0)))))))
   (Function operator< constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct partial_ordering))
     (Body
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member-access on non-class type" @31:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Gt
-              (Placeholder "member-access on non-class type" @31:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator> constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct partial_ordering))
     (Body
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member-access on non-class type" @32:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Lt
-              (Placeholder "member-access on non-class type" @32:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator<= constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct partial_ordering))
     (Body
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member-access on non-class type" @33:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Ge
-              (Placeholder "member-access on non-class type" @33:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator>= constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct partial_ordering))
     (Body
       (Block
         (Return
           (BinaryOp LogicalAnd
-            (Placeholder "member-access on non-class type" @34:81)
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))
             (BinaryOp Le
-              (Placeholder "member-access on non-class type" @34:97)
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v)))
               (IntConst 0)))))))
   (Function operator<=> constexpr
     (Returns (Struct partial_ordering))
     (Param v (Struct partial_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -344,6 +370,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct partial_ordering))
+    (Param  (Int 32 signed))
     (Param v (Struct partial_ordering))
     (Local __tmp_0 (Struct partial_ordering))
     (Body
@@ -351,8 +378,12 @@
         (Return
           (Construct partial_ordering
             (UnaryOp Neg
-              (Placeholder "member-access on non-class type" @36:137))
-            (Placeholder "member-access on non-class type" @36:147)))
+              (LValueToRValue
+                (FieldAccess partial_ordering.value
+                  (VarRef v))))
+            (LValueToRValue
+              (FieldAccess partial_ordering.is_ordered
+                (VarRef v)))))
         (Cleanup
           (ExprStmt
             (Call ~partial_ordering
@@ -374,6 +405,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -385,6 +417,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -396,6 +429,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -407,6 +441,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -418,6 +453,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -428,43 +464,56 @@
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct weak_ordering))
     (Body
       (Block
         (Return
           (BinaryOp Gt
-            (Placeholder "member-access on non-class type" @59:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator> constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct weak_ordering))
     (Body
       (Block
         (Return
           (BinaryOp Lt
-            (Placeholder "member-access on non-class type" @60:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator<= constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct weak_ordering))
     (Body
       (Block
         (Return
           (BinaryOp Ge
-            (Placeholder "member-access on non-class type" @61:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator>= constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct weak_ordering))
     (Body
       (Block
         (Return
           (BinaryOp Le
-            (Placeholder "member-access on non-class type" @62:78)
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator<=> constexpr
     (Returns (Struct weak_ordering))
     (Param v (Struct weak_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -472,6 +521,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct weak_ordering))
+    (Param  (Int 32 signed))
     (Param v (Struct weak_ordering))
     (Local __tmp_0 (Struct weak_ordering))
     (Body
@@ -479,7 +529,9 @@
         (Return
           (Construct weak_ordering
             (UnaryOp Neg
-              (Placeholder "member-access on non-class type" @64:128))))
+              (LValueToRValue
+                (FieldAccess weak_ordering.value
+                  (VarRef v))))))
         (Cleanup
           (ExprStmt
             (Call ~weak_ordering
@@ -501,6 +553,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -512,6 +565,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -523,6 +577,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -534,6 +589,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -545,6 +601,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -555,43 +612,56 @@
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct strong_ordering))
     (Body
       (Block
         (Return
           (BinaryOp Gt
-            (Placeholder "member-access on non-class type" @88:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator> constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct strong_ordering))
     (Body
       (Block
         (Return
           (BinaryOp Lt
-            (Placeholder "member-access on non-class type" @89:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator<= constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct strong_ordering))
     (Body
       (Block
         (Return
           (BinaryOp Ge
-            (Placeholder "member-access on non-class type" @90:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator>= constexpr
     (Returns (Bool))
+    (Param  (Int 32 signed))
     (Param v (Struct strong_ordering))
     (Body
       (Block
         (Return
           (BinaryOp Le
-            (Placeholder "member-access on non-class type" @91:80)
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef v)))
             (IntConst 0))))))
   (Function operator<=> constexpr
     (Returns (Struct strong_ordering))
     (Param v (Struct strong_ordering))
+    (Param  (Int 32 signed))
     (Body
       (Block
         (Return
@@ -599,6 +669,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct strong_ordering))
+    (Param  (Int 32 signed))
     (Param v (Struct strong_ordering))
     (Local __tmp_0 (Struct strong_ordering))
     (Body
@@ -606,7 +677,9 @@
         (Return
           (Construct strong_ordering
             (UnaryOp Neg
-              (Placeholder "member-access on non-class type" @93:134))))
+              (LValueToRValue
+                (FieldAccess strong_ordering.value
+                  (VarRef v))))))
         (Cleanup
           (ExprStmt
             (Call ~strong_ordering

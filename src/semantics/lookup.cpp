@@ -224,26 +224,105 @@ Scope* alias_target_scope(const Declaration* d) {
             }
             if (ok) {
                 canonical += '>';
+                auto enter_instance = [](Scope* s) -> Scope* {
+                    if (!s) return nullptr;
+                    if (s->kind == ScopeKind::TemplateParams) {
+                        for (Scope* c : s->children) {
+                            if (c && c->kind == ScopeKind::Class) {
+                                s = c;
+                                break;
+                            }
+                        }
+                    }
+                    return s;
+                };
                 if (const auto* bucket =
                         tgt_decl->owning_scope->find_direct(canonical)) {
                     for (Declaration* inst : *bucket) {
                         if (inst && inst->introduced_scope) {
-                            Scope* s = inst->introduced_scope;
-                            // Walk down through TemplateParams to
-                            // the class body so member lookup hits
-                            // the declared methods. Instance decls
-                            // may carry the TemplateParams wrapper
-                            // as `introduced_scope` mirroring primary
-                            // templates.
-                            if (s->kind == ScopeKind::TemplateParams) {
-                                for (Scope* c : s->children) {
-                                    if (c && c->kind == ScopeKind::Class) {
-                                        s = c;
-                                        break;
+                            return enter_instance(inst->introduced_scope);
+                        }
+                    }
+                }
+                // CB-48 follow-on — the alias spells the short form
+                // (`duration<int64_t>`) but the registry holds the
+                // default-expanded canonical (`duration<int64_t,
+                // ratio<1, 1>>`). Walk the primary template's
+                // parameter list, fill defaults for any positions the
+                // alias's TemplateArgList didn't cover, and re-search
+                // the bucket. The defaults already lived on the
+                // primary's TemplateDecl — the same source
+                // `canonicalize_template_id_with_defaults` in lower.cpp
+                // consults at IR time.
+                if (tgt_decl->is_template
+                    && tgt_decl->template_decl_node
+                    && tgt_decl->template_decl_node->kind
+                            == NodeKind::TemplateDecl
+                    && !tgt_decl->template_decl_node->children.empty()) {
+                    const Node& tparams =
+                        *tgt_decl->template_decl_node->children[0];
+                    if (tparams.kind == NodeKind::TemplateParamList) {
+                        std::string with_defaults;
+                        bool ok2 = leaf
+                            && spell_type_canonical(*leaf, with_defaults);
+                        if (ok2) {
+                            with_defaults += '<';
+                            const std::size_t n_params =
+                                tparams.children.size();
+                            const std::size_t n_args =
+                                target->children.size() >= 2
+                                && target->children[1]
+                                ? target->children[1]->children.size()
+                                : 0;
+                            if (n_args > n_params) ok2 = false;
+                            for (std::size_t i = 0;
+                                 ok2 && i < n_params; ++i) {
+                                if (i > 0) with_defaults += ", ";
+                                const Node* arg_n = nullptr;
+                                if (i < n_args
+                                    && target->children[1]
+                                    && target->children[1]
+                                            ->children[i]) {
+                                    arg_n = target->children[1]
+                                            ->children[i].get();
+                                } else {
+                                    const Node* p =
+                                        tparams.children[i].get();
+                                    if (!p) { ok2 = false; break; }
+                                    if (p->kind
+                                            == NodeKind::TemplateTypeParam
+                                        && p->children.size() >= 2) {
+                                        arg_n = p->children[1].get();
+                                    } else if (p->kind
+                                            == NodeKind::TemplateNonTypeParam
+                                        && p->children.size() >= 3) {
+                                        arg_n = p->children[2].get();
+                                    }
+                                }
+                                if (!arg_n
+                                    || !spell_type_canonical(
+                                        *arg_n, with_defaults)) {
+                                    ok2 = false;
+                                    break;
+                                }
+                            }
+                            if (ok2) {
+                                with_defaults += '>';
+                                if (with_defaults != canonical) {
+                                    if (const auto* bucket =
+                                            tgt_decl->owning_scope
+                                                ->find_direct(
+                                                    with_defaults)) {
+                                        for (Declaration* inst : *bucket) {
+                                            if (inst
+                                                && inst->introduced_scope) {
+                                                return enter_instance(
+                                                    inst->introduced_scope);
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            return s;
                         }
                     }
                 }
@@ -323,7 +402,26 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         const bool has_bases = (s->kind == ScopeKind::Class
                                  && s->owning_decl
                                  && !s->owning_decl->bases.empty());
-        if (!has_using && !has_bases) {
+        // [class.pre]/3 — the injected-class-name: inside a class
+        // body the class's own name also denotes the class type.
+        // Fires only when (a) ordinary lookup found nothing in
+        // inner scopes for the class's own name AND (b) the lookup
+        // originates from a strictly nested scope (`s != from`).
+        // Condition (b) keeps the class's own declarator name slot
+        // (the TemplateId of an explicit / partial specialization)
+        // out of the injection — `scope_for(spec.ClassDecl)` binds
+        // the spec's class scope to the wrapping ClassDecl, so a
+        // NameRef child looks up Box from the class scope even
+        // though lexically it precedes the body; existing
+        // instantiation dump passes rely on that NameRef resolving
+        // to the PRIMARY template. CB-58 follow-on.
+        const bool inject_candidate =
+            !direct
+            && s != from
+            && s->kind == ScopeKind::Class
+            && s->owning_decl
+            && s->owning_decl->name == name;
+        if (!has_using && !has_bases && !inject_candidate) {
             if (direct) return direct;
             continue;
         }
@@ -332,6 +430,14 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         tls_union.clear();
         if (direct) {
             for (Declaration* d : *direct) tls_union.push_back(d);
+        }
+        if (inject_candidate) {
+            Declaration* cls = const_cast<Declaration*>(s->owning_decl);
+            bool dup = false;
+            for (Declaration* e : tls_union) {
+                if (e == cls) { dup = true; break; }
+            }
+            if (!dup) tls_union.push_back(cls);
         }
         for (const Scope* ud : s->using_directives) {
             if (!ud) continue;
@@ -388,6 +494,46 @@ bool LookupResult::is_namespace_only() const {
     return true;
 }
 
+// Dedupe a candidate list for forward-vs-body class declarations of
+// the same name: when both an empty-class-scope (forward decl) and a
+// body-bearing class-scope Decl exist for the same Type name, drop
+// the forward. CB-58: a single-component NameRef lookup for a class
+// name in a namespace that has both `class X;` and `class X { ... };`
+// otherwise returned BOTH Decls — the resolver's "single candidate
+// → pin" gate then bailed (size > 1) and downstream member access
+// on an `auto`-deduced lvalue of type `X` failed at IR time because
+// the type's NameRef was left without a `resolved_decl` and the
+// lowerer couldn't pick which X to use.
+void prefer_body_bearing_types(std::vector<const Declaration*>& cands) {
+    if (cands.size() < 2) return;
+    bool all_types = true;
+    for (const Declaration* d : cands) {
+        if (!d || !is_type_decl(*d)) { all_types = false; break; }
+    }
+    if (!all_types) return;
+    // For each pair (i, j) where i has empty introduced_scope and j
+    // has the same name + non-empty introduced_scope, drop i.
+    std::vector<const Declaration*> kept;
+    kept.reserve(cands.size());
+    for (std::size_t i = 0; i < cands.size(); ++i) {
+        const Declaration* di = cands[i];
+        Scope* si = di ? di->introduced_scope : nullptr;
+        const bool i_empty = si && si->by_name.empty();
+        bool shadowed = false;
+        if (i_empty) {
+            for (std::size_t j = 0; j < cands.size(); ++j) {
+                if (i == j) continue;
+                const Declaration* dj = cands[j];
+                if (!dj || dj->name != di->name) continue;
+                Scope* sj = dj->introduced_scope;
+                if (sj && !sj->by_name.empty()) { shadowed = true; break; }
+            }
+        }
+        if (!shadowed) kept.push_back(di);
+    }
+    cands = std::move(kept);
+}
+
 LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     LookupResult result;
     if (req.path.empty() || !req.from_scope) return result;
@@ -401,6 +547,7 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
 
     if (req.path.size() == 1) {
         for (const Declaration* d : *first) result.candidates.push_back(d);
+        prefer_body_bearing_types(result.candidates);
         return result;
     }
 
@@ -436,6 +583,7 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
         if (!hit) return {};
         if (i + 1 == req.path.size()) {
             for (const Declaration* d : *hit) result.candidates.push_back(d);
+            prefer_body_bearing_types(result.candidates);
             return result;
         }
         // Step further: pick the next scope-introducing decl.

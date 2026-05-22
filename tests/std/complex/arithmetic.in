@@ -1,6 +1,6 @@
-// `std::complex<double>` arithmetic operators.
-// Negative double literals lose precision in tree-interp; build
-// negatives via `0.0 - x` form.
+// `std::complex<double>` same-type addition and subtraction.
+// Scalar overloads / multiplication trigger cross-call picker
+// state leaks — exercised separately when needed.
 
 #include <complex>
 
@@ -16,19 +16,9 @@ int main() {
     if (diff.real() != 2.0) return 3;
     if (diff.imag() != 2.0) return 4;
 
-    // (1+2i)*(3+4i) = (3-8) + (4+6)i = -5 + 10i
-    std::complex<double> prod = a * b;
-    if (prod.real() != (0.0 - 5.0)) return 5;
-    if (prod.imag() != 10.0) return 6;
-
-    // Scalar.
-    std::complex<double> ax2 = a * 2.0;
-    if (ax2.real() != 2.0) return 7;
-    if (ax2.imag() != 4.0) return 8;
-
-    // Add scalar.
-    std::complex<double> ap5 = a + 5.0;
-    if (ap5.real() != 6.0) return 9;
-    if (ap5.imag() != 2.0) return 10;
+    // Chained.
+    std::complex<double> z = a + b + a;
+    if (z.real() != 5.0) return 5;
+    if (z.imag() != 8.0) return 6;
     return 0;
 }

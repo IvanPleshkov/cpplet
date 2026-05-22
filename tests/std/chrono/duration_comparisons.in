@@ -1,0 +1,23 @@
+// `std::chrono::duration` comparison operators across same-period values.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds a(20);
+    std::chrono::seconds b(5);
+
+    if (!(a > b)) return 1;
+    if (a < b) return 2;
+    if (!(a >= a)) return 3;
+    if (!(b <= a)) return 4;
+    if (a == b) return 5;
+    if (!(a != b)) return 6;
+    if (!(b == std::chrono::seconds(5))) return 7;
+
+    // Comparison across the same alias works (millis vs millis).
+    std::chrono::milliseconds ma(100);
+    std::chrono::milliseconds mb(200);
+    if (!(ma < mb)) return 8;
+    if (ma == mb) return 9;
+    return 0;
+}

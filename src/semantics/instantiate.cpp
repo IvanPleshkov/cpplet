@@ -1469,6 +1469,10 @@ Instance* materialize_one(const Node& template_decl,
                 injected.synth_template_id = synth.get();
                 injected.name = primary->name;
                 injected.decls[primary] = synth.get();
+                if (Scope* class_scope =
+                        st.scope_for(primary->ast_node)) {
+                    injected.primary_class_scope = class_scope;
+                }
                 // The class scope also holds Function-kind Declarations
                 // for the ctors, all registered under the class's bare
                 // name. Inside the body, lookup of `Box` from a method

@@ -1,0 +1,71 @@
+// CB-58 follow-on regression — `auto lt = ns::X::less;` where X is
+// declared inside `ns` with a forward declaration followed by the
+// body. The injected-class-name lookup inside the body resolved
+// the NameRef X to the ctor (a Function Decl in class scope under
+// the class's name) rather than the class type itself, so the
+// type carried by the in-class `static const X less;` decl pointed
+// at a function rather than a class. `auto` deduction then carried
+// a NameRef whose `resolved_decl` was a ctor, and `lt.v` failed
+// at IR time with "member-access on non-class type".
+//
+// Two converging fixes:
+//   * [`src/semantics/lookup.cpp`] `walk_chain` surfaces the
+//     class's own Decl when ordinary lookup didn't find any
+//     same-named member AND the search originated from a strictly
+//     nested scope (`s != from`) — the injected-class-name rule
+//     [class.pre]/3. Narrow gate keeps the spec's own TemplateId
+//     declarator (which sits in the spec's class scope via
+//     scope_for binding) resolving to the PRIMARY template, which
+//     existing instantiation passes rely on.
+//   * [`src/semantics/resolver.cpp`] When the NameRef appears in a
+//     type-shape parent (`QualifiedType`, `PointerType`,
+//     `ReferenceType`, …) and multiple candidates exist, prefer
+//     the unique non-dependent, non-specialization Type Decl —
+//     resolves the injected-class-name vs. ctor ambiguity in type
+//     positions.
+//   * [`src/ir/lower.cpp`] `collect_one_function` no longer skips
+//     unnamed parameters — the IR now allocates a slot for
+//     `(int, X v)` style operator signatures so the call-site's
+//     positional arg index lines up with the named param.
+
+namespace ns {
+class X;
+
+class X {
+    signed char value;
+    constexpr explicit X(signed char v) noexcept : value(v) {}
+public:
+    static const X less;
+    static const X equal;
+    static const X greater;
+    friend constexpr bool operator< (X v, int) noexcept { return v.value <  0; }
+    friend constexpr bool operator==(X v, int) noexcept { return v.value == 0; }
+    friend constexpr bool operator> (X v, int) noexcept { return v.value >  0; }
+    friend constexpr bool operator< (int, X v) noexcept { return v.value >  0; }
+    friend constexpr bool operator> (int, X v) noexcept { return v.value <  0; }
+};
+inline constexpr X X::less{-1};
+inline constexpr X X::equal{0};
+inline constexpr X X::greater{1};
+}
+
+int main() {
+    auto lt = ns::X::less;
+    auto eq = ns::X::equal;
+    auto gt = ns::X::greater;
+
+    if (!(lt < 0)) return 1;
+    if (!(eq == 0)) return 2;
+    if (!(gt > 0)) return 3;
+    if (lt == 0) return 4;
+    if (lt > 0) return 5;
+    if (gt < 0) return 6;
+
+    // Reversed-operand form — exercises the friend with the
+    // class-type param in second position (the unnamed-param
+    // IR slot fix is needed here).
+    if (!(0 > lt)) return 7;
+    if (!(0 < gt)) return 8;
+
+    return 0;
+}

@@ -1,0 +1,18 @@
+// `std::move` into pair construction.
+
+#include <utility>
+
+int main() {
+    int a = 5;
+    int b = 10;
+    std::pair<int, int> p(std::move(a), std::move(b));
+    if (p.first != 5) return 1;
+    if (p.second != 10) return 2;
+
+    // make_pair with moved-from lvalues.
+    int x = 100, y = 200;
+    auto q = std::make_pair(std::move(x), std::move(y));
+    if (q.first != 100) return 3;
+    if (q.second != 200) return 4;
+    return 0;
+}

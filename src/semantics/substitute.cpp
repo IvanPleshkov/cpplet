@@ -206,6 +206,26 @@ NodePtr walk(const Node& subtree,
     // `resolved_decl` on the substituted arg to look the class up
     // without a follow-up scope walk.
     if (subtree.resolved_decl) {
+        // Nested types declared inside the primary's class scope —
+        // `struct outer<T> { struct nested { ... }; ... };`'s
+        // `nested` Declaration is reachable from the primary's
+        // class scope only. Carrying the primary's nested Decl
+        // forward as `resolved_decl` on a substituted NameRef
+        // points the post-substitution body at the primary's
+        // (dependent) nested instead of the INSTANCE's nested,
+        // and downstream type lookup / member access fails because
+        // outer<int>'s `nested` is a different Declaration. Drop
+        // the pin so the mark_dependent_names re-walk re-resolves
+        // the NameRef against the instance's class scope. CB-75.
+        const Scope* d_scope = subtree.resolved_decl->owning_scope;
+        const bool inside_primary_class =
+            injected.primary_class_scope
+            && d_scope == injected.primary_class_scope;
+        if (inside_primary_class
+            && (subtree.resolved_decl->kind == DeclKind::Type
+                 || subtree.resolved_decl->kind == DeclKind::TypeAlias)) {
+            // Skip — let re-resolution at instance scope pin this.
+        } else
         switch (subtree.resolved_decl->kind) {
             case DeclKind::Type:
             case DeclKind::TypeAlias:

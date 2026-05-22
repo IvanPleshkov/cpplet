@@ -1,0 +1,19 @@
+// `std::array<T, N>` brace-init from `{...}`.
+
+#include <array>
+
+int main() {
+    std::array<int, 5> a = {1, 2, 3, 4, 5};
+    if (a.size() != 5) return 1;
+    for (int i = 0; i < 5; ++i) if (a[i] != i + 1) return 2 + i;
+
+    // Empty brace yields a zero-init array.
+    std::array<int, 3> zero = {};
+    for (int i = 0; i < 3; ++i) if (zero[i] != 0) return 7 + i;
+
+    // Larger.
+    std::array<double, 4> d = {1.5, 2.5, 3.5, 4.5};
+    if (d[0] != 1.5) return 11;
+    if (d[3] != 4.5) return 12;
+    return 0;
+}

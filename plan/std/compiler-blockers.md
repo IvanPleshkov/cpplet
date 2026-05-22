@@ -3207,6 +3207,71 @@ re-validates them; the compiler-side fixes above unblock them
 end-to-end on the minimal repro and pave the path for the suite
 to be unskipped once the std session runs.
 
+**Follow-on landed (auto-deduced static const from forward+body
+class).** After the parser / scope-builder / lookup / IR fixes
+above, `auto lt = ns::X::less;` still failed at runtime with
+"member-access on non-class type" when X had a forward declaration
+preceding the body and the body declared the same-named ctor: the
+in-class `static const X less;` decl's TYPE-slot NameRef "X" was
+pinned by the resolver to the ctor (`X@N:M` in class scope) rather
+than the class itself, because `walk_chain` from inside X's class
+scope returned the ctor entry under `by_name["X"]` and the resolver's
+"pin if size == 1" gate fired before walking outward to the class
+type Decl. The auto-deduced type for `lt` then carried a NameRef
+whose `resolved_decl` was a function; downstream `infer_type` /
+`lower_type` couldn't recover X's class identity and `lt.v` faulted.
+
+Three converging additional fixes:
+
+- **Walk-chain — surface the class's own Decl as the
+  injected-class-name** ([`src/semantics/lookup.cpp`](../../src/semantics/lookup.cpp)).
+  When the search reaches a Class scope whose `owning_decl->name`
+  matches the lookup, ordinary `find_direct` returned nothing,
+  AND the search started from a strictly nested scope
+  (`s != from`), push the class Decl into `tls_union`. The
+  `s != from` gate keeps the class's own declarator-position
+  NameRef out of the injection — explicit / partial
+  specialisation TemplateIds are bound to their own class scope
+  via `scope_for(&wrapped)` so they would otherwise self-resolve
+  and break the existing instantiation dump expectations.
+
+- **Resolver — prefer the unique Type Decl in type contexts**
+  ([`src/semantics/resolver.cpp`](../../src/semantics/resolver.cpp)).
+  When `walk_chain` returns multiple candidates and the NameRef
+  sits in a type-shape parent (`QualifiedType`, `PointerType`,
+  `ReferenceType`, `ArrayType`, `FunctionType`,
+  `MemberPointerType`, `BaseSpec`), pin to the unique
+  non-dependent, non-specialization Type Decl. Lets the
+  injected class name (now surfaced alongside the ctor entries
+  in `by_name`) win at type position; the existing single-Type-
+  candidate path still serves expression-position uses
+  (constructor calls, member-function lookups).
+
+- **Walk-chain — body-bearing preference for plain classes**
+  ([`src/semantics/lookup.cpp`](../../src/semantics/lookup.cpp)).
+  Single-component leaf lookups dedupe forward + body class
+  Decls of the same name when their `introduced_scope`s are
+  empty vs. non-empty (`prefer_body_bearing_types`), mirroring
+  the qualified-name preference that already existed at the
+  scope-step level.
+
+- **IR lowering — preserve unnamed parameter slots**
+  ([`src/ir/lower.cpp`](../../src/ir/lower.cpp)).
+  `collect_one_function` previously skipped `ParamDecl` nodes
+  with fewer than two children, dropping the IR slot for
+  `(int, strong_ordering v)` style friend operators where the
+  first param is type-only. The skip mis-aligned the call
+  site's positional args with the function's params — the
+  body's `v.value` resolved to the wrong slot. The slot is now
+  allocated with an empty `name`, matching the source's arity.
+
+Test pinned:
+[`tests/unit/tree_interp/static_member_via_forward_decl.in`](../../tests/unit/tree_interp/static_member_via_forward_decl.in)
+— mirrors `<compare>::strong_ordering`'s forward + body + reversed-
+operand-friend shape. Unskips
+`tests/std/compare/strong_ordering.in` / `weak_ordering.in` /
+`partial_ordering.in`.
+
 
 ## CB-59 — Assign from `static_cast<T&&>(...)` yields zero
 
@@ -3825,6 +3890,9 @@ the template — the canonical libstdc++/libc++ pattern.
 
 ## CB-76 — `*it = v` deref-then-assign doesn't dispatch op= chain
 
+**Status: ✅ landed.**
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp)
+
 ```cpp
 template<class C>
 struct sink {
@@ -3836,21 +3904,46 @@ struct sink {
 };
 
 int main() {
-    std::vector<int> v;
-    sink<std::vector<int>> s(v);
+    holder h;
+    sink<holder> s(h);
     int ten = 10;
-    *s = ten;                              // ❌ op= never fires
-    return v.size() == 1 ? 0 : 1;          // returns 1
+    *s = ten;            // op= now fires; h.value == 10
+    return h.hits == 1 && h.value == 10 ? 0 : 1;
 }
 ```
 
-CB-73 fixed direct `s = ten` for template-dep `operator=` param.
-The output-iterator deref-chain shape (`operator*()` returns `*this`,
-then `= v` should bind to op=) still doesn't fire — `v.size()` stays
-at 0. `std::copy(src, src+n, std::back_inserter(v))` produces an
-empty `v` for this reason.
+Pre-fix the picker's pin on the BinaryOp `=` was empty (CB-73's
+template-dependent-param signature couldn't rank against a
+concrete int), so `lower_binary_op`'s CB-73 fallback tried to
+recover the receiver class via `infer_type(LHS)`. For the
+deref-chain shape the LHS is `(UnaryOp * -> operator*@N:M ...)`
+and `infer_type` returns the PRIMARY template's return-type
+spelling — the injected class name as a bare `NameRef`.
+`lower_type` couldn't resolve that NameRef (the primary has no
+concrete IR Class), `recv_cls` stayed null, and the lowerer fell
+through to a primitive struct `Assign` that silently overwrote
+the wrapper's payload without invoking `operator=`.
 
-Blocks: `std::back_inserter` / `std::front_inserter` /
-`std::insert_iterator` end-to-end use through `*it = v`. Direct
-`it = v` works.
+Fix: when `infer_type` returns `Reference(NameRef / QualifiedName
+/ TemplateId)` with no resolvable `recv_cls`, fall back to
+lowering the LHS expression and peeling its IR type's
+`Reference`/`Pointer` wrapper to recover the class identity. The
+lowered LHS honours the substitution chain (`operator*` is
+already attached to the instance's IR `Class`, so its return
+type's `pointee` carries the right class) that AST inference
+missed. The fallback is gated on the template-chain shape so
+plain LHSes (`d.x = v` on a diamond-ambiguous member) don't
+double-lower and emit duplicate diagnostics.
+
+Test pinned:
+[`tests/unit/tree_interp/output_iterator_deref_assign.in`](../../tests/unit/tree_interp/output_iterator_deref_assign.in)
+— exercises the template `sink<C>::operator*` returning `*this`
+then `= v` binding to the wrapper's `operator=`, including the
+secondary call `*s = twenty` that the original
+`std::back_inserter` use pattern depends on.
+
+Unblocks: `std::back_inserter` / `std::front_inserter` /
+`std::insert_iterator` end-to-end use through `*it = v`. The
+matching `std::copy(src, src+n, std::back_inserter(v))` shape
+now propagates each element through the inserter's `operator=`.
 

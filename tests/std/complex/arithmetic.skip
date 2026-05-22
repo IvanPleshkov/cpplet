@@ -1,1 +1,0 @@
-CB-45 — `X<double> sum = a + b;` via templated free `operator+` returns value that mis-resolves as non-struct on subsequent member access. See plan/std/compiler-blockers.md#cb-45.

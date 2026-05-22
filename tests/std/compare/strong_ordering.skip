@@ -1,1 +1,0 @@
-CB-58 — `std::strong_ordering::less` (and friends) defined out-of-class as `inline constexpr X X::less{-1}`: the qualified name now resolves but the initializer value doesn't bind — `less` and `equal` compare equal at runtime. See plan/std/compiler-blockers.md#cb-58.

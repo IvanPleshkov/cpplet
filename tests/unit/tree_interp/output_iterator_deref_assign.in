@@ -1,0 +1,57 @@
+// CB-76 regression — output-iterator-style `*it = v` chain where
+// `operator*()` returns `*this` (so `*s` is an lvalue of the same
+// class) and `operator=` is supposed to fire on the dereferenced
+// result. Pre-fix the picker's pin on the BinaryOp `=` was empty
+// (the LHS's class-template-instance op= signature uses a
+// template-dependent param type that didn't rank against a
+// concrete int), and `lower_binary_op`'s existing CB-73 fallback
+// inferred the LHS's TYPE through `infer_type`, which returns the
+// PRIMARY template's return-type spelling — the injected class
+// name as a bare NameRef. `lower_type` couldn't resolve that name
+// (it's the primary, with no concrete IR Class), so the fallback
+// gave up and the IR fell through to a primitive struct `Assign`.
+// `*s = ten` then silently overwrote the sink temp's payload
+// instead of routing through the wrapper's `operator=`.
+//
+// Fix: [`src/ir/lower.cpp`] `lower_binary_op` falls back a second
+// time when the inferred type is `Reference(NameRef/QualifiedName
+// /TemplateId)` with no concrete `recv_cls` — lower the LHS as IR
+// and recover the receiver class from the lowered expression's
+// `type` (which honours the substitution chain that the AST
+// inference missed). Narrow gate to a template-chain shape so
+// plain LHSes (`d.x = v` on a diamond-ambiguous member) don't
+// double-lower and emit duplicate diagnostics.
+
+struct holder {
+    using value_type = int;
+    int value = 0;
+    int hits = 0;
+    void push_back(int v) { value = v; ++hits; }
+};
+
+template<class C>
+struct sink {
+    C* container;
+    using vt = typename C::value_type;
+    constexpr explicit sink(C& x) : container(&x) {}
+    constexpr sink& operator=(const vt& v) {
+        container->push_back(v);
+        return *this;
+    }
+    constexpr sink& operator*() { return *this; }
+};
+
+int main() {
+    holder h;
+    sink<holder> s(h);
+    int ten = 10;
+    *s = ten;
+    if (h.hits != 1) return 1;
+    if (h.value != 10) return 2;
+
+    int twenty = 20;
+    *s = twenty;
+    if (h.hits != 2) return 3;
+    if (h.value != 20) return 4;
+    return 0;
+}

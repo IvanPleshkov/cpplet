@@ -1,0 +1,22 @@
+// `std::chars_format` bitwise & / | / ^.
+
+#include <charconv>
+
+int main() {
+    using cf = std::chars_format;
+    cf hex = cf::hex;
+    cf fix = cf::fixed;
+    cf sci = cf::scientific;
+
+    // Union
+    cf both = hex | fix;
+    if ((int)(both & hex) == 0) return 1;
+    if ((int)(both & fix) == 0) return 2;
+    if ((int)(both & sci) != 0) return 3;
+
+    // Xor
+    cf xord = hex ^ fix;
+    if ((int)(xord & hex) == 0) return 4;
+    if ((int)(xord & fix) == 0) return 5;
+    return 0;
+}

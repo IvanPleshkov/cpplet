@@ -331,6 +331,30 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     if (Scope* s = st.scope_for(&node)) here = s;
 
     const bool defining = is_defining_name_slot(parent_kind, index_in_parent);
+    // Type-shape parents — when this NameRef sits in a type position
+    // we prefer Type Decls over Function/Variable candidates of the
+    // same name. Used to disambiguate the injected-class-name from
+    // its own ctor inside the class body (CB-58 follow-on): the
+    // ctor registers under the class's name in `by_name`, and
+    // walk_chain now also surfaces the class Decl via the
+    // injected-class-name rule. ParamDecl is intentionally NOT in
+    // this list — the param's TYPE NameRef has parent = type-wrapper
+    // (QualifiedType / NameRef-as-type), not ParamDecl itself; and
+    // the ParamDecl's NAME slot (idx 1) is a defining position.
+    auto is_type_context = [](NodeKind k) {
+        switch (k) {
+            case NodeKind::QualifiedType:
+            case NodeKind::PointerType:
+            case NodeKind::ReferenceType:
+            case NodeKind::ArrayType:
+            case NodeKind::FunctionType:
+            case NodeKind::MemberPointerType:
+            case NodeKind::BaseSpec:
+                return true;
+            default:
+                return false;
+        }
+    };
     if (node.kind == NodeKind::NameRef && !node.resolved_decl) {
         LookupRequest req;
         req.path = {node.text};
@@ -361,6 +385,33 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 const Declaration* d = res.candidates.front();
                 if (!d->is_dependent) {
                     node.resolved_decl = d;
+                }
+            } else if (!defining && is_type_context(parent_kind)) {
+                // Type-position NameRef with multiple candidates —
+                // prefer the unique non-dependent, non-specialization
+                // Type Decl, ignoring Function / Variable candidates
+                // (the ctor that shares the class's name, or a same-
+                // named static-data member). Lets `X` resolve to the
+                // injected class type inside X's body even when the
+                // class scope's by_name also carries `X(...)` ctor
+                // entries. Specialization Decls are skipped — the
+                // primary template's Decl is the canonical type entry
+                // and the existing instantiator routes specialization
+                // dispatch through the primary's specialization list.
+                const Declaration* type_pick = nullptr;
+                bool multiple_types = false;
+                for (const Declaration* d : res.candidates) {
+                    if (!d || d->is_dependent) continue;
+                    if (d->kind != DeclKind::Type) continue;
+                    if (d->is_specialization) continue;
+                    if (type_pick && type_pick != d) {
+                        multiple_types = true;
+                        break;
+                    }
+                    type_pick = d;
+                }
+                if (type_pick && !multiple_types) {
+                    node.resolved_decl = type_pick;
                 }
             }
         }

@@ -1,1 +1,0 @@
-CB-45 — `complex<T> q = a / b;` via templated free `operator/` mis-resolves; denom computed wrong, division by zero raised mid-call. See plan/std/compiler-blockers.md#cb-45.

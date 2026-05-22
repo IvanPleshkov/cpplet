@@ -1,0 +1,23 @@
+// `std::vector` initialization paths.
+
+#include <vector>
+
+int main() {
+    // Init list ctor.
+    std::vector<int> v = {5, 10, 15, 20, 25};
+    if (v.size() != 5) return 1;
+    if (v[0] != 5) return 2;
+    if (v[4] != 25) return 3;
+
+    // Empty init list.
+    std::vector<int> empty = {};
+    if (!empty.empty()) return 4;
+
+    // Multiple inits in sequence.
+    std::vector<int> a = {1, 2};
+    std::vector<int> b = {3, 4, 5};
+    if (a.size() + b.size() != 5) return 5;
+    if (a.front() != 1) return 6;
+    if (b.back() != 5) return 7;
+    return 0;
+}

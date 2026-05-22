@@ -1,0 +1,32 @@
+// `std::bitset` shift operators: <<, >>, <<=, >>=.
+// `auto` on `bitset op X` doesn't preserve the struct type — use the
+// explicit `bitset<N>` declaration form.
+
+#include <bitset>
+
+int main() {
+    std::bitset<8> b(0x01);
+    std::bitset<8> shl = b << 3;
+    if (shl.to_ullong() != 0x08) return 1;
+
+    std::bitset<8> c(0x80);
+    std::bitset<8> shr = c >> 3;
+    if (shr.to_ullong() != 0x10) return 2;
+
+    std::bitset<8> high(0x40);
+    std::bitset<8> pushed = high << 2;
+    if (pushed.to_ullong() != 0) return 3;
+
+    // Compound forms.
+    std::bitset<8> x(0x03);
+    x <<= 2;
+    if (x.to_ullong() != 0x0C) return 4;
+    x >>= 1;
+    if (x.to_ullong() != 0x06) return 5;
+
+    // Shift by 0 is identity.
+    std::bitset<8> y(0x55);
+    std::bitset<8> same = y << 0;
+    if (same.to_ullong() != 0x55) return 6;
+    return 0;
+}

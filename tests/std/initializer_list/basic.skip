@@ -1,1 +1,0 @@
-CB-47 — Range-for over a brace-init temporary (`for (int v : {7, 8, 9})`) needs `auto`-from-brace-init to bind as `initializer_list<int>`. Var-decl form and call-site form (`f({1,2,3})`) now both land. See plan/std/compiler-blockers.md#cb-47.

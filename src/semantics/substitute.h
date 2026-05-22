@@ -46,10 +46,18 @@ using SubstitutionMap = std::unordered_map<std::string_view, const Node*>;
 //     `FieldDecl`) to avoid rewriting e.g. variable names that
 //     happen to spell the same identifier.
 struct Declaration;
+struct Scope;
 struct InjectedClassName {
     std::unordered_map<const Declaration*, const Node*> decls;
     std::string_view name;
     const Node* synth_template_id = nullptr;
+    // CB-75: the primary template's class scope. When a NameRef's
+    // `resolved_decl` is a Type / TypeAlias whose `owning_scope` is
+    // this scope (i.e. it names a nested type declared inside the
+    // primary), `substitute` drops the pin so the post-substitution
+    // re-resolve binds it to the instance's nested counterpart
+    // instead of the primary's still-dependent original.
+    const Scope* primary_class_scope = nullptr;
 };
 using InjectedClassNameMap = InjectedClassName;
 

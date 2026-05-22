@@ -1,0 +1,15 @@
+// `std::constructible_from<T, Args...>` on built-in / default-ctor types.
+
+#include <concepts>
+
+struct DefaultOnly {};
+
+template<class T, class... Args> constexpr bool cf() { return std::constructible_from<T, Args...>; }
+
+int main() {
+    if (!cf<int>()) return 1;
+    if (!cf<int, int>()) return 2;
+    if (!cf<DefaultOnly>()) return 3;
+    if (!cf<double>()) return 4;
+    return 0;
+}

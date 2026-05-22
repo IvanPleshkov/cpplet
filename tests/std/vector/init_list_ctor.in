@@ -1,0 +1,21 @@
+// `std::vector<T>(initializer_list<T>)` ctor.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v = {1, 2, 3, 4, 5};
+    if (v.size() != 5) return 1;
+    for (int i = 0; i < 5; ++i) if (v[i] != i + 1) return 2 + i;
+
+    // Empty init list.
+    std::vector<int> empty = {};
+    if (empty.size() != 0) return 7;
+    if (!empty.empty()) return 8;
+
+    // Larger.
+    std::vector<int> big = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+    if (big.size() != 10) return 9;
+    if (big.front() != 10) return 10;
+    if (big.back() != 100) return 11;
+    return 0;
+}

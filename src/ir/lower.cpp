@@ -939,9 +939,24 @@ private:
             for (const auto& pd_ptr : params_n.children) {
                 if (!pd_ptr || pd_ptr->kind != NodeKind::ParamDecl) continue;
                 const Node& pd = *pd_ptr;
-                if (pd.children.size() < 2) continue;
+                // Unnamed parameter — `(int, strong_ordering v)` style.
+                // ParamDecl has only the type child; create an IR slot
+                // anyway so the caller's positional args line up with
+                // the callee's declared types. CB-58 follow-on: dropping
+                // unnamed params shifted the named-param slot index,
+                // and a friend `operator>(int, strong_ordering v)` body
+                // saw `v` bound to the call's first (`int`) argument
+                // — `v.value` then failed at IR time with "member-
+                // access on non-class type".
+                if (pd.children.empty()) continue;
                 auto v = std::make_unique<Variable>();
-                v->name = pd.children[1]->text;
+                if (pd.children.size() >= 2
+                    && pd.children[1]
+                    && pd.children[1]->kind == NodeKind::NameRef) {
+                    v->name = pd.children[1]->text;
+                } else {
+                    v->name = std::string_view{};
+                }
                 v->type = lower_type(*pd.children[0]);
                 v->start_loc = pd.start_loc;
                 v->ast_back = &pd;
@@ -7259,8 +7274,25 @@ private:
                 default: break;
             }
             if (!op_name.empty()) {
+                Class* recv_cls = nullptr;
                 NodePtr recv_t = infer_type(*n.children[0], st_,
                                               current_scope_);
+                // Detect the CB-76 shape: the LHS is a class-typed
+                // method call / operator chain whose AST `resolved_decl`
+                // points at the primary template. infer_type returns
+                // the primary's return-type spelling (the injected
+                // class name as a bare NameRef), which lower_type
+                // can't resolve because that primary class has no
+                // concrete IR Class. Recognise it as
+                // `Reference(NameRef-or-QualifiedName)` with no
+                // resolved_decl chain into the instance, and fall back
+                // to lowering the LHS as IR (which honors its own
+                // chain — `operator*` returns a Reference whose
+                // pointee is the receiver's concrete IR class). The
+                // narrow gate avoids double-lowering for plain LHSes
+                // (primitive `int = int`, simple member access) that
+                // would also emit the LHS's diagnostics twice.
+                bool template_chain_shape = false;
                 if (recv_t) {
                     const Node* probe = recv_t.get();
                     while (probe
@@ -7275,14 +7307,85 @@ private:
                     }
                     if (probe) {
                         TypePtr recv_irt = lower_type(*probe);
-                        Class* recv_cls = (recv_irt
+                        recv_cls = (recv_irt
                             && recv_irt->kind == TypeKind::Struct)
                                 ? recv_irt->class_def : nullptr;
-                        if (recv_cls) {
-                            bool ambig = false;
-                            target = find_method(recv_cls, op_name, ambig,
-                                                  /*recv_is_const=*/false,
-                                                  /*call_arg_count=*/1);
+                        if (!recv_cls
+                            && recv_t->kind == NodeKind::ReferenceType
+                            && (probe->kind == NodeKind::NameRef
+                                 || probe->kind == NodeKind::QualifiedName
+                                 || probe->kind == NodeKind::TemplateId)) {
+                            template_chain_shape = true;
+                        }
+                    }
+                }
+                if (!recv_cls && template_chain_shape) {
+                    IrNodePtr lhs_ir = lower_expr(*n.children[0]);
+                    if (lhs_ir && lhs_ir->type) {
+                        TypePtr lhs_t = lhs_ir->type;
+                        while (lhs_t
+                               && (lhs_t->kind == TypeKind::Reference
+                                    || lhs_t->kind == TypeKind::Pointer)) {
+                            lhs_t = lhs_t->pointee;
+                        }
+                        if (lhs_t
+                            && lhs_t->kind == TypeKind::Struct
+                            && lhs_t->class_def) {
+                            recv_cls = lhs_t->class_def;
+                        }
+                    }
+                }
+                if (recv_cls) {
+                    bool ambig = false;
+                    target = find_method(recv_cls, op_name, ambig,
+                                          /*recv_is_const=*/false,
+                                          /*call_arg_count=*/1);
+                    // Lvalue-vs-rvalue tie-break for assignment-class
+                    // operators that overload on `const T&` and
+                    // `T&&` (the canonical output-iterator shape —
+                    // `back_insert_iterator::operator=(const __vt&)`
+                    // + `operator=(__vt&&)`). `find_method` flags the
+                    // pair as ambiguous because no argument-type
+                    // match runs there; cpplet's IR doesn't model
+                    // rvalue-vs-lvalue references separately either,
+                    // so the tie-break runs at the AST level: walk
+                    // the class's matching-name methods and pick the
+                    // one whose ParamDecl's first param type is a
+                    // `ReferenceType` with `punct_id == Amp` (lvalue
+                    // ref), skipping `LogicalAnd` (rvalue ref). The
+                    // RHS being an lvalue makes the lvalue-ref
+                    // overload the one ordinary overload resolution
+                    // would pick.
+                    if (!target && ambig) {
+                        for (Function* m : recv_cls->methods) {
+                            if (!m || m->name != op_name) continue;
+                            if (m->owning_class != recv_cls) continue;
+                            if (!m->ast_back) continue;
+                            const Node& fn_ast = *m->ast_back;
+                            if (fn_ast.children.size() < 3) continue;
+                            const Node& pl = *fn_ast.children[2];
+                            if (pl.kind != NodeKind::ParamList) continue;
+                            // First user-visible ParamDecl.
+                            const Node* first_pd = nullptr;
+                            for (const auto& c : pl.children) {
+                                if (c && c->kind == NodeKind::ParamDecl) {
+                                    first_pd = c.get();
+                                    break;
+                                }
+                            }
+                            if (!first_pd || first_pd->children.empty()) continue;
+                            const Node* pt = first_pd->children[0].get();
+                            // Peel QualifiedType (const).
+                            while (pt && pt->kind == NodeKind::QualifiedType
+                                   && !pt->children.empty()) {
+                                pt = pt->children[0].get();
+                            }
+                            // Lvalue-ref preferred over rvalue-ref.
+                            if (pt && pt->kind == NodeKind::ReferenceType
+                                && pt->punct_id == PunctuatorId::Amp) {
+                                target = m;
+                                break;
+                            }
                         }
                     }
                 }
