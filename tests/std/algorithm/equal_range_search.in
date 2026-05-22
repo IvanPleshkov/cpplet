@@ -1,0 +1,24 @@
+// `std::equal_range` on a sorted range with duplicates.
+
+#include <algorithm>
+
+int main() {
+    int arr[] = {1, 2, 3, 3, 3, 4, 5, 5, 6};
+    auto p = std::equal_range(arr, arr + 9, 3);
+    if (p.first - arr != 2) return 1;
+    if (p.second - arr != 5) return 2;
+
+    auto p5 = std::equal_range(arr, arr + 9, 5);
+    if (p5.first - arr != 6) return 3;
+    if (p5.second - arr != 8) return 4;
+
+    // Not found: both equal to lower_bound position.
+    auto p99 = std::equal_range(arr, arr + 9, 99);
+    if (p99.first != arr + 9) return 5;
+    if (p99.second != arr + 9) return 6;
+
+    auto p0 = std::equal_range(arr, arr + 9, 0);
+    if (p0.first != arr) return 7;
+    if (p0.second != arr) return 8;
+    return 0;
+}

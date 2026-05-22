@@ -1,0 +1,38 @@
+// CB-74 regression — a `template<...>` declaration whose
+// parameter list carries TWO type-template defaults each
+// containing a `<...>` (e.g. `template<class T, class C =
+// vec<T>, class M = less<T>>`) failed to fold into a
+// TemplateParamList. The parser's `binary-op` rule had
+// already claimed the first `class C = vec<T>` window as a
+// `BinaryOp(=, NameRef C, TemplateId vec<T>)` before
+// `template-param-list` (a higher-priority rule) could fire,
+// so the rule's TypeParam-arm saw a `BinaryOp` where it
+// expected a `NameRef` and bailed. The whole template
+// declaration stayed as loose tokens, the inner class never
+// got registered, and `pq<int> p;` lowered to an untyped
+// local.
+//
+// Fix in [`src/parser/rules/template_decl.cpp`]: recognise
+// the `BinaryOp(=, NameRef, TypeShape)` shape on the slot
+// after `class`/`typename` and peel its (Name, Default)
+// children straight into the TemplateTypeParam at commit
+// time.
+
+template<class T>
+struct vec { int x = 7; };
+
+template<class T>
+struct less { int y = 3; };
+
+template<class T, class C = vec<T>, class M = less<T>>
+class pq {
+public:
+    C c;
+    M m;
+    int total() const { return c.x + m.y; }
+};
+
+int main() {
+    pq<int> p;
+    return p.total() != 10 ? 1 : 0;
+}

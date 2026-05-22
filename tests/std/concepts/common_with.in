@@ -1,0 +1,13 @@
+// `std::common_with<T, T>` — common_with self.
+
+#include <concepts>
+
+template<class T> constexpr bool cw_self() { return std::common_with<T, T>; }
+
+int main() {
+    if (!cw_self<int>()) return 1;
+    if (!cw_self<long>()) return 2;
+    if (!cw_self<double>()) return 3;
+    if (!cw_self<char>()) return 4;
+    return 0;
+}

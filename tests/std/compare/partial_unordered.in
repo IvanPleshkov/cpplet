@@ -1,0 +1,24 @@
+// `std::partial_ordering::unordered` — the only value that returns
+// false on all order comparisons.
+
+#include <compare>
+
+int main() {
+    auto u = std::partial_ordering::unordered;
+    auto eq = std::partial_ordering::equivalent;
+    auto lt = std::partial_ordering::less;
+
+    // unordered is not comparable to 0 in any direction.
+    if (u == 0) return 1;
+    if (u < 0) return 2;
+    if (u > 0) return 3;
+    if (u <= 0) return 4;
+    if (u >= 0) return 5;
+
+    // unordered compares unequal to ordered constants.
+    if (u == eq) return 6;
+    if (u == lt) return 7;
+    // Self-equality on unordered: per spec only checked via `==`.
+    if (!(u == u)) return 8;
+    return 0;
+}

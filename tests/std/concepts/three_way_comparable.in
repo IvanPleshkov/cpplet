@@ -1,0 +1,14 @@
+// `std::three_way_comparable<T>`.
+
+#include <concepts>
+#include <compare>
+
+template<class T> constexpr bool tw() { return std::three_way_comparable<T>; }
+
+int main() {
+    if (!tw<int>()) return 1;
+    if (!tw<long>()) return 2;
+    if (!tw<char>()) return 3;
+    if (!tw<double>()) return 4;
+    return 0;
+}

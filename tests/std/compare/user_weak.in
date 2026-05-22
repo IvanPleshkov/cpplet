@@ -1,0 +1,38 @@
+// User-defined `operator<=>` returning `std::weak_ordering`.
+
+#include <compare>
+
+static char to_lower(char x) {
+    if (x >= 'A' && x <= 'Z') return (char)(x + 32);
+    return x;
+}
+
+struct CaseInsensitive {
+    char c;
+    bool operator==(const CaseInsensitive& o) const { return to_lower(c) == to_lower(o.c); }
+    std::weak_ordering operator<=>(const CaseInsensitive& o) const {
+        char a = to_lower(c);
+        char b = to_lower(o.c);
+        if (a < b) return std::weak_ordering::less;
+        if (a > b) return std::weak_ordering::greater;
+        return std::weak_ordering::equivalent;
+    }
+};
+
+int main() {
+    CaseInsensitive a{'A'};
+    CaseInsensitive b{'a'};
+    CaseInsensitive c{'B'};
+
+    auto ab = a <=> b;
+    if (!(ab == 0)) return 1;
+
+    auto ac = a <=> c;
+    if (!(ac < 0)) return 2;
+
+    auto cb = c <=> b;
+    if (!(cb > 0)) return 3;
+
+    if (!(a == b)) return 4;
+    return 0;
+}

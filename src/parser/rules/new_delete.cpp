@@ -39,6 +39,49 @@ public:
             rep->children.push_back(std::move(arr));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
+        // CB-68 — `new T(args)` inside a template body where `T` is
+        // a dependent template-parameter folded into a `CallExpr(T,
+        // ArgList(args))` before new-expr ran. Reinterpret that
+        // shape as a NewExpr whose Type slot is the CallExpr's
+        // head NameRef (a dependent type-name) and whose init slot
+        // is the CallExpr's ArgList. Restricted to NameRef heads so
+        // we don't accidentally lift `new f(x)` (where `f` is a
+        // value-kind function callable) — only bare-name heads
+        // dependent on a template param fit the type-shape we want.
+        // Also accept `ExprStmt(CallExpr(T, …))` since `expr-stmt`
+        // may have wrapped the call before new-expr scanned (e.g.
+        // `return new T(value);` parsed as `return new` then an
+        // ExprStmt holding the bare call).
+        auto call_for_new = [](const Node* x) -> const Node* {
+            if (!x) return nullptr;
+            if (x->kind == NodeKind::CallExpr) return x;
+            if (x->kind == NodeKind::ExprStmt
+                && !x->children.empty()
+                && x->children[0]
+                && x->children[0]->kind == NodeKind::CallExpr) {
+                return x->children[0].get();
+            }
+            return nullptr;
+        };
+        if (const Node* call_n = call_for_new(ty)) {
+            if (call_n->children.size() == 2
+                && call_n->children[0]
+                && call_n->children[0]->kind == NodeKind::NameRef
+                && call_n->children[1]
+                && call_n->children[1]->kind == NodeKind::ArgList) {
+                auto& slot = p.children[index_alive_offset(p, i, 1)];
+                auto* call_inner = (slot->kind == NodeKind::ExprStmt)
+                    ? slot->children[0].get()
+                    : slot.get();
+                auto type_n = std::move(call_inner->children[0]);
+                auto args_n = std::move(call_inner->children[1]);
+                auto rep = fresh(NodeKind::NewExpr, *k, *args_n);
+                rep->children.push_back(std::move(type_n));
+                rep->children.push_back(std::move(args_n));
+                return {index_alive_offset(p, i, 1) + 1 - i,
+                        std::move(rep)};
+            }
+        }
         if (!ty || !is_type_kind(ty->kind)) return {};
 
         const Node* third = peek(p, i, 2);

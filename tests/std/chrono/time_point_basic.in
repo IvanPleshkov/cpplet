@@ -1,0 +1,25 @@
+// `std::chrono::time_point<Clock, Duration>` basic ctor + time_since_epoch.
+
+#include <chrono>
+
+int main() {
+    using sec = std::chrono::seconds;
+    using TP = std::chrono::time_point<std::chrono::system_clock, sec>;
+
+    sec s(100);
+    TP tp(s);
+    sec e = tp.time_since_epoch();
+    if (e.count() != 100) return 1;
+
+    // Zero-init via duration's zero state.
+    sec zero(0);
+    TP tp_zero(zero);
+    sec ez = tp_zero.time_since_epoch();
+    if (ez.count() != 0) return 2;
+
+    // sys_time alias.
+    std::chrono::sys_time<sec> sys_tp(sec(42));
+    sec sys_e = sys_tp.time_since_epoch();
+    if (sys_e.count() != 42) return 3;
+    return 0;
+}

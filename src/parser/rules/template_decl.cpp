@@ -68,6 +68,12 @@ public:
             std::size_t type_or_inner_idx = SIZE_MAX; // for non-type / template-template
             std::size_t name_idx = SIZE_MAX;
             std::size_t default_idx = SIZE_MAX;
+            // CB-74 — set when name_idx points at a pre-folded
+            // BinaryOp(=, NameRef, TypeShape) carrying the param's
+            // name + default in one slot. The commit phase peels the
+            // BinaryOp and splices the name + default directly into
+            // the TemplateTypeParam.
+            bool binary_assign_slot = false;
         };
         std::vector<Slot> slots;
         std::size_t k = i + 2;
@@ -95,11 +101,34 @@ public:
                 }
                 const Node* name = peek(p, k + kw_offset);
                 std::size_t consume = kw_offset;
-                if (name && name->kind == NodeKind::NameRef) {
+                // CB-74 — `binary-op` may have already folded
+                // `Name = DefaultType` into a `BinaryOp(=, NameRef,
+                // TypeShape)` before this rule fires (template-param-
+                // list runs at high priority but TemplateId / leaf-
+                // type folding happens first, and `binary-op` claims
+                // `NameRef = TemplateId` ahead of us when two
+                // defaults each contain a `<...>` — the param-list's
+                // own `>` matching counts depth correctly but the
+                // intra-param `=` got grabbed first). Recognise the
+                // pre-folded `BinaryOp(=)` shape and unpack the
+                // name + default in place; commit phase below
+                // borrows the children straight out of the BinaryOp.
+                if (name && name->kind == NodeKind::BinaryOp
+                    && name->punct_id == PunctuatorId::Assign
+                    && name->children.size() == 2
+                    && name->children[0]
+                    && name->children[0]->kind == NodeKind::NameRef
+                    && name->children[1]
+                    && is_type_kind(name->children[1]->kind)) {
+                    s.name_idx = k + kw_offset;
+                    s.binary_assign_slot = true;
+                    consume += 1;
+                } else if (name && name->kind == NodeKind::NameRef) {
                     s.name_idx = k + kw_offset;
                     consume += 1;
                 }
-                if (k + consume < gt_idx
+                if (!s.binary_assign_slot
+                    && k + consume < gt_idx
                     && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
                     const Node* def = peek(p, k + consume + 1);
                     if (!def || !is_type_kind(def->kind)) return {};
@@ -193,11 +222,22 @@ public:
                     auto tp = fresh(NodeKind::TemplateTypeParam, head, head);
                     tp->keyword_id = s.kw_id;
                     tp->is_pack = s.is_pack;
-                    if (s.name_idx != SIZE_MAX) {
-                        tp->children.push_back(std::move(p.children[s.name_idx]));
-                    }
-                    if (s.default_idx != SIZE_MAX) {
-                        tp->children.push_back(std::move(p.children[s.default_idx]));
+                    if (s.binary_assign_slot && s.name_idx != SIZE_MAX) {
+                        // Peel the pre-folded BinaryOp(=, NameRef,
+                        // DefaultType) into the TemplateTypeParam's
+                        // (Name, Default) children. CB-74.
+                        NodePtr bop = std::move(p.children[s.name_idx]);
+                        if (bop && bop->children.size() == 2) {
+                            tp->children.push_back(std::move(bop->children[0]));
+                            tp->children.push_back(std::move(bop->children[1]));
+                        }
+                    } else {
+                        if (s.name_idx != SIZE_MAX) {
+                            tp->children.push_back(std::move(p.children[s.name_idx]));
+                        }
+                        if (s.default_idx != SIZE_MAX) {
+                            tp->children.push_back(std::move(p.children[s.default_idx]));
+                        }
                     }
                     param_list->children.push_back(std::move(tp));
                     break;

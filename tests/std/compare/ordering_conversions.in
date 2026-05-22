@@ -1,0 +1,13 @@
+// `<compare>` implicit strong_ordering → weak_ordering conversion.
+
+#include <compare>
+
+int main() {
+    std::weak_ordering wlt = std::strong_ordering::less;
+    if (!(wlt < 0)) return 1;
+    if (wlt == 0) return 2;
+    if (wlt > 0) return 3;
+    if (!(wlt <= 0)) return 4;
+    if (wlt >= 0) return 5;
+    return 0;
+}

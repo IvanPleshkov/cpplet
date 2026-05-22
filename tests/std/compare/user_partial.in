@@ -1,0 +1,38 @@
+// User-defined `operator<=>` returning `std::partial_ordering`.
+
+#include <compare>
+
+struct Fuzz {
+    int v;
+    bool valid;
+    bool operator==(const Fuzz& o) const { return valid && o.valid && v == o.v; }
+    std::partial_ordering operator<=>(const Fuzz& o) const {
+        if (!valid || !o.valid) return std::partial_ordering::unordered;
+        if (v < o.v) return std::partial_ordering::less;
+        if (v > o.v) return std::partial_ordering::greater;
+        return std::partial_ordering::equivalent;
+    }
+};
+
+int main() {
+    Fuzz a{1, true};
+    Fuzz b{2, true};
+    Fuzz invalid{5, false};
+
+    auto ab = a <=> b;
+    if (!(ab < 0)) return 1;
+
+    auto ba = b <=> a;
+    if (!(ba > 0)) return 2;
+
+    auto aa = a <=> a;
+    if (!(aa == 0)) return 3;
+
+    auto av = a <=> invalid;
+    if (av == 0) return 4;
+    if (av < 0) return 5;
+    if (av > 0) return 6;
+    if (av <= 0) return 7;
+    if (av >= 0) return 8;
+    return 0;
+}

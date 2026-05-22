@@ -1,0 +1,26 @@
+// `std::integral_constant<T, V>::value` carries the value at type level.
+
+#include <type_traits>
+
+int main() {
+    using one = std::integral_constant<int, 1>;
+    using two = std::integral_constant<int, 2>;
+    using five = std::integral_constant<int, 5>;
+
+    if (one::value != 1) return 1;
+    if (two::value != 2) return 2;
+    if (five::value != 5) return 3;
+
+    // value_type member.
+    using uone = std::integral_constant<unsigned int, 7>;
+    if (uone::value != 7) return 4;
+
+    // bool variants.
+    if (std::true_type::value != true) return 5;
+    if (std::false_type::value != false) return 6;
+
+    // bool_constant.
+    if (std::bool_constant<true>::value != true) return 7;
+    if (std::bool_constant<false>::value != false) return 8;
+    return 0;
+}

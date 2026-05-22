@@ -87,7 +87,7 @@
 
 == Instance: __lambda_1::operator()<int> ==
 (FuncDef
-  (BuiltinType auto)
+  (BuiltinType int)
   (NameRef __lambda_1::operator()<int>)
   (ParamList
     (ParamDecl

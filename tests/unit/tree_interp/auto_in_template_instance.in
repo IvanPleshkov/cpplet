@@ -1,0 +1,38 @@
+// CB-63 regression — `auto` locals inside a template-function
+// instance need their type to be deduced after instantiation, not
+// just in the root AST. Pre-fix the compiler pipeline called
+// `resolve_auto_types(st, *root)`, which walked only the
+// instances-free root AST; the instance bodies in
+// `InstanceRegistry::entries` kept their `auto` slots literally,
+// and downstream deduction through those untyped locals (e.g.
+// `f(first, n - n, n - 1, comp)` where `n` is `auto n = last -
+// first`) saw no concrete type and gave up with "call target
+// unresolved".
+//
+// Fix: new `resolve_auto_types_with_instances` mirrors the
+// `mark_dependent_names_with_instances` pattern — runs the same
+// auto-deduction walk over the root AND over every instance tree
+// in the registry. compiler.cpp's pipeline now calls the
+// instance-aware variant everywhere so `auto`s inside instances
+// settle on the same pass.
+
+template<class It, class D, class Compare>
+int f(It it, D hole, D n, Compare comp) {
+    (void)it; (void)comp;
+    return static_cast<int>(hole + n);
+}
+
+template<class It, class Compare>
+int g(It first, It last, Compare comp) {
+    auto n = last - first;        // n : ptrdiff_t (deduced from int* - int*)
+    return f(first, n - n, n - 1, comp);
+}
+
+int compare(int a, int b) { return a < b ? -1 : 1; }
+
+int main() {
+    int arr[5] = {1, 2, 3, 4, 5};
+    int r = g(arr, arr + 5, compare);
+    // f returns hole + n = 0 + 4 = 4.
+    return r != 4 ? 1 : 0;
+}

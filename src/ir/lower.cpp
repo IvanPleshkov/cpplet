@@ -8532,13 +8532,37 @@ private:
         }
         TypePtr pointee = lower_type(type_n);
         if (!pointee) return placeholder(n, "new: type didn't lower");
-        // V1: ctor args / init lists are ignored. A class with a user
-        // ctor would normally run it here; tree-interp's IR doesn't
-        // model ctors yet, so the cell starts default-initialised.
         auto out = make_node(IrKind::New, n);
         out->type = module_->types.pointer_to(pointee);
         if (pointee->kind == TypeKind::Struct) {
             out->class_ref = pointee->class_def;
+        }
+        // CB-68 precursor — `new int(42)` carries the init expression
+        // in the second NewExpr child (`(IntegerLit 42)` wrapped in
+        // a ParenExpr / ArgList). Lower it as a scalar init and
+        // stash on the New IR node as the FIRST child; eval_new sees
+        // `int_value == 2` and uses children[0] as the init rvalue
+        // (rather than count). Class-with-ctor `new T(args)` is a
+        // separate codepath — the front-end already routes those
+        // through Construct prvalues + Materialize; this branch
+        // handles only scalar / aggregate inits.
+        if (n.children.size() >= 2 && n.children[1]
+            && pointee->kind != TypeKind::Struct) {
+            const Node& init_n = *n.children[1];
+            const Node* init_expr = &init_n;
+            if (init_n.kind == NodeKind::ParenExpr
+                && !init_n.children.empty()
+                && init_n.children[0]) {
+                init_expr = init_n.children[0].get();
+            } else if (init_n.kind == NodeKind::ArgList
+                       && !init_n.children.empty()
+                       && init_n.children[0]) {
+                init_expr = init_n.children[0].get();
+            }
+            if (auto init_ir = to_rvalue(lower_expr(*init_expr))) {
+                out->int_value = 2;  // scalar-with-init marker
+                out->children.push_back(std::move(init_ir));
+            }
         }
         return out;
     }

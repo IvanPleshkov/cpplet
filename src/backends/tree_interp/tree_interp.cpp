@@ -1841,8 +1841,15 @@ Value Interpreter::eval_new(const IrNode& n) {
     // the same contiguous-block layout so the returned pointer can
     // be incremented through the elements via the existing pointer
     // arithmetic path.
+    // CB-68 precursor — `int_value == 2` flags scalar-with-init
+    // (`new int(42)` style). children[0] is the init rvalue; no
+    // count expression participates. Other `int_value` values:
+    //   0 — scalar default-init (no children).
+    //   1 — array form (`new T[N]`); children[0] is N.
+    //   2 — scalar with init expr; children[0] is the init rvalue.
+    const bool scalar_with_init = (n.int_value == 2);
     std::size_t count = 1;
-    if (!n.children.empty() && n.children[0]) {
+    if (!scalar_with_init && !n.children.empty() && n.children[0]) {
         std::int64_t c = to_int(rvalue(*n.children[0]));
         if (c < 0) fail(n, "new[]: negative element count");
         count = static_cast<std::size_t>(c);
@@ -1855,8 +1862,15 @@ Value Interpreter::eval_new(const IrNode& n) {
     // `new T[0]` is allowed and yields a non-null pointer. Reserve
     // one slot so `data()` is dereferenceable as a base address.
     if (count == 0) block->push_back(default_value(n.type->pointee, this));
+    if (scalar_with_init) {
+        Value init_v = rvalue(*n.children[0]);
+        // Preserve the pointee type — the init may carry a narrower
+        // ranking type that loses width info if copied verbatim.
+        init_v.type = n.type->pointee ? n.type->pointee : init_v.type;
+        (*block)[0] = std::move(init_v);
+    }
     Value* base = block->data();
-    if (!n.children.empty()) {
+    if (!scalar_with_init && !n.children.empty()) {
         // Array form: stash the count so `delete[]` can walk it.
         heap_array_count_[base] = count;
     }

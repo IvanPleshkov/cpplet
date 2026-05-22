@@ -695,7 +695,7 @@ int Compiler::dump_resolved_ast() {
     // because dump-resolved-ast historically left explicit
     // TemplateIds raw. Tests that need full instantiation use
     // --dump-instantiations.
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_overloads(st, registry, diagnostics_, *root);
     // Init-capture fields in hoisted closure classes can't resolve
     // outer locals through their own scope chain. After the first
@@ -705,7 +705,7 @@ int Compiler::dump_resolved_ast() {
     // `resolve_auto` can infer the field's type properly (covers
     // `[v = std::move(obj)]` with class-typed `obj`).
     sync_closure_init_resolutions(st, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     // Auto-chain settling: each extra (resolve_overloads,
     // resolve_auto_types) pair lets one more `auto = obj.method()`
     // hop along the chain. Two extra cycles cover the common
@@ -714,12 +714,12 @@ int Compiler::dump_resolved_ast() {
     //   2.  auto __it    = __range.begin();          // cycle 2
     //   3.  operator!= dispatch on __it / __end      // cycle 3
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
-    resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
+    resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
     print_ast(*root, std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -808,10 +808,10 @@ int Compiler::dump_instantiations() {
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_overloads(st, registry, diagnostics_, *root);
     sync_closure_init_resolutions(st, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     // Auto-chain settling: each extra (resolve_overloads,
     // resolve_auto_types) pair lets one more `auto = obj.method()`
     // hop along the chain. Two extra cycles cover the common
@@ -820,12 +820,12 @@ int Compiler::dump_instantiations() {
     //   2.  auto __it    = __range.begin();          // cycle 2
     //   3.  operator!= dispatch on __it / __end      // cycle 3
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
-    resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
+    resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
 
     print_ast(*root, std::cout);
     std::cout << '\n';
@@ -918,10 +918,10 @@ int Compiler::dump_instance_symbols() {
     semantics::fold_template_arg_constants(*root);
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_overloads(st, registry, diagnostics_, *root);
     sync_closure_init_resolutions(st, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     // Auto-chain settling: each extra (resolve_overloads,
     // resolve_auto_types) pair lets one more `auto = obj.method()`
     // hop along the chain. Two extra cycles cover the common
@@ -930,12 +930,12 @@ int Compiler::dump_instance_symbols() {
     //   2.  auto __it    = __range.begin();          // cycle 2
     //   3.  operator!= dispatch on __it / __end      // cycle 3
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
-    resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
+    resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
 
     st.dump(std::cout);
     diagnostics_.emit_to(std::cerr);
@@ -1057,13 +1057,13 @@ int Compiler::dump_tree_ir() {
                                     &registry, &diagnostics_);
     });
     t("evaluate_if_constexpr", [&] { semantics::evaluate_if_constexpr(*root); });
-    t("resolve_auto_types#1", [&] { resolve_auto_types(st, *root); });
+    t("resolve_auto_types#1", [&] { resolve_auto_types_with_instances(st, *root, registry); });
     t("resolve_overloads", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-    t("resolve_auto_types#2", [&] { resolve_auto_types(st, *root); });
+    t("resolve_auto_types#2", [&] { resolve_auto_types_with_instances(st, *root, registry); });
     t("resolve_overloads#chain", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-    t("resolve_auto_types#chain", [&] { resolve_auto_types(st, *root); });
+    t("resolve_auto_types#chain", [&] { resolve_auto_types_with_instances(st, *root, registry); });
     t("resolve_overloads#chain2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-    t("resolve_auto_types#chain2", [&] { resolve_auto_types(st, *root); });
+    t("resolve_auto_types#chain2", [&] { resolve_auto_types_with_instances(st, *root, registry); });
     // Second eager instantiation pass — see execute() for rationale.
     // The C3 picker's on-demand path may have produced function
     // instances whose substituted bodies mention non-dependent class
@@ -1080,10 +1080,10 @@ int Compiler::dump_tree_ir() {
                                     &registry, &diagnostics_);
     });
     t("resolve_overloads#chain3", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-    t("resolve_auto_types#chain3", [&] { resolve_auto_types(st, *root); });
+    t("resolve_auto_types#chain3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
     t("resolve_coroutine_promise_types", [&] { resolve_coroutine_promise_types(st, *root, diagnostics_); });
     t("lower_coroutines", [&] { lower_coroutines(st, *root, diagnostics_); });
-    t("resolve_auto_types#coro", [&] { resolve_auto_types(st, *root); });
+    t("resolve_auto_types#coro", [&] { resolve_auto_types_with_instances(st, *root, registry); });
     // Final fold_intrinsics after the resolve chain — see execute()
     // for rationale. Lazy instantiations triggered by overload
     // resolution may still carry unfolded dependent intrinsic calls
@@ -1118,9 +1118,9 @@ int Compiler::dump_tree_ir() {
     if (any_folded) {
         t("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
         t("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr(*root); });
-        t("resolve_auto_types#3", [&] { resolve_auto_types(st, *root); });
+        t("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         t("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-        t("resolve_auto_types#4", [&] { resolve_auto_types(st, *root); });
+        t("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         t("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
         t("compile_module#2", [&] { backend.compile_module(*module); });
     }
@@ -1226,10 +1226,10 @@ int Compiler::execute() {
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     semantics::evaluate_if_constexpr(*root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_overloads(st, registry, diagnostics_, *root);
     sync_closure_init_resolutions(st, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     // Auto-chain settling: each extra (resolve_overloads,
     // resolve_auto_types) pair lets one more `auto = obj.method()`
     // hop along the chain. Two extra cycles cover the common
@@ -1238,9 +1238,9 @@ int Compiler::execute() {
     //   2.  auto __it    = __range.begin();          // cycle 2
     //   3.  operator!= dispatch on __it / __end      // cycle 3
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     // Second eager instantiation pass — the C3 picker's on-demand
     // path created function instances (`wrap<int>`) whose substituted
     // bodies may still mention non-dependent class templates
@@ -1254,10 +1254,10 @@ int Compiler::execute() {
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types(st, *root);
+    resolve_auto_types_with_instances(st, *root, registry);
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
-    resolve_auto_types(st, *root);  // Resolves `auto` in coroutine temps
+    resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
     // Final fold_intrinsics after the resolve chain — overload
     // resolution may have triggered lazy instantiations (user-defined
     // function templates instantiated on demand by their call sites)
@@ -1284,9 +1284,9 @@ int Compiler::execute() {
     if (any_folded) {
         instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
         semantics::evaluate_if_constexpr(*root);
-        resolve_auto_types(st, *root);
+        resolve_auto_types_with_instances(st, *root, registry);
         resolve_overloads(st, registry, diagnostics_, *root);
-        resolve_auto_types(st, *root);
+        resolve_auto_types_with_instances(st, *root, registry);
         module = ir::lower_to_ir(*root, st, diagnostics_, registry);
         backend.compile_module(*module);
     }

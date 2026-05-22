@@ -202,8 +202,20 @@ public:
                 // object parameter shape `(this T& self)` — allow.
                 if (is_expr_kind(prev->kind)
                     && prev->kind != NodeKind::ThisExpr) return {};
+                // CB-74 follow-on / structured_binding_tuple_like —
+                // `template<int I>` parses left-to-right; at the
+                // moment ref-type runs on `int & get(...)`, the
+                // closing `>` is still a raw `TokenPunct` because
+                // `template-param-list` hasn't folded yet. The
+                // `op_precedence(prev->punct_id) > 0` check below
+                // misreads that `>` as a comparison and bails,
+                // leaving `int & get(...)` as separate tokens. Skip
+                // the precedence bail-out for an unambiguously typed
+                // BuiltinType slot — `int &`, `char &`, etc. can
+                // never be a binary-and operand.
                 if (prev->kind == NodeKind::TokenPunct
-                    && op_precedence(prev->punct_id) > 0) return {};
+                    && op_precedence(prev->punct_id) > 0
+                    && t->kind != NodeKind::BuiltinType) return {};
                 // Mirror pointer-type: defer when an unfolded qualified-
                 // name's `::` is sitting just left of the type slot.
                 if (is_punct(prev, PunctuatorId::ScopeResolution)) return {};

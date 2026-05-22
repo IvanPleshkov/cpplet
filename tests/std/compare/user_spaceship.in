@@ -1,0 +1,42 @@
+// User-defined `operator<=>` returning `std::strong_ordering`.
+
+#include <compare>
+
+struct Point {
+    int x;
+    int y;
+    bool operator==(const Point& o) const { return x == o.x && y == o.y; }
+    std::strong_ordering operator<=>(const Point& o) const {
+        if (x < o.x) return std::strong_ordering::less;
+        if (x > o.x) return std::strong_ordering::greater;
+        if (y < o.y) return std::strong_ordering::less;
+        if (y > o.y) return std::strong_ordering::greater;
+        return std::strong_ordering::equal;
+    }
+};
+
+int main() {
+    Point a{1, 2};
+    Point b{1, 3};
+    Point c{2, 0};
+
+    auto ab = a <=> b;
+    if (!(ab < 0)) return 1;
+
+    auto ba = b <=> a;
+    if (!(ba > 0)) return 2;
+
+    auto bc = b <=> c;
+    if (!(bc < 0)) return 3;
+
+    auto aa = a <=> a;
+    if (!(aa == 0)) return 4;
+    if (aa < 0) return 5;
+    if (aa > 0) return 6;
+
+    // Equality derived from <=> via operator== explicit.
+    Point ax{1, 2};
+    if (!(a == ax)) return 7;
+    if (a == b) return 8;
+    return 0;
+}

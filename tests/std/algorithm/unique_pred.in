@@ -1,0 +1,19 @@
+// `std::unique` with binary predicate.
+
+#include <algorithm>
+
+struct DiffLT3 { bool operator()(int a, int b) const { return a - b < 3 && b - a < 3; } };
+
+int main() {
+    int arr[] = {1, 2, 3, 10, 12, 15, 20, 21, 30};
+    DiffLT3 pred;
+    int* end = std::unique(arr, arr + 9, pred);
+    // After collapsing "close enough" elements: 1, 10, 15, 20, 30
+    if (end - arr != 5) return 1;
+    if (arr[0] != 1) return 2;
+    if (arr[1] != 10) return 3;
+    if (arr[2] != 15) return 4;
+    if (arr[3] != 20) return 5;
+    if (arr[4] != 30) return 6;
+    return 0;
+}

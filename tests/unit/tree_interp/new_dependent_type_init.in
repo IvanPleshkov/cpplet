@@ -1,0 +1,54 @@
+// CB-68 precursor — `new T(value)` inside a template body where
+// `T` is a dependent template-parameter. Before the fix the parser
+// folded `T(value)` as a CallExpr before the new-expr rule could
+// claim the window, leaving `new` as a stray keyword token between
+// `return` and the CallExpr — the return-stmt rule never fired and
+// the block dumped a "unsupported statement kind" placeholder.
+// Even when `new T(value)` parsed, the IR's `lower_new_expr`
+// ignored the init args entirely, so `new int(42)` cells came back
+// default-zero-initialised — the dereferenced pointer compared !=
+// 42 and the caller's check failed.
+//
+// Fixes:
+//   * [`src/parser/rules/new_delete.cpp`] new-expr accepts a
+//     `CallExpr(NameRef, ArgList)` (or `ExprStmt(CallExpr…)`) as the
+//     type-and-init window; it splits the CallExpr's head into the
+//     NewExpr's Type slot and its ArgList into the init slot.
+//   * [`src/ir/lower.cpp`] `lower_new_expr` lowers the init
+//     expression (peeling ParenExpr / ArgList) and stashes it on
+//     the New IR with an `int_value == 2` marker (scalar-with-
+//     init); the tree-interp evaluates the init and assigns into
+//     the freshly-allocated cell.
+//   * [`src/backends/tree_interp/tree_interp.cpp`] `eval_new`
+//     recognises the new marker and treats children[0] as the init
+//     rvalue rather than a count.
+//
+// Pack-expansion shape `new T(static_cast<Args&&>(args)...)` is a
+// separate gap (variadic-pack init args inside `new`).
+
+template<class T>
+T* make(T value) {
+    return new T(value);
+}
+
+template<class T>
+struct holder {
+    T* p;
+    holder(T* x) : p(x) {}
+    ~holder() { delete p; }
+};
+
+int main() {
+    int* p = make<int>(42);
+    if (*p != 42) return 1;
+    delete p;
+
+    // Direct shape too — `new int(42)` had the same init-slot gap.
+    int* q = new int(7);
+    if (*q != 7) return 2;
+    delete q;
+
+    holder<int> h(new int(99));
+    if (*h.p != 99) return 3;
+    return 0;
+}

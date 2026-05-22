@@ -3391,25 +3391,44 @@ result; the basic single-step traits work fine.
 
 ## CB-63 — `auto` local from iterator subtraction doesn't unify with templated `D`
 
+**Status: ✅ landed.**
+[`src/semantics/resolve_auto.cpp`](../../src/semantics/resolve_auto.cpp),
+[`src/compiler.cpp`](../../src/compiler.cpp)
+
 ```cpp
 template<class It, class D, class Compare>
-void f(It it, D hole, D n, Compare comp);
+int f(It, D hole, D n, Compare) { return static_cast<int>(hole + n); }
 
 template<class It, class Compare>
-void g(It first, It last, Compare comp) {
-    auto n = last - first;           // n : ptrdiff_t (deduced from int* - int*)
-    f(first, n - n, n - 1, comp);    // ❌ "call target unresolved"
+int g(It first, It last, Compare comp) {
+    auto n = last - first;
+    return f(first, n - n, n - 1, comp);   // now resolves
 }
 ```
 
-Replacing `auto n` with `typename iterator_traits<It>::difference_type n`
-and binding intermediate `D zero = 0;`, `D nm1 = n - 1;` as explicit
-locals makes the call resolve. So the gap is template-arg deduction
-for `D` when the operands are `auto`-deduced expressions of `ptrdiff_t`
-shape — probably the picker doesn't see those as one of the
-deduceable type slots.
+Root cause: the compiler's `resolve_auto_types(st, *root)` calls
+walked only the root AST. Template-function instances live in the
+`InstanceRegistry`, not in the root tree, so `auto`-typed locals
+inside an instance body (`auto n = last - first` in `g<int*,
+…>`) stayed as literal `BuiltinType auto` Decls after
+instantiation. Every downstream deduction through `n` — like
+`f(first, n - n, n - 1, comp)` — saw `n` as un-typed,
+rank_template_candidate dropped its candidate, and the resolver
+gave up with "call target unresolved".
 
-Workaround used in `<algorithm>` heap helpers: spell the type out.
+Fix: add `resolve_auto_types_with_instances(st, root, registry)`
+mirroring `mark_dependent_names_with_instances` — runs the same
+auto-deduction walk over the root AND every instance tree in
+`registry.entries()`. compiler.cpp's pipeline now calls the
+instance-aware variant at every site (the lambda dump expected
+output gained one `auto` → `int` rewrite as a side-effect; the
+new deduction picks up the lambda's substituted operator()
+return through the instance walk).
+
+Test pinned:
+[`tests/unit/tree_interp/auto_in_template_instance.in`](../../tests/unit/tree_interp/auto_in_template_instance.in)
+— exercises the heap-helper shape from `<algorithm>` (the original
+motivating use case).
 
 ## CB-64 — Cross-instantiation state leak between overload bodies
 
@@ -3572,18 +3591,59 @@ likely `vector::rbegin`/`rend` (currently also stubbed).
 
 ## CB-68 — `make_unique<T>(args...)` pack expansion fails
 
+**Status: ✅ landed (single-arg `new T(value)`); pack expansion deferred.**
+[`src/parser/rules/new_delete.cpp`](../../src/parser/rules/new_delete.cpp),
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp),
+[`src/backends/tree_interp/tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp)
+
 ```cpp
-template<class T, class... Args>
-unique_ptr<T> make_unique(Args&&... args) {
-    return unique_ptr<T>(new T(static_cast<Args&&>(args)...));   // ❌
-}
+template<class T>
+T* make(T value) { return new T(value); }
+int* p = make<int>(42);   // *p == 42
 ```
 
-"unsupported statement kind" on the `new T(static_cast<Args&&>(args)...)`
-pack-expansion shape. Direct `unique_ptr<int>(new int(42))` works,
-so the gap is variadic-pack rvalue-cast expansion inside `new`.
+Pre-fix, `new T(value)` inside a template body folded `T(value)`
+as a CallExpr before the new-expr rule could claim the window —
+`new` was left as a stray keyword between `return` and the
+CallExpr, the return-stmt rule never fired, and the block dumped
+a "unsupported statement kind" placeholder. Even direct `new
+int(42)` had the init args dropped by `lower_new_expr` (the
+old comment read "V1: ctor args / init lists are ignored"), so
+the heap cell came back default-zero-initialised regardless.
 
-Blocks: `std::make_unique` (the most common idiomatic ctor).
+Three converging fixes:
+
+- [`src/parser/rules/new_delete.cpp`] `new-expr` recognises a
+  `CallExpr(NameRef, ArgList)` (or `ExprStmt(CallExpr…)`) at the
+  Type-and-init position when the head is a bare NameRef. The
+  CallExpr's head becomes the NewExpr's Type slot and its
+  ArgList becomes the init slot — covers both the
+  `new T(value)` (Block parent) and `(new T(value))` (ParenGroup
+  parent) shapes that the existing rules couldn't match.
+
+- [`src/ir/lower.cpp`] `lower_new_expr` lowers the init
+  expression (peeling ParenExpr / ArgList) and stashes it as the
+  first child of the New IR node with `int_value == 2` (a
+  scalar-with-init marker). Existing markers 0 (default-init)
+  and 1 (array form) are preserved.
+
+- [`src/backends/tree_interp/tree_interp.cpp`] `eval_new`
+  recognises the new marker and uses children[0] as the init
+  rvalue rather than the count expression, assigning into the
+  freshly-allocated cell.
+
+Test pinned:
+[`tests/unit/tree_interp/new_dependent_type_init.in`](../../tests/unit/tree_interp/new_dependent_type_init.in)
+— `new T(value)` in template body, `new int(42)` direct, and
+`holder<int>(new int(99))` shapes.
+
+**Pack-expansion still deferred.** The original `make_unique`
+shape `new T(static_cast<Args&&>(args)...)` requires variadic-
+pack init args inside `new` — a separate gap (the substitute
+pass needs to expand the pack inside the synth NewExpr's
+ArgList). `std::make_unique` test
+[`tests/std/memory/unique_ptr_basic.skip`] remains skipped on
+CB-68 until pack expansion through `new` lands.
 
 ## CB-69 — Duplicate template declaration shadows the defined overload
 
@@ -3830,33 +3890,50 @@ Test pinned:
 — `s = ten` against a class-template instance whose `operator=`
 parameter type uses `decltype(C{}.value)` (a member alias).
 
-## CB-74 — Empty-body default ctor doesn't materialize struct sub-objects
+## CB-74 — Parser-fold of two TemplateId defaults in template-param-list
 
-```cpp
-template<class T, class C = std::vector<T>, class Cmp = std::less<T>>
-class priority_queue {
-public:
-    priority_queue() {}             // empty body, member-init implicit
-    bool empty() const { return c.empty(); }
-private:
-    C c;
-    Cmp comp;
-};
+**Status: ✅ landed (parser fix; `typename`-in-arg follow-on
+deferred).**
+[`src/parser/rules/template_decl.cpp`](../../src/parser/rules/template_decl.cpp)
 
-int main() {
-    std::priority_queue<int> pq;
-    return pq.empty();   // ❌ "member-call on non-class type"
-}
-```
+The reported symptom was that `std::priority_queue<int> pq;
+pq.empty()` faulted "member-call on non-class type" — but the
+root cause wasn't an empty-body ctor gap; the priority_queue
+template declaration itself wasn't folding into a
+TemplateParamList, so no instance of `priority_queue<int>` was
+materialised and `pq`'s IR Type came back unset (`(Local p ?)`).
 
-A user-provided **empty-body** default ctor doesn't run member
-sub-object initialization for `c` (vector<int>) or `comp` (less<int>).
-Subsequent `pq.empty()` sees `pq` as non-struct. Replacing `{}`
-with `= default` is the workaround for trivially-default-constructible
-members, but cpplet's `std::less` may have non-trivial init.
+Specifically, `template<class T, class C = vec<T>, class M =
+less<T>>` failed to fold whenever TWO type-template defaults
+each contained a `<...>`. `binary-op` had already claimed the
+first `class C = vec<T>` window as a `BinaryOp(=, NameRef C,
+TemplateId vec<T>)` before `template-param-list` ran — the
+rule's TypeParam-arm saw a `BinaryOp` where it expected a
+`NameRef`, bailed, and the whole template head dumped as loose
+tokens.
 
-Blocks: `std::priority_queue`, any adapter that holds members and
-declares an explicit (empty) default ctor.
+Fix: recognise the pre-folded `BinaryOp(=, NameRef, TypeShape)`
+shape at the slot after `class`/`typename`. Commit phase peels
+the BinaryOp's (Name, Default) children straight into the
+TemplateTypeParam. With the fold restored the surrounding
+ClassDecl registers normally, scope-builder and the
+instantiator pick up the user's defaults, and the priority_queue
+instance materialises.
+
+Test pinned:
+[`tests/unit/tree_interp/template_param_list_two_default_template_ids.in`](../../tests/unit/tree_interp/template_param_list_two_default_template_ids.in).
+
+**`typename`-in-template-arg follow-on deferred.**
+`std::priority_queue` itself still gates on
+`less<typename Container::value_type>` parsing: the `typename`
+keyword inside a TemplateId arg-list needs `typename-prefix`
+stripping, but that rule fires *after* `template-id-typed`
+forms the TemplateArgList — chicken-and-egg. An exploratory
+extension to consume `typename` tokens inside
+`template-id-typed`'s arg walk regressed `vector::operator=`'s
+`allocator_traits<Allocator>::propagate_on_container_copy_assignment::value`
+chain lookup, so the fix is reverted. `tests/std/queue/priority_queue.skip`
+remains gated on this follow-on.
 
 ## CB-75 — Nested struct returned from template-class method loses struct-ness
 

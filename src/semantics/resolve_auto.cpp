@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/deduce.h"
+#include "semantics/instantiate.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -270,4 +271,17 @@ void walk(Node& n, SymbolTable& st, const Scope* current) {
 
 void resolve_auto_types(SymbolTable& st, Node& root) {
     walk(root, st, &st.root());
+}
+
+void resolve_auto_types_with_instances(SymbolTable& st, Node& root,
+                                        InstanceRegistry& registry) {
+    walk(root, st, &st.root());
+    // Snapshot the size up front — a walk that triggers new
+    // instantiation could extend the registry; mirrors
+    // `mark_dependent_names_with_instances`.
+    for (std::size_t i = 0; i < registry.entries().size(); ++i) {
+        const auto& inst = registry.entries()[i];
+        if (!inst || inst->pruned || !inst->tree) continue;
+        walk(*inst->tree, st, &st.root());
+    }
 }

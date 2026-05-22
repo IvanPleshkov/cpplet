@@ -21,3 +21,17 @@ class SymbolTable;
 // would require fixed-point iteration; deferred until a real case
 // asks for it.
 void resolve_auto_types(SymbolTable& st, Node& root);
+
+// CB-63 — same auto-deduction walk, plus a second pass over every
+// instance tree in the registry. Required for `auto`-typed locals
+// inside template-function instances: the substituted instance
+// bodies live in the registry, not in the root AST that
+// `resolve_auto_types` walks, so a `template<class It> void g(It,
+// It) { auto n = b - a; f(first, n - n, n - 1); }` instance kept
+// `n` untyped — every downstream call-site deduction through `n`
+// rejected its candidates and the call lowered to "call target
+// unresolved". Mirrors the `mark_dependent_names_with_instances`
+// pattern that already exists for the same reason.
+class InstanceRegistry;
+void resolve_auto_types_with_instances(SymbolTable& st, Node& root,
+                                        InstanceRegistry& registry);

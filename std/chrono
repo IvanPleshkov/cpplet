@@ -145,6 +145,53 @@ constexpr bool operator!=(const duration<Rep, Period>& a, const duration<Rep, Pe
 }
 
 // https://en.cppreference.com/w/cpp/chrono/time_point/operator_arith4
+// Same-`Duration` arithmetic only (mirrors the duration class's
+// same-`Period` story). Cross-`Period` overloads remain `throw 0;`.
+template<class Clock, class Duration>
+constexpr time_point<Clock, Duration>
+operator+(const time_point<Clock, Duration>& tp, const Duration& d) {
+    return time_point<Clock, Duration>(tp.time_since_epoch() + d);
+}
+template<class Clock, class Duration>
+constexpr time_point<Clock, Duration>
+operator+(const Duration& d, const time_point<Clock, Duration>& tp) {
+    return time_point<Clock, Duration>(d + tp.time_since_epoch());
+}
+template<class Clock, class Duration>
+constexpr time_point<Clock, Duration>
+operator-(const time_point<Clock, Duration>& tp, const Duration& d) {
+    return time_point<Clock, Duration>(tp.time_since_epoch() - d);
+}
+template<class Clock, class Duration>
+constexpr Duration
+operator-(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
+    return a.time_since_epoch() - b.time_since_epoch();
+}
+template<class Clock, class Duration>
+constexpr bool operator==(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
+    return a.time_since_epoch() == b.time_since_epoch();
+}
+template<class Clock, class Duration>
+constexpr bool operator<(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
+    return a.time_since_epoch() < b.time_since_epoch();
+}
+template<class Clock, class Duration>
+constexpr bool operator>(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
+    return a.time_since_epoch() > b.time_since_epoch();
+}
+template<class Clock, class Duration>
+constexpr bool operator<=(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
+    return a.time_since_epoch() <= b.time_since_epoch();
+}
+template<class Clock, class Duration>
+constexpr bool operator>=(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
+    return a.time_since_epoch() >= b.time_since_epoch();
+}
+template<class Clock, class Duration>
+constexpr bool operator!=(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
+    return a.time_since_epoch() != b.time_since_epoch();
+}
+// Cross-`Duration` overloads (different periods) remain `throw 0;`.
 template<class Clock, class Duration1, class Rep2, class Period2>
 constexpr time_point<Clock, common_type_t<Duration1, duration<Rep2, Period2>>>
 operator+(const time_point<Clock, Duration1>&, const duration<Rep2, Period2>&) { throw 0; }
@@ -157,8 +204,6 @@ operator-(const time_point<Clock, Duration1>&, const duration<Rep2, Period2>&) {
 template<class Clock, class Duration1, class Duration2>
 constexpr common_type_t<Duration1, Duration2>
 operator-(const time_point<Clock, Duration1>&, const time_point<Clock, Duration2>&) { throw 0; }
-template<class Clock, class Duration1, class Duration2>
-constexpr bool operator==(const time_point<Clock, Duration1>&, const time_point<Clock, Duration2>&) { throw 0; }
 template<class Clock, class Duration1, class Duration2>
 constexpr auto operator<=>(const time_point<Clock, Duration1>&, const time_point<Clock, Duration2>&) { throw 0; }
 

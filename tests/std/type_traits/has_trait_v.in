@@ -1,0 +1,29 @@
+// `std::is_*_v` variable templates mirror `std::is_*<T>::value`.
+
+#include <type_traits>
+
+struct S {};
+
+int main() {
+    if (!std::is_integral_v<int>) return 1;
+    if (std::is_integral_v<double>) return 2;
+    if (std::is_integral_v<S>) return 3;
+
+    if (!std::is_floating_point_v<double>) return 4;
+    if (std::is_floating_point_v<int>) return 5;
+
+    if (!std::is_signed_v<int>) return 6;
+    if (std::is_signed_v<unsigned int>) return 7;
+
+    if (!std::is_unsigned_v<unsigned int>) return 8;
+    if (std::is_unsigned_v<int>) return 9;
+
+    if (!std::is_const_v<const int>) return 10;
+    if (std::is_const_v<int>) return 11;
+
+    if (std::is_volatile_v<int>) return 12;
+
+    if (!std::is_pointer_v<int*>) return 13;
+    if (std::is_pointer_v<int>) return 14;
+    return 0;
+}

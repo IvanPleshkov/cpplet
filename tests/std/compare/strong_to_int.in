@@ -1,0 +1,21 @@
+// `std::strong_ordering` constants — sign-of-cmp checks via < > == <= >=.
+
+#include <compare>
+
+int main() {
+    if (!(std::strong_ordering::less < 0)) return 1;
+    if (std::strong_ordering::less == 0) return 2;
+    if (std::strong_ordering::less >= 0) return 3;
+
+    if (!(std::strong_ordering::equal == 0)) return 4;
+    if (std::strong_ordering::equal < 0) return 5;
+    if (std::strong_ordering::equal > 0) return 6;
+
+    if (!(std::strong_ordering::greater > 0)) return 7;
+    if (std::strong_ordering::greater == 0) return 8;
+    if (std::strong_ordering::greater <= 0) return 9;
+
+    // equivalent is == 0 (in strong_ordering, equivalent == equal).
+    if (!(std::strong_ordering::equivalent == 0)) return 10;
+    return 0;
+}

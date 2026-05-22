@@ -736,9 +736,67 @@ NodePtr infer_type(const Node& expr,
                 base = base->children[0].get();
             }
             if (!base) return nullptr;
-            if (base->kind != NodeKind::NameRef) return nullptr;
+            // CB-67 — `a.rbegin()` where `a`'s type is a TemplateId
+            // (`array<int, 4>`). The base lookup needs to land on
+            // the class-instance Declaration so the inner class
+            // scope's `rbegin` method is reachable. Spell the
+            // TemplateId canonically (mirrors how the instantiator
+            // files instances under their `name<args>` form) and
+            // route the lookup through it.
+            std::string tid_canonical;
+            if (base->kind == NodeKind::TemplateId) {
+                if (base->children.size() < 2) return nullptr;
+                const Node& head = *base->children[0];
+                if (head.kind == NodeKind::NameRef) {
+                    tid_canonical.append(head.text.data(),
+                                          head.text.size());
+                } else if (head.kind == NodeKind::QualifiedName
+                           && !head.children.empty()
+                           && head.children.back()
+                           && head.children.back()->kind
+                                == NodeKind::NameRef) {
+                    const Node& leaf = *head.children.back();
+                    tid_canonical.append(leaf.text.data(),
+                                          leaf.text.size());
+                } else {
+                    return nullptr;
+                }
+                tid_canonical += '<';
+                const Node& args_n = *base->children[1];
+                if (args_n.kind != NodeKind::TemplateArgList) return nullptr;
+                for (std::size_t i = 0; i < args_n.children.size(); ++i) {
+                    if (i) tid_canonical += ", ";
+                    const Node* a = args_n.children[i].get();
+                    if (!a) return nullptr;
+                    if (a->kind == NodeKind::NameRef) {
+                        tid_canonical.append(a->text.data(), a->text.size());
+                    } else if (a->kind == NodeKind::IntegerLit) {
+                        tid_canonical += std::to_string(a->int_value);
+                    } else if (a->kind == NodeKind::BuiltinType) {
+                        // Minimal subset — matches instantiator's spell.
+                        switch (a->keyword_id) {
+                            case KeywordId::Void:  tid_canonical += "void"; break;
+                            case KeywordId::Bool:  tid_canonical += "bool"; break;
+                            case KeywordId::Int:   tid_canonical += "int"; break;
+                            case KeywordId::Char:  tid_canonical += "char"; break;
+                            case KeywordId::Float: tid_canonical += "float"; break;
+                            case KeywordId::Double:tid_canonical += "double"; break;
+                            case KeywordId::Long:  tid_canonical += "long"; break;
+                            case KeywordId::Short: tid_canonical += "short"; break;
+                            default: return nullptr;
+                        }
+                    } else {
+                        return nullptr;
+                    }
+                }
+                tid_canonical += '>';
+            } else if (base->kind != NodeKind::NameRef) {
+                return nullptr;
+            }
             LookupRequest req;
-            req.path = {base->text};
+            req.path = {base->kind == NodeKind::TemplateId
+                            ? st.intern(tid_canonical)
+                            : base->text};
             req.from_scope = const_cast<Scope*>(scope);
             req.kind = LookupKind::Ordinary;
             LookupResult res = lookup(st, req);
@@ -1057,6 +1115,28 @@ bool deduce_pattern(const Node& pattern,
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
                                    arg_is_lvalue, strict_partial_spec,
+                                   /*under_reference=*/true);
+        }
+        // If the arg is itself a reference type (`Wrap&` deduced from
+        // `auto& x = w;` or returned by a chain of methods), peel
+        // that wrapper too. Per [temp.deduct.call]/3 the call arg's
+        // reference-ness is absorbed by P's reference binding and
+        // shouldn't participate in the deduced-type comparison: a
+        // `Wrap&` pattern against a `Wrap&` arg should still bind T
+        // to `Wrap` (the referent), not leave the pattern's inner
+        // `Wrap` comparing against the arg's still-ref-wrapped
+        // `Wrap&`. CB-74 / structured_binding_tuple_like: the
+        // desugar's `__sb_tl_K` local is auto-deduced as `Wrap&`
+        // (auto-ref binding through to the source type), and a
+        // subsequent `get<0>(__sb_tl_K)` deduction otherwise gave
+        // `Wrap` (pattern inner) vs `Wrap&` (arg) → kRankIncompat.
+        if (arg.kind == NodeKind::ReferenceType
+            && !arg.children.empty()
+            && arg.children[0]) {
+            return deduce_pattern(*pattern.children[0], *arg.children[0],
+                                   type_param_names, mapping, owned_storage,
+                                   /*arg_is_lvalue=*/true,
+                                   strict_partial_spec,
                                    /*under_reference=*/true);
         }
         return deduce_pattern(*pattern.children[0], arg,

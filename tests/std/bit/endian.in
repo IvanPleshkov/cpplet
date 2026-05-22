@@ -1,0 +1,10 @@
+// `std::endian` enum.
+
+#include <bit>
+
+int main() {
+    if ((int)std::endian::little != 0) return 1;
+    if ((int)std::endian::big != 1) return 2;
+    if (std::endian::little == std::endian::big) return 3;
+    return 0;
+}

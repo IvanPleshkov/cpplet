@@ -1,0 +1,20 @@
+// `std::iter_swap(a, b)` swaps the elements two iterators point to.
+
+#include <algorithm>
+
+int main() {
+    int arr[] = {1, 2, 3, 4, 5};
+    std::iter_swap(arr, arr + 4);
+    if (arr[0] != 5) return 1;
+    if (arr[4] != 1) return 2;
+
+    // Self-swap is no-op.
+    std::iter_swap(arr + 2, arr + 2);
+    if (arr[2] != 3) return 3;
+
+    // Adjacent swap.
+    std::iter_swap(arr + 1, arr + 2);
+    if (arr[1] != 3) return 4;
+    if (arr[2] != 2) return 5;
+    return 0;
+}

@@ -1,0 +1,26 @@
+// `std::chrono::time_point` same-duration value access and material
+// arithmetic via locals (the inline-temporary `tp1.time_since_epoch() -
+// tp2.time_since_epoch()` form trips a struct-return gap).
+
+#include <chrono>
+
+int main() {
+    using sec = std::chrono::seconds;
+    using TP = std::chrono::time_point<std::chrono::system_clock, sec>;
+
+    TP a(sec(100));
+    TP b(sec(50));
+
+    sec d_a = a.time_since_epoch();
+    sec d_b = b.time_since_epoch();
+
+    if (d_a.count() != 100) return 1;
+    if (d_b.count() != 50) return 2;
+
+    sec diff = d_a - d_b;
+    if (diff.count() != 50) return 3;
+
+    sec sum = d_a + d_b;
+    if (sum.count() != 150) return 4;
+    return 0;
+}

@@ -1,0 +1,33 @@
+// `<compare>` named helpers: `is_eq`, `is_lt`, etc. (take partial_ordering).
+
+#include <compare>
+
+int main() {
+    auto lt = std::partial_ordering::less;
+    auto eq = std::partial_ordering::equivalent;
+    auto gt = std::partial_ordering::greater;
+
+    if (!std::is_eq(eq)) return 1;
+    if (std::is_eq(lt)) return 2;
+    if (std::is_eq(gt)) return 3;
+
+    if (!std::is_neq(lt)) return 4;
+    if (std::is_neq(eq)) return 5;
+
+    if (!std::is_lt(lt)) return 6;
+    if (std::is_lt(eq)) return 7;
+    if (std::is_lt(gt)) return 8;
+
+    if (!std::is_gt(gt)) return 9;
+    if (std::is_gt(eq)) return 10;
+    if (std::is_gt(lt)) return 11;
+
+    if (!std::is_lteq(lt)) return 12;
+    if (!std::is_lteq(eq)) return 13;
+    if (std::is_lteq(gt)) return 14;
+
+    if (!std::is_gteq(gt)) return 15;
+    if (!std::is_gteq(eq)) return 16;
+    if (std::is_gteq(lt)) return 17;
+    return 0;
+}
