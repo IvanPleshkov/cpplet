@@ -28,27 +28,14 @@
 // states what AST state it expects on input and produces on output;
 // composing them correctly is the pipeline-author's job.
 //
-// `--pure-rules` continues to be a consistency gate: it builds a
-// pipeline with just `PreFoldPhase + RuleFixpointPhase(spike_rules())`
-// — the historical two-step path — and bypasses everything else.
-// Test runners verify that pipelines with and without intermediate
-// phases produce identical ASTs on the same input.
-//
-// Why a Phase abstraction at all?
-//
-// Today's parser is already a three-step pipeline in practice
-// (prefold → rule-engine, with the optional CPPLET_HYBRID_SKEL=1
-// inserting a skeleton walk between them). Without a framework, the
-// composition lives as ad-hoc imperative code in `parse_tokens_spike`,
+// Why a Phase abstraction at all? The parser is a three-step
+// sequence (prefold → skeleton → rule-engine) and the composition
+// used to live as ad-hoc imperative code in `parse_tokens_spike`
 // with implicit invariants between the steps. Making the sequence
-// first-class lets us:
-//
-//   - Add new phases (e.g. a future statement-scope skeleton, a
-//     pre-semantic resolver pass) without touching `parse_tokens_spike`.
-//   - Tag rules with phase membership and split `spike_rules()` into
-//     self-consistent subsets when the time comes.
-//   - Run `--pure-rules` as a different *pipeline*, not as a flag
-//     read by every phase.
+// first-class lets us add new phases (e.g. a future statement-scope
+// skeleton or a pre-semantic resolver pass) without touching
+// `parse_tokens_spike` and tag rules with phase membership when the
+// rule-engine's `spike_rules()` set needs splitting.
 class Phase {
 public:
     virtual ~Phase() = default;

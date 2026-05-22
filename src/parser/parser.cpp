@@ -204,11 +204,9 @@ public:
     void run(Node& root) override { prefold_groups(root); }
 };
 
-// Wraps `run_skeleton_pass` from skeleton.h. The skeleton is itself
-// gated by `CPPLET_HYBRID_SKEL=1` internally; this phase always runs
-// the function and the function no-ops when the env var is unset.
-// Keeping the env-var check inside the skeleton (not here) means
-// pipelines built elsewhere don't have to know about the gate.
+// Wraps `run_skeleton_pass` from skeleton.h. The skeleton is the
+// default and only path — there is no gate. See
+// `plan/parser/hybrid-parser.md` for the pipeline contract.
 class SkeletonPhase : public Phase {
 public:
     std::string_view name() const override { return "skeleton"; }
