@@ -77,15 +77,22 @@ const LeafRules& leaf_rules() {
     return r;
 }
 
-// Phase B step 1: single composer rule — qualified-name. Folds
-// `NameRef :: NameRef` (and chains) into a QualifiedName at every
-// container level. Conservative starting point: qualified-name
-// doesn't depend on expression vs type disambiguation (the `::`
-// punctuator is unambiguous), so it should fire safely anywhere.
+// Phase B composers — type/name composition rules called by
+// skeleton at every container level. Each was selected because
+// either (a) the input punctuators are unambiguous (`::`, `<>`)
+// or (b) the rule has internal guards that make it safe to fire
+// in any context.
 //
-// We keep it separate from leaf_rules so the kind-dispatch in
-// compose_leaves_at_scope doesn't need to know about it — composers
-// run in their own scope-level pass.
+// template-id-typed was TRIED here and reverted: even with the
+// trailing-token handling in try_apply_at, pre-folding TemplateIds
+// in skeleton produced 22 tree-interp test runtime failures (e.g.
+// `remove_reference_t<int>` alias-template deduction breaks when
+// the TemplateId folds in a different order than the rule
+// engine's restart-zero dispatch produces). Semantics relies on
+// AST shape invariants that hybrid's eager fold disrupts.
+// template-id-typed left in the main fixpoint (spike_rules) where
+// the dispatcher's priority semantics produce the AST shape
+// semantics is tested against.
 struct ComposerRules {
     RulePtr qualified_name;
 };
@@ -164,11 +171,10 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
     return true;
 }
 
-// Run qualified-name composer at this container level. Iterates
-// to a fixpoint because chains like `a::b::c` need two passes:
-// first fold `a::b` to QualifiedName, then `QualifiedName::c` to
-// the extended QualifiedName.
-void compose_qualified_names_at_scope(Node& parent) {
+// Run composer rules at this container level to a fixpoint.
+// Currently just qualified-name. Iterates because `a::b::c` needs
+// two rounds (inner first, then extend).
+void compose_types_at_scope(Node& parent) {
     const Rule& r = *composer_rules().qualified_name;
     bool any;
     do {
@@ -467,9 +473,10 @@ void walk_recursive(Node& parent) {
 
     // Step 1: canon leaves at this container level.
     compose_leaves_at_scope(parent);
-    // Step 2: fold qualified-name chains. Safe at every container
-    // because `::` is unambiguous.
-    compose_qualified_names_at_scope(parent);
+    // Step 2: compose types (template-id-typed, qualified-name).
+    // Safe at every container — both have unambiguous structural
+    // tokens (`<`/`>` and `::`).
+    compose_types_at_scope(parent);
 
     // Step 3: at decl-scope, fold decls. Otherwise just recurse.
     const bool is_decl_scope =
