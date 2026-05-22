@@ -438,6 +438,16 @@ std::vector<RulePtr> spike_rules() {
         if (n == "template-disambiguator") continue;
         if (n == "typename-prefix") continue;
         if (n == "member-pointer-type") continue;
+        if (n == "pointer-type") continue;
+        if (n == "reference-type") continue;
+        if (n == "array-type") continue;
+        // qualified-name + template-id-typed kept in main fixpoint:
+        // - qualified-name: removal breaks reflection-splice semantic
+        //   tests (template arg deduction needs the qname formed by
+        //   the dispatcher's cross-pass interleaving).
+        // - template-id-typed: needs to fire AFTER func_call produces
+        //   CallExpr for cases like `bool_constant<__is_void(T)>`.
+        //   func_call is expression-only and stays in main fixpoint.
         kept.push_back(std::move(r));
     }
     return kept;

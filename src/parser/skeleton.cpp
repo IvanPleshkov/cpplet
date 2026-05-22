@@ -103,6 +103,20 @@ struct ComposerRules {
     RulePtr pointer_type;
     RulePtr reference_type;
     RulePtr template_id_typed;
+    // template-param-list folded as composer-pass: clearing the
+    // `template < ... >` punctuators at this scope level lets
+    // pointer-type / reference-type fire on subsequent positions
+    // without their `prev is binary punct (>)` guard blocking.
+    RulePtr template_param_list;
+    // access-spec folded as composer-pass: clearing `public:` /
+    // `private:` / `protected:` punctuator sequences lets pointer-
+    // type fire on class members like `T* p;` without bailing on
+    // the prev `:` (which has op_precedence > 0 for ternary).
+    RulePtr access_spec;
+    // operator-name folds `operator <op>` → OperatorName. Without
+    // it in skeleton, pointer-type can't match `V* operator->()`
+    // shapes (the name slot is raw TokenKw rather than OperatorName).
+    RulePtr operator_name;
 };
 
 const ComposerRules& composer_rules() {
@@ -116,6 +130,9 @@ const ComposerRules& composer_rules() {
         make_pointer_type_rule(),
         make_reference_type_rule(),
         make_template_id_typed_rule(),
+        make_template_param_list_rule(),
+        make_access_spec_rule(),
+        make_operator_name_rule(),
     };
     return r;
 }
@@ -231,6 +248,13 @@ void compose_types_at_scope(Node& parent) {
     // array. Same priority order as the rule-engine dispatcher.
     const auto& cr = composer_rules();
     const Rule* rules[] = {
+        // template-param-list, access-spec, operator-name fire
+        // FIRST to clear the surrounding punctuator clutter that
+        // would otherwise block pointer/reference type's prev/name
+        // context guards.
+        cr.template_param_list.get(),
+        cr.access_spec.get(),
+        cr.operator_name.get(),
         cr.qualified_type_const.get(),
         cr.template_disambiguator.get(),
         cr.typename_prefix.get(),
