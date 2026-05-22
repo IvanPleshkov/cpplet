@@ -1,0 +1,37 @@
+// `std::string_view` length / compare / starts_with / ends_with edge cases.
+
+#include <string_view>
+
+int main() {
+    std::string_view a("hello");
+    std::string_view b("hello");
+    std::string_view c("hellox");
+
+    // length == size.
+    if (a.length() != a.size()) return 1;
+    if (a.length() != 5) return 2;
+
+    // compare equal.
+    if (a.compare(b) != 0) return 3;
+
+    // compare less.
+    if (a.compare(c) >= 0) return 4;
+    if (c.compare(a) <= 0) return 5;
+
+    // starts_with cstr / char / sv.
+    if (!a.starts_with("he")) return 6;
+    if (!a.starts_with('h')) return 7;
+    if (!a.starts_with(std::string_view("hel"))) return 8;
+    if (a.starts_with("X")) return 9;
+
+    if (!a.ends_with("lo")) return 10;
+    if (!a.ends_with('o')) return 11;
+    if (a.ends_with("xyz")) return 12;
+
+    // Empty view stuff.
+    std::string_view empty;
+    if (empty.starts_with("")) {} else return 13;
+    if (empty.ends_with("")) {} else return 14;
+    if (empty.starts_with("x")) return 15;
+    return 0;
+}

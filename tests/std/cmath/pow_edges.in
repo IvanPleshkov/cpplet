@@ -1,0 +1,23 @@
+// `std::pow` edge cases.
+
+#include <cmath>
+
+inline bool approx(double a, double b) {
+    double d = a - b;
+    if (d < 0) d = -d;
+    return d < 1e-9;
+}
+
+int main() {
+    if (!approx(std::pow(2.0, 0.0), 1.0)) return 1;
+    if (!approx(std::pow(0.0, 0.0), 1.0)) return 2;
+    if (!approx(std::pow(0.0, 5.0), 0.0)) return 3;
+    if (!approx(std::pow(2.0, 1.0), 2.0)) return 4;
+    if (!approx(std::pow(2.0, 10.0), 1024.0)) return 5;
+    if (!approx(std::pow(3.0, 4.0), 81.0)) return 6;
+    if (!approx(std::pow(2.0, -3.0), 0.125)) return 7;
+
+    // Float overload.
+    if (!approx((double)std::pow(2.0f, 3.0f), 8.0)) return 8;
+    return 0;
+}

@@ -1,0 +1,20 @@
+// `std::next_permutation` / `prev_permutation` enumerate permutations.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {1, 2, 3};
+    int count = 1;  // count first perm itself
+    while (std::next_permutation(a, a + 3)) ++count;
+    if (count != 6) return 1;
+    // After wrapping back to sorted ascending.
+    if (a[0] != 1 || a[1] != 2 || a[2] != 3) return 2;
+
+    // Enumerate via prev_permutation from largest.
+    int b[] = {3, 2, 1};
+    int c2 = 1;
+    while (std::prev_permutation(b, b + 3)) ++c2;
+    if (c2 != 6) return 3;
+    if (b[0] != 3 || b[1] != 2 || b[2] != 1) return 4;
+    return 0;
+}

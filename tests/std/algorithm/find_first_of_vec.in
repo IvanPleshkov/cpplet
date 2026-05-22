@@ -1,0 +1,30 @@
+// `std::find_first_of` on vectors.
+
+#include <algorithm>
+#include <vector>
+
+int main() {
+    std::vector<int> hay;
+    hay.push_back(10); hay.push_back(20); hay.push_back(30);
+    hay.push_back(40); hay.push_back(50);
+
+    std::vector<int> needles;
+    needles.push_back(30); needles.push_back(99);
+
+    auto hb = hay.begin();
+    auto he = hay.end();
+    auto nb = needles.begin();
+    auto ne = needles.end();
+
+    auto found = std::find_first_of(hb, he, nb, ne);
+    if (found == he) return 1;
+    if (*found != 30) return 2;
+
+    // No match.
+    std::vector<int> no_match;
+    no_match.push_back(99); no_match.push_back(100);
+    auto nmb = no_match.begin(); auto nme = no_match.end();
+    auto not_found = std::find_first_of(hb, he, nmb, nme);
+    if (not_found != he) return 3;
+    return 0;
+}

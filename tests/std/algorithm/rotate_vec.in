@@ -1,0 +1,23 @@
+// `std::rotate` over vector via `data()` (vec-iterator `+ N` arithmetic
+// trips an interp gap). `rotate_copy` via raw-array + back_inserter.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1); v.push_back(2); v.push_back(3); v.push_back(4); v.push_back(5);
+
+    int* d = v.data();
+    std::rotate(d, d + 2, d + 5);
+    if (v[0] != 3 || v[1] != 4 || v[2] != 5 || v[3] != 1 || v[4] != 2) return 1;
+
+    // rotate_copy via back_inserter.
+    int src[] = {10, 20, 30, 40, 50};
+    std::vector<int> w;
+    std::rotate_copy(src, src + 2, src + 5, std::back_inserter(w));
+    if (w.size() != 5) return 2;
+    if (w[0] != 30 || w[1] != 40 || w[2] != 50 || w[3] != 10 || w[4] != 20) return 3;
+    return 0;
+}

@@ -1,0 +1,24 @@
+// `std::bitset<N>` operations for larger N (up to 64).
+
+#include <bitset>
+
+int main() {
+    std::bitset<16> b(0xA5A5);
+    if (b.count() != 8) return 1;
+    if (b.size() != 16) return 2;
+    if (b.to_ullong() != 0xA5A5) return 3;
+
+    std::bitset<64> b64(0xFFFFFFFFFFFFFFFF);
+    if (b64.count() != 64) return 4;
+    if (!b64.all()) return 5;
+    b64.reset();
+    if (b64.any()) return 6;
+    if (!b64.none()) return 7;
+    if (b64.count() != 0) return 8;
+
+    // Construct from ullong.
+    std::bitset<64> b64v(0x123456789ABCDEFF);
+    if (b64v.to_ullong() != 0x123456789ABCDEFF) return 9;
+
+    return 0;
+}

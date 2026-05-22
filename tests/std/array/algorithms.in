@@ -1,0 +1,27 @@
+// Apply algorithms to `std::array`.
+
+#include <algorithm>
+#include <array>
+
+int main() {
+    std::array<int, 5> a = {3, 1, 4, 1, 5};
+    auto b = a.begin();
+    auto e = a.end();
+
+    std::sort(b, e);
+    if (a[0] != 1 || a[1] != 1 || a[2] != 3 || a[3] != 4 || a[4] != 5) return 1;
+
+    if (!std::is_sorted(b, e)) return 2;
+
+    auto found = std::find(b, e, 4);
+    if (found == e) return 3;
+    if (*found != 4) return 4;
+
+    int count = (int)std::count(b, e, 1);
+    if (count != 2) return 5;
+
+    std::reverse(b, e);
+    if (a[0] != 5 || a[4] != 1) return 6;
+
+    return 0;
+}

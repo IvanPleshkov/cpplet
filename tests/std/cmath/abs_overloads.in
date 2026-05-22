@@ -1,0 +1,24 @@
+// `std::abs` overloads: int, long, long long, float, double.
+
+#include <cmath>
+#include <cstdlib>
+
+int main() {
+    if (std::abs(5) != 5) return 1;
+    if (std::abs(-5) != 5) return 2;
+    if (std::abs(0) != 0) return 3;
+
+    if (std::abs(5L) != 5L) return 4;
+    if (std::abs(-100L) != 100L) return 5;
+
+    if (std::abs(5LL) != 5LL) return 6;
+    if (std::abs(-100000000000LL) != 100000000000LL) return 7;
+
+    if (std::abs(3.14) != 3.14) return 8;
+    if (std::abs(-3.14) != 3.14) return 9;
+    if (std::abs(0.0) != 0.0) return 10;
+
+    if (std::abs(3.14f) != 3.14f) return 11;
+    if (std::abs(-3.14f) != 3.14f) return 12;
+    return 0;
+}

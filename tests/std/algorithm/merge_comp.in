@@ -1,0 +1,18 @@
+// `std::merge` with custom comparator.
+
+#include <algorithm>
+#include <iterator>
+#include <vector>
+
+int main() {
+    // Descending merge.
+    int a[] = {9, 7, 5, 3, 1};
+    int b[] = {10, 8, 6, 4, 2};
+    auto gt = [](int x, int y) { return x > y; };
+    std::vector<int> v;
+    std::merge(a, a + 5, b, b + 5, std::back_inserter(v), gt);
+    if (v.size() != 10) return 1;
+    int exp[] = {10, 9, 8, 7, 6, 5, 4, 3, 2, 1};
+    for (int i = 0; i < 10; ++i) if (v[i] != exp[i]) return 2 + i;
+    return 0;
+}

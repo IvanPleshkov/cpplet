@@ -1,0 +1,27 @@
+// `std::for_each` with capturing lambda.
+
+#include <algorithm>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1); v.push_back(2); v.push_back(3); v.push_back(4); v.push_back(5);
+
+    int sum = 0;
+    auto b = v.begin();
+    auto e = v.end();
+    std::for_each(b, e, [&sum](int x) { sum = sum + x; });
+    if (sum != 15) return 1;
+
+    // Doubling each element via for_each on ptr.
+    int data[] = {1, 2, 3, 4};
+    std::for_each(data, data + 4, [](int& x) { x = x * 2; });
+    if (data[0] != 2 || data[1] != 4 || data[2] != 6 || data[3] != 8) return 2;
+
+    // for_each_n via local.
+    int sum2 = 0;
+    int* d = v.data();
+    std::for_each_n(d, 3, [&sum2](int x) { sum2 = sum2 + x; });
+    if (sum2 != 6) return 3;
+    return 0;
+}

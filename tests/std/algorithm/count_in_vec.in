@@ -1,0 +1,29 @@
+// `std::count` / `std::count_if` on vector.
+
+#include <algorithm>
+#include <vector>
+
+struct IsEven { bool operator()(int x) const { return x % 2 == 0; } };
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1); v.push_back(2); v.push_back(3); v.push_back(2);
+    v.push_back(4); v.push_back(2); v.push_back(5);
+
+    auto b = v.begin();
+    auto e = v.end();
+    int twos = (int)std::count(b, e, 2);
+    if (twos != 3) return 1;
+
+    int ones = (int)std::count(b, e, 1);
+    if (ones != 1) return 2;
+
+    int sevens = (int)std::count(b, e, 7);
+    if (sevens != 0) return 3;
+
+    IsEven even;
+    int e_count = (int)std::count_if(b, e, even);
+    // 2, 2, 4, 2 → 4 evens.
+    if (e_count != 4) return 4;
+    return 0;
+}

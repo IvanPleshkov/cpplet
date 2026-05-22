@@ -1,0 +1,23 @@
+// `std::includes` with custom comparator.
+
+#include <algorithm>
+
+int main() {
+    // Both sorted descending.
+    int a[] = {5, 4, 3, 2, 1};
+    int b[] = {4, 2, 1};
+    auto gt = [](int x, int y) { return x > y; };
+    if (!std::includes(a, a + 5, b, b + 3, gt)) return 1;
+
+    int c[] = {5, 4, 3, 2, 0};
+    if (std::includes(a, a + 5, c, c + 5, gt)) return 2;
+
+    // Default (ascending).
+    int da[] = {1, 2, 3, 4, 5};
+    int db[] = {2, 4};
+    if (!std::includes(da, da + 5, db, db + 2)) return 3;
+
+    int dc[] = {2, 6};
+    if (std::includes(da, da + 5, dc, dc + 2)) return 4;
+    return 0;
+}

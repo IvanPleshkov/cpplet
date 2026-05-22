@@ -943,8 +943,45 @@ constexpr OutputIt merge(InputIt1 first1, InputIt1 last1, InputIt2 first2, Input
     return d_first;
 }
 // https://en.cppreference.com/w/cpp/algorithm/inplace_merge
-template<class BidirIt> constexpr void inplace_merge(BidirIt, BidirIt, BidirIt) { throw 0; }
-template<class BidirIt, class Compare> constexpr void inplace_merge(BidirIt, BidirIt, BidirIt, Compare) { throw 0; }
+// In-place merge of two adjacent sorted runs [first, middle) and [middle, last).
+// cpplet impl uses a simple insertion-pass (O(N^2)) — correctness over speed.
+template<class BidirIt>
+constexpr void inplace_merge(BidirIt first, BidirIt middle, BidirIt last) {
+    while (first != middle && middle != last) {
+        if (*middle < *first) {
+            // Rotate *middle into place: shift [first, middle] right by 1.
+            auto val = *middle;
+            BidirIt cur = middle;
+            while (cur != first) {
+                BidirIt prev = cur;
+                --prev;
+                *cur = *prev;
+                cur = prev;
+            }
+            *first = val;
+            ++middle;
+        }
+        ++first;
+    }
+}
+template<class BidirIt, class Compare>
+constexpr void inplace_merge(BidirIt first, BidirIt middle, BidirIt last, Compare comp) {
+    while (first != middle && middle != last) {
+        if (comp(*middle, *first)) {
+            auto val = *middle;
+            BidirIt cur = middle;
+            while (cur != first) {
+                BidirIt prev = cur;
+                --prev;
+                *cur = *prev;
+                cur = prev;
+            }
+            *first = val;
+            ++middle;
+        }
+        ++first;
+    }
+}
 
 // https://en.cppreference.com/w/cpp/algorithm/includes
 // Both ranges must already be sorted.

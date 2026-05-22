@@ -1,0 +1,20 @@
+// `binary_search` / `lower_bound` / `upper_bound` with custom string comparator.
+
+#include <algorithm>
+#include <cstring>
+
+int main() {
+    const char* arr[] = {"apple", "banana", "cherry", "date", "elder"};
+    auto by_str = [](const char* a, const char* b) { return std::strcmp(a, b) < 0; };
+
+    if (!std::binary_search(arr, arr + 5, "banana", by_str)) return 1;
+    if (!std::binary_search(arr, arr + 5, "elder", by_str)) return 2;
+    if (std::binary_search(arr, arr + 5, "fig", by_str)) return 3;
+
+    const char** lb = std::lower_bound(arr, arr + 5, "cherry", by_str);
+    if (std::strcmp(*lb, "cherry") != 0) return 4;
+
+    const char** ub = std::upper_bound(arr, arr + 5, "cherry", by_str);
+    if (std::strcmp(*ub, "date") != 0) return 5;
+    return 0;
+}

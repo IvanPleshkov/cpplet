@@ -1,0 +1,29 @@
+// `std::reverse` on a `std::array`.
+
+#include <algorithm>
+#include <array>
+
+int main() {
+    std::array<int, 6> a = {1, 2, 3, 4, 5, 6};
+    auto b = a.begin();
+    auto e = a.end();
+    std::reverse(b, e);
+    int exp[] = {6, 5, 4, 3, 2, 1};
+    for (int i = 0; i < 6; ++i) if (a[i] != exp[i]) return 1 + i;
+
+    // Odd size.
+    std::array<int, 5> c = {1, 2, 3, 4, 5};
+    auto cb = c.begin();
+    auto ce = c.end();
+    std::reverse(cb, ce);
+    int exp2[] = {5, 4, 3, 2, 1};
+    for (int i = 0; i < 5; ++i) if (c[i] != exp2[i]) return 10 + i;
+
+    // Two-element.
+    std::array<int, 2> d = {1, 2};
+    auto db = d.begin();
+    auto de = d.end();
+    std::reverse(db, de);
+    if (d[0] != 2 || d[1] != 1) return 20;
+    return 0;
+}

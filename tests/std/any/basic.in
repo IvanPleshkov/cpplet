@@ -1,0 +1,17 @@
+// `std::any`: default-constructed has no value.
+
+#include <any>
+#include <cstring>
+
+int main() {
+    std::any a;
+    if (a.has_value()) return 1;
+
+    a.reset();
+    if (a.has_value()) return 2;
+
+    // bad_any_cast exception.
+    std::bad_any_cast bac;
+    if (std::strcmp(bac.what(), "bad_any_cast") != 0) return 3;
+    return 0;
+}

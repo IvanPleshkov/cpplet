@@ -1,0 +1,25 @@
+// `std::lexicographical_compare` with custom comparator.
+
+#include <algorithm>
+
+int main() {
+    int a[] = {3, 2, 1};
+    int b[] = {3, 2, 0};
+
+    auto gt = [](int x, int y) { return x > y; };
+
+    // Under gt ordering, {3,2,1} "comes before" {3,2,0} because at i=2,
+    // gt(1, 0) is true.
+    if (!std::lexicographical_compare(a, a + 3, b, b + 3, gt)) return 1;
+    if (std::lexicographical_compare(b, b + 3, a, a + 3, gt)) return 2;
+
+    // Equal sequences — neither comes before the other.
+    int c[] = {1, 2, 3};
+    int d[] = {1, 2, 3};
+    if (std::lexicographical_compare(c, c + 3, d, d + 3, gt)) return 3;
+
+    // Default (less): {1,2} comes before {1,2,3}.
+    int e[] = {1, 2};
+    if (!std::lexicographical_compare(e, e + 2, c, c + 3)) return 4;
+    return 0;
+}

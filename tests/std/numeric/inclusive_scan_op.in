@@ -1,0 +1,31 @@
+// `std::inclusive_scan` with custom binary op + init.
+
+#include <numeric>
+#include <iterator>
+#include <vector>
+
+struct Mul { int operator()(int a, int b) const { return a * b; } };
+
+int main() {
+    int src[] = {1, 2, 3, 4};
+
+    // Default: sum.
+    std::vector<int> v;
+    std::inclusive_scan(src, src + 4, std::back_inserter(v));
+    if (v.size() != 4) return 1;
+    if (v[0] != 1 || v[1] != 3 || v[2] != 6 || v[3] != 10) return 2;
+
+    // With binary op (product).
+    std::vector<int> w;
+    Mul mul;
+    std::inclusive_scan(src, src + 4, std::back_inserter(w), mul);
+    if (w.size() != 4) return 3;
+    if (w[0] != 1 || w[1] != 2 || w[2] != 6 || w[3] != 24) return 4;
+
+    // With binary op + init.
+    std::vector<int> x;
+    std::inclusive_scan(src, src + 4, std::back_inserter(x), mul, 10);
+    if (x.size() != 4) return 5;
+    if (x[0] != 10 || x[1] != 20 || x[2] != 60 || x[3] != 240) return 6;
+    return 0;
+}

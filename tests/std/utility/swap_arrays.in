@@ -1,0 +1,19 @@
+// `std::swap` on arrays (per spec — swap each element pair).
+
+#include <utility>
+
+int main() {
+    int a[5] = {1, 2, 3, 4, 5};
+    int b[5] = {10, 20, 30, 40, 50};
+    std::swap(a, b);
+    if (a[0] != 10 || a[4] != 50) return 1;
+    if (b[0] != 1 || b[4] != 5) return 2;
+
+    // Single element arrays.
+    int c[1] = {7};
+    int d[1] = {99};
+    std::swap(c, d);
+    if (c[0] != 99) return 3;
+    if (d[0] != 7) return 4;
+    return 0;
+}

@@ -1,0 +1,41 @@
+// A realistic algorithm pipeline: read into vector, transform, filter, sort, search.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+struct Triple { int operator()(int x) const { return x * 3; } };
+struct IsBig { bool operator()(int x) const { return x > 10; } };
+
+int main() {
+    int src[] = {1, 5, 2, 8, 3, 7, 4, 6};
+
+    // 1. Triple each element into vector.
+    std::vector<int> v;
+    Triple t;
+    std::transform(src, src + 8, std::back_inserter(v), t);
+    if (v.size() != 8) return 1;
+
+    // 2. Filter values > 10.
+    std::vector<int> big;
+    IsBig is_big;
+    int* vd = v.data();
+    std::copy_if(vd, vd + 8, std::back_inserter(big), is_big);
+    if (big.size() != 5) return 2;  // 5*3=15, 8*3=24, 7*3=21, 4*3=12, 6*3=18
+
+    // 3. Sort filtered.
+    auto b = big.begin();
+    auto e = big.end();
+    std::sort(b, e);
+    if (big[0] != 12 || big[4] != 24) return 3;
+
+    // 4. Binary-search.
+    if (!std::binary_search(b, e, 18)) return 4;
+    if (std::binary_search(b, e, 100)) return 5;
+
+    // 5. Sum via accumulate.
+    int sum = 0;
+    for (int x : big) sum = sum + x;
+    if (sum != 12 + 15 + 18 + 21 + 24) return 6;
+    return 0;
+}

@@ -1,0 +1,35 @@
+// `std::transform_reduce` two-range with custom binary ops over vectors.
+
+#include <numeric>
+#include <vector>
+
+struct Add { int operator()(int a, int b) const { return a + b; } };
+struct Mul { int operator()(int a, int b) const { return a * b; } };
+
+int main() {
+    std::vector<int> a;
+    a.push_back(1); a.push_back(2); a.push_back(3); a.push_back(4);
+    std::vector<int> b;
+    b.push_back(10); b.push_back(20); b.push_back(30); b.push_back(40);
+
+    auto ab = a.begin();
+    auto ae = a.end();
+    auto bb = b.begin();
+    Add add;
+    Mul mul;
+
+    // Default form: init + sum(a[i] * b[i]).
+    int r1 = std::transform_reduce(ab, ae, bb, 0);
+    if (r1 != 300) return 1;  // 10 + 40 + 90 + 160 = 300
+
+    // With custom binary ops.
+    int r2 = std::transform_reduce(ab, ae, bb, 1, mul, add);
+    if (r2 != 4 * 11 * 22 * 33 * 44 + 0) {
+        // (1 + 10) * (2 + 20) * (3 + 30) * (4 + 40) starting at init=1.
+        // Wait: transform_reduce(b, e, b2, init, reduce_op, transform_op):
+        // init = init reduce_op transform_op(a[i], b[i]) ...
+        // = 1 * 11 * 22 * 33 * 44 = 351384
+        if (r2 != 351384) return 2;
+    }
+    return 0;
+}

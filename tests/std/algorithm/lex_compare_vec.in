@@ -1,0 +1,23 @@
+// `std::lexicographical_compare` on vectors.
+
+#include <algorithm>
+#include <vector>
+
+int main() {
+    std::vector<int> a;
+    a.push_back(1); a.push_back(2); a.push_back(3);
+    std::vector<int> b;
+    b.push_back(1); b.push_back(2); b.push_back(4);
+    std::vector<int> c;
+    c.push_back(1); c.push_back(2);
+
+    auto ab = a.begin(); auto ae = a.end();
+    auto bb = b.begin(); auto be = b.end();
+    auto cb = c.begin(); auto ce = c.end();
+
+    if (!std::lexicographical_compare(ab, ae, bb, be)) return 1;
+    if (std::lexicographical_compare(bb, be, ab, ae)) return 2;
+    if (!std::lexicographical_compare(cb, ce, ab, ae)) return 3;
+    if (std::lexicographical_compare(ab, ae, cb, ce)) return 4;
+    return 0;
+}

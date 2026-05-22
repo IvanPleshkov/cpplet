@@ -1,0 +1,16 @@
+// `std::suspend_never` / `std::suspend_always` await-ready helpers.
+
+#include <coroutine>
+
+int main() {
+    std::suspend_never sn;
+    if (!sn.await_ready()) return 1;
+
+    std::suspend_always sa;
+    if (sa.await_ready()) return 2;
+
+    // await_resume is a no-op void.
+    sn.await_resume();
+    sa.await_resume();
+    return 0;
+}

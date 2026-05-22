@@ -1,0 +1,31 @@
+// `std::string_view::substr` chained operations.
+
+#include <string_view>
+
+int main() {
+    std::string_view s("hello world!");
+
+    // Chained: s.substr(0, 5) → "hello"
+    std::string_view hello = s.substr(0, 5);
+    if (hello.size() != 5) return 1;
+    if (hello.front() != 'h') return 2;
+    if (hello.back() != 'o') return 3;
+
+    // Further substr.
+    std::string_view ll = hello.substr(2, 2);
+    if (ll.size() != 2) return 4;
+    if (ll[0] != 'l') return 5;
+    if (ll[1] != 'l') return 6;
+
+    // Remove prefix/suffix.
+    std::string_view world = s.substr(6);
+    if (world.size() != 6) return 7;
+
+    std::string_view world_no_bang = world;
+    world_no_bang.remove_suffix(1);
+    if (world_no_bang.size() != 5) return 8;
+    if (world_no_bang[0] != 'w') return 9;
+    if (world_no_bang[4] != 'd') return 10;
+
+    return 0;
+}

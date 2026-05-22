@@ -1,0 +1,31 @@
+// `std::remove_copy_if` + `back_inserter`.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+struct IsNeg { bool operator()(int x) const { return x < 0; } };
+struct IsZero { bool operator()(int x) const { return x == 0; } };
+
+int main() {
+    int src[] = {1, -2, 3, -4, 5, -6};
+    std::vector<int> v;
+    IsNeg neg;
+    std::remove_copy_if(src, src + 6, std::back_inserter(v), neg);
+    if (v.size() != 3) return 1;
+    if (v[0] != 1 || v[1] != 3 || v[2] != 5) return 2;
+
+    // No matches → all elements pass.
+    int src2[] = {1, 2, 3};
+    std::vector<int> w;
+    IsZero zero;
+    std::remove_copy_if(src2, src2 + 3, std::back_inserter(w), zero);
+    if (w.size() != 3) return 3;
+
+    // All match → empty result.
+    int src3[] = {-1, -2, -3};
+    std::vector<int> e;
+    std::remove_copy_if(src3, src3 + 3, std::back_inserter(e), neg);
+    if (!e.empty()) return 4;
+    return 0;
+}

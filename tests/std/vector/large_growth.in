@@ -1,0 +1,21 @@
+// `std::vector` exponential growth through many push_backs.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    for (int i = 0; i < 100; ++i) v.push_back(i);
+    if (v.size() != 100) return 1;
+    for (int i = 0; i < 100; ++i) if (v[i] != i) return 2 + (i < 100 ? 0 : 99);
+
+    // Sum.
+    int sum = 0;
+    for (int x : v) sum = sum + x;
+    if (sum != 4950) return 3;
+
+    // After clear, capacity may stay (impl-defined).
+    v.clear();
+    if (!v.empty()) return 4;
+    if (v.size() != 0) return 5;
+    return 0;
+}

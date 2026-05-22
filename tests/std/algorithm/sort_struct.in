@@ -1,0 +1,31 @@
+// Sort an array of structs with a custom comparator.
+
+#include <algorithm>
+
+struct Point { int x; int y; };
+
+int main() {
+    Point pts[3];
+    pts[0].x = 3; pts[0].y = 10;
+    pts[1].x = 1; pts[1].y = 30;
+    pts[2].x = 2; pts[2].y = 20;
+
+    auto by_x = [](const Point& a, const Point& b) { return a.x < b.x; };
+    std::sort(pts, pts + 3, by_x);
+    if (pts[0].x != 1 || pts[1].x != 2 || pts[2].x != 3) return 1;
+
+    auto by_y = [](const Point& a, const Point& b) { return a.y < b.y; };
+    std::sort(pts, pts + 3, by_y);
+    if (pts[0].y != 10 || pts[1].y != 20 || pts[2].y != 30) return 2;
+
+    auto by_y_desc = [](const Point& a, const Point& b) { return a.y > b.y; };
+    std::sort(pts, pts + 3, by_y_desc);
+    if (pts[0].y != 30 || pts[2].y != 10) return 3;
+
+    // find_if.
+    auto needle = [](const Point& p) { return p.x == 2; };
+    Point* found = std::find_if(pts, pts + 3, needle);
+    if (found == pts + 3) return 4;
+    if (found->x != 2) return 5;
+    return 0;
+}

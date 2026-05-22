@@ -1,0 +1,25 @@
+// `std::midpoint` corner cases — integer and pointer.
+
+#include <numeric>
+
+int main() {
+    if (std::midpoint(0, 10) != 5) return 1;
+    if (std::midpoint(0, 11) != 5) return 2;  // rounds toward 0
+    if (std::midpoint(-10, 10) != 0) return 3;
+    if (std::midpoint(-10, -20) != -15) return 4;
+    if (std::midpoint(100, 100) != 100) return 5;
+    if (std::midpoint(1, 2) != 1) return 6;  // rounds toward first arg per spec
+
+    // Pointer midpoint.
+    int arr[10];
+    int* a = arr;
+    int* b = arr + 8;
+    int* m = std::midpoint(a, b);
+    if (m - arr != 4) return 7;
+
+    // No-overflow on large values.
+    long long big1 = 9000000000000LL;
+    long long big2 = 9000000000010LL;
+    if (std::midpoint(big1, big2) != 9000000000005LL) return 8;
+    return 0;
+}

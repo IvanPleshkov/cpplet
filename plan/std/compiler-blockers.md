@@ -4444,5 +4444,98 @@ Blocks: `std::forward_list<T>` (defaults `Allocator = allocator<T>`),
 `std::list`, `std::map`, `std::set`, and any container that follows
 the canonical `<T, Allocator>` signature where iteration uses `auto`.
 
+## CB-83 — Self-recursive template instantiation not memoized — pathological perf hit on `<ratio>`
 
+**Severity: CRITICAL — global perf blocker.** Hits any `#include <ratio>`
+or `#include <chrono>` (which pulls ratio in). The cost compounds across
+every duration / time_point / chrono-typedef use.
+
+### Repro
+
+The standard libc++/libstdc++ `<ratio>` shape — required by [ratio.ratio]/4:
+
+```cpp
+template<intmax_t N, intmax_t D = 1>
+class ratio {
+public:
+    static constexpr intmax_t num = ... / __ratio_gcd(N, D);
+    static constexpr intmax_t den = ...;
+    using type = ratio<num, den>;        // ← self-recursive alias
+};
+
+constexpr intmax_t __ratio_gcd(intmax_t a, intmax_t b) {
+    return b == 0 ? a : __ratio_gcd(b, a % b);   // recursive constexpr
+}
+```
+
+When the picker instantiates `ratio<2, 4>`:
+
+1. Compute `num` initialiser → recursive `__ratio_gcd(2, 4)` evaluation.
+2. Compute `den` initialiser → another recursive `__ratio_gcd(2, 4)`.
+3. See `using type = ratio<num, den>` → request to instantiate `ratio<1, 2>`.
+4. Instantiating `ratio<1, 2>`:
+   - num init → recursive `__ratio_gcd(1, 2)`.
+   - den init → recursive `__ratio_gcd(1, 2)`.
+   - `using type = ratio<1, 2>` ← **same template-args as the in-progress
+     instantiation, references itself.**
+
+Production C++ compilers handle this via **template-instantiation
+memoization**: keyed by `(template-name, template-args-tuple)`. When
+step 4's inner `ratio<1, 2>` is requested while `ratio<1, 2>` is already
+being instantiated, the picker hands back the existing in-progress
+token — no fresh work.
+
+Without that memoization, every reference to `ratio<X, Y>` redoes:
+- two `__ratio_gcd(N, D)` calls (each a recursive chain in itself)
+- a fresh `ratio<num, den>` instantiation which itself does the same
+
+Multiplicatively across every chrono::seconds, milliseconds, nano, …
+typedef. The chrono header alone declares ~20 ratio-backed durations
+and ~5 clocks built on them. A single `#include <chrono>` triggers
+hundreds of redundant ratio instantiations.
+
+### Why the standard library writes it this way
+
+The spec [ratio.ratio]/4 requires `typedef ratio<num, den> type;`. The
+`type` alias must be the **canonical reduced form**, so that
+`ratio_add<A, B>::type` is the reduced form (not a fresh alias chain).
+Replacing with `using type = ratio;` violates `is_same_v<ratio<2,4>::type,
+ratio<1,2>>` which the standard requires to be `true`.
+
+### Fix path
+
+The clean fix is **memoization in template instantiation**: cache
+`(template-decl, args-tuple) → instantiated-token`. On a hit, reuse;
+on a miss, materialize and cache. This is the standard model in clang's
+`InstantiateClassTemplateSpecialization` and gcc's `tsubst`.
+
+Memoization is **not just for ratio** — it's a general pattern. Any
+self-referential template typedef hits this. Other examples in std:
+- `std::iterator_traits` recursively defines through `Iter::iterator_category`.
+- `std::common_type` does fold-like instantiation through itself.
+- `std::reference_wrapper<reference_wrapper<T>>` collapses.
+- `std::tuple<Args...>::type` patterns.
+
+### Cpplet-side workaround status
+
+Tested removing `using type = ratio<num, den>` in favour of `using type
+= ratio;` — pragmatic and snaps the recursion, but breaks `is_same_v`
+identity contract. Decided NOT to apply (correctness-over-shortcut, per
+project policy).
+
+### Impact on std test wall-clock
+
+Currently any test pulling in `<chrono>` pays the ratio-instantiation
+tax in compile time. Whole `tests/std/chrono/*` suite spends most of its
+parser-time in this recursion. Hard to quantify without an interp
+profile (a profiling probe in `try_match` would give actual numbers).
+But the empirical user-observation is "wall-clock тормоза" — consistent
+with the multiplicative blow-up.
+
+### Tests blocked by perf, not correctness
+
+Symptomatic correctness gates: CB-48, CB-79 partially overlap because
+the chrono `duration_cast` body trips on `Period::num * ToPeriod::den`
+during the same path. Memoization fix here is upstream of those — once
+landed, several CB-48-family edge cases will resolve naturally.
 
