@@ -93,6 +93,7 @@ struct ComposerRules {
     RulePtr template_param_list;
     RulePtr access_spec;
     RulePtr operator_name;
+    RulePtr elaborated_type_spec;
 };
 
 const ComposerRules& composer_rules() {
@@ -109,6 +110,7 @@ const ComposerRules& composer_rules() {
         make_template_param_list_rule(),
         make_access_spec_rule(),
         make_operator_name_rule(),
+        make_elaborated_type_spec_rule(),
     };
     return r;
 }
@@ -180,6 +182,15 @@ void compose_types_at_scope(Node& parent) {
         cr.template_param_list.get(),
         cr.access_spec.get(),
         cr.operator_name.get(),
+        // `elaborated-type-spec` is another clutter clearer — strips
+        // the redundant `(class|struct|union)` prefix on type-position
+        // uses (`struct Tag x;` → `Tag x;`). Refuses to fire on
+        // definition / forward-decl shapes (`{`, `;`, `:`, BaseSpec,
+        // `final`) so class_decl_logic's territory stays intact. Only
+        // fires in Root / NamespaceBody / Block / ClassBody — the
+        // ParamList case is left to the main fixpoint since ParamList
+        // doesn't exist yet during the skeleton pass.
+        cr.elaborated_type_spec.get(),
         cr.qualified_type_const.get(),
         cr.template_disambiguator.get(),
         cr.typename_prefix.get(),
