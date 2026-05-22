@@ -272,20 +272,29 @@ void walk_recursive(Node& parent) {
     if (parent.children.empty()) return;
     trace_walk_enter(parent);
 
-    // Step 1: recurse into ALL children first (bottom-up).
-    for (auto& c : parent.children) {
-        if (c) walk_recursive(*c);
-    }
+    // Re-walk case: namespace_decl_logic produces a fresh wrapper
+    // (NamespaceDecl > NamespaceBody) whose children were moved from
+    // an already-walked Block. walk_decl_scope_impl invokes
+    // walk_recursive on the new wrapper to canon those children — but
+    // each child's `skel_walked` is already set, so it falls through
+    // here and skips its own bottom-up pass. We still run decl-fold
+    // at the wrapper's level (that's the only NEW work).
+    if (!parent.skel_walked) {
+        // Step 1: recurse into ALL children first (bottom-up).
+        for (auto& c : parent.children) {
+            if (c) walk_recursive(*c);
+        }
 
-    // Step 2: canon leaves at this container level.
-    compose_leaves_at_scope(parent);
-    // Step 3: compose types. Composer rules' internal guards keep
-    // them from mis-firing in expression contexts, so safe to run
-    // at every container (Block, ParenGroup, ArgList, …) not just
-    // type-context ones — `sizeof(vector<int>)`, `is_same_v<T,U>`
-    // in static_assert, and template-args inside function calls
-    // all benefit.
-    compose_types_at_scope(parent);
+        // Step 2: canon leaves at this container level.
+        compose_leaves_at_scope(parent);
+        // Step 3: compose types. Composer rules' internal guards keep
+        // them from mis-firing in expression contexts, so safe to run
+        // at every container (Block, ParenGroup, ArgList, …) not just
+        // type-context ones — `sizeof(vector<int>)`, `is_same_v<T,U>`
+        // in static_assert, and template-args inside function calls
+        // all benefit.
+        compose_types_at_scope(parent);
+    }
 
     // Step 4: at decl-scope, fold decls. Block is NOT included —
     // the `T x(y)` shape inside function bodies is ambiguous (var-
@@ -306,6 +315,8 @@ void walk_recursive(Node& parent) {
         parent.children.compact();
         walk_decl_scope_impl(parent, is_class_scope);
     }
+
+    parent.skel_walked = true;
 }
 
 }  // anonymous namespace

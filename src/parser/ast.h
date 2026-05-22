@@ -724,6 +724,15 @@ struct Node {
     // invalidates the flag on mismatch. Avoids an O(N) up-front
     // tree walk per run().
     std::uint32_t parse_clean_epoch = 0;
+    // Skeleton-walk marker: set by walk_recursive at end of its
+    // bottom-up pass. On re-entry (e.g. a node that's been moved into
+    // a fresh wrapper container — namespace_decl_logic wrapping
+    // Block-as-NamespaceBody — gets walked again as part of the
+    // wrapper's children), we skip the recurse + compose passes
+    // (children already canon'd) but still run decl-folding, which
+    // is the only work that's actually new for the re-walk. Cleared
+    // implicitly by zero-init on construction.
+    bool skel_walked = false;
     // Variadic-template marker: set on `TemplateTypeParam` /
     // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it
     // as a parameter pack (`typename... Ts` / `Args... args`). The
