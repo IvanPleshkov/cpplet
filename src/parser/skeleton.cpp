@@ -242,16 +242,10 @@ void compose_types_at_scope(Node& parent) {
         cr.array_type.get(),
     };
     // Priority-first restart: after ANY fire, restart from rule 0.
-    // This mirrors the rule-engine dispatcher's restart-zero
-    // semantics (driver.cpp ~line 771). Without it, a low-priority
-    // rule like reference-type could fire before qualified-type-
-    // const gets a chance to fold a higher-priority `const T`
-    // pattern that just became visible. Concrete case:
-    // `const remove_reference_t<T>&` — template-id-typed produces
-    // TemplateId, then reference-type fires on `TemplateId &`
-    // before qualified-type-const can wrap `const TemplateId`,
-    // giving QualifiedType(const, ReferenceType(...)) instead of
-    // the correct ReferenceType(QualifiedType(const, ...)).
+    // Mirrors the rule-engine dispatcher's restart-zero semantics.
+    // Load-bearing — restart-skip optimisations break composer
+    // ordering on `const ref-type` and similar nested type
+    // expressions.
     bool restart;
     do {
         restart = false;
@@ -280,14 +274,24 @@ void compose_leaves_at_scope(Node& parent) {
         if (!parent.children[i]) continue;
         const NodeKind k = parent.children[i]->kind;
         switch (k) {
-            case NodeKind::TokenKw:
-                // type_kw handles is-type-kw subset; this_expr handles `this`;
-                // bool_lit handles `true`/`false`; nullptr_lit handles `nullptr`.
-                if (try_apply_at(*r.type_kw, parent, i)) continue;
-                if (try_apply_at(*r.this_expr, parent, i)) continue;
-                if (try_apply_at(*r.bool_lit, parent, i)) continue;
-                if (try_apply_at(*r.nullptr_lit, parent, i)) continue;
+            case NodeKind::TokenKw: {
+                // Pre-narrow to the relevant leaf rule via keyword_id —
+                // saves 3-4 virtual accepts_first_kind/keyword_id
+                // calls per TokenKw child. Equivalent to what
+                // try_apply_at would discover with its pre-filter.
+                const auto kwid = parent.children[i]->keyword_id;
+                if (is_type_kw(kwid)) {
+                    try_apply_at(*r.type_kw, parent, i);
+                } else if (kwid == KeywordId::This) {
+                    try_apply_at(*r.this_expr, parent, i);
+                } else if (kwid == KeywordId::True
+                            || kwid == KeywordId::False) {
+                    try_apply_at(*r.bool_lit, parent, i);
+                } else if (kwid == KeywordId::Nullptr) {
+                    try_apply_at(*r.nullptr_lit, parent, i);
+                }
                 break;
+            }
             case NodeKind::TokenId:
                 try_apply_at(*r.name_ref, parent, i);
                 break;
