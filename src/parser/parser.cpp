@@ -3,6 +3,7 @@
 #include "parser/driver.h"
 #include "parser/rule.h"
 #include "parser/rule_helpers.h"
+#include "parser/skeleton.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -200,15 +201,21 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         root->children.push_back(wrap_token_as_node(tok));
     }
     prefold_groups(*root);
-    // NOTE: opts.force_pure_rules is currently a no-op — the rule
-    // engine IS the only parser path today. The flag is wired here
-    // so that a future hybrid skeleton (see
-    // plan/parser/hybrid-parser.md) has a CI-validation hook: when
-    // set, the hybrid fast-path must be bypassed so the entire parse
-    // routes through the rule-rewriting engine. Used to assert that
-    // hybrid and pure paths produce identical ASTs across the test
-    // suite.
-    (void)opts.force_pure_rules;
+    // Hybrid skeleton fast-path lives in src/parser/skeleton.cpp but
+    // is DISABLED by default after the 2026-05-22 experiment showed
+    // (a) zero measurable wall-clock improvement and (b) AST
+    // divergences in cases where complex types (`typename T::type`,
+    // templated qualified returns) aren't canonicalised before the
+    // skeleton fires. See plan/parser/hybrid-parser.md for findings.
+    //
+    // Opt-in via env var so the spine code stays compiled and
+    // exercisable without polluting the regular pipeline.
+    if (!opts.force_pure_rules) {
+        if (const char* s = std::getenv("CPPLET_HYBRID_SKEL");
+            s && s[0] == '1') {
+            run_skeleton_pass(*root);
+        }
+    }
     TreeRewriter rewriter(spike_rules());
     rewriter.set_step_trace(opts.step_trace);
     rewriter.run(*root);

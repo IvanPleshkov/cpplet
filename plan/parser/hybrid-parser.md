@@ -290,6 +290,87 @@ start by addressing them in order.
 
 ---
 
+## Spine experiment (2026-05-22) — negative result
+
+A minimal skeleton spine landed in
+[`src/parser/skeleton.cpp`](../../src/parser/skeleton.cpp) (~200
+lines) was wired into `parse_tokens_spike` between
+`prefold_groups` and the rule-engine. It:
+
+- Walks `Root` left-to-right, dispatching on the leading token's
+  kind / keyword to extracted `*_logic::try_match` functions
+  (`namespace_decl`, `class_decl`, `enum_decl`, `func_def`,
+  `func_decl`, `ctor_def`, `ctor_decl`).
+- Recurses into the produced `NamespaceBody` / `ClassBody`.
+- Ships a minimal leaf-canon pre-pass at each decl-scope:
+  `TokenId` → `NameRef`, single primary type-kw → `BuiltinType`.
+
+Findings on `#include <vector>` + `int main()`:
+
+| Metric                | Pure rules | Hybrid (spine on) |
+|---|---:|---:|
+| Wall-clock (5-run median)  | ~270 ms | ~270 ms |
+| Skeleton matches           | n/a     | 501     |
+| Leaves canonicalised       | n/a     | 8 739   |
+| Rule-engine `apps`         | 59 196  | 49 694  |
+| `apply_calls`              | 526 119 | 540 629 |
+| `inner_iters`              | 1.99 M  | 2.04 M  |
+
+The skeleton DOES pick off ~10k decl applications (501 matches,
+amortised cost ~20× each), but:
+
+1. **Wall-clock is flat.** The savings from removed rule firings
+   are eaten by the leaf-canon pass's writes and by the
+   rule-engine's now-mildly-different per-position scan cost
+   (`apply_calls` and `inner_iters` actually went UP).
+2. **AST diverged on 43 tests.** The skeleton fires on positions
+   where the leading type isn't yet canonicalised — e.g.
+   `template<class T> typename add_rvalue_reference<T>::type
+   declval()` has a 3-token return type that needs
+   `qualified-name` + `template-id` rules to fire FIRST before
+   `func_decl_logic` can match correctly. Without that
+   normalisation, the skeleton mis-folds.
+
+Conclusion: the **scope shown to be missing** is the leaf-and-
+type canonicalisation infrastructure — easily several hundred
+more lines (multi-keyword type composition, qualified-name fold,
+template-id fold, pointer/reference type wrappers). The pilot
+extracted the "shape recognisers" but not the "leaf composers".
+Until that gap is filled, the skeleton cannot fire at the
+positions where complex C++ syntax lives, and the simpler
+positions it CAN fire on don't move the wall-clock needle.
+
+The skeleton spine is left in place but DISABLED by default. It
+runs only when `CPPLET_HYBRID_SKEL=1` is set, so the code stays
+compiled and exercisable for future experiments without
+polluting the default pipeline. `--pure-rules` continues to act
+as the consistency gate — when (if) the skeleton is re-enabled
+with proper canonicalisation, the flag flips it off for CI
+diff-checks.
+
+**Lessons for the next attempt:**
+
+- Canonicalising leaves at decl-scope level is insufficient; the
+  skeleton needs full type-shape canonicalisation BEFORE
+  attempting decl recognition.
+- Per-position skeleton cost (the leaf-canon write + match-or-fail
+  attempt) is the same order as a rule-engine `apply_call`.
+  Skeleton only wins if it can SKIP many positions, not just
+  process them faster.
+- The rule-engine's overhead after the prior optimisation rounds
+  (pre-fold, positions_punct/kw, clean-subtree) is already low.
+  Saving ~10k `apps` (out of ~60k) is in the noise.
+
+A productive next attempt would either:
+1. Build leaf-and-type composition INTO the skeleton (the bulk
+   of the projected ~1500-line spine), then re-measure; or
+2. Acknowledge that the wall-clock win isn't there for non-self-
+   host inputs and pursue hybrid only when the IDE / self-host
+   triggers fire (per the "When to commit to full skeleton"
+   section above).
+
+---
+
 ## References
 
 - [`base.md`](base.md) — the rule-rewriting design that this hybrid
