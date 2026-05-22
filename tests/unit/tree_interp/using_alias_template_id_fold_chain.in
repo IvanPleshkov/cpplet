@@ -1,0 +1,36 @@
+// CB-62 regression — `using R = remove_reference_t<const int&>;`
+// then comparing `R` against `const int` via `is_same_v` returned
+// false. The user-using-alias path retained the alias-template-id
+// `remove_reference_t<const int&>` as `R`'s body without reducing
+// it through `remove_reference<const int&>::type` → `const int`.
+//
+// Pre-fix, `rewrite()`'s special-case for UsingAliasDecl[1] inlined
+// the alias-template-id ONCE (replacing the body's TemplateId with
+// `QualifiedName(remove_reference<const int&>, type)`) then
+// `continue`d — skipping the further fold that would have reduced
+// the `::type` access against the partial spec.
+//
+// Fix: turn the single-shot inline into a fixpoint loop inside the
+// UsingAliasDecl special-case so it chains alias-template-id →
+// `QualifiedName(...)::type` → concrete substituted type. Direct
+// inline form (`is_same_v<remove_reference_t<const int&>, const int>`
+// without the `using R = …` indirection) already worked pre-fix
+// because that goes through a different inline pass; the bug only
+// surfaced when the user introduced a named alias on top.
+
+#include <type_traits>
+
+int main() {
+    using R = std::remove_reference_t<const int&>;
+    if (!std::is_same_v<R, const int>) return 1;
+
+    // Same shape with `int&` should peel to plain `int`.
+    using R2 = std::remove_reference_t<int&>;
+    if (!std::is_same_v<R2, int>) return 2;
+
+    // And rvalue ref.
+    using R3 = std::remove_reference_t<int&&>;
+    if (!std::is_same_v<R3, int>) return 3;
+
+    return 0;
+}

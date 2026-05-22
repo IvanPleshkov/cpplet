@@ -1117,14 +1117,22 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
         }
         case NodeKind::QualifiedName: {
             // `Cls<args>::name` / `ns::name` to a constexpr static
-            // var. Use the leaf's `resolved_decl` (set during
-            // name-resolution) to find the underlying Variable
-            // Declaration, then recurse on its init.
+            // var OR an Enumerator. Use the leaf's `resolved_decl`
+            // (set during name-resolution) to find the underlying
+            // Declaration, then either recurse on its init
+            // (constexpr Variable) or return the enumerator's
+            // payload value (Enumerator).
             if (expr.children.empty()) return std::nullopt;
             const Node& leaf = *expr.children.back();
             const Declaration* d = leaf.resolved_decl
                 ? leaf.resolved_decl : expr.resolved_decl;
-            if (!d || d->kind != DeclKind::Variable
+            if (!d) return std::nullopt;
+            // CB-87: `E::A` where E is an enum class. Enumerators
+            // expose their declared value via `enumerator_value`.
+            if (d->kind == DeclKind::Enumerator) {
+                return d->enumerator_value;
+            }
+            if (d->kind != DeclKind::Variable
                 || !d->is_constexpr || !d->ast_node) {
                 return std::nullopt;
             }

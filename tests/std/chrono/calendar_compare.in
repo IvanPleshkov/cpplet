@@ -1,0 +1,42 @@
+// `<chrono>` calendar types: day / month / year — same-type comparison
+// via the defaulted `<=>` ops.
+
+#include <chrono>
+
+int main() {
+    std::chrono::day d1{15};
+    std::chrono::day d2{15};
+    std::chrono::day d3{20};
+    if (!(d1 == d2)) return 1;
+    if (d1 == d3) return 2;
+    if (!(d1 < d3)) return 3;
+    if (d1 > d3) return 4;
+    if (!(d3 >= d1)) return 5;
+
+    std::chrono::month m1{6};
+    std::chrono::month m2{6};
+    std::chrono::month m3{7};
+    if (!(m1 == m2)) return 6;
+    if (m1 == m3) return 7;
+    if (!(m1 < m3)) return 8;
+
+    std::chrono::year y1{2024};
+    std::chrono::year y2{2024};
+    std::chrono::year y3{2025};
+    if (!(y1 == y2)) return 9;
+    if (y1 == y3) return 10;
+    if (!(y1 < y3)) return 11;
+
+    // day::ok() bounds: 1..31.
+    if (!std::chrono::day{1}.ok()) return 12;
+    if (!std::chrono::day{31}.ok()) return 13;
+    if (std::chrono::day{0}.ok()) return 14;
+    if (std::chrono::day{32}.ok()) return 15;
+
+    // month::ok(): 1..12.
+    if (!std::chrono::month{1}.ok()) return 16;
+    if (!std::chrono::month{12}.ok()) return 17;
+    if (std::chrono::month{0}.ok()) return 18;
+    if (std::chrono::month{13}.ok()) return 19;
+    return 0;
+}

@@ -1,0 +1,15 @@
+// `<stop_token>` `stop_token` + `stop_source` + `nostopstate` tag.
+
+#include <stop_token>
+
+int main() {
+    std::stop_token t;
+    std::stop_token t2(t);
+    std::stop_token t3 = t;
+    (void)t; (void)t2; (void)t3;
+
+    std::stop_source s;
+    std::stop_source s2(std::nostopstate);
+    (void)s; (void)s2;
+    return 0;
+}

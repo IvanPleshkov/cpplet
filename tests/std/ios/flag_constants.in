@@ -1,0 +1,43 @@
+// `<ios>::ios_base` static `fmtflags` / `iostate` / `openmode` constants.
+
+#include <ios>
+
+int main() {
+    // fmtflags individual bits.
+    if (std::ios_base::boolalpha != 0x0001) return 1;
+    if (std::ios_base::dec != 0x0002) return 2;
+    if (std::ios_base::fixed != 0x0004) return 3;
+    if (std::ios_base::hex != 0x0008) return 4;
+    if (std::ios_base::internal != 0x0010) return 5;
+    if (std::ios_base::left != 0x0020) return 6;
+    if (std::ios_base::oct != 0x0040) return 7;
+    if (std::ios_base::right != 0x0080) return 8;
+    if (std::ios_base::scientific != 0x0100) return 9;
+    if (std::ios_base::showbase != 0x0200) return 10;
+    if (std::ios_base::showpoint != 0x0400) return 11;
+    if (std::ios_base::showpos != 0x0800) return 12;
+    if (std::ios_base::skipws != 0x1000) return 13;
+    if (std::ios_base::unitbuf != 0x2000) return 14;
+    if (std::ios_base::uppercase != 0x4000) return 15;
+
+    // fmtflags combined fields.
+    if (std::ios_base::adjustfield != (0x0020 | 0x0080 | 0x0010)) return 16;
+    if (std::ios_base::basefield != (0x0002 | 0x0040 | 0x0008)) return 17;
+    if (std::ios_base::floatfield != (0x0100 | 0x0004)) return 18;
+
+    // iostate values.
+    if (std::ios_base::badbit != 0x01) return 19;
+    if (std::ios_base::eofbit != 0x02) return 20;
+    if (std::ios_base::failbit != 0x04) return 21;
+    if (std::ios_base::goodbit != 0x00) return 22;
+
+    // openmode values.
+    if (std::ios_base::app != 0x01) return 23;
+    if (std::ios_base::ate != 0x02) return 24;
+    if (std::ios_base::binary != 0x04) return 25;
+    if (std::ios_base::in != 0x08) return 26;
+    if (std::ios_base::out != 0x10) return 27;
+    if (std::ios_base::trunc != 0x20) return 28;
+    if (std::ios_base::noreplace != 0x40) return 29;
+    return 0;
+}

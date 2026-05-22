@@ -1,0 +1,35 @@
+// CB-52 / CB-53 regression — the `Cls<args>::type` fold for class
+// templates whose PRIMARY template is an empty forward declaration
+// (`template<class T> struct make_signed;`) but whose `using type =
+// X;` lives in explicit specs.
+//
+// Pre-fix, `resolve_type_alias_head` and `inline_type_alias_target`
+// looked up the trait name only in `type_alias_classes` — which is
+// populated only when the PRIMARY's ClassDecl body carries the
+// `using type` member directly. For traits whose primary is empty,
+// the lookup missed and the fold bailed out, leaving
+// `make_signed_t<unsigned int>` (and the `is_same` chain consuming
+// it) as a raw TemplateId that compared structurally distinct from
+// the expected target type.
+//
+// Fix: fall back to the generic `class_templates` map when
+// `type_alias_classes` doesn't contain the name; the downstream
+// `select_specialization` picks the matching spec and reads the
+// spec's `using type`.
+//
+// Same shape blocks `enable_if_t<true, T>`.
+
+#include <type_traits>
+
+int main() {
+    // CB-52: make_signed_t / make_unsigned_t.
+    if (!std::is_same<std::make_signed_t<unsigned int>, int>::value) return 1;
+    if (!std::is_same<std::make_unsigned_t<int>, unsigned int>::value) return 2;
+    if (!std::is_same<std::make_signed_t<unsigned char>, signed char>::value) return 3;
+    if (!std::is_same<std::make_unsigned_t<short>, unsigned short>::value) return 4;
+
+    // CB-53: enable_if_t when the condition is true.
+    if (!std::is_same<std::enable_if_t<true, int>, int>::value) return 10;
+    if (!std::is_same<std::enable_if_t<true, bool>, bool>::value) return 11;
+    return 0;
+}

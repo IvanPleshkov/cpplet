@@ -1,0 +1,19 @@
+// `<random>` engine `default_seed` constants on the canonical aliases.
+
+#include <random>
+
+int main() {
+    if (std::mt19937::default_seed != 5489u) return 1;
+    if (std::mt19937_64::default_seed != 5489u) return 2;
+    if (std::minstd_rand::default_seed != 1u) return 3;
+    if (std::minstd_rand0::default_seed != 1u) return 4;
+
+    // linear_congruential_engine instance: multiplier / increment / modulus
+    // are class constants on the spec.
+    using LCG = std::linear_congruential_engine<unsigned, 48271u, 0u, 2147483647u>;
+    if (LCG::multiplier != 48271u) return 5;
+    if (LCG::increment != 0u) return 6;
+    if (LCG::modulus != 2147483647u) return 7;
+    if (LCG::default_seed != 1u) return 8;
+    return 0;
+}

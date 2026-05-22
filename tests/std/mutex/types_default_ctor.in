@@ -1,0 +1,19 @@
+// `<mutex>` mutex-family default-constructible. The lock / unlock
+// operations are stubs (no kernel), but the types themselves
+// instantiate per [thread.mutex.requirements].
+
+#include <mutex>
+
+int main() {
+    std::mutex m;
+    (void)m;
+    std::recursive_mutex rm;
+    (void)rm;
+    std::timed_mutex tm;
+    (void)tm;
+    std::recursive_timed_mutex rtm;
+    (void)rtm;
+    std::once_flag of;
+    (void)of;
+    return 0;
+}

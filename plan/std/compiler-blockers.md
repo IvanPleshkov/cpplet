@@ -67,8 +67,8 @@ code until the upstream compiler session lifts the limitation.
 | [CB-49](#cb-49--span-array-conversion-ctor-template-doesnt-deduce) | `std::span<int> s(a)` where `a: std::array<int, 4>` reports "function 'span<int, dynamic_extent>' has no body". The `template<class U, size_t N> span(array<U, N>&)` ctor isn't selected — likely a template-deduction-with-multiple-args gap | medium |
 | [CB-50](#cb-50--array-type-tn-in-template-arg-or-using-alias-doesnt-parse) | `std::is_array<int[5]>::value` and `using A = int[5];` both trip "unsupported statement kind". `int[N]` declarator works in normal local-var declarations (`int arr[5];`) but not in template-arg or `using` alias position. Blocks `is_array` / `is_bounded_array` / `is_unbounded_array` / `extent` / `rank` direct tests | low |
 | [CB-51](#cb-51--remove_volatile-and-remove_cv-dont-strip-volatile) | ✅ ~~`std::remove_volatile_t<volatile int>` doesn't reduce to `int`~~ — landed (deduce_pattern's `const T` strip-and-match generalised to also cover `volatile T`). `remove_cv_t<const volatile int>` still gates on a separate parser issue: `const volatile T` doesn't fold to a nested QualifiedType — the leading `const` is left as a stray TokenKw | low |
-| [CB-52](#cb-52--make_signed_t--make_unsigned_t-dont-swap-sign) | `std::make_signed_t<unsigned int>` doesn't reduce to `int`; same for `make_unsigned_t<int>` → `unsigned int`. The intrinsic that swaps signedness on integer types doesn't fold to a result type. Blocks integer-promotion-aware generic code | low |
-| [CB-53](#cb-53--enable_if_t-alias-template-doesnt-resolve-to-t) | `std::enable_if_t<true, int>` doesn't become `int` in `is_same` / type-alias contexts — the alias-template substitution `typename enable_if<true, int>::type` misses. The SFINAE-default-template-arg form (CB-42-shape) works because it uses the same template through a different lookup path | medium |
+| [CB-52](#cb-52--make_signed_t--make_unsigned_t-dont-swap-sign) | ✅ ~~`std::make_signed_t<unsigned int>` doesn't reduce to `int`~~ — landed. Root cause was `resolve_type_alias_head` / `inline_type_alias_target` only consulting `type_alias_classes`, which is populated when the PRIMARY class template carries `using type = X;` directly. For traits whose primary is an empty forward declaration and `using type` lives only in specs (`make_signed`, `make_unsigned`, `enable_if`), the lookup missed. Fix: fall back to the generic `class_templates` map; `select_specialization` then picks the spec and reads its `using type` | low |
+| [CB-53](#cb-53--enable_if_t-alias-template-doesnt-resolve-to-t) | ✅ ~~`std::enable_if_t<true, int>` doesn't become `int`~~ — landed (shared fix with CB-52, see that entry for details) | medium |
 | [CB-54](#cb-54--implicit-conversion-from-integral_constant-braced-temp-misses) | `int v = std::integral_constant<int, 5>{};` yields `v == 0` — the implicit-conversion `operator value_type()` on the braced-init temporary doesn't fire. Same for `ic{}()` call-operator on the temp. Lvalue-then-convert (`auto ic = std::integral_constant<int, 5>{}; int v = ic;`) likewise needs verification. Blocks idiomatic integral_constant uses | low |
 | [CB-55](#cb-55--stdnext-second-arg-doesnt-bridge-to-iterator_traitsdifference_type) | `std::next(it, 3)` (or `std::next(it, n)` with `n: long`) reports "call target unresolved" — the int literal / explicit `long` arg doesn't bridge to `iterator_traits<InputIt>::difference_type` (= `ptrdiff_t`). Default `std::next(it)` (using the default value) works. Same shape for `std::prev(it, n)`. Forces `advance`-based chains for multi-step shifts | medium |
 | [CB-56](#cb-56--stdbeginend-raw-array-overload-not-preferred) | `std::end(arr)` / `std::size(arr)` / `std::empty(arr)` where `arr` is `T[N]` mis-route to the `template<class C>` container overload (which tries `c.end()` / `c.size()`) instead of the `T (&)[N]` specialisation. Picker doesn't prefer the more-specific array-reference overload | low |
@@ -86,7 +86,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-84](#cb-84--friend-operator-inside-class-template-doesnt-dispatch-on-instance-args) | `friend constexpr bool operator==(const C& a, const C& b)` inside a class template returns wrong / stale result; same body in a non-friend named method or in a free templated `operator==` outside the class returns the correct result. Blocks the canonical hidden-friend equality on `<inplace_vector>` and other class templates following the libc++ / libstdc++ pattern | medium |
 | [CB-85](#cb-85--pack-expansion-of-static_castargs--throws-from-functional-cast-or-ctor-call) | `T(static_cast<Args&&>(args)...)` (or `T{static_cast<Args&&>(args)...}`) in the body of a variadic template fails with "ambiguous or unresolved name" — pack expansion of a `static_cast`-wrapped pack inside a functional cast / ctor call doesn't lower. Plain `T(args...)` works; the same wrap inside a function call (`f(static_cast<Args&&>(args)...)`) likely works (`vector::emplace_back` ships the unwrapped form). Blocks canonical perfect-forwarding `emplace_back` / `emplace` bodies on `<inplace_vector>` and any container that materialises `T` directly from the forwarded pack | high |
 | [CB-86](#cb-86--auto-from-headerized-container-begin-loses-pointer-typedef) | `auto b = v.begin();` followed by `b[0]` reports "subscript: base has no type" when `v` is a std-header container (`std::array`, `std::vector`, `std::inplace_vector`) whose `iterator` typedef is `T*`. Same shape with a mock-class definition inline in the test file works. Explicit `T* b = v.begin();` works. Blocks idiomatic `auto`-typed iterator subscript when the container ships in a header | medium |
-| [CB-87](#cb-87--namespace-scope-constexpr-enum-class-variable-doesnt-fold-on-qualified-access) | `namespace ns { constexpr E e_a = E::A; }` then `ns::e_a` (or `(int)ns::e_a` / `auto e = ns::e_a`) reports "qualified-name expression: unsupported decl kind". Same shape with `constexpr int e_a = 0;` works. Blocks `std::memory_order_relaxed` etc. — the canonical inline-constexpr aliases declared as `inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;`. Workaround: access through the enum-class scope (`std::memory_order::relaxed`) | low |
+| [CB-87](#cb-87--namespace-scope-constexpr-enum-class-variable-doesnt-fold-on-qualified-access) | ✅ ~~`namespace ns { constexpr E e_a = E::A; }` then `ns::e_a` reports "qualified-name expression: unsupported decl kind"~~ — landed. `eval_int_constexpr`'s QualifiedName case only handled `DeclKind::Variable` leaves, so an enumerator-leaf qname like `E::A` returned `nullopt` and the fold gave up. Fix: also recognise `DeclKind::Enumerator`, returning the declared `enumerator_value`. Unblocks `inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;` and any enum-class-typed namespace-scope constant | low |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -3040,29 +3040,64 @@ parser corner; the single-qualifier remove_cv paths
 
 ## CB-52 — `make_signed_t` / `make_unsigned_t` don't swap sign
 
+**Status: ✅ landed.**
+[`src/semantics/fold_variable_templates.cpp`](../../src/semantics/fold_variable_templates.cpp)
+
 ```cpp
-std::is_same<std::make_signed_t<unsigned int>, int>::value   // ❌ false
-std::is_same<std::make_unsigned_t<int>, unsigned int>::value // ❌ false
+std::is_same<std::make_signed_t<unsigned int>, int>::value   // now true
+std::is_same<std::make_unsigned_t<int>, unsigned int>::value // now true
 ```
 
-The intrinsic that maps signed↔unsigned integer types doesn't
-fold. The underlying type categories work (`is_signed`,
-`is_unsigned`) — only the type-construction form misses.
+Root cause was shared with CB-53: `resolve_type_alias_head` and
+`inline_type_alias_target` consulted only `type_alias_classes`,
+which is populated when the PRIMARY class template's body
+contains `using type = X;` directly. For traits whose primary is
+an empty forward declaration (`template<class T> struct
+make_signed;`) but whose `using type` lives only in explicit
+specs (`template<> struct make_signed<unsigned int> { using type
+= int; };`), the lookup missed and the fold bailed.
+
+Fix: fall back to the generic `class_templates` map when
+`type_alias_classes` doesn't contain the trait name. The
+downstream `select_specialization` picks the matching spec and
+`extract_type_alias_target` reads the `using type` from the
+spec's class body.
+
+Test pinned:
+[`tests/unit/tree_interp/spec_picker_via_class_templates_fallback.in`](../../tests/unit/tree_interp/spec_picker_via_class_templates_fallback.in)
+— `make_signed_t` / `make_unsigned_t` across `unsigned int` ↔
+`int`, `unsigned char` ↔ `signed char`, `short` ↔
+`unsigned short`.
 
 
 ## CB-53 — `enable_if_t<true, T>` alias-template doesn't resolve to `T`
 
+**Status: ✅ landed (shared fix with CB-52).**
+[`src/semantics/fold_variable_templates.cpp`](../../src/semantics/fold_variable_templates.cpp)
+
 ```cpp
-std::is_same<std::enable_if_t<true, int>, int>::value   // ❌ false
+std::is_same<std::enable_if_t<true, int>, int>::value   // now true
 ```
 
-The alias-template `enable_if_t<B, T> = typename enable_if<B, T>::type`
-doesn't substitute through to `T` in type-alias / type-trait
-contexts. The SFINAE form `class = enable_if_t<…>` (default template
-arg) works — that's a different lookup path.
+Same root cause as CB-52: `enable_if`'s primary template is an
+empty forward declaration; `using type = T;` lives only in the
+`<true, T>` partial spec. The `Cls<args>::type` fold looked up the
+trait name only in `type_alias_classes`, which doesn't register
+traits with empty primaries.
 
-Blocks idiomatic `using R = enable_if_t<B, T>;` and any consumer
-code that names the result type directly.
+Fix: extend `resolve_type_alias_head` and
+`inline_type_alias_target` to also consult the generic
+`class_templates` map; `select_specialization` then picks the
+matching spec and reads the spec's `using type`.
+
+The SFINAE form `class = enable_if_t<…>` (default template arg)
+was unaffected — it goes through a different lookup path
+(`evaluate_constraint` on the rank-template-candidate side,
+CB-42).
+
+Test pinned:
+[`tests/unit/tree_interp/spec_picker_via_class_templates_fallback.in`](../../tests/unit/tree_interp/spec_picker_via_class_templates_fallback.in)
+covers both CB-52 and CB-53 cases.
 
 
 ## CB-54 — Implicit conversion from `integral_constant{}` braced temp misses
@@ -3441,19 +3476,41 @@ for now.
 
 ## CB-62 — `remove_reference_t<const T&>` loses the `const`
 
+**Status: ✅ landed.**
+[`src/semantics/fold_variable_templates.cpp`](../../src/semantics/fold_variable_templates.cpp)
+
 ```cpp
 #include <type_traits>
 int main() {
     using R = std::remove_reference_t<const int&>;
-    return std::is_same_v<R, const int> ? 0 : 1;   // returns 1
+    return std::is_same_v<R, const int> ? 0 : 1;   // returns 0 now
 }
 ```
 
-Stripping the reference should yield `const int`. Tree-interp
-produces a type the picker treats as distinct from `const int`.
-`remove_const_t<const int>` → `int` works in isolation, as does
-`remove_reference_t<int&>` → `int`. Only the const-qualified
-reference path breaks.
+Misdiagnosed in the original report — the `remove_reference`
+spec picker DID handle `const T&` correctly. The failure was in
+the `using R = ...` indirection: the inline form
+`is_same_v<remove_reference_t<const int&>, const int>` (without
+the named alias) already worked.
+
+Root cause: `rewrite()`'s special-case for `UsingAliasDecl[1]`
+inlined the alias-template-id ONCE (turning
+`remove_reference_t<const int&>` into
+`QualifiedName(remove_reference<const int&>, type)`) then
+`continue`d to the next sibling — skipping the further fold that
+reduces the `::type` access against the partial spec.
+
+Fix: turn the single-shot inline inside the UsingAliasDecl
+special-case into a fixpoint loop that chains
+alias-template-id → `QualifiedName(...)::type` → concrete
+substituted type. Same shape can chain arbitrarily — e.g.
+`using R = remove_cv_t<remove_reference_t<T>>;` would peel both
+hops.
+
+Test pinned:
+[`tests/unit/tree_interp/using_alias_template_id_fold_chain.in`](../../tests/unit/tree_interp/using_alias_template_id_fold_chain.in)
+— `using R = remove_reference_t<const int&>` (and `int&` /
+`int&&` siblings) compared against the expected reduced type.
 
 This cascades into `remove_cvref_t<const T&>` and `decay_t<const T&>`
 not collapsing to `T`. Also blocks `add_pointer_t<int>` (which
@@ -4853,7 +4910,8 @@ Use explicit `T* b = v.begin();` — both correct per the container's
 
 ## CB-87 — Namespace-scope `constexpr` enum-class variable doesn't fold on qualified access
 
-**Symptom.**
+**Status: ✅ landed.**
+[`src/ir/lower_expr.cpp`](../../src/ir/lower_expr.cpp)
 
 ```cpp
 namespace ns {
@@ -4862,26 +4920,31 @@ namespace ns {
 }
 
 int main() {
-    int x = (int)ns::e_a;   // ❌ qualified-name expression: unsupported decl kind
+    int x = (int)ns::e_a;   // now folds to 0
     return x;
 }
 ```
 
-Both `(int)ns::e_a` and `auto e = ns::e_a` trip. Same shape with
-`constexpr int e_a = 0;` (no enum-class wrapper) works fine —
-qualified-name lookup over a primitive constexpr variable resolves.
-The `inline` keyword on the constexpr is not the differentiator
-(reproduces with and without `inline`).
+Root cause: `lower_qualified_name`'s constexpr-variable fold
+recurses into `fold_constexpr_init` on the variable's init
+expression (`E::A`). `fold_constexpr_init` delegates to
+`eval_int_constexpr`, whose `QualifiedName` case only handled
+`DeclKind::Variable` leaves — for `E::A` the leaf's resolved decl
+is `DeclKind::Enumerator`, so eval returned `std::nullopt`. The
+fold then bailed and the outer lowerer fell through to the
+"unsupported decl kind" placeholder.
 
-### Likely cause
+Fix: `eval_int_constexpr`'s `QualifiedName` case now also
+recognises `DeclKind::Enumerator`, returning the declared
+`enumerator_value` directly. This unblocks the canonical
+`<atomic>` aliases (`inline constexpr memory_order
+memory_order_relaxed = memory_order::relaxed;`) and any
+similar enum-class-typed namespace-scope constants.
 
-The qualified-name lowerer recognises constexpr-bound primitive
-variables (lookup → literal fold), but the enum-class-typed variant
-of the same shape falls through to a generic decl-kind switch that
-doesn't have a case for "enum-class-typed namespace-scope constexpr
-variable". The expected behaviour is the same fold-to-literal path
-the primitive form uses, with the literal carrying the enum's
-underlying value.
+Test pinned:
+[`tests/unit/tree_interp/namespace_constexpr_enum_class_qualified.in`](../../tests/unit/tree_interp/namespace_constexpr_enum_class_qualified.in)
+— `(int)ns::e_a` / `(int)ns::e_b` / `(int)ns::e_c` against an
+in-namespace `enum class E { A, B, C }` chain.
 
 ### Std-side surface
 

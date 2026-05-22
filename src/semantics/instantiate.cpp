@@ -503,6 +503,104 @@ std::string spell_operator_name(const Node& op) {
     }
 }
 
+// Fast-path canonical-name spelling: writes `Name<arg, arg, ...>` to
+// `out` by walking `template_decl`'s TemplateParamList and looking
+// each param up in `mapping` / `pack_mapping`, calling the existing
+// `spell` on the mapped value directly. Avoids allocating any Node
+// (no `deep_copy` of the args, no synthesised tree) — pays only the
+// existing per-arg `spell()` cost.
+//
+// Returns false on the same shapes that `synth_template_id` would
+// return null for (missing mapping for a non-pack param,
+// unsubstitutable unnamed default). Callers should fall back to the
+// full `synth_template_id` + `spell` path when this returns false.
+//
+// Used for CB-83 — the dominant cost during heavy-template tests
+// (chrono / ratio) is the per-call canonical-key computation. Cache
+// hits in the registry don't need the full Node tree, only the
+// canonical text; this skips the allocations on those hits.
+bool spell_canonical(const Node& template_decl,
+                      const SubstitutionMap& mapping,
+                      SymbolTable& st,
+                      const SubstitutionPackMap& pack_mapping,
+                      std::string& out) {
+    const Node* wrapped_p = template_wrapped_decl(template_decl);
+    if (!wrapped_p) return false;
+    const Node& wrapped = *wrapped_p;
+    const Node* tmpl_name_node = nullptr;
+    if (wrapped.kind == NodeKind::FuncDef
+        || wrapped.kind == NodeKind::FuncDecl) {
+        if (wrapped.children.size() >= 2) {
+            const Node& name_slot = *wrapped.children[1];
+            if (name_slot.kind == NodeKind::NameRef
+                || name_slot.kind == NodeKind::OperatorName) {
+                tmpl_name_node = &name_slot;
+            }
+        }
+    } else if (wrapped.kind == NodeKind::ClassDecl) {
+        if (!wrapped.children.empty()
+            && wrapped.children[0]->kind == NodeKind::NameRef) {
+            tmpl_name_node = wrapped.children[0].get();
+        }
+    } else if (wrapped.kind == NodeKind::CtorDef
+               || wrapped.kind == NodeKind::CtorDecl) {
+        if (!wrapped.children.empty()
+            && wrapped.children[0]->kind == NodeKind::NameRef) {
+            tmpl_name_node = wrapped.children[0].get();
+        }
+    }
+    if (!tmpl_name_node) return false;
+    if (tmpl_name_node->kind == NodeKind::OperatorName) {
+        out += spell_operator_name(*tmpl_name_node);
+    } else {
+        out.append(tmpl_name_node->text.data(), tmpl_name_node->text.size());
+    }
+    out += '<';
+    const Node& params = *template_decl.children[0];
+    bool first = true;
+    for (const auto& p : params.children) {
+        const Node* name_node = nullptr;
+        const Node* unnamed_default = nullptr;
+        if (p->kind == NodeKind::TemplateTypeParam) {
+            if (!p->children.empty()) {
+                if (p->children[0]->kind == NodeKind::NameRef) {
+                    name_node = p->children[0].get();
+                } else {
+                    unnamed_default = p->children[0].get();
+                }
+            }
+        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+            if (p->children.size() >= 2) name_node = p->children[1].get();
+        }
+        if (!name_node && !unnamed_default) continue;
+        if (p->is_pack && name_node) {
+            auto pit = pack_mapping.find(name_node->text);
+            if (pit == pack_mapping.end()) continue;
+            for (const Node* elem : pit->second) {
+                if (!first) out += ", ";
+                spell(*elem, out);
+                first = false;
+            }
+            continue;
+        }
+        if (name_node) {
+            auto it = mapping.find(name_node->text);
+            if (it == mapping.end()) return false;
+            if (!first) out += ", ";
+            spell(*it->second, out);
+            first = false;
+        } else {
+            // Unnamed-default param: needs substitution. Bail to the
+            // slow path so the existing `substitute` machinery
+            // handles it.
+            return false;
+        }
+    }
+    out += '>';
+    (void)st;
+    return true;
+}
+
 NodePtr synth_template_id(const Node& template_decl,
                            const SubstitutionMap& mapping,
                            SymbolTable& st,
@@ -1147,13 +1245,24 @@ Instance* materialize_one(const Node& template_decl,
     }
     if (template_decl.children.size() < 2) return nullptr;
 
-    // Compute canonical name via a synthesised TemplateId mirror of
-    // the mapping so naming is stable regardless of whether the
-    // request came from an explicit `f<T>` or implicit deduction.
-    NodePtr synth = synth_template_id(template_decl, mapping, st, pack_mapping);
-    if (!synth) return nullptr;
+    // CB-83 (perf): cache hits in the registry are the dominant
+    // pattern in heavy-template tests (chrono / ratio — a single
+    // `ratio<60, 1>` is requested 60+ times during a single
+    // duration_basic.in compile). The full `synth_template_id`
+    // builds a fresh Node tree (deep_copy of each mapped arg)
+    // before we even consult the registry — wasted on hits. Try
+    // the fast path: `spell_canonical` writes the canonical name
+    // directly into a string without allocating any Node.
+    // Falls back to `synth_template_id` only when the fast path
+    // bails (unnamed-defaulted params that need substitution).
     std::string canonical;
-    spell(*synth, canonical);
+    NodePtr synth;
+    if (!spell_canonical(template_decl, mapping, st, pack_mapping, canonical)) {
+        synth = synth_template_id(template_decl, mapping, st, pack_mapping);
+        if (!synth) return nullptr;
+        canonical.clear();
+        spell(*synth, canonical);
+    }
     // Save the unprefixed (bare) function-template name so the new
     // method instance's IR Function gets `fn->name = "eb<int, int>"`
     // when the outer class instance owns it — the IR dump prepends
@@ -1204,6 +1313,16 @@ Instance* materialize_one(const Node& template_decl,
     }
     if (Instance* existing = const_cast<Instance*>(registry.find(canonical))) {
         return existing;
+    }
+
+    // Cache miss — now we genuinely need the `synth` TemplateId
+    // tree (used by `substitute` as the self-reference for
+    // injected-class-name substitution, plus stashed on the new
+    // Instance as `synth_args_tree`). Build it now if the
+    // fast-path `spell_canonical` skipped it.
+    if (!synth) {
+        synth = synth_template_id(template_decl, mapping, st, pack_mapping);
+        if (!synth) return nullptr;
     }
 
     // Specialisation lookup: if the primary template has an explicit

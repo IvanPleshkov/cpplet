@@ -1,0 +1,16 @@
+// `<format>::range_format` enum class — values per [format.range].
+
+#include <format>
+
+int main() {
+    if ((int)std::range_format::disabled != 0) return 1;
+    if ((int)std::range_format::map != 1) return 2;
+    if ((int)std::range_format::set != 2) return 3;
+    if ((int)std::range_format::sequence != 3) return 4;
+    if ((int)std::range_format::string != 4) return 5;
+    if ((int)std::range_format::debug_string != 5) return 6;
+
+    // format_kind<T> primary default is `disabled`.
+    if (std::format_kind<int> != std::range_format::disabled) return 7;
+    return 0;
+}

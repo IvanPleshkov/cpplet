@@ -1,0 +1,18 @@
+// `<new>` exception types: `bad_alloc` and `bad_array_new_length` —
+// `.what()` strings + the inheritance chain root.
+
+#include <new>
+#include <cstring>
+
+int main() {
+    std::bad_alloc ba;
+    if (std::strcmp(ba.what(), "bad_alloc") != 0) return 1;
+
+    std::bad_array_new_length banl;
+    if (std::strcmp(banl.what(), "bad_array_new_length") != 0) return 2;
+
+    // bad_alloc → std::exception
+    std::exception* root = &ba;
+    if (std::strcmp(root->what(), "bad_alloc") != 0) return 3;
+    return 0;
+}

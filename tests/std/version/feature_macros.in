@@ -1,0 +1,24 @@
+// `<version>` C++ feature test macros — sanity-check a handful of canonical
+// flags from [version.syn]/[cpp.predefined].
+
+#include <version>
+
+int main() {
+    // Core language features.
+    if (__cpp_concepts != 202002L) return 1;
+    if (__cpp_constexpr < 201907L) return 2;
+    if (__cpp_lambdas < 200907L) return 3;
+    if (__cpp_decltype < 200707L) return 4;
+    if (__cpp_decltype_auto < 201304L) return 5;
+    if (__cpp_init_captures < 201803L) return 6;
+    if (__cpp_fold_expressions < 201603L) return 7;
+    if (__cpp_if_constexpr < 201606L) return 8;
+    if (__cpp_inline_variables < 201606L) return 9;
+    if (__cpp_static_assert < 201411L) return 10;
+    if (__cpp_variable_templates < 201304L) return 11;
+    if (__cpp_variadic_templates < 200704L) return 12;
+    if (__cpp_alias_templates < 200704L) return 13;
+    if (__cpp_binary_literals < 201304L) return 14;
+    if (__cpp_aggregate_nsdmi < 201304L) return 15;
+    return 0;
+}

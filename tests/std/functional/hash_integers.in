@@ -1,0 +1,24 @@
+// `std::hash<T>` for integer T returns the value cast to `size_t` —
+// the identity-hash specialisation libstdc++/libc++ both ship for the
+// builtin integer types.
+
+#include <functional>
+
+int main() {
+    std::hash<int> hi;
+    if (hi(42) != 42u) return 1;
+    if (hi(0) != 0u) return 2;
+
+    std::hash<long> hl;
+    if (hl(100L) != 100u) return 3;
+
+    std::hash<short> hs;
+    if (hs((short)10) != 10u) return 4;
+
+    std::hash<unsigned int> hui;
+    if (hui(42u) != 42u) return 5;
+
+    std::hash<unsigned long> hul;
+    if (hul(100ul) != 100u) return 6;
+    return 0;
+}

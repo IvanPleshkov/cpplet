@@ -822,10 +822,25 @@ const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps) {
         return nullptr;
     }
     std::string_view nm = template_id_name(*head);
-    if (maps.type_alias_classes.find(nm) == maps.type_alias_classes.end()) {
-        return nullptr;
+    // Primary check: class templates whose own ClassDecl body carries
+    // `using type = X;` directly (e.g. `add_lvalue_reference` partial
+    // specs, `add_const`, etc.).
+    if (maps.type_alias_classes.find(nm) != maps.type_alias_classes.end()) {
+        return head;
     }
-    return head;
+    // Fallback: traits whose PRIMARY is an empty forward declaration
+    // (`template<class T> struct make_signed;`) but whose explicit
+    // specs carry the `using type = X;` member
+    // (`template<> struct make_signed<unsigned int> { using type =
+    // int; };`). The primary lives in `class_templates`; the
+    // downstream `inline_type_alias_target` calls
+    // `select_specialization` to pick the matching spec and reads the
+    // spec's `using type`. CB-52 (make_signed/make_unsigned), CB-53
+    // (enable_if).
+    if (maps.class_templates.find(nm) != maps.class_templates.end()) {
+        return head;
+    }
+    return nullptr;
 }
 
 // Sibling of `inline_value_alias_expr` for the `Cls<args>::type` shape.
@@ -858,9 +873,25 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
         }
     }
     std::string_view nm = template_id_name(head);
-    auto it = maps.type_alias_classes.find(nm);
-    if (it == maps.type_alias_classes.end()) return nullptr;
-    const Node* primary_tdecl = it->second;
+    // Look up the primary template's TemplateDecl. Prefer the
+    // `type_alias_classes` entry when present (primary carries
+    // `using type = X;` directly). Fall back to the generic
+    // `class_templates` entry — needed for traits whose primary is
+    // empty and `using type` lives only in specs (CB-52
+    // make_signed/make_unsigned, CB-53 enable_if). The downstream
+    // `select_specialization` then picks the matching spec and
+    // `extract_type_alias_target` reads from the spec's class body.
+    const Node* primary_tdecl = nullptr;
+    {
+        auto it = maps.type_alias_classes.find(nm);
+        if (it != maps.type_alias_classes.end()) {
+            primary_tdecl = it->second;
+        } else {
+            auto cit = maps.class_templates.find(nm);
+            if (cit == maps.class_templates.end()) return nullptr;
+            primary_tdecl = cit->second;
+        }
+    }
     const Node* body_tdecl = primary_tdecl;
     SpecMatch spec_match;
     bool used_spec = false;
@@ -912,12 +943,16 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     // own definition site with an identity body.
     if (tid.children[1]) {
         for (const auto& c : tid.children[1]->children) {
-            if (c && any_dependent_name_ref(*c)) return nullptr;
+            if (c && any_dependent_name_ref(*c)) {
+                return nullptr;
+            }
         }
     }
     std::string_view nm = template_id_name(tid);
     auto it = maps.alias_templates.find(nm);
-    if (it == maps.alias_templates.end()) return nullptr;
+    if (it == maps.alias_templates.end()) {
+        return nullptr;
+    }
     const Node* tdecl = it->second;
     const Node* ad = alias_decl_from_template(*tdecl);
     if (!ad || ad->children.size() < 2) return nullptr;
@@ -1028,9 +1063,13 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
             }
         }
     }
-    if (!build_mapping(*tdecl, tid, mapping)) return nullptr;
+    if (!build_mapping(*tdecl, tid, mapping)) {
+        return nullptr;
+    }
     SubstitutionResult sub = substitute(*target, mapping);
-    if (!sub.ok || !sub.tree) return nullptr;
+    if (!sub.ok || !sub.tree) {
+        return nullptr;
+    }
     sub.tree->start_loc = tid.start_loc;
     sub.tree->end_loc = tid.end_loc;
     return std::move(sub.tree);
@@ -1051,8 +1090,11 @@ NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps) {
     const Node* head =
         resolve_type_alias_head(
             qname.children[qname.children.size() - 2].get(), maps);
-    if (!head) return nullptr;
-    return inline_type_alias_target(*head, qname, maps);
+    if (!head) {
+        return nullptr;
+    }
+    NodePtr res = inline_type_alias_target(*head, qname, maps);
+    return res;
 }
 
 // `T()` where `T` is a value-alias class (or a `using` alias onto
@@ -1120,9 +1162,34 @@ void rewrite(Node& n, const TargetMaps& maps) {
                 && n.children[i]->children[0]
                 && n.children[i]->children[0]->kind
                     == NodeKind::QualifiedName) {
-                if (auto inlined =
-                        try_inline_alias_template(*n.children[i], maps)) {
-                    n.children[i] = std::move(inlined);
+                // Fixpoint: chain alias-template-id → QualifiedName
+                // (...)::type → final substituted type. Each pass
+                // recognises the new shape (CB-62: `using R =
+                // remove_reference_t<const int&>;` peels through
+                // `remove_reference<const int&>::type` to the
+                // concrete `const int`).
+                bool changed = true;
+                while (changed) {
+                    changed = false;
+                    Node* child = n.children[i].get();
+                    if (!child) break;
+                    if (child->kind == NodeKind::TemplateId
+                        && child->children.size() >= 2) {
+                        if (auto inlined =
+                                try_inline_alias_template(*child, maps)) {
+                            n.children[i] = std::move(inlined);
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    if (child->kind == NodeKind::QualifiedName) {
+                        if (auto inlined =
+                                try_inline_type_alias(*child, maps)) {
+                            n.children[i] = std::move(inlined);
+                            changed = true;
+                            continue;
+                        }
+                    }
                 }
             }
             continue;

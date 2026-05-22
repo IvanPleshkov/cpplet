@@ -1,0 +1,37 @@
+// CB-87 regression — `namespace ns { constexpr E e_a = E::A; }`
+// then `ns::e_a` accessed from outside the namespace failed with
+// "qualified-name expression: unsupported decl kind".
+//
+// Root cause: the qualified-name lowerer's constexpr-variable fold
+// recursed into `fold_constexpr_init` on the init expr (`E::A`),
+// which delegates to `eval_int_constexpr`. That recursive evaluator
+// handled QualifiedName lookups only for constexpr Variables — it
+// returned `std::nullopt` for enumerator-leaf QualifiedNames
+// (`d->kind == DeclKind::Enumerator`), so the fold gave up and the
+// lowerer fell through to the "unsupported decl kind" placeholder.
+//
+// Fix: `eval_int_constexpr`'s QualifiedName case now also recognises
+// `DeclKind::Enumerator`, returning the declared
+// `enumerator_value` directly. Same shape works for
+// `inline constexpr memory_order memory_order_relaxed =
+// memory_order::relaxed;` (the canonical `<atomic>` alias pattern).
+//
+// Plain `constexpr int ns::e_v = 0;` (no enum class) already
+// worked pre-fix.
+
+namespace ns {
+    enum class E : int { A, B, C };
+    constexpr E e_a = E::A;
+    constexpr E e_b = E::B;
+    constexpr E e_c = E::C;
+}
+
+int main() {
+    int a = (int)ns::e_a;
+    int b = (int)ns::e_b;
+    int c = (int)ns::e_c;
+    if (a != 0) return 1;
+    if (b != 1) return 2;
+    if (c != 2) return 3;
+    return 0;
+}

@@ -1,0 +1,12 @@
+// `<thread>::id` default-constructible, contains a primitive payload `v`.
+
+#include <thread>
+
+int main() {
+    std::thread::id i;
+    if (i.v != 0) return 1;
+
+    std::thread::id j;
+    if (i.v != j.v) return 2;
+    return 0;
+}

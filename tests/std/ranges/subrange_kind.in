@@ -1,0 +1,9 @@
+// `std::ranges::subrange_kind` enum class values.
+
+#include <ranges>
+
+int main() {
+    if ((int)std::ranges::subrange_kind::unsized != 0) return 1;
+    if ((int)std::ranges::subrange_kind::sized != 1) return 2;
+    return 0;
+}
