@@ -1,0 +1,239 @@
+#include "parser/skeleton_internal.h"
+
+#include "parser/rule_helpers.h"
+#include "parser/rules/all.h"
+
+#include <optional>
+
+using namespace rules;
+
+// ===========================================================================
+// Forward declarations of extracted *_logic::try_match functions
+// ===========================================================================
+//
+// Each rule file defines its detection logic in a namespace alongside
+// its Rule subclass — skeleton calls into `*_logic::try_match` directly
+// to share the same shape-recognition code without going through the
+// rule-engine dispatcher. Re-declared here so we don't pull in the
+// heavy aggregate `parser/rules/all.h` worth of class definitions.
+namespace func_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace func_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace ctor_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace ctor_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace namespace_decl_logic     { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace enum_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace template_param_list_logic {
+    struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; };
+    std::optional<Match> try_match(Node& p, std::size_t i);
+}
+namespace template_decl_logic      { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+
+namespace skel {
+
+namespace {
+
+// ===========================================================================
+// Keyword-led decl rules
+// ===========================================================================
+//
+// These rules fire on a leading TokenKw (using/typedef/concept/
+// static_assert). Held as Rule objects + dispatched via try_apply_at
+// in try_decl_at's TokenKw switch — saves us extracting their full
+// *_logic functions while still giving the skeleton coverage.
+struct KwDeclRules {
+    RulePtr using_alias;
+    RulePtr using_directive;
+    RulePtr typedef_decl;
+    RulePtr concept_decl;
+    RulePtr static_assert_decl;
+};
+
+const KwDeclRules& kw_decl_rules() {
+    static const KwDeclRules r {
+        make_using_alias_rule(),
+        make_using_directive_rule(),
+        make_typedef_decl_rule(),
+        make_concept_decl_rule(),
+        make_static_assert_decl_rule(),
+    };
+    return r;
+}
+
+// ===========================================================================
+// Type-led decl rules
+// ===========================================================================
+//
+// Fire when leading slot is a Type (BuiltinType / NameRef-as-type /
+// PointerType / …). Tried AFTER func-def / func-decl extracted
+// logic in try_decl_at, since the func shapes are more specific
+// (require a ParenGroup after the name).
+struct TypeLedDeclRules {
+    RulePtr var_decl;
+    RulePtr multi_decl;
+};
+
+const TypeLedDeclRules& type_led_decl_rules() {
+    static const TypeLedDeclRules r {
+        make_var_decl_rule(),
+        make_multi_decl_rule(),
+    };
+    return r;
+}
+
+}  // anonymous namespace
+
+// ===========================================================================
+// Decl-shape dispatch
+// ===========================================================================
+
+// Dispatch to the right shape recogniser based on the leading
+// token's kind and (for keywords) keyword_id. Returns true if a
+// match was committed; false if no skeleton-recognised shape
+// applies at this position.
+//
+// Order of attempts matters when two shapes share a leading token
+// (e.g. both func-def and func-decl start with a Type). Most-
+// specific first: func-def has a Block at the end, func-decl has
+// a `;`, so we try func-def first — its try_match returns nullopt
+// for the decl shape.
+bool try_decl_at(Node& parent, std::size_t i) {
+    const Node* first = parent.children[i].get();
+    if (!first) return false;
+
+    switch (first->kind) {
+        case NodeKind::TokenKw: {
+            switch (first->keyword_id) {
+                case KeywordId::Namespace:
+                case KeywordId::Inline:  // `inline namespace …`
+                    if (auto m = namespace_decl_logic::try_match(parent, i)) {
+                        commit_match(parent, i, *m);
+                        return true;
+                    }
+                    return false;
+                case KeywordId::Class:
+                case KeywordId::Struct:
+                case KeywordId::Union:
+                    if (auto m = class_decl_logic::try_match(parent, i)) {
+                        commit_match(parent, i, *m);
+                        return true;
+                    }
+                    return false;
+                case KeywordId::Enum:
+                    if (auto m = enum_decl_logic::try_match(parent, i)) {
+                        commit_match(parent, i, *m);
+                        return true;
+                    }
+                    return false;
+                case KeywordId::Using: {
+                    // Try alias (`using X = T;`) first — higher
+                    // priority in spike_rules. Fall through to
+                    // directive (`using X;`, `using namespace X;`,
+                    // `using enum X;`).
+                    const auto& kwr = kw_decl_rules();
+                    if (try_apply_at(*kwr.using_alias, parent, i)) return true;
+                    if (try_apply_at(*kwr.using_directive, parent, i)) return true;
+                    return false;
+                }
+                case KeywordId::Typedef: {
+                    return try_apply_at(*kw_decl_rules().typedef_decl, parent, i);
+                }
+                case KeywordId::Concept: {
+                    return try_apply_at(*kw_decl_rules().concept_decl, parent, i);
+                }
+                case KeywordId::StaticAssert: {
+                    return try_apply_at(*kw_decl_rules().static_assert_decl, parent, i);
+                }
+                case KeywordId::Template: {
+                    // Two-phase: fold TemplateParamList first, then
+                    // try to fold the wrapped decl recursively, then
+                    // wrap the pair into TemplateDecl.
+                    auto pl_m = template_param_list_logic::try_match(parent, i);
+                    if (!pl_m) return false;
+                    // template_param_list_logic returns a Match WITHOUT
+                    // a `trailing` token for the simple case (no `>>`
+                    // split). We commit it like a normal match —
+                    // `trailing` only matters if a nested template-id
+                    // consumes it.
+                    parent.children[i] = std::move(pl_m->node);
+                    parent.children.refresh_kind(i);
+                    if (pl_m->consumed > 1) {
+                        parent.children.erase_tomb_range(i + 1, i + pl_m->consumed);
+                    }
+                    ++g_matches;
+                    if (pl_m->trailing) {
+                        // Unhandled corner — leave for rule engine.
+                        return true;
+                    }
+                    // Recurse: fold the wrapped decl at next alive
+                    // position. try_decl_at will look there for
+                    // class/func/etc.
+                    std::size_t j = index_alive_offset(parent, i, 1);
+                    if (j != static_cast<std::size_t>(-1)) {
+                        try_decl_at(parent, j);
+                    }
+                    // Now wrap [TemplateParamList, decl] into TemplateDecl.
+                    if (auto td_m = template_decl_logic::try_match(parent, i)) {
+                        commit_match(parent, i, *td_m);
+                    }
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+        case NodeKind::BuiltinType:
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+        case NodeKind::TemplateId:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
+        // NameRef-as-type also lands here (e.g. `MyType foo();`).
+        // is_type_kind() in the rule's try_match validates this.
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            if (auto m = func_def_logic::try_match(parent, i)) {
+                commit_match(parent, i, *m);
+                return true;
+            }
+            if (auto m = func_decl_logic::try_match(parent, i)) {
+                commit_match(parent, i, *m);
+                return true;
+            }
+            // Var-decl shapes: `T x ;`, `T x = expr ;`, `T x{init};`.
+            // Common in std headers (member fields, namespace
+            // constants, alias-typedef-style declarations).
+            const auto& tld = type_led_decl_rules();
+            if (try_apply_at(*tld.var_decl, parent, i)) return true;
+            // Multi-decl: `T a, b, c;`, `constexpr T a = 1, b = 2;`.
+            if (try_apply_at(*tld.multi_decl, parent, i)) return true;
+            return false;
+        }
+        default:
+            return false;
+    }
+}
+
+bool try_class_member_at(Node& parent, std::size_t i) {
+    const Node* first = parent.children[i].get();
+    if (!first) return false;
+
+    // Ctor shapes share NameRef-leading prefix with func-def's
+    // `MyType foo()` shape, but ctor's `at_member_decl_start` left-
+    // context guard disambiguates them. ctor_def_logic accepts both
+    // NameRef and QualifiedName (in-class vs out-of-line).
+    if (first->kind == NodeKind::NameRef) {
+        if (auto m = ctor_def_logic::try_match(parent, i)) {
+            commit_match(parent, i, *m);
+            return true;
+        }
+        if (auto m = ctor_decl_logic::try_match(parent, i)) {
+            commit_match(parent, i, *m);
+            return true;
+        }
+    }
+    return try_decl_at(parent, i);
+}
+
+}  // namespace skel

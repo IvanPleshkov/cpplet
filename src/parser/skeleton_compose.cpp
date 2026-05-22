@@ -1,0 +1,215 @@
+#include "parser/skeleton_internal.h"
+
+#include "parser/rule_helpers.h"
+#include "parser/rules/all.h"
+
+using namespace rules;
+
+namespace skel {
+
+namespace {
+
+// ===========================================================================
+// Leaf-conversion rule set
+// ===========================================================================
+//
+// Held as Rule objects so we can call them inline at any tree depth
+// without spinning up a TreeRewriter. All are `is_leaf_conversion()
+// == true` per their definitions: each fires on a single child and
+// produces a typed leaf, with no retroactive enablement of higher-
+// priority rules.
+//
+// Skeleton's walk_recursive descends into every container —
+// Root / NamespaceBody / ClassBody / Block / ParenGroup / BracketGroup
+// / ArgList / ParamList / … — so leaves get canon'd anywhere a child
+// slot might hold a raw TokenX. This subsumes the work the old
+// LeafConversionPhase (a dedicated TreeRewriter pass) used to do.
+//
+// `type_kw` is treated specially in compose_leaves_at_scope: it
+// composes multi-keyword type sequences (`unsigned long long`) into
+// a single BuiltinType, so a `keyword_id` pre-filter inside the
+// switch dispatches directly without paying for the regular
+// per-rule virtual accepts_first_kind / keyword_id checks.
+struct LeafRules {
+    RulePtr name_ref;
+    RulePtr type_kw;
+    RulePtr int_lit;
+    RulePtr float_lit;
+    RulePtr string_lit;
+    RulePtr char_lit;
+    RulePtr bool_lit;
+    RulePtr nullptr_lit;
+    RulePtr this_expr;
+};
+
+const LeafRules& leaf_rules() {
+    static const LeafRules r {
+        make_name_ref_rule(),
+        make_type_keyword_rule(),
+        make_int_literal_rule(),
+        make_float_literal_rule(),
+        make_string_literal_rule(),
+        make_char_literal_rule(),
+        make_bool_literal_rule(),
+        make_nullptr_literal_rule(),
+        make_this_expr_rule(),
+    };
+    return r;
+}
+
+// ===========================================================================
+// Type / name composer rule set
+// ===========================================================================
+//
+// Selected because each has internal guards that make it safe to
+// fire at any container level (the rule itself defers in expression
+// contexts) AND the produced shape matches what downstream stages
+// expect.
+//
+// Composers NOT included — those stay in the main rule fixpoint:
+//   - template-id-typed: needs `func_call` (expression-only) to
+//     fire first for shapes like `bool_constant<__is_void(T)>`.
+//     The dispatcher's priority semantics interleave them; skeleton
+//     can't reproduce that.
+//   - qualified-name: removal breaks reflection-splice tests
+//     (template-arg deduction depends on dispatcher-ordered qname
+//     formation).
+//
+// `template-param-list`, `access-spec`, `operator-name` are
+// included as "punctuator-clutter clearers": their fold removes
+// surrounding `>` / `:` / `operator <op>` token sequences that
+// would otherwise trip pointer-type / reference-type's prev-context
+// guards.
+struct ComposerRules {
+    RulePtr qualified_type_const;
+    RulePtr qualified_name;
+    RulePtr template_disambiguator;
+    RulePtr typename_prefix;
+    RulePtr member_pointer_type;
+    RulePtr array_type;
+    RulePtr pointer_type;
+    RulePtr reference_type;
+    RulePtr template_id_typed;
+    RulePtr template_param_list;
+    RulePtr access_spec;
+    RulePtr operator_name;
+};
+
+const ComposerRules& composer_rules() {
+    static const ComposerRules r {
+        make_qualified_type_const_rule(),
+        make_qualified_name_rule(),
+        make_template_disambiguator_rule(),
+        make_typename_prefix_rule(),
+        make_member_pointer_type_rule(),
+        make_array_type_rule(),
+        make_pointer_type_rule(),
+        make_reference_type_rule(),
+        make_template_id_typed_rule(),
+        make_template_param_list_rule(),
+        make_access_spec_rule(),
+        make_operator_name_rule(),
+    };
+    return r;
+}
+
+}  // anonymous namespace
+
+// ===========================================================================
+// Leaf canonicalisation
+// ===========================================================================
+
+void compose_leaves_at_scope(Node& parent) {
+    const auto& r = leaf_rules();
+    for (std::size_t i = 0; i < parent.children.size(); ++i) {
+        if (!parent.children[i]) continue;
+        const NodeKind k = parent.children[i]->kind;
+        switch (k) {
+            case NodeKind::TokenKw: {
+                // Pre-narrow via keyword_id: 4 candidate rules
+                // (type_kw / this_expr / bool_lit / nullptr_lit)
+                // become one inlined dispatch instead of 4 virtual
+                // accepts_first_keyword_id calls inside try_apply_at.
+                const auto kwid = parent.children[i]->keyword_id;
+                if (is_type_kw(kwid)) {
+                    try_apply_at(*r.type_kw, parent, i);
+                } else if (kwid == KeywordId::This) {
+                    try_apply_at(*r.this_expr, parent, i);
+                } else if (kwid == KeywordId::True
+                            || kwid == KeywordId::False) {
+                    try_apply_at(*r.bool_lit, parent, i);
+                } else if (kwid == KeywordId::Nullptr) {
+                    try_apply_at(*r.nullptr_lit, parent, i);
+                }
+                break;
+            }
+            case NodeKind::TokenId:
+                try_apply_at(*r.name_ref, parent, i);
+                break;
+            case NodeKind::TokenIntLit:
+                try_apply_at(*r.int_lit, parent, i);
+                break;
+            case NodeKind::TokenFloatLit:
+                try_apply_at(*r.float_lit, parent, i);
+                break;
+            case NodeKind::TokenStringLit:
+                try_apply_at(*r.string_lit, parent, i);
+                break;
+            case NodeKind::TokenCharLit:
+                try_apply_at(*r.char_lit, parent, i);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+// ===========================================================================
+// Type / name composer pass
+// ===========================================================================
+
+void compose_types_at_scope(Node& parent) {
+    const auto& cr = composer_rules();
+    // Order matches spike_rules() priority block: template-param-
+    // list, access-spec, operator-name FIRST (they clear
+    // surrounding punctuator clutter — `template < ... >`,
+    // `protected :`, `operator <op>` — that would otherwise block
+    // pointer-type / reference-type's prev/name context guards).
+    // Then the priority-ordered composer chain.
+    const Rule* rules[] = {
+        cr.template_param_list.get(),
+        cr.access_spec.get(),
+        cr.operator_name.get(),
+        cr.qualified_type_const.get(),
+        cr.template_disambiguator.get(),
+        cr.typename_prefix.get(),
+        cr.qualified_name.get(),
+        cr.template_id_typed.get(),
+        cr.member_pointer_type.get(),
+        cr.pointer_type.get(),
+        cr.reference_type.get(),
+        cr.array_type.get(),
+    };
+    // Priority-first restart: after ANY fire, restart from rule 0.
+    // Mirrors the rule-engine dispatcher's restart-zero semantics.
+    // Load-bearing — restart-skip optimisations break composer
+    // ordering on `const ref-type` and similar nested type
+    // expressions (the inner type forms, then qualified-type-const
+    // needs to wrap it BEFORE reference-type grabs the bare type).
+    bool restart;
+    do {
+        restart = false;
+        for (const Rule* rule : rules) {
+            for (std::size_t i = 0; i < parent.children.size(); ++i) {
+                if (!parent.children[i]) continue;
+                if (try_apply_at(*rule, parent, i)) {
+                    restart = true;
+                    break;
+                }
+            }
+            if (restart) break;
+        }
+    } while (restart);
+}
+
+}  // namespace skel
