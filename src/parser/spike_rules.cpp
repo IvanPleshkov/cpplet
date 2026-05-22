@@ -48,13 +48,25 @@ std::vector<RulePtr> leaf_conversion_rules() {
     return rules;
 }
 
-// Compose phase: leaves + type/name/template composers. Rule
-// priority order matches the corresponding entries in spike_rules()
-// — that's load-bearing for correctness (e.g. member-pointer-type
-// must precede pointer-type, qualified-type-const has guards that
-// defer when a `<` or `::` follows so qualified-name / template-id-
-// typed can fold first). The dispatcher's priority-first scan
-// inside this phase preserves all those constraints.
+// Compose phase: leaves + a hand-audited set of composer rules.
+//
+// The rules listed here MUST pass the hybrid-vs-pure AST diff on
+// every test in `tests/run-hybrid-consistency.sh`. Any rule whose
+// addition introduces a divergence is left for the main fixpoint to
+// run with full dispatch priority semantics. The diff between pure
+// and hybrid is the GROUND TRUTH of which rules can be hoisted.
+//
+// Audit history (rule-by-rule, in order of safety to add):
+//   - 8 leaf rules: zero divergences (validated step 2).
+//   - type-keyword (multi-kw composition): safe.
+//   - operator-name, typename-prefix: TokenKw-keyed, no overlap with
+//     ambiguous shapes; safe.
+//   - QUARANTINED below: rules whose addition introduced divergences.
+//     They stay in spike_rules() (so the main fixpoint sees them in
+//     correct priority order) but NOT here.
+//
+// The dispatcher's priority-first scan inside this phase resolves
+// inter-rule ordering for whatever DOES make the cut.
 std::vector<RulePtr> compose_rules() {
     std::vector<RulePtr> rules;
     rules.push_back(make_type_keyword_rule());
@@ -68,15 +80,18 @@ std::vector<RulePtr> compose_rules() {
     rules.push_back(make_operator_name_rule());
     rules.push_back(make_this_expr_rule());
     rules.push_back(make_typename_prefix_rule());
-    rules.push_back(make_qualified_type_const_rule());
-    rules.push_back(make_member_pointer_type_rule());
-    rules.push_back(make_pointer_type_rule());
-    rules.push_back(make_reference_type_rule());
-    rules.push_back(make_array_type_rule());
-    rules.push_back(make_template_disambiguator_rule());
-    rules.push_back(make_qualified_name_rule());
-    rules.push_back(make_template_id_typed_rule());
-    rules.push_back(make_template_id_ambig_rule());
+    // QUARANTINED — introduces hybrid-vs-pure AST divergences on
+    // current test corpus. Will be audited and re-added piecewise
+    // once the divergence shape is understood:
+    //   - qualified_type_const  (CV-qualifier nesting order vs ptr/ref)
+    //   - member_pointer_type
+    //   - pointer_type
+    //   - reference_type
+    //   - array_type
+    //   - template_disambiguator
+    //   - qualified_name
+    //   - template_id_typed     (deduction-guide interaction)
+    //   - template_id_ambig
     return rules;
 }
 

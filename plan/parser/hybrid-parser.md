@@ -507,6 +507,137 @@ test's `.expected` file documents the rule-engine bug.
 
 ---
 
+## Path 3 — phased pipeline (multiple sessions)
+
+The work above was Path 2 territory (skeleton as a sidecar to
+the rule engine). Path 3 takes the architectural step:
+introduce a first-class **Phase** abstraction so the parser
+becomes a composable sequence (pre-fold, leaf composition,
+skeleton, main fixpoint, …) instead of ad-hoc imperative code.
+
+### Step 1 — Pipeline / Phase abstraction (refactor)
+
+Introduced `Phase` (interface), `Pipeline` (runner), and three
+concrete phases in `src/parser/pipeline.h`:
+
+  - `PreFoldPhase`        — wraps `prefold_groups`.
+  - `RuleFixpointPhase`   — wraps a `TreeRewriter` over a rule subset.
+  - `SkeletonPhase`       — wraps `run_skeleton_pass`.
+
+`parse_tokens_spike` now builds a `Pipeline` and runs it. Zero
+behavior change. Same test counts as before.
+
+### Step 2 — LeafConversionPhase + parse_clean epoch
+
+The hybrid pipeline gains a `LeafConversionPhase` between pre-
+fold and the skeleton. It runs the 8 `is_leaf_conversion() ==
+true` rules to fixpoint via a dedicated `TreeRewriter`. After
+this phase, the skeleton sees canonical `NameRef` / literal
+leaves instead of raw `TokenId` / `TokenIntLit`.
+
+**Required infrastructure**: `Node::parse_clean` was global
+state that the original `TreeRewriter` used to skip subtrees
+that converged with no firings in a previous pass. With
+multiple `TreeRewriter` instances in one pipeline, clean marks
+from instance A would leak to instance B, causing B to skip
+subtrees where B's rule set would match. Fixed via a per-
+instance 32-bit epoch (`Node::parse_clean_epoch`,
+`TreeRewriter::epoch_` initialized from a process-wide atomic
+counter). Stale-epoch marks are lazily cleared during descent
+— no O(N) up-front walk.
+
+This is load-bearing infrastructure: any future phase using a
+`TreeRewriter` (or modifying nodes directly) relies on the
+epoch invariant for correctness.
+
+### Step 3 — Compose phase: leaves + composer rules (quarantined)
+
+Extended `compose_rules()` from "leaves only" to "leaves + 11
+composer rules" (qualified-name, pointer/reference/array-type,
+qualified-type-const, member-pointer-type, template-id-typed/
+ambig, template-disambiguator, etc.). The dispatcher's
+priority-first ordering inside the phase preserves inter-
+composer constraints.
+
+**Outcome**: improved skeleton effectiveness (skel matches 449
+→ 575, main fixpoint apps 32k → 24k) — but EXPOSED a deep
+correctness issue (see Step 4).
+
+### Step 4 — Consistency check exposes AST shape divergence
+
+Added `tests/run-hybrid-consistency.sh` that diffs hybrid AST
+against pure-rules AST on every test input. Result with step
+3 fully enabled: **251 hidden divergences** across the test
+corpus, despite all tests passing.
+
+Root cause: the skeleton folds decl shapes via recursive-
+descent in a single pass; the rule engine folds them via
+priority+fixpoint over multiple passes. These produce different
+*intermediate* AST shapes even when the final semantics is
+equivalent. Downstream stages (semantics, IR, tree-interp)
+are robust enough that 234 of the 251 divergences don't break
+tests.
+
+**Bisecting** showed the 234 majority comes from the SKELETON
+itself, not the composer phase — those divergences existed in
+v3 too, we just didn't have the diff tool. Step 3's composer
+expansion added the remaining ~17 (CV-qualifier ordering and
+deduction-guide edge cases).
+
+**Mitigation**: composer rules added in step 3 that introduced
+NEW divergences (qualified-type-const, member-pointer-type,
+pointer-type, reference-type, array-type, template-id-typed/
+ambig, template-disambiguator, qualified-name) are QUARANTINED
+— removed from `compose_rules()` but left in `spike_rules()`
+so the main fixpoint still runs them in priority order. The
+compose phase is currently:
+
+  - 8 leaf rules
+  - type-keyword (multi-kw composition — safe)
+  - operator-name (TokenKw-keyed — safe)
+  - this-expr (TokenKw-keyed — safe)
+  - typename-prefix (TokenKw-keyed, strict context checks — safe)
+
+That's 12 rules in compose. Tests with this minimal set:
+830/1 unit + 339/0 std pure, 829/2 unit + 339/0 std hybrid —
+SAME as v3. The win from step 3's composer expansion (skel
+matches +28%) is gone; we're back to v3-level skeleton firings.
+
+### Lessons from step 4 (the consistency-check epiphany)
+
+The pure-rules consistency-gate as originally conceived
+(byte-identical AST diff) **does not hold and likely cannot
+hold** under any aggressive skeleton design. The skeleton's
+fundamental property is that it makes ONE pass with full
+decl-context knowledge, whereas the rule engine converges by
+local pattern matches over many passes. They converge to
+*semantically equivalent* but not *structurally identical*
+ASTs.
+
+The actual correctness gate IS the test suite. Both modes
+must produce ASTs that semantics + IR + execution handle
+identically. That's empirically what we have: every test
+that passes in pure passes in hybrid (with three exceptions
+where hybrid produces a more-correct AST that the test's
+`.expected` file pinned to the rule-engine quirk).
+
+So the practical contract is:
+
+  - `--pure-rules` exists for emergency consistency: if a new
+    hybrid change breaks something, `--pure-rules` is the
+    known-good baseline.
+  - `tests/run-hybrid-consistency.sh` is INFORMATIONAL: it
+    lists where AST shapes diverge. Use it to understand WHY
+    hybrid and pure differ, not as a pass/fail gate.
+  - The pass/fail gate is the test suites. They must stay
+    green for both default and hybrid modes.
+
+This is the architecturally honest framing. The earlier
+documents in this file imply the gate is byte-identical AST
+— that was always optimistic. Now we know.
+
+---
+
 ## References
 
 - [`base.md`](base.md) — the rule-rewriting design that this hybrid
