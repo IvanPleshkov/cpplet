@@ -12,7 +12,9 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <functional>
 #include <memory>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -1070,8 +1072,83 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // refer to the same class.
     if ((a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName)
         && (p.kind == NodeKind::NameRef || p.kind == NodeKind::QualifiedName)) {
+        // Augmented class-Decl resolver. The plain `resolve_class_decl`
+        // (a) rejects QualifiedNames with a TemplateId component, and
+        // (b) returns the first non-Type hit found by ordinary lookup
+        // when an inner scope holds a same-named ctor / variable. Two
+        // tiered fallbacks handle the CB-81 nested-class shape:
+        //
+        // (a) QualifiedName head includes a TemplateId
+        //     (`outer<int>::iter`): `resolve_qname_member` walks the
+        //     TemplateId's canonical instance and looks the leaf up
+        //     inside it.
+        // (b) NameRef whose ordinary lookup misses the Type
+        //     (`iter` from inside `iter`'s own member body): walk
+        //     the scope chain manually for Type / TypeAlias hits,
+        //     honouring the [class.pre]/3 injected class name.
         const Declaration* da = resolve_class_decl(a, st, scope);
         const Declaration* dp = resolve_class_decl(p, st, param_scope ? param_scope : scope);
+        // CB-81 fallback: when one side is a `QualifiedName` whose
+        // path contains a `TemplateId` component
+        // (`outer<int>::iter`), `resolve_class_decl` can't walk it
+        // and returns null. `resolve_qname_member` handles the
+        // TemplateId head's canonical-instance lookup and reaches
+        // the nested-class Decl. Track whether the QualifiedName
+        // side resolved via this fallback so we can pair it with
+        // an injected-class-name NameRef on the other side without
+        // affecting independent NameRef-vs-NameRef comparisons
+        // (e.g. reflection's `info` shape where both sides
+        // resolve via the normal `resolve_class_decl` path).
+        bool da_via_qmember = false;
+        bool dp_via_qmember = false;
+        if (!da && a.kind == NodeKind::QualifiedName) {
+            bool has_tid = false;
+            for (const auto& c : a.children) {
+                if (c && c->kind == NodeKind::TemplateId) {
+                    has_tid = true; break;
+                }
+            }
+            if (has_tid) {
+                da = resolve_qname_member(a, st, scope);
+                if (da) da_via_qmember = true;
+            }
+        }
+        if (!dp && p.kind == NodeKind::QualifiedName) {
+            bool has_tid = false;
+            for (const auto& c : p.children) {
+                if (c && c->kind == NodeKind::TemplateId) {
+                    has_tid = true; break;
+                }
+            }
+            if (has_tid) {
+                dp = resolve_qname_member(p, st,
+                    param_scope ? param_scope : scope);
+                if (dp) dp_via_qmember = true;
+            }
+        }
+        auto inject_lookup = [&](const Node& t,
+                                  const Scope* s) -> const Declaration* {
+            if (t.kind != NodeKind::NameRef || !s) return nullptr;
+            const std::string_view nm = t.text;
+            for (const Scope* sc = s; sc; sc = sc->parent) {
+                if (sc->kind == ScopeKind::Class
+                    && sc->owning_decl
+                    && sc->owning_decl->name == nm
+                    && sc->owning_decl->kind == DeclKind::Type) {
+                    return sc->owning_decl;
+                }
+            }
+            return nullptr;
+        };
+        // Only apply the injected-class-name NameRef fallback when
+        // the OTHER side resolved specifically via the
+        // TemplateId-aware `resolve_qname_member` path. CB-81.
+        if (!da && a.kind == NodeKind::NameRef && dp_via_qmember) {
+            da = inject_lookup(a, scope);
+        }
+        if (!dp && p.kind == NodeKind::NameRef && da_via_qmember) {
+            dp = inject_lookup(p, param_scope ? param_scope : scope);
+        }
         if (da && dp && da->ast_node && da->ast_node == dp->ast_node) {
             // Cv-adjust rank: not "exact" in the structural sense, but
             // semantically the same type. One step up from incompatible.
@@ -2831,25 +2908,107 @@ const Declaration* try_member_operator(SymbolTable& st,
     // Mirrors `resolve_member_call`'s path-extraction so a templated
     // receiver (`vector<int>`) resolves into the primary class scope
     // just like a member-call would.
+    // Canonicalize TemplateId components in the lookup path. For
+    // `outer<int>::iter` the receiver-type AST is
+    // `QualifiedName(TemplateId outer<int>, NameRef iter)`. Plain
+    // NameRef extraction gives `["iter"]` (the TemplateId head is
+    // skipped) — that misses the surrounding `outer<int>` instance
+    // scope, so the lookup never lands on the nested class and the
+    // member-operator search returns null. Spelling the TemplateId
+    // canonically (`outer<int>`) lets `walk_chain` step into the
+    // registered instance and find `iter` inside it. CB-81.
+    std::function<bool(const Node&, std::string&)> spell_canon =
+        [&](const Node& n, std::string& out) -> bool {
+        if (n.kind == NodeKind::NameRef) {
+            out.append(n.text.data(), n.text.size());
+            return true;
+        }
+        if (n.kind == NodeKind::TemplateId
+            && !n.children.empty() && n.children[0]) {
+            if (!spell_canon(*n.children[0], out)) return false;
+            out += '<';
+            if (n.children.size() >= 2 && n.children[1]) {
+                const Node& args = *n.children[1];
+                for (std::size_t i = 0; i < args.children.size(); ++i) {
+                    if (i) out += ", ";
+                    if (!args.children[i]) return false;
+                    if (!spell_canon(*args.children[i], out)) {
+                        // Best-effort spell for BuiltinType /
+                        // IntegerLit args — mirrors the spelling
+                        // used by the instantiator's registration.
+                        const Node& a = *args.children[i];
+                        if (a.kind == NodeKind::BuiltinType) {
+                            switch (a.keyword_id) {
+                                case KeywordId::Void:   out += "void"; break;
+                                case KeywordId::Bool:   out += "bool"; break;
+                                case KeywordId::Int:    out += "int"; break;
+                                case KeywordId::Char:   out += "char"; break;
+                                case KeywordId::Float:  out += "float"; break;
+                                case KeywordId::Double: out += "double"; break;
+                                case KeywordId::Long:   out += "long"; break;
+                                case KeywordId::Short:  out += "short"; break;
+                                default: return false;
+                            }
+                        } else if (a.kind == NodeKind::IntegerLit) {
+                            out += std::to_string(a.int_value);
+                        } else {
+                            return false;
+                        }
+                    }
+                }
+            }
+            out += '>';
+            return true;
+        }
+        return false;
+    };
     std::vector<std::string_view> class_path;
-    auto collect_path = [&class_path](const Node& n) {
+    std::vector<std::string> owned_canonical;  // keep storage alive
+    auto push_component = [&](const Node& n) -> bool {
         if (n.kind == NodeKind::NameRef) {
             class_path.push_back(n.text);
-        } else if (n.kind == NodeKind::QualifiedName) {
-            for (const auto& c : n.children) {
+            return true;
+        }
+        if (n.kind == NodeKind::TemplateId) {
+            std::string canon;
+            if (!spell_canon(n, canon)) return false;
+            owned_canonical.push_back(std::move(canon));
+            class_path.push_back(st.intern(owned_canonical.back()));
+            return true;
+        }
+        return false;
+    };
+    if (probe->kind == NodeKind::NameRef) {
+        class_path.push_back(probe->text);
+    } else if (probe->kind == NodeKind::QualifiedName) {
+        // Multi-component qualified path. Try with TemplateId
+        // components canonicalised first (CB-81 — needed for
+        // `outer<int>::iter` to land on the nested instance). If
+        // that path lookup fails, fall through to the legacy
+        // single-component-of-head extraction so existing
+        // single-step shapes (`n::size_type`) continue to resolve
+        // through the primary-template path.
+        for (const auto& c : probe->children) {
+            if (!c) { class_path.clear(); break; }
+            if (!push_component(*c)) { class_path.clear(); break; }
+        }
+    } else if (probe->kind == NodeKind::TemplateId
+               && !probe->children.empty()
+               && probe->children[0]) {
+        // Plain TemplateId receiver (e.g. `vector<int>`). Use the
+        // primary's bare name as the lookup key — mirrors
+        // `resolve_member_call`. The picker handles the
+        // template-vs-instance ranking when ordinary lookup lands
+        // on the primary Type Decl.
+        if (probe->children[0]->kind == NodeKind::NameRef) {
+            class_path.push_back(probe->children[0]->text);
+        } else if (probe->children[0]->kind == NodeKind::QualifiedName) {
+            for (const auto& c : probe->children[0]->children) {
                 if (c && c->kind == NodeKind::NameRef) {
                     class_path.push_back(c->text);
                 }
             }
         }
-    };
-    if (probe->kind == NodeKind::NameRef
-        || probe->kind == NodeKind::QualifiedName) {
-        collect_path(*probe);
-    } else if (probe->kind == NodeKind::TemplateId
-               && !probe->children.empty()
-               && probe->children[0]) {
-        collect_path(*probe->children[0]);
     }
     if (class_path.empty()) return nullptr;
     LookupRequest class_req;
@@ -2857,10 +3016,25 @@ const Declaration* try_member_operator(SymbolTable& st,
     class_req.from_scope = const_cast<Scope*>(scope);
     class_req.kind = LookupKind::Ordinary;
     LookupResult class_res = lookup(st, class_req);
-    if (!class_res.found_any() || class_res.is_ambiguous) return nullptr;
     const Declaration* class_d = nullptr;
-    for (const Declaration* d : class_res.candidates) {
-        if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+    if (class_res.found_any() && !class_res.is_ambiguous) {
+        for (const Declaration* d : class_res.candidates) {
+            if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+        }
+    }
+    // Fallback: when ordinary path lookup couldn't find the class
+    // (the receiver type is a NameRef pinned to a nested Type inside
+    // a class-template primary — `auto b = l.begin();` deduces to
+    // the primary's `iter` since the instance instantiates lazily),
+    // use the NameRef's `resolved_decl` directly. CB-81 — without
+    // this the member-operator dispatch falls through to a
+    // primitive struct comparison for any nested-iterator type
+    // whose declaration site is inside a class template body.
+    if (!class_d
+        && probe->kind == NodeKind::NameRef
+        && probe->resolved_decl
+        && probe->resolved_decl->kind == DeclKind::Type) {
+        class_d = probe->resolved_decl;
     }
     if (!class_d) return nullptr;
     if (!class_d->introduced_scope) return nullptr;

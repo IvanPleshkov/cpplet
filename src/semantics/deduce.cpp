@@ -1348,13 +1348,23 @@ bool deduce_template_args(const Node& template_decl,
     if (!wrapped_p) return false;
     const Node& wrapped = *wrapped_p;
     if (params.kind != NodeKind::TemplateParamList) return false;
-    if (wrapped.kind != NodeKind::FuncDef
-        && wrapped.kind != NodeKind::FuncDecl) {
+    // FuncDef / FuncDecl: ParamList lives at children[2] (after the
+    // return type and the name). CtorDef / CtorDecl: ParamList lives
+    // at children[1] (after the name; no return type slot). CB-72 —
+    // member-template ctor deduction goes through here too.
+    std::size_t pl_idx = SIZE_MAX;
+    if (wrapped.kind == NodeKind::FuncDef
+        || wrapped.kind == NodeKind::FuncDecl) {
+        if (wrapped.children.size() >= 3) pl_idx = 2;
+    } else if (wrapped.kind == NodeKind::CtorDef
+               || wrapped.kind == NodeKind::CtorDecl) {
+        if (wrapped.children.size() >= 2) pl_idx = 1;
+    } else {
         // Class templates can't be deduced from a call.
         return false;
     }
-    if (wrapped.children.size() < 3) return false;
-    const Node& param_list = *wrapped.children[2];
+    if (pl_idx == SIZE_MAX) return false;
+    const Node& param_list = *wrapped.children[pl_idx];
     if (param_list.kind != NodeKind::ParamList) return false;
 
     std::vector<const Node*> param_decls;

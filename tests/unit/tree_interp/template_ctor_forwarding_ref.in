@@ -1,0 +1,59 @@
+// CB-72 regression — class template with a templated U&& ctor
+// that binds a pointer via `__builtin_addressof(static_cast<T&>(u))`.
+// Pre-fix the templated ctor never instantiated when called from
+// within another function template body (`return refwrap<T>(t)`):
+//   1. `instantiate_on_demand` returned null for the inner
+//      CtorDef-wrapped template because `synth_template_id` /
+//      `register_template_decl` only knew about FuncDef/FuncDecl
+//      shapes, not CtorDef/CtorDecl.
+//   2. `mark_dependent_names` likewise skipped CtorDef in
+//      `register_template_decl`, so the inner U-param uses were
+//      never marked dependent and the substituted ctor body
+//      ended up with a `Reference(?)` param type.
+//   3. The CallExpr lowering path (used for `refwrap<T>(t)` as
+//      a function-return temporary, not a VarDecl) had no
+//      member-template-ctor fallback.
+//
+// Fix: extend the deduction / instantiation / dependency-marking
+// passes to handle CtorDef/CtorDecl, and add a fallback in
+// `lower_binary_op`'s sibling code path on the CallExpr ctor-call
+// branch that calls `try_instantiate_ctor_template` when
+// `pick_constructor` returns null on a single-arg call. Also
+// teach `try_instantiate_ctor_template` to peel a
+// `DeclModifierList` wrapper so `constexpr`-prefixed templated
+// ctors (the canonical `reference_wrapper(U&& u)` shape) are
+// discoverable.
+
+template<class T>
+struct refwrap {
+    T* ptr_;
+    template<class U>
+    constexpr refwrap(U&& u) noexcept
+        : ptr_(__builtin_addressof(static_cast<T&>(u))) {}
+};
+
+template<class T>
+constexpr refwrap<T> mkref(T& t) noexcept {
+    return refwrap<T>(t);
+}
+
+int main() {
+    int x = 42;
+
+    // Direct construction — VarDecl path.
+    refwrap<int> r1(x);
+    if (r1.ptr_ == nullptr) return 1;
+    if (*r1.ptr_ != 42) return 2;
+
+    // Construction through a function template — CallExpr-as-temporary
+    // path. Without the per-CallExpr `try_instantiate_ctor_template`
+    // fallback `r2.ptr_` ends up null because the ctor template
+    // is never instantiated for the outer `mkref<int>` body.
+    auto r2 = mkref(x);
+    if (r2.ptr_ == nullptr) return 3;
+    if (*r2.ptr_ != 42) return 4;
+
+    x = 99;
+    if (*r2.ptr_ != 99) return 5;
+    return 0;
+}

@@ -1235,6 +1235,21 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         case NodeKind::FuncDecl:
             if (inner_decl.children.size() >= 2) nm = name_of(*inner_decl.children[1], st);
             break;
+        case NodeKind::CtorDef:
+        case NodeKind::CtorDecl:
+            // Member-template ctor: `template<class U> Cls(U&&)`.
+            // Name slot is children[0] (the class name). Without
+            // this case, the inner template's TemplateParams scope
+            // never gets spliced as the ctor's function-scope
+            // parent, so a NameRef U inside the param-type or
+            // body can't be looked up via the scope chain and
+            // mark_dependent_names doesn't tag the use as
+            // dependent. That breaks downstream substitution
+            // during on-demand ctor-template instantiation (the
+            // substituted U stays as a literal NameRef "U"
+            // instead of the deduced type). CB-72.
+            if (!inner_decl.children.empty()) nm = name_of(*inner_decl.children[0], st);
+            break;
         case NodeKind::ConceptDecl:
             if (!inner_decl.children.empty()) nm = name_of(*inner_decl.children[0], st);
             break;

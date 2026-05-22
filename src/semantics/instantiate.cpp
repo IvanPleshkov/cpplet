@@ -525,6 +525,15 @@ NodePtr synth_template_id(const Node& template_decl,
             && wrapped.children[0]->kind == NodeKind::NameRef) {
             tmpl_name_node = wrapped.children[0].get();
         }
+    } else if (wrapped.kind == NodeKind::CtorDef
+               || wrapped.kind == NodeKind::CtorDecl) {
+        // Ctor template: name slot is children[0] (the class name).
+        // CB-72 — member-template-ctor instantiation via
+        // `instantiate_on_demand`.
+        if (!wrapped.children.empty()
+            && wrapped.children[0]->kind == NodeKind::NameRef) {
+            tmpl_name_node = wrapped.children[0].get();
+        }
     }
     if (!tmpl_name_node) return nullptr;
 
@@ -1634,6 +1643,11 @@ Instance* materialize_one(const Node& template_decl,
         rewrite_name(1);
     } else if (wk == NodeKind::ClassDecl) {
         rewrite_name(0);
+    } else if (wk == NodeKind::CtorDef || wk == NodeKind::CtorDecl) {
+        // Ctor template: name slot at children[0] is the class
+        // name. Leave it intact — `register_ctor_or_dtor` adds the
+        // Decl under the class's bare name, and we recover the
+        // matching Decl by ast_node identity below. CB-72.
     }
 
     register_declaration(st, *inst->tree, outer);
@@ -1643,6 +1657,28 @@ Instance* materialize_one(const Node& template_decl,
     // the last entry is the one we just added. Look up under the
     // registered name (bare for outer-class-inst, full canonical
     // otherwise).
+    // For ctor templates, the substituted CtorDef registers under
+    // the class's bare name (e.g. "refwrap"), not under the
+    // canonical instance name. Locate by ast_node match within the
+    // class scope's bucket for the class name. CB-72.
+    if (!inst->decl
+        && (wk == NodeKind::CtorDef || wk == NodeKind::CtorDecl)
+        && !inst->tree->children.empty()
+        && inst->tree->children[0]
+        && inst->tree->children[0]->kind == NodeKind::NameRef) {
+        const std::string_view ctor_name = inst->tree->children[0]->text;
+        if (const auto* hit = outer->find_direct(ctor_name)) {
+            for (Declaration* d : *hit) {
+                if (d && d->ast_node == inst->tree.get()) {
+                    inst->decl = d;
+                    d->is_specialization = true;
+                    d->specialization_of =
+                        st.primary_for_template_decl(&template_decl);
+                    break;
+                }
+            }
+        }
+    }
     if (const auto* hit = outer->find_direct(name_for_decl);
             hit && !hit->empty()) {
         inst->decl = hit->back();

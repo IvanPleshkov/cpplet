@@ -3880,6 +3880,10 @@ Test pinned:
 
 ## CB-72 — Templated forwarding-ref ctor `__builtin_addressof(static_cast<T&>(u))` yields null
 
+**Status: ✅ landed (with caveat on `const T` instances).**
+Five converging fixes across the deduction / instantiation /
+dependency-marking / scope / IR layers.
+
 ```cpp
 template<class T>
 struct refwrap {
@@ -3890,7 +3894,7 @@ struct refwrap {
 int main() {
     int x = 42;
     refwrap<int> r(x);
-    return r.ptr_ == nullptr ? 1 : 0;   // ❌ returns 1
+    return r.ptr_ == nullptr ? 1 : 0;   // now returns 0
 }
 ```
 
@@ -3901,13 +3905,64 @@ shape — that one was a parser bug. This is a different ctor shape:
 - param type is a **forwarding ref** (`U&&`), not a plain `T&`
 - init expression chains **`__builtin_addressof(static_cast<T&>(u))`**
 
-Direct `B(Box& x) : container(&x)` works; this nested-init from a
-template U&& parameter leaves `ptr_` null. Likely the static_cast
-into `T&` doesn't reach the `__builtin_addressof` lowering when
-the binding is from a templated forwarding-ref slot.
+Five-part fix:
 
-Blocks: `std::reference_wrapper`, `std::ref`, `std::cref` —
-canonical libstdc++/libc++ refwrap impl matches this exact shape.
+1. [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp):
+   `deduce_template_args` extended to recognise CtorDef / CtorDecl
+   wrapped declarations (ParamList lives at children[1] rather
+   than children[2]).
+
+2. [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp):
+   `synth_template_id` and `materialize_one` extended to handle
+   CtorDef / CtorDecl name slots (children[0] rather than [1]).
+   Ctors are registered under the class's bare name in the parent
+   scope, so a by-`ast_node` lookup pins the instance Declaration
+   after registration.
+
+3. [`src/semantics/scope_builder.cpp`](../../src/semantics/scope_builder.cpp):
+   `register_template_decl`'s switch now matches CtorDef /
+   CtorDecl so the TemplateParams scope gets spliced as the
+   ctor's function-scope parent. Without this, the inner
+   `U`-param uses never get `is_dependent` set and the
+   substituted ctor body ends up with a `Reference(?)` param
+   type.
+
+4. [`src/ir/lower.cpp`](../../src/ir/lower.cpp): new
+   `try_instantiate_ctor_template` helper walks the class body
+   for TemplateDecl-wrapped CtorDef, runs deduction +
+   `instantiate_on_demand`, and routes the result through
+   `collect_one_constructor` so the instance lands in
+   `fn_ast_to_ir_`. Called as a fallback in both
+   `build_class_ctor_call_block` (VarDecl path) and the CallExpr-
+   as-temporary ctor path (the inner `return refwrap<T>(t)` shape
+   for `std::ref` / `std::cref` helpers — gated to single-arg
+   calls to avoid mis-routing span's `(It, size_type)` /
+   `(It, End)` overloads). Also peels a `DeclModifierList`
+   wrapper around the ctor so `constexpr refwrap(U&& u)` is
+   discoverable.
+
+5. [`src/ir/lower.cpp`](../../src/ir/lower.cpp):
+   `lower_unary_op` for `AddrOf` detects a Reference-typed
+   operand (the result of `bind_ref` wrapping
+   `static_cast<T&>(u)`) and re-types the existing AddrOf as
+   `Pointer<pointee>` instead of double-wrapping. Without this
+   `__builtin_addressof(static_cast<T&>(u))` produced a
+   `Pointer<Pointer<int>>` payload that miscompiles to null.
+
+Tests pinned:
+- [`tests/unit/tree_interp/template_ctor_forwarding_ref.in`](../../tests/unit/tree_interp/template_ctor_forwarding_ref.in)
+  — direct construction (`refwrap<int> r(x)`) and construction
+  through a function template (`mkref<int>(x)`).
+
+**Caveat: `refwrap<const T>` instances still leave the ctor
+unbound.** `lower_type` on `TemplateId(refwrap,
+[QualifiedType(const, T)])` returns null, so the CallExpr ctor
+path bypasses the fallback entirely — the class instance exists
+in the IR but no ctor method is materialised. Blocks the
+`std::cref` overload that produces `reference_wrapper<const T>`.
+[`tests/std/functional/ref_cref.skip`](../../tests/std/functional/ref_cref.skip)
+stays present until the `const`-in-class-template-arg
+`lower_type` gap closes.
 
 ## CB-73 — `operator=` overload with template-dependent param type doesn't resolve
 
@@ -4104,17 +4159,29 @@ missed. The fallback is gated on the template-chain shape so
 plain LHSes (`d.x = v` on a diamond-ambiguous member) don't
 double-lower and emit duplicate diagnostics.
 
-Test pinned:
-[`tests/unit/tree_interp/output_iterator_deref_assign.in`](../../tests/unit/tree_interp/output_iterator_deref_assign.in)
-— exercises the template `sink<C>::operator*` returning `*this`
-then `= v` binding to the wrapper's `operator=`, including the
-secondary call `*s = twenty` that the original
-`std::back_inserter` use pattern depends on.
+Tests pinned:
+- [`tests/unit/tree_interp/output_iterator_deref_assign.in`](../../tests/unit/tree_interp/output_iterator_deref_assign.in)
+  — exercises the template `sink<C>::operator*` returning `*this`
+  then `= v` binding to the wrapper's `operator=`, including the
+  secondary call `*s = twenty` that the original
+  `std::back_inserter` use pattern depends on.
+- [`tests/unit/tree_interp/output_iterator_template_body.in`](../../tests/unit/tree_interp/output_iterator_template_body.in)
+  — same `*it = v` shape but with the Assign inside a substituted
+  function template body (the `std::copy` use shape). Surfaced
+  as a follow-on because the resolved-decl branch of
+  `lower_binary_op` ALSO needed the speculative-LHS fallback —
+  the resolver pinned `operator=` on the primary template (whose
+  `ast_node` isn't in `fn_ast_to_ir_`) and the `else if (Class)`
+  recovery probe re-fell through `infer_type` / `lower_type` and
+  again hit the bare primary `NameRef`.
 
 Unblocks: `std::back_inserter` / `std::front_inserter` /
-`std::insert_iterator` end-to-end use through `*it = v`. The
-matching `std::copy(src, src+n, std::back_inserter(v))` shape
-now propagates each element through the inserter's `operator=`.
+`std::insert_iterator` end-to-end use through `*it = v`,
+including `std::copy(src, src+n, std::back_inserter(v))` which
+exercises the inserter's `operator=` from inside the substituted
+copy-template body.
+`tests/std/iterator/back_inserter.in` (skip file removed) now
+passes end-to-end.
 
 ## CB-77 — Built-in `<=>` for primitive operands
 
@@ -4255,6 +4322,9 @@ the deeper half of CB-48.
 
 ## CB-81 — Field compare inside `operator==` returns wrong result
 
+**Status: ✅ landed.**
+[`src/semantics/overload.cpp`](../../src/semantics/overload.cpp)
+
 ```cpp
 template<class T>
 struct outer {
@@ -4280,21 +4350,56 @@ int main() {
     outer<int> l; l.push(5);
     auto b = l.begin();      // b.n == head node (non-null)
     auto e = l.end();        // e.n == nullptr
-    return (b == e) ? 1 : 0;  // ❌ returns 1
+    return (b == e) ? 1 : 0;  // now returns 0
 }
 ```
 
-The same body in a **named** member function (`bool eq(const iter& o)
-const { return n == o.n; }`) returns the right answer. Inside
-`operator==`, the body sees `n == o.n` (and `n != o.n`, and even
-`if (n != o.n) return false;`) as if both sides were equal regardless
-of actual pointer values. Probably the `this` slot / `o` slot is
-being snapshot incorrectly when the operator== dispatch path
-sets up the call.
+Root cause: the picker in `try_member_operator` couldn't
+canonicalise the receiver's instance-class spelling when the
+LHS was a `QualifiedName` whose head is a `TemplateId`
+(`outer<int>::iter`). Ordinary path lookup of `operator==`
+landed on the primary's member set whose param signature uses
+the dependent injected class name; `pick_best` couldn't rank
+it against the concrete RHS receiver and bailed without
+pinning a target. The downstream IR fell through to a synth
+`Assign`/comparison shape that snapshotted the wrong `n`
+slot, surfacing as "`n == o.n` returns true even when the
+two pointers visibly differ".
 
-Blocks: `forward_list::iterator::operator==`, and likely the iterator
-contract of any other linked container (`list`, `map::iterator`).
-Same shape via named methods works — but range-for and STL
-algorithms use `it != end()` directly.
+Two converging fixes in
+[`src/semantics/overload.cpp`](../../src/semantics/overload.cpp):
+
+1. `try_member_operator` now canonicalises a
+   `QualifiedName(TemplateId head, ::, name)` receiver into
+   the head's canonical-instance form before path lookup, so
+   ordinary member lookup hits the instance's substituted
+   `operator==` directly. Restricted to QualifiedName-with-
+   TemplateId-head — plain `TemplateId` receivers stay on the
+   primary-name path to preserve `vector<int>` /
+   `bitset<N>`-style member-set overload tie-breaks.
+
+2. `conversion_rank`'s "different spellings, same type"
+   fallback was tightened: the injected-class-name NameRef
+   fallback only fires when the *other* side resolved via the
+   TemplateId-aware `resolve_qname_member` path. Without this
+   gate the reflection-side `info` (in `std::meta`) resolved
+   via the NameRef fallback too, ranking `info` ≈ another
+   instance class and routing comparison through the wrong
+   overload (`reflect_object(g)` is a prvalue, surfacing
+   downstream as "expression is not an lvalue" in the IR
+   when AddrOf was applied to an IntConst).
+
+Test pinned:
+[`tests/unit/tree_interp/nested_iter_pointer_field_equality.in`](../../tests/unit/tree_interp/nested_iter_pointer_field_equality.in)
+— class-template-wrapped nested iterator's pointer-field
+`operator==` correctly distinguishes null vs non-null in
+both directions.
+
+`tests/std/forward_list/basic.skip` stays present: with CB-81
+fixed the forward_list test still trips on a separate
+template-default-arg lower bug (`class A = alloc<T>` default
+breaks `iterator(head_)` ctor binding at the `begin()`
+return site — the iter's `n` pointer ends up null even
+though `head_` is non-null).
 
 

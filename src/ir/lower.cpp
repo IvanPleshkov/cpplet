@@ -8,6 +8,7 @@
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/resolver.h"
 #include "semantics/scope.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
@@ -1831,7 +1832,18 @@ private:
     // =========================================================================
 
     void lower_bodies() {
-        for (const auto& job : pending_bodies_) {
+        // Index-based iteration so on-demand member-template
+        // instantiations triggered during body lowering (CB-72 —
+        // ctor-template fallback in `build_class_ctor_call_block`)
+        // can push new jobs onto the queue without invalidating
+        // the iterator.
+        for (std::size_t job_idx = 0;
+             job_idx < pending_bodies_.size();
+             ++job_idx) {
+            // Copy by value — `pending_bodies_` may grow during this
+            // loop (e.g. CB-72's on-demand ctor-template
+            // instantiation), invalidating a reference.
+            const BodyJob job = pending_bodies_[job_idx];
             current_fn_ = job.fn;
             current_class_ = job.owning;
             // The first synthetic param is `this` when owning_class is set
@@ -5417,6 +5429,144 @@ private:
         return block;
     }
 
+    // Member-template ctor instantiation fallback. Walks the class
+    // body for `template<class U…> Cls(…params…)` ctors, deduces the
+    // template args from the call's arg expressions, and triggers
+    // `instantiate_on_demand`. Returns the resulting concrete ctor
+    // Function on success, nullptr when no match. CB-72.
+    Function* try_instantiate_ctor_template(Class* cls,
+                                              const Node& args_holder,
+                                              const Node& loc_src) {
+        if (!cls || !cls->ast_back) return nullptr;
+        const Node& cd = *cls->ast_back;
+        const Node* class_body = nullptr;
+        for (const auto& c : cd.children) {
+            if (c && c->kind == NodeKind::ClassBody) {
+                class_body = c.get(); break;
+            }
+        }
+        if (!class_body) return nullptr;
+        // Synthesise an ArgList from args_holder's children — the
+        // deduction API wants an ArgList-shaped Node.
+        Node synth_args;
+        synth_args.kind = NodeKind::ArgList;
+        synth_args.start_loc = loc_src.start_loc;
+        synth_args.end_loc = loc_src.end_loc;
+        // Borrow the child nodes by shallow-copying their pointers
+        // back through the holder. The ArgList here is only read by
+        // deduction; we need ParamDecl-position type inference to
+        // see each arg, which uses `infer_type(*c)`. Source AST
+        // nodes are stable, so a borrowed deep_copy is fine.
+        for (const auto& c : args_holder.children) {
+            if (c) synth_args.children.push_back(deep_copy(*c));
+        }
+        // Locate the outer class Declaration via the class scope's
+        // `owning_decl` — this is what `instantiate_on_demand`'s
+        // outer_class_inst parameter wants so the substituted ctor
+        // body sees the class-template's substituted params.
+        const Declaration* outer_inst = nullptr;
+        if (Scope* class_scope = st_.scope_for(cls->ast_back)) {
+            outer_inst = class_scope->owning_decl;
+        }
+        Scope* enclosing_scope = current_scope_
+            ? current_scope_ : &st_.root();
+        for (const auto& member : class_body->children) {
+            if (!member || member->kind != NodeKind::TemplateDecl) continue;
+            // The wrapped ctor may sit one layer deeper inside a
+            // `DeclModifierList` when the ctor carries modifiers
+            // (`constexpr Cls(...)` / `explicit Cls(...)`): the
+            // parser splices the modifier list above the CtorDef.
+            // Peel it so the same lookup works for the
+            // `reference_wrapper` shape (CB-72). Restricted to
+            // single-user-param ctors (matched against the call
+            // arg count) — when multiple template ctors share the
+            // same arity (`span<T>(It, size_type)` vs
+            // `span<T>(It, End)`), our picker iterates in body
+            // order and returns the first that deduces, which can
+            // land on the wrong overload because we don't score
+            // type compatibility for non-deduced (concrete)
+            // params. The CB-72 shape is always 1-arg, so the
+            // gate is sufficient.
+            const Node* wrapped = nullptr;
+            const std::size_t call_arity = synth_args.children.size();
+            auto inner_arity = [](const Node* ctor) -> std::size_t {
+                if (!ctor || ctor->children.size() < 2) return 0;
+                const Node* pl = ctor->children[1].get();
+                if (!pl || pl->kind != NodeKind::ParamList) return 0;
+                std::size_t n = 0;
+                for (const auto& c : pl->children) {
+                    if (c && c->kind == NodeKind::ParamDecl) ++n;
+                }
+                return n;
+            };
+            for (const auto& tc : member->children) {
+                if (!tc) continue;
+                if (tc->kind == NodeKind::CtorDef
+                    || tc->kind == NodeKind::CtorDecl) {
+                    wrapped = tc.get(); break;
+                }
+                if (tc->kind == NodeKind::DeclModifierList) {
+                    for (const auto& mc : tc->children) {
+                        if (mc && (mc->kind == NodeKind::CtorDef
+                                    || mc->kind == NodeKind::CtorDecl)) {
+                            if (call_arity == 1
+                                && inner_arity(mc.get()) == 1) {
+                                wrapped = mc.get();
+                            }
+                            break;
+                        }
+                    }
+                    if (wrapped) break;
+                }
+            }
+            if (!wrapped) continue;
+            // Make sure NameRef uses of the inner ctor template's
+            // params inside the wrapped body carry `is_dependent`
+            // — the global mark_dependent_names pass that ran
+            // earlier in the pipeline doesn't reliably mark inner-
+            // template uses for class-member ctor templates.
+            // Without this, `substitute` skips the U→deduced
+            // replacement and the IR ends up with a Reference(?)
+            // parameter type. CB-72.
+            mark_dependent_names(st_, const_cast<Node&>(*member));
+            SubstitutionMap mapping;
+            SubstitutionPackMap pack_mapping;
+            std::vector<NodePtr> owned_storage;
+            if (!deduce_template_args(*member, synth_args, st_,
+                                       enclosing_scope, mapping,
+                                       pack_mapping, owned_storage)) {
+                continue;
+            }
+            Declaration* inst_decl = outer_inst
+                ? instantiate_on_demand(*member, mapping, pack_mapping,
+                                         outer_inst, st_, reg_, diag_)
+                : instantiate_on_demand(*member, mapping, pack_mapping,
+                                         st_, reg_, diag_);
+            if (!inst_decl || !inst_decl->ast_node) continue;
+            // The instance Function may not yet be in `fn_ast_to_ir_`
+            // because the IR-collection pass ran before this on-
+            // demand instantiation. Register it now as a method of
+            // `cls`.
+            auto it = fn_ast_to_ir_.find(inst_decl->ast_node);
+            if (it == fn_ast_to_ir_.end()) {
+                const Node& inst_ast = *inst_decl->ast_node;
+                if (inst_ast.kind == NodeKind::CtorDef
+                    || inst_ast.kind == NodeKind::CtorDecl) {
+                    collect_one_constructor(inst_ast, cls, {});
+                } else {
+                    collect_one_function(inst_ast, cls, {});
+                }
+                it = fn_ast_to_ir_.find(inst_decl->ast_node);
+            }
+            if (it != fn_ast_to_ir_.end() && it->second
+                && it->second->is_constructor
+                && it->second->owning_class == cls) {
+                return it->second;
+            }
+        }
+        return nullptr;
+    }
+
     IrNodePtr build_class_ctor_call_block(const Node& var_decl_ast,
                                            Variable* v_ptr,
                                            const Node& args_holder) {
@@ -5446,6 +5596,18 @@ private:
         // copy ctor (the only one whose first param matches `H`)
         // rather than bailing on "two same-arity matches".
         Function* ctor = pick_constructor(cls, arg_types);
+        // Member-template ctor fallback: when no concrete ctor
+        // matches, walk the class's AST for `template<…> Cls(…)`
+        // ctors, deduce template args from the arg expressions,
+        // and instantiate via `instantiate_on_demand`. The
+        // resulting concrete ctor lands in `fn_ast_to_ir_` after
+        // the IR collection step that runs over the freshly-
+        // materialised instance tree. CB-72 — `reference_wrapper`
+        // shape `template<class U> refwrap(U&& u)`.
+        if (!ctor && cls->ast_back) {
+            ctor = try_instantiate_ctor_template(
+                cls, args_holder, var_decl_ast);
+        }
         if (!ctor) return nullptr;
         auto block = make_node(IrKind::Block, var_decl_ast);
         // 1) Bare default-init VarDecl.
@@ -7836,6 +7998,42 @@ private:
                         }
                     }
                 }
+                // CB-76 follow-on: infer_type can return null for an
+                // LHS that's a member-operator chain whose own
+                // resolved_decl hasn't been pinned (`*it` where the
+                // UnaryOp's operator* dispatch happens at lower time
+                // via the `find_method` fallback). Restricted to
+                // UnaryOp / CallExpr shapes — these are
+                // operator-resolution chains whose return type IS a
+                // class reference; primitive field access via
+                // MemberAccess (`d.x` on a diamond-ambiguous member)
+                // would also pass `recv_t == null` but lowering the
+                // LHS twice prints the field-access diagnostic
+                // twice. Lower the LHS speculatively and peel its
+                // IR type's Reference / Pointer to recover the
+                // class.
+                if (!recv_cls) {
+                    const Node& lhs_ast = *n.children[0];
+                    const bool chain_shape =
+                        lhs_ast.kind == NodeKind::UnaryOp
+                        || lhs_ast.kind == NodeKind::CallExpr;
+                    if (chain_shape) {
+                        IrNodePtr probe_lhs = lower_expr(lhs_ast);
+                        if (probe_lhs && probe_lhs->type) {
+                            TypePtr lhs_t = probe_lhs->type;
+                            while (lhs_t
+                                   && (lhs_t->kind == TypeKind::Reference
+                                        || lhs_t->kind == TypeKind::Pointer)) {
+                                lhs_t = lhs_t->pointee;
+                            }
+                            if (lhs_t
+                                && lhs_t->kind == TypeKind::Struct
+                                && lhs_t->class_def) {
+                                recv_cls = lhs_t->class_def;
+                            }
+                        }
+                    }
+                }
                 if (recv_cls) {
                     bool ambig = false;
                     target = find_method(recv_cls, op_name, ambig,
@@ -7906,6 +8104,7 @@ private:
                 // instance class. CB-40.
                 NodePtr recv_t = infer_type(*n.children[0], st_,
                                               current_scope_);
+                Class* recv_cls = nullptr;
                 if (recv_t) {
                     const Node* probe = recv_t.get();
                     while (probe
@@ -7919,10 +8118,48 @@ private:
                     }
                     if (probe) {
                         TypePtr recv_irt = lower_type(*probe);
-                        Class* recv_cls = (recv_irt
+                        recv_cls = (recv_irt
                             && recv_irt->kind == TypeKind::Struct)
                                 ? recv_irt->class_def : nullptr;
-                        if (recv_cls) {
+                    }
+                }
+                // CB-76 follow-on: `infer_type` may return a
+                // ReferenceType wrapping a bare NameRef for the
+                // primary template (e.g.
+                // `back_insert_iterator&` from the primary
+                // `operator*()` return spelling), which
+                // `lower_type` cannot resolve to a concrete IR
+                // Class — the primary doesn't have one. Recover by
+                // speculatively lowering the LHS as IR (the
+                // operator-call chain produces a Reference whose
+                // pointee IS the concrete instance class). Same
+                // shape gate as the `!n.resolved_decl` fallback —
+                // UnaryOp / CallExpr only, so plain `x = y` or
+                // `arr[i] = y` paths don't lower the LHS twice.
+                if (!recv_cls) {
+                    const Node& lhs_ast = *n.children[0];
+                    const bool chain_shape =
+                        lhs_ast.kind == NodeKind::UnaryOp
+                        || lhs_ast.kind == NodeKind::CallExpr;
+                    if (chain_shape) {
+                        IrNodePtr probe_lhs = lower_expr(lhs_ast);
+                        if (probe_lhs && probe_lhs->type) {
+                            TypePtr lhs_t = probe_lhs->type;
+                            while (lhs_t
+                                   && (lhs_t->kind == TypeKind::Reference
+                                        || lhs_t->kind == TypeKind::Pointer)) {
+                                lhs_t = lhs_t->pointee;
+                            }
+                            if (lhs_t
+                                && lhs_t->kind == TypeKind::Struct
+                                && lhs_t->class_def) {
+                                recv_cls = lhs_t->class_def;
+                            }
+                        }
+                    }
+                }
+                {
+                    if (recv_cls) {
                             std::string_view m_name =
                                 n.resolved_decl->name;
                             bool ambig = false;
@@ -8009,7 +8246,6 @@ private:
                             }
                         }
                     }
-                }
             }
         }
         if (target) {
@@ -8474,6 +8710,27 @@ private:
         // FuncAddr IS the pointer — no real address-of needed.
         if (op == UnOp::AddrOf && operand && operand->kind == IrKind::FuncAddr) {
             return operand;
+        }
+        // `&` applied to a Reference-typed value: a reference value
+        // already carries a pointer to its referent (bind_ref's
+        // AddrOf shape with `type == Reference`). The address-of
+        // operator's semantics are "take address of the referent",
+        // which is exactly what the reference value holds — no
+        // double-AddrOf needed. Without this, `&static_cast<T&>(x)`
+        // would produce `& & x` (double indirection). CB-72 —
+        // `__builtin_addressof(static_cast<T&>(u))`.
+        if (op == UnOp::AddrOf && operand && operand->type
+            && operand->type->kind == TypeKind::Reference
+            && operand->type->pointee) {
+            // Re-type the inner AddrOf from Reference(T) to
+            // Pointer(T) so consumers (Assign / FieldAccess) read
+            // the right type slot.
+            if (operand->kind == IrKind::UnaryOp
+                && operand->un_op == UnOp::AddrOf) {
+                operand->type = module_->types.pointer_to(
+                    operand->type->pointee);
+                return operand;
+            }
         }
         if (!needs_lvalue) operand = to_rvalue(std::move(operand));
         if (operand) {
@@ -9400,6 +9657,25 @@ private:
                             if (args_ok) {
                                 Function* ctor = pick_constructor(
                                     cls_type->class_def, arg_types);
+                                // Member-template ctor fallback —
+                                // same shape as
+                                // `build_class_ctor_call_block`'s
+                                // VarDecl path. CB-72 surfaces here
+                                // when the template-ctor call lands
+                                // on a temporary
+                                // (`return refwrap<T>(t);` inside
+                                // `std::ref`), not on a VarDecl.
+                                // Gated to single-arg shape: span /
+                                // pair / tuple have multiple viable
+                                // 2+ arg template ctors and the
+                                // first-deduction-wins picker would
+                                // route through the wrong one,
+                                // breaking aggregate-init paths
+                                // that already worked.
+                                if (!ctor && arg_irs.size() == 1) {
+                                    ctor = try_instantiate_ctor_template(
+                                        cls_type->class_def, args, n);
+                                }
                                 // Only route through the ctor-call path
                                 // when the picked ctor has a user-
                                 // written body in the source — pure

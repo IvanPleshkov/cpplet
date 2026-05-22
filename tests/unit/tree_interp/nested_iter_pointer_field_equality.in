@@ -1,0 +1,51 @@
+// CB-81 regression — `operator==` on a nested struct in a class
+// template, comparing a single pointer field. Pre-fix the picker
+// in `try_member_operator` couldn't canonicalise the receiver's
+// instance-class spelling when the LHS was a QualifiedName whose
+// head is a TemplateId (`outer<int>::iter`), so lookup of
+// `operator==` on the instance failed and the resolver fell back
+// to a synth `Assign` that miscompared the pointer field.
+//
+// Fix: extend `try_member_operator`'s canonicalisation pass to
+// rewrite a `QualifiedName(TemplateId head, ::, name)` receiver
+// into its canonical-instance form so ordinary member lookup
+// hits the instance's `operator==`. Also tightens the
+// `conversion_rank` "different spellings, same type" fallback
+// so the injected-class-name NameRef path only fires when the
+// other side resolved via `resolve_qname_member` (which would
+// otherwise pick up `std::meta::info`-vs-reflection cases and
+// route the wrong overload).
+
+template<class T>
+struct outer {
+    struct node { T value; node* next; };
+    node* head_;
+    struct iter {
+        node* n;
+        iter() : n(nullptr) {}
+        iter(node* p) : n(p) {}
+        bool operator==(const iter& o) const { return n == o.n; }
+    };
+    outer() : head_(nullptr) {}
+    iter begin() { return iter(head_); }
+    iter end()   { return iter(nullptr); }
+    void push(node* p) { p->next = head_; head_ = p; }
+};
+
+int main() {
+    outer<int> l;
+    auto b0 = l.begin();
+    auto e = l.end();
+    // Both null — should compare equal.
+    if (!(b0 == e)) return 1;
+
+    outer<int>::node nd; nd.value = 7; nd.next = nullptr;
+    l.push(&nd);
+    auto b1 = l.begin();
+    // Non-null vs null — must NOT compare equal. Pre-fix this
+    // returned true because the field-pointer comparison was
+    // routed through a primitive `Assign`-shaped path.
+    if (b1 == e) return 2;
+    if (b1.n != &nd) return 3;
+    return 0;
+}

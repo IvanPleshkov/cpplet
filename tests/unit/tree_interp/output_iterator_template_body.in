@@ -1,0 +1,91 @@
+// CB-76 follow-on regression — output-iterator `*it = v` dispatch
+// when the assignment lives inside an *instance* of a template
+// function body (not at top-level user code). Pre-fix the
+// receiver-class probe in `lower_binary_op`'s resolved-decl
+// branch went through `infer_type` + `lower_type`, which returns
+// the primary template's return-type spelling (a bare
+// `NameRef back_insert_iterator`) for `*d_first` inside the
+// substituted `copy<int*, back_insert_iterator<...>>` body. The
+// primary has no concrete IR Class so the probe fails, and the
+// Assign falls through to a primitive struct-assign that
+// overwrites the iterator's payload instead of routing through
+// its `operator=`.
+//
+// Fix: when the resolved-decl branch can't resolve the receiver
+// class via `infer_type` / `lower_type`, speculatively lower the
+// LHS as IR and peel its IR `type`'s Reference / Pointer to
+// recover the receiver class (the operator chain's IR carries
+// the concrete instance class through its return type). Same
+// shape gate as the existing `!resolved_decl` fallback —
+// `UnaryOp` / `CallExpr` only — so plain member-access LHSes
+// don't double-lower and emit duplicate diagnostics.
+
+struct sink_holder {
+    int slot0;
+    int slot1;
+    int slot2;
+    int slot3;
+    int slot4;
+    int count;
+    sink_holder() : slot0(0), slot1(0), slot2(0), slot3(0), slot4(0), count(0) {}
+    void push_back(int v) {
+        if (count == 0) slot0 = v;
+        else if (count == 1) slot1 = v;
+        else if (count == 2) slot2 = v;
+        else if (count == 3) slot3 = v;
+        else if (count == 4) slot4 = v;
+        ++count;
+    }
+    int at(int i) const {
+        if (i == 0) return slot0;
+        if (i == 1) return slot1;
+        if (i == 2) return slot2;
+        if (i == 3) return slot3;
+        if (i == 4) return slot4;
+        return -1;
+    }
+};
+
+template<class C>
+struct sink_iter {
+    C* cont;
+    constexpr explicit sink_iter(C& c) : cont(&c) {}
+    constexpr sink_iter& operator=(const int& v) {
+        cont->push_back(v);
+        return *this;
+    }
+    constexpr sink_iter& operator*() { return *this; }
+    constexpr sink_iter& operator++() { return *this; }
+};
+
+template<class C>
+constexpr sink_iter<C> make_sink(C& c) {
+    return sink_iter<C>(c);
+}
+
+// Mimics the std::copy shape — *d_first = *first; lives inside
+// a template-function body whose iterator is the instance-class
+// receiver.
+template<class It, class OutIt>
+constexpr OutIt copy_into(It first, It last, OutIt d_first) {
+    while (first != last) {
+        *d_first = *first;
+        ++d_first;
+        ++first;
+    }
+    return d_first;
+}
+
+int main() {
+    sink_holder h;
+    int src[5] = {1, 2, 3, 4, 5};
+    copy_into(src, src + 5, make_sink(h));
+
+    if (h.count != 5) return 1;
+    if (h.at(0) != 1) return 2;
+    if (h.at(1) != 2) return 3;
+    if (h.at(2) != 3) return 4;
+    if (h.at(3) != 4) return 5;
+    if (h.at(4) != 5) return 6;
+    return 0;
+}
