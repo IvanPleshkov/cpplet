@@ -43,7 +43,9 @@ public:
         for (size_type i = 0; i < n; ++i) storage_[i] = value;
         size_ = n;
     }
-    template<class InputIt> constexpr inplace_vector(InputIt first, InputIt last) : size_(0) {
+    template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+    constexpr inplace_vector(InputIt first, InputIt last) : size_(0) {
         while (first != last) {
             storage_[size_] = *first;
             ++size_;
@@ -88,7 +90,9 @@ public:
         }
         return *this;
     }
-    template<class InputIt> constexpr void assign(InputIt first, InputIt last) {
+    template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+    constexpr void assign(InputIt first, InputIt last) {
         size_ = 0;
         while (first != last) {
             storage_[size_] = *first;
@@ -279,10 +283,10 @@ public:
     }
     constexpr void clear() noexcept { size_ = 0; }
 
-    constexpr bool __equals(const inplace_vector& other) const {
-        if (size_ != other.size_) return false;
-        for (size_type i = 0; i < size_; ++i) {
-            if (!(storage_[i] == other.storage_[i])) return false;
+    friend constexpr bool operator==(const inplace_vector& a, const inplace_vector& b) {
+        if (a.size_ != b.size_) return false;
+        for (size_type i = 0; i < a.size_; ++i) {
+            if (!(a.storage_[i] == b.storage_[i])) return false;
         }
         return true;
     }
@@ -292,11 +296,6 @@ private:
     T storage_[N];
     size_type size_;
 };
-
-template<class T, size_t N>
-constexpr bool operator==(const inplace_vector<T, N>& a, const inplace_vector<T, N>& b) {
-    return a.__equals(b);
-}
 
 // https://en.cppreference.com/w/cpp/container/inplace_vector/swap2
 template<class T, size_t N>

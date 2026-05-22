@@ -1,0 +1,27 @@
+// `<ratio>` SI prefix aliases: nano, micro, deci, deca, hecto, giga, tera.
+
+#include <ratio>
+
+int main() {
+    if (std::nano::num != 1) return 1;
+    if (std::nano::den != 1000000000) return 2;
+
+    if (std::micro::num != 1) return 3;
+    if (std::micro::den != 1000000) return 4;
+
+    if (std::deci::num != 1) return 5;
+    if (std::deci::den != 10) return 6;
+
+    if (std::deca::num != 10) return 7;
+    if (std::deca::den != 1) return 8;
+
+    if (std::hecto::num != 100) return 9;
+    if (std::hecto::den != 1) return 10;
+
+    if (std::giga::num != 1000000000) return 11;
+    if (std::giga::den != 1) return 12;
+
+    if (std::tera::num != 1000000000000LL) return 13;
+    if (std::tera::den != 1) return 14;
+    return 0;
+}

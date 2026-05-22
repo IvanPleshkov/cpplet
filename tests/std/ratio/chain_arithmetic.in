@@ -1,0 +1,32 @@
+// `<ratio>` chained arithmetic: ratio_add / ratio_multiply across
+// intermediate `::type` aliases.
+
+#include <ratio>
+
+int main() {
+    using A = std::ratio<1, 2>;
+    using B = std::ratio<1, 4>;
+    using C = std::ratio<1, 8>;
+
+    using S1 = std::ratio_add<A, B>::type;
+    if (S1::num != 3 || S1::den != 4) return 1;
+
+    using S2 = std::ratio_add<S1, C>::type;
+    if (S2::num != 7 || S2::den != 8) return 2;
+
+    using P = std::ratio_multiply<A, B>::type;
+    if (P::num != 1 || P::den != 8) return 3;
+
+    using P2 = std::ratio_multiply<P, A>::type;
+    if (P2::num != 1 || P2::den != 16) return 4;
+
+    using D = std::ratio_divide<A, B>::type;
+    if (D::num != 2 || D::den != 1) return 5;
+
+    using D2 = std::ratio_divide<D, C>::type;
+    if (D2::num != 16 || D2::den != 1) return 6;
+
+    using Sub = std::ratio_subtract<A, C>::type;
+    if (Sub::num != 3 || Sub::den != 8) return 7;
+    return 0;
+}

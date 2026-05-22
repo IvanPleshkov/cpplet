@@ -1,0 +1,1 @@
+CB-84 — `friend constexpr bool operator==` inside `inplace_vector` class template returns wrong result. Same body in a free templated operator== works. See plan/std/compiler-blockers.md#cb-84.

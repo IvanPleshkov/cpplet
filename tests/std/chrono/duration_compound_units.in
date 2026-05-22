@@ -1,0 +1,38 @@
+// `<chrono>` compound-assign on different units: milliseconds, microseconds.
+
+#include <chrono>
+
+int main() {
+    std::chrono::milliseconds m(100);
+    m += std::chrono::milliseconds(50);
+    if (m.count() != 150) return 1;
+
+    m -= std::chrono::milliseconds(25);
+    if (m.count() != 125) return 2;
+
+    long long x = 4;
+    m *= x;
+    if (m.count() != 500) return 3;
+
+    m /= x;
+    if (m.count() != 125) return 4;
+
+    // Microseconds.
+    std::chrono::microseconds u(1000);
+    u += std::chrono::microseconds(500);
+    if (u.count() != 1500) return 5;
+    u -= std::chrono::microseconds(300);
+    if (u.count() != 1200) return 6;
+
+    // Pre/post inc-dec on hours.
+    std::chrono::hours h(5);
+    ++h;
+    if (h.count() != 6) return 7;
+    h++;
+    if (h.count() != 7) return 8;
+    --h;
+    if (h.count() != 6) return 9;
+    h--;
+    if (h.count() != 5) return 10;
+    return 0;
+}

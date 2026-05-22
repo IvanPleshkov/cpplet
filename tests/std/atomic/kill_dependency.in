@@ -1,0 +1,15 @@
+// `<atomic>::kill_dependency<T>(y)` returns y unchanged.
+
+#include <atomic>
+
+int main() {
+    int x = std::kill_dependency(42);
+    if (x != 42) return 1;
+
+    long y = std::kill_dependency<long>(100L);
+    if (y != 100L) return 2;
+
+    int z = std::kill_dependency(-5);
+    if (z != -5) return 3;
+    return 0;
+}

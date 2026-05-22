@@ -1,0 +1,10 @@
+// `std::bad_expected_access<void>::what()` returns the canonical message.
+
+#include <expected>
+#include <cstring>
+
+int main() {
+    std::bad_expected_access<void> bea;
+    if (std::strcmp(bea.what(), "bad_expected_access") != 0) return 1;
+    return 0;
+}

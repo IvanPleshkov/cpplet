@@ -1,0 +1,34 @@
+// `std::numbers` log/sqrt constants — coverage for the rest of [numbers.constants].
+
+#include <numbers>
+
+int main() {
+    // log2(e) ≈ 1.44269...
+    if (std::numbers::log2e < 1.44) return 1;
+    if (std::numbers::log2e > 1.45) return 2;
+
+    // log10(e) ≈ 0.43429...
+    if (std::numbers::log10e < 0.43) return 3;
+    if (std::numbers::log10e > 0.44) return 4;
+
+    // ln(10) ≈ 2.30258...
+    if (std::numbers::ln10 < 2.30) return 5;
+    if (std::numbers::ln10 > 2.31) return 6;
+
+    // sqrt(3) ≈ 1.73205...
+    if (std::numbers::sqrt3 < 1.73) return 7;
+    if (std::numbers::sqrt3 > 1.74) return 8;
+
+    // 1/sqrt(3) ≈ 0.57735...
+    if (std::numbers::inv_sqrt3 < 0.57) return 9;
+    if (std::numbers::inv_sqrt3 > 0.58) return 10;
+
+    // 1/sqrt(pi) ≈ 0.56418...
+    if (std::numbers::inv_sqrtpi < 0.56) return 11;
+    if (std::numbers::inv_sqrtpi > 0.57) return 12;
+
+    // Euler-Mascheroni γ ≈ 0.57721...
+    if (std::numbers::egamma < 0.57) return 13;
+    if (std::numbers::egamma > 0.58) return 14;
+    return 0;
+}

@@ -1,0 +1,41 @@
+// `std::inplace_vector::resize` (grow/shrink) and `assign` overloads.
+
+#include <inplace_vector>
+
+int main() {
+    std::inplace_vector<int, 10> v;
+    v.push_back(7);
+    v.push_back(8);
+
+    // resize-grow with default-init: appended slots are 0.
+    v.resize(5);
+    if (v.size() != 5) return 1;
+    if (v[0] != 7 || v[1] != 8) return 2;
+    if (v[2] != 0 || v[3] != 0 || v[4] != 0) return 3;
+
+    // resize-shrink.
+    v.resize(2);
+    if (v.size() != 2) return 4;
+    if (v[0] != 7 || v[1] != 8) return 5;
+
+    // resize-with-value.
+    v.resize(4, 42);
+    if (v.size() != 4) return 6;
+    if (v[0] != 7 || v[1] != 8) return 7;
+    if (v[2] != 42 || v[3] != 42) return 8;
+
+    // resize(0) → empty.
+    v.resize(0);
+    if (!v.empty()) return 9;
+
+    // assign(n, value).
+    v.assign(5, 3);
+    if (v.size() != 5) return 10;
+    for (int i = 0; i < 5; ++i) if (v[i] != 3) return 11 + i;
+
+    // assign(init_list).
+    v.assign({100, 200, 300});
+    if (v.size() != 3) return 16;
+    if (v[0] != 100 || v[1] != 200 || v[2] != 300) return 17;
+    return 0;
+}

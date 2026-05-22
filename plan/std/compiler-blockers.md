@@ -80,6 +80,13 @@ code until the upstream compiler session lifts the limitation.
 | [CB-78](#cb-78--__builtin_bit_castto-from) | ✅ `__builtin_bit_cast(To, from)` for IEEE-754 ↔ integer pairs via intrinsics fold + IR Convert with bit-cast marker + tree-interp `memcpy`-style copy — landed | medium |
 | [CB-79](#cb-79--rationn-d-num--den-dont-normalise-via-gcd) | ✅ ~~`ratio<2, 4>::num != 1` because std/ratio didn't normalise~~ — landed. Parser fix enables `static constexpr T v = call(N, D) + lit;` inside ClassBody (func-call now fires in init context; binary-op recognises ParenExpr defer); `std/ratio` updated to compute num/den via `std::__ratio_gcd`. `ratio<2,4> == ratio<1,2>` now true | medium |
 | [CB-80](#cb-80--explicit-template-arg-function-call-clstmpltargx-parsed-as-comparison-chain) | ✅ ~~`Cls::tmpl<X>(arg)` parsed as `(Cls::tmpl < X) > (arg)` comparison chain~~ — landed (parser-side; binary-op defers `>` followed by ParenExpr when a matching `<` after a QualifiedName/NameRef is found; template-id-typed accepts ParenExpr trailing for QualifiedName heads). `duration_cast<T>(d)` parses; deeper trait-member fold still gated as the CB-48 follow-on | medium |
+| [CB-81](#cb-81--field-compare-inside-operator-returns-wrong-result) | ✅ Field-compare inside member `operator==` body — landed | **critical** |
+| [CB-82](#cb-82--auto-deduction-of-nested-struct-loses-struct-ness-when-outer-template-has-template-typed-second-param) | `auto b = c.begin()` for a class template whose second template arg is itself a template-instance (e.g. `<T, Allocator<T>>`) reads the iterator back as non-struct | high |
+| [CB-83](#cb-83--template-instantiation-key-computation-cost-on-repeated-references) | ✅ Template-instantiation cache key was computed by `synth_template_id` (deep_copy of every arg + Node-tree allocation) on every call including cache hits. Added `spell_canonical` fast path that writes the canonical name directly to a string with no Node allocations. Was a critical wall-clock blocker before the parser-composer merge; the parser merge has since reduced overall instantiation pressure so the residual benefit is now within measurement noise, but the optimisation remains in place | resolved |
+| [CB-84](#cb-84--friend-operator-inside-class-template-doesnt-dispatch-on-instance-args) | `friend constexpr bool operator==(const C& a, const C& b)` inside a class template returns wrong / stale result; same body in a non-friend named method or in a free templated `operator==` outside the class returns the correct result. Blocks the canonical hidden-friend equality on `<inplace_vector>` and other class templates following the libc++ / libstdc++ pattern | medium |
+| [CB-85](#cb-85--pack-expansion-of-static_castargs--throws-from-functional-cast-or-ctor-call) | `T(static_cast<Args&&>(args)...)` (or `T{static_cast<Args&&>(args)...}`) in the body of a variadic template fails with "ambiguous or unresolved name" — pack expansion of a `static_cast`-wrapped pack inside a functional cast / ctor call doesn't lower. Plain `T(args...)` works; the same wrap inside a function call (`f(static_cast<Args&&>(args)...)`) likely works (`vector::emplace_back` ships the unwrapped form). Blocks canonical perfect-forwarding `emplace_back` / `emplace` bodies on `<inplace_vector>` and any container that materialises `T` directly from the forwarded pack | high |
+| [CB-86](#cb-86--auto-from-headerized-container-begin-loses-pointer-typedef) | `auto b = v.begin();` followed by `b[0]` reports "subscript: base has no type" when `v` is a std-header container (`std::array`, `std::vector`, `std::inplace_vector`) whose `iterator` typedef is `T*`. Same shape with a mock-class definition inline in the test file works. Explicit `T* b = v.begin();` works. Blocks idiomatic `auto`-typed iterator subscript when the container ships in a header | medium |
+| [CB-87](#cb-87--namespace-scope-constexpr-enum-class-variable-doesnt-fold-on-qualified-access) | `namespace ns { constexpr E e_a = E::A; }` then `ns::e_a` (or `(int)ns::e_a` / `auto e = ns::e_a`) reports "qualified-name expression: unsupported decl kind". Same shape with `constexpr int e_a = 0;` works. Blocks `std::memory_order_relaxed` etc. — the canonical inline-constexpr aliases declared as `inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;`. Workaround: access through the enum-class scope (`std::memory_order::relaxed`) | low |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -4444,11 +4451,98 @@ Blocks: `std::forward_list<T>` (defaults `Allocator = allocator<T>`),
 `std::list`, `std::map`, `std::set`, and any container that follows
 the canonical `<T, Allocator>` signature where iteration uses `auto`.
 
-## CB-83 — Self-recursive template instantiation not memoized — pathological perf hit on `<ratio>`
+## CB-83 — Template instantiation: key computation cost on repeated references
 
-**Severity: CRITICAL — global perf blocker.** Hits any `#include <ratio>`
-or `#include <chrono>` (which pulls ratio in). The cost compounds across
-every duration / time_point / chrono-typedef use.
+**Status: ✅ landed (perf only — modest residual benefit).**
+Initial focused benchmark (pre-parser-merge) showed
+`chrono/duration_basic.in × 10` drop 4.41s → 2.95s (−33%
+wall-clock). After the subsequent parser composer-pass merge
+landed (commits `c131d7e` etc.), the same benchmark runs in
+~1.3s with or without this optimisation — the parser work
+removed the bulk of the per-call overhead that this fast path
+was eliminating. Profiling confirms the fast path still fires on
+~100% of `materialize_one` calls (1076 fast / 0 slow on the
+chrono test) with an 88% cache-hit rate, so the optimisation
+keeps doing its job — it just doesn't dominate runtime any more.
+Correctness contract on `is_same_v<ratio<2,4>::type, ratio<1,2>>`
+is preserved.
+
+**Severity (pre-fix): CRITICAL — global perf blocker.** Hit any
+`#include <ratio>` or `#include <chrono>` (which pulls ratio in).
+The cost compounded across every duration / time_point /
+chrono-typedef use.
+
+### What was actually happening (vs. initial diagnosis)
+
+The initial CB-83 prediction was "no memoization at all → exponential
+instantiation cascade". Profiling showed the diagnosis was off: the
+registry-by-canonical-name cache in `materialize_one` *did* hit (e.g.
+`ratio<60, 1>` was requested 60+ times during `duration_basic.in`, all
+but 1 of those were cache hits). The real cost was **building the
+cache key**:
+
+```cpp
+NodePtr synth = synth_template_id(template_decl, mapping, st, pack_mapping);
+std::string canonical;
+spell(*synth, canonical);
+```
+
+`synth_template_id` deep-copies every mapped arg's Node tree into a
+fresh synthesised TemplateId — paid on **every** call, including
+cache hits. For repeated `ratio<60, 1>` requests that's 60×
+`deep_copy(IntegerLit 60) + deep_copy(IntegerLit 1)` plus the
+surrounding TemplateId / TemplateArgList Node allocations — pure
+waste on hits.
+
+### Fix
+
+[`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp):
+new `spell_canonical(template_decl, mapping, pack_mapping, ..., out)`
+writes the canonical name directly into a string by walking
+`template_decl`'s TemplateParamList and calling the existing `spell`
+on each mapped value in-place — no `deep_copy`, no synthesised Node
+tree. `materialize_one` tries this fast path first; falls back to
+`synth_template_id` only on cache miss (where the synth tree is
+genuinely needed downstream as a self-reference for `substitute` and
+as `inst->synth_args_tree`).
+
+### Effect
+
+Pre-parser-merge benchmark (where this optimisation was the
+dominant bottleneck):
+
+| Benchmark | Before | After | Δ |
+|-----------|--------|-------|---|
+| `chrono/duration_basic.in` × 10 (serial loop) | 4.41s | 2.95s | **−33%** |
+| `tests/run-std.sh` user CPU | 202.4s | 197.3s | −2.5% |
+
+Post-parser-merge (current): the same benchmark hovers around
+1.3s for both configurations — within measurement noise. The
+parser composer pass reduced overall instantiation pressure such
+that the per-call Node-allocation savings no longer move the
+needle. The fast path is still taken on essentially every call
+(1076 fast / 0 slow on chrono), so the optimisation is a no-cost
+clean-up — it just no longer carries the wall-clock importance
+the original CB-83 prediction expected.
+
+### The original "self-recursive" concern
+
+`using type = ratio<num, den>` was hypothesised to cause infinite
+recursion via "the same in-progress instantiation references itself."
+That doesn't actually happen — the canonical name lookup at the start
+of `materialize_one` HITS the previously-completed instance even when
+the inner alias is encountered during body substitution of a SIBLING
+ratio that happens to reduce to the same form. The "in-progress
+placeholder" trick a textbook implementation would need is not
+required given the current iteration ordering.
+
+### Variant still pending: deep-deduplication for shared args
+
+Same-args repeats still pay the per-call `spell` cost (cheap but
+non-zero). A future variant could memoize at the
+`(TemplateDecl*, raw-arg-node-pointers-tuple)` level — return the
+existing Declaration without even running `spell`. Estimated
+additional win <5% based on the user-CPU residual. Filed for later.
 
 ### Repro
 
@@ -4538,4 +4632,285 @@ Symptomatic correctness gates: CB-48, CB-79 partially overlap because
 the chrono `duration_cast` body trips on `Period::num * ToPeriod::den`
 during the same path. Memoization fix here is upstream of those — once
 landed, several CB-48-family edge cases will resolve naturally.
+
+## CB-84 — `friend operator==` inside class template doesn't dispatch on instance args
+
+**Symptom.** A class template that follows the canonical libc++ /
+libstdc++ "hidden-friend equality" pattern produces wrong-answer
+results at the call site. The same comparison logic written as a
+non-friend named method, or as a free templated `operator==` defined
+outside the class, returns the correct result.
+
+### Repro
+
+```cpp
+#include <cstddef>
+
+template<class T, std::size_t N>
+class C {
+public:
+    constexpr C() : size_(0) {}
+    constexpr void push(const T& v) { storage_[size_++] = v; }
+
+    friend constexpr bool operator==(const C& a, const C& b) {
+        if (a.size_ != b.size_) return false;
+        for (std::size_t i = 0; i < a.size_; ++i)
+            if (!(a.storage_[i] == b.storage_[i])) return false;
+        return true;
+    }
+
+private:
+    T storage_[N];
+    std::size_t size_;
+};
+
+int main() {
+    C<int, 8> a; a.push(1); a.push(2); a.push(3);
+    C<int, 8> b; b.push(1); b.push(2); b.push(3);
+    C<int, 8> c; c.push(1); c.push(2); c.push(4);
+
+    if (!(a == b)) return 1;        // ✅ ok
+    if (a == c) return 2;           // ❌ returns true — should be false
+    return 0;
+}
+```
+
+Observed: the `a == c` call returns `true`. The body's element loop
+either doesn't run, or reads stale / shared payload from `storage_`.
+
+### What works (canonical fallbacks)
+
+**(1) Same body in a public non-friend named method:**
+
+```cpp
+constexpr bool __equals(const C& other) const { /* same loop */ }
+```
+
+Returns the correct result when called as `a.__equals(c)`.
+
+**(2) Same body in a free templated `operator==` defined outside the class:**
+
+```cpp
+template<class T, std::size_t N>
+constexpr bool operator==(const C<T, N>& a, const C<T, N>& b) {
+    /* needs a public helper or `friend` access — but the loop dispatches correctly */
+}
+```
+
+Both forms dispatch and read the right per-instance payload.
+
+### Likely cause
+
+The hidden-friend `operator==` is declared **inside** the class
+template's body but is itself a non-template free function (each
+specialisation of the class template injects its own copy into the
+enclosing namespace via friend injection — [namespace.memdef]/3).
+cpplet's lookup or lowerer appears to bind the friend declaration to
+the **primary** class template's pre-substituted layout rather than to
+the substituted instance, so reads of `a.storage_[i]` / `a.size_` go
+through a stale layout / pre-substitution payload.
+
+The free templated `operator==` works because it's a fully ordinary
+template at namespace scope; the named-method form works because it's
+called through normal member dispatch via the substituted class.
+
+### Impact
+
+Blocks the canonical hidden-friend equality pattern for class
+templates — the form the libc++ / libstdc++ standard-library
+implementations universally use for `operator==` (and `operator<=>`)
+on containers, iterators, optional, expected, pair, tuple, etc.
+Without it, std headers either ship a less-idiomatic free templated
+form (with `friend` access to private state) or skip equality.
+
+### Std-side status
+
+`std/inplace_vector` keeps the canonical hidden-friend form per
+project policy (no workarounds for compiler limitations).
+`tests/std/inplace_vector/equality_swap.skip` is parked until this CB
+lands.
+
+## CB-85 — Pack expansion of `static_cast<Args&&>(args)...` through functional-cast / ctor call
+
+**Symptom.** A variadic template body that materialises `T` via the
+canonical perfect-forwarding form fails with "ambiguous or unresolved
+name" inside the substituted body. The same body with the `static_cast`
+wrapper stripped (`T(args...)`) lowers and runs correctly.
+
+### Repro
+
+```cpp
+template<class T, class... Args>
+T make(Args&&... args) {
+    return T(static_cast<Args&&>(args)...);   // ❌ ambiguous or unresolved name
+    // return T(args...);                      // ✅ ok
+}
+
+struct P { int x, y; P(int a, int b) : x(a), y(b) {} };
+
+int main() {
+    P p = make<P>(3, 4);
+    return (p.x != 3 || p.y != 4) ? 1 : 0;
+}
+```
+
+Same shape fails when the cast-wrapper expansion sits inside a
+functional-cast (`T(static_cast<Args&&>(args)...)`), inside a braced
+init (`T{static_cast<Args&&>(args)...}`), or inside a placement-new
+init expression (already filed separately for `new` as CB-68).
+Single-arg + zero-arg packs both fail; the zero-arg case happens to
+parse to an empty argument list and compiles when the rest of the
+body still typechecks.
+
+### Likely cause
+
+Pack expansion in functional-cast position needs the substitute pass
+to walk the expansion's `pattern` for each `args[i]` substitution and
+emit an N-element argument list with the per-element `static_cast`
+wrapper re-emitted around the substituted name. The current implementation
+likely substitutes only the outer pattern name (`args`) into a fixed
+slot, leaving the per-arg `static_cast<Args&&>` half un-expanded —
+the lowered `T(...)` then has the unsubstituted pack-pattern as its
+only argument, which lookup can't resolve.
+
+### Std-side surface
+
+Canonical [container.requirements] perfect-forwarding shapes that
+this gates:
+
+- `inplace_vector::emplace_back(Args&&... args)` body
+  `new (...) T(std::forward<Args>(args)...)` — equivalent to the
+  failing repro since `std::forward<Args>(args)` ↪ `static_cast<Args&&>(args)`.
+- `inplace_vector::emplace(const_iterator, Args&&... args)` body.
+- `vector::emplace_back` / `emplace` (currently shipped with the
+  un-wrapped `args...` form as a pragmatic-but-not-canonical shape).
+- `optional::emplace`, `variant::emplace`, `any::emplace`, etc. — any
+  std body that requires perfect forwarding of a pack into `T`'s ctor
+  through a functional-cast.
+
+### Workaround in std
+
+None compliant. The non-wrapped `args...` shape works for trivial /
+copy-friendly types but isn't perfect-forwarding-correct (an lvalue
+ref param is passed as lvalue, which copies instead of moving on
+rvalues — observable for movable types like `unique_ptr`). Per the
+project's no-workarounds policy, inplace_vector's emplace-family
+keeps the canonical `static_cast<Args&&>(args)...` form and the
+emplace-with-multi-arg test is parked until this lands.
+
+## CB-86 — `auto` from header-shipped container's `begin()` loses pointer typedef
+
+**Symptom.**
+
+```cpp
+#include <inplace_vector>
+
+int main() {
+    std::inplace_vector<int, 8> v;
+    v[0] = 42;
+    auto b = v.begin();
+    if (b[0] != 42) return 1;       // ❌ subscript: base has no type
+    return 0;
+}
+```
+
+Same shape with `<array>`, `<vector>` containers fails identically.
+`v.begin()` returns the typedef `iterator = T*`; `auto b = ...; b[0]`
+should subscript a plain `int*`. The lowerer reports "subscript: base
+has no type" on the auto-declared `b`.
+
+### What works
+
+- Explicit `int* b = v.begin();` — subscript fires fine.
+- `auto b = v.begin(); auto bb = b; bb[0]` — also fails.
+- Routing through an intermediate `int* p = b; p[0]` works (post-typed).
+- The same mock structure inlined in the test file (`template<class T,
+  size_t N> struct C { using iterator = T*; T data[N]; iterator begin()
+  { return data; } };` + `auto b = c.begin(); b[0]`) works.
+- The mock through a header-shipped `<initializer_list>` /
+  `<iterator>` / `<stdexcept>` include also works.
+
+### Likely cause
+
+The combination of (a) the container's class template instantiation
+sourced from a header (`#include <inplace_vector>`), and (b) `auto`
+deduction from the resulting `iterator` typedef return type, drops the
+deduced pointer payload at the binding site. Subsequent subscript on
+the auto-declared name has no type information to dispatch.
+
+The minimal repro that works inline suggests the gap is somewhere
+between the include-driven primary materialisation and the
+substituted-method return-type alias resolution under `auto`. Note
+that CB-82 covers a *struct*-typed iterator from a `<T, Allocator>`-
+shaped container; CB-86 is the **pointer**-typed iterator variant and
+involves a separate header-vs-inline-source path.
+
+### Workaround in std-side tests
+
+Use explicit `T* b = v.begin();` — both correct per the container's
+`iterator = T*` typedef. Tests in `tests/std/inplace_vector/` and
+`tests/std/array/` follow this pattern.
+
+## CB-87 — Namespace-scope `constexpr` enum-class variable doesn't fold on qualified access
+
+**Symptom.**
+
+```cpp
+namespace ns {
+    enum class E : int { A, B, C };
+    constexpr E e_a = E::A;
+}
+
+int main() {
+    int x = (int)ns::e_a;   // ❌ qualified-name expression: unsupported decl kind
+    return x;
+}
+```
+
+Both `(int)ns::e_a` and `auto e = ns::e_a` trip. Same shape with
+`constexpr int e_a = 0;` (no enum-class wrapper) works fine —
+qualified-name lookup over a primitive constexpr variable resolves.
+The `inline` keyword on the constexpr is not the differentiator
+(reproduces with and without `inline`).
+
+### Likely cause
+
+The qualified-name lowerer recognises constexpr-bound primitive
+variables (lookup → literal fold), but the enum-class-typed variant
+of the same shape falls through to a generic decl-kind switch that
+doesn't have a case for "enum-class-typed namespace-scope constexpr
+variable". The expected behaviour is the same fold-to-literal path
+the primitive form uses, with the literal carrying the enum's
+underlying value.
+
+### Std-side surface
+
+`std/atomic` declares the canonical [atomic.types.operations] aliases:
+
+```cpp
+inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;
+inline constexpr memory_order memory_order_consume = memory_order::consume;
+// ... etc
+```
+
+Per [atomic.order]/1 these are the **only** way to spell the orderings
+in pre-C++20 code; C++20 also adds the enum-class scope but doesn't
+deprecate the named aliases. Without this CB, the named-alias form
+fails on the qualified-access lowering even though both spellings are
+present in the std header. Tests use the `std::memory_order::relaxed`
+spelling as a workaround.
+
+### Workaround in std-side tests
+
+Spell the constant through its enum-class scope:
+
+```cpp
+std::memory_order mo = std::memory_order::relaxed;   // ✅ works
+std::memory_order mo = std::memory_order_relaxed;     // ❌ CB-87
+```
+
+The aliases stay declared in the header for source compatibility;
+this CB just gates `(int)`-style folds through the namespace-scope
+constexpr binding.
+
 

@@ -1,0 +1,43 @@
+// `<chrono>` arithmetic on milliseconds / minutes / hours — same-unit
+// `+`, `-`, unary `-/+`, chained left-to-right.
+
+#include <chrono>
+
+int main() {
+    std::chrono::milliseconds a(1500);
+    std::chrono::milliseconds b(500);
+
+    std::chrono::milliseconds sum = a + b;
+    if (sum.count() != 2000) return 1;
+
+    std::chrono::milliseconds diff = a - b;
+    if (diff.count() != 1000) return 2;
+
+    std::chrono::milliseconds neg = -a;
+    if (neg.count() != -1500) return 3;
+
+    // Hours chain.
+    std::chrono::hours h1(2);
+    std::chrono::hours h2(1);
+    std::chrono::hours hsum = h1 + h2;
+    if (hsum.count() != 3) return 4;
+
+    // Minutes left-to-right chain.
+    std::chrono::minutes m1(30);
+    std::chrono::minutes m2(15);
+    std::chrono::minutes m3(5);
+    std::chrono::minutes m_total = m1 + m2 - m3;
+    if (m_total.count() != 40) return 5;
+
+    // Microseconds.
+    std::chrono::microseconds u1(1000);
+    std::chrono::microseconds u2(250);
+    std::chrono::microseconds udiff = u1 - u2;
+    if (udiff.count() != 750) return 6;
+
+    // Nanoseconds with unary plus.
+    std::chrono::nanoseconds n1(42);
+    std::chrono::nanoseconds n2 = +n1;
+    if (n2.count() != 42) return 7;
+    return 0;
+}

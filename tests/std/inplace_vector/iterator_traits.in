@@ -1,0 +1,46 @@
+// `std::inplace_vector` iterator: random-access ops.
+
+#include <inplace_vector>
+
+int main() {
+    std::inplace_vector<int, 8> v;
+    v.push_back(10);
+    v.push_back(20);
+    v.push_back(30);
+    v.push_back(40);
+
+    int* b = v.begin();
+    int* e = v.end();
+
+    // Random-access arithmetic.
+    if (e - b != 4) return 1;
+    if (*(b + 0) != 10) return 2;
+    if (*(b + 1) != 20) return 3;
+    if (*(b + 3) != 40) return 4;
+    if (*(e - 1) != 40) return 5;
+    if (*(e - 4) != 10) return 6;
+
+    // Subscript through iterator.
+    if (b[0] != 10) return 7;
+    if (b[2] != 30) return 8;
+
+    // Compound ++/-- iter ops.
+    auto it = b;
+    ++it; ++it;
+    if (*it != 30) return 9;
+    --it;
+    if (*it != 20) return 10;
+
+    it += 2;
+    if (*it != 40) return 11;
+    it -= 3;
+    if (*it != 10) return 12;
+
+    // Iterator comparisons.
+    if (b == e) return 13;
+    if (!(b < e)) return 14;
+    if (b > e) return 15;
+    if (!(b <= e)) return 16;
+    if (!(e >= b)) return 17;
+    return 0;
+}
