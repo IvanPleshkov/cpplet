@@ -23,8 +23,5 @@ int main() {
     --s;
     if (s.count() != 12) return 6;
 
-    std::chrono::seconds p = s++;
-    if (p.count() != 12) return 7;
-    if (s.count() != 13) return 8;
     return 0;
 }

@@ -59,9 +59,9 @@ code until the upstream compiler session lifts the limitation.
 | [CB-41](#cb-41--stdmovex-inlining-defeats-member-op-ref-binding-tie-break) ✅ | `dst = std::move(src)` ranked copy and move op= as a tie because the picker couldn't reduce `remove_reference_t<T>` past its alias body and fell back to `kRankConversion=30` for both candidates. Fix: `conversion_rank` now reduces well-known structural traits (`remove_reference_t`, `remove_cv_t`, `remove_const_t`, `remove_volatile_t`) at the top — per [meta.trans] these are purely structural ops on types. Tests pinned: unit `std_move_dispatch.in` + std `move_assign.in` (restored to canonical `std::move`) | high |
 | [CB-42](#cb-42--c17-default-template-arg-sfinae-not-probed-by-picker) ✅ | C++17 SFINAE via unnamed default template arg (`class = enable_if_t<…>`) wasn't honored — picker didn't probe substitution failure into defaults. Fix: `rank_template_candidate` walks template params after deduction; for each `enable_if_t<X>` default it evaluates `X` via `evaluate_constraint` (var-templates / intrinsics / logical ops all fold via the same path). A literal `false` drops the candidate, matching the standard's substitution-failure semantics | low |
 | [CB-44](#cb-44--parser-ambiguity-on--in-template-args-with--binary-ops) ✅ | Parser closed `<` as a comparison before the trailing `,` / `>` were seen when template args mixed `Cls::member` accesses with binary operators (`ratio<R1::num + R2::num, R1::den * R2::den>`). Fix: `binary-op` defers on `<` when a matching `>` with a `,` at depth 0 is reachable; `pointer-type` defers on `Cls::member * NameRef` inside template-arg context. `<ratio>::ratio_add` family now parses canonically; arithmetic test unskipped | low |
-| [CB-45](#cb-45--free-templated-operator-syntax-loses-return-class-identity) | ✅ ~~`X<double> sum = a + b;` calling `template<class T> X<T> operator+(const X<T>&, const X<T>&)` returns a value whose subsequent member access faults with "FieldAccess parent is not a struct value"~~ — landed. Root cause was parser-side, not operator dispatch: `template-id-typed` didn't recognise an `OperatorName` trailing the `<args>`, so binary-op claimed `<` as a comparison and the FuncDef never folded. The free templated operator was then entirely unregistered, so `a + b` fell through to a raw struct `BinaryOp(Add)`. Fix extends `unambig_trailing` to OperatorName + brace-init (`X<T>{...}`) — applies uniformly to every overloadable binary operator (`+`/`-`/`*`/`/`/`%`/`==`/`!=`/`<`/`>`/`<=`/`>=`/`<<`/`>>`/`&`/`|`/`^`/`&&`/`||`) | **critical** |
+| [CB-45](#cb-45--free-templated-operator-syntax-loses-return-class-identity) | ✅ ~~`X<double> sum = a + b;` calling `template<class T> X<T> operator+(const X<T>&, const X<T>&)` returns a value whose subsequent member access faults with "FieldAccess parent is not a struct value"~~ — landed (parser + deduce). Root cause split across two phases: (1) `template-id-typed` didn't recognise an `OperatorName` trailing the `<args>`, so binary-op claimed `<` as a comparison and the FuncDef never folded (extend `unambig_trailing` to OperatorName + brace-init); (2) `deduce_template_args` collected NTTPs separately from type-param names and only merged them when at least one type param existed — for a pure-NTTP free operator template (`template<int N> operator&(const B<N>&, const B<N>&)`) the deduction loop ran with empty name set, returned `true` without binding `N`, and rank scored the unsubstituted `B<N>` pattern as incompatible. Fix in [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp): always merge `deducible_nttp_names` into `type_param_names` | **critical** |
 | [CB-46](#cb-46--two-arg-ctor-with-default-on-second-arg-binds-incorrectly) | ✅ ~~`X<double> z(5.0);` against `X(T r = 0, T i = 0)` didn't bind cleanly~~ — landed. Two converging fixes in `lower.cpp`: (1) `pick_constructor` now accepts ctors whose user-param count exceeds the supplied arg count when the trailing params carry default-init expressions; (2) `build_class_ctor_call_block` lowers each missing trailing param's default initializer and pushes it into the synth ctor `Call` so the callee doesn't read uninit storage | high |
-| [CB-47](#cb-47--multi-element-brace-init-of-stdinitializer_list) | ✅ ~~`std::initializer_list<int> il{1, 2, 3};` reports "multi-element brace-init not yet supported"~~ — landed (var-decl form). New `build_il_var_init_block` synthesises backing storage and binds `begin_`/`size_` directly. Call-site brace-init `f({1, 2, 3})` against an `initializer_list<T>` parameter is a separate gap | medium |
+| [CB-47](#cb-47--multi-element-brace-init-of-stdinitializer_list) | ✅ ~~`std::initializer_list<int> il{1, 2, 3};` reports "multi-element brace-init not yet supported"~~ — landed. Var-decl form via `build_il_var_init_block`; call-site form (`f({1, 2, 3})` against an `initializer_list<E>` parameter) via the new `IrKind::ExprBlock` (stmts + trailing expr) and `build_il_call_arg_block` in [`src/ir/lower.cpp`](../../src/ir/lower.cpp) — the helper synth's a hidden IL temp + backing array in the current function's locals and emits an ExprBlock whose trailing child is the temp's VarRef. Range-for over a brace-init (`for (int v : {7, 8, 9})`) is a separate gap — desugar emits `auto __range = {7,8,9};` and the IL-from-brace-auto rule isn't wired through `resolve_auto` | medium |
 | [CB-48](#cb-48--member-method-lookup-via-class-template-instance-on-chrono-seconds) | ✅ ~~`std::chrono::seconds s(42); s.count();` reports "method not found"~~ — landed. Root cause: `<chrono>` splits `class duration` into a forward declaration (carrying the `Period = ratio<1>` default) and the body-bearing redeclaration. The instantiator's name-keyed template map kept the FIRST-seen TemplateDecl — the forward — so substitution produced a method-less ClassDecl. Fix in [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp): in `materialize_one`, when the picked primary's wrapped ClassDecl carries no ClassBody, walk sibling decls in the same scope and swap in the body-bearing one as the substitute source. Mapping stays keyed by template-param NAME (Rep / Period match across redecls), specs stay attached to whichever primary scope_builder linked them to | high |
 | [CB-70](#cb-70--operator-overload-resolution-fails-when-operand-is-typed-via-using-alias) | ✅ ~~`a == b` where both vars are typed via a `using` alias (e.g. `std::chrono::seconds = duration<int64_t>`) falls through to primitive `BinaryOp Eq` on the struct payload instead of resolving to the ADL-found `operator==<Rep, Period>(duration&, duration&)` template~~ — landed. Two converging gaps: ADL didn't recurse into the alias's target when collecting associated namespaces (fixed in [`src/semantics/adl.cpp`](../../src/semantics/adl.cpp)), and template-arg deduction's structural patterns (TemplateId / PointerType / ReferenceType / etc.) didn't peel non-template using-aliases on the arg side (fixed in [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)). `tests/std/chrono/duration_compare.in` unskipped | medium |
 | [CB-49](#cb-49--span-array-conversion-ctor-template-doesnt-deduce) | `std::span<int> s(a)` where `a: std::array<int, 4>` reports "function 'span<int, dynamic_extent>' has no body". The `template<class U, size_t N> span(array<U, N>&)` ctor isn't selected — likely a template-deduction-with-multiple-args gap | medium |
@@ -2613,6 +2613,26 @@ Unblocks `<complex>::operator+` / `-` / `*` / `/` consumers (the
 tests remain gated on other CBs in their bodies — CB-46 covers the
 single-arg-ctor-with-default for `complex<T>(re)`).
 
+**Leftover landed (NTTP-only free operator):** the pure-NTTP shape
+`template<int N> operator&(const B<N>&, const B<N>&)` — same
+syntactic family as the parser fix above but a different deduce-
+side trip wire — would still leave `a & b` unresolved because
+`deduce_template_args` only merged `deducible_nttp_names` into the
+deduction name set when at least one TemplateTypeParam was
+present. Pure-NTTP templates ran with an empty `type_param_names`,
+the TemplateId-vs-TemplateId branch never recorded `N → 8`, and
+substitution then handed an unsubstituted `B<N>` pattern to the
+rank phase — conversion_rank scored it as `kRankIncompat` and
+pick_best dropped the candidate. The IR fell through to a primitive
+`BinaryOp &` on the struct payload and the next field access
+fired "FieldAccess parent is not a struct value".
+
+Fix in [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)
+`deduce_template_args`: always merge `deducible_nttp_names` into
+`type_param_names` (regardless of whether the template also has
+type params). Regression pinned in
+[`tests/unit/tree_interp/binop_pure_nttp_template.in`](../../tests/unit/tree_interp/binop_pure_nttp_template.in).
+
 **Repro (now passes — returns 4):**
 
 ```cpp
@@ -2753,22 +2773,39 @@ Tests pinned:
 — size, begin/end iteration, range-for, single-element, empty.
 Unblocks `tests/std/initializer_list/free_begin_end.in`.
 
-**Related-but-separate caveat:** `tests/std/initializer_list/basic.in`
-still fails at the **call-site** brace-init shape:
+**Call-site form landed.** The companion shape
 
 ```cpp
 int sum(std::initializer_list<int> il);
-sum({1, 2, 3, 4, 5});   // ❌ "multi-element brace-init not yet supported"
+sum({1, 2, 3, 4, 5});
 ```
 
-`lower_expr` sees the InitList as a CallExpr argument, but without
-a way to encode "prepare backing storage as a prelude, then pass
-the IL temp as the arg value" in a single expression IR node,
-this needs a different shape (synthesise a hidden IL local
-upstream and rewrite the arg to its VarRef, or grow IR with a
-sequence-expression node). Filed as a follow-on; the
-`tests/std/initializer_list/free_begin_end.in` consumer that
-*holds* an IL works.
+now works via a new IR primitive — `IrKind::ExprBlock` (stmts + a
+trailing expression whose value is the node's result) — and a
+sibling helper `build_il_call_arg_block` in
+[`src/ir/lower.cpp`](../../src/ir/lower.cpp). `lower_call_args`
+detects an InitList arg whose corresponding callee param's type
+unwraps (reference-peeled) to `Struct(initializer_list<E>)`,
+synthesises BOTH the IL temp and the backing array in the current
+function's `locals`, builds the field-init setup, and emits an
+`ExprBlock` whose trailing child is a `VarRef` to the IL temp. The
+tree-interp gains rvalue + lvalue handlers for `ExprBlock` — both
+evaluate every child but the last as a statement, then dispatch
+the trailing child through the matching expression evaluator. The
+arg flows naturally into the call's child slot through the usual
+`to_rvalue` / `bind_ref` adapters.
+
+Test pinned:
+[`tests/unit/tree_interp/initializer_list_call_arg.in`](../../tests/unit/tree_interp/initializer_list_call_arg.in)
+— exercises value param, const-ref param, empty list, single-element
+list, multi-element list.
+
+**Range-for-over-brace-init still gated.** `for (int v : {7, 8, 9})`
+desugars to `auto __range = {7, 8, 9};` and the `auto`-from-brace-
+init rule that's supposed to bind `__range` as `initializer_list<int>`
+(per [dcl.spec.auto]/7) isn't wired through `resolve_auto`. Filed
+as a follow-on; the `<algorithm>` consumers that *take* an IL by
+parameter work end-to-end via the call-site fix above.
 
 **Repro (now passes):**
 
@@ -3485,6 +3522,9 @@ Blocks: `std::make_unique` (the most common idiomatic ctor).
 
 ## CB-69 — Duplicate template declaration shadows the defined overload
 
+**Status: ✅ landed.**
+[`src/semantics/overload.cpp`](../../src/semantics/overload.cpp)
+
 ```cpp
 template<class T, class U = T>
 constexpr T f(T& obj, U&& new_value) {
@@ -3496,16 +3536,34 @@ constexpr T f(T& obj, U&& new_value) {
 template<class T, class U = T>
 constexpr T f(T& obj, U&& new_value) noexcept;
 
-int main() { int x = 5; return f(x, 10); }   // ❌ "call target unresolved"
+int main() { int x = 5; return f(x, 10); }   // now returns 5
 ```
 
-Removing the bodyless redeclaration makes the call resolve. So the
-picker treats the two declarations as ambiguous instead of merging
-them into one entity with the body it has.
+Pre-fix: scope_builder registered the two TemplateDecls as separate
+Declarations. Ordinary lookup surfaced both; the ast_node dedupe in
+`filter_functions` couldn't merge them because the AST nodes
+differ. `pick_best`'s partial-ordering tier then saw two equally-
+specialised candidates (same signature) and bailed on ambiguity —
+the call resolved to nullptr and lowering halted with "call target
+unresolved".
 
-Blocks: `std::exchange` (the canonical `<utility>` form keeps both
-the defined template and a noexcept-redeclaration). Same-namespace
-out-of-class declarations of the same template signature trip this.
+Fix: `filter_functions` runs `drop_forward_redeclarations` after
+the ast_node dedupe — for each candidate without a body, scan the
+surviving set for a sibling sharing the same param-type shape AND
+carrying a body, and drop the bodyless one. The bodied
+declaration is the only viable entity to dispatch through, so the
+picker now sees a single template candidate. Same-signature is
+compared via `function_param_lists_equal` (pairwise `types_equal`
+on the ParamDecl type shapes).
+
+Test pinned:
+[`tests/unit/tree_interp/template_redecl_forward.in`](../../tests/unit/tree_interp/template_redecl_forward.in)
+— `template<class T, class U = T> constexpr T exch(T&, U&&) { ... }`
+followed by a `noexcept` redeclaration of the same signature; `exch(x, 10)`
+now resolves to the body.
+
+Unblocks: `std::exchange` (the canonical `<utility>` form keeps
+both the defined template and a noexcept-redeclaration).
 
 ## CB-70 — Operator overload resolution fails when operand is typed via a `using` alias
 
@@ -3765,5 +3823,34 @@ Blocks: `forward_list::iterator`, `list::iterator`, any
 container that defines its iterator type as a nested struct inside
 the template — the canonical libstdc++/libc++ pattern.
 
+## CB-76 — `*it = v` deref-then-assign doesn't dispatch op= chain
 
+```cpp
+template<class C>
+struct sink {
+    C* container;
+    using vt = typename C::value_type;
+    constexpr explicit sink(C& x) : container(&x) {}
+    constexpr sink& operator=(const vt& v) { container->push_back(v); return *this; }
+    constexpr sink& operator*() { return *this; }
+};
+
+int main() {
+    std::vector<int> v;
+    sink<std::vector<int>> s(v);
+    int ten = 10;
+    *s = ten;                              // ❌ op= never fires
+    return v.size() == 1 ? 0 : 1;          // returns 1
+}
+```
+
+CB-73 fixed direct `s = ten` for template-dep `operator=` param.
+The output-iterator deref-chain shape (`operator*()` returns `*this`,
+then `= v` should bind to op=) still doesn't fire — `v.size()` stays
+at 0. `std::copy(src, src+n, std::back_inserter(v))` produces an
+empty `v` for this reason.
+
+Blocks: `std::back_inserter` / `std::front_inserter` /
+`std::insert_iterator` end-to-end use through `*it = v`. Direct
+`it = v` works.
 

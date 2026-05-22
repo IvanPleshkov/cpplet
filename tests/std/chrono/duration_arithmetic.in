@@ -1,5 +1,6 @@
-// `std::chrono::duration` same-period add/sub. Other forms (unary
-// minus / scalar mul / div / mod) still trip picker gaps.
+// `std::chrono::duration` same-period arithmetic: +, -, unary -, unary +,
+// chained. Scalar mul/div still trips a picker gap on
+// `operator*(duration, Rep)` overload resolution.
 
 #include <chrono>
 
@@ -13,9 +14,15 @@ int main() {
     std::chrono::seconds diff = a - b;
     if (diff.count() != 7) return 2;
 
+    // Unary minus / plus.
+    std::chrono::seconds neg = -a;
+    if (neg.count() != -10) return 3;
+    std::chrono::seconds pos = +a;
+    if (pos.count() != 10) return 4;
+
     // Chained.
     std::chrono::seconds c(2);
     std::chrono::seconds combined = (a + b) - c;
-    if (combined.count() != 11) return 3;
+    if (combined.count() != 11) return 5;
     return 0;
 }

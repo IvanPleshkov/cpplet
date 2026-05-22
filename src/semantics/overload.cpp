@@ -2109,6 +2109,89 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
 // Filter a raw lookup result to function decls, deduplicating by
 // `ast_node` (slice-5 dedup that handles slice-4 mangled-name +
 // bare-name alias pairs).
+// True when a function-decl carries a body. Forward declarations
+// (`template<…> T f(…);`) have FuncDecl ast_node kind; definitions
+// (`template<…> T f(…) { body }`) have FuncDef. Used to dedupe
+// same-signature template redeclarations against their body-bearing
+// sibling.
+bool function_has_body(const Declaration* d) {
+    if (!d || !d->ast_node) return false;
+    return d->ast_node->kind == NodeKind::FuncDef;
+}
+
+// Structurally compare two function param lists by type-shape. Used
+// by the redeclaration dedupe — two function templates with the
+// SAME name, SAME template-param count, and SAME param-type-shape
+// list are redeclarations of one entity (a forward + the
+// definition), and the picker should treat them as one candidate.
+bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
+    if (!a || !b || !a->ast_node || !b->ast_node) return false;
+    auto get_pl = [](const Node& n) -> const Node* {
+        if ((n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl)
+            || n.children.size() < 3
+            || !n.children[2]
+            || n.children[2]->kind != NodeKind::ParamList) return nullptr;
+        return n.children[2].get();
+    };
+    const Node* pa = get_pl(*a->ast_node);
+    const Node* pb = get_pl(*b->ast_node);
+    if (!pa || !pb) return false;
+    if (pa->children.size() != pb->children.size()) return false;
+    for (std::size_t i = 0; i < pa->children.size(); ++i) {
+        const Node* xa = pa->children[i].get();
+        const Node* xb = pb->children[i].get();
+        if (!xa || !xb) return false;
+        if (xa->kind != NodeKind::ParamDecl
+            || xb->kind != NodeKind::ParamDecl) return false;
+        if (xa->children.empty() || xb->children.empty()) return false;
+        if (!types_equal(*xa->children[0], *xb->children[0])) return false;
+    }
+    return true;
+}
+
+// Drop forward declarations from a function-template candidate set
+// when a body-bearing sibling with the same signature is present.
+// CB-69: `<utility>::exchange` carries a duplicate `template<…> T
+// exchange(T&, U&&)` redeclaration (a noexcept-only forward decl
+// without a body) right after the defined template. The picker
+// would otherwise see two equally-ranked candidates, partial
+// ordering finds them mutually-equivalent, and the call resolves
+// as ambiguous — even though the standard semantics is "the
+// forward and the definition declare the SAME function template,
+// the body is the one that owns the implementation."
+void drop_forward_redeclarations(
+    std::vector<const Declaration*>& functions) {
+    if (functions.size() < 2) return;
+    // For each candidate, find a sibling that:
+    //   - has the same name (already true by lookup)
+    //   - is also a function template (or both non-template)
+    //   - has the same parameter-type list
+    //   - the OTHER side is a FuncDef while this is a FuncDecl.
+    // When found, mark the FuncDecl for removal.
+    std::vector<bool> drop(functions.size(), false);
+    for (std::size_t i = 0; i < functions.size(); ++i) {
+        if (function_has_body(functions[i])) continue;
+        for (std::size_t j = 0; j < functions.size(); ++j) {
+            if (i == j) continue;
+            if (!function_has_body(functions[j])) continue;
+            if (functions[i]->is_template
+                != functions[j]->is_template) continue;
+            if (functions[i]->name != functions[j]->name) continue;
+            if (!function_param_lists_equal(functions[i], functions[j])) {
+                continue;
+            }
+            drop[i] = true;
+            break;
+        }
+    }
+    std::vector<const Declaration*> kept;
+    kept.reserve(functions.size());
+    for (std::size_t i = 0; i < functions.size(); ++i) {
+        if (!drop[i]) kept.push_back(functions[i]);
+    }
+    functions.swap(kept);
+}
+
 std::vector<const Declaration*> filter_functions(const LookupResult& res) {
     std::vector<const Declaration*> out;
     std::unordered_set<const Node*> seen;
@@ -2117,6 +2200,7 @@ std::vector<const Declaration*> filter_functions(const LookupResult& res) {
         if (d->ast_node && !seen.insert(d->ast_node).second) continue;
         out.push_back(d);
     }
+    drop_forward_redeclarations(out);
     return out;
 }
 

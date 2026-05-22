@@ -4801,6 +4801,156 @@ private:
         return block;
     }
 
+    // CB-47 call-site form. The arg is a brace-init `{e0, e1, ...}`
+    // and the callee param's type is `initializer_list<E>`. We
+    // synthesise a hidden IL local + backing array in the current
+    // function's locals, run the setup as part of an ExprBlock, and
+    // yield the IL local's lvalue as the trailing expression so the
+    // surrounding call-arg site (rvalue OR reference bind) sees a
+    // legitimate IL identity. Mirrors `build_il_var_init_block`
+    // structurally but the user-visible IL variable is replaced by
+    // a synthetic one.
+    IrNodePtr build_il_call_arg_block(const Node& init_list,
+                                        TypePtr il_type) {
+        if (!il_type || !il_type->class_def) return nullptr;
+        Class* il_cls = il_type->class_def;
+        std::uint32_t begin_idx = 0;
+        TypePtr begin_field_type;
+        if (!find_own_field(il_cls, "begin_", begin_idx, begin_field_type)) {
+            return nullptr;
+        }
+        if (!begin_field_type
+            || begin_field_type->kind != TypeKind::Pointer
+            || !begin_field_type->pointee) return nullptr;
+        std::uint32_t size_idx = 0;
+        TypePtr size_field_type;
+        if (!find_own_field(il_cls, "size_", size_idx, size_field_type)) {
+            return nullptr;
+        }
+        TypePtr elem_type = begin_field_type->pointee;
+        const std::uint32_t n_elems =
+            static_cast<std::uint32_t>(init_list.children.size());
+        TypePtr arr_type = module_->types.array_of(elem_type, n_elems);
+
+        // Synthesise hidden IL temp variable.
+        auto il_var_owned = std::make_unique<Variable>();
+        il_var_owned->name = st_.intern("__il_tmp");
+        il_var_owned->type = il_type;
+        il_var_owned->start_loc = init_list.start_loc;
+        Variable* il_var = il_var_owned.get();
+        current_fn_->locals.push_back(std::move(il_var_owned));
+
+        // n_elems == 0 case: no backing array — IL stays
+        // default-initialised (begin_=nullptr, size_=0).
+        auto eb = make_node(IrKind::ExprBlock, init_list);
+
+        Variable* arr_var = nullptr;
+        if (n_elems > 0) {
+            auto arr_var_owned = std::make_unique<Variable>();
+            arr_var_owned->name = st_.intern("__il_arg_arr");
+            arr_var_owned->type = arr_type;
+            arr_var_owned->start_loc = init_list.start_loc;
+            arr_var = arr_var_owned.get();
+            current_fn_->locals.push_back(std::move(arr_var_owned));
+            auto vd = make_node(IrKind::VarDecl, init_list);
+            vd->var_ref = arr_var;
+            eb->children.push_back(std::move(vd));
+            for (std::uint32_t k = 0; k < n_elems; ++k) {
+                const Node* elem_ast = init_list.children[k].get();
+                if (!elem_ast) continue;
+                auto rhs = to_rvalue(lower_expr(*elem_ast));
+                if (!rhs) return nullptr;
+                auto subs = make_node(IrKind::Subscript, init_list);
+                subs->type = elem_type;
+                auto vr = make_node(IrKind::VarRef, init_list);
+                vr->var_ref = arr_var;
+                vr->type = arr_type;
+                subs->children.push_back(std::move(vr));
+                auto idx = make_node(IrKind::IntConst, init_list);
+                idx->int_value = static_cast<std::int64_t>(k);
+                idx->type = module_->types.int_t(32, true);
+                subs->children.push_back(std::move(idx));
+                auto assign = make_node(IrKind::Assign, init_list);
+                assign->type = elem_type;
+                assign->children.push_back(std::move(subs));
+                assign->children.push_back(std::move(rhs));
+                auto stmt = make_node(IrKind::ExprStmt, init_list);
+                stmt->children.push_back(std::move(assign));
+                eb->children.push_back(std::move(stmt));
+            }
+        }
+
+        // IL local — default-init then field-fill.
+        {
+            auto vd = make_node(IrKind::VarDecl, init_list);
+            vd->var_ref = il_var;
+            eb->children.push_back(std::move(vd));
+        }
+        if (n_elems > 0) {
+            // il.begin_ = &__il_arg_arr[0]
+            auto vr = make_node(IrKind::VarRef, init_list);
+            vr->var_ref = arr_var;
+            vr->type = arr_type;
+            auto idx0 = make_node(IrKind::IntConst, init_list);
+            idx0->int_value = 0;
+            idx0->type = module_->types.int_t(32, true);
+            auto subs = make_node(IrKind::Subscript, init_list);
+            subs->type = elem_type;
+            subs->children.push_back(std::move(vr));
+            subs->children.push_back(std::move(idx0));
+            auto addr = make_node(IrKind::UnaryOp, init_list);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = module_->types.pointer_to(elem_type);
+            addr->children.push_back(std::move(subs));
+            auto il_vr = make_node(IrKind::VarRef, init_list);
+            il_vr->var_ref = il_var;
+            il_vr->type = il_type;
+            auto fa = make_node(IrKind::FieldAccess, init_list);
+            fa->class_ref = il_cls;
+            fa->field_index = begin_idx;
+            fa->type = begin_field_type;
+            fa->children.push_back(std::move(il_vr));
+            auto assign = make_node(IrKind::Assign, init_list);
+            assign->type = begin_field_type;
+            assign->children.push_back(std::move(fa));
+            assign->children.push_back(std::move(addr));
+            auto stmt = make_node(IrKind::ExprStmt, init_list);
+            stmt->children.push_back(std::move(assign));
+            eb->children.push_back(std::move(stmt));
+        }
+        // il.size_ = N — emit even for N == 0 so the slot is
+        // explicit; default-init would also zero it but the field-
+        // fill keeps the IR self-describing.
+        {
+            auto il_vr = make_node(IrKind::VarRef, init_list);
+            il_vr->var_ref = il_var;
+            il_vr->type = il_type;
+            auto fa = make_node(IrKind::FieldAccess, init_list);
+            fa->class_ref = il_cls;
+            fa->field_index = size_idx;
+            fa->type = size_field_type;
+            fa->children.push_back(std::move(il_vr));
+            auto n_const = make_node(IrKind::IntConst, init_list);
+            n_const->int_value = static_cast<std::int64_t>(n_elems);
+            n_const->type = size_field_type;
+            auto assign = make_node(IrKind::Assign, init_list);
+            assign->type = size_field_type;
+            assign->children.push_back(std::move(fa));
+            assign->children.push_back(std::move(n_const));
+            auto stmt = make_node(IrKind::ExprStmt, init_list);
+            stmt->children.push_back(std::move(assign));
+            eb->children.push_back(std::move(stmt));
+        }
+
+        // Trailing expression: the IL local's lvalue.
+        auto out_vr = make_node(IrKind::VarRef, init_list);
+        out_vr->var_ref = il_var;
+        out_vr->type = il_type;
+        eb->children.push_back(std::move(out_vr));
+        eb->type = il_type;
+        return eb;
+    }
+
     IrNodePtr build_il_ctor_call_block(const Node& var_decl_ast,
                                          Variable* v_ptr,
                                          const Node& init_list,
@@ -9452,6 +9602,45 @@ private:
                 if (p && p->type
                     && p->type->kind == TypeKind::Reference) {
                     ref_type = p->type;
+                }
+            }
+            // CB-47 call-site form: a brace-init arg `f({1, 2, 3})`
+            // targeting an `initializer_list<E>` parameter expands
+            // to a hidden IL local set up just before the call, with
+            // the local's lvalue passed as the actual arg. The shape
+            // mirrors the var-decl form's `build_il_var_init_block`
+            // — same backing-array + struct-init sequence — wrapped
+            // in an `ExprBlock` so the call's child slot resolves to
+            // a value while the setup stmts run as part of the
+            // surrounding expression. Single-element `f({x})` shares
+            // the path because [over.match.list] still prefers the
+            // IL ctor and the IL backing array must hold the lone
+            // element.
+            if (a->kind == NodeKind::InitList
+                && callee && pidx < callee->params.size()) {
+                const Variable* p = callee->params[pidx].get();
+                TypePtr param_t = p ? p->type : nullptr;
+                if (param_t && param_t->kind == TypeKind::Reference
+                    && param_t->pointee) {
+                    param_t = param_t->pointee;
+                }
+                if (param_t && param_t->kind == TypeKind::Struct
+                    && param_t->class_def
+                    && param_t->class_def->name.size() >= 17
+                    && param_t->class_def->name.substr(0, 17)
+                           == "initializer_list<") {
+                    if (auto eb = build_il_call_arg_block(
+                            *a, param_t)) {
+                        if (ref_type) {
+                            call_out.children.push_back(
+                                bind_ref(std::move(eb), ref_type, *a));
+                        } else {
+                            call_out.children.push_back(
+                                to_rvalue(std::move(eb)));
+                        }
+                        ++i;
+                        continue;
+                    }
                 }
             }
             auto lowered = lower_expr(*a);

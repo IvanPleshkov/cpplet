@@ -827,7 +827,8 @@ bool deduce_pattern(const Node& pattern,
                      SubstitutionMap& mapping,
                      std::vector<NodePtr>& owned_storage,
                      bool arg_is_lvalue = false,
-                     bool strict_partial_spec = false) {
+                     bool strict_partial_spec = false,
+                     bool under_reference = false) {
     // Peel non-template using-aliases on the arg side ONLY when the
     // pattern needs structural matching (TemplateId / PointerType /
     // ReferenceType / QualifiedType / ArrayType / FunctionType).
@@ -869,7 +870,20 @@ bool deduce_pattern(const Node& pattern,
             // `resolve_auto`); in template-deduction context we wrap
             // it in PointerType so the deduced T is `R(*)(Args)`
             // instead of `R(Args)`. Same idea for array-to-pointer.
+            //
+            // Suppress the decay when the outer pattern is a
+            // reference type (`const T&`, `T&&`, etc.) per
+            // [temp.deduct.call]/2 — a reference param prevents
+            // array / function decay on the argument. CB-56:
+            // without this gate, `template<class C> size(const C&
+            // c)` against `int arr[5]` deduces C = `int*` (the
+            // decayed pointer), then the partial-ordering tie-
+            // break against `template<class T, size_t N>
+            // size(const T(&)[N])` doesn't see the original array
+            // shape and picks the generic overload — whose
+            // `c.size()` body then fails on a non-class arg.
             if (!strict_partial_spec
+                && !under_reference
                 && (arg.kind == NodeKind::FunctionType
                      || arg.kind == NodeKind::ArrayType)) {
                 auto decayed = std::make_unique<Node>();
@@ -1033,17 +1047,22 @@ bool deduce_pattern(const Node& pattern,
             return types_equal(*it->second, *bound);
         }
         // Plain lvalue reference (or non-deducible-T `&&`): strip
-        // a leading `const` from the arg and recurse.
+        // a leading `const` from the arg and recurse. Mark
+        // `under_reference` so any inner bare-T branch skips the
+        // array/function decay — the outer reference param
+        // prevents the decay per [temp.deduct.call]/2.
         if (arg.kind == NodeKind::QualifiedType
             && arg.keyword_id == KeywordId::Const
             && !arg.children.empty()) {
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
-                                   arg_is_lvalue);
+                                   arg_is_lvalue, strict_partial_spec,
+                                   /*under_reference=*/true);
         }
         return deduce_pattern(*pattern.children[0], arg,
                                type_param_names, mapping, owned_storage,
-                               arg_is_lvalue);
+                               arg_is_lvalue, strict_partial_spec,
+                               /*under_reference=*/true);
     }
 
     // `const T` / `volatile T` — strip the matching qualifier from
@@ -1059,7 +1078,8 @@ bool deduce_pattern(const Node& pattern,
             && !arg.children.empty()) {
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
-                                   /*arg_is_lvalue=*/false, strict_partial_spec);
+                                   /*arg_is_lvalue=*/false, strict_partial_spec,
+                                   under_reference);
         }
         // Partial-spec mode: a `const T` / `volatile T` pattern
         // requires the arg to be top-level qualified the same way.
@@ -1067,7 +1087,9 @@ bool deduce_pattern(const Node& pattern,
         // partial spec via pattern.children[0] deducing T=int.
         if (strict_partial_spec) return false;
         return deduce_pattern(*pattern.children[0], arg,
-                               type_param_names, mapping, owned_storage);
+                               type_param_names, mapping, owned_storage,
+                               /*arg_is_lvalue=*/false, strict_partial_spec,
+                               under_reference);
     }
 
     // `Ret(Args)` / pointer-to-function shape — `T(U)` patterns
@@ -1290,10 +1312,16 @@ bool deduce_template_args(const Node& template_decl,
             deducible_nttp_names.insert(p->children[1]->text);
         }
     }
-    if (!type_param_names.empty()) {
-        for (auto nm : deducible_nttp_names) {
-            type_param_names.insert(nm);
-        }
+    // NTTPs participate in deduction the same way as type params for
+    // patterns that mention them — `template<int N> operator&(const
+    // B<N>&, const B<N>&)` must deduce `N` from a `B<8>` arg via the
+    // TemplateId-vs-TemplateId branch. Previously NTTPs were only
+    // merged when at least one type param existed; for pure-NTTP
+    // function templates the deduction loop ran with an empty name
+    // set and substitution then left `B<N>` unresolved at rank time.
+    // CB-45 leftover.
+    for (auto nm : deducible_nttp_names) {
+        type_param_names.insert(nm);
     }
     // No TemplateTypeParam to deduce. Two reasons we still proceed
     // rather than bail: (1) the template may carry NTTPs that the

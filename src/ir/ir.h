@@ -223,6 +223,15 @@ enum class IrKind {
                      // are already lowered as full expressions, so
                      // the interpreter just selects which child to
                      // evaluate.
+    ExprBlock,       // children: [stmts..., final_expr]. Statement
+                     // sequence followed by a trailing expression
+                     // whose value is the node's result. Emitted by
+                     // lowering when an expression context requires
+                     // multi-statement setup (call-site brace-init
+                     // of `std::initializer_list<E>` — see CB-47).
+                     // The trailing child is evaluated as an rvalue
+                     // (or lvalue, when accessed through the lvalue
+                     // path) after all preceding stmts run.
 
     // ----- Statement nodes -----
     Block,           // children: [stmts...]

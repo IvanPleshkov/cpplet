@@ -238,7 +238,7 @@ public:
     using duration = Duration;
     using rep = typename Duration::rep;
     using period = typename Duration::period;
-    constexpr time_point() : d_(Duration::zero()) {}
+    constexpr time_point() : d_() {}
     constexpr explicit time_point(const Duration& d) : d_(d) {}
     template<class Duration2> constexpr time_point(const time_point<Clock, Duration2>&) { throw 0; }
     constexpr Duration time_since_epoch() const { return d_; }

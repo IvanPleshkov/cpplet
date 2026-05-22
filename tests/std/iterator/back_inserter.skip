@@ -1,1 +1,1 @@
-CB-73 — `back_insert_iterator::operator=(const typename C::value_type&)` doesn't fire for `int` arg. CB-66 (ctor-init bind) is landed; new blocker is operator= overload with template-dependent param type. See plan/std/compiler-blockers.md#cb-73.
+CB-76 — `*it = v` (output-iterator contract: deref-then-assign) doesn't fire when `operator*()` returns `*this` and `operator=` is the template-dependent overload. CB-73 fixed direct `it = v`; the deref-chain shape is the remaining gap. See plan/std/compiler-blockers.md#cb-76.

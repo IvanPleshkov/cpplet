@@ -1089,6 +1089,18 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
                                                       std::move(v));
             return Place{&it->second};
         }
+        case IrKind::ExprBlock: {
+            // Statement-list-with-trailing-lvalue. Same shape as the
+            // rvalue path but the trailing child must itself denote
+            // an lvalue (typically a VarRef into a hidden temp the
+            // setup stmts have just initialised).
+            if (n.children.empty()) fail(n, "ExprBlock empty (lvalue)");
+            for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
+                if (!n.children[i]) continue;
+                run_stmt(*n.children[i]);
+            }
+            return place_of(*n.children.back());
+        }
         case IrKind::Placeholder:
             fail(n, std::string("placeholder hit in lvalue: ")
                       + std::string(n.placeholder_reason));
@@ -1294,6 +1306,20 @@ Value Interpreter::rvalue(const IrNode& n) {
             Value c = rvalue(*n.children[0]);
             return to_bool(c) ? rvalue(*n.children[1])
                               : rvalue(*n.children[2]);
+        }
+        case IrKind::ExprBlock: {
+            // Statement-list-with-trailing-expression. Run every
+            // child but the last as a statement; the last is the
+            // expression whose value is the node's result. Used
+            // by lowering for call-site brace-init of
+            // `std::initializer_list<E>` and similar shapes that
+            // need to set up a hidden temp before yielding it.
+            if (n.children.empty()) fail(n, "ExprBlock empty");
+            for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
+                if (!n.children[i]) continue;
+                run_stmt(*n.children[i]);
+            }
+            return rvalue(*n.children.back());
         }
         case IrKind::Call:
             return eval_call(n);

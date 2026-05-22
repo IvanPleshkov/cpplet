@@ -1,1 +1,0 @@
-CB-45 — `bitset<N> r = a & b;` via templated free `operator&` returns value that mis-resolves as non-struct on subsequent member access. Compound forms (`a &= b`) work — covered in basic. See plan/std/compiler-blockers.md#cb-45.

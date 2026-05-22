@@ -1,0 +1,67 @@
+// CB-47 call-site form — `f({1, 2, 3})` against an
+// `initializer_list<E>` parameter is the call-site companion to
+// the var-decl form. Pre-fix: `lower_expr` on an InitList in
+// call-arg position fell through to the multi-element placeholder
+// and the call halted at "multi-element brace-init not yet
+// supported". The var-decl form already had
+// `build_il_var_init_block` to synth the hidden backing array +
+// IL struct, but a Block is a statement — it can't appear as the
+// child of a Call's arg slot.
+//
+// Fix: extend the IR with `IrKind::ExprBlock` — a stmts-then-
+// trailing-expr node — and emit it from `lower_call_args` when an
+// arg's AST is a multi-/single-element InitList and the
+// corresponding callee param's type unwraps to
+// `Struct(initializer_list<E>)`. The new helper
+// `build_il_call_arg_block` mirrors the var-decl helper but
+// synthesises BOTH the IL temp and the backing array in the
+// current function's locals and emits the result as an
+// ExprBlock whose trailing child is a VarRef into the IL temp.
+// The tree-interp gains rvalue + lvalue handlers for ExprBlock —
+// both run every stmt before the trailing child, then dispatch
+// the trailing child through the matching expression evaluator.
+
+struct il_view {
+    const int* begin_;
+    unsigned long size_;
+};
+
+int sum_il(il_view il) {
+    int s = 0;
+    for (unsigned long i = 0; i < il.size_; ++i) {
+        s = s + il.begin_[i];
+    }
+    return s;
+}
+
+constexpr int sum_consume(const int (&arr)[5]) {
+    return arr[0] + arr[1] + arr[2] + arr[3] + arr[4];
+}
+
+#include <initializer_list>
+
+int sum(std::initializer_list<int> il) {
+    int s = 0;
+    for (int v : il) s = s + v;
+    return s;
+}
+
+int sum_size(std::initializer_list<int> il) {
+    return static_cast<int>(il.size());
+}
+
+int sum_by_const_ref(const std::initializer_list<int>& il) {
+    int s = 0;
+    for (int v : il) s = s + v;
+    return s;
+}
+
+int main() {
+    if (sum({1, 2, 3, 4, 5}) != 15) return 1;
+    if (sum_size({10, 20, 30}) != 3) return 2;
+    if (sum({}) != 0) return 3;
+    if (sum_size({}) != 0) return 4;
+    if (sum({42}) != 42) return 5;
+    if (sum_by_const_ref({4, 5, 6}) != 15) return 6;
+    return 0;
+}

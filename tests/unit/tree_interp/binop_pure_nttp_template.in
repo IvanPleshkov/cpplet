@@ -1,0 +1,47 @@
+// CB-45 leftover regression — a free `operator&` template whose
+// only template parameter is a non-type one (`template<int N>`)
+// must deduce `N` from a `B<8>` argument via the
+// TemplateId-vs-TemplateId branch and dispatch to the correct
+// substituted overload.
+//
+// Pre-fix: `deduce_template_args` collected NTTPs into
+// `deducible_nttp_names` separately from type-param names, then
+// only merged the two sets when at least one TemplateTypeParam
+// existed. For a pure-NTTP template the deduction loop ran with
+// an empty `type_param_names`, returned `true` without binding
+// `N`, and the rank phase saw the unsubstituted `B<N>` pattern
+// against `B<8>` arg — conversion_rank gave `kRankIncompat` and
+// pick_best dropped the candidate. The IR fell through to a
+// primitive `BinaryOp &` on the struct payload and the next
+// field access reported "FieldAccess parent is not a struct
+// value".
+//
+// Fix: [`src/semantics/deduce.cpp`] `deduce_template_args`
+// always merges `deducible_nttp_names` into `type_param_names`,
+// so the TemplateId-vs-TemplateId branch can deduce
+// `N` (an NTTP) from the matching slot of the arg's TemplateId.
+
+template<int N>
+struct B {
+    int v;
+    constexpr B(int x) : v(x) {}
+};
+
+template<int N>
+constexpr B<N> operator&(const B<N>& l, const B<N>& r) noexcept {
+    return B<N>(l.v & r.v);
+}
+
+int main() {
+    B<8> a(0xF0);
+    B<8> b(0x0F);
+    B<8> c = a & b;
+    if (c.v != 0) return 1;
+
+    B<8> d(0xAA);
+    B<8> e(0x0F);
+    B<8> f = d & e;
+    if (f.v != 0x0A) return 2;
+
+    return 0;
+}

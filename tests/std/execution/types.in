@@ -1,0 +1,15 @@
+// `<execution>` policy classes are instantiable. The `is_execution_policy`
+// trait checks them by qualified name (the trait-pick path that skipped
+// `policies.in` is a separate gap on the spec-class lookup).
+
+#include <execution>
+
+int main() {
+    // Instantiating the tag types should compile and yield a struct value.
+    std::execution::sequenced_policy seq{};
+    std::execution::parallel_policy par{};
+    std::execution::parallel_unsequenced_policy par_unseq{};
+    std::execution::unsequenced_policy unseq{};
+    (void)seq; (void)par; (void)par_unseq; (void)unseq;
+    return 0;
+}

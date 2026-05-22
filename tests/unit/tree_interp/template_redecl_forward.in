@@ -1,0 +1,37 @@
+// CB-69 regression — a function template that is BOTH defined AND
+// re-declared at the same scope (the canonical `<utility>::exchange`
+// pattern) used to leave overload resolution with two viable
+// candidates whose partial-order tier is a wash. `pick_best` then
+// returned ambiguity and the call resolved to nullptr; lowering
+// emitted a placeholder and the program halted with "call target
+// unresolved".
+//
+// Fix: [`src/semantics/overload.cpp`] `filter_functions` runs
+// `drop_forward_redeclarations` after the ast_node dedupe — for
+// each candidate without a body, scan the rest of the candidate
+// set for a sibling sharing the same param-type shape AND
+// carrying a body, and drop the bodyless one. The bodied
+// declaration is the only viable entity to dispatch through.
+
+template<class T, class U = T>
+constexpr T exch(T& obj, U&& new_value) {
+    T old = obj;
+    obj = static_cast<U&&>(new_value);
+    return old;
+}
+
+// Bodyless redeclaration — same signature, noexcept-qualified.
+template<class T, class U = T>
+constexpr T exch(T& obj, U&& new_value) noexcept;
+
+int main() {
+    int x = 5;
+    int prev = exch(x, 10);
+    if (prev != 5) return 1;
+    if (x != 10) return 2;
+
+    int y = 100;
+    if (exch(y, 200) != 100) return 3;
+    if (y != 200) return 4;
+    return 0;
+}
