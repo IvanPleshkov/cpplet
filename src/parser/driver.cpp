@@ -4,6 +4,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 namespace {
@@ -103,14 +104,19 @@ TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)
     // positions_[anchor_kind] in the inner-while instead of walking
     // every alive child. anchor_offset == 0xFF means no narrow anchor;
     // fall back to linear scan.
+    constexpr std::uint8_t kKindPunct =
+        static_cast<std::uint8_t>(NodeKind::TokenPunct);
+    constexpr std::uint8_t kKindKw =
+        static_cast<std::uint8_t>(NodeKind::TokenKw);
+    // One-time toggle: CPPLET_DISABLE_SUBIDX=1 disables sub-anchor
+    // selection entirely (rules fall back to kind-only anchor). For
+    // A/B benchmarking; checked once at constructor time, NEVER in
+    // the per-position hot path.
+    const bool enable_subidx = !std::getenv("CPPLET_DISABLE_SUBIDX");
     for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
         RuleDispatch& d = dispatch_[ri];
         std::size_t best_count = SIZE_MAX;
         for (std::size_t off = 0; off < 3; ++off) {
-            // Position 0's narrow flag is always considered (default
-            // accept-all = no narrow); for 1/2 only when narrow flag
-            // is set so a default-accept-all doesn't get picked as
-            // the "narrowest" anchor.
             if (off > 0 && !d.pos[off].has_kind_narrow) continue;
             std::size_t count = 0;
             std::uint8_t first = 0xFF, second = 0xFF;
@@ -126,6 +132,46 @@ TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)
                 d.anchor_offset = static_cast<std::uint8_t>(off);
                 d.anchor_kind1 = first;
                 d.anchor_kind2 = (count == 2) ? second : 0xFF;
+            }
+        }
+        // Sub-anchor detection: when anchor_kind1 is purely
+        // TokenPunct/TokenKw (single-kind) and the per-id narrow at
+        // that position is 1-2, jump via positions_of_punct/kw(id)
+        // instead of paging through every TokenPunct/TokenKw position.
+        if (enable_subidx
+            && d.anchor_offset != 0xFF && d.anchor_kind2 == 0xFF) {
+            const std::uint8_t ak = d.anchor_kind1;
+            const auto off = d.anchor_offset;
+            if (ak == kKindPunct && d.pos[off].has_punct_narrow) {
+                std::size_t pc = 0;
+                std::uint8_t p1 = 0xFF, p2 = 0xFF;
+                for (std::size_t p = 0; p < 128; ++p) {
+                    if (d.pos[off].punct_accept[p]) {
+                        if (pc == 0) p1 = static_cast<std::uint8_t>(p);
+                        else if (pc == 1) p2 = static_cast<std::uint8_t>(p);
+                        ++pc;
+                    }
+                }
+                if (pc >= 1 && pc <= 2) {
+                    d.anchor_sub_kind = kKindPunct;
+                    d.anchor_sub_id1 = p1;
+                    d.anchor_sub_id2 = (pc == 2) ? p2 : 0xFF;
+                }
+            } else if (ak == kKindKw && off == 0 && d.has_first_kw_narrow) {
+                std::size_t kc = 0;
+                std::uint8_t k1 = 0xFF, k2 = 0xFF;
+                for (std::size_t k = 0; k < 128; ++k) {
+                    if (d.first_kw_accept[k]) {
+                        if (kc == 0) k1 = static_cast<std::uint8_t>(k);
+                        else if (kc == 1) k2 = static_cast<std::uint8_t>(k);
+                        ++kc;
+                    }
+                }
+                if (kc >= 1 && kc <= 2) {
+                    d.anchor_sub_kind = kKindKw;
+                    d.anchor_sub_id1 = k1;
+                    d.anchor_sub_id2 = (kc == 2) ? k2 : 0xFF;
+                }
             }
         }
     }
@@ -300,14 +346,42 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
     const std::uint8_t anchor_off = d.anchor_offset;
     const std::uint8_t anchor_k1 = d.anchor_kind1;
     const std::uint8_t anchor_k2 = d.anchor_kind2;
+    const std::uint8_t anchor_sub_kind = d.anchor_sub_kind;
+    const std::uint8_t anchor_sub_id1 = d.anchor_sub_id1;
+    const std::uint8_t anchor_sub_id2 = d.anchor_sub_id2;
     const bool use_pos_jump = ctx.use_pos_index && anchor_k1 != 0xFF;
     const std::vector<std::uint32_t>* pos_a = nullptr;
     const std::vector<std::uint32_t>* pos_b = nullptr;
     std::size_t cur_a = 0, cur_b = 0;
     if (use_pos_jump) {
-        pos_a = &node.children.positions_of(anchor_k1);
-        if (anchor_k2 != 0xFF) {
-            pos_b = &node.children.positions_of(anchor_k2);
+        // Sub-anchor path: jump via positions_of_punct(id) /
+        // positions_of_kw(id) — typically 10-1000× fewer candidates
+        // than positions_of(TokenPunct/TokenKw). Lazily build the
+        // sub-index on first use; it's maintained by ChildList from
+        // there on.
+        if (anchor_sub_kind ==
+                static_cast<std::uint8_t>(NodeKind::TokenPunct)) {
+            if (!node.children.has_positions_punct_index()) {
+                node.children.build_positions_punct_index();
+            }
+            pos_a = &node.children.positions_of_punct(anchor_sub_id1);
+            if (anchor_sub_id2 != 0xFF) {
+                pos_b = &node.children.positions_of_punct(anchor_sub_id2);
+            }
+        } else if (anchor_sub_kind ==
+                       static_cast<std::uint8_t>(NodeKind::TokenKw)) {
+            if (!node.children.has_positions_kw_index()) {
+                node.children.build_positions_kw_index();
+            }
+            pos_a = &node.children.positions_of_kw(anchor_sub_id1);
+            if (anchor_sub_id2 != 0xFF) {
+                pos_b = &node.children.positions_of_kw(anchor_sub_id2);
+            }
+        } else {
+            pos_a = &node.children.positions_of(anchor_k1);
+            if (anchor_k2 != 0xFF) {
+                pos_b = &node.children.positions_of(anchor_k2);
+            }
         }
     }
 

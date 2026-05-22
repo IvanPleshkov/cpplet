@@ -12,6 +12,19 @@ std::uint8_t ChildList::kind_byte(const Node* n) {
     return k < 128 ? static_cast<std::uint8_t>(k) : 0xFF;
 }
 
+std::uint8_t ChildList::sub_byte(const Node* n) {
+    if (!n) return 0xFF;
+    if (n->kind == NodeKind::TokenPunct) {
+        const auto p = static_cast<std::size_t>(n->punct_id);
+        return p < 128 ? static_cast<std::uint8_t>(p) : 0xFF;
+    }
+    if (n->kind == NodeKind::TokenKw) {
+        const auto kw = static_cast<std::size_t>(n->keyword_id);
+        return kw < 128 ? static_cast<std::uint8_t>(kw) : 0xFF;
+    }
+    return 0xFF;
+}
+
 std::string_view node_kind_name(NodeKind kind) {
     switch (kind) {
         case NodeKind::TokenKw:        return "TokenKw";

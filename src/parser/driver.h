@@ -58,6 +58,18 @@ struct RuleDispatch {
     std::uint8_t anchor_offset = 0xFF;
     std::uint8_t anchor_kind1 = 0xFF;
     std::uint8_t anchor_kind2 = 0xFF;
+    // Sub-anchor: when anchor_kind1 narrows to TokenPunct AND
+    // accepts_first/second_punct_id narrows to 1-2 specific ids, OR
+    // similarly for TokenKw + keyword_id, the driver can jump
+    // directly via `positions_of_punct(id)` / `positions_of_kw(id)`
+    // instead of paging through every TokenPunct / TokenKw position
+    // and re-checking sub-id at each. anchor_sub_kind selects which
+    // index to query (0xFF = no sub-anchor); anchor_sub_id1/2 are the
+    // narrow id set (1 or 2 ids).
+    static constexpr std::uint8_t kSubKindNone = 0xFF;
+    std::uint8_t anchor_sub_kind = kSubKindNone;  // TokenPunct/TokenKw or 0xFF
+    std::uint8_t anchor_sub_id1 = 0xFF;
+    std::uint8_t anchor_sub_id2 = 0xFF;
 };
 
 // Fixed-point tree rewriter. Walks the tree post-order; at each node it

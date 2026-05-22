@@ -294,36 +294,49 @@ public:
     void reserve(std::size_t n) {
         data_.reserve(n);
         kinds_.reserve(n);
+        subs_.reserve(n);
     }
     void clear() noexcept {
         data_.clear();
         kinds_.clear();
+        subs_.clear();
         kind_count_.fill(0);
         kind_present_[0] = kind_present_[1] = 0;
     }
 
     void push_back(NodePtr p) {
         const std::uint8_t k = kind_byte(p.get());
+        const std::uint8_t s = sub_byte(p.get());
         data_.push_back(std::move(p));
         kinds_.push_back(k);
+        subs_.push_back(s);
         if (k < 128) inc_kind(k);
+        if (positions_punct_ || positions_kw_) {
+            const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
+            update_sub_idx_insert(k, s, i32);
+        }
     }
     void emplace_back(NodePtr p) { push_back(std::move(p)); }
     void pop_back() {
         const std::uint8_t k = kinds_.back();
+        const std::uint8_t s = subs_.back();
+        const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
         if (k < 128) dec_kind(k);
+        update_sub_idx_erase(k, s, i32);
         kinds_.pop_back();
+        subs_.pop_back();
         data_.pop_back();
     }
 
     iterator insert(iterator pos, NodePtr p) {
         const std::size_t idx = static_cast<std::size_t>(pos - data_.begin());
         const std::uint8_t k = kind_byte(p.get());
+        const std::uint8_t s = sub_byte(p.get());
         auto it = data_.insert(pos, std::move(p));
         kinds_.insert(kinds_.begin() + idx, k);
+        subs_.insert(subs_.begin() + idx, s);
         if (k < 128) inc_kind(k);
         if (positions_) {
-            // Shift all positions >= idx up by 1, then add the new one.
             const auto idx32 = static_cast<std::uint32_t>(idx);
             for (auto& v : *positions_) {
                 for (auto& p32 : v) if (p32 >= idx32) ++p32;
@@ -332,6 +345,11 @@ public:
                 auto& v = (*positions_)[k];
                 v.insert(std::upper_bound(v.begin(), v.end(), idx32), idx32);
             }
+        }
+        if (positions_punct_ || positions_kw_) {
+            const auto idx32 = static_cast<std::uint32_t>(idx);
+            shift_sub_idx_up(idx32);
+            update_sub_idx_insert(k, s, idx32);
         }
         return it;
     }
@@ -343,11 +361,18 @@ public:
         const std::size_t n = static_cast<std::size_t>(std::distance(first, last));
         auto out = data_.insert(pos, first, last);
         kinds_.insert(kinds_.begin() + idx, n, 0xFF);
+        subs_.insert(subs_.begin() + idx, n, 0xFF);
         for (std::size_t k = 0; k < n; ++k) {
             const std::uint8_t kk = kind_byte(data_[idx + k].get());
             kinds_[idx + k] = kk;
+            subs_[idx + k] = sub_byte(data_[idx + k].get());
             if (kk < 128) inc_kind(kk);
         }
+        // Drop punct/kw indexes — semantic passes that use range
+        // insert don't rely on them, and rebuilding them per range
+        // insert isn't worth the bookkeeping.
+        positions_punct_.reset();
+        positions_kw_.reset();
         return out;
     }
 
@@ -357,11 +382,15 @@ public:
     ChildList& operator=(std::vector<NodePtr>&& other) {
         data_ = std::move(other);
         kinds_.assign(data_.size(), 0xFF);
+        subs_.assign(data_.size(), 0xFF);
         kind_count_.fill(0);
         kind_present_[0] = kind_present_[1] = 0;
+        positions_punct_.reset();
+        positions_kw_.reset();
         for (std::size_t i = 0; i < data_.size(); ++i) {
             const std::uint8_t k = kind_byte(data_[i].get());
             kinds_[i] = k;
+            subs_[i] = sub_byte(data_[i].get());
             if (k < 128) inc_kind(k);
         }
         return *this;
@@ -372,6 +401,10 @@ public:
         const std::uint8_t k = kinds_[idx];
         if (k < 128) dec_kind(k);
         kinds_.erase(kinds_.begin() + idx);
+        subs_.erase(subs_.begin() + idx);
+        // Sub-position indexes invalidated by shift; drop them.
+        positions_punct_.reset();
+        positions_kw_.reset();
         return data_.erase(pos);
     }
     iterator erase(iterator first, iterator last) {
@@ -382,6 +415,9 @@ public:
             if (k < 128) dec_kind(k);
         }
         kinds_.erase(kinds_.begin() + s, kinds_.begin() + e);
+        subs_.erase(subs_.begin() + s, subs_.begin() + e);
+        positions_punct_.reset();
+        positions_kw_.reset();
         return data_.erase(first, last);
     }
 
@@ -392,6 +428,7 @@ public:
     // is ready to expose a dense view to the rest of the system.
     void erase_tomb(std::size_t idx) {
         const std::uint8_t k = kinds_[idx];
+        const std::uint8_t s = subs_[idx];
         if (k < 128) {
             dec_kind(k);
             if (positions_) {
@@ -401,7 +438,9 @@ public:
                 if (it != v.end() && *it == p32) v.erase(it);
             }
         }
+        update_sub_idx_erase(k, s, static_cast<std::uint32_t>(idx));
         kinds_[idx] = 0xFF;
+        subs_[idx] = 0xFF;
         data_[idx].reset();
         ++tombstone_count_;
     }
@@ -416,12 +455,14 @@ public:
                 if (write != read) {
                     data_[write] = std::move(data_[read]);
                     kinds_[write] = kinds_[read];
+                    subs_[write] = subs_[read];
                 }
                 ++write;
             }
         }
         data_.resize(write);
         kinds_.resize(write);
+        subs_.resize(write);
         tombstone_count_ = 0;
         if (positions_) {
             for (auto& v : *positions_) v.clear();
@@ -429,6 +470,24 @@ public:
                 const std::uint8_t k = kinds_[i];
                 if (k < 128) (*positions_)[k].push_back(
                     static_cast<std::uint32_t>(i));
+            }
+        }
+        if (positions_punct_) {
+            for (auto& v : *positions_punct_) v.clear();
+            for (std::size_t i = 0; i < kinds_.size(); ++i) {
+                if (kinds_[i] == kKindPunct && subs_[i] < 128) {
+                    (*positions_punct_)[subs_[i]].push_back(
+                        static_cast<std::uint32_t>(i));
+                }
+            }
+        }
+        if (positions_kw_) {
+            for (auto& v : *positions_kw_) v.clear();
+            for (std::size_t i = 0; i < kinds_.size(); ++i) {
+                if (kinds_[i] == kKindKw && subs_[i] < 128) {
+                    (*positions_kw_)[subs_[i]].push_back(
+                        static_cast<std::uint32_t>(i));
+                }
             }
         }
     }
@@ -450,13 +509,18 @@ public:
     // assignment to a new node). Refreshes the shadow kind for `i`.
     void refresh_kind(std::size_t i) {
         const std::uint8_t old_k = kinds_[i];
-        const std::uint8_t new_k = kind_byte(data_[i].get());
-        if (old_k == new_k) return;
+        const std::uint8_t old_s = subs_[i];
+        const Node* raw = data_[i].get();
+        const std::uint8_t new_k = kind_byte(raw);
+        const std::uint8_t new_s = sub_byte(raw);
+        const bool kind_changed = (old_k != new_k);
+        const bool sub_changed = (old_s != new_s);
+        if (!kind_changed && !sub_changed) return;
         if (old_k == 0xFF && data_[i] && tombstone_count_ > 0) {
             --tombstone_count_;
         }
         const auto p32 = static_cast<std::uint32_t>(i);
-        if (old_k < 128) {
+        if (kind_changed && old_k < 128) {
             dec_kind(old_k);
             if (positions_) {
                 auto& vo = (*positions_)[old_k];
@@ -464,14 +528,22 @@ public:
                 if (it != vo.end() && *it == p32) vo.erase(it);
             }
         }
+        // Sub-index update — only when the new identity is a
+        // TokenPunct / TokenKw. The OLD slot's sub kept the old kind's
+        // sub, so we know which bucket to clear too.
+        // OLD position drop in sub-indexes.
+        update_sub_idx_erase(old_k, old_s, p32);
         kinds_[i] = new_k;
-        if (new_k < 128) {
+        subs_[i] = new_s;
+        if (kind_changed && new_k < 128) {
             inc_kind(new_k);
             if (positions_) {
                 auto& vn = (*positions_)[new_k];
                 vn.insert(std::upper_bound(vn.begin(), vn.end(), p32), p32);
             }
         }
+        // NEW position insert in sub-indexes.
+        update_sub_idx_insert(new_k, new_s, p32);
     }
 
     // Raw vector access for the legacy semantic passes that explicitly
@@ -482,6 +554,51 @@ public:
 
 private:
     static std::uint8_t kind_byte(const Node* n);  // defined out-of-line — needs Node layout
+    // Sub-byte: for TokenPunct returns punct_id, for TokenKw returns
+    // keyword_id; 0xFF otherwise. Reading the kind byte tells us which
+    // sub-index (punct or kw) to query — the sub byte alone is
+    // ambiguous between punct_id 0 and kw_id 0.
+    static std::uint8_t sub_byte(const Node* n);   // defined out-of-line
+    static constexpr std::uint8_t kKindPunct =
+        static_cast<std::uint8_t>(NodeKind::TokenPunct);
+    static constexpr std::uint8_t kKindKw =
+        static_cast<std::uint8_t>(NodeKind::TokenKw);
+    void update_sub_idx_insert(std::uint8_t kind, std::uint8_t sub,
+                                std::uint32_t pos) {
+        if (sub >= 128) return;
+        if (positions_punct_ && kind == kKindPunct) {
+            auto& v = (*positions_punct_)[sub];
+            v.insert(std::upper_bound(v.begin(), v.end(), pos), pos);
+        } else if (positions_kw_ && kind == kKindKw) {
+            auto& v = (*positions_kw_)[sub];
+            v.insert(std::upper_bound(v.begin(), v.end(), pos), pos);
+        }
+    }
+    void update_sub_idx_erase(std::uint8_t kind, std::uint8_t sub,
+                               std::uint32_t pos) {
+        if (sub >= 128) return;
+        if (positions_punct_ && kind == kKindPunct) {
+            auto& v = (*positions_punct_)[sub];
+            auto it = std::lower_bound(v.begin(), v.end(), pos);
+            if (it != v.end() && *it == pos) v.erase(it);
+        } else if (positions_kw_ && kind == kKindKw) {
+            auto& v = (*positions_kw_)[sub];
+            auto it = std::lower_bound(v.begin(), v.end(), pos);
+            if (it != v.end() && *it == pos) v.erase(it);
+        }
+    }
+    void shift_sub_idx_up(std::uint32_t from) {
+        if (positions_punct_) {
+            for (auto& v : *positions_punct_) {
+                for (auto& p32 : v) if (p32 >= from) ++p32;
+            }
+        }
+        if (positions_kw_) {
+            for (auto& v : *positions_kw_) {
+                for (auto& p32 : v) if (p32 >= from) ++p32;
+            }
+        }
+    }
     void inc_kind(std::uint8_t k) {
         if (++kind_count_[k] == 1) {
             kind_present_[k >= 64 ? 1 : 0] |= (1ULL << (k & 63));
@@ -494,6 +611,11 @@ private:
     }
     std::vector<NodePtr> data_;
     std::vector<std::uint8_t> kinds_;
+    // Parallel to kinds_: for TokenPunct slots holds punct_id; for
+    // TokenKw slots holds keyword_id; 0xFF otherwise. Lets the
+    // sub-position indexes update on refresh_kind without re-reading
+    // the OLD node (which has already been replaced).
+    std::vector<std::uint8_t> subs_;
     std::array<std::uint32_t, 128> kind_count_{};
     std::array<std::uint64_t, 2> kind_present_{0, 0};
     std::size_t tombstone_count_ = 0;
@@ -518,9 +640,48 @@ public:
             if (k < 128) (*positions_)[k].push_back(static_cast<std::uint32_t>(i));
         }
     }
+    // Sub-position indexes — by PunctuatorId and KeywordId. Built
+    // lazily on demand so anchors that narrow on a specific punct
+    // (e.g. `<` for template-id-typed) or keyword (e.g. `if` for
+    // if-stmt) jump directly to candidates instead of paging through
+    // every TokenPunct / TokenKw position.
+    bool has_positions_punct_index() const noexcept {
+        return static_cast<bool>(positions_punct_);
+    }
+    bool has_positions_kw_index() const noexcept {
+        return static_cast<bool>(positions_kw_);
+    }
+    const std::vector<std::uint32_t>& positions_of_punct(std::uint8_t pid) const noexcept {
+        return (*positions_punct_)[pid];
+    }
+    const std::vector<std::uint32_t>& positions_of_kw(std::uint8_t kwid) const noexcept {
+        return (*positions_kw_)[kwid];
+    }
+    void build_positions_punct_index() {
+        if (positions_punct_) return;
+        positions_punct_.reset(new PositionsArray);
+        for (std::size_t i = 0; i < kinds_.size(); ++i) {
+            if (kinds_[i] == kKindPunct && subs_[i] < 128) {
+                (*positions_punct_)[subs_[i]].push_back(
+                    static_cast<std::uint32_t>(i));
+            }
+        }
+    }
+    void build_positions_kw_index() {
+        if (positions_kw_) return;
+        positions_kw_.reset(new PositionsArray);
+        for (std::size_t i = 0; i < kinds_.size(); ++i) {
+            if (kinds_[i] == kKindKw && subs_[i] < 128) {
+                (*positions_kw_)[subs_[i]].push_back(
+                    static_cast<std::uint32_t>(i));
+            }
+        }
+    }
 private:
     using PositionsArray = std::array<std::vector<std::uint32_t>, 128>;
     std::unique_ptr<PositionsArray> positions_;
+    std::unique_ptr<PositionsArray> positions_punct_;
+    std::unique_ptr<PositionsArray> positions_kw_;
 };
 
 struct Node {
