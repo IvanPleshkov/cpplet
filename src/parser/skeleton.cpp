@@ -102,6 +102,7 @@ struct ComposerRules {
     RulePtr array_type;
     RulePtr pointer_type;
     RulePtr reference_type;
+    RulePtr template_id_typed;
 };
 
 const ComposerRules& composer_rules() {
@@ -114,6 +115,7 @@ const ComposerRules& composer_rules() {
         make_array_type_rule(),
         make_pointer_type_rule(),
         make_reference_type_rule(),
+        make_template_id_typed_rule(),
     };
     return r;
 }
@@ -192,30 +194,46 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
 // Then qualified-name folds chains.
 void compose_types_at_scope(Node& parent) {
     // Order matches spike_rules() priority block: qualified-type-
-    // const first (handles `const T` before pointer/reference would
-    // grab T standalone), then disambiguators (template / typename),
-    // qualified-name, member-pointer / pointer / reference / array.
+    // const first, then disambiguators, qualified-name,
+    // template-id-typed, member-pointer / pointer / reference /
+    // array. Same priority order as the rule-engine dispatcher.
     const auto& cr = composer_rules();
     const Rule* rules[] = {
         cr.qualified_type_const.get(),
         cr.template_disambiguator.get(),
         cr.typename_prefix.get(),
         cr.qualified_name.get(),
+        cr.template_id_typed.get(),
         cr.member_pointer_type.get(),
         cr.pointer_type.get(),
         cr.reference_type.get(),
         cr.array_type.get(),
     };
-    bool any;
+    // Priority-first restart: after ANY fire, restart from rule 0.
+    // This mirrors the rule-engine dispatcher's restart-zero
+    // semantics (driver.cpp ~line 771). Without it, a low-priority
+    // rule like reference-type could fire before qualified-type-
+    // const gets a chance to fold a higher-priority `const T`
+    // pattern that just became visible. Concrete case:
+    // `const remove_reference_t<T>&` — template-id-typed produces
+    // TemplateId, then reference-type fires on `TemplateId &`
+    // before qualified-type-const can wrap `const TemplateId`,
+    // giving QualifiedType(const, ReferenceType(...)) instead of
+    // the correct ReferenceType(QualifiedType(const, ...)).
+    bool restart;
     do {
-        any = false;
+        restart = false;
         for (const Rule* rule : rules) {
             for (std::size_t i = 0; i < parent.children.size(); ++i) {
                 if (!parent.children[i]) continue;
-                if (try_apply_at(*rule, parent, i)) any = true;
+                if (try_apply_at(*rule, parent, i)) {
+                    restart = true;
+                    break;
+                }
             }
+            if (restart) break;
         }
-    } while (any);
+    } while (restart);
 }
 
 // Canonicalise leaves in one forward pass at this container level.
