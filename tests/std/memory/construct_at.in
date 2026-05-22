@@ -1,0 +1,22 @@
+// `std::construct_at(p, args...)` — construct in-place at p with
+// forwarded args, returns p.
+
+#include <memory>
+
+int main() {
+    // Primitive type.
+    int x = 0;
+    int* px = std::construct_at(&x, 42);
+    if (px != &x) return 1;
+    if (x != 42) return 2;
+
+    int y = 99;
+    std::construct_at(&y, -7);
+    if (y != -7) return 3;
+
+    // Zero-arg returns value-initialised T.
+    int z = 99;
+    std::construct_at(&z);
+    if (z != 0) return 4;
+    return 0;
+}

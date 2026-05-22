@@ -1,0 +1,55 @@
+// `std::is_execution_policy<std::execution::sequenced_policy>::value`
+// returned false because the trait's explicit specialization
+// declared its arg with the in-scope path
+// `execution::sequenced_policy` (the trait sits in `std`, so
+// `execution::` reaches into `std::execution`), while the use
+// site spells the type fully qualified
+// `std::execution::sequenced_policy`. The QualifiedName
+// children counts differ (2 vs 3), so the structural
+// `types_equal` rejected the pair and the spec picker fell
+// back to the primary's `value = false`.
+//
+// Fix: `try_match_spec` in `src/semantics/specialize.cpp`
+// now compares two QualifiedName / NameRef leaves by their
+// resolver-pinned `resolved_decl` when both have one. The
+// pin survives namespace nesting, so the spec's
+// `execution::sequenced_policy` arg matches the call site's
+// `std::execution::sequenced_policy` via shared Declaration.
+//
+// Second half: `inline constexpr bool is_execution_policy_v
+// <T> = is_execution_policy<T>::value;` would otherwise have
+// its body folded BEFORE the variable template's T was
+// substituted with the call-site type. The pre-fold picked
+// the primary's `false` and locked it in. Fix:
+// `inline_value_alias_expr` in `fold_variable_templates.cpp`
+// now defers the fold when any arg is still dependent AND
+// the trait has explicit / partial specs registered; traits
+// with no specs (concepts-style `is_integral_v<T>` etc.)
+// keep folding against the primary unconditionally so
+// concepts bodies aren't blocked.
+
+namespace std {
+namespace execution {
+    class sequenced_policy {};
+    class parallel_policy {};
+}
+
+template<class T> struct is_execution_policy { static constexpr bool value = false; };
+template<> struct is_execution_policy<execution::sequenced_policy> { static constexpr bool value = true; };
+template<> struct is_execution_policy<execution::parallel_policy> { static constexpr bool value = true; };
+
+template<class T> inline constexpr bool is_execution_policy_v = is_execution_policy<T>::value;
+}
+
+int main() {
+    // Trait-class spelling: spec picker matches the user spec.
+    if (!std::is_execution_policy<std::execution::sequenced_policy>::value) return 1;
+    if (!std::is_execution_policy<std::execution::parallel_policy>::value) return 2;
+    if (std::is_execution_policy<int>::value) return 3;
+
+    // _v variant: deferred fold lets substitution land before
+    // the trait collapses to the primary.
+    if (!std::is_execution_policy_v<std::execution::sequenced_policy>) return 4;
+    if (std::is_execution_policy_v<double>) return 5;
+    return 0;
+}

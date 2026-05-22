@@ -1,0 +1,42 @@
+// `std::next(it, n)` / `std::prev(it, n)` — second-arg overloads
+// where `n` is an int literal that bridges to
+// `iterator_traits<InputIt>::difference_type` (CB-55 landed).
+
+#include <iterator>
+
+int main() {
+    int arr[6] = {10, 20, 30, 40, 50, 60};
+    int* b = arr;
+    int* e = arr + 6;
+
+    // std::next with n=0 returns it unchanged.
+    if (std::next(b, 0) != b) return 1;
+
+    // std::next with positive n.
+    if (std::next(b, 1) != arr + 1) return 2;
+    if (std::next(b, 3) != arr + 3) return 3;
+    if (std::next(b, 5) != arr + 5) return 4;
+
+    // std::next single-arg is equivalent to n=1.
+    if (std::next(b) != arr + 1) return 5;
+
+    // std::prev with n=0 returns it unchanged.
+    if (std::prev(e, 0) != e) return 6;
+
+    // std::prev with positive n.
+    if (std::prev(e, 1) != arr + 5) return 7;
+    if (std::prev(e, 3) != arr + 3) return 8;
+    if (std::prev(e, 6) != arr) return 9;
+
+    // Single-arg prev.
+    if (std::prev(e) != arr + 5) return 10;
+
+    // Verify the value at the target.
+    int* mid = std::next(b, 2);
+    if (*mid != 30) return 11;
+
+    int* near_end = std::prev(e, 2);
+    if (*near_end != 50) return 12;
+
+    return 0;
+}

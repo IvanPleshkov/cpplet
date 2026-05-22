@@ -1,0 +1,64 @@
+// `std::mismatch` flaky SIGSEGV regression — overloaded
+// function templates with the same NAME but different param
+// lists deduce to the SAME canonical instance name when called
+// with matching types (`mismatch<int*, int*>` from both the
+// 3-arg and 4-arg `mismatch` primaries). The instance
+// registry's by-canonical-name lookup then aliased the second
+// instance onto the first, dropping its body and routing the
+// 4-arg call into the 3-arg function. The dropped 4th arg's
+// storage was read as the loop's `last2` value, producing
+// out-of-bounds heap reads (and intermittent SIGSEGV /
+// SIGBUS under any heap layout shuffle).
+//
+// Two converging fixes:
+//   * `src/semantics/deduce.cpp` — `patterns_match` (the
+//     partial-ordering [temp.func.order]/4 absorption check)
+//     now passes `strict_partial_spec=true`. Without strict
+//     mode the consistency check at "already-mapped" branch
+//     fell to `return true`, so `f(I1,I1,I2,I2)` came out
+//     mutually-absorbing with `f(I1,I1,I2,P)` and the picker
+//     bailed on ambiguity — leading the 4-arg call to dispatch
+//     onto whichever overload happened to win the first race.
+//   * `src/semantics/instantiate.{h,cpp}` — `InstanceRegistry`
+//     gained a `find_for_template(tdecl, canonical)` cache
+//     keyed on the template_decl pointer. `materialize_one`
+//     uses it for dedup so two function-template primaries
+//     producing the same canonical name each get their own
+//     Instance.
+
+template<class I1, class I2>
+I1 my_mismatch(I1 b1, I1 e1, I2 b2) {
+    while (b1 != e1 && *b1 == *b2) { ++b1; ++b2; }
+    return b1;
+}
+
+// Same name, 4-arg form — deduces to `my_mismatch<int*, int*>`
+// for the same call-args as the 3-arg form, so the registry
+// dedup must distinguish by template_decl.
+template<class I1, class I2>
+I1 my_mismatch(I1 b1, I1 e1, I2 b2, I2 e2) {
+    while (b1 != e1 && b2 != e2 && *b1 == *b2) { ++b1; ++b2; }
+    return b1;
+}
+
+int main() {
+    int a[5] = {1, 2, 3, 4, 5};
+    int b[5] = {1, 2, 3, 9, 5};
+    int* ab = a; int* ae = a + 5;
+    int* bb = b;
+
+    // 3-arg form: stops at a[3] (4 != 9).
+    int* m = my_mismatch(ab, ae, bb);
+    if (m != a + 3) return 1;
+
+    // 4-arg form with second range shorter than divergence point:
+    // partial-ordering must pick the 4-arg overload, and the IR
+    // must hold a distinct body for it (or the loop runs the
+    // 3-arg shape that doesn't bound on `e2`).
+    int d[2] = {1, 2};
+    int* db = d; int* de = d + 2;
+    int* m3 = my_mismatch(ab, ae, db, de);
+    if (m3 != a + 2) return 2;
+
+    return 0;
+}

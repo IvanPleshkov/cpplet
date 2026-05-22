@@ -1,0 +1,44 @@
+// CB-55 regression — `std::next(it, 3)` reported
+// "call target unresolved" because the picker rejected the
+// `next(InputIt, typename iterator_traits<InputIt>::difference_type)`
+// candidate at deduction time. The second param's pattern is
+// a non-deducible context per [temp.deduct.type]/5: a
+// `typename Cls<T>::member` qualified-name doesn't drive
+// deduction. Bailing the whole candidate when we hit one
+// drops every viable explicit-count call to `std::next` /
+// `std::prev` / similar trait-typed-param algorithms.
+//
+// Fix: `deduce_pattern` in `src/semantics/deduce.cpp` now
+// accepts QualifiedName patterns as wildcards in the deduce
+// loop. The post-deduction `rank_template_candidate` walks
+// the same param after substitution, where `conversion_rank`
+// resolves the trait member and does the actual
+// compatibility check. Companion fallback in
+// `rank_template_candidate`: when `conversion_rank` itself
+// returns `kRankIncompat` for an unresolved-trait-member
+// param, accept the position at `kRankUserConversion` so
+// the candidate stays viable — a more-specialised concrete
+// overload still outranks it on tiebreak.
+
+template<class T> struct traits { using diff = T; };
+template<class T> struct traits<T*> { using diff = long; };
+
+template<class InputIt>
+InputIt step(InputIt it, typename traits<InputIt>::diff n) {
+    while (n > 0) { ++it; --n; }
+    return it;
+}
+
+int main() {
+    int a[5] = {10, 20, 30, 40, 50};
+    int* it = a;
+    int* it3 = step(it, 3);
+    if (*it3 != 40) return 1;
+
+    // The pure-T traits<T> spec — diff = T = int — also
+    // resolves via the same wildcard path.
+    int x = 5;
+    int r = step(x, 3);
+    if (r != 8) return 2;
+    return 0;
+}

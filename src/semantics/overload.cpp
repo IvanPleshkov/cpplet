@@ -63,18 +63,55 @@ bool spell_tid_canonical(const Node& n, std::string& out) {
             out += '>';
             return true;
         }
-        case NodeKind::BuiltinType:
-            switch (n.keyword_id) {
-                case KeywordId::Void:    out += "void";   return true;
-                case KeywordId::Bool:    out += "bool";   return true;
-                case KeywordId::Int:     out += "int";    return true;
-                case KeywordId::Char:    out += "char";   return true;
-                case KeywordId::Float:   out += "float";  return true;
-                case KeywordId::Double:  out += "double"; return true;
-                case KeywordId::Long:    out += "long";   return true;
-                case KeywordId::Short:   out += "short";  return true;
-                default: return false;
+        case NodeKind::BuiltinType: {
+            // Must match instantiate.cpp's `spell` and resolver.cpp's
+            // `spell_canonical` so canonical names line up across
+            // call-site lookup (this function), QualifiedName
+            // resolution, and instance registration. Dropping
+            // modifiers collapses every signed / unsigned / long
+            // pair onto the same lookup key — so
+            // `numeric_limits<long>::max()` (parsed as
+            // `BuiltinType(Int, kTypeModLong)`) used to spell as
+            // `"int"`, then lookup landed on `numeric_limits<int>`'s
+            // `max` and the call returned `INT_MAX`. CB-89.
+            auto kw_text = [](KeywordId k) -> std::string_view {
+                switch (k) {
+                    case KeywordId::Void:    return "void";
+                    case KeywordId::Bool:    return "bool";
+                    case KeywordId::Int:     return "int";
+                    case KeywordId::Char:    return "char";
+                    case KeywordId::Float:   return "float";
+                    case KeywordId::Double:  return "double";
+                    case KeywordId::Long:    return "long";
+                    case KeywordId::Short:   return "short";
+                    case KeywordId::Char8T:  return "char8_t";
+                    case KeywordId::Char16T: return "char16_t";
+                    case KeywordId::Char32T: return "char32_t";
+                    case KeywordId::WCharT:  return "wchar_t";
+                    default:                 return {};
+                }
+            };
+            const std::string_view base = kw_text(n.keyword_id);
+            if (base.empty()) return false;
+            const std::uint8_t m = n.type_modifiers;
+            if (m == 0) {
+                out.append(base.data(), base.size());
+                return true;
             }
+            bool first = true;
+            auto emit = [&](std::string_view s) {
+                if (!first) out += ' ';
+                out.append(s.data(), s.size());
+                first = false;
+            };
+            if (m & kTypeModUnsigned) emit("unsigned");
+            else if (m & kTypeModSigned) emit("signed");
+            if (m & kTypeModShort) emit("short");
+            if (m & kTypeModLongLong) emit("long long");
+            else if (m & kTypeModLong) emit("long");
+            emit(base);
+            return true;
+        }
         case NodeKind::PointerType:
             if (n.children.empty()
                 || !spell_tid_canonical(*n.children[0], out)) return false;
@@ -1869,6 +1906,35 @@ int rank_template_candidate(const Declaration& cand,
             const bool lv = is_lvalue_arg(*args[arg_i]);
             r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope,
                                  /*allow_udc=*/true, lv);
+            // Trait-member-typed param fallback: substituting
+            // `typename C<T>::member` doesn't reduce the
+            // QualifiedName to its underlying type, so the
+            // `conversion_rank` may bail on a perfectly viable
+            // call (e.g. `std::next(it, 3)` — second param is
+            // `typename iterator_traits<InputIt>::difference_type`,
+            // which is `ptrdiff_t` post-spec but stays as a
+            // QualifiedName here). Accept the arg with a
+            // user-conversion rank so the candidate stays viable;
+            // a more-specialised concrete overload, if any,
+            // outranks it on tiebreak. CB-55.
+            if (r == kRankIncompat) {
+                const Node* probe = sub.tree.get();
+                // Peel `const` / reference wrappers; the
+                // problematic shape is the inner QualifiedName.
+                while (probe
+                       && (probe->kind == NodeKind::QualifiedType
+                            || probe->kind == NodeKind::ReferenceType
+                            || probe->kind == NodeKind::PointerType)) {
+                    if (probe->children.empty()) { probe = nullptr; break; }
+                    probe = probe->children[0].get();
+                }
+                if (probe && probe->kind == NodeKind::QualifiedName
+                    && !probe->children.empty()
+                    && probe->children[0]
+                    && probe->children[0]->kind == NodeKind::TemplateId) {
+                    r = kRankUserConversion;
+                }
+            }
         }
         out_storage.push_back(std::move(sub.tree));
         return r;
@@ -2259,6 +2325,37 @@ void drop_forward_redeclarations(
             }
             drop[i] = true;
             break;
+        }
+    }
+    // Same-name + same-signature FuncDef redeclarations: cpplet's
+    // `#include` mechanism is one-TU; std headers (`<memory>` and
+    // `<utility>` both ship the canonical
+    // `addressof<T>(T&)` + the deleted const-rvalue overload) end
+    // up with two FuncDef entries of identical shape in the same
+    // namespace. The picker would tie them and return ambiguous;
+    // dedup to the first occurrence so lookup pins a single
+    // candidate per signature.
+    //
+    // Constraints are part of a template's signature
+    // ([temp.over]/1.2): two templates with the same param list
+    // but DIFFERENT `requires` clauses are distinct candidates
+    // (concepts subsumption picks the more-constrained one).
+    // Skip dedup when either side carries a constraint, so the
+    // concepts overload set survives intact.
+    auto same_signature = [](const Declaration* a,
+                              const Declaration* b) -> bool {
+        if (a->is_template != b->is_template) return false;
+        if (a->name != b->name) return false;
+        if (a->constraint_expr || b->constraint_expr) return false;
+        return function_param_lists_equal(a, b);
+    };
+    for (std::size_t i = 0; i < functions.size(); ++i) {
+        if (drop[i] || !function_has_body(functions[i])) continue;
+        for (std::size_t j = i + 1; j < functions.size(); ++j) {
+            if (drop[j] || !function_has_body(functions[j])) continue;
+            if (same_signature(functions[i], functions[j])) {
+                drop[j] = true;
+            }
         }
     }
     std::vector<const Declaration*> kept;

@@ -1,0 +1,37 @@
+// `std::transform_inclusive_scan` with explicit init value (6-arg
+// overload per [numeric.ops.scan]).
+
+#include <numeric>
+
+int main() {
+    int src[5] = {1, 2, 3, 4, 5};
+    int dst[5];
+    auto times2 = [](int x) { return x * 2; };
+    auto add = [](int a, int b) { return a + b; };
+
+    // Each src is doubled then folded with `+` and init=100.
+    // 100+2=102, 102+4=106, 106+6=112, 112+8=120, 120+10=130.
+    int* end = std::transform_inclusive_scan(src, src + 5, dst, add, times2, 100);
+    if (end != dst + 5) return 1;
+    if (dst[0] != 102) return 2;
+    if (dst[1] != 106) return 3;
+    if (dst[2] != 112) return 4;
+    if (dst[3] != 120) return 5;
+    if (dst[4] != 130) return 6;
+
+    // Empty range returns d_first.
+    int dst2[1];
+    int* end2 = std::transform_inclusive_scan(src, src, dst2, add, times2, 7);
+    if (end2 != dst2) return 7;
+
+    // With multiplication.
+    int src2[4] = {1, 2, 3, 4};
+    int dst3[4];
+    auto identity = [](int x) { return x; };
+    auto mul = [](int a, int b) { return a * b; };
+    // init=2, 2*1=2, 2*2=4, 4*3=12, 12*4=48.
+    int* end3 = std::transform_inclusive_scan(src2, src2 + 4, dst3, mul, identity, 2);
+    if (end3 != dst3 + 4) return 8;
+    if (dst3[0] != 2 || dst3[1] != 4 || dst3[2] != 12 || dst3[3] != 48) return 9;
+    return 0;
+}

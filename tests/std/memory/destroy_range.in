@@ -1,0 +1,25 @@
+// `std::destroy(first, last)` / `destroy_n(first, n)` on trivial T
+// (no-op walk per [memory.uninit] — does not modify values).
+
+#include <memory>
+
+int main() {
+    int arr[5] = {10, 20, 30, 40, 50};
+    std::destroy(arr, arr + 5);
+    if (arr[0] != 10 || arr[4] != 50) return 1;
+
+    // destroy_n returns first + n.
+    int* end = std::destroy_n(arr, 3);
+    if (end != arr + 3) return 2;
+    if (arr[0] != 10 || arr[2] != 30) return 3;
+
+    // destroy_n with n=0 returns first.
+    int* end2 = std::destroy_n(arr, 0);
+    if (end2 != arr) return 4;
+
+    // destroy on empty range.
+    std::destroy(arr, arr);
+    if (arr[0] != 10) return 5;
+
+    return 0;
+}

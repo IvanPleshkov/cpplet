@@ -741,7 +741,35 @@ constexpr pair<OutputIt1, OutputIt2> partition_copy(InputIt first, InputIt last,
     }
     return pair<OutputIt1, OutputIt2>{d_true, d_false};
 }
-template<class ForwardIt, class UnaryPredicate> constexpr ForwardIt stable_partition(ForwardIt, ForwardIt, UnaryPredicate) { throw 0; }
+// stable_partition: like partition, but preserves the relative order
+// of elements within each group. Implementation: scan from the start
+// to find the first !p element; from there, each subsequent p element
+// is rotated to immediately after the partition point. O(N²) for
+// ForwardIt — the libstdc++ shape uses an auxiliary buffer for
+// random-access; cpplet keeps the in-place form for portability.
+template<class ForwardIt, class UnaryPredicate>
+constexpr ForwardIt stable_partition(ForwardIt first, ForwardIt last, UnaryPredicate p) {
+    while (first != last && p(*first)) ++first;
+    if (first == last) return first;
+    ForwardIt scan = first;
+    ++scan;
+    while (scan != last) {
+        if (p(*scan)) {
+            auto val = *scan;
+            ForwardIt back = scan;
+            while (back != first) {
+                ForwardIt prev = back;
+                --prev;
+                *back = *prev;
+                back = prev;
+            }
+            *first = val;
+            ++first;
+        }
+        ++scan;
+    }
+    return first;
+}
 // partition_point: assume range is partitioned by p; find first element where p is false.
 template<class ForwardIt, class UnaryPredicate>
 constexpr ForwardIt partition_point(ForwardIt first, ForwardIt last, UnaryPredicate p) {
@@ -1625,8 +1653,49 @@ constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 fi
     }
     return true;
 }
-template<class ForwardIt1, class ForwardIt2, class BinaryPredicate> constexpr bool is_permutation(ForwardIt1, ForwardIt1, ForwardIt2, BinaryPredicate) { throw 0; }
-template<class ForwardIt1, class ForwardIt2, class BinaryPredicate> constexpr bool is_permutation(ForwardIt1, ForwardIt1, ForwardIt2, ForwardIt2, BinaryPredicate) { throw 0; }
+template<class ForwardIt1, class ForwardIt2, class BinaryPredicate>
+constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, ForwardIt2 last2, BinaryPredicate eq) {
+    ForwardIt1 i1 = first1; ForwardIt2 i2 = first2;
+    while (i1 != last1 && i2 != last2) { ++i1; ++i2; }
+    if (i1 != last1 || i2 != last2) return false;
+    for (ForwardIt1 it = first1; it != last1; ++it) {
+        bool seen = false;
+        for (ForwardIt1 k = first1; k != it; ++k) {
+            if (eq(*k, *it)) { seen = true; break; }
+        }
+        if (seen) continue;
+        int c1 = 0;
+        for (ForwardIt1 k = it; k != last1; ++k) if (eq(*k, *it)) ++c1;
+        int c2 = 0;
+        for (ForwardIt2 k = first2; k != last2; ++k) if (eq(*k, *it)) ++c2;
+        if (c1 != c2) return false;
+    }
+    return true;
+}
+// 3-iter + predicate: SFINAE-guard against the BinaryPredicate slot
+// being mistaken for a 4th iterator (both are pointers / structs in
+// the picker's view). Standard requires this; cpplet's picker can't
+// distinguish iterator from invocable without a hint.
+template<class ForwardIt1, class ForwardIt2, class BinaryPredicate>
+requires (!is_same_v<ForwardIt2, BinaryPredicate>)
+constexpr bool is_permutation(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2, BinaryPredicate eq) {
+    ForwardIt2 last2 = first2;
+    ForwardIt1 it = first1;
+    while (it != last1) { ++it; ++last2; }
+    for (ForwardIt1 j = first1; j != last1; ++j) {
+        bool seen = false;
+        for (ForwardIt1 k = first1; k != j; ++k) {
+            if (eq(*k, *j)) { seen = true; break; }
+        }
+        if (seen) continue;
+        int c1 = 0;
+        for (ForwardIt1 k = j; k != last1; ++k) if (eq(*k, *j)) ++c1;
+        int c2 = 0;
+        for (ForwardIt2 k = first2; k != last2; ++k) if (eq(*k, *j)) ++c2;
+        if (c1 != c2) return false;
+    }
+    return true;
+}
 // https://en.cppreference.com/w/cpp/algorithm/unique_copy
 template<class InputIt, class OutputIt, class BinaryPredicate>
 constexpr OutputIt unique_copy(InputIt first, InputIt last, OutputIt d_first, BinaryPredicate eq) {

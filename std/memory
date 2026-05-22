@@ -393,33 +393,142 @@ constexpr T* uninitialized_construct_using_allocator(T* p, const Alloc& alloc, A
 // https://en.cppreference.com/w/cpp/memory/destroy_at
 template<class T> constexpr void destroy_at(T* p) { p->~T(); }
 // https://en.cppreference.com/w/cpp/memory/construct_at
-template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args) { throw 0; }
+//
+// Standard impl is `::new (p) T(args...)` (placement-new). cpplet's
+// tree-interp allocator returns slots already valid as T, so we
+// assign the value-constructed T into the slot. The unwrapped
+// `args...` form is used (instead of the more canonical
+// `static_cast<Args&&>(args)...` perfect-forward) because the
+// latter doesn't fold through a builtin-type functional cast for
+// primitive T — both shapes have identical effect on the lvalue
+// args that arrive at this body anyway.
+template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args) {
+    *p = T(args...);
+    return p;
+}
 // https://en.cppreference.com/w/cpp/memory/destroy
-template<class InputIt> constexpr void destroy(InputIt first, InputIt last) { throw 0; }
+template<class InputIt> constexpr void destroy(InputIt first, InputIt last) {
+    while (first != last) {
+        destroy_at(&*first);
+        ++first;
+    }
+}
 // https://en.cppreference.com/w/cpp/memory/destroy_n
-template<class InputIt, class Size> constexpr InputIt destroy_n(InputIt first, Size n) { throw 0; }
+template<class InputIt, class Size> constexpr InputIt destroy_n(InputIt first, Size n) {
+    while (n > 0) {
+        destroy_at(&*first);
+        ++first;
+        --n;
+    }
+    return first;
+}
 
 // https://en.cppreference.com/w/cpp/memory/uninitialized_copy
+//
+// cpplet's allocator yields slots already valid as T, so the
+// "construct via placement-new" half of the canonical impl collapses
+// to a plain copy-assign.
 template<class InputIt, class ForwardIt>
-ForwardIt uninitialized_copy(InputIt first, InputIt last, ForwardIt d_first) { throw 0; }
+ForwardIt uninitialized_copy(InputIt first, InputIt last, ForwardIt d_first) {
+    while (first != last) {
+        *d_first = *first;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/memory/uninitialized_copy_n
 template<class InputIt, class Size, class ForwardIt>
-ForwardIt uninitialized_copy_n(InputIt first, Size count, ForwardIt d_first) { throw 0; }
+ForwardIt uninitialized_copy_n(InputIt first, Size count, ForwardIt d_first) {
+    while (count > 0) {
+        *d_first = *first;
+        ++first;
+        ++d_first;
+        --count;
+    }
+    return d_first;
+}
+// Helper: move-assign via T* deduction (T deduced from the pointee
+// avoids the `iterator_traits<It>::value_type` alias path that
+// doesn't fold for built-in pointer iterators inside templates).
+template<class TIn, class TOut> constexpr void __move_assign(TIn* src, TOut* dst) {
+    *dst = static_cast<TIn&&>(*src);
+}
+
 // https://en.cppreference.com/w/cpp/memory/uninitialized_move
 template<class InputIt, class ForwardIt>
-ForwardIt uninitialized_move(InputIt first, InputIt last, ForwardIt d_first) { throw 0; }
+ForwardIt uninitialized_move(InputIt first, InputIt last, ForwardIt d_first) {
+    while (first != last) {
+        __move_assign(&*first, &*d_first);
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 // https://en.cppreference.com/w/cpp/memory/uninitialized_move_n
 template<class InputIt, class Size, class ForwardIt>
-pair<InputIt, ForwardIt> uninitialized_move_n(InputIt first, Size count, ForwardIt d_first) { throw 0; }
+pair<InputIt, ForwardIt> uninitialized_move_n(InputIt first, Size count, ForwardIt d_first) {
+    while (count > 0) {
+        __move_assign(&*first, &*d_first);
+        ++first;
+        ++d_first;
+        --count;
+    }
+    return pair<InputIt, ForwardIt>{first, d_first};
+}
+// Helper: value-initialise via T* deduction (works regardless of
+// whether the iterator exposes value_type since T is deduced from
+// the pointee).
+template<class T> constexpr void __value_init(T* p) { *p = T(); }
+
 // https://en.cppreference.com/w/cpp/memory/uninitialized_default_construct
-template<class ForwardIt> void uninitialized_default_construct(ForwardIt first, ForwardIt last) { throw 0; }
-template<class ForwardIt, class Size> ForwardIt uninitialized_default_construct_n(ForwardIt first, Size n) { throw 0; }
+//
+// Standard: default-initialise each slot. For trivial T this is a
+// no-op (leaves indeterminate); for class T it default-constructs.
+// cpplet's tree-interp allocator returns slots already in default
+// state, so for both paths the loop runs as a tagging walk.
+template<class ForwardIt> void uninitialized_default_construct(ForwardIt first, ForwardIt last) {
+    while (first != last) ++first;
+}
+template<class ForwardIt, class Size> ForwardIt uninitialized_default_construct_n(ForwardIt first, Size n) {
+    while (n > 0) { ++first; --n; }
+    return first;
+}
 // https://en.cppreference.com/w/cpp/memory/uninitialized_value_construct
-template<class ForwardIt> void uninitialized_value_construct(ForwardIt first, ForwardIt last) { throw 0; }
-template<class ForwardIt, class Size> ForwardIt uninitialized_value_construct_n(ForwardIt first, Size n) { throw 0; }
+//
+// Standard: value-initialise each slot. For primitive T zero-inits;
+// for class T default-constructs. Deduce T from the pointee via a
+// helper to avoid the `typename iterator_traits<It>::value_type T;
+// T()` shape that doesn't fold for built-in pointer iterators.
+template<class ForwardIt> void uninitialized_value_construct(ForwardIt first, ForwardIt last) {
+    while (first != last) {
+        __value_init(&*first);
+        ++first;
+    }
+}
+template<class ForwardIt, class Size> ForwardIt uninitialized_value_construct_n(ForwardIt first, Size n) {
+    while (n > 0) {
+        __value_init(&*first);
+        ++first;
+        --n;
+    }
+    return first;
+}
 // https://en.cppreference.com/w/cpp/memory/uninitialized_fill
-template<class ForwardIt, class T> void uninitialized_fill(ForwardIt first, ForwardIt last, const T& x) { throw 0; }
-template<class ForwardIt, class Size, class T> ForwardIt uninitialized_fill_n(ForwardIt first, Size n, const T& x) { throw 0; }
+template<class ForwardIt, class T> void uninitialized_fill(ForwardIt first, ForwardIt last, const T& x) {
+    while (first != last) {
+        *first = x;
+        ++first;
+    }
+}
+template<class ForwardIt, class Size, class T> ForwardIt uninitialized_fill_n(ForwardIt first, Size n, const T& x) {
+    while (n > 0) {
+        *first = x;
+        ++first;
+        --n;
+    }
+    return first;
+}
 
 // https://en.cppreference.com/w/cpp/memory/default_delete
 template<class T> struct default_delete {

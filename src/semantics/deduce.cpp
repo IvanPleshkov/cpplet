@@ -1434,6 +1434,20 @@ bool deduce_pattern(const Node& pattern,
             return true;
         }
     }
+    // Non-deducible context: `typename Cls<T>::member` /
+    // `typename T::member` in a function-parameter type. Per
+    // [temp.deduct.type]/5, names like these don't participate in
+    // template-argument deduction — they're "non-deduced contexts".
+    // Failing the whole candidate when we hit one would reject
+    // perfectly viable calls (`std::next(it, 3)` whose second
+    // param is `typename iterator_traits<InputIt>::difference_type`).
+    // Accept the position as a wildcard; the post-deduction
+    // `rank_template_candidate` substitutes and `conversion_rank`
+    // does the actual compatibility check on the resolved type.
+    // CB-55.
+    if (pattern.kind == NodeKind::QualifiedName) {
+        return true;
+    }
     // Pattern is a non-template type — match must be structural.
     return types_equal(pattern, arg);
 }
@@ -1779,9 +1793,20 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
     SubstitutionMap throwaway_mapping;
     std::vector<NodePtr> throwaway_storage;
     for (std::size_t i = 0; i < a_param_types.size(); ++i) {
+        // Pass `strict_partial_spec=true`: partial ordering per
+        // [temp.func.order]/4 treats template params from A as
+        // unique synthesized concrete types, and deduces B's
+        // params against them. A repeat-pattern position (e.g.
+        // `f(T,T)`) requires the same A-type at both slots; that
+        // consistency check lives in the "already mapped" branch
+        // and only fires when strict mode is on. Without it,
+        // `mismatch(I1,I1,I2,I2)` vs `mismatch(I1,I1,I2,P)` came
+        // out mutually-absorbing and the picker bailed.
         if (!deduce_pattern(*b_param_types[i], *a_param_types[i],
                              b_type_params, throwaway_mapping,
-                             throwaway_storage)) {
+                             throwaway_storage,
+                             /*arg_is_lvalue=*/false,
+                             /*strict_partial_spec=*/true)) {
             return false;
         }
     }

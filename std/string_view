@@ -48,7 +48,12 @@ public:
 
     constexpr size_type size() const noexcept { return size_; }
     constexpr size_type length() const noexcept { return size_; }
-    constexpr size_type max_size() const noexcept { throw 0; }
+    // Per [string.view.capacity], `max_size()` is the largest
+    // representable size; for a pointer-pair view bounded by
+    // ptrdiff_t / sizeof(CharT). cpplet's static_cast<size_type>(-1)
+    // doesn't currently wrap to all-ones, so use a fixed ULL literal
+    // that matches the 64-bit size_type's representable max.
+    constexpr size_type max_size() const noexcept { return 9223372036854775807ULL / sizeof(CharT); }
     [[nodiscard]] constexpr bool empty() const noexcept { return size_ == 0; }
 
     constexpr const_reference operator[](size_type pos) const { return data_[pos]; }
@@ -266,7 +271,13 @@ template<class R>
 basic_string_view(R&&) -> basic_string_view<typename iterator_traits<decltype(declval<R>().begin())>::value_type>;
 
 template<class CharT, class Traits>
-constexpr bool operator==(basic_string_view<CharT, Traits>, basic_string_view<CharT, Traits>) noexcept { throw 0; }
+constexpr bool operator==(basic_string_view<CharT, Traits> a, basic_string_view<CharT, Traits> b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (typename basic_string_view<CharT, Traits>::size_type i = 0; i < a.size(); ++i) {
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
 template<class CharT, class Traits>
 constexpr auto operator<=>(basic_string_view<CharT, Traits>, basic_string_view<CharT, Traits>) noexcept { throw 0; }
 

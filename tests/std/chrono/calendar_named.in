@@ -1,0 +1,31 @@
+// `<chrono>` named month/weekday constants — defaulted `<=>` op
+// dispatch through hidden-friend equality.
+
+#include <chrono>
+
+int main() {
+    // Month named constants.
+    std::chrono::month jan{1};
+    std::chrono::month jul{7};
+    if (!(std::chrono::January == jan)) return 1;
+    if (std::chrono::January == jul) return 2;
+    if (!(std::chrono::July == jul)) return 3;
+
+    // Ordering.
+    if (!(std::chrono::February > std::chrono::January)) return 4;
+    if (std::chrono::January > std::chrono::February) return 5;
+    if (!(std::chrono::December > std::chrono::June)) return 6;
+    if (!(std::chrono::March < std::chrono::November)) return 7;
+
+    // Equality vs. itself.
+    if (!(std::chrono::June == std::chrono::June)) return 8;
+
+    // Weekday named constants. Per [time.cal.wd], weekday has only
+    // equality (no ordering — Sunday vs Monday isn't well-defined
+    // since the week wraps around).
+    std::chrono::weekday sun{0};
+    if (!(std::chrono::Sunday == sun)) return 9;
+    if (std::chrono::Sunday == std::chrono::Monday) return 10;
+    if (!(std::chrono::Wednesday == std::chrono::Wednesday)) return 11;
+    return 0;
+}

@@ -1,0 +1,58 @@
+// `std::uninitialized_copy` / `_copy_n` / `_fill` / `_fill_n` /
+// `_value_construct` / `_value_construct_n` / `_default_construct` /
+// `_default_construct_n` on primitive iterators.
+
+#include <memory>
+
+int main() {
+    // uninitialized_copy.
+    int src[5] = {1, 2, 3, 4, 5};
+    int dst[5] = {0, 0, 0, 0, 0};
+    int* end = std::uninitialized_copy(src, src + 5, dst);
+    if (end != dst + 5) return 1;
+    if (dst[0] != 1 || dst[4] != 5) return 2;
+
+    // uninitialized_copy_n.
+    int dst2[5] = {0, 0, 0, 0, 0};
+    int* e2 = std::uninitialized_copy_n(src, 3, dst2);
+    if (e2 != dst2 + 3) return 3;
+    if (dst2[0] != 1 || dst2[2] != 3 || dst2[3] != 0) return 4;
+
+    // uninitialized_fill.
+    int dst3[5] = {0, 0, 0, 0, 0};
+    std::uninitialized_fill(dst3, dst3 + 5, 42);
+    for (int i = 0; i < 5; ++i) if (dst3[i] != 42) return 5 + i;
+
+    // uninitialized_fill_n.
+    int dst4[5] = {0, 0, 0, 0, 0};
+    int* e4 = std::uninitialized_fill_n(dst4, 3, 99);
+    if (e4 != dst4 + 3) return 10;
+    if (dst4[0] != 99 || dst4[1] != 99 || dst4[2] != 99) return 11;
+    if (dst4[3] != 0) return 12;
+
+    // uninitialized_value_construct: zero-inits primitive slots.
+    int dst5[5] = {1, 2, 3, 4, 5};
+    std::uninitialized_value_construct(dst5, dst5 + 5);
+    for (int i = 0; i < 5; ++i) if (dst5[i] != 0) return 13 + i;
+
+    // uninitialized_value_construct_n.
+    int dst6[5] = {1, 2, 3, 4, 5};
+    int* e6 = std::uninitialized_value_construct_n(dst6, 3);
+    if (e6 != dst6 + 3) return 18;
+    if (dst6[0] != 0 || dst6[1] != 0 || dst6[2] != 0) return 19;
+    if (dst6[3] != 4) return 20;
+
+    // uninitialized_default_construct: no-op for primitive (leaves
+    // slots as-is per [memory.uninit.default]).
+    int dst7[5] = {1, 2, 3, 4, 5};
+    std::uninitialized_default_construct(dst7, dst7 + 5);
+    if (dst7[0] != 1 || dst7[4] != 5) return 21;
+
+    // uninitialized_move.
+    int src8[5] = {10, 20, 30, 40, 50};
+    int dst8[5] = {0, 0, 0, 0, 0};
+    int* e8 = std::uninitialized_move(src8, src8 + 5, dst8);
+    if (e8 != dst8 + 5) return 22;
+    if (dst8[0] != 10 || dst8[4] != 50) return 23;
+    return 0;
+}

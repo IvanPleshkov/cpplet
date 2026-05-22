@@ -66,10 +66,23 @@ public:
     // Returns nullptr if no instance with this canonical name exists.
     const Instance* find(std::string_view canonical_name) const;
 
+    // Stricter lookup keyed on (template_decl_ptr, canonical_name).
+    // Multiple function-template OVERLOADS can share the same
+    // canonical (`mismatch<int*, int*>` from both the 3-arg and
+    // 4-arg primaries); the instantiator uses this stricter lookup
+    // for dedup so each overload gets its own Instance even when
+    // the canonical name collides. Returns nullptr on miss.
+    const Instance* find_for_template(
+        const Node* template_decl,
+        std::string_view canonical_name) const;
+
     // Add a new instance. Caller-supplied `name` is moved into the
     // entry; `tree` ownership transfers in. Returns a stable pointer
-    // to the registered Instance.
-    Instance* add(std::string name, NodePtr tree, int depth);
+    // to the registered Instance. `template_decl` records which
+    // primary produced this instance — used to disambiguate
+    // overloaded function-template instances during `find_for_template`.
+    Instance* add(std::string name, NodePtr tree, int depth,
+                  const Node* template_decl = nullptr);
 
     const std::vector<std::unique_ptr<Instance>>& entries() const {
         return entries_;
@@ -78,6 +91,15 @@ public:
 private:
     std::vector<std::unique_ptr<Instance>> entries_;
     std::unordered_map<std::string_view, Instance*> by_name_;
+    // Per-template-decl name buckets. Each template_decl maps to
+    // the set of instances it produced, keyed by their canonical
+    // names. Lets `find_for_template` disambiguate same-canonical
+    // overloads without disturbing the `by_name_` view that
+    // canonical-name-only consumers (resolve_member_call etc.) use.
+    std::unordered_map<
+        const Node*,
+        std::unordered_map<std::string_view, Instance*>>
+        by_template_decl_;
 };
 
 // Drive instantiation across an entire (resolved + dependent-name-

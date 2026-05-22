@@ -1,0 +1,22 @@
+// `<string_view>::operator==` and `max_size()`.
+
+#include <string_view>
+
+int main() {
+    std::string_view a("hello");
+    std::string_view b("hello");
+    std::string_view c("world");
+    std::string_view d("hi");
+    std::string_view empty;
+
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    if (a == d) return 3;
+    if (a == empty) return 4;
+    if (!(empty == empty)) return 5;
+
+    // max_size is non-zero and quite large.
+    if (a.max_size() == 0) return 6;
+    if (a.max_size() < 1000) return 7;
+    return 0;
+}

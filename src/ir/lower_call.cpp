@@ -60,10 +60,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     // a ParenExpr / ArgList). Lower it as a scalar init and
     // stash on the New IR node as the FIRST child; eval_new sees
     // `int_value == 2` and uses children[0] as the init rvalue
-    // (rather than count). Class-with-ctor `new T(args)` is a
-    // separate codepath — the front-end already routes those
-    // through Construct prvalues + Materialize; this branch
-    // handles only scalar / aggregate inits.
+    // (rather than count).
     if (n.children.size() >= 2 && n.children[1]
         && pointee->kind != TypeKind::Struct) {
         const Node& init_n = *n.children[1];
@@ -78,8 +75,101 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             init_expr = init_n.children[0].get();
         }
         if (auto init_ir = to_rvalue(lower_expr(*init_expr))) {
+            // Perfect-forwarding-through-pack: the init was a
+            // `static_cast<Args&&>(arg)` over a reference param,
+            // which lowers to a Reference-typed AddrOf rvalue.
+            // For a SCALAR pointee, the eval-new path needs the
+            // underlying value, not a `Value*` payload. Deref so
+            // to_rvalue's LValueToRValue wrap reads the scalar.
+            if (init_ir->type
+                && init_ir->type->kind == TypeKind::Reference) {
+                auto deref = make_node(IrKind::UnaryOp, *init_expr);
+                deref->un_op = UnOp::Deref;
+                deref->type = init_ir->type->pointee;
+                deref->children.push_back(std::move(init_ir));
+                init_ir = to_rvalue(std::move(deref));
+            }
             out->int_value = 2;  // scalar-with-init marker
             out->children.push_back(std::move(init_ir));
+        }
+    }
+    // CB-68 — `new T(args...)` for a class type with a user-
+    // declared ctor: pick the matching ctor and stash both the
+    // callee and the lowered, ref-bound args as children. The
+    // tree-interp reads `int_value == 3` and runs the ctor on
+    // the freshly-allocated slot. Without this branch class-typed
+    // `new` lowered to a bare `(New)` and the ctor body never ran
+    // (members stayed default-initialised, `make_unique`'s value
+    // was lost).
+    if (n.children.size() >= 2 && n.children[1]
+        && pointee->kind == TypeKind::Struct
+        && pointee->class_def) {
+        const Node& args_n = *n.children[1];
+        Class* cls = pointee->class_def;
+        // Accept ArgList directly or a ParenExpr-wrapped single arg.
+        const Node* args_holder = nullptr;
+        if (args_n.kind == NodeKind::ArgList) {
+            args_holder = &args_n;
+        } else if (args_n.kind == NodeKind::ParenExpr
+                   && !args_n.children.empty()) {
+            args_holder = &args_n;
+        }
+        if (args_holder && !args_holder->children.empty()) {
+            std::vector<IrNodePtr> arg_irs;
+            std::vector<TypePtr>   arg_types;
+            bool ok = true;
+            for (const auto& c : args_holder->children) {
+                if (!c) continue;
+                IrNodePtr ir = lower_expr(*c);
+                if (!ir) { ok = false; break; }
+                arg_types.push_back(ir->type);
+                arg_irs.push_back(std::move(ir));
+            }
+            Function* ctor = ok
+                ? pick_constructor(cls, arg_types) : nullptr;
+            if (!ctor && ok && cls->ast_back) {
+                ctor = try_instantiate_ctor_template(
+                    cls, *args_holder, n);
+            }
+            if (ctor) {
+                out->int_value = 3;       // class-with-ctor marker
+                out->callee = ctor;
+                for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+                    TypePtr ref_type = nullptr;
+                    const std::size_t pidx = i + 1;  // skip `this`
+                    if (pidx < ctor->params.size()) {
+                        const Variable* p = ctor->params[pidx].get();
+                        if (p && p->type
+                            && p->type->kind == TypeKind::Reference) {
+                            ref_type = p->type;
+                        }
+                    }
+                    if (ref_type) {
+                        out->children.push_back(
+                            bind_ref(std::move(arg_irs[i]),
+                                      ref_type, n));
+                    } else {
+                        // Same scalar-pack-forwarding deref as
+                        // above: a Reference-typed rvalue from
+                        // `static_cast<Args&&>(arg)` must be
+                        // peeled when the ctor's param is by-
+                        // value, otherwise the ctor reads a
+                        // `Value*` payload as an int.
+                        if (arg_irs[i]->type
+                            && arg_irs[i]->type->kind
+                                    == TypeKind::Reference) {
+                            auto deref = make_node(IrKind::UnaryOp, n);
+                            deref->un_op = UnOp::Deref;
+                            deref->type = arg_irs[i]->type->pointee;
+                            deref->children.push_back(
+                                std::move(arg_irs[i]));
+                            arg_irs[i] = std::move(deref);
+                        }
+                        out->children.push_back(
+                            to_rvalue(std::move(arg_irs[i])));
+                    }
+                }
+            }
         }
     }
     return out;
@@ -202,6 +292,68 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         this_addr->type =
                             module_->types.pointer_to(recv_var->type);
                         this_addr->children.push_back(std::move(var_ref));
+                        auto out = make_node(IrKind::Call, n);
+                        out->callee = method;
+                        out->type = method->return_type;
+                        out->children.push_back(std::move(this_addr));
+                        lower_call_args(n, *out, /*this_arg=*/nullptr);
+                        return out;
+                    }
+                }
+            }
+            // Callable class FIELD: `del_(ptr_)` inside a method
+            // body where `del_` is a class-typed field of the
+            // enclosing class. The resolver pinned the NameRef's
+            // `resolved_decl` to the field's class operator(),
+            // but the IR can't lower a bare NameRef of a field
+            // as a callable. Lower as `this->del_(ptr_)`: emit a
+            // FieldAccess on this, find operator() on the field's
+            // class, then call. CB-68 — unique_ptr's
+            // `~unique_ptr() { ... del_(ptr_); }`.
+            if (callee.kind == NodeKind::NameRef
+                && this_var_ && current_class_) {
+                std::uint32_t f_idx = 0;
+                TypePtr f_type;
+                if (find_own_field(current_class_, callee.text,
+                                    f_idx, f_type)
+                    && f_type && f_type->kind == TypeKind::Struct
+                    && f_type->class_def) {
+                    Class* field_cls = f_type->class_def;
+                    bool ambig = false;
+                    int operator_arg_count = -1;
+                    if (n.children.size() >= 2 && n.children[1]
+                        && n.children[1]->kind == NodeKind::ArgList) {
+                        operator_arg_count = static_cast<int>(
+                            n.children[1]->children.size());
+                    }
+                    Function* method = find_method(field_cls,
+                                                    "operator()",
+                                                    ambig,
+                                                    /*receiver_is_const=*/false,
+                                                    operator_arg_count);
+                    if (method) {
+                        // Build `(*this).field` as the lvalue.
+                        auto this_vr = make_node(IrKind::VarRef, n);
+                        this_vr->var_ref = this_var_;
+                        this_vr->type = this_var_->type;
+                        auto deref = make_node(IrKind::UnaryOp, n);
+                        deref->un_op = UnOp::Deref;
+                        deref->type = this_var_->type
+                                       && this_var_->type->kind
+                                            == TypeKind::Pointer
+                                          ? this_var_->type->pointee
+                                          : this_var_->type;
+                        deref->children.push_back(std::move(this_vr));
+                        auto fa = make_node(IrKind::FieldAccess, n);
+                        fa->class_ref = current_class_;
+                        fa->field_index = f_idx;
+                        fa->type = f_type;
+                        fa->children.push_back(std::move(deref));
+                        auto this_addr = make_node(IrKind::UnaryOp, n);
+                        this_addr->un_op = UnOp::AddrOf;
+                        this_addr->type =
+                            module_->types.pointer_to(f_type);
+                        this_addr->children.push_back(std::move(fa));
                         auto out = make_node(IrKind::Call, n);
                         out->callee = method;
                         out->type = method->return_type;
@@ -654,6 +806,86 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 out->children.push_back(to_rvalue(std::move(var_ref)));
                 lower_call_args(n, *out, /*this_arg=*/nullptr);
                 return out;
+            }
+            // CPO invocation: callee NameRef resolves directly to an
+            // `operator()` method (the resolver pinned through the
+            // class-typed variable's type), but the call site has no
+            // explicit receiver. Find the variable / global with the
+            // callee's name whose class matches the target's owning
+            // class and synthesise `&recv` as the implicit `this`.
+            // CB-90 — `inline constexpr __fn func{}; func(5);` ships
+            // every C++20 ranges/CPO API. The target's IR name is the
+            // mangled `Cls::operator()<...>` form, so we check by
+            // owning_class + ast_node kind (the FuncDef carries an
+            // `OperatorName` with `LeftParen` punct for `()`).
+            // Detect that `target` IS the `operator()` of some class.
+            // The IR Function's name carries the mangled form
+            // (`Cls::operator()` or `Cls::operator()<int>` for the
+            // templated case), so we match the `operator()` marker
+            // anywhere in the name and allow a `<` (template-args)
+            // or the end of the string immediately after.
+            auto target_is_call_operator = [](Function* fn) -> bool {
+                if (!fn || !fn->owning_class) return false;
+                const std::string_view marker = "operator()";
+                auto pos = fn->name.find(marker);
+                if (pos == std::string_view::npos) return false;
+                const std::size_t after = pos + marker.size();
+                if (after == fn->name.size()) return true;
+                return fn->name[after] == '<';
+            };
+            if (callee.kind == NodeKind::NameRef
+                && target_is_call_operator(target)
+                && current_scope_) {
+                Variable* recv_var = nullptr;
+                GlobalVar* recv_global = nullptr;
+                TypePtr recv_type;
+                for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
+                    const auto* decls = s->find_direct(callee.text);
+                    if (!decls) continue;
+                    for (Declaration* d : *decls) {
+                        if (d->kind != DeclKind::Variable) continue;
+                        auto vit = var_map_.find(d);
+                        if (vit != var_map_.end()) {
+                            recv_var = vit->second;
+                            recv_type = recv_var->type;
+                            break;
+                        }
+                        auto git = global_var_map_.find(d);
+                        if (git != global_var_map_.end()) {
+                            recv_global = git->second;
+                            recv_type = recv_global->type;
+                            break;
+                        }
+                    }
+                    if (recv_var || recv_global) break;
+                }
+                if (recv_type
+                    && recv_type->kind == TypeKind::Struct
+                    && recv_type->class_def == target->owning_class) {
+                    IrNodePtr recv_ref;
+                    if (recv_var) {
+                        auto vr = make_node(IrKind::VarRef, n);
+                        vr->var_ref = recv_var;
+                        vr->type = recv_var->type;
+                        recv_ref = std::move(vr);
+                    } else {
+                        auto gr = make_node(IrKind::GlobalRef, n);
+                        gr->global_ref = recv_global;
+                        gr->type = recv_global->type;
+                        recv_ref = std::move(gr);
+                    }
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->type =
+                        module_->types.pointer_to(recv_type);
+                    this_addr->children.push_back(std::move(recv_ref));
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = target;
+                    out->type = target->return_type;
+                    out->children.push_back(std::move(this_addr));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
             }
         }
         auto out = make_node(IrKind::Call, n);

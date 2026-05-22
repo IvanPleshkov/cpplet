@@ -1,0 +1,32 @@
+// `std::forward_list<T>` range-for iteration and accumulation.
+
+#include <forward_list>
+
+int main() {
+    std::forward_list<int> fl;
+    fl.push_front(3);
+    fl.push_front(2);
+    fl.push_front(1);
+
+    // Iterator-based loop.
+    int sum = 0;
+    int cnt = 0;
+    for (auto it = fl.begin(); it != fl.end(); ++it) {
+        sum += *it;
+        ++cnt;
+    }
+    if (cnt != 3) return 1;
+    if (sum != 6) return 2;
+
+    // Range-for.
+    int sum2 = 0;
+    for (int v : fl) sum2 += v;
+    if (sum2 != 6) return 3;
+
+    // pop_front then range-for.
+    fl.pop_front();
+    int sum3 = 0;
+    for (int v : fl) sum3 += v;
+    if (sum3 != 5) return 4;
+    return 0;
+}

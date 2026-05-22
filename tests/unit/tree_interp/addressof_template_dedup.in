@@ -1,0 +1,42 @@
+// `std::addressof` regression — when both `<memory>` and
+// `<utility>` declared the SAME `template<class T> T*
+// addressof(T&)` function template (one-TU header include),
+// the picker saw two identical FuncDef candidates after
+// `filter_functions`, ranked them as ties, and returned
+// "call target unresolved" on every `std::addressof(x)` site.
+//
+// Real-world headers redeclare the same function template
+// across siblings as a matter of standard structure. The
+// dedup must merge same-signature FuncDef redeclarations
+// into a single candidate so the picker can land on it
+// without ambiguity. Constraints are part of a template's
+// signature ([temp.over]/1.2) — overloads with different
+// `requires` clauses on identical param lists are distinct
+// and must NOT be deduped.
+//
+// Fix: `drop_forward_redeclarations` in `src/semantics/overload.cpp`
+// now drops second-and-later FuncDef siblings whose name +
+// param list match the first, gated on neither side carrying
+// a `constraint_expr`.
+
+namespace std {
+template<class T> T* addressof(T& r) { return __builtin_addressof(r); }
+template<class T> const T* addressof(const T&&) = delete;
+}
+// Second copy mirrors how <memory> and <utility> both ship
+// the canonical addressof. Without dedup the picker bails on
+// ambiguity.
+namespace std {
+template<class T> T* addressof(T& r) { return __builtin_addressof(r); }
+template<class T> const T* addressof(const T&&) = delete;
+}
+
+int main() {
+    int x = 42;
+    int* p = std::addressof(x);
+    if (p != &x) return 1;
+    if (*p != 42) return 2;
+    *p = 99;
+    if (x != 99) return 3;
+    return 0;
+}

@@ -1,0 +1,55 @@
+// `std::inplace_vector::emplace_back` / `try_emplace_back` /
+// `unchecked_emplace_back` — multi-arg construction.
+
+#include <inplace_vector>
+
+struct Point {
+    int x, y;
+    Point() : x(0), y(0) {}
+    Point(int xx, int yy) : x(xx), y(yy) {}
+};
+
+struct Wrap {
+    int v;
+    Wrap() : v(0) {}
+    Wrap(int x) : v(x) {}
+};
+
+int main() {
+    std::inplace_vector<Point, 8> v;
+    v.emplace_back(1, 2);
+    v.emplace_back(3, 4);
+    v.emplace_back(5, 6);
+    if (v.size() != 3) return 1;
+    if (v[0].x != 1 || v[0].y != 2) return 2;
+    if (v[1].x != 3 || v[1].y != 4) return 3;
+    if (v[2].x != 5 || v[2].y != 6) return 4;
+
+    // Single-arg emplace_back via class ctor.
+    std::inplace_vector<Wrap, 4> ws;
+    ws.emplace_back(7);
+    ws.emplace_back(8);
+    ws.emplace_back(9);
+    if (ws.size() != 3) return 5;
+    if (ws[0].v != 7 || ws[1].v != 8 || ws[2].v != 9) return 6;
+
+    // try_emplace_back: returns pointer when capacity allows, nullptr when full.
+    std::inplace_vector<Point, 2> w;
+    Point* p1 = w.try_emplace_back(10, 20);
+    if (p1 == nullptr) return 7;
+    if (p1->x != 10 || p1->y != 20) return 8;
+    Point* p2 = w.try_emplace_back(30, 40);
+    if (p2 == nullptr) return 9;
+    // Third call fails because cap == 2.
+    Point* p3 = w.try_emplace_back(50, 60);
+    if (p3 != nullptr) return 10;
+    if (w.size() != 2) return 11;
+
+    // unchecked_emplace_back works when caller knows capacity isn't full.
+    std::inplace_vector<Point, 4> u;
+    u.unchecked_emplace_back(7, 8);
+    u.unchecked_emplace_back(9, 10);
+    if (u.size() != 2) return 12;
+    if (u[0].x != 7 || u[1].y != 10) return 13;
+    return 0;
+}

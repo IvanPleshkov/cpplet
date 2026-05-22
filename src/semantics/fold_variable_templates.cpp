@@ -470,6 +470,8 @@ const Node* resolve_value_alias_head(const Node* head, const TargetMaps& maps) {
 // TemplateId's args. Caller already resolved `head` via
 // `resolve_value_alias_head`. Locations on the result are pinned to
 // `loc_from` so diagnostics still point at the original site.
+bool any_dependent_name_ref(const Node& n);  // defined below
+
 NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
                                 const TargetMaps& maps) {
     std::string_view nm = template_id_name(head);
@@ -493,10 +495,24 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     auto it = maps.value_alias_classes.find(nm);
     if (it == maps.value_alias_classes.end()) return nullptr;
     const Node* primary_tdecl = it->second;
-    // Default body source = the primary template. With a SymbolTable
-    // in hand, try to find a more-specialised partial / explicit spec
-    // first — this is what makes `is_const<const T>::value` evaluate
-    // to `true` (spec wins) instead of `false` (primary's default).
+    // Defer the fold ONLY when the trait has explicit / partial
+    // specs AND any requested arg is still dependent. Folding to
+    // the primary's body in that state would lock in
+    // `Trait<T>::value = primary_default` before the outer
+    // template's substitution swaps T for a concrete type that
+    // might match a spec. Traits with no specs (e.g. pure
+    // intrinsic-folded ones) can fold against the primary
+    // unconditionally — that's the path concept bodies like
+    // `signed_integral<T>` rely on. CB-execution-policies.
+    if (maps.st && head.children.size() >= 2 && head.children[1]
+        && any_dependent_name_ref(*head.children[1])) {
+        Declaration* primary =
+            maps.st->primary_for_template_decl(primary_tdecl);
+        if (primary
+            && !maps.st->specializations_of(primary).empty()) {
+            return nullptr;
+        }
+    }
     // Lifetime: `spec_match.mapping_storage` owns the NodePtrs that
     // `spec_mapping` borrows from, so we keep `spec_match` alive
     // through the `substitute` call below.

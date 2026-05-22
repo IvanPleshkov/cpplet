@@ -1,0 +1,49 @@
+// CB-90 (T1.2) regression — the C++20 CPO shape
+// `struct __fn { template<class T> T operator()(T x) const { ... } };
+//  inline constexpr __fn func{};` was uncallable: `func(args)`
+// lowered to `Call(__fn::operator()<T>(args))` with NO `this`
+// argument. The interpreter then read `args[0]` as `this` (wrong
+// pointer type → undefined memory), `args[1]` as the first real
+// arg (uninitialised), and returned garbage.
+//
+// Root cause: `lower_call_expr` had two CPO paths — one for
+// `!target` (callable-object dispatch by NameRef of a local
+// VARIABLE) and one for the implicit-`this` shape inside a
+// method — but no path for the case where the resolver had
+// ALREADY pinned the operator() method (target set) and the
+// receiver is a namespace-scope `inline constexpr __fn func{}`.
+// The compiler emitted a bare `Call(target, args)` and the
+// runtime fell through `this` reading raw call args.
+//
+// Fix: after the implicit-`this` branch, if the resolved target
+// IS an `operator()` of some class (detected by name suffix:
+// `operator()` / `operator()<...>` after a class prefix), walk
+// the scope chain for a variable / global of the callee's name
+// whose class matches the target's `owning_class`, then
+// synthesise `&recv` as the implicit `this` argument before
+// emitting the Call.
+
+struct fn {
+    template<class T>
+    constexpr T operator()(T x) const { return x + 1; }
+};
+inline constexpr fn func{};
+
+struct fn2 {
+    constexpr int operator()(int a, int b) const { return a * 10 + b; }
+};
+inline constexpr fn2 mix{};
+
+int main() {
+    // Templated operator() through inline-constexpr instance.
+    int a = func(5);
+    if (a != 6) return 1;
+    int b = func(99);
+    if (b != 100) return 2;
+
+    // Non-templated operator() through inline-constexpr instance,
+    // multi-arg.
+    int c = mix(3, 7);
+    if (c != 37) return 3;
+    return 0;
+}

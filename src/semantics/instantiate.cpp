@@ -716,7 +716,26 @@ const Instance* InstanceRegistry::find(std::string_view canonical_name) const {
     return it == by_name_.end() ? nullptr : it->second;
 }
 
-Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth) {
+const Instance* InstanceRegistry::find_for_template(
+    const Node* template_decl,
+    std::string_view canonical_name) const {
+    if (!template_decl) return find(canonical_name);
+    // Lookup ONLY in this template_decl's bucket. Returning a
+    // by-name hit from a different template_decl's bucket would
+    // alias overloaded function-template instances together
+    // (`mismatch<int*, int*>` from 3-arg vs 4-arg overloads).
+    // A cache miss here forces a fresh instantiation, which
+    // populates this template_decl's bucket and gives the second
+    // overload its own Instance.
+    auto it_td = by_template_decl_.find(template_decl);
+    if (it_td == by_template_decl_.end()) return nullptr;
+    auto it = it_td->second.find(canonical_name);
+    if (it == it_td->second.end()) return nullptr;
+    return it->second;
+}
+
+Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth,
+                                 const Node* template_decl) {
     auto entry = std::make_unique<Instance>();
     entry->name = std::move(name);
     entry->tree = std::move(tree);
@@ -724,7 +743,11 @@ Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth) {
     Instance* raw = entry.get();
     // Map key uses the moved-in name's storage — stable for the
     // entry's lifetime.
-    by_name_[std::string_view(raw->name)] = raw;
+    std::string_view name_sv(raw->name);
+    by_name_[name_sv] = raw;
+    if (template_decl) {
+        by_template_decl_[template_decl][name_sv] = raw;
+    }
     entries_.push_back(std::move(entry));
     return raw;
 }
@@ -1311,7 +1334,21 @@ Instance* materialize_one(const Node& template_decl,
             }
         }
     }
-    if (Instance* existing = const_cast<Instance*>(registry.find(canonical))) {
+    // Function-template overload-aware dedup. Two function-template
+    // primaries can share a name AND produce the same canonical
+    // for the same args: `mismatch(I1,I1,I2)` and
+    // `mismatch(I1,I1,I2,I2)` both yield `mismatch<int*, int*>`.
+    // The plain by-name lookup would alias the second onto the
+    // first instance, dropping its body (4-arg calls would route
+    // into the 3-arg body — a use-after-free on the dropped 4th
+    // arg's storage at runtime). `find_for_template` keys on
+    // (template_decl, canonical) so each overload gets its own
+    // cache slot while the canonical name (used by the
+    // `--dump-instantiations` golden output and downstream name-
+    // only consumers like `resolve_member_call`) stays unchanged.
+    // SIGSEGV repro: tests/std/algorithm/mismatch.in.
+    if (Instance* existing = const_cast<Instance*>(
+            registry.find_for_template(&template_decl, canonical))) {
         return existing;
     }
 
@@ -1656,7 +1693,7 @@ Instance* materialize_one(const Node& template_decl,
                     injected);
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
-                                   depth);
+                                   depth, &template_decl);
     // Stash the synth TemplateArgList so a downstream member-
     // template instantiation under this class instance can read
     // the outer args without re-deducing them — see the

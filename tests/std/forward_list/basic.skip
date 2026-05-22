@@ -1,1 +1,0 @@
-CB-82 — `auto b = fl.begin();` loses struct-ness on the iterator because the outer class declares a template-typed second template param (Allocator). CB-75 + CB-81 are landed; remaining gap is auto-deduction of the nested iterator type through this signature shape. See plan/std/compiler-blockers.md#cb-82.

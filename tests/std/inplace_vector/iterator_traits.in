@@ -9,8 +9,8 @@ int main() {
     v.push_back(30);
     v.push_back(40);
 
-    int* b = v.begin();
-    int* e = v.end();
+    auto b = v.begin();
+    auto e = v.end();
 
     // Random-access arithmetic.
     if (e - b != 4) return 1;

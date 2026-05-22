@@ -141,18 +141,51 @@ bool try_match_spec(const Declaration& spec,
         }
         return target;
     };
+    // Compare two type-shape leaves by their resolver-pinned
+    // Declaration when both have one. Lets an explicit spec
+    // declared inside `std` reference a nested-namespace type by
+    // its in-scope path (`execution::sequenced_policy`) match a
+    // call-site arg written fully qualified
+    // (`std::execution::sequenced_policy`). Without this the
+    // structural `types_equal` rejects the pair on a children
+    // count mismatch and the trait collapses to the primary.
+    auto leaf_decl = [](const Node& n) -> const Declaration* {
+        if (n.kind == NodeKind::NameRef) return n.resolved_decl;
+        if (n.kind == NodeKind::QualifiedName) {
+            // The resolver pins the QualifiedName itself when the
+            // full path resolves; the leaf NameRef may stay
+            // unpinned (its name alone is ambiguous outside the
+            // qualified context). Prefer the outer node, fall
+            // back to the leaf.
+            if (n.resolved_decl) return n.resolved_decl;
+            if (!n.children.empty() && n.children.back()) {
+                return n.children.back()->resolved_decl;
+            }
+        }
+        return nullptr;
+    };
+    auto same_decl = [&](const Node& a, const Node& b) -> bool {
+        const Declaration* da = leaf_decl(a);
+        const Declaration* db = leaf_decl(b);
+        if (!da || !db) return false;
+        if (da == db) return true;
+        if (da->ast_node && da->ast_node == db->ast_node) return true;
+        return false;
+    };
     auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
         if (spec_tp.empty()) {
             // Explicit spec — literal equality, with bounded
             // alias-peeling on the arg side so `size_t = unsigned
             // long` aliases match the `unsigned long` spec arg.
             if (types_equal(pattern, arg)) return true;
+            if (same_decl(pattern, arg)) return true;
             const Node* cur = &arg;
             for (int depth = 0; depth < 4; ++depth) {
                 const Node* peeled = peel_alias_once(*cur);
                 if (!peeled || peeled == cur) break;
                 cur = peeled;
                 if (types_equal(pattern, *cur)) return true;
+                if (same_decl(pattern, *cur)) return true;
             }
             return false;
         }

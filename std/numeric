@@ -204,7 +204,17 @@ constexpr OutputIt transform_inclusive_scan(InputIt first, InputIt last, OutputI
     }
     return d_first;
 }
-template<class InputIt, class OutputIt, class BinaryOp, class UnaryOp, class T> constexpr OutputIt transform_inclusive_scan(InputIt, InputIt, OutputIt, BinaryOp, UnaryOp, T) { throw 0; }
+template<class InputIt, class OutputIt, class BinaryOp, class UnaryOp, class T>
+constexpr OutputIt transform_inclusive_scan(InputIt first, InputIt last, OutputIt d_first, BinaryOp bop, UnaryOp uop, T init) {
+    T sum = init;
+    while (first != last) {
+        sum = bop(sum, uop(*first));
+        *d_first = sum;
+        ++first;
+        ++d_first;
+    }
+    return d_first;
+}
 
 // https://en.cppreference.com/w/cpp/algorithm/iota
 template<class ForwardIt, class T> constexpr void iota(ForwardIt first, ForwardIt last, T value) {

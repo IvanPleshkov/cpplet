@@ -1901,9 +1901,13 @@ Value Interpreter::eval_new(const IrNode& n) {
     //   0 — scalar default-init (no children).
     //   1 — array form (`new T[N]`); children[0] is N.
     //   2 — scalar with init expr; children[0] is the init rvalue.
+    //   3 — class with ctor call (CB-68); n.callee is the ctor,
+    //       children are the lowered, ref-bound ctor args.
     const bool scalar_with_init = (n.int_value == 2);
+    const bool class_with_ctor = (n.int_value == 3);
     std::size_t count = 1;
-    if (!scalar_with_init && !n.children.empty() && n.children[0]) {
+    if (!scalar_with_init && !class_with_ctor
+        && !n.children.empty() && n.children[0]) {
         std::int64_t c = to_int(rvalue(*n.children[0]));
         if (c < 0) fail(n, "new[]: negative element count");
         count = static_cast<std::size_t>(c);
@@ -1924,11 +1928,27 @@ Value Interpreter::eval_new(const IrNode& n) {
         (*block)[0] = std::move(init_v);
     }
     Value* base = block->data();
-    if (!scalar_with_init && !n.children.empty()) {
+    if (!scalar_with_init && !class_with_ctor && !n.children.empty()) {
         // Array form: stash the count so `delete[]` can walk it.
         heap_array_count_[base] = count;
     }
     heap_.push_back(std::move(block));
+    if (class_with_ctor && n.callee && n.callee->body) {
+        // Run the user-declared ctor with `this = &block[0]` and
+        // the pre-lowered args. Mirrors `eval_call`'s indirect
+        // path: build a Value vector starting with the this-
+        // pointer and delegate to `call()`.
+        std::vector<Value> args;
+        args.reserve(n.children.size() + 1);
+        Value this_arg;
+        this_arg.type = n.type;  // Pointer(Struct T)
+        this_arg.payload = base;
+        args.push_back(std::move(this_arg));
+        for (const auto& c : n.children) {
+            if (c) args.push_back(rvalue(*c));
+        }
+        call(*n.callee, args);
+    }
     Value out;
     out.type = n.type;
     out.payload = base;

@@ -1,0 +1,75 @@
+// CB-68 regression — `new T(args...)` for a class type with a
+// user-declared ctor previously lowered to an empty `(New)` IR
+// node, dropping the ctor args entirely. The interpreter then
+// default-init'd the heap slot and returned a pointer to a
+// zero-filled object instead of running the ctor.
+//
+// Companion fix: the perfect-forwarding shape
+// `new T(static_cast<Args&&>(args)...)` (the canonical
+// `make_unique` body) passes args bound by Reference. When the
+// chosen ctor's param is by-value, the IR-emitted bind_ref's
+// AddrOf wrapper needs an explicit deref so the ctor reads the
+// underlying scalar instead of a `Value*` payload.
+//
+// Fix split across two layers:
+//   * `src/ir/lower_call.cpp` — `new T(args)` with a class
+//     pointee now picks a ctor, ref-binds args per the ctor's
+//     param signature, and stashes both as children with an
+//     `int_value == 3` marker on the IR `New` node.
+//   * `src/backends/tree_interp/tree_interp.cpp` — `eval_new`
+//     reads `int_value == 3` and runs the ctor with
+//     `this = &heap[0]` after default-init'ing the slot.
+//
+// Also covers the functor-field invocation that surfaces on
+// `~unique_ptr`'s `del_(ptr_)` shape: when a NameRef callee
+// resolves to a method of a class FIELD (rather than a local
+// var or a method of the enclosing class), the lowerer synth's
+// `this->field(args)` via a FieldAccess + member-call instead
+// of bailing as "call target unresolved".
+
+template<class T, class... Args>
+T* alloc_new(Args&&... args) {
+    return new T(static_cast<Args&&>(args)...);
+}
+
+struct P { int x, y; P(int a, int b) : x(a), y(b) {} };
+
+template<class T>
+struct deleter {
+    int calls = 0;
+    void operator()(T* p) { ++calls; delete p; }
+};
+
+template<class T>
+struct holder {
+    T* ptr_;
+    deleter<T> del_;
+    holder(T* p) : ptr_(p) {}
+    int release_count() {
+        if (!ptr_) return 0;
+        del_(ptr_);
+        int n = del_.calls;
+        ptr_ = nullptr;
+        return n;
+    }
+};
+
+int main() {
+    // Plain `new int(arg)` via reference-forwarded arg.
+    int* a = alloc_new<int>(42);
+    if (*a != 42) return 1;
+    delete a;
+
+    // Class with ctor: pack-forwarded args reach the ctor body.
+    P* p = alloc_new<P>(3, 4);
+    int rc = (p->x == 3 && p->y == 4) ? 0 : 2;
+    delete p;
+    if (rc) return rc;
+
+    // Functor-field invocation: `del_(ptr_)` inside a method
+    // dispatches to `deleter<int>::operator()` on `this->del_`.
+    holder<int> h(new int(99));
+    if (h.release_count() != 1) return 3;
+    if (h.ptr_ != nullptr) return 4;
+    return 0;
+}

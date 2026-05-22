@@ -212,10 +212,42 @@ template<class I, class R = ranges::less, class P = identity> concept sortable =
 // https://en.cppreference.com/w/cpp/iterator/ranges/prev
 namespace ranges {
 inline namespace __ranges_cpos {
-struct __advance_fn { template<class I, class D> constexpr void operator()(I&, D) const { throw 0; } };
-struct __distance_fn { template<class I, class S> constexpr auto operator()(I, S) const { throw 0; } };
-struct __next_fn { template<class I> constexpr I operator()(I i) const { throw 0; } };
-struct __prev_fn { template<class I> constexpr I operator()(I i) const { throw 0; } };
+// Bodies are written canonically below — CPO invocation (calling
+// `ranges::foo(args)` via `inline constexpr foo_fn foo{};`) is
+// itself not yet wired in tree-interp, so these are unreachable
+// from the standard CPO call path. When the CPO-dispatch gap lifts,
+// these implementations come online without further work.
+struct __advance_fn {
+    template<class I, class D>
+    constexpr void operator()(I& it, D n) const {
+        if (n > 0) { while (n > 0) { ++it; --n; } }
+        else { while (n < 0) { --it; ++n; } }
+    }
+};
+struct __distance_fn {
+    template<class I, class S>
+    constexpr auto operator()(I first, S last) const {
+        ptrdiff_t n = 0;
+        while (first != last) { ++first; ++n; }
+        return n;
+    }
+};
+struct __next_fn {
+    template<class I> constexpr I operator()(I i) const { ++i; return i; }
+    template<class I, class D> constexpr I operator()(I i, D n) const {
+        while (n > 0) { ++i; --n; }
+        while (n < 0) { --i; ++n; }
+        return i;
+    }
+};
+struct __prev_fn {
+    template<class I> constexpr I operator()(I i) const { --i; return i; }
+    template<class I, class D> constexpr I operator()(I i, D n) const {
+        while (n > 0) { --i; --n; }
+        while (n < 0) { ++i; ++n; }
+        return i;
+    }
+};
 inline constexpr __advance_fn advance{};
 inline constexpr __distance_fn distance{};
 inline constexpr __next_fn next{};

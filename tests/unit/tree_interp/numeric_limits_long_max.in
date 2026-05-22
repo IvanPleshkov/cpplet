@@ -1,0 +1,41 @@
+// CB-89 (T1.1) regression — `numeric_limits<long>::max()` returned
+// `INT_MAX = 2147483647` instead of `LONG_MAX`. Same for any non-
+// int specialisation: `unsigned`, `unsigned long`, `long long`,
+// `unsigned long long`, `short`, … all collapsed onto the `int`
+// instance's `max()`.
+//
+// `is_signed` / `digits` on the same instances returned the right
+// values, so the spec picker found the right SPEC — but the call
+// site bound to the int spec's `max()` Function.
+//
+// Root cause: `spell_tid_canonical` in `src/semantics/overload.cpp`
+// (used by `callee_path` to build the qualified-name lookup key
+// for `numeric_limits<long>::max`) dropped `type_modifiers` on
+// `BuiltinType` nodes. `long` parses as `BuiltinType(Int, +Long)`,
+// so the spelling came out as `"int"` and lookup landed on
+// `std::numeric_limits<int>::max`. The OTHER two callsite-path
+// canonicalisers — `instantiate.cpp::spell` and
+// `resolver.cpp::spell_canonical` — already emitted modifiers
+// correctly (and so did the registry's instance naming), creating
+// the rare three-way drift that produced the BUG.
+//
+// Fix: bring `spell_tid_canonical` in line — emit `unsigned`,
+// `signed`, `short`, `long`, `long long` modifiers around the
+// primary keyword so `long` spells as `"long int"`,
+// `unsigned long` as `"unsigned long int"`, etc.
+
+#include <limits>
+#include <climits>
+
+int main() {
+    if (std::numeric_limits<int>::max()                != INT_MAX)    return 1;
+    if (std::numeric_limits<long>::max()               != LONG_MAX)   return 2;
+    if (std::numeric_limits<long long>::max()          != LLONG_MAX)  return 3;
+    if (std::numeric_limits<unsigned int>::max()       != UINT_MAX)   return 4;
+    if (std::numeric_limits<unsigned long>::max()      != ULONG_MAX)  return 5;
+    if (std::numeric_limits<unsigned long long>::max() != ULLONG_MAX) return 6;
+    if (std::numeric_limits<long>::min()               != LONG_MIN)   return 7;
+    if (!std::numeric_limits<long>::is_signed)                        return 8;
+    if (std::numeric_limits<unsigned long>::is_signed)                return 9;
+    return 0;
+}
