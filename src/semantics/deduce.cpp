@@ -7,6 +7,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <functional>
 #include <unordered_set>
 
 namespace {
@@ -761,61 +762,124 @@ NodePtr infer_type(const Node& expr,
             // route the lookup through it.
             std::string tid_canonical;
             if (base->kind == NodeKind::TemplateId) {
-                if (base->children.size() < 2) return nullptr;
-                const Node& head = *base->children[0];
-                if (head.kind == NodeKind::NameRef) {
-                    tid_canonical.append(head.text.data(),
-                                          head.text.size());
-                } else if (head.kind == NodeKind::QualifiedName
-                           && !head.children.empty()
-                           && head.children.back()
-                           && head.children.back()->kind
-                                == NodeKind::NameRef) {
-                    const Node& leaf = *head.children.back();
-                    tid_canonical.append(leaf.text.data(),
-                                          leaf.text.size());
-                } else {
-                    return nullptr;
-                }
-                tid_canonical += '<';
-                const Node& args_n = *base->children[1];
-                if (args_n.kind != NodeKind::TemplateArgList) return nullptr;
-                for (std::size_t i = 0; i < args_n.children.size(); ++i) {
-                    if (i) tid_canonical += ", ";
-                    const Node* a = args_n.children[i].get();
-                    if (!a) return nullptr;
-                    if (a->kind == NodeKind::NameRef) {
-                        tid_canonical.append(a->text.data(), a->text.size());
-                    } else if (a->kind == NodeKind::IntegerLit) {
-                        tid_canonical += std::to_string(a->int_value);
-                    } else if (a->kind == NodeKind::BuiltinType) {
-                        // Minimal subset — matches instantiator's spell.
-                        switch (a->keyword_id) {
-                            case KeywordId::Void:  tid_canonical += "void"; break;
-                            case KeywordId::Bool:  tid_canonical += "bool"; break;
-                            case KeywordId::Int:   tid_canonical += "int"; break;
-                            case KeywordId::Char:  tid_canonical += "char"; break;
-                            case KeywordId::Float: tid_canonical += "float"; break;
-                            case KeywordId::Double:tid_canonical += "double"; break;
-                            case KeywordId::Long:  tid_canonical += "long"; break;
-                            case KeywordId::Short: tid_canonical += "short"; break;
-                            default: return nullptr;
+                // Recursive spelling so nested-TemplateId args
+                // (`outer<int, myalloc<int>>`) canonicalise to the
+                // same key the instantiator registers them under.
+                // CB-82: without this the canonical builder bailed
+                // on the nested arg, infer_type returned null, and
+                // `auto b = l.begin()` later fell back to the
+                // primary template's begin (whose return-type
+                // NameRef points at the primary's nested iter —
+                // not in `class_ast_to_ir_`).
+                std::function<bool(const Node&)> spell;
+                spell = [&](const Node& n) -> bool {
+                    switch (n.kind) {
+                        case NodeKind::NameRef:
+                            tid_canonical.append(n.text.data(),
+                                                  n.text.size());
+                            return true;
+                        case NodeKind::QualifiedName: {
+                            if (n.children.empty()
+                                || !n.children.back()
+                                || n.children.back()->kind
+                                        != NodeKind::NameRef) {
+                                return false;
+                            }
+                            const Node& leaf = *n.children.back();
+                            tid_canonical.append(leaf.text.data(),
+                                                  leaf.text.size());
+                            return true;
                         }
-                    } else {
-                        return nullptr;
+                        case NodeKind::IntegerLit:
+                            tid_canonical +=
+                                std::to_string(n.int_value);
+                            return true;
+                        case NodeKind::BuiltinType: {
+                            switch (n.keyword_id) {
+                                case KeywordId::Void:
+                                    tid_canonical += "void"; return true;
+                                case KeywordId::Bool:
+                                    tid_canonical += "bool"; return true;
+                                case KeywordId::Int:
+                                    tid_canonical += "int"; return true;
+                                case KeywordId::Char:
+                                    tid_canonical += "char"; return true;
+                                case KeywordId::Float:
+                                    tid_canonical += "float"; return true;
+                                case KeywordId::Double:
+                                    tid_canonical += "double"; return true;
+                                case KeywordId::Long:
+                                    tid_canonical += "long"; return true;
+                                case KeywordId::Short:
+                                    tid_canonical += "short"; return true;
+                                default:
+                                    return false;
+                            }
+                        }
+                        case NodeKind::TemplateId: {
+                            if (n.children.size() < 2) return false;
+                            if (!spell(*n.children[0])) return false;
+                            tid_canonical += '<';
+                            const Node& args = *n.children[1];
+                            if (args.kind != NodeKind::TemplateArgList) {
+                                return false;
+                            }
+                            for (std::size_t i = 0;
+                                 i < args.children.size(); ++i) {
+                                if (i) tid_canonical += ", ";
+                                if (!args.children[i]) return false;
+                                if (!spell(*args.children[i])) return false;
+                            }
+                            tid_canonical += '>';
+                            return true;
+                        }
+                        default:
+                            return false;
                     }
-                }
-                tid_canonical += '>';
+                };
+                if (!spell(*base)) return nullptr;
             } else if (base->kind != NodeKind::NameRef) {
                 return nullptr;
             }
-            LookupRequest req;
-            req.path = {base->kind == NodeKind::TemplateId
-                            ? st.intern(tid_canonical)
-                            : base->text};
-            req.from_scope = const_cast<Scope*>(scope);
-            req.kind = LookupKind::Ordinary;
-            LookupResult res = lookup(st, req);
+            // Try unqualified lookup first (matches a bare-name
+            // alias parked in the surrounding scope). For
+            // namespaced TemplateId heads (`ns::W<int, 8>`), fall
+            // back to a qualified path [ns..., W<int, 8>] when
+            // the unqualified lookup misses — the instantiator
+            // parks specs in the primary's owning namespace. CB-86.
+            auto try_lookup = [&](std::vector<std::string_view> path)
+                                  -> LookupResult {
+                LookupRequest r;
+                r.path = std::move(path);
+                r.from_scope = const_cast<Scope*>(scope);
+                r.kind = LookupKind::Ordinary;
+                return lookup(st, r);
+            };
+            std::vector<std::string_view> unqualified = {
+                base->kind == NodeKind::TemplateId
+                    ? st.intern(tid_canonical)
+                    : base->text};
+            LookupResult res = try_lookup(unqualified);
+            if ((!res.found_any() || res.is_ambiguous)
+                && base->kind == NodeKind::TemplateId
+                && !base->children.empty()
+                && base->children[0]
+                && base->children[0]->kind == NodeKind::QualifiedName) {
+                const Node& qn = *base->children[0];
+                std::vector<std::string_view> qpath;
+                bool ok = true;
+                for (std::size_t i = 0; i + 1 < qn.children.size(); ++i) {
+                    if (!qn.children[i]
+                        || qn.children[i]->kind != NodeKind::NameRef) {
+                        ok = false; break;
+                    }
+                    qpath.push_back(qn.children[i]->text);
+                }
+                if (ok) {
+                    qpath.push_back(st.intern(tid_canonical));
+                    res = try_lookup(std::move(qpath));
+                }
+            }
             if (!res.found_any() || res.is_ambiguous) return nullptr;
             // The candidate set may carry a Function decl (ctor /
             // dtor of the class itself) alongside the Type. In a
@@ -873,16 +937,69 @@ NodePtr infer_type(const Node& expr,
             // NameRef has no `resolved_decl` set (no phase-1 pin); the
             // unqualified-method-call path above won't fire, leaving the
             // FuncDef-shaped Declaration to surface here. CB-75.
+            //
+            // Overload-set picker (no call-arg context available
+            // here):
+            //   * drop function-template Decls (`is_template`) —
+            //     their primary signature has a dependent return
+            //     type the caller can't lower.
+            //   * dispatch on receiver cv-qualification: a const-
+            //     qualified receiver picks the const-qualified
+            //     method overload; a non-const receiver picks the
+            //     non-const one. Matches `begin() noexcept` vs
+            //     `begin() const noexcept` on the typical
+            //     `auto b = v.begin()` shape.
+            //   * if still ambiguous, bail — the caller's
+            //     CallExpr-with-resolved_decl branch will run after
+            //     a later resolve_overloads pass pins the site.
             if (!fd) {
-                for (const Declaration* d : *hit) {
-                    if (!d || !d->ast_node) continue;
-                    if (d->ast_node->kind == NodeKind::FuncDef
-                        || d->ast_node->kind == NodeKind::FuncDecl) {
-                        if (!d->ast_node->children.empty()) {
-                            return deep_copy(*d->ast_node->children[0]);
+                // Receiver const-ness — re-walk `recv` (we already
+                // peeled to `base`, but the const qualifier is
+                // recorded on the outer QualifiedType wrapper).
+                bool recv_is_const = false;
+                {
+                    const Node* probe = recv.get();
+                    while (probe) {
+                        if (probe->kind == NodeKind::QualifiedType
+                            && probe->keyword_id == KeywordId::Const) {
+                            recv_is_const = true;
+                            break;
                         }
+                        if (probe->kind == NodeKind::ReferenceType
+                            || probe->kind == NodeKind::PointerType) {
+                            if (probe->children.empty()) break;
+                            probe = probe->children[0].get();
+                            continue;
+                        }
+                        break;
                     }
                 }
+                const Declaration* matching_cv = nullptr;
+                const Declaration* any_concrete = nullptr;
+                int n_concrete = 0;
+                for (const Declaration* d : *hit) {
+                    if (!d || !d->ast_node) continue;
+                    if (d->is_template) continue;
+                    if (d->ast_node->kind != NodeKind::FuncDef
+                        && d->ast_node->kind != NodeKind::FuncDecl) {
+                        continue;
+                    }
+                    ++n_concrete;
+                    if (!any_concrete) any_concrete = d;
+                    if (d->is_const_method == recv_is_const
+                        && !matching_cv) {
+                        matching_cv = d;
+                    }
+                }
+                const Declaration* picked_fn =
+                    matching_cv ? matching_cv
+                                : (n_concrete == 1 ? any_concrete : nullptr);
+                if (picked_fn && !picked_fn->ast_node->children.empty()) {
+                    return deep_copy(*picked_fn->ast_node->children[0]);
+                }
+                // For multiple concrete overloads with no cv-match,
+                // fall through — resolved_decl path will run after
+                // resolve_overloads pins the call site.
             }
             if (!fd) fd = hit->front();
             if (const Node* t = type_slot_of(*fd)) {

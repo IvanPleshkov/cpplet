@@ -81,11 +81,11 @@ code until the upstream compiler session lifts the limitation.
 | [CB-79](#cb-79--rationn-d-num--den-dont-normalise-via-gcd) | ✅ ~~`ratio<2, 4>::num != 1` because std/ratio didn't normalise~~ — landed. Parser fix enables `static constexpr T v = call(N, D) + lit;` inside ClassBody (func-call now fires in init context; binary-op recognises ParenExpr defer); `std/ratio` updated to compute num/den via `std::__ratio_gcd`. `ratio<2,4> == ratio<1,2>` now true | medium |
 | [CB-80](#cb-80--explicit-template-arg-function-call-clstmpltargx-parsed-as-comparison-chain) | ✅ ~~`Cls::tmpl<X>(arg)` parsed as `(Cls::tmpl < X) > (arg)` comparison chain~~ — landed (parser-side; binary-op defers `>` followed by ParenExpr when a matching `<` after a QualifiedName/NameRef is found; template-id-typed accepts ParenExpr trailing for QualifiedName heads). `duration_cast<T>(d)` parses; deeper trait-member fold still gated as the CB-48 follow-on | medium |
 | [CB-81](#cb-81--field-compare-inside-operator-returns-wrong-result) | ✅ Field-compare inside member `operator==` body — landed | **critical** |
-| [CB-82](#cb-82--auto-deduction-of-nested-struct-loses-struct-ness-when-outer-template-has-template-typed-second-param) | `auto b = c.begin()` for a class template whose second template arg is itself a template-instance (e.g. `<T, Allocator<T>>`) reads the iterator back as non-struct | high |
+| [CB-82](#cb-82--auto-deduction-of-nested-struct-loses-struct-ness-when-outer-template-has-template-typed-second-param) | ✅ `auto b = c.begin()` for a class template whose second template arg is a nested TemplateId — landed. `deduce.cpp`'s MemberAccess canonical-name builder bailed on a nested TemplateId arg (e.g. `myalloc<int>`); first-pass `infer_type` returned null and the second pass deep-copied the primary's begin return type whose `NameRef iter` pointed at the primary's nested iter Decl (absent from `class_ast_to_ir_`). Fix: make the canonical-name builder recursive so nested TemplateIds spell to their own canonical form, letting the first pass land on the instance's begin and inherit its re-resolved nested-iter pin | resolved |
 | [CB-83](#cb-83--template-instantiation-key-computation-cost-on-repeated-references) | ✅ Template-instantiation cache key was computed by `synth_template_id` (deep_copy of every arg + Node-tree allocation) on every call including cache hits. Added `spell_canonical` fast path that writes the canonical name directly to a string with no Node allocations. Was a critical wall-clock blocker before the parser-composer merge; the parser merge has since reduced overall instantiation pressure so the residual benefit is now within measurement noise, but the optimisation remains in place | resolved |
-| [CB-84](#cb-84--friend-operator-inside-class-template-doesnt-dispatch-on-instance-args) | `friend constexpr bool operator==(const C& a, const C& b)` inside a class template returns wrong / stale result; same body in a non-friend named method or in a free templated `operator==` outside the class returns the correct result. Blocks the canonical hidden-friend equality on `<inplace_vector>` and other class templates following the libc++ / libstdc++ pattern | medium |
-| [CB-85](#cb-85--pack-expansion-of-static_castargs--throws-from-functional-cast-or-ctor-call) | `T(static_cast<Args&&>(args)...)` (or `T{static_cast<Args&&>(args)...}`) in the body of a variadic template fails with "ambiguous or unresolved name" — pack expansion of a `static_cast`-wrapped pack inside a functional cast / ctor call doesn't lower. Plain `T(args...)` works; the same wrap inside a function call (`f(static_cast<Args&&>(args)...)`) likely works (`vector::emplace_back` ships the unwrapped form). Blocks canonical perfect-forwarding `emplace_back` / `emplace` bodies on `<inplace_vector>` and any container that materialises `T` directly from the forwarded pack | high |
-| [CB-86](#cb-86--auto-from-headerized-container-begin-loses-pointer-typedef) | `auto b = v.begin();` followed by `b[0]` reports "subscript: base has no type" when `v` is a std-header container (`std::array`, `std::vector`, `std::inplace_vector`) whose `iterator` typedef is `T*`. Same shape with a mock-class definition inline in the test file works. Explicit `T* b = v.begin();` works. Blocks idiomatic `auto`-typed iterator subscript when the container ships in a header | medium |
+| [CB-84](#cb-84--friend-operator-inside-class-template-doesnt-dispatch-on-instance-args) | ✅ Friend `operator==` inside class template dispatching to the instance — landed. `resolve_binary_op_target` had a Class-scope fallback for picker pins of primary member operators, but no equivalent for friend operators that are collected as FREE functions from the instance body. Fix: when the `fn_ast_to_ir_` lookup misses for a pinned `BinaryOp.resolved_decl`, search `module_->functions` for a free function whose name matches and whose first param's class type matches the LHS receiver — picks up the instantiated friend | resolved |
+| [CB-85](#cb-85--pack-expansion-of-static_castargs--throws-from-functional-cast-or-ctor-call) | ✅ Pack expansion of `static_cast<Args&&>(args)...` — landed. `expand_pack` in `substitute.cpp` drove expansion off the FIRST pack-name found by `find_pack_name_in_pattern`, binding only that pack per iteration. A pattern referencing two sibling packs (`Args` and `args`) left the second pack unsubstituted; cloned `static_cast<int&&>(args)` ended up with bare `(NameRef args)` in every clone. Fix: collect every distinct pack name in the pattern via `collect_pack_names_in_pattern`, enforce equal lengths, and bind ALL of them to their i-th element per iteration | resolved |
+| [CB-86](#cb-86--auto-from-headerized-container-begin-loses-pointer-typedef) | ✅ `auto b = v.begin()` on a header-shipped container whose primary lives in a namespace — landed. The MemberAccess canonical builder ran an UNQUALIFIED lookup, which from `main`'s block scope never walked into the primary's namespace where the instantiator parks the spec. Fix: on unqualified-lookup miss for a namespaced TemplateId head, retry with a qualified path `[ns..., name<args>]`. The fix also tightened the overload-set picker for the no-call-arg MemberAccess case: drop function-template Decls, dispatch on receiver const-ness to pick between `begin()` / `begin() const`, and bail otherwise so a later `resolve_overloads` pass can pin the correct overload | resolved |
 | [CB-87](#cb-87--namespace-scope-constexpr-enum-class-variable-doesnt-fold-on-qualified-access) | ✅ ~~`namespace ns { constexpr E e_a = E::A; }` then `ns::e_a` reports "qualified-name expression: unsupported decl kind"~~ — landed. `eval_int_constexpr`'s QualifiedName case only handled `DeclKind::Variable` leaves, so an enumerator-leaf qname like `E::A` returned `nullopt` and the fold gave up. Fix: also recognise `DeclKind::Enumerator`, returning the declared `enumerator_value`. Unblocks `inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;` and any enum-class-typed namespace-scope constant | low |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
@@ -4493,45 +4493,42 @@ though `head_` is non-null).
 
 ## CB-82 — `auto` deduction of nested struct loses struct-ness when outer template has template-typed second param
 
+**Status: ✅ landed.** Regression test:
+[`tests/unit/tree_interp/auto_nested_class_template_two_args.in`](../../tests/unit/tree_interp/auto_nested_class_template_two_args.in).
+
+**Symptom.**
+
 ```cpp
-template<class T> struct myalloc {};
-
-template<class T, class Alloc>
-struct outer {
-    struct __node { T value; __node* next; };
-    __node* head_;
-    struct iter {
-        __node* n;
-        iter() : n(nullptr) {}
-        iter(__node* p) : n(p) {}
-    };
-    outer() : head_(nullptr) {}
-    void push(const T& v) {
-        __node* p = new __node; p->value = v; p->next = head_; head_ = p;
-    }
-    iter begin() { return iter(head_); }
-};
-
-int main() {
-    outer<int, myalloc<int>> l;  // ❌ second template arg is template-instance
-    l.push(5);
-    auto b = l.begin();
-    return b.n == nullptr ? 1 : 0;   // hits "member-access on non-class type"
-}
+outer<int, myalloc<int>> l;  // second template arg is itself a TemplateId
+l.push(5);
+auto b = l.begin();
+return b.n == nullptr ? 1 : 0;   // would hit "member-access on non-class type"
 ```
 
-Same shape **with `outer<int, plain_struct>`** works. Same shape with a
-single template param works. Only the **template-typed second template
-arg** (`myalloc<int>`, `std::allocator<T>`, etc.) triggers the gap —
-`auto b = l.begin();` reads `b` back as non-struct on the field
-access.
+Single-arg `outer<int>` worked; the second template arg being a
+`TemplateId` was the trigger.
 
-Workaround: use the explicit type (`outer<int, A>::iter b = l.begin();`)
-or avoid `auto` for begin-of-iterator.
+**Root cause.** The MemberAccess canonical-name builder in
+`deduce.cpp`'s `infer_type` flattened the receiver `TemplateId` into a
+single string (`outer<int, myalloc<int>>`) so the receiver class
+instance could be looked up. The arg loop handled `NameRef`,
+`IntegerLit`, `BuiltinType`, but bailed on a nested `TemplateId` arg —
+`infer_type` returned null on the first
+`resolve_auto_types_with_instances` pass. On the second pass (after
+`resolve_overloads` pinned the method) the `expr.resolved_decl` branch
+ran instead, deep-copying the PRIMARY template's `begin` return type.
+Its nested `NameRef iter` still pointed at the primary's nested iter
+Decl, which has no entry in `class_ast_to_ir_` — `lower_type`
+returned null and `b` ended up untyped.
 
-Blocks: `std::forward_list<T>` (defaults `Allocator = allocator<T>`),
-`std::list`, `std::map`, `std::set`, and any container that follows
-the canonical `<T, Allocator>` signature where iteration uses `auto`.
+**Fix.** [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp) —
+made the canonical-name builder a recursive `spell` so nested
+`TemplateId` args spell to their own canonical form. The first
+`resolve_auto_types_with_instances` pass now lands on the INSTANCE's
+begin (whose return-type `NameRef iter` was re-pinned to the
+instantiated nested iter Decl by post-substitute
+`mark_dependent_names`), and `auto` deduction lands on the correct
+nested-class type.
 
 ## CB-83 — Template instantiation: key computation cost on repeated references
 
@@ -4717,6 +4714,9 @@ landed, several CB-48-family edge cases will resolve naturally.
 
 ## CB-84 — `friend operator==` inside class template doesn't dispatch on instance args
 
+**Status: ✅ landed.** Regression test:
+[`tests/unit/tree_interp/friend_operator_in_class_template.in`](../../tests/unit/tree_interp/friend_operator_in_class_template.in).
+
 **Symptom.** A class template that follows the canonical libc++ /
 libstdc++ "hidden-friend equality" pattern produces wrong-answer
 results at the call site. The same comparison logic written as a
@@ -4781,20 +4781,30 @@ constexpr bool operator==(const C<T, N>& a, const C<T, N>& b) {
 
 Both forms dispatch and read the right per-instance payload.
 
-### Likely cause
+### Root cause
 
-The hidden-friend `operator==` is declared **inside** the class
-template's body but is itself a non-template free function (each
-specialisation of the class template injects its own copy into the
-enclosing namespace via friend injection — [namespace.memdef]/3).
-cpplet's lookup or lowerer appears to bind the friend declaration to
-the **primary** class template's pre-substituted layout rather than to
-the substituted instance, so reads of `a.storage_[i]` / `a.size_` go
-through a stale layout / pre-substitution payload.
+The resolver pinned `BinaryOp.resolved_decl` to the PRIMARY template's
+friend Decl. The IR collected the friend as a FREE function from each
+instance's substituted body (so `fn_ast_to_ir_` indexes it by the
+INSTANCE's ast_node), and
+`Lowerer::resolve_binary_op_target`'s
+`fn_ast_to_ir_.find(n.resolved_decl->ast_node)` consequently missed —
+the only fallback was for `owning_scope->kind == Class` (member
+operators on a class-template instance). For free-scoped friends the
+lowerer fell through to builtin-Eq emission, comparing the class
+operands as raw struct values; with no actual call into the user-
+written body, equality became layout-equality (false for every shape
+in this code path), which presented as "operator== returns wrong /
+stale result."
 
-The free templated `operator==` works because it's a fully ordinary
-template at namespace scope; the named-method form works because it's
-called through normal member dispatch via the substituted class.
+### Fix
+
+[`src/ir/bind_callsites.cpp`](../../src/ir/bind_callsites.cpp) —
+when the primary `fn_ast_to_ir_` lookup misses for a
+`BinaryOp.resolved_decl`, search `module_->functions` for a FREE
+function whose name matches and whose first parameter's class type
+matches the LHS receiver's IR class. Picks up the instantiated friend
+(which was collected against the INSTANCE's substituted ast_node).
 
 ### Impact
 
@@ -4813,6 +4823,9 @@ project policy (no workarounds for compiler limitations).
 lands.
 
 ## CB-85 — Pack expansion of `static_cast<Args&&>(args)...` through functional-cast / ctor call
+
+**Status: ✅ landed.** Regression test:
+[`tests/unit/tree_interp/parallel_pack_expansion.in`](../../tests/unit/tree_interp/parallel_pack_expansion.in).
 
 **Symptom.** A variadic template body that materialises `T` via the
 canonical perfect-forwarding form fails with "ambiguous or unresolved
@@ -4844,16 +4857,28 @@ Single-arg + zero-arg packs both fail; the zero-arg case happens to
 parse to an empty argument list and compiles when the rest of the
 body still typechecks.
 
-### Likely cause
+### Root cause
 
-Pack expansion in functional-cast position needs the substitute pass
-to walk the expansion's `pattern` for each `args[i]` substitution and
-emit an N-element argument list with the per-element `static_cast`
-wrapper re-emitted around the substituted name. The current implementation
-likely substitutes only the outer pattern name (`args`) into a fixed
-slot, leaving the per-arg `static_cast<Args&&>` half un-expanded —
-the lowered `T(...)` then has the unsubstituted pack-pattern as its
-only argument, which lookup can't resolve.
+`expand_pack` in [`src/semantics/substitute.cpp`](../../src/semantics/substitute.cpp)
+drove iteration off a SINGLE pack name (the first one found by
+`find_pack_name_in_pattern`). For `static_cast<Args&&>(args)...` it
+picked `Args`, set `mapping[Args] = int` per iteration, and cloned
+the pattern N times — but the FUNCTION-parameter pack `args` got no
+per-iteration binding, so every clone kept the bare un-substituted
+`(NameRef args)`. The "other pack name continues to apply via
+pack_mapping" optimistically assumed pack_mapping would expand the
+second pack as a whole, but per [temp.variadic]/8 sibling packs must
+expand IN PARALLEL with equal lengths — and the substituted result
+needs the i-th element of EACH pack on iteration i.
+
+### Fix
+
+Collect every distinct pack name referenced in the pattern via a new
+`collect_pack_names_in_pattern` helper, enforce equal lengths across
+them, and on iteration i bind ALL pack names to their i-th element
+in `per_iter`. `static_cast<Args&&>(args)...` now substitutes both
+`Args` and `args` together — the cloned body produces
+`static_cast<int&&>(args_0), static_cast<int&&>(args_1)` as expected.
 
 ### Std-side surface
 
@@ -4912,26 +4937,51 @@ has no type" on the auto-declared `b`.
 - The mock through a header-shipped `<initializer_list>` /
   `<iterator>` / `<stdexcept>` include also works.
 
-### Likely cause
+**Status: ✅ landed.** Regression test:
+[`tests/unit/tree_interp/auto_namespaced_template_member_call.in`](../../tests/unit/tree_interp/auto_namespaced_template_member_call.in).
 
-The combination of (a) the container's class template instantiation
-sourced from a header (`#include <inplace_vector>`), and (b) `auto`
-deduction from the resulting `iterator` typedef return type, drops the
-deduced pointer payload at the binding site. Subsequent subscript on
-the auto-declared name has no type information to dispatch.
+### Root cause
 
-The minimal repro that works inline suggests the gap is somewhere
-between the include-driven primary materialisation and the
-substituted-method return-type alias resolution under `auto`. Note
-that CB-82 covers a *struct*-typed iterator from a `<T, Allocator>`-
-shaped container; CB-86 is the **pointer**-typed iterator variant and
-involves a separate header-vs-inline-source path.
+Two cooperating gaps in `deduce.cpp`'s MemberAccess `infer_type` path:
 
-### Workaround in std-side tests
+1. **Unqualified lookup of namespaced instances.** The canonical-name
+   builder produced `vector<int, allocator<int>>` (canonical, no
+   namespace prefix) and ran an UNQUALIFIED lookup from `main`'s block
+   scope. Class-template instances are parked in the primary's owning
+   namespace (`std::` here), so the bare-name lookup walked through
+   root and never reached `std`. `infer_type` returned null on the
+   first `resolve_auto_types_with_instances` pass.
+2. **Overload-set ambiguity in the no-call-arg MemberAccess case.**
+   Even when the lookup did land on the right class scope, picking the
+   FIRST FuncDef/FuncDecl in the `find_direct("begin")` hit was
+   incorrect for classes with multiple `begin` overloads
+   (`begin()` + `begin() const`, or `span::first<C>()` template +
+   `span::first(N)` non-template) — the picker happily returned the
+   wrong overload's dependent return type, which `lower_type` couldn't
+   resolve, producing the "subscript: base has no type" downstream.
 
-Use explicit `T* b = v.begin();` — both correct per the container's
-`iterator = T*` typedef. Tests in `tests/std/inplace_vector/` and
-`tests/std/array/` follow this pattern.
+### Fix
+
+[`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp):
+
+- On unqualified-lookup miss for a namespaced TemplateId head, retry
+  with a qualified path `[ns..., name<args>]` so `lookup` walks into
+  the namespace where the instantiator parked the spec.
+- In the no-call-arg overload-set picker: drop function-template
+  Decls (their primary signature has a dependent return type),
+  dispatch on receiver const-ness (`is_const_method` on the Decl
+  compared against a re-walk of `recv` for an outer `QualifiedType`
+  const wrapper) to pick between `begin()` / `begin() const`, and
+  bail when multiple concrete overloads still survive so a later
+  `resolve_overloads` pass can pin the call site via the
+  resolved-decl path.
+
+### Related
+
+CB-82 covers the struct-typed nested-iterator variant via the
+recursive canonical-name spell; CB-86 is the pointer-typed-iterator
++ namespaced-primary path. Both land together because the same
+`infer_type` MemberAccess builder hosts the two fixes.
 
 ## CB-87 — Namespace-scope `constexpr` enum-class variable doesn't fold on qualified access
 

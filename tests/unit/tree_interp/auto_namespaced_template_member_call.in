@@ -1,0 +1,42 @@
+// CB-86 regression — `auto b = w.begin()` failed when `w`'s
+// type was a class-template instance parked in a non-root
+// namespace (`ns::W<int, 8>`).
+//
+// Root cause: the MemberAccess canonical-name builder in
+// `deduce.cpp`'s `infer_type` built a single-component lookup
+// path (`W<int, 8>`) and ran an UNQUALIFIED `lookup` from the
+// caller's scope. Class-template instances live in the primary's
+// owning namespace, so the bare-name lookup from `main`'s block
+// scope walked through root and never reached `ns`. Without a
+// class-scope to walk for the method's return type, the first
+// `resolve_auto_types_with_instances` pass returned null and
+// `auto b` was left unresolved — the subsequent pass (after
+// `resolve_overloads` pinned the method) faced the same primary-
+// template fallback bug as CB-82.
+//
+// Fix: on unqualified-lookup miss for a namespaced TemplateId
+// head, retry with a fully-qualified path
+// `[ns..., W<int, 8>]` so `lookup` walks into the namespace
+// where the instantiator parked the spec.
+
+namespace ns {
+template<class T, unsigned long N>
+class W {
+public:
+    using iterator = T*;
+    constexpr W() : size_(0) {}
+    constexpr void push(const T& v) { storage_[size_++] = v; }
+    constexpr iterator begin() { return storage_; }
+private:
+    T storage_[N];
+    unsigned long size_;
+};
+}
+
+int main() {
+    ns::W<int, 8> w;
+    w.push(42);
+    auto b = w.begin();
+    if (b[0] != 42) return 1;
+    return 0;
+}

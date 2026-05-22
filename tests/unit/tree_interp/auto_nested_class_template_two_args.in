@@ -1,0 +1,51 @@
+// CB-82 regression — `auto b = l.begin()` failed when the
+// receiver was a class-template instance with TWO+ template
+// args AND the deduced type was a nested class of the template.
+//
+// Root cause: the MemberAccess canonical-name builder in
+// `deduce.cpp`'s `infer_type` peeled receiver `TemplateId`s by
+// spelling the head + each arg into a flat name. The arg loop
+// only handled NameRef / IntegerLit / BuiltinType — a nested
+// `TemplateId` arg (e.g. `myalloc<int>` in
+// `outer<int, myalloc<int>>`) hit the `else return nullptr`
+// branch. The receiver lookup then failed, `infer_type` returned
+// null on the first `resolve_auto_types_with_instances` pass,
+// and although the second pass (after `resolve_overloads` pinned
+// the method) would have produced a type via the
+// `expr.resolved_decl` branch, that branch deep-copied the
+// PRIMARY template's `begin` return type — whose nested
+// `NameRef iter` still pointed at the primary's nested iter
+// Decl, not the instantiated one in `class_ast_to_ir_`.
+//
+// Fix: make the canonical-name builder recursive so nested
+// `TemplateId` args spell to their own canonical form. The
+// first-pass MemberAccess lookup now succeeds, returns the
+// INSTANCE's begin's return type (whose `NameRef iter` was
+// re-pinned to the instance's nested iter by the post-substitute
+// `mark_dependent_names`), and `auto` deduction lands on the
+// correct nested-class type.
+
+template<class T> struct myalloc {};
+
+template<class T, class Alloc>
+struct outer {
+    struct __node { T value; __node* next; };
+    __node* head_;
+    struct iter {
+        __node* n;
+        iter() : n(nullptr) {}
+        iter(__node* p) : n(p) {}
+    };
+    outer() : head_(nullptr) {}
+    void push(const T& v) {
+        __node* p = new __node; p->value = v; p->next = head_; head_ = p;
+    }
+    iter begin() { return iter(head_); }
+};
+
+int main() {
+    outer<int, myalloc<int>> l;
+    l.push(5);
+    auto b = l.begin();
+    return b.n == nullptr ? 1 : 0;
+}

@@ -1,0 +1,32 @@
+// CB-85 regression — a pack expansion pattern that references
+// TWO sibling packs at once (`static_cast<Args&&>(args)...`)
+// expanded only the first pack name found by
+// `find_pack_name_in_pattern`. The inner `args` NameRef was
+// left dependent in every clone, so the inserted CallExpr
+// became `P(static_cast<int&>(args), static_cast<int&>(args))`
+// — an ambiguous / unresolved name at lower time.
+//
+// Root cause: `expand_pack` in `substitute.cpp` drove iteration
+// off a single pack name (`Args`), setting `mapping[Args] = int`
+// per iteration but leaving the function-parameter pack `args`
+// without per-iteration binding. The "other pack name continues
+// to apply" comment optimistically assumed pack_mapping would
+// expand the second pack as a whole — but per [temp.variadic]/8
+// sibling packs must expand IN PARALLEL with equal lengths.
+//
+// Fix: collect every distinct pack name referenced in the
+// pattern (via `collect_pack_names_in_pattern`), enforce equal
+// pack lengths, and bind ALL of them to their i-th element on
+// iteration i.
+
+template<class T, class... Args>
+T make(Args&&... args) {
+    return T(static_cast<Args&&>(args)...);
+}
+
+struct P { int x, y; P(int a, int b) : x(a), y(b) {} };
+
+int main() {
+    P p = make<P>(3, 4);
+    return (p.x != 3 || p.y != 4) ? 1 : 0;
+}

@@ -1,0 +1,48 @@
+// `<numeric>` C++26 saturation arithmetic: `add_sat`, `sub_sat`,
+// `mul_sat`, `div_sat`. Tested on signed `int` where
+// `numeric_limits<int>::max/min` resolve correctly.
+
+#include <numeric>
+#include <climits>
+
+int main() {
+    // add_sat: normal cases.
+    if (std::add_sat<int>(2, 3) != 5) return 1;
+    if (std::add_sat<int>(-5, 3) != -2) return 2;
+    if (std::add_sat<int>(100, 200) != 300) return 3;
+    if (std::add_sat<int>(0, 0) != 0) return 4;
+
+    // add_sat: overflow saturates.
+    if (std::add_sat<int>(INT_MAX, 1) != INT_MAX) return 5;
+    if (std::add_sat<int>(INT_MAX, 100) != INT_MAX) return 6;
+    int imin = INT_MIN;
+    if (std::add_sat<int>(imin, -1) != INT_MIN) return 7;
+    if (std::add_sat<int>(imin, -100) != INT_MIN) return 8;
+
+    // sub_sat: normal cases.
+    if (std::sub_sat<int>(10, 3) != 7) return 9;
+    if (std::sub_sat<int>(0, 0) != 0) return 10;
+    if (std::sub_sat<int>(-5, 3) != -8) return 11;
+    if (std::sub_sat<int>(100, -100) != 200) return 12;
+
+    // sub_sat: underflow / overflow saturate.
+    if (std::sub_sat<int>(imin, 1) != INT_MIN) return 13;
+    if (std::sub_sat<int>(INT_MAX, -1) != INT_MAX) return 14;
+    if (std::sub_sat<int>(0, imin) != INT_MAX) return 15;
+
+    // div_sat: normal cases.
+    if (std::div_sat<int>(10, 3) != 3) return 16;
+    if (std::div_sat<int>(-100, 4) != -25) return 17;
+    if (std::div_sat<int>(0, 7) != 0) return 18;
+
+    // div_sat: only INT_MIN / -1 saturates.
+    if (std::div_sat<int>(imin, -1) != INT_MAX) return 19;
+
+    // mul_sat: normal cases.
+    if (std::mul_sat<int>(3, 4) != 12) return 20;
+    if (std::mul_sat<int>(-3, 4) != -12) return 21;
+    if (std::mul_sat<int>(0, INT_MAX) != 0) return 22;
+    if (std::mul_sat<int>(INT_MAX, 0) != 0) return 23;
+    if (std::mul_sat<int>(1, INT_MAX) != INT_MAX) return 24;
+    return 0;
+}

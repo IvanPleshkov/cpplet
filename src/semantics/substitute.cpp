@@ -32,6 +32,27 @@ const Node* find_pack_name_in_pattern(
     return nullptr;
 }
 
+// Gather every distinct pack name referenced in the pattern. Used
+// to drive parallel-expansion of patterns like
+// `static_cast<Args&&>(args)...` where Args and args are sibling
+// packs of equal length and must expand together.
+void collect_pack_names_in_pattern(
+    const Node& pattern,
+    const SubstitutionPackMap& pack_mapping,
+    std::vector<std::string_view>& out) {
+    if (pattern.kind == NodeKind::NameRef
+        && pack_mapping.count(pattern.text)) {
+        for (std::string_view existing : out) {
+            if (existing == pattern.text) return;
+        }
+        out.push_back(pattern.text);
+        return;
+    }
+    for (const auto& c : pattern.children) {
+        if (c) collect_pack_names_in_pattern(*c, pack_mapping, out);
+    }
+}
+
 // Walker returns a NodePtr and flips `ok` when it detects an ill-
 // formed shape produced by substitution. Two detectors active:
 //   - `QualifiedName` whose first child is not name-like.
@@ -79,8 +100,13 @@ std::vector<NodePtr> expand_pack(
     if (expansion.children.empty()) return out;
     const Node& pattern = *expansion.children[0];
 
-    const Node* pack_ref = find_pack_name_in_pattern(pattern, pack_mapping);
-    if (!pack_ref) {
+    // Patterns may reference more than one pack at once
+    // (`static_cast<Args&&>(args)...`). They must all expand in
+    // parallel with equal lengths — gather every distinct pack
+    // name first, then bind each pack's i-th element on iteration i.
+    std::vector<std::string_view> pack_names;
+    collect_pack_names_in_pattern(pattern, pack_mapping, pack_names);
+    if (pack_names.empty()) {
         // Pack not bound — keep the original PackExpansion shape
         // (a later substitute() pass with a wider mapping may bind
         // it). Walk the pattern with what we have so non-pack
@@ -96,20 +122,32 @@ std::vector<NodePtr> expand_pack(
         return out;
     }
 
-    const std::string_view pack_name = pack_ref->text;
-    auto pack_it = pack_mapping.find(pack_name);
-    if (pack_it == pack_mapping.end()) return out;
-    const std::vector<const Node*>& pack = pack_it->second;
+    // Validate equal lengths across all packs referenced in the
+    // pattern. Mismatch is an ill-formed program per [temp.variadic]/8;
+    // bail out and let the caller surface the broken shape.
+    std::size_t pack_size = 0;
+    bool first_size = true;
+    for (std::string_view pn : pack_names) {
+        auto pit = pack_mapping.find(pn);
+        if (pit == pack_mapping.end()) return out;
+        const std::size_t sz = pit->second.size();
+        if (first_size) {
+            pack_size = sz;
+            first_size = false;
+        } else if (sz != pack_size) {
+            return out;
+        }
+    }
 
-    // Emit one copy of the pattern per pack element, binding the
-    // pack name to that single element via a local copy of the
-    // single-value `mapping`.
-    out.reserve(pack.size());
-    for (const Node* elem : pack) {
+    // Emit one copy of the pattern per pack position, binding ALL
+    // pack names to their i-th element via a per-iter mapping.
+    out.reserve(pack_size);
+    for (std::size_t i = 0; i < pack_size; ++i) {
         SubstitutionMap per_iter = mapping;
-        per_iter[pack_name] = elem;
-        // Pack mapping continues to apply for OTHER pack names
-        // mentioned in the same pattern (rare in practice).
+        for (std::string_view pn : pack_names) {
+            const auto& pack = pack_mapping.find(pn)->second;
+            per_iter[pn] = pack[i];
+        }
         out.push_back(walk(pattern, per_iter, pack_mapping, injected,
                             /*in_template_id_head=*/false,
                             /*parent_is_type_shape=*/false, ok));

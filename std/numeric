@@ -271,15 +271,81 @@ inline constexpr auto iota = [](auto&&...) { throw 0; };
 
 #ifdef CPPLET26
 // https://en.cppreference.com/w/cpp/numeric/add_sat
-template<class T> constexpr T add_sat(T x, T y) noexcept { throw 0; }
+template<class T> constexpr T add_sat(T x, T y) noexcept {
+    if constexpr (is_signed_v<T>) {
+        if (y > 0 && x > numeric_limits<T>::max() - y) return numeric_limits<T>::max();
+        if (y < 0 && x < numeric_limits<T>::min() - y) return numeric_limits<T>::min();
+        return T(x + y);
+    } else {
+        T r = T(x + y);
+        if (r < x) return numeric_limits<T>::max();
+        return r;
+    }
+}
+
 // https://en.cppreference.com/w/cpp/numeric/sub_sat
-template<class T> constexpr T sub_sat(T x, T y) noexcept { throw 0; }
+template<class T> constexpr T sub_sat(T x, T y) noexcept {
+    if constexpr (is_signed_v<T>) {
+        if (y < 0 && x > numeric_limits<T>::max() + y) return numeric_limits<T>::max();
+        if (y > 0 && x < numeric_limits<T>::min() + y) return numeric_limits<T>::min();
+        return T(x - y);
+    } else {
+        if (x < y) return T(0);
+        return T(x - y);
+    }
+}
+
 // https://en.cppreference.com/w/cpp/numeric/mul_sat
-template<class T> constexpr T mul_sat(T x, T y) noexcept { throw 0; }
+template<class T> constexpr T mul_sat(T x, T y) noexcept {
+    if constexpr (is_signed_v<T>) {
+        if (x == 0 || y == 0) return T(0);
+        // Detect overflow by attempting the operation and checking the
+        // sign of the result against the expected sign.
+        T r = T(x * y);
+        bool expect_pos = (x > 0) == (y > 0);
+        if (expect_pos && r < 0) return numeric_limits<T>::max();
+        if (!expect_pos && r > 0) return numeric_limits<T>::min();
+        // Same-sign reasoning also catches cases where the magnitude
+        // exceeds bounds without flipping sign on a wider cell: probe
+        // with division.
+        if (x != 0 && r / x != y) {
+            return expect_pos ? numeric_limits<T>::max() : numeric_limits<T>::min();
+        }
+        return r;
+    } else {
+        if (x == 0 || y == 0) return T(0);
+        T r = T(x * y);
+        if (r / x != y) return numeric_limits<T>::max();
+        return r;
+    }
+}
+
 // https://en.cppreference.com/w/cpp/numeric/div_sat
-template<class T> constexpr T div_sat(T x, T y) noexcept { throw 0; }
+template<class T> constexpr T div_sat(T x, T y) noexcept {
+    if constexpr (is_signed_v<T>) {
+        if (x == numeric_limits<T>::min() && y == T(-1)) return numeric_limits<T>::max();
+        return T(x / y);
+    } else {
+        return T(x / y);
+    }
+}
+
 // https://en.cppreference.com/w/cpp/numeric/saturate_cast
-template<class R, class T> constexpr R saturate_cast(T x) noexcept { throw 0; }
+template<class R, class T> constexpr R saturate_cast(T x) noexcept {
+    if constexpr (is_signed_v<T> == is_signed_v<R>) {
+        if (x > T(numeric_limits<R>::max())) return numeric_limits<R>::max();
+        if (x < T(numeric_limits<R>::min())) return numeric_limits<R>::min();
+        return R(x);
+    } else if constexpr (is_signed_v<T> && !is_signed_v<R>) {
+        if (x < 0) return R(0);
+        if (T(numeric_limits<R>::max()) > 0 && x > T(numeric_limits<R>::max())) return numeric_limits<R>::max();
+        return R(x);
+    } else {
+        // unsigned -> signed: x is non-negative; clamp on upper bound.
+        if (x > T(numeric_limits<R>::max())) return numeric_limits<R>::max();
+        return R(x);
+    }
+}
 #endif
 
 }  // namespace std

@@ -292,8 +292,61 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
         auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
         if (it != fn_ast_to_ir_.end()) {
             target = it->second;
-        } else if (n.resolved_decl->owning_scope
-                   && n.resolved_decl->owning_scope->kind
+        }
+        // Friend operator defined inside a class template: the
+        // resolver pinned the primary template's friend decl, but
+        // the IR holds the instantiated copy under a different
+        // ast_node. The instantiated friend has no owning class
+        // (it's collected as a free function from the instance's
+        // body). Search module_->functions by name and a first-
+        // param-class match against the LHS receiver. CB-84.
+        if (!target) {
+            NodePtr recv_t = infer_type(*n.children[0], st_,
+                                         current_scope_);
+            Class* lhs_cls = nullptr;
+            if (recv_t) {
+                const Node* probe = recv_t.get();
+                while (probe
+                       && (probe->kind == NodeKind::ReferenceType
+                            || probe->kind == NodeKind::QualifiedType)) {
+                    if (probe->children.empty() || !probe->children[0]) {
+                        probe = nullptr;
+                        break;
+                    }
+                    probe = probe->children[0].get();
+                }
+                if (probe) {
+                    TypePtr recv_irt = lower_type(*probe);
+                    if (recv_irt && recv_irt->kind == TypeKind::Struct) {
+                        lhs_cls = recv_irt->class_def;
+                    }
+                }
+            }
+            if (lhs_cls) {
+                std::string_view fn_name = n.resolved_decl->name;
+                for (auto& fn : module_->functions) {
+                    if (!fn) continue;
+                    if (fn->owning_class) continue;
+                    if (fn->name != fn_name) continue;
+                    if (fn->params.empty()) continue;
+                    const Variable* p0 = fn->params.front().get();
+                    if (!p0 || !p0->type) continue;
+                    TypePtr pt = p0->type;
+                    while (pt
+                           && (pt->kind == TypeKind::Reference
+                                || pt->kind == TypeKind::Pointer)) {
+                        pt = pt->pointee;
+                    }
+                    if (pt && pt->kind == TypeKind::Struct
+                        && pt->class_def == lhs_cls) {
+                        target = fn.get();
+                        break;
+                    }
+                }
+            }
+        }
+        if (!target && n.resolved_decl->owning_scope
+                && n.resolved_decl->owning_scope->kind
                         == ScopeKind::Class) {
             // Picker pinned the primary template's member
             // operator overload (e.g. `vector<T,A>::operator=`);

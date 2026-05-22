@@ -1,0 +1,33 @@
+// `std::span(std::array&)` — static-extent variant and use with `<algorithm>`.
+
+#include <span>
+#include <array>
+#include <algorithm>
+
+int main() {
+    // Static-extent span from array.
+    std::array<int, 4> a{10, 20, 30, 40};
+    std::span<int, 4> s(a);
+    if (s.size() != 4) return 1;
+    if (s[0] != 10 || s[3] != 40) return 2;
+
+    // Mutate through span propagates to array.
+    s[2] = 99;
+    if (a[2] != 99) return 3;
+
+    // Sort via span iterators.
+    std::array<int, 5> b{3, 1, 4, 1, 5};
+    std::span<int> sb(b);
+    auto bb = sb.begin();
+    auto eb = sb.end();
+    std::sort(bb, eb);
+    if (b[0] != 1) return 4;
+    if (b[1] != 1) return 5;
+    if (b[2] != 3) return 6;
+    if (b[3] != 4) return 7;
+    if (b[4] != 5) return 8;
+
+    // span::size_bytes.
+    if (s.size_bytes() != sizeof(int) * 4) return 9;
+    return 0;
+}

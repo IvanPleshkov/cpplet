@@ -1,0 +1,47 @@
+// CB-84 regression — `a == c` where both are instances of a
+// class template with a friend `operator==` defined inside the
+// class body fell back to a builtin struct-Eq comparison
+// instead of routing to the user-written operator. Result: two
+// observably-different containers compared equal because the
+// builtin comparison was a no-op for this shape.
+//
+// Root cause: a friend operator defined inside a class template
+// is collected by the IR phase as a FREE function (no owning
+// class) when the class is instantiated — but the resolver
+// pinned `BinaryOp.resolved_decl` to the PRIMARY template's
+// friend Decl. `resolve_binary_op_target` only had a class-
+// scope fallback (`owning_scope->kind == Class`); for free-
+// scoped friends the `fn_ast_to_ir_` lookup missed and the
+// caller fell through to builtin emission, treating the class
+// operands as raw struct values for `==`.
+//
+// Fix: when the resolved-decl ast lookup misses, search
+// `module_->functions` for a free function whose name matches
+// and whose first parameter's class type matches the LHS
+// receiver. Hits the instantiated friend (which was collected
+// against the INSTANCE's substituted ast_node).
+
+template<class T, unsigned long N>
+class C {
+public:
+    constexpr C() : size_(0) {}
+    constexpr void push(const T& v) { storage_[size_++] = v; }
+    friend constexpr bool operator==(const C& a, const C& b) {
+        if (a.size_ != b.size_) return false;
+        for (unsigned long i = 0; i < a.size_; ++i)
+            if (!(a.storage_[i] == b.storage_[i])) return false;
+        return true;
+    }
+private:
+    T storage_[N];
+    unsigned long size_;
+};
+
+int main() {
+    C<int, 8> a; a.push(1); a.push(2); a.push(3);
+    C<int, 8> b; b.push(1); b.push(2); b.push(3);
+    C<int, 8> c; c.push(1); c.push(2); c.push(4);
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    return 0;
+}

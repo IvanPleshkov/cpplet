@@ -1,0 +1,45 @@
+// `min(init_list, Compare)`, `max(init_list, Compare)`,
+// `minmax(init_list, Compare)`, `clamp(v, lo, hi, Compare)`.
+
+#include <algorithm>
+#include <functional>
+
+int main() {
+    // min/max with reversed comparator picks the "largest" / "smallest".
+    int a = std::min({3, 1, 4, 1, 5, 9, 2, 6}, std::greater<int>{});
+    if (a != 9) return 1;
+    int b = std::max({3, 1, 4, 1, 5, 9, 2, 6}, std::greater<int>{});
+    if (b != 1) return 2;
+
+    // Two-element init list.
+    int c = std::min({42, 99}, std::less<int>{});
+    if (c != 42) return 3;
+    int d = std::max({42, 99}, std::less<int>{});
+    if (d != 99) return 4;
+
+    // minmax(init_list, Compare).
+    auto p = std::minmax({3, 1, 4, 1, 5, 9, 2, 6}, std::greater<int>{});
+    if (p.first != 9) return 5;
+    if (p.second != 1) return 6;
+
+    // clamp: in-range value preserved.
+    int e = std::clamp(10, 5, 20, std::less<int>{});
+    if (e != 10) return 7;
+
+    // clamp: below lo.
+    int f = std::clamp(2, 5, 20, std::less<int>{});
+    if (f != 5) return 8;
+
+    // clamp: above hi.
+    int g = std::clamp(50, 5, 20, std::less<int>{});
+    if (g != 20) return 9;
+
+    // clamp with `greater` swaps the lo/hi roles.
+    int h = std::clamp(10, 20, 5, std::greater<int>{});
+    if (h != 10) return 10;
+    int i = std::clamp(2, 20, 5, std::greater<int>{});
+    if (i != 5) return 11;
+    int j = std::clamp(50, 20, 5, std::greater<int>{});
+    if (j != 20) return 12;
+    return 0;
+}

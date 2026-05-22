@@ -1,0 +1,61 @@
+// `<algorithm>` `find_end` / `find_first_of` / `unique_copy` —
+// `BinaryPred`-overloads.
+
+#include <algorithm>
+
+int main() {
+    // find_end with BinaryPred locates the last subrange occurrence.
+    int hay[] = {1, 2, 3, 4, 5, 1, 2, 3, 4, 5};
+    int needle[] = {2, 3};
+    int* p = std::find_end(hay, hay + 10, needle, needle + 2,
+        [](int a, int b) { return a == b; });
+    if (p == hay + 10) return 1;
+    if (p != hay + 6) return 2;
+
+    // find_end with predicate that allows arbitrary matching (here: divides).
+    int hay2[] = {2, 5, 4, 7, 6, 10};
+    int pat[] = {2};
+    int* p2 = std::find_end(hay2, hay2 + 6, pat, pat + 1,
+        [](int a, int b) { return a % b == 0; });
+    // All even elements match — last even is hay2[5] = 10.
+    if (p2 != hay2 + 5) return 3;
+
+    // find_first_of with BinaryPred.
+    int s[] = {1, 2, 3, 4, 5};
+    int set[] = {3, 7};
+    int* q = std::find_first_of(s, s + 5, set, set + 2,
+        [](int a, int b) { return a == b; });
+    if (q == s + 5) return 4;
+    if (*q != 3) return 5;
+
+    // find_first_of with no match.
+    int set2[] = {99, 100};
+    int* q2 = std::find_first_of(s, s + 5, set2, set2 + 2,
+        [](int a, int b) { return a == b; });
+    if (q2 != s + 5) return 6;
+
+    // unique_copy with BinaryPred (== folds consecutive duplicates).
+    int in[] = {1, 1, 2, 2, 2, 3, 3, 1};
+    int out[16];
+    int* end = std::unique_copy(in, in + 8, out,
+        [](int a, int b) { return a == b; });
+    int n = end - out;
+    if (n != 4) return 7;
+    if (out[0] != 1) return 8;
+    if (out[1] != 2) return 9;
+    if (out[2] != 3) return 10;
+    if (out[3] != 1) return 11;
+
+    // unique_copy with custom predicate (group adjacent equal-mod-3).
+    int in2[] = {0, 3, 6, 1, 4, 7, 2, 5};
+    int out2[16];
+    int* end2 = std::unique_copy(in2, in2 + 8, out2,
+        [](int a, int b) { return a % 3 == b % 3; });
+    int n2 = end2 - out2;
+    // Groups by mod-3 class: [0,3,6] → 0, [1,4,7] → 1, [2,5] → 2.
+    if (n2 != 3) return 12;
+    if (out2[0] != 0) return 13;
+    if (out2[1] != 1) return 14;
+    if (out2[2] != 2) return 15;
+    return 0;
+}

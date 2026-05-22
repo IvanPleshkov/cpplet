@@ -1,0 +1,43 @@
+// `std::lexicographical_compare_three_way` — default-comparator and
+// `Compare`-overload, on primitive iterators.
+
+#include <algorithm>
+#include <compare>
+#include <functional>
+
+int main() {
+    int a[] = {1, 2, 3};
+    int b[] = {1, 2, 3};
+    int c[] = {1, 2, 4};
+    int d[] = {1, 2};
+
+    // Equal ranges → 0.
+    auto r1 = std::lexicographical_compare_three_way(a, a + 3, b, b + 3);
+    if (!(r1 == 0)) return 1;
+
+    // First range less than second (mismatch at element 2).
+    auto r2 = std::lexicographical_compare_three_way(a, a + 3, c, c + 3);
+    if (!(r2 < 0)) return 2;
+
+    // First range greater than second.
+    auto r3 = std::lexicographical_compare_three_way(c, c + 3, a, a + 3);
+    if (!(r3 > 0)) return 3;
+
+    // Length-based tail: longer first range → greater.
+    auto r4 = std::lexicographical_compare_three_way(a, a + 3, d, d + 2);
+    if (!(r4 > 0)) return 4;
+
+    // Length-based tail: shorter first range → less.
+    auto r5 = std::lexicographical_compare_three_way(d, d + 2, a, a + 3);
+    if (!(r5 < 0)) return 5;
+
+    // Empty ranges.
+    auto r6 = std::lexicographical_compare_three_way(a, a, a, a);
+    if (!(r6 == 0)) return 6;
+
+    // Compare-overload with explicit comparator.
+    auto r7 = std::lexicographical_compare_three_way(a, a + 3, c, c + 3,
+        [](int x, int y) { return x <=> y; });
+    if (!(r7 < 0)) return 7;
+    return 0;
+}
