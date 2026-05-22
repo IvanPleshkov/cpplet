@@ -488,28 +488,6 @@ bool try_class_member_at(Node& parent, std::size_t i) {
 // Forward declaration — the recursive walker.
 void walk_recursive(Node& parent);
 
-// Containers where type composition is worth attempting.
-// Excludes Block (function bodies — full of expressions, types
-// rarely appear standalone) and ArgList (call args — expressions).
-// Includes Root / NamespaceBody / ClassBody (decl scopes), plus
-// ParenGroup / BracketGroup / TemplateArgList / TemplateParamList
-// / ParamList where types can appear in slot positions.
-bool is_type_context_container(NodeKind k) {
-    switch (k) {
-        case NodeKind::Root:
-        case NodeKind::NamespaceBody:
-        case NodeKind::ClassBody:
-        case NodeKind::ParenGroup:
-        case NodeKind::BracketGroup:
-        case NodeKind::ParamList:
-        case NodeKind::TemplateArgList:
-        case NodeKind::TemplateParamList:
-            return true;
-        default:
-            return false;
-    }
-}
-
 // True when this position is the start of a fresh decl, i.e. the
 // previous slot is a `;`, a complete declaration node, or doesn't
 // exist (start-of-scope). Without this guard, the skeleton would
