@@ -568,7 +568,7 @@ int Compiler::dump_ast() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get(), force_pure_rules_});
+    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
     print_ast(*root, std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -598,7 +598,7 @@ int Compiler::dump_symbols() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get(), force_pure_rules_});
+    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
@@ -646,7 +646,7 @@ int Compiler::dump_resolved_ast() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get(), force_pure_rules_});
+    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
@@ -749,7 +749,7 @@ int Compiler::dump_instantiations() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get(), force_pure_rules_});
+    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
@@ -859,7 +859,7 @@ int Compiler::dump_instance_symbols() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get(), force_pure_rules_});
+    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);
@@ -982,7 +982,7 @@ int Compiler::dump_tree_ir() {
 
     NodePtr root;
     StepTraceFile step_trace(input_path_);
-    t("parse_tokens_spike", [&] { root = parse_tokens_spike(tokens, ParserOptions{step_trace.get(), force_pure_rules_}); });
+    t("parse_tokens_spike", [&] { root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()}); });
     SymbolTable st;
     t("parser_rescue", [&] { semantics::parser_rescue(*root); });
     t("lower_lambdas", [&] { lower_lambdas(st, *root); });
@@ -1156,7 +1156,7 @@ int Compiler::execute() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get(), force_pure_rules_});
+    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
     semantics::parser_rescue(*root);
     SymbolTable st;
     lower_lambdas(st, *root);

@@ -27,7 +27,6 @@ int main(int argc, char** argv) {
     bool execute = false;
     int max_instantiation_depth = 1024;
     CppStandard cpp_standard = CppStandard::Cpp26;
-    bool force_pure_rules = false;
     std::vector<std::filesystem::path> include_paths;
 
     for (int i = 1; i < argc; ++i) {
@@ -72,11 +71,6 @@ int main(int argc, char** argv) {
             cpp_standard = CppStandard::Cpp23;
         } else if (arg == "-std=c++26") {
             cpp_standard = CppStandard::Cpp26;
-        } else if (arg == "--pure-rules") {
-            // CI-validation hook: force the rule-rewriting engine,
-            // bypass any hybrid skeleton fast-path. No-op today; see
-            // plan/parser/hybrid-parser.md.
-            force_pure_rules = true;
         } else if (arg.size() > 5 && arg.substr(0, 5) == "-std=") {
             std::fprintf(stderr,
                          "cpplet: unsupported -std value '%s' (use c++23 or c++26)\n",
@@ -105,7 +99,6 @@ int main(int argc, char** argv) {
     Compiler compiler(std::move(input), std::move(output), file_system);
     compiler.set_max_instantiation_depth(max_instantiation_depth);
     compiler.set_cpp_standard(cpp_standard);
-    compiler.set_force_pure_rules(force_pure_rules);
     if (dump_pp_tokens) return compiler.dump_pp_tokens();
     if (dump_preprocessed_tokens) return compiler.dump_preprocessed_tokens();
     if (dump_escape_resolved_tokens) return compiler.dump_escape_resolved_tokens();

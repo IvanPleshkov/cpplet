@@ -252,54 +252,30 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         root->children.push_back(wrap_token_as_node(tok));
     }
 
-    // Build the pipeline.
+    // Parser pipeline. Three phases:
     //
-    // Pure-rules path (--pure-rules):
-    //   pre-fold → main-fixpoint(spike_rules)
-    // The historical two-step shape. Acts as the consistency gate
-    // against hybrid output.
+    //   1. PreFoldPhase     — paren/bracket/block grouping (O(N) sweep)
+    //   2. SkeletonPhase    — recursive walker that canonicalises leaves,
+    //                         composes types, and folds unambiguous decl
+    //                         shapes (namespace, class, func, var, etc.)
+    //   3. RuleFixpointPhase — main rule-engine fixpoint over the
+    //                         remaining rules (expression-level,
+    //                         ambiguity resolvers, decl wrappers).
     //
-    // Hybrid path (CPPLET_HYBRID_SKEL=1):
-    //   pre-fold → leaf-conversion → skeleton → main-fixpoint
-    // The leaf phase runs the 8 `is_leaf_conversion()` rules to
-    // fixpoint so the skeleton sees canonical NameRef / literal
-    // leaves instead of raw tokens. Composed types (PointerType,
-    // QualifiedName, TemplateId, …) are NOT pre-composed — they
-    // have circular soft dependencies on expression-folding rules
-    // and can't be lifted into a standalone phase reliably (see
-    // plan/parser/hybrid-parser.md).
-    //
-    // The main rule-fixpoint still includes all rules, including
-    // the leaf rules — they'll be no-ops after the leaf phase has
-    // run, costing only the dispatcher's accept-first kind filter
-    // pass. Keeping them in spike_rules() preserves identical
-    // pure-rules behaviour.
+    // The skeleton+fixpoint split is structural: skeleton handles the
+    // parts of C++ that are syntactically unambiguous (declaration
+    // structure, type composition), the rule engine handles the
+    // genuinely ambiguous parts that need deferred resolution (cast-
+    // vs-call `(T)*x`, template-id-vs-comparison `a<b,c>(d)`, etc.).
     //
     // The borrow-only raw pointer to the rule-fixpoint phase lets
     // the post-run stats block reach its TreeRewriter. Pipeline
     // owns the unique_ptr lifetime.
     Pipeline pipeline;
     pipeline.add(std::make_unique<PreFoldPhase>());
-    bool hybrid_on = false;
-    if (!opts.force_pure_rules) {
-        if (const char* s = std::getenv("CPPLET_HYBRID_SKEL");
-            s && s[0] == '1') {
-            hybrid_on = true;
-        }
-    }
-    if (hybrid_on) {
-        // Path 2 Phase E: skeleton handles leaves + type composers
-        // + all extracted decl shapes. Pipeline:
-        //   PreFold -> Skeleton -> MainFixpoint(reduced rules)
-        // The reduced rule set excludes everything skeleton already
-        // covered — that's the real win: main fixpoint per-position
-        // cost drops because fewer rules participate in the
-        // dispatcher's kind-mask check / inner-while loop.
-        pipeline.add(std::make_unique<SkeletonPhase>());
-    }
-    auto rfp = std::make_unique<RuleFixpointPhase>(
-        hybrid_on ? spike_rules_hybrid_post() : spike_rules(),
-        "main-fixpoint");
+    pipeline.add(std::make_unique<SkeletonPhase>());
+    auto rfp = std::make_unique<RuleFixpointPhase>(spike_rules(),
+                                                    "main-fixpoint");
     rfp->set_step_trace(opts.step_trace);
     RuleFixpointPhase* rfp_ptr = rfp.get();
     pipeline.add(std::move(rfp));
@@ -314,12 +290,7 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
                      rewriter.apply_calls, rewriter.kind_skips,
                      rewriter.inner_iters, rewriter.outer_passes);
         if (s[1] == '2' || (s[0] == '2')) {
-            // Use the SAME rule set the rewriter actually ran with —
-            // hybrid path uses a reduced set, so spike_rules() here
-            // would map per-rule counters to wrong rule names.
-            const auto rules = hybrid_on
-                ? spike_rules_hybrid_post()
-                : spike_rules();
+            const auto rules = spike_rules();
             const std::size_t total_apply = rewriter.apply_calls;
             const std::size_t total_iters = rewriter.inner_iters;
             auto dump = [&](const char* title,

@@ -1,27 +1,139 @@
-# Parser — hybrid skeleton + rule-rewriting (design exploration)
+# Parser architecture — skeleton + rule-rewriting hybrid
 
-Status: **exploratory** (pilot landed, full design not committed).
+Status: **production**. The skeleton is the default and only parser
+path. Everything below "Historical exploration" is preserved for
+context — the steps document why the architecture turned out the way
+it did. Skip to the relevant section if you're reading for context.
 
-The rule-rewriting parser ([`base.md`](base.md)) is the current production
-engine and proved its value: it parses C++26 cleanly, scales correctness
-through 821/0 unit + 310/0 std tests, and has reached a wall-clock floor
-of ~190ms parser-time on `<vector>+main` after the optimisation rounds
-documented in [`roadmap.md`](../roadmap.md).
+---
 
-The architectural risk that's still on the table: **the parser is a
-unique research design** rather than the industrial-standard
-recursive-descent shape that clang / gcc / MSVC / edg use. If at some
-future scale (self-host of cpplet's own ~65k lines, IDE incremental
-re-parse, …) the rule-rewriting hits a wall, we want a path forward
-that doesn't require throwing away the existing rule code.
+## Current architecture
 
-This document captures the **hybrid design** that pilot experiments
-have validated: a hand-written recursive-descent **skeleton** that
-recognises the unambiguous global structure of C++ (declarations,
-statement boundaries) and delegates to the **existing rule logic**
-for the heavy-lifting parts (function-head trailing context, class
-heads, template parameters, …). The skeleton runs the rules' bodies
-without going through the rule-engine's fixpoint dispatcher.
+The parser is a three-phase pipeline:
+
+```
+PreFoldPhase  →  SkeletonPhase  →  RuleFixpointPhase
+```
+
+**PreFoldPhase** ([`src/parser/parser.cpp::prefold_groups`](
+../../src/parser/parser.cpp)) builds `ParenGroup` / `BracketGroup` /
+`Block` / `ClassBody` containers from balanced punctuators in one
+O(N) sweep over the raw token stream.
+
+**SkeletonPhase** ([`src/parser/skeleton.cpp`](../../src/parser/skeleton.cpp))
+walks the tree bottom-up recursively. At each container it:
+
+1. Canonicalises leaves (`compose_leaves_at_scope`):
+   `TokenId → NameRef`, type-keyword composition into `BuiltinType`,
+   literal-wrapping (`TokenIntLit → IntegerLit`, etc.), `this` →
+   `ThisExpr`. Inlined `keyword_id` switch to avoid 4-virtual-call
+   dispatch per `TokenKw`.
+
+2. Composes types (`compose_types_at_scope`) via priority-first
+   restart over: `qualified-type-const`, `template-disambiguator`,
+   `typename-prefix`, `qualified-name`, `template-id-typed`,
+   `member-pointer-type`, `pointer-type`, `reference-type`,
+   `array-type`. Priority-first restart mirrors the rule-engine
+   dispatcher's restart-zero semantics so composer interactions
+   (CV-ordering, nested templates) match.
+
+3. At decl-scope containers (`Root`, `NamespaceBody`, `ClassBody`)
+   tries decl-shape folding: `namespace-decl`, `class-decl`,
+   `enum-decl`, `func-def`, `func-decl`, `ctor-def`, `ctor-decl`,
+   `template-decl` via extracted `*_logic::try_match` functions;
+   `using-alias`, `using-directive`, `typedef-decl`, `concept-decl`,
+   `static-assert-decl`, `var-decl`, `multi-decl` via Rule objects
+   held statically.
+
+A fresh-decl-start guard (`is_decl_terminator`) keeps the skeleton
+from mis-folding inside compound declarations — only positions
+immediately after a `;` or another completed decl get decl-folding
+attempts.
+
+**RuleFixpointPhase** runs the rule-engine over a reduced rule set
+(see [`spike_rules.cpp::spike_rules()`](
+../../src/parser/spike_rules.cpp)). Excludes everything the
+skeleton handles fully: leaf-conversion rules + four composer rules
+(`qualified-type-const`, `template-disambiguator`, `typename-prefix`,
+`member-pointer-type`). What stays in the main fixpoint:
+
+- Expression-level rules (paren-expr, binary-op, unary-prefix,
+  member-access, subscript-expr, func-call, sizeof, decltype,
+  cast-*, etc.).
+- Ambiguity resolvers (`cast-unary-ambig`, `template-id-ambig`).
+- Statement-level rules (if-stmt, while-stmt, for-stmt, return-stmt,
+  expr-stmt, …).
+- Decl wrappers (`decl-modifier`, `alignas-spec`, `attribute-list`,
+  `base-spec`, `deduction-guide`).
+- The remaining composer rules (pointer/reference/array-type,
+  qualified-name, template-id-typed) — kept as fallback for cross-
+  rule interactions the skeleton's local fixpoint doesn't catch
+  (see exclusion comments in `spike_rules.cpp` for specifics).
+
+## Determinism, not consistency
+
+Earlier iterations of this work treated `--pure-rules` as a
+consistency gate — every test should produce byte-identical AST
+whether run through skeleton or pure rule engine. **This invariant
+was dropped** when the skeleton became the only path: the
+`--pure-rules` flag is removed, `spike_rules_hybrid_post()` is
+merged into `spike_rules()`, and tests assert against the
+skeleton's canonical output.
+
+The remaining guarantees:
+
+- **Determinism**: same input → same output, every time. Both
+  phases (skeleton + main fixpoint) are deterministic given the
+  same rules in the same order.
+- **Correctness**: 830/1 unit + 408/0 std tests as of merge. The 1
+  unit failure is a known baseline issue (structured_bindings_variants).
+- **Test suite is the gate**: behavioural correctness via
+  `--execute` / `--dump-ast` / `--dump-tree-ir` / etc. against
+  golden `.expected` files.
+
+Three `.expected` files were regenerated when the skeleton became
+default — cases where the skeleton's parse is more correct than
+the rule-engine's earlier output:
+
+- `tests/unit/parser/class_virtual.expected` — `int g() override
+  final;` now parses as `FuncDecl`, not `VarDecl(override, final)`.
+- `tests/unit/parser/small_chunks_using.expected` — `using enum
+  Color;` now parses as `UsingDirective(enum, Color)`, not
+  `(using) (EnumDecl Color)`.
+- `tests/unit/parser/template_id_qualified_head.expected` — `const
+  volatile B*` now parses as `PointerType(QualifiedType(const,
+  QualifiedType(volatile, B)))` — the C++ semantic of "pointer to
+  const-volatile-B" — rather than the rule-engine's
+  `QualifiedType(const, PointerType(QualifiedType(volatile, B)))`
+  which would mean "const pointer to volatile-B" (different type).
+
+## What's unique about this parser
+
+Two things, not one:
+
+1. **Industrial-standard recursive-descent skeleton** for the
+   syntactically unambiguous parts of C++ — namespace structure,
+   class heads, function declarations, type composition. This is
+   how clang / gcc / MSVC / edg parse the unambiguous spine.
+
+2. **Ambiguity-as-data rule engine** for the genuinely ambiguous
+   parts — `cast-unary-ambig` (`(T)*x`), `template-id-ambig`
+   (`a<b,c>(d)`), cast-vs-call-vs-paren-expr. These use
+   priority + fixpoint dispatch with deferred decisions, no
+   backtracking, no GLR / Earley.
+
+The unique research contribution is (2). (1) is conventional but
+necessary infrastructure. Together they cover C++ parsing without
+the explicit-backtracking machinery that other industrial
+parsers carry.
+
+---
+
+# Historical exploration
+
+What follows is the experimentation chain that led to the current
+architecture. Useful context for "why" decisions, less so as
+production reference.
 
 ---
 

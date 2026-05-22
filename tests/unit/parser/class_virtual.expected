@@ -27,12 +27,10 @@
         (BuiltinType void)
         (NameRef f)
         (ParamList))
-      (BuiltinType int)
-      (NameRef g)
-      (ParenGroup)
-      (VarDecl
-        (NameRef override)
-        (NameRef final))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef g)
+        (ParamList))
       (CtorDecl
         (NameRef Derived)
         (ParamList))

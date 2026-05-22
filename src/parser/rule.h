@@ -155,43 +155,8 @@ public:
 
 using RulePtr = std::unique_ptr<Rule>;
 
-// The full rule list, in priority order. The driver tries them top-to-
-// bottom at each position; first match wins. Used by the --pure-rules
-// path.
+// Rule list for the main rule-engine fixpoint phase. Excludes rules
+// the skeleton handles inline (leaves, a few composers). See
+// `spike_rules.cpp` for the audit / exclusion list. Priority order
+// is preserved from the full source list.
 std::vector<RulePtr> spike_rules();
-
-// Hybrid main-fixpoint rule set: spike_rules() minus the rules that
-// the skeleton handles (leaves, type/name composers, structural decl
-// shapes). Run AFTER the skeleton in hybrid pipeline so it processes
-// only what the skeleton couldn't fold — primarily expression-level
-// content inside function bodies, ambiguity resolvers, and any
-// composer/decl shape the skeleton missed.
-std::vector<RulePtr> spike_rules_hybrid_post();
-
-// Subset of `spike_rules()` containing only `is_leaf_conversion() ==
-// true` rules: name-ref, the 6 literal types, and `this-expr`. These
-// have NO cross-rule dependencies — each replaces one TokenX with a
-// typed leaf and cannot retroactively enable any other rule. Safe to
-// run as a standalone phase BEFORE the main rule fixpoint, e.g. to
-// give the hybrid skeleton canonical NameRef leaves to match decl
-// shapes against.
-std::vector<RulePtr> leaf_conversion_rules();
-
-// Leaves + type/name/template composers. Extends
-// `leaf_conversion_rules()` with the type-building rules:
-// multi-keyword type composition, qualified-name, pointer/reference/
-// array type wrappers, qualified-type-const, member-pointer-type,
-// template-id (typed + ambig + disambiguator), and the typename
-// prefix stripper.
-//
-// The dispatcher's priority-first dispatch inside this phase resolves
-// the inter-composer ordering (e.g. ptr_type fires before
-// qtype_const wraps the result). Per-instance parse_clean epoch
-// guarantees the main fixpoint re-walks any subtree this phase
-// touched.
-//
-// What's NOT included: expression-context rules (paren-expr, binary-
-// op, unary-prefix, cast-*), structural rules (param-list, init-list,
-// access-spec), decl rules. Those rely on expressions being folded —
-// running them here would race with composer rules in subtle ways.
-std::vector<RulePtr> compose_rules();

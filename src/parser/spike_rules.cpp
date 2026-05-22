@@ -23,79 +23,13 @@
 //      expression rules so the contained Expr forms first.
 //   8) Top-level constructors (`class-decl`, `func-def`, `namespace-
 //      decl`) are last so they see fully-formed bodies.
-// Subset of `spike_rules()` containing only the `is_leaf_conversion()
-// == true` rules. Order doesn't matter inside this subset — each
-// rule fires at most once per slot and they don't compete. The
-// pipeline runs this as Phase 1 (`LeafConversionPhase`) before the
-// skeleton walk so the skeleton sees `NameRef` / `IntegerLit` /
-// `FloatLit` / `CharLit` / `StringLit` / `BoolLit` / `NullPtrLit` /
-// `ThisExpr` instead of raw `TokenId` / `TokenIntLit` / etc.
-//
-// Note: these rules remain in `spike_rules()` too. The pure-rules
-// path (--pure-rules) skips the leaf phase and runs them via the
-// main fixpoint's leaf-fast-path, preserving baseline behaviour for
-// the CI consistency gate.
-std::vector<RulePtr> leaf_conversion_rules() {
-    std::vector<RulePtr> rules;
-    rules.push_back(make_int_literal_rule());
-    rules.push_back(make_float_literal_rule());
-    rules.push_back(make_string_literal_rule());
-    rules.push_back(make_char_literal_rule());
-    rules.push_back(make_bool_literal_rule());
-    rules.push_back(make_nullptr_literal_rule());
-    rules.push_back(make_name_ref_rule());
-    rules.push_back(make_this_expr_rule());
-    return rules;
-}
-
-// Compose phase: leaves + a hand-audited set of composer rules.
-//
-// The rules listed here MUST pass the hybrid-vs-pure AST diff on
-// every test in `tests/run-hybrid-consistency.sh`. Any rule whose
-// addition introduces a divergence is left for the main fixpoint to
-// run with full dispatch priority semantics. The diff between pure
-// and hybrid is the GROUND TRUTH of which rules can be hoisted.
-//
-// Audit history (rule-by-rule, in order of safety to add):
-//   - 8 leaf rules: zero divergences (validated step 2).
-//   - type-keyword (multi-kw composition): safe.
-//   - operator-name, typename-prefix: TokenKw-keyed, no overlap with
-//     ambiguous shapes; safe.
-//   - QUARANTINED below: rules whose addition introduced divergences.
-//     They stay in spike_rules() (so the main fixpoint sees them in
-//     correct priority order) but NOT here.
-//
-// The dispatcher's priority-first scan inside this phase resolves
-// inter-rule ordering for whatever DOES make the cut.
-std::vector<RulePtr> compose_rules() {
-    std::vector<RulePtr> rules;
-    rules.push_back(make_type_keyword_rule());
-    rules.push_back(make_int_literal_rule());
-    rules.push_back(make_float_literal_rule());
-    rules.push_back(make_string_literal_rule());
-    rules.push_back(make_char_literal_rule());
-    rules.push_back(make_bool_literal_rule());
-    rules.push_back(make_nullptr_literal_rule());
-    rules.push_back(make_name_ref_rule());
-    rules.push_back(make_operator_name_rule());
-    rules.push_back(make_this_expr_rule());
-    rules.push_back(make_typename_prefix_rule());
-    // QUARANTINED — introduces hybrid-vs-pure AST divergences on
-    // current test corpus. Will be audited and re-added piecewise
-    // once the divergence shape is understood:
-    //   - qualified_type_const  (CV-qualifier nesting order vs ptr/ref)
-    //   - member_pointer_type
-    //   - pointer_type
-    //   - reference_type
-    //   - array_type
-    //   - template_disambiguator
-    //   - qualified_name
-    //   - template_id_typed     (deduction-guide interaction)
-    //   - template_id_ambig
-    return rules;
-}
-
-std::vector<RulePtr> spike_rules() {
+// Build the full rule list including the skeleton-covered rules.
+// `spike_rules()` (the public name) returns the FILTERED list that
+// the main rule-engine fixpoint actually runs — see the wrapper
+// below. This builder is the source of truth for which rules exist
+// at all, and in what priority order.
+namespace {
+std::vector<RulePtr> all_rules() {
     std::vector<RulePtr> rules;
     rules.push_back(make_type_keyword_rule());
     rules.push_back(make_int_literal_rule());
@@ -460,55 +394,50 @@ std::vector<RulePtr> spike_rules() {
 
     return rules;
 }
+}  // namespace
 
-// Hybrid main-fixpoint rule set: spike_rules() minus rules the
-// skeleton already fully covers. As skeleton coverage grows, more
-// rules can be excluded here — each removal cuts the dispatcher's
-// per-position kind-mask + inner-while iteration cost.
+// Main rule-engine fixpoint rule set: the full list minus rules the
+// skeleton handles inline. Removing those rules from the dispatcher's
+// loop is what gives the skeleton its measurable win — fewer rules
+// at each position means fewer kind-mask checks and apply() calls.
 //
-// Currently excluded:
-//   - All 8 `is_leaf_conversion()` rules — skeleton's
-//     compose_leaves_at_scope canon's every TokenX leaf.
+// Currently excluded (skeleton handles fully):
+//   - All 8 `is_leaf_conversion()` rules — name_ref, the 6 literals,
+//     this_expr. Skeleton's compose_leaves_at_scope canonicalises
+//     every TokenX leaf in every container.
+//   - qualified-type-const, template-disambiguator, typename-prefix,
+//     member-pointer-type. Composer rules whose skeleton coverage
+//     passes the full test suite.
 //
-// Tried-and-reverted exclusions (need more skeleton work first):
-//   - template-id-typed: inside expression contexts like
-//     `bool_constant<__is_void(T)>`, the inner `__is_void(T)`
-//     needs func_call to fire first to become a CallExpr that
-//     template-id-typed can accept as an arg. func_call is
-//     expression-context-only and stays in main fixpoint, so
-//     template-id-typed must too.
-std::vector<RulePtr> spike_rules_hybrid_post() {
-    auto all = spike_rules();
+// Other composer rules (pointer-type, reference-type, array-type,
+// qualified-name, template-id-typed) stay in the main fixpoint as
+// well — skeleton fires them, but edge cases need the dispatcher's
+// priority-first cross-rule interactions:
+//
+//   - pointer/ref/array-type: `T* arr[N]` shapes need ordering
+//     that skeleton's local fixpoint doesn't reproduce.
+//   - qualified-name: reflection splicers produce QualifiedName
+//     components mid-pipeline; skeleton's local pass misses those.
+//   - template-id-typed: `bool_constant<__is_void(T)>` needs
+//     func_call (expression-only) to fire first; the dispatcher
+//     interleaves them across passes.
+//
+// Structural decl rules (namespace_decl, class_decl, func_def, …)
+// also stay in the main fixpoint. The skeleton dispatches via their
+// extracted *_logic::try_match at decl-scope positions, but the
+// dispatcher's whole-tree fixpoint catches re-fire cases after
+// DeclModifierList wrapping etc.
+std::vector<RulePtr> spike_rules() {
+    auto all = all_rules();
     std::vector<RulePtr> kept;
     kept.reserve(all.size());
     for (auto& r : all) {
         if (r->is_leaf_conversion()) continue;
-        // Composer rules the skeleton covers fully:
         const std::string_view n = r->name();
-        // Composer rules:
         if (n == "qualified-type-const") continue;
         if (n == "template-disambiguator") continue;
         if (n == "typename-prefix") continue;
         if (n == "member-pointer-type") continue;
-        // pointer-type / reference-type / array-type tried and
-        // reverted: skeleton folds the easy cases but the rule
-        // engine catches edge cases (e.g. `T* arr[N]` style, where
-        // pointer-type needs to chain with array-type and the
-        // local fixpoint order differs from dispatcher's).
-
-        // Structural decl rules — skeleton dispatches via
-        // *_logic::try_match in try_decl_at. Tried removing them
-        // wholesale; massive regressions. The skeleton only walks
-        // Root / NamespaceBody / ClassBody at decl-scope; some
-        // cases need decl rules to fire AFTER another rule has
-        // produced the inner shape (e.g. DeclModifierList wrapping
-        // requires the inner FuncDef to re-fire-check). Keep them
-        // in main fixpoint as a safety net.
-        // qualified-name tried and reverted: skeleton folds chains
-        // like `a::b::c`, but some cases need a composer to run
-        // AFTER an expression-level rule (e.g. reflection splice
-        // produces a QualifiedName component the rule then extends).
-        // Stays in main fixpoint.
         kept.push_back(std::move(r));
     }
     return kept;

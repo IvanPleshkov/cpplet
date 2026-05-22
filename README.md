@@ -31,7 +31,6 @@ Common options:
 | `-std=c++23` / `-std=c++26` | Pick language standard (default C++26; gates a few surfaces like `is_always_equal`, `indirect` / `polymorphic`) |
 | `--execute` | Run via tree-interp instead of compiling to WASM |
 | `--dump-tree-ir`, `--dump-ast`, `--dump-instantiations`, … | Diagnostic dumps used by the unit test suite |
-| `--pure-rules` | Force the rule-rewriting parser path; bypass any hybrid skeleton fast-path. Currently a no-op (only the rule engine exists) — reserved for CI consistency checks once the hybrid skeleton lands. See [`plan/parser/hybrid-parser.md`](plan/parser/hybrid-parser.md). |
 
 Quick example:
 

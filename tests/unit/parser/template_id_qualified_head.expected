@@ -36,11 +36,11 @@
         (NameRef n)
         (NameRef M))
       (TemplateArgList
-        (QualifiedType const
-          (PointerType
+        (PointerType
+          (QualifiedType const
             (QualifiedType volatile
               (NameRef B))))
-        (QualifiedType const
-          (PointerType
+        (PointerType
+          (QualifiedType const
             (QualifiedType volatile
               (NameRef B))))))))

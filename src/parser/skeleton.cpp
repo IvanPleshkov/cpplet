@@ -625,7 +625,7 @@ void run_skeleton_pass(Node& root) {
     walk_recursive(root);
     if (const char* s = std::getenv("CPPLET_PARSER_STATS"); s && s[0] == '1') {
         std::fprintf(stderr,
-                     "[skel-stats] matches=%zu positions_walked=%zu "
+                     "[skeleton-stats] matches=%zu positions_walked=%zu "
                      "leaves_canon=%zu\n",
                      g_skel_matches, g_skel_positions, g_skel_canon);
     }

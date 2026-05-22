@@ -7,7 +7,7 @@
 #include <vector>
 
 // Parser options threaded through the spike entry point. Defaults
-// match the historical behaviour — pass `{}` to get them.
+// match production behaviour — pass `{}` to get them.
 struct ParserOptions {
     // Optional FILE* sink for per-node `[step]` diagnostic lines.
     // Null = no trace. When non-null, the parser writes one line per
@@ -15,18 +15,6 @@ struct ParserOptions {
     // for spotting grammar hotspots without polluting stderr / the
     // golden-test output stream.
     std::FILE* step_trace = nullptr;
-
-    // Consistency-check escape hatch. When `force_pure_rules` is true,
-    // the parser is required to use ONLY the rule-rewriting engine —
-    // any hybrid skeleton fast-path that elides part of the rule
-    // engine's work must be disabled. Today this is a no-op since
-    // only the rule engine exists; reserved for the
-    // skeleton-first hybrid documented in
-    // `plan/parser/hybrid-parser.md`. A future CI matrix can run the
-    // entire test suite once with the default (hybrid enabled) and
-    // once with `--pure-rules` and assert AST equality to validate
-    // that the two paths converge.
-    bool force_pure_rules = false;
 };
 
 // Spike entry point: lexer Token stream → parsed AST.
