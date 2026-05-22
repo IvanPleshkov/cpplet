@@ -201,15 +201,23 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         root->children.push_back(wrap_token_as_node(tok));
     }
     prefold_groups(*root);
-    // Hybrid skeleton fast-path lives in src/parser/skeleton.cpp but
-    // is DISABLED by default after the 2026-05-22 experiment showed
-    // (a) zero measurable wall-clock improvement and (b) AST
-    // divergences in cases where complex types (`typename T::type`,
-    // templated qualified returns) aren't canonicalised before the
-    // skeleton fires. See plan/parser/hybrid-parser.md for findings.
+    // Hybrid skeleton fast-path lives in src/parser/skeleton.cpp.
+    // Runs after pre-fold, before the main rule engine. Composes
+    // leaf rules (TokenId→NameRef, type-kw→BuiltinType) inline,
+    // then walks decl scope and folds namespace/class/func/ctor/
+    // using/typedef shapes via direct calls into extracted
+    // *_logic::try_match functions and Rule objects.
     //
-    // Opt-in via env var so the spine code stays compiled and
-    // exercisable without polluting the regular pipeline.
+    // Two-pass design (TreeRewriter compose-subset → skeleton →
+    // full TreeRewriter) was explored on 2026-05-22 and crashed:
+    // rules in the subset depend transitively on rules outside it
+    // (func_def needs param_list, param_list needs binary_op for
+    // default args, …). Replicating the dispatcher's priority
+    // semantics outside the dispatcher is not viable. See
+    // plan/parser/hybrid-parser.md.
+    //
+    // Opt-in via env var so the spine stays exercisable for
+    // experiments without polluting the default pipeline.
     if (!opts.force_pure_rules) {
         if (const char* s = std::getenv("CPPLET_HYBRID_SKEL");
             s && s[0] == '1') {

@@ -1,6 +1,8 @@
 #include "parser/skeleton.h"
 
+#include "parser/rule.h"
 #include "parser/rule_helpers.h"
+#include "parser/rules/all.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -30,53 +32,84 @@ std::size_t g_skel_matches = 0;
 std::size_t g_skel_positions = 0;
 std::size_t g_skel_canon = 0;
 
-// Minimal leaf canonicalisation at decl-scope level: TokenId → NameRef
-// and single primary-type-kw → BuiltinType. The extracted *_logic::
-// try_match functions assume leaves are canonical (they were tested
-// with synthetic parents in the pilot, where leaves are pre-built).
-// Without this pass the skeleton matches zero positions on real input.
+// Conservative leaf canonicalisation at scope level. We re-use the
+// existing leaf rules (name-ref, type-kw) by calling them directly
+// — that preserves all their corner-case behaviour including multi-
+// kw composition (`unsigned long long`). We do NOT call the
+// composer-rule set (pointer-type, reference-type, qualified-name,
+// qualified-type-const, template-id) here even though they'd
+// further help: their cross-rule priority interactions are subtle
+// and reordering them outside the dispatcher's priority-first
+// algorithm produces incorrect AST shapes on inputs like
+// `const volatile B*` (where pointer-type must fire BETWEEN two
+// qualified-type-const folds, not before or after both).
 //
-// We deliberately skip multi-keyword type sequences (`unsigned long`,
-// `long double`, …) and qualified-name canonicalisation — those have
-// non-trivial composition logic that lives in the rule engine. If we
-// encounter them, we leave the raw tokens in place and the rule
-// engine handles the whole decl on its next pass. This is the
-// "purely additive" contract from the skeleton's design.
-void canon_leaves_at_scope(Node& parent) {
+// Net result: skeleton fires on `int main()` and `T foo()` shapes
+// but NOT on `T* foo()` or `Ns::T foo()` shapes — those go through
+// the rule engine.
+struct LeafRules {
+    RulePtr name_ref;
+    RulePtr type_kw;
+};
+
+const LeafRules& leaf_rules() {
+    static const LeafRules r {
+        make_name_ref_rule(),
+        make_type_keyword_rule(),
+    };
+    return r;
+}
+
+// Extra decl-shape rules dispatched on keyword leads. These are all
+// short, keyword-led rules that work on canonical leaves and don't
+// depend on complex composer interactions: they fire OR they fail
+// cleanly. We hold them as Rule objects and call apply() directly
+// at the right position — saves us the *_logic::try_match
+// extraction overhead while still giving the skeleton more decl
+// shapes to recognise.
+struct KwDeclRules {
+    RulePtr using_alias;
+    RulePtr using_directive;
+    RulePtr typedef_decl;
+    RulePtr concept_decl;
+    RulePtr static_assert_decl;
+};
+
+const KwDeclRules& kw_decl_rules() {
+    static const KwDeclRules r {
+        make_using_alias_rule(),
+        make_using_directive_rule(),
+        make_typedef_decl_rule(),
+        make_concept_decl_rule(),
+        make_static_assert_decl_rule(),
+    };
+    return r;
+}
+
+bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
+    RuleResult r = rule.apply(parent, i);
+    if (!r.replacement) return false;
+    parent.children[i] = std::move(r.replacement);
+    parent.children.refresh_kind(i);
+    if (r.consumed > 1) {
+        parent.children.erase_tomb_range(i + 1, i + r.consumed);
+    }
+    (void)r.trailing;
+    (void)r.trailing_extra;
+    ++g_skel_canon;
+    return true;
+}
+
+void compose_leaves_at_scope(Node& parent) {
+    const auto& r = leaf_rules();
+    // Single forward pass is enough: name-ref and type-kw are
+    // leaf-conversion rules that don't enable retrospective matches.
     for (std::size_t i = 0; i < parent.children.size(); ++i) {
-        auto& c = parent.children[i];
-        if (!c) continue;
-        if (c->kind == NodeKind::TokenId) {
-            auto rep = fresh(NodeKind::NameRef, *c, *c);
-            rep->text = c->text;
-            parent.children[i] = std::move(rep);
-            parent.children.refresh_kind(i);
-            ++g_skel_canon;
-        } else if (c->kind == NodeKind::TokenKw
-                    && is_primary_type_kw(c->keyword_id)) {
-            // If EITHER neighbour is also a type-kw, leave the
-            // sequence raw — composition (`long double`,
-            // `unsigned int`, …) is rule-engine work and wrapping
-            // mid-sequence breaks it.
-            const Node* prv = (i > 0)
-                ? parent.children[i - 1].get()
-                : nullptr;
-            const Node* nxt = (i + 1 < parent.children.size())
-                ? parent.children[i + 1].get()
-                : nullptr;
-            auto is_typekw_node = [](const Node* n) {
-                return n && n->kind == NodeKind::TokenKw
-                    && is_type_kw(n->keyword_id);
-            };
-            if (is_typekw_node(prv) || is_typekw_node(nxt)) {
-                continue;
-            }
-            auto rep = fresh(NodeKind::BuiltinType, *c, *c);
-            rep->keyword_id = c->keyword_id;
-            parent.children[i] = std::move(rep);
-            parent.children.refresh_kind(i);
-            ++g_skel_canon;
-        }
+        if (!parent.children[i]) continue;
+        // Try type-kw first (it may consume multiple keywords);
+        // then name-ref (single-token).
+        if (try_apply_at(*r.type_kw, parent, i)) continue;
+        try_apply_at(*r.name_ref, parent, i);
     }
 }
 
@@ -132,6 +165,28 @@ bool try_decl_at(Node& parent, std::size_t i) {
                         return true;
                     }
                     return false;
+                case KeywordId::Using: {
+                    // Try alias (`using X = T;`) first — higher
+                    // priority in spike_rules. Fall through to
+                    // directive (`using X;`, `using namespace X;`,
+                    // `using enum X;`).
+                    const auto& kwr = kw_decl_rules();
+                    if (try_apply_at(*kwr.using_alias, parent, i)) return true;
+                    if (try_apply_at(*kwr.using_directive, parent, i)) return true;
+                    return false;
+                }
+                case KeywordId::Typedef: {
+                    const auto& kwr = kw_decl_rules();
+                    return try_apply_at(*kwr.typedef_decl, parent, i);
+                }
+                case KeywordId::Concept: {
+                    const auto& kwr = kw_decl_rules();
+                    return try_apply_at(*kwr.concept_decl, parent, i);
+                }
+                case KeywordId::StaticAssert: {
+                    const auto& kwr = kw_decl_rules();
+                    return try_apply_at(*kwr.static_assert_decl, parent, i);
+                }
                 case KeywordId::Template: {
                     // Two-phase: fold TemplateParamList first, then
                     // try to fold the wrapped decl recursively, then
@@ -288,7 +343,7 @@ bool is_decl_terminator(const Node* c) {
 }
 
 void walk_decl_scope(Node& parent, bool is_class_scope) {
-    canon_leaves_at_scope(parent);
+    compose_leaves_at_scope(parent);
     bool fresh = true;
     std::size_t i = 0;
     while (i < parent.children.size()) {

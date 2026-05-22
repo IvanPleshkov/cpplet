@@ -426,6 +426,85 @@ landed-in-worktree but still DISABLED by default. Tests:
 826/2 unit, 338/0 std with `CPPLET_HYBRID_SKEL=1`. The remaining
 regression is documented; `--pure-rules` continues to gate it.
 
+### v3 follow-up — push coverage harder
+
+Same session, in response to the v2 finding "coverage matters."
+Added direct dispatch from the skeleton to additional Rule
+objects on keyword leads. Rule objects are held statically and
+called via `rule.apply()` — no extraction needed.
+
+New skeleton dispatches:
+- `TokenKw(using)` → try `using-alias-rule`, then `using-directive-rule`
+- `TokenKw(typedef)` → `typedef-decl-rule`
+- `TokenKw(concept)` → `concept-decl-rule`
+- `TokenKw(static_assert)` → `static-assert-decl-rule`
+
+Also tried (and abandoned):
+
+1. **Composer rules invoked from skeleton.** Tried calling
+   pointer-type, reference-type, qualified-name,
+   qualified-type-const directly with both position-first and
+   rule-first iteration orders. Both produced AST divergences on
+   complex types (`const volatile B*`, `const X&`): the rule
+   engine's priority-first dispatch is more nuanced than a
+   single ordering, and replicating it outside the dispatcher
+   doesn't preserve correctness. Reverted.
+
+2. **Two-pass design**: TreeRewriter(compose-subset) → skeleton →
+   TreeRewriter(full). Crashed on most std tests (240/588 unit,
+   0/338 std) — subset rules have transitive dependencies on
+   each other (`func_def` needs `param_list` which needs
+   `binary-op` for default args, …). Pulling them out of the
+   full dispatcher leaves the system in an inconsistent
+   intermediate state. Reverted.
+
+3. **Warm-up passes**: TreeRewriter.step() called 1-2 times
+   before skeleton to let the dispatcher compose leaves
+   correctly, then skeleton, then full run(). Wall-clock
+   identical across warmup={0,1,2} — warmup just shifts work,
+   no net win. The skeleton ALONE provides whatever benefit
+   exists; subsequent rule-engine work scales accordingly.
+   Reverted but left the env hook (`CPPLET_HYBRID_WARMUP`)
+   documented in case future scaling work needs it.
+
+**Conclusion (v3 final):** the hybrid skeleton ceiling on the
+`<vector>+main` benchmark is **~4% wall-clock** and **~6%
+parser-stats reduction** (apply_calls / inner_iters). The rule
+engine's per-position cost is already low enough that the
+skeleton's "skip the dispatcher" win is bounded by what
+fraction of decls it can fold — and folding more requires
+composed type leaves, which can't be produced reliably outside
+the dispatcher's priority semantics.
+
+Three viable paths from here:
+
+1. **Stop and accept the 4% win.** Keep skeleton OFF by
+   default; ship the `--pure-rules` consistency hook so it can
+   be re-enabled later. This is the recommendation if the next
+   optimisation round picks a different bottleneck (semantics,
+   IR, codegen).
+
+2. **Build the full ~1500-line spine** — write the skeleton's
+   own type-and-composer logic, mirroring the dispatcher's
+   priority semantics inline. Wall-clock gain projection: hard
+   to estimate without trying, but the ceiling is "rule engine
+   becomes irrelevant for decl-only inputs" (maybe 20-30%
+   instead of 4%). High implementation cost.
+
+3. **Restructure the rule engine** to expose a "compose-only
+   phase" as a first-class concept, so the skeleton can request
+   "give me composed leaves" via the existing dispatch. This is
+   the architecturally clean path but touches more code.
+
+For now: v3 lands in worktree, DISABLED by default. Tests
+826/2 unit + 338/0 std with `CPPLET_HYBRID_SKEL=1`. The v3
+remaining regression has shifted from `scoped_enum_underlying`
+to `small_chunks_using`, but it's actually a CORRECTNESS
+IMPROVEMENT — hybrid parses `using enum Color;` as
+`UsingDirective(enum, Color)` per C++20, while the rule engine
+mis-parses it as `(TokenKw using) (EnumDecl Color)`. The
+test's `.expected` file documents the rule-engine bug.
+
 ---
 
 ## References
