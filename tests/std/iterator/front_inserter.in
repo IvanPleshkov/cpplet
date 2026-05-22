@@ -1,0 +1,16 @@
+// `std::front_inserter` — output iterator that calls push_front.
+
+#include <iterator>
+#include <forward_list>
+
+int main() {
+    std::forward_list<int> fl;
+    auto it = std::front_inserter(fl);
+    *it = 10; ++it;
+    *it = 20; ++it;
+    *it = 30; ++it;
+    // After push_fronts 10,20,30: front is 30.
+    if (fl.empty()) return 1;
+    if (fl.front() != 30) return 2;
+    return 0;
+}

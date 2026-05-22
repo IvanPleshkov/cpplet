@@ -1,0 +1,33 @@
+// Use `v.begin()` / `v.end()` (which for vector is `T*`) with algorithms.
+// Bind through locals (direct `std::sort(v.begin(), v.end())` trips
+// template-arg deduction).
+
+#include <algorithm>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(5);
+    v.push_back(2);
+    v.push_back(8);
+    v.push_back(1);
+    v.push_back(9);
+
+    auto b = v.begin();
+    auto e = v.end();
+    std::sort(b, e);
+    if (v[0] != 1 || v[1] != 2 || v[2] != 5 || v[3] != 8 || v[4] != 9) return 1;
+
+    auto found = std::find(b, e, 8);
+    if (found == e) return 2;
+    if (*found != 8) return 3;
+
+    int sum = 0;
+    for (auto it = b; it != e; ++it) sum = sum + *it;
+    if (sum != 25) return 4;
+
+    auto is_big = [](int x) { return x > 3; };
+    int big = (int)std::count_if(b, e, is_big);
+    if (big != 3) return 5;
+    return 0;
+}

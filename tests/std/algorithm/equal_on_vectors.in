@@ -1,0 +1,22 @@
+// `std::equal` on two vectors (3-iter form).
+
+#include <algorithm>
+#include <vector>
+
+int main() {
+    std::vector<int> a;
+    a.push_back(1); a.push_back(2); a.push_back(3);
+    std::vector<int> b;
+    b.push_back(1); b.push_back(2); b.push_back(3);
+    std::vector<int> c;
+    c.push_back(1); c.push_back(2); c.push_back(4);
+
+    auto ab = a.begin(); auto ae = a.end();
+    auto bb = b.begin();
+    auto cb = c.begin();
+
+    if (!std::equal(ab, ae, bb)) return 1;
+    if (std::equal(ab, ae, cb)) return 2;
+
+    return 0;
+}

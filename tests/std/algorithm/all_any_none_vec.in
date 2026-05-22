@@ -1,0 +1,33 @@
+// `all_of` / `any_of` / `none_of` on a vector.
+
+#include <algorithm>
+#include <vector>
+
+struct IsPositive { bool operator()(int x) const { return x > 0; } };
+struct IsZero { bool operator()(int x) const { return x == 0; } };
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1);
+    v.push_back(2);
+    v.push_back(3);
+
+    auto b = v.begin();
+    auto e = v.end();
+    IsPositive pos;
+    if (!std::all_of(b, e, pos)) return 1;
+    if (!std::any_of(b, e, pos)) return 2;
+    IsZero zero;
+    if (!std::none_of(b, e, zero)) return 3;
+
+    std::vector<int> mixed;
+    mixed.push_back(-1);
+    mixed.push_back(2);
+    mixed.push_back(-3);
+    auto mb = mixed.begin();
+    auto me = mixed.end();
+    if (std::all_of(mb, me, pos)) return 4;
+    if (!std::any_of(mb, me, pos)) return 5;
+    if (std::none_of(mb, me, pos)) return 6;
+    return 0;
+}

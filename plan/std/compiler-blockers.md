@@ -4402,4 +4402,47 @@ breaks `iterator(head_)` ctor binding at the `begin()`
 return site — the iter's `n` pointer ends up null even
 though `head_` is non-null).
 
+## CB-82 — `auto` deduction of nested struct loses struct-ness when outer template has template-typed second param
+
+```cpp
+template<class T> struct myalloc {};
+
+template<class T, class Alloc>
+struct outer {
+    struct __node { T value; __node* next; };
+    __node* head_;
+    struct iter {
+        __node* n;
+        iter() : n(nullptr) {}
+        iter(__node* p) : n(p) {}
+    };
+    outer() : head_(nullptr) {}
+    void push(const T& v) {
+        __node* p = new __node; p->value = v; p->next = head_; head_ = p;
+    }
+    iter begin() { return iter(head_); }
+};
+
+int main() {
+    outer<int, myalloc<int>> l;  // ❌ second template arg is template-instance
+    l.push(5);
+    auto b = l.begin();
+    return b.n == nullptr ? 1 : 0;   // hits "member-access on non-class type"
+}
+```
+
+Same shape **with `outer<int, plain_struct>`** works. Same shape with a
+single template param works. Only the **template-typed second template
+arg** (`myalloc<int>`, `std::allocator<T>`, etc.) triggers the gap —
+`auto b = l.begin();` reads `b` back as non-struct on the field
+access.
+
+Workaround: use the explicit type (`outer<int, A>::iter b = l.begin();`)
+or avoid `auto` for begin-of-iterator.
+
+Blocks: `std::forward_list<T>` (defaults `Allocator = allocator<T>`),
+`std::list`, `std::map`, `std::set`, and any container that follows
+the canonical `<T, Allocator>` signature where iteration uses `auto`.
+
+
 

@@ -1,0 +1,20 @@
+// `std::remove_copy` + `back_inserter` filter into vector.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+int main() {
+    int src[] = {1, 2, 3, 2, 4, 2, 5};
+    std::vector<int> v;
+    std::remove_copy(src, src + 7, std::back_inserter(v), 2);
+    if (v.size() != 4) return 1;
+    if (v[0] != 1 || v[1] != 3 || v[2] != 4 || v[3] != 5) return 2;
+
+    // Filter out nothing.
+    int src2[] = {1, 3, 5};
+    std::vector<int> w;
+    std::remove_copy(src2, src2 + 3, std::back_inserter(w), 999);
+    if (w.size() != 3) return 3;
+    return 0;
+}

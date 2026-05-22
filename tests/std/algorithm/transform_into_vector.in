@@ -1,0 +1,27 @@
+// `std::transform(...) + std::back_inserter(v)`.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+struct Square { int operator()(int x) const { return x * x; } };
+struct Add { int operator()(int a, int b) const { return a + b; } };
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5};
+    std::vector<int> v;
+    Square sq;
+    std::transform(src, src + 5, std::back_inserter(v), sq);
+    if (v.size() != 5) return 1;
+    if (v[0] != 1 || v[1] != 4 || v[2] != 9 || v[3] != 16 || v[4] != 25) return 2;
+
+    // Binary transform.
+    int a[] = {1, 2, 3};
+    int b[] = {10, 20, 30};
+    std::vector<int> w;
+    Add add;
+    std::transform(a, a + 3, b, std::back_inserter(w), add);
+    if (w.size() != 3) return 3;
+    if (w[0] != 11 || w[1] != 22 || w[2] != 33) return 4;
+    return 0;
+}

@@ -1,0 +1,18 @@
+// `std::fill_n(back_inserter, n, value)` — appends `value` `n` times.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+int main() {
+    std::vector<int> v;
+    std::fill_n(std::back_inserter(v), 4, 42);
+    if (v.size() != 4) return 1;
+    for (int i = 0; i < 4; ++i) if (v[i] != 42) return 2;
+
+    // Append more with different value.
+    std::fill_n(std::back_inserter(v), 2, 99);
+    if (v.size() != 6) return 3;
+    if (v[4] != 99 || v[5] != 99) return 4;
+    return 0;
+}

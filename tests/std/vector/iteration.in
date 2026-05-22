@@ -1,0 +1,36 @@
+// `std::vector` iteration via `begin/end` and range-for.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(10);
+    v.push_back(20);
+    v.push_back(30);
+
+    // Range-for.
+    int sum = 0;
+    for (int x : v) sum = sum + x;
+    if (sum != 60) return 1;
+
+    // begin/end iteration.
+    auto b = v.begin();
+    auto e = v.end();
+    int n = 0;
+    while (b != e) { n = n + 1; ++b; }
+    if (n != 3) return 2;
+
+    // const iteration.
+    int sum2 = 0;
+    auto cb = v.cbegin();
+    auto ce = v.cend();
+    while (cb != ce) { sum2 = sum2 + *cb; ++cb; }
+    if (sum2 != 60) return 3;
+
+    // Empty vector iteration.
+    std::vector<int> empty;
+    int count = 0;
+    for (int x : empty) { (void)x; count = count + 1; }
+    if (count != 0) return 4;
+    return 0;
+}

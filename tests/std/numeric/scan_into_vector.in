@@ -1,0 +1,33 @@
+// `std::exclusive_scan` / `inclusive_scan` + `back_inserter`.
+
+#include <numeric>
+#include <vector>
+#include <iterator>
+
+int main() {
+    int src[] = {1, 2, 3, 4};
+    std::vector<int> v;
+    std::exclusive_scan(src, src + 4, std::back_inserter(v), 0);
+    if (v.size() != 4) return 1;
+    if (v[0] != 0 || v[1] != 1 || v[2] != 3 || v[3] != 6) return 2;
+
+    std::vector<int> w;
+    std::inclusive_scan(src, src + 4, std::back_inserter(w));
+    if (w.size() != 4) return 3;
+    if (w[0] != 1 || w[1] != 3 || w[2] != 6 || w[3] != 10) return 4;
+
+    // adjacent_difference.
+    int src2[] = {2, 5, 9, 14};
+    std::vector<int> x;
+    std::adjacent_difference(src2, src2 + 4, std::back_inserter(x));
+    if (x.size() != 4) return 5;
+    if (x[0] != 2 || x[1] != 3 || x[2] != 4 || x[3] != 5) return 6;
+
+    // partial_sum.
+    int src3[] = {1, 2, 3, 4, 5};
+    std::vector<int> y;
+    std::partial_sum(src3, src3 + 5, std::back_inserter(y));
+    if (y.size() != 5) return 7;
+    if (y[0] != 1 || y[1] != 3 || y[2] != 6 || y[3] != 10 || y[4] != 15) return 8;
+    return 0;
+}

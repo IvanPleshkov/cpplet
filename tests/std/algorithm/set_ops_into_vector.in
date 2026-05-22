@@ -1,0 +1,32 @@
+// `std::set_union` / `set_intersection` / `set_difference` into vectors.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+int main() {
+    int a[] = {1, 2, 3, 4, 5};
+    int b[] = {3, 4, 5, 6, 7};
+
+    std::vector<int> u;
+    std::set_union(a, a + 5, b, b + 5, std::back_inserter(u));
+    if (u.size() != 7) return 1;
+    int exp_u[] = {1, 2, 3, 4, 5, 6, 7};
+    for (int i = 0; i < 7; ++i) if (u[i] != exp_u[i]) return 2;
+
+    std::vector<int> i;
+    std::set_intersection(a, a + 5, b, b + 5, std::back_inserter(i));
+    if (i.size() != 3) return 3;
+    if (i[0] != 3 || i[1] != 4 || i[2] != 5) return 4;
+
+    std::vector<int> d;
+    std::set_difference(a, a + 5, b, b + 5, std::back_inserter(d));
+    if (d.size() != 2) return 5;
+    if (d[0] != 1 || d[1] != 2) return 6;
+
+    std::vector<int> sd;
+    std::set_symmetric_difference(a, a + 5, b, b + 5, std::back_inserter(sd));
+    if (sd.size() != 4) return 7;
+    if (sd[0] != 1 || sd[1] != 2 || sd[2] != 6 || sd[3] != 7) return 8;
+    return 0;
+}

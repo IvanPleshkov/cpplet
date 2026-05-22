@@ -1,0 +1,20 @@
+// `std::reverse_copy` + `back_inserter`.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5};
+    std::vector<int> v;
+    std::reverse_copy(src, src + 5, std::back_inserter(v));
+    if (v.size() != 5) return 1;
+    if (v[0] != 5 || v[1] != 4 || v[2] != 3 || v[3] != 2 || v[4] != 1) return 2;
+
+    // Empty source.
+    int* e = nullptr;
+    std::vector<int> w;
+    std::reverse_copy(e, e, std::back_inserter(w));
+    if (!w.empty()) return 3;
+    return 0;
+}

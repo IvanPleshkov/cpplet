@@ -1,0 +1,19 @@
+// `std::copy_n` + `back_inserter`.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    std::vector<int> v;
+    std::copy_n(src, 3, std::back_inserter(v));
+    if (v.size() != 3) return 1;
+    if (v[0] != 1 || v[1] != 2 || v[2] != 3) return 2;
+
+    // Append more.
+    std::copy_n(src + 5, 3, std::back_inserter(v));
+    if (v.size() != 6) return 3;
+    if (v[3] != 6 || v[4] != 7 || v[5] != 8) return 4;
+    return 0;
+}

@@ -1,0 +1,36 @@
+// Sort a vector, then binary-search via lower_bound/upper_bound.
+
+#include <algorithm>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(5);
+    v.push_back(1);
+    v.push_back(8);
+    v.push_back(3);
+    v.push_back(9);
+    v.push_back(2);
+    v.push_back(7);
+
+    auto b = v.begin();
+    auto e = v.end();
+    std::sort(b, e);
+    // v: 1, 2, 3, 5, 7, 8, 9.
+
+    if (!std::binary_search(b, e, 5)) return 1;
+    if (!std::binary_search(b, e, 1)) return 2;
+    if (!std::binary_search(b, e, 9)) return 3;
+    if (std::binary_search(b, e, 4)) return 4;
+    if (std::binary_search(b, e, 0)) return 5;
+
+    auto lb = std::lower_bound(b, e, 5);
+    if (*lb != 5) return 6;
+
+    auto ub = std::upper_bound(b, e, 5);
+    if (*ub != 7) return 7;
+
+    // is_sorted now true.
+    if (!std::is_sorted(b, e)) return 8;
+    return 0;
+}

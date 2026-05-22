@@ -1,0 +1,31 @@
+// User-defined `<=>` returning strong_ordering, compares pointer field.
+
+#include <compare>
+
+struct Node {
+    int v;
+    Node* parent;
+    bool operator==(const Node& o) const { return v == o.v && parent == o.parent; }
+    std::strong_ordering operator<=>(const Node& o) const {
+        if (v < o.v) return std::strong_ordering::less;
+        if (v > o.v) return std::strong_ordering::greater;
+        // Same v — compare parent ptr (just to exercise the path).
+        if (parent < o.parent) return std::strong_ordering::less;
+        if (parent > o.parent) return std::strong_ordering::greater;
+        return std::strong_ordering::equal;
+    }
+};
+
+int main() {
+    Node a{1, nullptr};
+    Node b{2, nullptr};
+    Node c{1, nullptr};
+
+    if (!((a <=> b) < 0)) return 1;
+    if (!((b <=> a) > 0)) return 2;
+    if (!((a <=> c) == 0)) return 3;
+
+    if (!(a == c)) return 4;
+    if (a == b) return 5;
+    return 0;
+}

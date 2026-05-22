@@ -1,0 +1,16 @@
+// `std::move` algorithm + `back_inserter` into vector.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+int main() {
+    int src[] = {10, 20, 30, 40};
+    std::vector<int> v;
+    // For trivial int, move == copy in observable behaviour.
+    std::move(src, src + 4, std::back_inserter(v));
+    if (v.size() != 4) return 1;
+    for (int i = 0; i < 4; ++i) if (v[i] != src[i]) return 2;
+
+    return 0;
+}

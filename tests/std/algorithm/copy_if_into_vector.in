@@ -1,0 +1,25 @@
+// `std::copy_if` + `back_inserter` filter into vector.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+struct IsEven { bool operator()(int x) const { return x % 2 == 0; } };
+struct IsPositive { bool operator()(int x) const { return x > 0; } };
+
+int main() {
+    int src[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    std::vector<int> evens;
+    IsEven even;
+    std::copy_if(src, src + 10, std::back_inserter(evens), even);
+    if (evens.size() != 5) return 1;
+    if (evens[0] != 2 || evens[2] != 6 || evens[4] != 10) return 2;
+
+    int mixed[] = {-3, -1, 0, 2, 5, -7, 9};
+    std::vector<int> pos;
+    IsPositive p;
+    std::copy_if(mixed, mixed + 7, std::back_inserter(pos), p);
+    if (pos.size() != 3) return 3;
+    if (pos[0] != 2 || pos[1] != 5 || pos[2] != 9) return 4;
+    return 0;
+}

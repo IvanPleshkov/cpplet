@@ -1,0 +1,29 @@
+// min_element / max_element on a vector via iterators.
+
+#include <algorithm>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(3);
+    v.push_back(1);
+    v.push_back(4);
+    v.push_back(1);
+    v.push_back(5);
+    v.push_back(9);
+    v.push_back(2);
+
+    auto b = v.begin();
+    auto e = v.end();
+    auto mn = std::min_element(b, e);
+    if (*mn != 1) return 1;
+
+    auto mx = std::max_element(b, e);
+    if (*mx != 9) return 2;
+
+    auto mm = std::minmax_element(b, e);
+    if (*mm.first != 1) return 3;
+    if (*mm.second != 9) return 4;
+
+    return 0;
+}

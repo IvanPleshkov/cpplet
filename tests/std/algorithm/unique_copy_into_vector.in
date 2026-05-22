@@ -1,0 +1,27 @@
+// `std::unique_copy` + `back_inserter` collapses adjacent duplicates.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+
+int main() {
+    int src[] = {1, 1, 2, 3, 3, 3, 4, 5, 5};
+    std::vector<int> v;
+    std::unique_copy(src, src + 9, std::back_inserter(v));
+    if (v.size() != 5) return 1;
+    if (v[0] != 1 || v[1] != 2 || v[2] != 3 || v[3] != 4 || v[4] != 5) return 2;
+
+    // No dups.
+    int src2[] = {1, 2, 3};
+    std::vector<int> w;
+    std::unique_copy(src2, src2 + 3, std::back_inserter(w));
+    if (w.size() != 3) return 3;
+
+    // All same.
+    int src3[] = {7, 7, 7, 7};
+    std::vector<int> x;
+    std::unique_copy(src3, src3 + 4, std::back_inserter(x));
+    if (x.size() != 1) return 4;
+    if (x[0] != 7) return 5;
+    return 0;
+}
