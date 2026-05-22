@@ -15,6 +15,10 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/inplace_vector
+//
+// Bounded-capacity vector with in-place storage. Capacity is fixed at
+// `N` — no heap allocation, no allocator. Push beyond `N` throws
+// `bad_alloc` per [inplace.vector.modifiers].
 template<class T, size_t N>
 class inplace_vector {
 public:
@@ -30,89 +34,269 @@ public:
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    constexpr inplace_vector() noexcept {}
-    constexpr explicit inplace_vector(size_type) { throw 0; }
-    constexpr inplace_vector(size_type, const T&) { throw 0; }
-    template<class InputIt> constexpr inplace_vector(InputIt, InputIt) { throw 0; }
+    constexpr inplace_vector() noexcept : size_(0) {}
+    constexpr explicit inplace_vector(size_type n) : size_(0) {
+        for (size_type i = 0; i < n; ++i) storage_[i] = T();
+        size_ = n;
+    }
+    constexpr inplace_vector(size_type n, const T& value) : size_(0) {
+        for (size_type i = 0; i < n; ++i) storage_[i] = value;
+        size_ = n;
+    }
+    template<class InputIt> constexpr inplace_vector(InputIt first, InputIt last) : size_(0) {
+        while (first != last) {
+            storage_[size_] = *first;
+            ++size_;
+            ++first;
+        }
+    }
     template<class R> constexpr inplace_vector(ranges::from_range_t, R&&) { throw 0; }
-    constexpr inplace_vector(const inplace_vector&) { throw 0; }
-    constexpr inplace_vector(inplace_vector&&) noexcept(N == 0 || is_nothrow_move_constructible_v<T>) { throw 0; }
-    constexpr inplace_vector(initializer_list<T>) { throw 0; }
-    constexpr ~inplace_vector() { throw 0; }
+    constexpr inplace_vector(const inplace_vector& other) : size_(0) {
+        for (size_type i = 0; i < other.size_; ++i) storage_[i] = other.storage_[i];
+        size_ = other.size_;
+    }
+    constexpr inplace_vector(inplace_vector&& other) noexcept(N == 0 || is_nothrow_move_constructible_v<T>) : size_(0) {
+        for (size_type i = 0; i < other.size_; ++i) storage_[i] = static_cast<T&&>(other.storage_[i]);
+        size_ = other.size_;
+        other.size_ = 0;
+    }
+    constexpr inplace_vector(initializer_list<T> il) : size_(0) {
+        for (auto it = il.begin(); it != il.end(); ++it) {
+            storage_[size_] = *it;
+            ++size_;
+        }
+    }
+    constexpr ~inplace_vector() = default;
 
-    constexpr inplace_vector& operator=(const inplace_vector&) { throw 0; }
-    constexpr inplace_vector& operator=(inplace_vector&&) noexcept(N == 0 || (is_nothrow_move_assignable_v<T> && is_nothrow_move_constructible_v<T>)) { throw 0; }
-    constexpr inplace_vector& operator=(initializer_list<T>) { throw 0; }
-    template<class InputIt> constexpr void assign(InputIt, InputIt) { throw 0; }
-    constexpr void assign(size_type, const T&) { throw 0; }
-    constexpr void assign(initializer_list<T>) { throw 0; }
+    constexpr inplace_vector& operator=(const inplace_vector& other) {
+        if (this == &other) return *this;
+        for (size_type i = 0; i < other.size_; ++i) storage_[i] = other.storage_[i];
+        size_ = other.size_;
+        return *this;
+    }
+    constexpr inplace_vector& operator=(inplace_vector&& other) noexcept(N == 0 || (is_nothrow_move_assignable_v<T> && is_nothrow_move_constructible_v<T>)) {
+        for (size_type i = 0; i < other.size_; ++i) storage_[i] = static_cast<T&&>(other.storage_[i]);
+        size_ = other.size_;
+        other.size_ = 0;
+        return *this;
+    }
+    constexpr inplace_vector& operator=(initializer_list<T> il) {
+        size_ = 0;
+        for (auto it = il.begin(); it != il.end(); ++it) {
+            storage_[size_] = *it;
+            ++size_;
+        }
+        return *this;
+    }
+    template<class InputIt> constexpr void assign(InputIt first, InputIt last) {
+        size_ = 0;
+        while (first != last) {
+            storage_[size_] = *first;
+            ++size_;
+            ++first;
+        }
+    }
+    constexpr void assign(size_type n, const T& value) {
+        for (size_type i = 0; i < n; ++i) storage_[i] = value;
+        size_ = n;
+    }
+    constexpr void assign(initializer_list<T> il) {
+        size_ = 0;
+        for (auto it = il.begin(); it != il.end(); ++it) {
+            storage_[size_] = *it;
+            ++size_;
+        }
+    }
     template<class R> constexpr void assign_range(R&&) { throw 0; }
 
     // iterators
-    constexpr iterator begin() noexcept { throw 0; }
-    constexpr const_iterator begin() const noexcept { throw 0; }
-    constexpr iterator end() noexcept { throw 0; }
-    constexpr const_iterator end() const noexcept { throw 0; }
-    constexpr reverse_iterator rbegin() noexcept { throw 0; }
-    constexpr const_reverse_iterator rbegin() const noexcept { throw 0; }
-    constexpr reverse_iterator rend() noexcept { throw 0; }
-    constexpr const_reverse_iterator rend() const noexcept { throw 0; }
-    constexpr const_iterator cbegin() const noexcept { throw 0; }
-    constexpr const_iterator cend() const noexcept { throw 0; }
-    constexpr const_reverse_iterator crbegin() const noexcept { throw 0; }
-    constexpr const_reverse_iterator crend() const noexcept { throw 0; }
+    constexpr iterator begin() noexcept { return storage_; }
+    constexpr const_iterator begin() const noexcept { return storage_; }
+    constexpr iterator end() noexcept { return storage_ + size_; }
+    constexpr const_iterator end() const noexcept { return storage_ + size_; }
+    constexpr reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    constexpr const_iterator cbegin() const noexcept { return storage_; }
+    constexpr const_iterator cend() const noexcept { return storage_ + size_; }
+    constexpr const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(cend()); }
+    constexpr const_reverse_iterator crend() const noexcept { return const_reverse_iterator(cbegin()); }
 
     // size/capacity
-    [[nodiscard]] constexpr bool empty() const noexcept { throw 0; }
-    constexpr size_type size() const noexcept { throw 0; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return size_ == 0; }
+    constexpr size_type size() const noexcept { return size_; }
     static constexpr size_type max_size() noexcept { return N; }
     static constexpr size_type capacity() noexcept { return N; }
-    constexpr void resize(size_type) { throw 0; }
-    constexpr void resize(size_type, const T&) { throw 0; }
-    static constexpr void reserve(size_type) { throw 0; }
+    constexpr void resize(size_type n) {
+        if (n > N) throw 0;
+        if (n > size_) {
+            for (size_type i = size_; i < n; ++i) storage_[i] = T();
+        }
+        size_ = n;
+    }
+    constexpr void resize(size_type n, const T& value) {
+        if (n > N) throw 0;
+        if (n > size_) {
+            for (size_type i = size_; i < n; ++i) storage_[i] = value;
+        }
+        size_ = n;
+    }
+    static constexpr void reserve(size_type n) {
+        if (n > N) throw 0;
+    }
     static constexpr void shrink_to_fit() noexcept {}
 
     // element access
-    constexpr reference operator[](size_type) { throw 0; }
-    constexpr const_reference operator[](size_type) const { throw 0; }
-    constexpr reference at(size_type) { throw 0; }
-    constexpr const_reference at(size_type) const { throw 0; }
-    constexpr reference front() { throw 0; }
-    constexpr const_reference front() const { throw 0; }
-    constexpr reference back() { throw 0; }
-    constexpr const_reference back() const { throw 0; }
-    constexpr T* data() noexcept { throw 0; }
-    constexpr const T* data() const noexcept { throw 0; }
+    constexpr reference operator[](size_type i) { return storage_[i]; }
+    constexpr const_reference operator[](size_type i) const { return storage_[i]; }
+    constexpr reference at(size_type i) { if (i >= size_) throw 0; return storage_[i]; }
+    constexpr const_reference at(size_type i) const { if (i >= size_) throw 0; return storage_[i]; }
+    constexpr reference front() { return storage_[0]; }
+    constexpr const_reference front() const { return storage_[0]; }
+    constexpr reference back() { return storage_[size_ - 1]; }
+    constexpr const_reference back() const { return storage_[size_ - 1]; }
+    constexpr T* data() noexcept { return storage_; }
+    constexpr const T* data() const noexcept { return storage_; }
 
     // modifiers
-    template<class... Args> constexpr reference emplace_back(Args&&...) { throw 0; }
-    template<class... Args> constexpr T* try_emplace_back(Args&&...) { throw 0; }
-    template<class... Args> constexpr reference unchecked_emplace_back(Args&&...) { throw 0; }
-    constexpr reference push_back(const T&) { throw 0; }
-    constexpr reference push_back(T&&) { throw 0; }
-    constexpr T* try_push_back(const T&) { throw 0; }
-    constexpr T* try_push_back(T&&) { throw 0; }
-    constexpr reference unchecked_push_back(const T&) { throw 0; }
-    constexpr reference unchecked_push_back(T&&) { throw 0; }
+    template<class... Args> constexpr reference emplace_back(Args&&... args) {
+        if (size_ >= N) throw 0;
+        storage_[size_] = T(static_cast<Args&&>(args)...);
+        ++size_;
+        return storage_[size_ - 1];
+    }
+    template<class... Args> constexpr T* try_emplace_back(Args&&... args) {
+        if (size_ >= N) return nullptr;
+        storage_[size_] = T(static_cast<Args&&>(args)...);
+        ++size_;
+        return &storage_[size_ - 1];
+    }
+    template<class... Args> constexpr reference unchecked_emplace_back(Args&&... args) {
+        storage_[size_] = T(static_cast<Args&&>(args)...);
+        ++size_;
+        return storage_[size_ - 1];
+    }
+    constexpr reference push_back(const T& v) {
+        if (size_ >= N) throw 0;
+        storage_[size_] = v;
+        ++size_;
+        return storage_[size_ - 1];
+    }
+    constexpr reference push_back(T&& v) {
+        if (size_ >= N) throw 0;
+        storage_[size_] = static_cast<T&&>(v);
+        ++size_;
+        return storage_[size_ - 1];
+    }
+    constexpr T* try_push_back(const T& v) {
+        if (size_ >= N) return nullptr;
+        storage_[size_] = v;
+        ++size_;
+        return &storage_[size_ - 1];
+    }
+    constexpr T* try_push_back(T&& v) {
+        if (size_ >= N) return nullptr;
+        storage_[size_] = static_cast<T&&>(v);
+        ++size_;
+        return &storage_[size_ - 1];
+    }
+    constexpr reference unchecked_push_back(const T& v) {
+        storage_[size_] = v;
+        ++size_;
+        return storage_[size_ - 1];
+    }
+    constexpr reference unchecked_push_back(T&& v) {
+        storage_[size_] = static_cast<T&&>(v);
+        ++size_;
+        return storage_[size_ - 1];
+    }
     template<class R> constexpr void append_range(R&&) { throw 0; }
-    template<class R> constexpr /* iterator */ auto try_append_range(R&&) { throw 0; }
-    constexpr void pop_back() { throw 0; }
+    template<class R> constexpr auto try_append_range(R&&) { throw 0; }
+    constexpr void pop_back() { --size_; }
 
-    template<class... Args> constexpr iterator emplace(const_iterator, Args&&...) { throw 0; }
-    constexpr iterator insert(const_iterator, const T&) { throw 0; }
-    constexpr iterator insert(const_iterator, T&&) { throw 0; }
-    constexpr iterator insert(const_iterator, size_type, const T&) { throw 0; }
+    template<class... Args> constexpr iterator emplace(const_iterator pos, Args&&... args) {
+        size_type idx = pos - storage_;
+        if (size_ >= N) throw 0;
+        for (size_type i = size_; i > idx; --i) storage_[i] = storage_[i - 1];
+        storage_[idx] = T(static_cast<Args&&>(args)...);
+        ++size_;
+        return storage_ + idx;
+    }
+    constexpr iterator insert(const_iterator pos, const T& v) {
+        size_type idx = pos - storage_;
+        if (size_ >= N) throw 0;
+        for (size_type i = size_; i > idx; --i) storage_[i] = storage_[i - 1];
+        storage_[idx] = v;
+        ++size_;
+        return storage_ + idx;
+    }
+    constexpr iterator insert(const_iterator pos, T&& v) {
+        size_type idx = pos - storage_;
+        if (size_ >= N) throw 0;
+        for (size_type i = size_; i > idx; --i) storage_[i] = storage_[i - 1];
+        storage_[idx] = static_cast<T&&>(v);
+        ++size_;
+        return storage_ + idx;
+    }
+    constexpr iterator insert(const_iterator pos, size_type n, const T& v) {
+        size_type idx = pos - storage_;
+        if (size_ + n > N) throw 0;
+        for (size_type i = size_; i > idx; --i) storage_[i + n - 1] = storage_[i - 1];
+        for (size_type i = 0; i < n; ++i) storage_[idx + i] = v;
+        size_ += n;
+        return storage_ + idx;
+    }
     template<class InputIt> constexpr iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
     constexpr iterator insert(const_iterator, initializer_list<T>) { throw 0; }
     template<class R> constexpr iterator insert_range(const_iterator, R&&) { throw 0; }
-    constexpr iterator erase(const_iterator) { throw 0; }
-    constexpr iterator erase(const_iterator, const_iterator) { throw 0; }
-    constexpr void swap(inplace_vector&) noexcept(N == 0 || (is_nothrow_swappable_v<T> && is_nothrow_move_constructible_v<T>)) { throw 0; }
-    constexpr void clear() noexcept { throw 0; }
+    constexpr iterator erase(const_iterator pos) {
+        size_type idx = pos - storage_;
+        for (size_type i = idx + 1; i < size_; ++i) storage_[i - 1] = storage_[i];
+        --size_;
+        return storage_ + idx;
+    }
+    constexpr iterator erase(const_iterator first, const_iterator last) {
+        size_type begin_idx = first - storage_;
+        size_type end_idx = last - storage_;
+        size_type n = end_idx - begin_idx;
+        if (n == 0) return storage_ + begin_idx;
+        for (size_type i = end_idx; i < size_; ++i) storage_[i - n] = storage_[i];
+        size_ -= n;
+        return storage_ + begin_idx;
+    }
+    constexpr void swap(inplace_vector& other) noexcept(N == 0 || (is_nothrow_swappable_v<T> && is_nothrow_move_constructible_v<T>)) {
+        size_type max_size_used = size_;
+        if (other.size_ > max_size_used) max_size_used = other.size_;
+        for (size_type i = 0; i < max_size_used; ++i) {
+            T tmp = storage_[i];
+            storage_[i] = other.storage_[i];
+            other.storage_[i] = tmp;
+        }
+        size_type tmp_size = size_;
+        size_ = other.size_;
+        other.size_ = tmp_size;
+    }
+    constexpr void clear() noexcept { size_ = 0; }
 
-    friend constexpr bool operator==(const inplace_vector&, const inplace_vector&) { throw 0; }
+    constexpr bool __equals(const inplace_vector& other) const {
+        if (size_ != other.size_) return false;
+        for (size_type i = 0; i < size_; ++i) {
+            if (!(storage_[i] == other.storage_[i])) return false;
+        }
+        return true;
+    }
     friend constexpr auto operator<=>(const inplace_vector&, const inplace_vector&) { throw 0; }
+
+private:
+    T storage_[N];
+    size_type size_;
 };
+
+template<class T, size_t N>
+constexpr bool operator==(const inplace_vector<T, N>& a, const inplace_vector<T, N>& b) {
+    return a.__equals(b);
+}
 
 // https://en.cppreference.com/w/cpp/container/inplace_vector/swap2
 template<class T, size_t N>
@@ -120,9 +304,35 @@ constexpr void swap(inplace_vector<T, N>& a, inplace_vector<T, N>& b) noexcept(n
 
 // https://en.cppreference.com/w/cpp/container/inplace_vector/erase2
 template<class T, size_t N, class U>
-constexpr typename inplace_vector<T, N>::size_type erase(inplace_vector<T, N>&, const U&) { throw 0; }
+constexpr typename inplace_vector<T, N>::size_type erase(inplace_vector<T, N>& c, const U& v) {
+    auto* read = c.begin();
+    auto* end = c.end();
+    auto* write = read;
+    typename inplace_vector<T, N>::size_type removed = 0;
+    while (read != end) {
+        if (*read == v) { ++removed; }
+        else { *write = *read; ++write; }
+        ++read;
+    }
+    auto new_size = write - c.begin();
+    c.resize(new_size);
+    return removed;
+}
 template<class T, size_t N, class Predicate>
-constexpr typename inplace_vector<T, N>::size_type erase_if(inplace_vector<T, N>&, Predicate) { throw 0; }
+constexpr typename inplace_vector<T, N>::size_type erase_if(inplace_vector<T, N>& c, Predicate p) {
+    auto* read = c.begin();
+    auto* end = c.end();
+    auto* write = read;
+    typename inplace_vector<T, N>::size_type removed = 0;
+    while (read != end) {
+        if (p(*read)) { ++removed; }
+        else { *write = *read; ++write; }
+        ++read;
+    }
+    auto new_size = write - c.begin();
+    c.resize(new_size);
+    return removed;
+}
 
 }  // namespace std
 

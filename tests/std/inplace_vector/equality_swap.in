@@ -1,0 +1,28 @@
+// `std::inplace_vector` equality and swap.
+
+#include <inplace_vector>
+
+int main() {
+    std::inplace_vector<int, 8> a = {1, 2, 3};
+    std::inplace_vector<int, 8> b = {1, 2, 3};
+    std::inplace_vector<int, 8> c = {1, 2, 4};
+    std::inplace_vector<int, 8> d = {1, 2};
+
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    if (a == d) return 3;
+
+    a.swap(b);
+    if (a.size() != 3) return 4;
+
+    // Swap different sizes.
+    std::inplace_vector<int, 8> e = {10, 20, 30, 40};
+    std::inplace_vector<int, 8> f = {99};
+    e.swap(f);
+    if (e.size() != 1) return 5;
+    if (e[0] != 99) return 6;
+    if (f.size() != 4) return 7;
+    if (f[0] != 10) return 8;
+    if (f[3] != 40) return 9;
+    return 0;
+}

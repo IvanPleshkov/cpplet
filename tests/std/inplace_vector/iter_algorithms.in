@@ -1,0 +1,35 @@
+// `std::inplace_vector` iteration and use with algorithms.
+
+#include <inplace_vector>
+#include <algorithm>
+
+int main() {
+    std::inplace_vector<int, 16> v;
+    v.push_back(5);
+    v.push_back(2);
+    v.push_back(8);
+    v.push_back(1);
+    v.push_back(9);
+
+    auto b = v.begin();
+    auto e = v.end();
+    std::sort(b, e);
+    if (v[0] != 1 || v[1] != 2 || v[2] != 5 || v[3] != 8 || v[4] != 9) return 1;
+
+    auto found = std::find(b, e, 8);
+    if (found == e) return 2;
+    if (*found != 8) return 3;
+
+    if (!std::is_sorted(b, e)) return 4;
+    if (!std::binary_search(b, e, 5)) return 5;
+    if (std::binary_search(b, e, 100)) return 6;
+
+    // Range-for sum.
+    int sum = 0;
+    for (int x : v) sum = sum + x;
+    if (sum != 25) return 7;
+
+    std::reverse(b, e);
+    if (v[0] != 9 || v[4] != 1) return 8;
+    return 0;
+}

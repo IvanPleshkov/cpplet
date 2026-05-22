@@ -1,0 +1,40 @@
+// `std::inplace_vector::insert` (lvalue) and `erase` (single + range).
+
+#include <inplace_vector>
+
+int main() {
+    std::inplace_vector<int, 10> v;
+    v.push_back(1);
+    v.push_back(3);
+    v.push_back(5);
+
+    // Insert at beginning.
+    int zero = 0;
+    v.insert(v.begin(), zero);
+    if (v.size() != 4) return 1;
+    if (v[0] != 0 || v[1] != 1 || v[2] != 3 || v[3] != 5) return 2;
+
+    // Insert in middle.
+    int two = 2;
+    v.insert(v.begin() + 2, two);
+    if (v.size() != 5) return 3;
+    if (v[0] != 0 || v[1] != 1 || v[2] != 2 || v[3] != 3 || v[4] != 5) return 4;
+
+    // Erase single element.
+    auto it = v.erase(v.begin() + 2);
+    if (v.size() != 4) return 5;
+    if (*it != 3) return 6;
+
+    // Erase range.
+    v.erase(v.begin() + 1, v.begin() + 3);
+    if (v.size() != 2) return 7;
+    if (v[0] != 0 || v[1] != 5) return 8;
+
+    // Insert n copies.
+    int seven = 7;
+    v.insert(v.begin(), 3, seven);
+    if (v.size() != 5) return 9;
+    if (v[0] != 7 || v[1] != 7 || v[2] != 7) return 10;
+    if (v[3] != 0 || v[4] != 5) return 11;
+    return 0;
+}
