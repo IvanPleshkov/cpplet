@@ -441,6 +441,8 @@ std::vector<RulePtr> spike_rules() {
         if (n == "pointer-type") continue;
         if (n == "reference-type") continue;
         if (n == "array-type") continue;
+        if (n == "operator-name") continue;
+        if (n == "access-spec") continue;
         // qualified-name + template-id-typed kept in main fixpoint:
         // - qualified-name: removal breaks reflection-splice semantic
         //   tests (template arg deduction needs the qname formed by
