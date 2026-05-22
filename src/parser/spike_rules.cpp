@@ -48,6 +48,38 @@ std::vector<RulePtr> leaf_conversion_rules() {
     return rules;
 }
 
+// Compose phase: leaves + type/name/template composers. Rule
+// priority order matches the corresponding entries in spike_rules()
+// — that's load-bearing for correctness (e.g. member-pointer-type
+// must precede pointer-type, qualified-type-const has guards that
+// defer when a `<` or `::` follows so qualified-name / template-id-
+// typed can fold first). The dispatcher's priority-first scan
+// inside this phase preserves all those constraints.
+std::vector<RulePtr> compose_rules() {
+    std::vector<RulePtr> rules;
+    rules.push_back(make_type_keyword_rule());
+    rules.push_back(make_int_literal_rule());
+    rules.push_back(make_float_literal_rule());
+    rules.push_back(make_string_literal_rule());
+    rules.push_back(make_char_literal_rule());
+    rules.push_back(make_bool_literal_rule());
+    rules.push_back(make_nullptr_literal_rule());
+    rules.push_back(make_name_ref_rule());
+    rules.push_back(make_operator_name_rule());
+    rules.push_back(make_this_expr_rule());
+    rules.push_back(make_typename_prefix_rule());
+    rules.push_back(make_qualified_type_const_rule());
+    rules.push_back(make_member_pointer_type_rule());
+    rules.push_back(make_pointer_type_rule());
+    rules.push_back(make_reference_type_rule());
+    rules.push_back(make_array_type_rule());
+    rules.push_back(make_template_disambiguator_rule());
+    rules.push_back(make_qualified_name_rule());
+    rules.push_back(make_template_id_typed_rule());
+    rules.push_back(make_template_id_ambig_rule());
+    return rules;
+}
+
 std::vector<RulePtr> spike_rules() {
     std::vector<RulePtr> rules;
     rules.push_back(make_type_keyword_rule());

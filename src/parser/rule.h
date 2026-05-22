@@ -167,3 +167,22 @@ std::vector<RulePtr> spike_rules();
 // give the hybrid skeleton canonical NameRef leaves to match decl
 // shapes against.
 std::vector<RulePtr> leaf_conversion_rules();
+
+// Leaves + type/name/template composers. Extends
+// `leaf_conversion_rules()` with the type-building rules:
+// multi-keyword type composition, qualified-name, pointer/reference/
+// array type wrappers, qualified-type-const, member-pointer-type,
+// template-id (typed + ambig + disambiguator), and the typename
+// prefix stripper.
+//
+// The dispatcher's priority-first dispatch inside this phase resolves
+// the inter-composer ordering (e.g. ptr_type fires before
+// qtype_const wraps the result). Per-instance parse_clean epoch
+// guarantees the main fixpoint re-walks any subtree this phase
+// touched.
+//
+// What's NOT included: expression-context rules (paren-expr, binary-
+// op, unary-prefix, cast-*), structural rules (param-list, init-list,
+// access-spec), decl rules. Those rely on expressions being folded —
+// running them here would race with composer rules in subtle ways.
+std::vector<RulePtr> compose_rules();
