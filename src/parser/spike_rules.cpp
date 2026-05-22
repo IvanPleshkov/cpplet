@@ -461,14 +461,22 @@ std::vector<RulePtr> spike_rules() {
     return rules;
 }
 
-// Hybrid main-fixpoint rule set: spike_rules() minus the 8 leaf-
-// conversion rules. Skeleton's compose_leaves_at_scope canon's
-// every TokenX leaf in every container during its recursive walk,
-// so the dispatcher's leaf-fastpath sweep at main-fixpoint entry
-// is pure overhead — it would find every leaf already typed.
+// Hybrid main-fixpoint rule set: spike_rules() minus rules the
+// skeleton already fully covers. As skeleton coverage grows, more
+// rules can be excluded here — each removal cuts the dispatcher's
+// per-position kind-mask + inner-while iteration cost.
 //
-// Composers and decl rules stay in the main fixpoint as a safety
-// net for edge cases the skeleton might miss.
+// Currently excluded:
+//   - All 8 `is_leaf_conversion()` rules — skeleton's
+//     compose_leaves_at_scope canon's every TokenX leaf.
+//
+// Tried-and-reverted exclusions (need more skeleton work first):
+//   - template-id-typed: inside expression contexts like
+//     `bool_constant<__is_void(T)>`, the inner `__is_void(T)`
+//     needs func_call to fire first to become a CallExpr that
+//     template-id-typed can accept as an arg. func_call is
+//     expression-context-only and stays in main fixpoint, so
+//     template-id-typed must too.
 std::vector<RulePtr> spike_rules_hybrid_post() {
     auto all = spike_rules();
     std::vector<RulePtr> kept;

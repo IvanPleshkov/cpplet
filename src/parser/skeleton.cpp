@@ -164,6 +164,22 @@ const TypeLedDeclRules& type_led_decl_rules() {
 }
 
 bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
+    // Fast-path filter: skip virtual apply() if the rule's
+    // accepts_first_kind / keyword_id / punct_id say "no". Mirrors
+    // the dispatcher's kind-mask short-circuit (driver.cpp's
+    // RuleDispatch::kind_accept) but without the precomputed
+    // bitmaps — we call the virtuals directly. Even with the
+    // virtual-call cost, this saves ~10x per failed match
+    // because rule.apply() does more work than these accepts_*
+    // queries.
+    const Node* c = parent.children[i].get();
+    if (!c) return false;
+    if (!rule.accepts_first_kind(c->kind)) return false;
+    if (c->kind == NodeKind::TokenKw
+        && !rule.accepts_first_keyword_id(c->keyword_id)) return false;
+    if (c->kind == NodeKind::TokenPunct
+        && !rule.accepts_first_punct_id(c->punct_id)) return false;
+    if (!rule.accepts_parent_kind(parent.kind)) return false;
     RuleResult r = rule.apply(parent, i);
     if (!r.replacement) return false;
     parent.children[i] = std::move(r.replacement);
@@ -596,16 +612,17 @@ void walk_recursive(Node& parent) {
 
     // Step 2: canon leaves at this container level.
     compose_leaves_at_scope(parent);
-    // Step 3: compose types ONLY in type-context containers.
-    // Running composer rules inside Block (function bodies) or
-    // ArgList (call args) is mostly wasted work — those contain
-    // expression-level content where composer rules' guards bail
-    // anyway. Restricting the pass to type-context containers
-    // cuts skeleton's per-tree cost substantially without losing
-    // any folds the rule engine needs.
-    if (is_type_context_container(parent.kind)) {
-        compose_types_at_scope(parent);
-    }
+    // Step 3: compose types at every container. Earlier we gated
+    // this to "type-context containers" only as an optimisation,
+    // but that misses legitimate composer cases inside Block /
+    // ArgList — e.g. `sizeof(vector<int>)`, `is_same_v<T, U>` in
+    // a static_assert, template-args in a function call. To
+    // remove composers from the main fixpoint (which is where
+    // the real wall-clock win comes from), skeleton must fold
+    // composers EVERYWHERE so main fixpoint never has to. The
+    // composer rules' internal guards keep them from mis-firing
+    // in expression contexts.
+    compose_types_at_scope(parent);
 
     // Step 4: at decl-scope, fold decls.
     const bool is_decl_scope =

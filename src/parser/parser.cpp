@@ -314,7 +314,12 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
                      rewriter.apply_calls, rewriter.kind_skips,
                      rewriter.inner_iters, rewriter.outer_passes);
         if (s[1] == '2' || (s[0] == '2')) {
-            const auto rules = spike_rules();
+            // Use the SAME rule set the rewriter actually ran with —
+            // hybrid path uses a reduced set, so spike_rules() here
+            // would map per-rule counters to wrong rule names.
+            const auto rules = hybrid_on
+                ? spike_rules_hybrid_post()
+                : spike_rules();
             const std::size_t total_apply = rewriter.apply_calls;
             const std::size_t total_iters = rewriter.inner_iters;
             auto dump = [&](const char* title,
