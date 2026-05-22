@@ -107,7 +107,7 @@ bool try_decl_at(Node& parent, std::size_t i) {
                 case KeywordId::Namespace:
                 case KeywordId::Inline:  // `inline namespace …`
                     if (auto m = namespace_decl_logic::try_match(parent, i)) {
-                        commit_match(parent, i, *m);
+                        commit_match(parent, i, *m, "namespace_decl_logic");
                         return true;
                     }
                     return false;
@@ -115,13 +115,13 @@ bool try_decl_at(Node& parent, std::size_t i) {
                 case KeywordId::Struct:
                 case KeywordId::Union:
                     if (auto m = class_decl_logic::try_match(parent, i)) {
-                        commit_match(parent, i, *m);
+                        commit_match(parent, i, *m, "class_decl_logic");
                         return true;
                     }
                     return false;
                 case KeywordId::Enum:
                     if (auto m = enum_decl_logic::try_match(parent, i)) {
-                        commit_match(parent, i, *m);
+                        commit_match(parent, i, *m, "enum_decl_logic");
                         return true;
                     }
                     return false;
@@ -161,6 +161,8 @@ bool try_decl_at(Node& parent, std::size_t i) {
                         parent.children.erase_tomb_range(i + 1, i + pl_m->consumed);
                     }
                     ++g_matches;
+                    trace_logic_fire("template_param_list_logic", parent, i,
+                                      parent.children[i].get());
                     if (pl_m->trailing) {
                         // Unhandled corner — leave for rule engine.
                         return true;
@@ -174,7 +176,7 @@ bool try_decl_at(Node& parent, std::size_t i) {
                     }
                     // Now wrap [TemplateParamList, decl] into TemplateDecl.
                     if (auto td_m = template_decl_logic::try_match(parent, i)) {
-                        commit_match(parent, i, *td_m);
+                        commit_match(parent, i, *td_m, "template_decl_logic");
                     }
                     return true;
                 }
@@ -194,11 +196,11 @@ bool try_decl_at(Node& parent, std::size_t i) {
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
             if (auto m = func_def_logic::try_match(parent, i)) {
-                commit_match(parent, i, *m);
+                commit_match(parent, i, *m, "func_def_logic");
                 return true;
             }
             if (auto m = func_decl_logic::try_match(parent, i)) {
-                commit_match(parent, i, *m);
+                commit_match(parent, i, *m, "func_decl_logic");
                 return true;
             }
             // Var-decl shapes: `T x ;`, `T x = expr ;`, `T x{init};`.
@@ -225,11 +227,11 @@ bool try_class_member_at(Node& parent, std::size_t i) {
     // NameRef and QualifiedName (in-class vs out-of-line).
     if (first->kind == NodeKind::NameRef) {
         if (auto m = ctor_def_logic::try_match(parent, i)) {
-            commit_match(parent, i, *m);
+            commit_match(parent, i, *m, "ctor_def_logic");
             return true;
         }
         if (auto m = ctor_decl_logic::try_match(parent, i)) {
-            commit_match(parent, i, *m);
+            commit_match(parent, i, *m, "ctor_decl_logic");
             return true;
         }
     }

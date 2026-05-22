@@ -17,6 +17,26 @@ extern std::size_t g_matches;
 extern std::size_t g_positions;
 extern std::size_t g_canon;
 
+// ---- Trace level ----------------------------------------------------------
+//
+// Set from `CPPLET_SKEL_TRACE` env var at the start of each
+// run_skeleton_pass. Levels:
+//   0 = off (default)
+//   1 = trace every successful rule fire + each decl-scope walk
+//   2 = also trace failed try_decl_at attempts (noisy on large input)
+extern int g_trace_level;
+
+// Trace helpers — emit to stderr. Inlined to keep the no-trace path
+// (the common case) a single int compare + early-return.
+void trace_walk_enter(const Node& parent);
+void trace_apply_fire(const char* rule_name, const Node& parent,
+                       std::size_t i, const Node* produced);
+void trace_apply_skip(const char* rule_name, const Node& parent,
+                       std::size_t i, const char* reason);
+void trace_logic_fire(const char* logic_name, const Node& parent,
+                       std::size_t i, const Node* produced);
+void trace_decl_attempt(const Node& parent, std::size_t i, bool matched);
+
 // ---- Generic dispatch helpers --------------------------------------------
 
 // Try to fire `rule` at `parent.children[i]`. Pre-filters via
@@ -31,14 +51,20 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i);
 // the decl-dispatch path where we have the result struct directly
 // rather than via Rule.apply(). `m` has the duck-typed shape
 // `{ NodePtr node; std::size_t consumed; }`. Increments g_matches.
+//
+// `logic_name` is used only for tracing — pass a stable string
+// literal like "func_def_logic" so the trace output identifies
+// which *_logic fired.
 template <class M>
-void commit_match(Node& parent, std::size_t i, M& m) {
+void commit_match(Node& parent, std::size_t i, M& m,
+                   const char* logic_name = "logic") {
     parent.children[i] = std::move(m.node);
     parent.children.refresh_kind(i);
     if (m.consumed > 1) {
         parent.children.erase_tomb_range(i + 1, i + m.consumed);
     }
     ++g_matches;
+    trace_logic_fire(logic_name, parent, i, parent.children[i].get());
 }
 
 // ---- Compose pass (defined in skeleton_compose.cpp) ----------------------

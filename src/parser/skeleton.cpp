@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 using namespace rules;
 
@@ -20,6 +21,79 @@ namespace skel {
 std::size_t g_matches = 0;
 std::size_t g_positions = 0;
 std::size_t g_canon = 0;
+int g_trace_level = 0;
+
+// ===========================================================================
+// Trace helpers
+// ===========================================================================
+//
+// All trace_* helpers early-return when g_trace_level == 0 (the hot
+// default). The check is one int compare + branch; the rest only
+// runs when CPPLET_SKEL_TRACE is explicitly set.
+
+void trace_walk_enter(const Node& parent) {
+    if (g_trace_level == 0) return;
+    std::fprintf(stderr, "[skel] walk %.*s children=%zu\n",
+                  static_cast<int>(node_kind_name(parent.kind).size()),
+                  node_kind_name(parent.kind).data(),
+                  parent.children.size());
+}
+
+void trace_apply_fire(const char* rule_name, const Node& parent,
+                       std::size_t i, const Node* produced) {
+    if (g_trace_level == 0) return;
+    std::fprintf(stderr,
+                  "[skel] fire %s at %.*s[%zu] -> %.*s\n",
+                  rule_name,
+                  static_cast<int>(node_kind_name(parent.kind).size()),
+                  node_kind_name(parent.kind).data(),
+                  i,
+                  produced
+                      ? static_cast<int>(node_kind_name(produced->kind).size())
+                      : 0,
+                  produced ? node_kind_name(produced->kind).data() : "");
+}
+
+void trace_apply_skip(const char* rule_name, const Node& parent,
+                       std::size_t i, const char* reason) {
+    if (g_trace_level < 2) return;
+    std::fprintf(stderr,
+                  "[skel] skip %s at %.*s[%zu] reason=%s\n",
+                  rule_name,
+                  static_cast<int>(node_kind_name(parent.kind).size()),
+                  node_kind_name(parent.kind).data(),
+                  i, reason);
+}
+
+void trace_logic_fire(const char* logic_name, const Node& parent,
+                       std::size_t i, const Node* produced) {
+    if (g_trace_level == 0) return;
+    std::fprintf(stderr,
+                  "[skel] *_logic fire %s at %.*s[%zu] -> %.*s\n",
+                  logic_name,
+                  static_cast<int>(node_kind_name(parent.kind).size()),
+                  node_kind_name(parent.kind).data(),
+                  i,
+                  produced
+                      ? static_cast<int>(node_kind_name(produced->kind).size())
+                      : 0,
+                  produced ? node_kind_name(produced->kind).data() : "");
+}
+
+void trace_decl_attempt(const Node& parent, std::size_t i, bool matched) {
+    if (g_trace_level < 2) return;
+    const Node* c = (i < parent.children.size())
+        ? parent.children[i].get() : nullptr;
+    std::fprintf(stderr,
+                  "[skel] try_decl_at %.*s[%zu] first=%.*s -> %s\n",
+                  static_cast<int>(node_kind_name(parent.kind).size()),
+                  node_kind_name(parent.kind).data(),
+                  i,
+                  c ? static_cast<int>(node_kind_name(c->kind).size()) : 0,
+                  c ? node_kind_name(c->kind).data() : "",
+                  matched ? "matched" : "no match");
+}
+
 }  // namespace skel
 
 namespace skel {
@@ -78,6 +152,18 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
         }
     }
     ++g_canon;
+    if (g_trace_level > 0) {
+        // `rule.name()` returns string_view; fprintf wants char*.
+        // Use the trace helper which handles the conversion.
+        const std::string_view rn = rule.name();
+        // Copy to a stack buffer for null-termination.
+        char nbuf[64];
+        const std::size_t nlen = rn.size() < sizeof(nbuf) - 1
+                                    ? rn.size() : sizeof(nbuf) - 1;
+        std::memcpy(nbuf, rn.data(), nlen);
+        nbuf[nlen] = '\0';
+        trace_apply_fire(nbuf, parent, i, parent.children[i].get());
+    }
     return true;
 }
 
@@ -149,6 +235,7 @@ void walk_decl_scope_impl(Node& parent, bool is_class_scope) {
             const bool matched = is_class_scope
                 ? try_class_member_at(parent, i)
                 : try_decl_at(parent, i);
+            trace_decl_attempt(parent, i, matched);
             if (matched) {
                 // The decl-folding rule moved raw tokens into the
                 // new decl's children. Those children weren't part
@@ -183,6 +270,7 @@ void walk_decl_scope_impl(Node& parent, bool is_class_scope) {
 // on `(double) n * y` style casts.
 void walk_recursive(Node& parent) {
     if (parent.children.empty()) return;
+    trace_walk_enter(parent);
 
     // Step 1: recurse into ALL children first (bottom-up).
     for (auto& c : parent.children) {
@@ -231,6 +319,13 @@ void run_skeleton_pass(Node& root) {
     skel::g_matches = 0;
     skel::g_positions = 0;
     skel::g_canon = 0;
+    // CPPLET_SKEL_TRACE=1 → trace successful fires + walk entries.
+    // CPPLET_SKEL_TRACE=2 → also trace failed try_decl_at attempts
+    //                       and try_apply_at skips (very noisy).
+    skel::g_trace_level = 0;
+    if (const char* t = std::getenv("CPPLET_SKEL_TRACE"); t && t[0] >= '1' && t[0] <= '9') {
+        skel::g_trace_level = t[0] - '0';
+    }
     skel::walk_recursive(root);
     if (const char* s = std::getenv("CPPLET_PARSER_STATS"); s && s[0] == '1') {
         std::fprintf(stderr,
