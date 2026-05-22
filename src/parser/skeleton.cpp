@@ -94,18 +94,26 @@ const LeafRules& leaf_rules() {
 // the dispatcher's priority semantics produce the AST shape
 // semantics is tested against.
 struct ComposerRules {
+    RulePtr qualified_type_const;
     RulePtr qualified_name;
     RulePtr template_disambiguator;
     RulePtr typename_prefix;
     RulePtr member_pointer_type;
+    RulePtr array_type;
+    RulePtr pointer_type;
+    RulePtr reference_type;
 };
 
 const ComposerRules& composer_rules() {
     static const ComposerRules r {
+        make_qualified_type_const_rule(),
         make_qualified_name_rule(),
         make_template_disambiguator_rule(),
         make_typename_prefix_rule(),
         make_member_pointer_type_rule(),
+        make_array_type_rule(),
+        make_pointer_type_rule(),
+        make_reference_type_rule(),
     };
     return r;
 }
@@ -183,12 +191,20 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
 // since qname needs uninterrupted NameRef::NameRef chains).
 // Then qualified-name folds chains.
 void compose_types_at_scope(Node& parent) {
+    // Order matches spike_rules() priority block: qualified-type-
+    // const first (handles `const T` before pointer/reference would
+    // grab T standalone), then disambiguators (template / typename),
+    // qualified-name, member-pointer / pointer / reference / array.
     const auto& cr = composer_rules();
     const Rule* rules[] = {
+        cr.qualified_type_const.get(),
         cr.template_disambiguator.get(),
         cr.typename_prefix.get(),
         cr.qualified_name.get(),
         cr.member_pointer_type.get(),
+        cr.pointer_type.get(),
+        cr.reference_type.get(),
+        cr.array_type.get(),
     };
     bool any;
     do {
@@ -441,11 +457,11 @@ bool is_decl_terminator(const Node* c) {
     }
 }
 
-// Walk decl-scope semantics: canon leaves first, then iterate L→R
-// trying to fold a decl at every "fresh" position (start-of-decl).
-// After a successful fold, recurse INTO the produced decl — its
-// inner containers (NamespaceBody, ClassBody, Block, ParenGroup,
-// ParamList, …) still need leaf canon + nested decl folding.
+// Walk decl-scope semantics at THIS level (children already
+// recursed into and canonicalised). Iterate L→R trying to fold a
+// decl at every "fresh" position (start-of-decl). The produced
+// decl's body containers were already walked during recursion —
+// no need to walk_recursive into them again from here.
 void walk_decl_scope_impl(Node& parent, bool is_class_scope) {
     bool fresh = true;
     for (std::size_t i = 0; i < parent.children.size(); ++i) {
@@ -457,16 +473,17 @@ void walk_decl_scope_impl(Node& parent, bool is_class_scope) {
                 ? try_class_member_at(parent, i)
                 : try_decl_at(parent, i);
             if (matched) {
+                // The decl-folding rule moved raw tokens into the
+                // new decl's children. Those children weren't part
+                // of `parent` during the bottom-up recursion, so
+                // canon them now.
                 walk_recursive(*parent.children[i]);
                 fresh = true;
                 continue;
             }
         }
-        // Not folded — update fresh flag and recurse into this slot.
-        // A `;` or already-formed decl means the NEXT position is
-        // fresh. Anything else means we're mid-decl.
+        // Not folded — update fresh flag.
         fresh = is_decl_terminator(parent.children[i].get());
-        walk_recursive(*parent.children[i]);
     }
 }
 
@@ -478,33 +495,42 @@ void walk_decl_scope_impl(Node& parent, bool is_class_scope) {
 // ClassBody) + a separate LeafConversionPhase TreeRewriter for
 // literals in non-decl containers.
 //
-// Recursing into ALREADY-FOLDED decls (FuncDef, ClassDecl, …) is
-// load-bearing: their inner containers (Block, ParenGroup) contain
-// raw tokens that the decl-folding logic moved in but did not
-// canonicalise. The main rule-fixpoint's leaf-fastpath would handle
-// them as fallback, but doing it here lets the rule engine see
-// canonical leaves on its first pass.
+// **Bottom-up walk order** matches the rule-engine dispatcher
+// (see driver.cpp ~line 798): recurse into ALL children FIRST,
+// then run composers + decl-folding at THIS level. This matters
+// because guards in composer rules (notably pointer-type's
+// "prev is ParenGroup{single BuiltinType}" cast-defer) inspect
+// the CHILDREN of sibling nodes. Top-down ordering would see
+// raw TokenKw inside a ParenGroup before it's canonicalised to
+// BuiltinType, and the guard wouldn't match, causing pointer-
+// type to fire incorrectly in `(double) n * y` style casts.
 void walk_recursive(Node& parent) {
     if (parent.children.empty()) return;
 
-    // Step 1: canon leaves at this container level.
+    // Step 1: recurse into ALL children first (bottom-up).
+    // After this returns, every descendant of `parent` has
+    // already been canonicalised + decl-folded as appropriate.
+    // Siblings at THIS level can now inspect their neighbours'
+    // canonical kinds when composers fire below.
+    for (auto& c : parent.children) {
+        if (c) walk_recursive(*c);
+    }
+
+    // Step 2: canon leaves at this container level.
     compose_leaves_at_scope(parent);
-    // Step 2: compose types (template-id-typed, qualified-name).
-    // Safe at every container — both have unambiguous structural
-    // tokens (`<`/`>` and `::`).
+    // Step 3: compose types (qualified-type-const,
+    // template-disambiguator, typename-prefix, qualified-name,
+    // member-pointer / pointer / reference / array-type). Internal
+    // guards keep them from firing in expression contexts.
     compose_types_at_scope(parent);
 
-    // Step 3: at decl-scope, fold decls. Otherwise just recurse.
+    // Step 4: at decl-scope, fold decls.
     const bool is_decl_scope =
         parent.kind == NodeKind::Root
         || parent.kind == NodeKind::NamespaceBody;
     const bool is_class_scope = parent.kind == NodeKind::ClassBody;
     if (is_decl_scope || is_class_scope) {
         walk_decl_scope_impl(parent, is_class_scope);
-    } else {
-        for (auto& c : parent.children) {
-            if (c) walk_recursive(*c);
-        }
     }
 }
 
