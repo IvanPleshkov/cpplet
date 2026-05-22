@@ -298,6 +298,20 @@ bool is_defining_name_slot(NodeKind parent_kind, std::size_t idx) {
         // object-class member resolution at lower time.
         case NodeKind::MemberAccess:
             return idx == 1;
+        // QualifiedName's non-head components name members in the
+        // chain's preceding scope; ordinary lookup against the
+        // surrounding block would pick up local-var shadows. The
+        // QN-level walk above pins the leaf when the chain
+        // resolves; when it's left dependent (any head component
+        // is a template param), the leaf must stay unbound until
+        // post-substitute mark_walk re-fires on the concrete
+        // chain. Without this skip, the leaf gets ordinary-
+        // resolved to a local — e.g. `Period::num` inside
+        // `long long num = Period::num * …` binds `num` to the
+        // local var instead of the qualified-name member. CB-48
+        // follow-on.
+        case NodeKind::QualifiedName:
+            return idx > 0;
         // LabelStmt's first child is a label-name, never a use.
         case NodeKind::LabelStmt:
         case NodeKind::GotoStmt:

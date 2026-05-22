@@ -8,13 +8,13 @@
         (BuiltinType int)
         (NameRef a)
         (IntegerLit 5))
-      (BuiltinType int)
-      (NameRef b)
-      (TokenPunct =)
-      (BuiltinType int)
-      (ExprStmt
-        (ParenExpr
-          (NameRef a)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (CallExpr
+          (BuiltinType int)
+          (ArgList
+            (NameRef a))))
       (BuiltinType int)
       (ExprStmt
         (BinaryOp =

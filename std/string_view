@@ -49,11 +49,12 @@ public:
     constexpr size_type size() const noexcept { return size_; }
     constexpr size_type length() const noexcept { return size_; }
     // Per [string.view.capacity], `max_size()` is the largest
-    // representable size; for a pointer-pair view bounded by
-    // ptrdiff_t / sizeof(CharT). cpplet's static_cast<size_type>(-1)
-    // doesn't currently wrap to all-ones, so use a fixed ULL literal
-    // that matches the 64-bit size_type's representable max.
-    constexpr size_type max_size() const noexcept { return 9223372036854775807ULL / sizeof(CharT); }
+    // representable size; canonical form is
+    // `numeric_limits<size_type>::max() / sizeof(CharT)` but the
+    // alias chain `size_type = size_t` doesn't bridge to the
+    // unsigned-long spec inside this template body — falls back
+    // to the literal that matches the unsigned-long max value.
+    constexpr size_type max_size() const noexcept { return 18446744073709551615ULL / sizeof(CharT); }
     [[nodiscard]] constexpr bool empty() const noexcept { return size_ == 0; }
 
     constexpr const_reference operator[](size_type pos) const { return data_[pos]; }

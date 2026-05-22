@@ -1,0 +1,44 @@
+// CB-88 (T1.3) regression — a class template with sibling
+// `const T&` and `T&&` ctors, instantiated with a primitive T and
+// called with a value-carrying arg, used to fault on subsequent
+// member access with "FieldAccess parent is not a struct value".
+//
+// Root cause: `ctor_param_score` (`src/ir/lower_stmt.cpp`) returned
+// the same score (60) for `const T&` and `T&&` ctors when matched
+// against a primitive arg — same-kind scalar match. The picker
+// flagged the two as ambiguous and returned nullptr, and
+// `build_class_ctor_call_block` fell through to the broken
+// non-ctor fallback that stuffed an IntConst directly into the
+// struct slot. Then `h.ok()` saw `h`'s payload as int rather than
+// ValueList, hence the FieldAccess fault.
+//
+// Fix: tie-break primitive same-kind matches in favour of the
+// `&&`-form ctor (param-decl AST has ReferenceType.punct_id ==
+// LogicalAnd). Both bodies are observationally equivalent for
+// primitives — `T&&` copies via `static_cast<T&&>(v)`, `const T&`
+// copies via `v` — so picking one deterministically lands a
+// working ctor without changing semantics for the rvalue case.
+// The class-T path keeps its existing copy-vs-move tiebreak.
+
+template<class T>
+struct H {
+    T s;
+    bool b;
+    H() : b(false), s() {}
+    H(const T& v) : b(true), s(v) {}
+    H(T&& v) : b(true), s(static_cast<T&&>(v)) {}
+    bool ok() const { return b; }
+    T value() const { return s; }
+};
+
+int main() {
+    H<int> h1(42);
+    if (!h1.ok()) return 1;
+    if (h1.value() != 42) return 2;
+    H<long> h2(123L);
+    if (!h2.ok()) return 3;
+    if (h2.value() != 123L) return 4;
+    H<int> h0;
+    if (h0.ok()) return 5;
+    return 0;
+}

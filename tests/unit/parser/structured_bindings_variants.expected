@@ -6132,17 +6132,16 @@
                 (OperatorName operator())
                 (ParamList
                   (ParamDecl
-                    (ReferenceType
-                      (NameRef T))
+                    (NameRef T)
                     (NameRef t))
                   (ParamDecl
-                    (ReferenceType
-                      (NameRef U))
+                    (NameRef U)
                     (NameRef u)))
                 (Block
-                  (ExprStmt
-                    (ThrowExpr
-                      (IntegerLit 0)))))))
+                  (ReturnStmt
+                    (BinaryOp <=>
+                      (NameRef t)
+                      (NameRef u)))))))
           (UsingAliasDecl
             (NameRef is_transparent)
             (BuiltinType void))))

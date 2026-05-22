@@ -1,0 +1,40 @@
+// CB-48 (T2.3) follow-on regression — `Period::num * ToPeriod::den`
+// inside the substituted `duration_cast` body used to bind the QN
+// leaf NameRef `num` / `den` to the local var declared on the very
+// same line (`long long num = Period::num * ToPeriod::den;`),
+// because `mark_dependent_names` recursed into the QN's leaf and
+// ordinary-looked-it-up against the surrounding block scope. The
+// leaf then carried `resolved_decl → local var` from the pre-
+// substitute walk; the post-substitute QN walk's leaf-pin (line
+// 580-583 of `resolver.cpp`) was guarded behind `any_template_id`
+// and didn't fire on plain `Period::num`, so the wrong binding
+// persisted into IR lowering.
+//
+// Fix: treat QualifiedName children at idx > 0 as defining-name
+// slots in `is_defining_name_slot` so the recursive walk skips
+// ordinary lookup on the leaf. Mirrors how MemberAccess's idx==1
+// is already treated. The QN-level walk above pins the leaf when
+// the chain resolves; when it's left dependent, the leaf stays
+// unbound until post-substitute mark_walk re-fires with the head
+// substituted.
+
+#include <ratio>
+
+template<class Period, class ToPeriod>
+long long scale(long long c) {
+    // The local `num` / `den` on the same statements as the QN
+    // references on the RHS — pre-fix, the QN leaves bound to the
+    // locals being declared (which read zero), and the function
+    // produced (c * 0) / 0.
+    long long num = Period::num * ToPeriod::den;
+    long long den = Period::den * ToPeriod::num;
+    return (c * num) / den;
+}
+
+int main() {
+    using sec = std::ratio<1, 1>;
+    using milli = std::ratio<1, 1000>;
+    // sec → milli: c * (1*1000)/(1*1) = c * 1000.
+    if (scale<sec, milli>(2) != 2000) return 1;
+    return 0;
+}

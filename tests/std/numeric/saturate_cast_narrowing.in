@@ -1,0 +1,46 @@
+// `std::saturate_cast<R>(x)` — narrowing conversions on non-int types.
+// CB-89 unblocked numeric_limits<T> for short / long / unsigned long.
+
+#include <numeric>
+#include <climits>
+
+int main() {
+    // long -> short narrowing (positive clamp).
+    short s1 = std::saturate_cast<short>(LONG_MAX);
+    if (s1 != SHRT_MAX) return 1;
+
+    // long -> short narrowing (negative clamp).
+    short s2 = std::saturate_cast<short>(LONG_MIN);
+    if (s2 != SHRT_MIN) return 2;
+
+    // long -> short in-range.
+    short s3 = std::saturate_cast<short>(5000L);
+    if (s3 != 5000) return 3;
+
+    // signed -> unsigned with negative (clamps to 0).
+    unsigned u1 = std::saturate_cast<unsigned>(-100L);
+    if (u1 != 0u) return 4;
+
+    // signed -> unsigned in-range.
+    unsigned u2 = std::saturate_cast<unsigned>(42L);
+    if (u2 != 42u) return 5;
+
+    // unsigned -> signed: large unsigned clamps to signed max.
+    unsigned big = static_cast<unsigned>(-1);  // UINT_MAX
+    int i1 = std::saturate_cast<int>(big);
+    if (i1 != INT_MAX) return 6;
+
+    // unsigned -> signed: small in-range.
+    unsigned u3 = 100u;
+    int i2 = std::saturate_cast<int>(u3);
+    if (i2 != 100) return 7;
+
+    // long -> unsigned: positive in-range.
+    unsigned u4 = std::saturate_cast<unsigned>(1000L);
+    if (u4 != 1000u) return 8;
+
+    // long -> int: clamp on overflow.
+    int i3 = std::saturate_cast<int>(LONG_MAX);
+    if (i3 != INT_MAX) return 9;
+    return 0;
+}

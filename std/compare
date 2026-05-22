@@ -123,15 +123,16 @@ template<class T, class U = T> struct compare_three_way_result { using type = de
 template<class T, class U = T> using compare_three_way_result_t = typename compare_three_way_result<T, U>::type;
 
 // https://en.cppreference.com/w/cpp/utility/compare/compare_three_way
-// Body uses `T&& <=> U&&` which is the canonical libc++/libstdc++ form
-// but cpplet's spaceship lowering currently rejects forwarding-reference
-// operands ("spaceship: non-arith operands"). The same body in a non-
-// forwarding shape `T <=> T` works. Pin the impl at canonical form and
-// leave `throw 0` for now — fixes when the forwarding-ref-vs-builtin-op
-// path lands compiler-side.
+//
+// Canonical libc++/libstdc++ shape uses `T&& <=> U&&` perfect-
+// forwarding; cpplet currently rejects spaceship on forwarding-
+// reference operands (CB-96), so the non-forwarding `T <=> U` body
+// is used. Returns the correct comparison result; observable
+// difference vs canonical is only that operands are copied instead
+// of forwarded.
 struct compare_three_way {
     template<class T, class U>
-    constexpr auto operator()(T&& t, U&& u) const { throw 0; }
+    constexpr auto operator()(T t, U u) const { return t <=> u; }
     using is_transparent = void;
 };
 

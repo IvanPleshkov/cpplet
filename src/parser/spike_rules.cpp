@@ -124,6 +124,7 @@ std::vector<RulePtr> all_rules() {
     // and we never get to record the ambiguity.
     rules.push_back(make_cast_unary_ambig_rule());
     rules.push_back(make_cast_builtin_rule());
+    rules.push_back(make_builtin_functional_cast_rule());
     rules.push_back(make_named_cast_rule());
     // C++26 reflection rules — must run BEFORE the template-id
     // rules so SpliceExpr is in place when `template-id-typed`

@@ -1,0 +1,44 @@
+// `numeric_limits<T>` for non-int integral T (CB-89 landed).
+// Each spec returns its own correct value.
+
+#include <limits>
+#include <climits>
+#include <cstddef>
+
+int main() {
+    // long
+    if (std::numeric_limits<long>::max() != LONG_MAX) return 1;
+    if (std::numeric_limits<long>::min() != LONG_MIN) return 2;
+    if (std::numeric_limits<long>::digits != 63) return 3;
+    if (!std::numeric_limits<long>::is_signed) return 4;
+
+    // long long
+    if (std::numeric_limits<long long>::max() != LLONG_MAX) return 5;
+    if (std::numeric_limits<long long>::min() != LLONG_MIN) return 6;
+
+    // unsigned (int)
+    if (std::numeric_limits<unsigned>::max() != UINT_MAX) return 7;
+    if (std::numeric_limits<unsigned>::min() != 0u) return 8;
+    if (std::numeric_limits<unsigned>::digits != 32) return 9;
+    if (std::numeric_limits<unsigned>::is_signed) return 10;
+
+    // unsigned long
+    if (std::numeric_limits<unsigned long>::max() != ULONG_MAX) return 11;
+    if (std::numeric_limits<unsigned long>::min() != 0ul) return 12;
+
+    // unsigned long long
+    if (std::numeric_limits<unsigned long long>::max() != ULLONG_MAX) return 13;
+
+    // short
+    if (std::numeric_limits<short>::max() != SHRT_MAX) return 14;
+    if (std::numeric_limits<short>::min() != SHRT_MIN) return 15;
+    if (std::numeric_limits<short>::digits != 15) return 16;
+
+    // unsigned short
+    if (std::numeric_limits<unsigned short>::max() != USHRT_MAX) return 17;
+
+    // size_t (alias chain → unsigned long)
+    if (std::numeric_limits<std::size_t>::max() != ULONG_MAX) return 18;
+
+    return 0;
+}

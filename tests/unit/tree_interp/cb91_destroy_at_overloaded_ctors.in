@@ -1,0 +1,39 @@
+// CB-91 (T2.1) regression — `std::destroy_at(&p)` on a class with
+// overloaded constructors used to fail at compile-time with
+// `ambiguous member 'P' in 'P' — non-virtual inheritance yields
+// multiple subobjects`. The class had no inheritance — the message
+// fired because the pseudo-destructor lookup of `~P` in the
+// `destroy_at<P>` body's `p->~T()` was looking up the bare class
+// name `P` (the parser stores the trailing dtor-class-name as a
+// NameRef whose text is just `P`, with the leading `~` recorded as
+// a flag) and hitting the multiple constructor entries that share
+// the class's name in the methods list.
+//
+// Root cause: `lower_call_expr`'s member-call branch in
+// `src/ir/lower_call.cpp` called
+// `find_method(cls, method_ast.text, …)` with the bare class name.
+// `cls->methods` keys the constructors under `P` and the
+// destructor under `~P` (the synthetic name `collect_one_destructor`
+// uses). With two ctors present, find_method's pick-by-const
+// reported ambiguity and the call site emitted the cryptic
+// "ambiguous member" diagnostic.
+//
+// Fix: when `is_dtor_call` is set on the callee MemberAccess,
+// prepend `~` to the lookup name so the destructor's own slot
+// gets matched directly.
+
+#include <memory>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+};
+
+int main() {
+    P a;
+    std::destroy_at(&a);
+    P b(7);
+    std::destroy_at(&b);
+    return 0;
+}

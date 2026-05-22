@@ -1,0 +1,50 @@
+// CB-92 (T2.2) regression — `int(static_cast<int&&>(7))` used to
+// produce `x == 0` instead of `x == 7`. Direct `int(7)` and
+// `static_cast<int>(7)` both worked; the functional-cast wrap on
+// top of a `static_cast<T&&>` lost the value when T was a
+// primitive. Same shape with class T worked after CB-85's pack-
+// expansion fix.
+//
+// Root cause: two combined gaps.
+//   1) Parser had no rule for `BuiltinType (args)` in expression
+//      position. `func-call` defers (`is_expr_kind(BuiltinType)` is
+//      false), so `int(arg)` left loose `[BuiltinType, ParenExpr]`
+//      siblings instead of folding to `CallExpr(BuiltinType,
+//      ArgList(arg))`.
+//   2) Even when the CallExpr was produced (substituted from a
+//      template-body `T(args...)` with T → int), the
+//      `lower_call_expr` BuiltinType-cast branch in
+//      `src/ir/lower_call.cpp` blindly overrode the inner's type
+//      with the cast target — masking the Reference type that
+//      downstream VarDecl / Assign / call-arg-binding handlers
+//      use to know "deref the Value* before storing into a
+//      non-reference slot." The end result was that the AddrOf-
+//      backed reference's `Value*` payload got stored verbatim
+//      into the int slot.
+//
+// Fix: (a) new `builtin-functional-cast` parser rule
+// (`src/parser/rules/builtin_functional_cast.cpp`) folds the
+// expression-position `BuiltinType (args)` shape. (b) the
+// lower_call.cpp branch preserves the Reference type when inner is
+// reference-typed, letting the existing deref-on-store paths fire.
+
+template<class T, class... Args>
+T make(Args&&... args) {
+    return T(static_cast<Args&&>(args)...);
+}
+
+int main() {
+    int x = int(static_cast<int&&>(7));
+    if (x != 7) return 1;
+    int y = int(7);
+    if (y != 7) return 2;
+    int z = static_cast<int>(7);
+    if (z != 7) return 3;
+    // Pack-expansion form — the canonical `emplace_back`-style body
+    // with perfect-forwarding through a single primitive arg.
+    int p = make<int>(42);
+    if (p != 42) return 4;
+    long q = make<long>(123L);
+    if (q != 123L) return 5;
+    return 0;
+}

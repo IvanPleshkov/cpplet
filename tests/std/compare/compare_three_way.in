@@ -1,0 +1,23 @@
+// `std::compare_three_way` — function object that performs `<=>`.
+// Returns the std-spelled ordering value for primitive operands.
+
+#include <compare>
+
+int main() {
+    std::compare_three_way c;
+
+    auto r1 = c(3, 5);
+    if (!(r1 < 0)) return 1;
+
+    auto r2 = c(5, 5);
+    if (!(r2 == 0)) return 2;
+
+    auto r3 = c(7, 5);
+    if (!(r3 > 0)) return 3;
+
+    // Cross-arithmetic: int vs long.
+    auto r4 = c(3, 5L);
+    if (!(r4 < 0)) return 4;
+
+    return 0;
+}

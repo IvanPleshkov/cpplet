@@ -933,18 +933,26 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     return placeholder(n,
                         "functional-cast operand didn't lower");
                 }
+                const bool inner_is_ref =
+                    inner->type
+                    && inner->type->kind == TypeKind::Reference;
+                // For reference-typed inner, the underlying value
+                // type drives Convert / type-stamp decisions.
+                TypePtr inner_value_type = inner_is_ref
+                    ? inner->type->pointee
+                    : inner->type;
                 const bool target_is_fp =
                     target_type->kind == TypeKind::Float;
                 const bool target_is_int =
                     target_type->kind == TypeKind::Int
                     || target_type->kind == TypeKind::Bool;
                 const bool inner_is_fp =
-                    inner->type
-                    && inner->type->kind == TypeKind::Float;
+                    inner_value_type
+                    && inner_value_type->kind == TypeKind::Float;
                 const bool inner_is_int =
-                    inner->type
-                    && (inner->type->kind == TypeKind::Int
-                         || inner->type->kind == TypeKind::Bool);
+                    inner_value_type
+                    && (inner_value_type->kind == TypeKind::Int
+                         || inner_value_type->kind == TypeKind::Bool);
                 if ((target_is_fp && inner_is_int)
                     || (target_is_int && inner_is_fp)) {
                     auto cv = make_node(IrKind::Convert, n);
@@ -952,6 +960,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     cv->children.push_back(std::move(inner));
                     return cv;
                 }
+                // Reference-typed inner (typical from
+                // `static_cast<T&&>(arg)` in a perfect-forwarding
+                // pack expansion) — keep the Reference type so the
+                // downstream VarDecl / Assign / call-arg-binding
+                // auto-deref logic strips the `Value*` payload
+                // into the target slot. Overwriting the type to
+                // `int` here would mask the Reference and the
+                // pointer would be stored verbatim. CB-92.
+                if (inner_is_ref) return inner;
                 inner->type = target_type;
                 return inner;
             }
@@ -1073,7 +1090,24 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 call_arg_count = static_cast<int>(
                     n.children[1]->children.size());
             }
-            method = find_method(cls, method_ast.text, ambiguous,
+            // Pseudo-destructor call (`p->~T()`): the parser stores
+            // the trailing class name as a NameRef whose text is
+            // just `T` (the `~` token is consumed and recorded as a
+            // flag). The class's destructor lives in `cls->methods`
+            // under the synthetic name `~ClassName`, so look it up
+            // by that mangled form. Without this the lookup hit
+            // every same-name ctor in the class — `struct P { P();
+            // P(int); };` then ambig'd `p->~P()` against the two
+            // `P` ctor entries. CB-91.
+            std::string dtor_name_buf;
+            std::string_view lookup_name = method_ast.text;
+            if (is_dtor_call) {
+                dtor_name_buf.reserve(method_ast.text.size() + 1);
+                dtor_name_buf.push_back('~');
+                dtor_name_buf.append(method_ast.text);
+                lookup_name = dtor_name_buf;
+            }
+            method = find_method(cls, lookup_name, ambiguous,
                                   recv_is_const, call_arg_count);
         }
         // Ambiguity tiebreak: when two same-name methods exist

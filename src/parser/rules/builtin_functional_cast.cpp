@@ -1,0 +1,138 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+using namespace rules;
+
+namespace {
+
+// `BuiltinType (args)` in expression position → `CallExpr(BuiltinType,
+// ArgList)`. The C++ functional-cast / value-init shape: `int(7)`,
+// `unsigned long()`, `bool(x)`, … all parse as the type followed by
+// a parenthesised arg list. `func-call` won't fire here because it
+// only accepts an expression-kind callee (NameRef / CallExpr / …),
+// and `is_type_kind(prev)` would defer in any case to avoid eating
+// declarators. `brace-construct-expr` covers the `Type{args}` form
+// but not the parenthesised one.
+//
+// Disambiguation against `int x(7);` declarator shape: the previous
+// sibling must be an expression-introducer punct (`=`, `(`, `,`,
+// `?`, `:`, `return`, `,`, `{` for brace-init, …). At declaration
+// scope a BuiltinType at start-of-statement is a var/func decl;
+// we never fire there.
+//
+// CB-92 — `int x = int(7);` left loose `BuiltinType / ParenExpr`
+// siblings before this rule existed; both the direct and the
+// pack-expanded form `int(static_cast<int&&>(args)...)` ship in
+// std headers' `construct_at` / `emplace_back` bodies.
+class BuiltinFunctionalCastRule : public Rule {
+public:
+    std::string_view name() const override { return "builtin-functional-cast"; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::BuiltinType;
+    }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup;
+    }
+    std::size_t lookforward() const override { return 2; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* type_node = peek(p, i);
+        const Node* tail = peek(p, i, 1);
+        if (!type_node || type_node->kind != NodeKind::BuiltinType) return {};
+        if (!tail) return {};
+        // Skip `auto` — not a valid functional-cast destination.
+        if (type_node->keyword_id == KeywordId::Auto) return {};
+        // Skip `void` — `void(x)` value-discard cast goes through
+        // `cast-unary-ambig` / the existing void-cast handling
+        // path, not as a functional-cast CallExpr.
+        if (type_node->keyword_id == KeywordId::Void) return {};
+
+        // Tail must be ParenExpr (single arg) or ParenGroup{ArgList}
+        // (multi-arg) or empty ParenGroup (value-init).
+        bool is_call_tail = false;
+        const Node* args_holder = nullptr;
+        bool tail_is_paren_expr = false;
+        if (tail->kind == NodeKind::ParenExpr) {
+            is_call_tail = true;
+            tail_is_paren_expr = true;
+        } else if (tail->kind == NodeKind::ParenGroup) {
+            if (tail->children.empty()) {
+                // Empty `()` — value-init shape.
+                is_call_tail = true;
+            } else if (tail->children.size() == 1
+                       && tail->children[0]
+                       && tail->children[0]->kind == NodeKind::ArgList) {
+                is_call_tail = true;
+                args_holder = tail->children[0].get();
+            }
+        }
+        if (!is_call_tail) return {};
+
+        // Gate by context. Only fire in expression position. We
+        // identify expression position by what precedes us: in
+        // an ArgList / ParenGroup / BracketGroup / InitList /
+        // TemplateArgList we're definitionally in an expression
+        // context (the parent shape is one). For Block / ClassBody
+        // / Root / NamespaceBody we need a concrete expression-
+        // introducer to our left.
+        const NodeKind pk = p.kind;
+        bool ok_context = false;
+        if (pk == NodeKind::ParenGroup
+            || pk == NodeKind::BracketGroup
+            || pk == NodeKind::ArgList
+            || pk == NodeKind::InitList
+            || pk == NodeKind::TemplateArgList) {
+            if (i == 0) {
+                ok_context = true;
+            } else {
+                const Node* prev = peek(p, i, -1);
+                if (prev && is_punct(prev, PunctuatorId::Comma)) {
+                    ok_context = true;
+                }
+            }
+        } else if (pk == NodeKind::Block
+                   || pk == NodeKind::ClassBody
+                   || pk == NodeKind::Root
+                   || pk == NodeKind::NamespaceBody) {
+            if (i > 0) {
+                const Node* prev = peek(p, i, -1);
+                if (prev) {
+                    if (is_punct(prev, PunctuatorId::Assign)
+                        || is_punct(prev, PunctuatorId::LeftParen)
+                        || is_punct(prev, PunctuatorId::Comma)
+                        || is_punct(prev, PunctuatorId::Question)
+                        || is_punct(prev, PunctuatorId::Colon)
+                        || is_kw(prev, KeywordId::Return)) {
+                        ok_context = true;
+                    }
+                }
+            }
+        }
+        if (!ok_context) return {};
+
+        auto rep = fresh(NodeKind::CallExpr, *type_node, *tail);
+        rep->children.push_back(std::move(p.children[i]));
+        auto arg_list = std::make_unique<Node>();
+        arg_list->kind = NodeKind::ArgList;
+        arg_list->start_loc = tail->start_loc;
+        arg_list->end_loc = tail->end_loc;
+        if (tail_is_paren_expr) {
+            if (!tail->children.empty() && tail->children[0]) {
+                arg_list->children.push_back(
+                    std::move(p.children[index_alive_offset(p, i, 1)]
+                              ->children[0]));
+            }
+        } else if (args_holder) {
+            arg_list->children = std::move(
+                p.children[index_alive_offset(p, i, 1)]
+                    ->children[0]->children);
+        }
+        rep->children.push_back(std::move(arg_list));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_builtin_functional_cast_rule() {
+    return std::make_unique<BuiltinFunctionalCastRule>();
+}

@@ -1,0 +1,35 @@
+// `<numeric>` saturation arithmetic on `long` / `unsigned long`.
+// Unblocked by CB-89 (numeric_limits<T>::max for non-int T).
+
+#include <numeric>
+#include <climits>
+
+int main() {
+    // add_sat<long>
+    if (std::add_sat<long>(2L, 3L) != 5L) return 1;
+    if (std::add_sat<long>(LONG_MAX, 1L) != LONG_MAX) return 2;
+    if (std::add_sat<long>(LONG_MAX, 100L) != LONG_MAX) return 3;
+    long lmin = LONG_MIN;
+    if (std::add_sat<long>(lmin, -1L) != LONG_MIN) return 4;
+    if (std::add_sat<long>(lmin, -100L) != LONG_MIN) return 5;
+    if (std::add_sat<long>(-5L, 3L) != -2L) return 6;
+
+    // sub_sat<long>
+    if (std::sub_sat<long>(10L, 3L) != 7L) return 7;
+    if (std::sub_sat<long>(0L, lmin) != LONG_MAX) return 8;
+    if (std::sub_sat<long>(lmin, 1L) != LONG_MIN) return 9;
+    if (std::sub_sat<long>(LONG_MAX, -1L) != LONG_MAX) return 10;
+
+    // div_sat<long>: saturates only INT_MIN / -1 case.
+    if (std::div_sat<long>(lmin, -1L) != LONG_MAX) return 11;
+    if (std::div_sat<long>(100L, 3L) != 33L) return 12;
+    if (std::div_sat<long>(-100L, 4L) != -25L) return 13;
+
+    // unsigned long
+    unsigned long umax = static_cast<unsigned long>(-1);
+    if (std::add_sat<unsigned long>(umax, 1UL) != umax) return 14;
+    if (std::add_sat<unsigned long>(5UL, 7UL) != 12UL) return 15;
+    if (std::sub_sat<unsigned long>(0UL, 1UL) != 0UL) return 16;
+    if (std::sub_sat<unsigned long>(10UL, 3UL) != 7UL) return 17;
+    return 0;
+}

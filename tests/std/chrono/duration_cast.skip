@@ -1,15 +1,14 @@
-CB-48 follow-on — major progress: parser disambiguates the
-`Cls::tmpl<X>(arg)` shape (CB-80), the constexpr-fold (CB-48
-deeper-half) now evaluates trait initializers like `ratio<N,D>::num`
-with their gcd-normalisation formula, and `lower_type` has a manual
-chain walk that follows compound `QualifiedName` heads (alias-of-
-alias-of-templateid chains land on the right class). What's still
-missing: lookup of `ToPeriod::den` inside the substituted
-`duration_cast` body finds the wrong leaf Declaration (a local var
-shadowing via ordinary lookup on the QN leaf NameRef inside the
-substituted function body). The deeper fix needs the
-mark_dependent_names walker to suppress ordinary lookup on QN
-children > 0 without regressing simpler one-step cases (the
-straightforward "make QN leaves defining" attempt regressed
-`alias_value_init` and `cstdint`). Tracked as the residual half of
-CB-48.
+CB-99 — `auto x = func_template<Args>(args)` doesn't deduce the call's
+return type onto the var. The CB-48 follow-on lookup fix landed
+(`Period::num` inside the substituted `duration_cast` body now
+resolves through the QN walk instead of binding to the local var
+shadow on the same line), and `duration_cast` works end-to-end when
+the destination var has an EXPLICIT type:
+
+    std::chrono::milliseconds in_ms = std::chrono::duration_cast<…>(…);
+
+The canonical `auto in_ms = std::chrono::duration_cast<…>(…)` shape
+still fails with "member-call on non-class type" because auto-
+deduction doesn't propagate the function-template instance's
+return type to the var-decl slot. Once `auto` deduction over
+function-template calls lands, this test re-activates as-is.

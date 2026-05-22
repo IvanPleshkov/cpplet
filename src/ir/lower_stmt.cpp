@@ -1093,7 +1093,25 @@ int Lowerer::ctor_param_score(const Function& ctor,
         return -1;
     }
     // Both builtin / pointer — trust the builtin conversion path.
-    if (pt->kind == at->kind) return 60;
+    // Tie-break by param's `&&` form so a dual-ctor primitive shape
+    // `H(const T&) + H(T&&)` instantiated as `H<int> h(42);` doesn't
+    // score-tie and fall through to the broken "stuff IntConst into
+    // struct slot" fallback. Both bodies are observationally
+    // equivalent for primitives — `T&& v ; s = static_cast<T&&>(v)`
+    // and `const T& v ; s = v` both copy the int value — so picking
+    // the `&&` form deterministically lands a working ctor. CB-88.
+    if (pt->kind == at->kind) {
+        if (pv.ast_back
+            && !pv.ast_back->children.empty()
+            && pv.ast_back->children[0]
+            && pv.ast_back->children[0]->kind
+                 == NodeKind::ReferenceType
+            && pv.ast_back->children[0]->punct_id
+                 == PunctuatorId::LogicalAnd) {
+            return 61;
+        }
+        return 60;
+    }
     return 30;
 }
 

@@ -87,16 +87,18 @@ code until the upstream compiler session lifts the limitation.
 | [CB-85](#cb-85--pack-expansion-of-static_castargs--throws-from-functional-cast-or-ctor-call) | ✅ Pack expansion of `static_cast<Args&&>(args)...` — landed. `expand_pack` in `substitute.cpp` drove expansion off the FIRST pack-name found by `find_pack_name_in_pattern`, binding only that pack per iteration. A pattern referencing two sibling packs (`Args` and `args`) left the second pack unsubstituted; cloned `static_cast<int&&>(args)` ended up with bare `(NameRef args)` in every clone. Fix: collect every distinct pack name in the pattern via `collect_pack_names_in_pattern`, enforce equal lengths, and bind ALL of them to their i-th element per iteration | resolved |
 | [CB-86](#cb-86--auto-from-headerized-container-begin-loses-pointer-typedef) | ✅ `auto b = v.begin()` on a header-shipped container whose primary lives in a namespace — landed. The MemberAccess canonical builder ran an UNQUALIFIED lookup, which from `main`'s block scope never walked into the primary's namespace where the instantiator parks the spec. Fix: on unqualified-lookup miss for a namespaced TemplateId head, retry with a qualified path `[ns..., name<args>]`. The fix also tightened the overload-set picker for the no-call-arg MemberAccess case: drop function-template Decls, dispatch on receiver const-ness to pick between `begin()` / `begin() const`, and bail otherwise so a later `resolve_overloads` pass can pin the correct overload | resolved |
 | [CB-87](#cb-87--namespace-scope-constexpr-enum-class-variable-doesnt-fold-on-qualified-access) | ✅ ~~`namespace ns { constexpr E e_a = E::A; }` then `ns::e_a` reports "qualified-name expression: unsupported decl kind"~~ — landed. `eval_int_constexpr`'s QualifiedName case only handled `DeclKind::Variable` leaves, so an enumerator-leaf qname like `E::A` returned `nullopt` and the fold gave up. Fix: also recognise `DeclKind::Enumerator`, returning the declared `enumerator_value`. Unblocks `inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;` and any enum-class-typed namespace-scope constant | low |
-| [CB-88](#cb-88--const-t-vs-t-ctor-pair-on-primitive-t-loses-struct-identity) | `template<class T> struct H { T s; bool b; H(const T& v) : b(true), s(v) {} H(T&& v) : b(true), s(static_cast<T&&>(v)) {} };` instantiated with `H<int>` and called as `H<int> h(42); h.method();` faults with "FieldAccess parent is not a struct value". Removing either ctor makes it work. With class-typed T the dual-ctor shape works. Blocks `std::optional<int>` value-carrying ctor + every subsequent method call | high |
+| [CB-88](#cb-88--const-t-vs-t-ctor-pair-on-primitive-t-loses-struct-identity) | ✅ T1.3 — `H(const T&)` + `H(T&&)` ctor pair on primitive T landed. `ctor_param_score` returned the same score (60) for both ctors against a primitive arg, so the picker flagged the pair as ambiguous and `build_class_ctor_call_block` fell through to the broken fallback that stuffed an IntConst into the struct slot. Fix: tie-break primitive same-kind matches in favour of the `&&`-form ctor (param-decl AST has ReferenceType.punct_id == LogicalAnd). Both bodies are observationally equivalent for primitives so the deterministic pick lands a working ctor without semantic change. Regression test: [`tests/unit/tree_interp/cb88_dual_ctor_primitive.in`](../../tests/unit/tree_interp/cb88_dual_ctor_primitive.in) | resolved |
 | [CB-89](#cb-89--numeric_limitstmax-returns-int_max-for-non-int-t) | ✅ T1.1 — `numeric_limits<long>::max()` etc. landed. `spell_tid_canonical` in `overload.cpp` (used by `callee_path` to build the QN-lookup key) dropped `type_modifiers` on `BuiltinType`, so `long` (= `BuiltinType(Int, +Long)`) spelled as `"int"` and the call routed into `numeric_limits<int>::max`. Fix: mirror `instantiate.cpp`'s `spell` and `resolver.cpp`'s `spell_canonical` — emit `unsigned` / `signed` / `short` / `long` / `long long` around the primary keyword so `long` spells as `"long int"`. Unblocks saturation arithmetic / chrono bounds / generic numeric paths for non-int T | resolved |
 | [CB-90](#cb-90--cpo-invocation-through-inline-constexpr-fn-not-callable) | ✅ T1.2 — CPO invocation `inline constexpr __fn func{}; func(args);` landed. The resolver pinned the call's target to `__fn::operator()` directly, so `lower_call_expr` skipped its `!target` callable-object dispatch and emitted `Call(operator(), args)` with NO `this` arg — the interpreter then read `args[0]` as `this`. Fix: after the implicit-`this` (same-class) branch, when target's name carries an `operator()` (or `operator()<...>`) marker, walk the scope chain for a variable / global with the callee's name whose class matches the target's `owning_class`, synthesise `&recv` as the `this` arg. Unblocks the entire `std::ranges::*` CPO surface | resolved |
-| [CB-91](#cb-91--destroy_at-on-class-with-overloaded-ctors-fails-lookup) | `struct P { P() {} P(int) {} }; P p; std::destroy_at(&p);` reports `<unknown>:N:N: error: ambiguous member 'P' in 'P' — non-virtual inheritance yields multiple subobjects`. Pseudo-destructor `p->~P()` lookup mis-resolves when the class has overloaded ctors. Blocks `destroy()` / `destroy_n()` / container-teardown paths for nearly every class with `default + value` ctors | high |
-| [CB-92](#cb-92--functional-cast-of-static_castintarg-on-primitive-doesnt-fold) | `int x = int(static_cast<int&&>(7));` yields `x == 0` instead of `7`. Direct `int(7)` works. Same shape inside a pack expansion (`T(static_cast<Args&&>(args)...)` with `T=int`) loses the value. Blocks canonical perfect-forwarding `emplace_back(int)` / `construct_at(int*, int)` / `make_unique<int>(7)` bodies | high |
-| [CB-93](#cb-93--static_castunsignedt-1-doesnt-wrap-to-all-ones) | `static_cast<size_t>(-1)` doesn't fold to `0xFF...FF` (returns small value, likely 0 or -1 widened wrong). Literal `~0ULL` works. `size_t(-1)` functional-cast on alias-of-builtin doesn't fold either (separate functional-cast issue). Blocks canonical `max_size()` / `npos` constants via the `static_cast<size_type>(-1) / sizeof(T)` shape | medium |
+| [CB-91](#cb-91--destroy_at-on-class-with-overloaded-ctors-fails-lookup) | ✅ T2.1 — pseudo-destructor lookup landed. `lower_call_expr`'s member-call branch called `find_method(cls, method_ast.text, …)` with the bare class name `P` (parser stores `~P` as a NameRef whose text is `P` with `is_destructor_name=true`), which matched every same-name ctor entry and reported ambiguity. Fix: when `is_dtor_call`, prepend `~` to the lookup name so the destructor's synthetic `~ClassName` slot matches directly. Regression test: [`tests/unit/tree_interp/cb91_destroy_at_overloaded_ctors.in`](../../tests/unit/tree_interp/cb91_destroy_at_overloaded_ctors.in) | resolved |
+| [CB-92](#cb-92--functional-cast-of-static_castintarg-on-primitive-doesnt-fold) | ✅ T2.2 — functional-cast of `static_cast<int&&>` on primitive landed. Two combined gaps: (a) parser had no rule for `BuiltinType (args)` in expression position so the fold never produced a `CallExpr(BuiltinType, ArgList)`; (b) the existing BuiltinType-cast branch in `lower_call_expr` blindly overrode the inner's type with the cast target, masking the Reference type that downstream VarDecl / Assign / call-arg-binding handlers use to know "deref the Value*  before storing into a non-reference slot." Fix: new `builtin-functional-cast` parser rule + preserve the Reference type when inner is reference-typed (existing deref-on-store paths then fire). Regression test: [`tests/unit/tree_interp/cb92_functional_cast_static_cast.in`](../../tests/unit/tree_interp/cb92_functional_cast_static_cast.in) | resolved |
+| [CB-93](#cb-93--static_castunsignedt-1-doesnt-wrap-to-all-ones) | Partially resolved (T2.4 verify). `static_cast<unsigned long>(-1)` / `static_cast<std::size_t>(-1)` in non-template code DOES wrap to all-ones (the lower_expr CastExpr path emits a `Convert` node that handles the int-to-int signedness change). Residual: in a class template body where `size_type = std::size_t` (decltype(sizeof(0)) alias chain), `static_cast<size_type>(-1)` reduces to `(UnaryOp Neg (IntConst 1))` with no Convert — the alias chain doesn't land on `unsigned long` during template-body lowering. With a DIRECT alias `using size_type = unsigned long;` the canonical form works. Workaround: keep the literal `18446744073709551615ULL` shape in `std/string_view::max_size()` until the decltype-alias case lands | medium |
 | [CB-94](#cb-94--friend-bool-operator--default-without--doesnt-generate-body) | `class C { ... friend bool operator==(const C&, const C&) = default; };` — without a sibling defaulted `<=>`, the defaulted `==` doesn't generate a body. Call sites report "function 'operator==' has no body". When `<=>` is also defaulted (auto-generates `==`), this works. Affects `std::chrono::weekday` (whose only ordering op is `==`), `std::stop_token` (same shape), and any class that has only equality semantics | medium |
 | [CB-95](#cb-95--local-class-struct-x--inside-function-body-fails) | `int main() { struct X { int v; }; X x; x.v = 42; return x.v; }` reports "unsupported statement kind". File-scope class definitions work. Blocks idiomatic test helper classes scoped to one function, local-tag types in algorithm callers | low |
 | [CB-96](#cb-96--forwarding-ref--operands-rejected-as-non-arith) | `template<class T, class U> auto cmp(T&& t, U&& u) { return t <=> u; }` with primitive lvalue args trips "spaceship: non-arith operands". The `T&& <=> U&&` body sees the params as references rather than dereferenced values. Same shape with `T <=> T` (no forwarding) works. Blocks canonical `compare_three_way::operator()` body, and via cascade the canonical default-comparator path of `lexicographical_compare_three_way` | medium |
 | [CB-97](#cb-97--using-talias-from-iterator_traits--t-in-template-body-doesnt-fold) | `template<class It> void f(It first) { using T = typename iterator_traits<It>::value_type; *first = T(); }` reports "call target unresolved" at the `T()` value-init. Same shape with `using T = X;` where X is a concrete builtin type works. Affects all generic uninitialized_* and meta-aware algorithm bodies. Worked around via a `__init(T*)` helper that deduces T from the pointee | medium |
+| [CB-98](#cb-98--namespace-scoped-cpo-invocation-nsfuncargs-not-callable) | CB-90 fixed top-level `inline constexpr fn func{}; func(5);` invocation. The **namespace-scoped** variant `namespace ns { ...; inline constexpr fn func{}; } ns::func(5);` still reports "call target unresolved". `using ns::func; func(5);` also fails. Blocks invoking `std::ranges::*` CPOs (`ranges::distance`, `ranges::next`, `ranges::find`, …) through their qualified name — the canonical std-side spelling | **critical** |
+| [CB-99](#cb-99--auto-deduction-over-function-template-return-loses-type) | `auto x = make<Foo>(7);` for any function template `template<class T> T make(int)` leaves `x` typed `?` (unknown) — the call's instantiated return type doesn't propagate to the var-decl slot. Subsequent member calls on `x` fault with "member-call on non-class type". Explicit-type destinations (`Foo x = make<Foo>(7);`) work. Blocks the canonical `auto in_ms = std::chrono::duration_cast<…>(…)` shape and any `auto = template_call(…)` idiom over the std library's many generic factories | high |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
 
@@ -2908,7 +2910,7 @@ the test surfaces the latent operator-resolution gap.
 
 ### CB-48 deeper-half — trait constexpr fold + multi-step QualifiedName chains
 
-**Status: ✅ landed (partial — full chrono `duration_cast` end-to-end still gated).**
+**Status: ✅ landed (T2.3 follow-on cleared the QN-leaf shadow path; full chrono `duration_cast` end-to-end now blocked only on auto-deduction over function-template returns — tracked as CB-99).**
 
 Two converging fixes in [`src/ir/lower.cpp`](../../src/ir/lower.cpp):
 
@@ -2951,21 +2953,33 @@ Tests pinned:
   exercises `using D = duration<…>; using P = D::period; P::num`
   through the multi-step alias chain.
 
-**Residual gap (chrono tests still skipped):**
+**T2.3 follow-on landed.** Two-line fix in
+[`src/semantics/resolver.cpp`](../../src/semantics/resolver.cpp):
 
-`tests/std/chrono/duration_cast.in` and `zero_min_max.in` still
-fail. The trace points at the substituted `duration_cast` body's
-`Period::num * ToPeriod::den` line: the QN-leaf NameRef `num`
-inside `ratio<1, 1>::num` gets ordinary-resolved to the surrounding
-local var `long long num = ...` declared on the same line (the
-local is in scope when the QN-leaf walk fires, even though the
-local is being declared by the very statement that contains the
-reference). The straightforward "make QN children > 0 defining"
-fix regressed `alias_value_init` and `cstdint` (single-step
-`n::size_type` callee shapes depend on the leaf being
-ordinary-resolved). The proper fix needs leaf-vs-QN resolution
-that suppresses the local-shadow lookup only when the QN-level
-walk has a valid candidate. Filed as the residual half of CB-48.
+1. `is_defining_name_slot` now treats `QualifiedName` children at
+   `idx > 0` as defining (mirrors the existing `MemberAccess` idx==1
+   skip), so the recursive `mark_walk` no longer ordinary-looks-up
+   the QN leaf against the surrounding block. The QN-level walk
+   above pins the leaf when the chain resolves; when the chain is
+   left dependent (a template-param head), the leaf stays unbound
+   until post-substitute `mark_walk` re-fires with the head made
+   concrete.
+2. The QN-leaf pin at line ~580 now fires for any successful QN
+   walk (was previously guarded behind `any_template_id`), so the
+   IR's downstream consumers can read `resolved_decl` off the leaf
+   uniformly.
+
+The earlier-regressed `alias_value_init` / `cstdint` cases stay
+green because the QN-level walk DOES bind the leaf for the non-
+template-arg chains those tests exercise. Regression test:
+[`tests/unit/tree_interp/cb48_followon_qn_leaf_shadow.in`](../../tests/unit/tree_interp/cb48_followon_qn_leaf_shadow.in).
+
+`tests/std/chrono/duration_cast.in` still skipped, but for a
+DIFFERENT reason now: the substituted body works end-to-end with
+explicit-type destinations
+(`std::chrono::milliseconds in_ms = std::chrono::duration_cast<…>(…)`);
+the canonical `auto in_ms = …` shape fails on auto-deduction over
+the function-template return type. Tracked as CB-99.
 
 
 ## CB-49 — `std::span` array-conversion ctor template doesn't deduce
@@ -5648,4 +5662,119 @@ default-construct using the iterator's value type:
 pointee, instead of `typename iterator_traits<It>::value_type T; T()`.
 Once this CB lands, the canonical body can be restored.
 
+## CB-98 — Namespace-scoped CPO invocation `ns::func(args)` not callable
 
+**Severity: CRITICAL.** CB-90 landed the top-level CPO call path
+(`inline constexpr fn func{}; func(args);`), but the canonical std-
+side spelling places CPOs inside the `std::ranges::` (or `std::views::`
+/ `std::execution::` / etc.) namespace, and the qualified
+`std::ranges::distance(b, e)` call still fails.
+
+### Repro
+
+```cpp
+namespace ns {
+    struct fn { constexpr int operator()(int x) const { return x + 1; } };
+    inline constexpr fn func{};
+}
+int main() { return ns::func(5) == 6 ? 0 : 1; }   // ❌ call target unresolved
+```
+
+### What works (top-level form from CB-90)
+
+```cpp
+struct fn { constexpr int operator()(int x) const { return x + 1; } };
+inline constexpr fn func{};
+int main() { return func(5) == 6 ? 0 : 1; }       // ✅ works
+```
+
+### What fails (namespace-scoped variants)
+
+- Qualified: `ns::func(5)`.
+- `using` declaration: `using ns::func; func(5);`.
+
+### Std-side surface
+
+Every C++20 ranges CPO ships under `std::ranges::` namespace:
+
+- `std::ranges::advance`, `distance`, `next`, `prev`, `iter_move`,
+  `iter_swap`
+- `std::ranges::find`, `find_if`, `count`, `for_each`, `transform`,
+  `copy`, `move`, `sort`, `binary_search`, ... — ~80 algorithms
+- `std::views::all`, `single`, `filter`, `transform`, `take`, `drop`,
+  `iota`, `reverse`, ...
+
+All gated on the qualified call path through `std::ranges::` /
+`std::views::`.
+
+### Likely cause
+
+CB-90's fix added a callable-object dispatch for unqualified lookup
+of a variable bound to a class with `operator()`. The qualified-name
+path (`std::ranges::func(args)`) goes through `lower_qualified_name`
+which returns the Declaration of `func` (the variable) but the
+follow-up CallExpr lowering doesn't apply the same callable-object
+synthesis. The variable is treated as a function-like target and the
+lookup for "function named `func`" fails.
+
+### Workaround in std-side tests
+
+None compliant. Tests stay on the free-function forms (`std::next`,
+`std::distance`) and the ranges CPO surface remains stub-and-gated.
+
+
+
+
+## CB-99 — `auto` deduction over function-template return loses type
+
+**Severity: HIGH.** Surfaced when CB-48 follow-on landed and the
+duration-cast body started working end-to-end with explicit-type
+destinations; the canonical `auto in_ms = …` shape exposes a
+distinct gap.
+
+### Repro
+
+```cpp
+template<class T> T make(int v) { return T(v); }
+struct Foo { int x; Foo(int v) : x(v) {} int get() const { return x; } };
+
+int main() {
+    auto f = make<Foo>(42);
+    return f.get() == 42 ? 0 : 1;   // ❌ "member-call on non-class type"
+}
+```
+
+The local `f` ends up declared as `?` (unknown type); subsequent
+member access on `f` then fails because the receiver isn't typed
+as a class. Explicit `Foo f = make<Foo>(42);` works.
+
+### What works
+
+- Explicit-type destinations: `Foo f = make<Foo>(7);`.
+- `auto f = Foo(7);` direct-init (no function-template indirection).
+- `auto f = static_cast<Foo>(...);` — cast lowering stamps the type.
+
+### Impact
+
+Blocks the canonical std-side use of any generic factory:
+
+- `auto x = std::chrono::duration_cast<…>(d);`
+- `auto p = std::make_unique<T>(args…);`
+- `auto v = std::make_shared<T>(args…);`
+- `auto h = std::make_pair(a, b);`
+- `auto r = std::ranges::find(rng, val);`
+
+All work today only when the destination type is spelled out.
+
+### Likely cause
+
+`resolve_auto` (or its function-call return-type analogue) doesn't
+propagate the instantiated function-template's return type back to
+the var-decl slot. The instance's IR Function carries the correct
+`Returns ...` type but the var-decl slot stays `?`.
+
+### Workaround in std-side tests
+
+Use explicit destination types until this lands. Specifically,
+`tests/std/chrono/duration_cast.in` keeps its `.skip` against
+CB-99 until the canonical `auto in_ms = …` shape works.
