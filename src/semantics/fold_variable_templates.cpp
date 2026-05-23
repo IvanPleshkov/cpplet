@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <string_view>
+#include <unordered_set>
 #include <unordered_map>
 #include <utility>
 
@@ -294,6 +295,16 @@ struct TargetMaps {
     // `Name` to the wrapping TemplateDecl. `TemplateId<args>` use sites
     // get rewritten with TARGET-after-substitution.
     std::unordered_map<std::string_view, const Node*> alias_templates;
+    // Subset of `alias_templates` whose primary template was declared
+    // INSIDE a class body (`allocator_traits::rebind_alloc<U>` and
+    // friends). Bare-name inlining of a class-member alias-template
+    // would substitute its body without binding the OUTER class's
+    // template parameters — the result references unbound names
+    // (`typename Alloc::template rebind<U>::other` keeps `Alloc`
+    // dangling) and the rewrite loop keeps re-walking the bogus tree.
+    // The `try_inline_alias_template` path requires a
+    // `Cls<X>::alias<U>` QualifiedName head for these aliases.
+    std::unordered_set<std::string_view> class_member_alias_templates;
     std::unordered_map<std::string_view, const Node*> type_aliases;
     // All class templates by leaf name, regardless of value-alias /
     // type-alias classification. Used by the generic-member fold
@@ -338,7 +349,13 @@ void collect_type_aliases(const Node& n, TargetMaps& out) {
 
 // Second pass — variable templates and value-alias class
 // templates. Relies on `out.type_aliases` already being populated.
-void collect_templates(const Node& n, TargetMaps& out) {
+//
+// `in_class_body` tracks whether the current walk position is inside
+// a class body — used to mark alias-templates declared as class
+// members so `try_inline_alias_template` can refuse bare-name
+// inlining of them.
+void collect_templates(const Node& n, TargetMaps& out,
+                        bool in_class_body = false) {
     if (n.kind == NodeKind::TemplateDecl) {
         if (const Node* vd = var_decl_from_template(n)) {
             std::string_view nm = var_decl_name(*vd);
@@ -357,6 +374,9 @@ void collect_templates(const Node& n, TargetMaps& out) {
                     && out.alias_templates.find(nm)
                         == out.alias_templates.end()) {
                     out.alias_templates[nm] = &n;
+                    if (in_class_body) {
+                        out.class_member_alias_templates.insert(nm);
+                    }
                 }
             }
         } else if (const Node* cd = class_decl_from_template(n)) {
@@ -389,8 +409,10 @@ void collect_templates(const Node& n, TargetMaps& out) {
             }
         }
     }
+    const bool descend_in_class =
+        in_class_body || n.kind == NodeKind::ClassBody;
     for (const auto& c : n.children) {
-        if (c) collect_templates(*c, out);
+        if (c) collect_templates(*c, out, descend_in_class);
     }
 }
 
@@ -1039,6 +1061,31 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
         }
     }
     if (head_decl && head_decl->ast_node && head_decl->ast_node != ad) {
+        return nullptr;
+    }
+    // CLASS-MEMBER alias-templates (`allocator_traits::rebind_alloc<U>`,
+    // `pointer_traits::rebind<U>`) only resolve INSIDE a concrete
+    // outer-class instance — the alias body references the outer
+    // class's template params (`Alloc`, `T`). A bare TemplateId
+    // (`rebind_alloc<int>` with no `AT::` qualifier on the head)
+    // means we have no outer-class binding, so substituting the body
+    // would leave those outer-template names dangling. The dangling
+    // tree then gets re-folded by the surrounding `while (changed)`
+    // loop into yet another bare-named alias-template (the
+    // post-substitution tree mentions `rebind`, `other`, … —
+    // those names match other class-member entries in
+    // `alias_templates` whose own substitutions leave further
+    // names dangling), exploding wall-clock time on `<memory>` /
+    // `<iterator>` translation units that pin neither side of the
+    // chain.
+    const bool is_class_member =
+        maps.class_member_alias_templates.count(nm) > 0;
+    const bool has_outer_template_context =
+        head.kind == NodeKind::QualifiedName
+        && !head.children.empty()
+        && head.children[0]
+        && head.children[0]->kind == NodeKind::TemplateId;
+    if (is_class_member && !has_outer_template_context) {
         return nullptr;
     }
     const Node* target = ad->children[1].get();
