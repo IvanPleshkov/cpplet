@@ -1,0 +1,50 @@
+// `std::map<Key, T>` — sorted key→value container. cpplet's impl
+// is sorted vector of pairs (binary-search find / lower_bound,
+// O(n) insert/erase).
+
+#include <map>
+
+int main() {
+    std::map<int, int> m;
+    if (!m.empty()) return 1;
+
+    // operator[] — insert or access (auto-inserts default-init value)
+    m[3] = 30;
+    m[1] = 10;
+    m[2] = 20;
+    if (m.size() != 3) return 2;
+    if (m[1] != 10) return 3;
+    if (m[2] != 20) return 4;
+    if (m[3] != 30) return 5;
+
+    // operator[] on missing key inserts default
+    int z = m[99];  // default-constructed int = 0
+    if (z != 0) return 6;
+    if (m.size() != 4) return 7;
+
+    // at — bounds-checked
+    if (m.at(1) != 10) return 8;
+    bool threw = false;
+    try { m.at(1234); } catch (...) { threw = true; }
+    if (!threw) return 9;
+
+    // contains / find / count
+    if (!m.contains(2)) return 10;
+    if (m.contains(1234)) return 11;
+    if (m.count(3) != 1) return 12;
+    if (m.count(1234) != 0) return 13;
+
+    std::map<int, int>::iterator it = m.find(2);
+    if (it == m.end()) return 14;
+    // Note: pair<const Key, T> not enforced — cpplet uses pair<Key, T>
+    if (it->first != 2) return 15;
+    if (it->second != 20) return 16;
+
+    // erase by key
+    auto n = m.erase(2);
+    if (n != 1) return 17;
+    if (m.contains(2)) return 18;
+    if (m.size() != 3) return 19;
+
+    return 0;
+}

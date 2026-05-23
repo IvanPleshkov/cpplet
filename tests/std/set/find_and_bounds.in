@@ -1,0 +1,34 @@
+// `std::set` find / lower_bound / upper_bound — O(log n) lookup.
+
+#include <set>
+
+int main() {
+    std::set<int> s{10, 20, 30, 40, 50};
+
+    // find present
+    std::set<int>::iterator it = s.find(30);
+    if (it == s.end()) return 1;
+    if (*it != 30) return 2;
+
+    // find absent
+    it = s.find(99);
+    if (it != s.end()) return 3;
+
+    // lower_bound: first elem >= key
+    it = s.lower_bound(25);
+    if (*it != 30) return 4;
+    it = s.lower_bound(30);  // exact match
+    if (*it != 30) return 5;
+    it = s.lower_bound(0);
+    if (*it != 10) return 6;
+
+    // upper_bound: first elem > key
+    it = s.upper_bound(25);
+    if (*it != 30) return 7;
+    it = s.upper_bound(30);  // skip exact match
+    if (*it != 40) return 8;
+    it = s.upper_bound(60);
+    if (it != s.end()) return 9;
+
+    return 0;
+}

@@ -31,7 +31,14 @@ struct Scope;
 // Single-candidate calls are also annotated so dumps show the link.
 // Slices 6-7 extend the picker with substitution / type matching;
 // slice 5's interface stays the same.
-void resolve_overloads(SymbolTable& st,
+// Returns true if at least one CallExpr / BinaryOp / etc had its
+// `resolved_decl` newly set during this pass, OR a new instance was
+// appended to the registry. The caller (compiler.cpp) chains
+// several (resolve_overloads, resolve_auto_types) pairs to settle
+// auto-deduction chains and can short-circuit the chain once a
+// pass returns false — the fixed-point is reached and subsequent
+// passes would re-walk the AST without producing new bindings.
+bool resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
                        Node& root);

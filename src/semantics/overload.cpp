@@ -3355,6 +3355,8 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     }
 }
 
+thread_local int resolve_overloads_change_count = 0;
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -3381,6 +3383,7 @@ void walk(SymbolTable& st,
     if (node.kind == NodeKind::CallExpr && node.children.size() >= 2) {
         Node& callee = *node.children[0];
         const Node& args = *node.children[1];
+        const Declaration* before = node.resolved_decl;
         if (callee.kind == NodeKind::MemberAccess) {
             resolve_member_call(st, registry, diagnostics, callee, here, args);
             // Mirror the resolution onto the CallExpr so `infer_type`
@@ -3397,16 +3400,21 @@ void walk(SymbolTable& st,
                 node.resolved_decl = callee.resolved_decl;
             }
         }
+        if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     } else if (node.kind == NodeKind::BinaryOp && node.children.size() == 2) {
         std::vector<const Node*> args = {
             node.children[0].get(), node.children[1].get()
         };
+        const Declaration* before = node.resolved_decl;
         resolve_operator(st, registry, diagnostics, node, here, args,
                           op_name_for_punct(node.punct_id));
+        if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     } else if (node.kind == NodeKind::UnaryOp && node.children.size() == 1) {
         std::vector<const Node*> args = {node.children[0].get()};
+        const Declaration* before = node.resolved_decl;
         resolve_operator(st, registry, diagnostics, node, here, args,
                           op_name_for_punct(node.punct_id));
+        if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     } else if (node.kind == NodeKind::PostfixUnaryOp
                 && node.children.size() == 1) {
         // C++ postfix `a++` / `a--` carry a dummy `int` parameter
@@ -3416,14 +3424,18 @@ void walk(SymbolTable& st,
         Node dummy;
         dummy.kind = NodeKind::IntegerLit;
         std::vector<const Node*> args = {node.children[0].get(), &dummy};
+        const Declaration* before = node.resolved_decl;
         resolve_operator(st, registry, diagnostics, node, here, args,
                           op_name_for_punct(node.punct_id));
+        if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     } else if (node.kind == NodeKind::SubscriptExpr
                 && node.children.size() == 2) {
         std::vector<const Node*> args = {
             node.children[0].get(), node.children[1].get()
         };
+        const Declaration* before = node.resolved_decl;
         resolve_operator(st, registry, diagnostics, node, here, args, "operator[]");
+        if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     }
 }
 
@@ -3796,10 +3808,17 @@ bool can_assign_type(const Node& target_type,
                          require_trivial, require_nothrow);
 }
 
-void resolve_overloads(SymbolTable& st,
+// Forward decl to refer to the change counter defined inside the
+// anonymous namespace above. The counter is `thread_local`; reading
+// it before each pass and after walk gives a transition count.
+namespace { extern thread_local int resolve_overloads_change_count; }
+
+bool resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
                        Node& root) {
+    resolve_overloads_change_count = 0;
+    const std::size_t pre_instances = registry.entries().size();
     walk(st, registry, diagnostics, root, &st.root());
     // Also walk every materialised instance's body so calls *inside*
     // template bodies (e.g. `describe(x)` inside an instantiated
@@ -3814,4 +3833,6 @@ void resolve_overloads(SymbolTable& st,
         walk(st, registry, diagnostics, *entry->tree,
               tree_scope ? tree_scope : &st.root());
     }
+    (void)pre_instances;
+    return resolve_overloads_change_count > 0;
 }

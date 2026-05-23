@@ -1,0 +1,53 @@
+// `std::set<Key>` — sorted unique-key container. cpplet's impl is
+// sorted vector (binary search find, O(n) insert/erase). Iteration
+// is always in ascending order.
+
+#include <set>
+
+int main() {
+    std::set<int> s;
+    if (!s.empty()) return 1;
+    if (s.size() != 0) return 2;
+
+    // Insert with duplicates — set keeps only unique
+    s.insert(3);
+    s.insert(1);
+    s.insert(4);
+    s.insert(1);  // duplicate, ignored
+    s.insert(5);
+    s.insert(9);
+    s.insert(2);
+    s.insert(6);
+    if (s.size() != 7) return 3;
+    if (s.empty()) return 4;
+
+    // contains / count
+    if (!s.contains(3)) return 5;
+    if (s.contains(99)) return 6;
+    if (s.count(1) != 1) return 7;
+    if (s.count(99) != 0) return 8;
+
+    // Iteration is sorted ascending
+    int expected[7] = {1, 2, 3, 4, 5, 6, 9};
+    std::set<int>::iterator it = s.begin();
+    for (int i = 0; i < 7; ++i) {
+        if (*it != expected[i]) return 9 + i;
+        ++it;
+    }
+
+    // erase by key
+    auto n = s.erase(3);
+    if (n != 1) return 20;
+    if (s.size() != 6) return 21;
+    if (s.contains(3)) return 22;
+
+    // erase non-existent returns 0
+    auto m = s.erase(99);
+    if (m != 0) return 23;
+
+    // clear
+    s.clear();
+    if (!s.empty()) return 24;
+
+    return 0;
+}

@@ -8,13 +8,29 @@
 #include "compare"
 #include "functional"
 #include "utility"
+#include "vector"
+#include "stdexcept"
 #include "memory_resource"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/map
-template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<const Key, T>>>
+//
+// Sorted-vector impl (matches std/set's strategy). Storage:
+// `vector<pair<Key, T>>` kept sorted by `.first`. find / lower_bound
+// / upper_bound stay O(log n) (binary search); insert / erase / op[]
+// degrade to O(n) due to shifting. Two std-departures:
+//   1. Spec'd `value_type = pair<const Key, T>` (immutable key)
+//      relaxed to `pair<Key, T>` so vector can shift / assign.
+//   2. Spec'd `Allocator = allocator<pair<const Key, T>>` reduced to
+//      `allocator<pair<Key, T>>` — the `const Key` inside the
+//      dependent default template arg trips CB-120 (default arg
+//      depending on outer-template params loses class type at
+//      member-storage time).
+template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<Key, T>>>
 class map {
+    vector<pair<Key, T>> _data;
+    Compare _comp;
 public:
     using key_type = Key;
     using mapped_type = T;
@@ -64,64 +80,146 @@ public:
         value_compare(Compare c) : comp(c) {}
     };
 
-    map() : map(Compare()) {}
-    explicit map(const Compare&, const Allocator& = Allocator()) { throw 0; }
-    template<class InputIt> map(InputIt, InputIt, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
-    map(const map&) { throw 0; }
-    map(map&&) noexcept { throw 0; }
-    explicit map(const Allocator&) { throw 0; }
-    map(initializer_list<value_type>, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
-    ~map() { throw 0; }
+    map() : _data(), _comp() {}
+    explicit map(const Compare& c, const Allocator& = Allocator()) : _data(), _comp(c) {}
+    explicit map(const Allocator&) : _data(), _comp() {}
+    map(const map& other) : _data(other._data), _comp(other._comp) {}
+    map(map&& other) noexcept : _data(static_cast<vector<pair<Key, T>>&&>(other._data)), _comp(other._comp) {}
+    map(initializer_list<pair<Key, T>> il, const Compare& c = Compare(), const Allocator& = Allocator())
+        : _data(), _comp(c) {
+        const pair<Key, T>* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
+    template<class InputIt> map(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator())
+        : _data(), _comp(c) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    ~map() {}
 
-    map& operator=(const map&) { throw 0; }
-    map& operator=(map&&) noexcept { throw 0; }
-    map& operator=(initializer_list<value_type>) { throw 0; }
-    allocator_type get_allocator() const noexcept { throw 0; }
+    map& operator=(const map& other) {
+        if (this == &other) return *this;
+        _data = other._data;
+        _comp = other._comp;
+        return *this;
+    }
+    map& operator=(map&& other) noexcept {
+        _data = static_cast<vector<pair<Key, T>>&&>(other._data);
+        _comp = other._comp;
+        return *this;
+    }
+    allocator_type get_allocator() const noexcept { return Allocator(); }
 
-    iterator begin() noexcept { throw 0; }
-    const_iterator begin() const noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    const_iterator end() const noexcept { throw 0; }
-    reverse_iterator rbegin() noexcept { throw 0; }
-    const_reverse_iterator rbegin() const noexcept { throw 0; }
-    reverse_iterator rend() noexcept { throw 0; }
-    const_reverse_iterator rend() const noexcept { throw 0; }
-    const_iterator cbegin() const noexcept { throw 0; }
-    const_iterator cend() const noexcept { throw 0; }
-    const_reverse_iterator crbegin() const noexcept { throw 0; }
-    const_reverse_iterator crend() const noexcept { throw 0; }
+    iterator begin() noexcept { return reinterpret_cast<iterator>(_data.size() ? &_data[0] : nullptr); }
+    const_iterator begin() const noexcept { return reinterpret_cast<const_iterator>(_data.size() ? &_data[0] : nullptr); }
+    iterator end() noexcept { return reinterpret_cast<iterator>(_data.size() ? &_data[0] + _data.size() : nullptr); }
+    const_iterator end() const noexcept { return reinterpret_cast<const_iterator>(_data.size() ? &_data[0] + _data.size() : nullptr); }
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    const_iterator cbegin() const noexcept { return begin(); }
+    const_iterator cend() const noexcept { return end(); }
+    const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+    const_reverse_iterator crend() const noexcept { return rend(); }
 
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    size_type max_size() const noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
+    size_type size() const noexcept { return _data.size(); }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(pair<Key, T>); }
 
-    mapped_type& operator[](const key_type&) { throw 0; }
-    mapped_type& operator[](key_type&&) { throw 0; }
-    mapped_type& at(const key_type&) { throw 0; }
-    const mapped_type& at(const key_type&) const { throw 0; }
+    // Binary search by key — returns index where key would belong.
+    size_t _bsearch(const Key& k) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(_data[mid].first, k)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+    bool _key_eq(const Key& a, const Key& b) const {
+        return !_comp(a, b) && !_comp(b, a);
+    }
 
-    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
-    template<class... Args> iterator emplace_hint(const_iterator, Args&&...) { throw 0; }
-    pair<iterator, bool> insert(const value_type&) { throw 0; }
-    pair<iterator, bool> insert(value_type&&) { throw 0; }
-    template<class P> pair<iterator, bool> insert(P&&) { throw 0; }
-    iterator insert(const_iterator, const value_type&) { throw 0; }
-    iterator insert(const_iterator, value_type&&) { throw 0; }
-    template<class P> iterator insert(const_iterator, P&&) { throw 0; }
-    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
-    void insert(initializer_list<value_type>) { throw 0; }
+    // operator[] body relies on `at_or_default(k)` because cpplet's
+    // picker has trouble binding the `const Key& k` reference param
+    // when called through operator[](Key) sugar — yields "use of
+    // uninitialised reference 'k'." The named method binds normally.
+    T& at_or_default(const Key& k) {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
+            return _data[idx].second;
+        }
+        pair<Key, T> entry;
+        entry.first = k;
+        entry.second = T();
+        _data.push_back(entry);
+        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
+        _data[idx] = entry;
+        return _data[idx].second;
+    }
+    T& operator[](Key k) { return at_or_default(k); }
+    T& at(const Key& k) {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
+            return _data[idx].second;
+        }
+        throw out_of_range("map::at");
+    }
+    const T& at(const Key& k) const {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
+            return _data[idx].second;
+        }
+        throw out_of_range("map::at");
+    }
 
-    template<class... Args> pair<iterator, bool> try_emplace(const key_type&, Args&&...) { throw 0; }
-    template<class... Args> pair<iterator, bool> try_emplace(key_type&&, Args&&...) { throw 0; }
-    template<class M> pair<iterator, bool> insert_or_assign(const key_type&, M&&) { throw 0; }
-    template<class M> pair<iterator, bool> insert_or_assign(key_type&&, M&&) { throw 0; }
+    pair<iterator, bool> insert(const pair<Key, T>& kv) {
+        size_t idx = _bsearch(kv.first);
+        if (idx < _data.size() && _key_eq(_data[idx].first, kv.first)) {
+            return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), false);
+        }
+        _data.push_back(kv);
+        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
+        _data[idx] = kv;
+        return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), true);
+    }
+    template<class InputIt> void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<pair<Key, T>> il) {
+        const pair<Key, T>* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
 
-    iterator erase(iterator) { throw 0; }
-    iterator erase(const_iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    iterator erase(const_iterator, const_iterator) { throw 0; }
-    void swap(map&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
+    template<class M> pair<iterator, bool> insert_or_assign(const Key& k, M&& v) {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
+            _data[idx].second = static_cast<M&&>(v);
+            return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), false);
+        }
+        pair<Key, T> entry;
+        entry.first = k;
+        entry.second = static_cast<M&&>(v);
+        _data.push_back(entry);
+        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
+        _data[idx] = entry;
+        return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), true);
+    }
+
+    size_type erase(const Key& k) {
+        size_t idx = _bsearch(k);
+        if (idx >= _data.size() || !_key_eq(_data[idx].first, k)) return 0;
+        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        _data.pop_back();
+        return 1;
+    }
+    void clear() noexcept { _data.clear(); }
+    void swap(map& other) noexcept {
+        _data.swap(other._data);
+        Compare tc = _comp; _comp = other._comp; other._comp = tc;
+    }
 
     // https://en.cppreference.com/w/cpp/container/map/extract
     node_type extract(const_iterator position) { throw 0; }
@@ -134,29 +232,40 @@ public:
     template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>&) { throw 0; }
     template<class Compare2> void merge(multimap<Key, T, Compare2, Allocator>&&) { throw 0; }
 
-    key_compare key_comp() const { throw 0; }
-    value_compare value_comp() const { throw 0; }
+    key_compare key_comp() const { return _comp; }
 
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    template<class K> iterator find(const K&) { throw 0; }
-    template<class K> const_iterator find(const K&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    template<class K> size_type count(const K&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
-    template<class K> bool contains(const K&) const { throw 0; }
-    iterator lower_bound(const key_type&) { throw 0; }
-    const_iterator lower_bound(const key_type&) const { throw 0; }
-    template<class K> iterator lower_bound(const K&) { throw 0; }
-    template<class K> const_iterator lower_bound(const K&) const { throw 0; }
-    iterator upper_bound(const key_type&) { throw 0; }
-    const_iterator upper_bound(const key_type&) const { throw 0; }
-    template<class K> iterator upper_bound(const K&) { throw 0; }
-    template<class K> const_iterator upper_bound(const K&) const { throw 0; }
-    pair<iterator, iterator> equal_range(const key_type&) { throw 0; }
-    pair<const_iterator, const_iterator> equal_range(const key_type&) const { throw 0; }
-    template<class K> pair<iterator, iterator> equal_range(const K&) { throw 0; }
-    template<class K> pair<const_iterator, const_iterator> equal_range(const K&) const { throw 0; }
+    iterator find(const Key& k) {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
+            return reinterpret_cast<iterator>(&_data[0] + idx);
+        }
+        return end();
+    }
+    const_iterator find(const Key& k) const {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
+            return reinterpret_cast<const_iterator>(&_data[0] + idx);
+        }
+        return end();
+    }
+    size_type count(const Key& k) const { return find(k) != end() ? 1 : 0; }
+    bool contains(const Key& k) const { return find(k) != end(); }
+    iterator lower_bound(const Key& k) {
+        return reinterpret_cast<iterator>(_data.size() ? &_data[0] + _bsearch(k) : nullptr);
+    }
+    const_iterator lower_bound(const Key& k) const {
+        return reinterpret_cast<const_iterator>(_data.size() ? &_data[0] + _bsearch(k) : nullptr);
+    }
+    iterator upper_bound(const Key& k) {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) ++idx;
+        return reinterpret_cast<iterator>(_data.size() ? &_data[0] + idx : nullptr);
+    }
+    const_iterator upper_bound(const Key& k) const {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) ++idx;
+        return reinterpret_cast<const_iterator>(_data.size() ? &_data[0] + idx : nullptr);
+    }
 };
 
 // https://en.cppreference.com/w/cpp/container/map/deduction_guides

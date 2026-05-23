@@ -696,27 +696,32 @@ int Compiler::dump_resolved_ast() {
     // TemplateIds raw. Tests that need full instantiation use
     // --dump-instantiations.
     resolve_auto_types_with_instances(st, *root, registry);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    // Init-capture fields in hoisted closure classes can't resolve
-    // outer locals through their own scope chain. After the first
-    // overload-resolve pass has pinned the LambdaExpr's CaptureList
-    // init NameRefs in the original site, mirror those pins onto
-    // the closure-field's deep-copied init slot so the next
-    // `resolve_auto` can infer the field's type properly (covers
-    // `[v = std::move(obj)]` with class-typed `obj`).
-    sync_closure_init_resolutions(st, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    // Auto-chain settling: each extra (resolve_overloads,
-    // resolve_auto_types) pair lets one more `auto = obj.method()`
-    // hop along the chain. Two extra cycles cover the common
-    // range-based-for shape:
-    //   1.  auto __range = expr;                    // cycle 1
-    //   2.  auto __it    = __range.begin();          // cycle 2
-    //   3.  operator!= dispatch on __it / __end      // cycle 3
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
+    if (resolve_overloads(st, registry, diagnostics_, *root)) {
+        // Init-capture fields in hoisted closure classes can't resolve
+        // outer locals through their own scope chain. After the first
+        // overload-resolve pass has pinned the LambdaExpr's CaptureList
+        // init NameRefs in the original site, mirror those pins onto
+        // the closure-field's deep-copied init slot so the next
+        // `resolve_auto` can infer the field's type properly (covers
+        // `[v = std::move(obj)]` with class-typed `obj`).
+        sync_closure_init_resolutions(st, *root);
+        resolve_auto_types_with_instances(st, *root, registry);
+        // Auto-chain settling: each extra (resolve_overloads,
+        // resolve_auto_types) pair lets one more `auto = obj.method()`
+        // hop along the chain. Two extra cycles cover the common
+        // range-based-for shape:
+        //   1.  auto __range = expr;                    // cycle 1
+        //   2.  auto __it    = __range.begin();          // cycle 2
+        //   3.  operator!= dispatch on __it / __end      // cycle 3
+        // Short-circuit each step when the picker reports the chain
+        // has settled.
+        if (resolve_overloads(st, registry, diagnostics_, *root)) {
+            resolve_auto_types_with_instances(st, *root, registry);
+            if (resolve_overloads(st, registry, diagnostics_, *root)) {
+                resolve_auto_types_with_instances(st, *root, registry);
+            }
+        }
+    }
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
     resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
@@ -809,20 +814,20 @@ int Compiler::dump_instantiations() {
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
     resolve_auto_types_with_instances(st, *root, registry);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    sync_closure_init_resolutions(st, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    // Auto-chain settling: each extra (resolve_overloads,
-    // resolve_auto_types) pair lets one more `auto = obj.method()`
-    // hop along the chain. Two extra cycles cover the common
-    // range-based-for shape:
-    //   1.  auto __range = expr;                    // cycle 1
-    //   2.  auto __it    = __range.begin();          // cycle 2
-    //   3.  operator!= dispatch on __it / __end      // cycle 3
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
+    if (resolve_overloads(st, registry, diagnostics_, *root)) {
+        sync_closure_init_resolutions(st, *root);
+        resolve_auto_types_with_instances(st, *root, registry);
+        // Auto-chain settling: each extra (resolve_overloads,
+        // resolve_auto_types) pair lets one more `auto = obj.method()`
+        // hop along the chain. Short-circuit each step when the
+        // picker reports the chain has settled.
+        if (resolve_overloads(st, registry, diagnostics_, *root)) {
+            resolve_auto_types_with_instances(st, *root, registry);
+            if (resolve_overloads(st, registry, diagnostics_, *root)) {
+                resolve_auto_types_with_instances(st, *root, registry);
+            }
+        }
+    }
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
     resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
@@ -919,20 +924,18 @@ int Compiler::dump_instance_symbols() {
     instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
     semantics::evaluate_if_constexpr(*root);
     resolve_auto_types_with_instances(st, *root, registry);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    sync_closure_init_resolutions(st, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    // Auto-chain settling: each extra (resolve_overloads,
-    // resolve_auto_types) pair lets one more `auto = obj.method()`
-    // hop along the chain. Two extra cycles cover the common
-    // range-based-for shape:
-    //   1.  auto __range = expr;                    // cycle 1
-    //   2.  auto __it    = __range.begin();          // cycle 2
-    //   3.  operator!= dispatch on __it / __end      // cycle 3
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
+    if (resolve_overloads(st, registry, diagnostics_, *root)) {
+        sync_closure_init_resolutions(st, *root);
+        resolve_auto_types_with_instances(st, *root, registry);
+        // Short-circuit each step when the picker reports the chain
+        // has settled.
+        if (resolve_overloads(st, registry, diagnostics_, *root)) {
+            resolve_auto_types_with_instances(st, *root, registry);
+            if (resolve_overloads(st, registry, diagnostics_, *root)) {
+                resolve_auto_types_with_instances(st, *root, registry);
+            }
+        }
+    }
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
     resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
@@ -1058,12 +1061,32 @@ int Compiler::dump_tree_ir() {
     });
     t("evaluate_if_constexpr", [&] { semantics::evaluate_if_constexpr(*root); });
     t("resolve_auto_types#1", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-    t("resolve_overloads", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-    t("resolve_auto_types#2", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-    t("resolve_overloads#chain", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-    t("resolve_auto_types#chain", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-    t("resolve_overloads#chain2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-    t("resolve_auto_types#chain2", [&] { resolve_auto_types_with_instances(st, *root, registry); });
+    // resolve_overloads + resolve_auto chain: each (overloads, auto)
+    // pair makes one hop along the auto-deduction chain (e.g. `auto
+    // x = foo();` deduces x via foo's return type, but foo() itself
+    // may have been an overload that needed deduction). The picker
+    // signals "this pass made progress" via its bool return; once
+    // a pass produces no new resolutions and no new instances, the
+    // chain is settled — skipping the remaining iterations cuts
+    // hundreds of ms off heavy std-header translation units that
+    // typically settle after 1 pass.
+    bool ro_progress = true;
+    {
+        const char* labels[3] = {
+            "resolve_overloads", "resolve_overloads#chain",
+            "resolve_overloads#chain2"};
+        const char* auto_labels[3] = {
+            "resolve_auto_types#2", "resolve_auto_types#chain",
+            "resolve_auto_types#chain2"};
+        for (int i = 0; i < 3; ++i) {
+            t(labels[i], [&] {
+                ro_progress = resolve_overloads(st, registry,
+                                                  diagnostics_, *root);
+            });
+            t(auto_labels[i], [&] { resolve_auto_types_with_instances(st, *root, registry); });
+            if (!ro_progress) break;
+        }
+    }
     // Second eager instantiation pass — see execute() for rationale.
     // The C3 picker's on-demand path may have produced function
     // instances whose substituted bodies mention non-dependent class
@@ -1227,20 +1250,18 @@ int Compiler::execute() {
                                 &registry, &diagnostics_);
     semantics::evaluate_if_constexpr(*root);
     resolve_auto_types_with_instances(st, *root, registry);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    sync_closure_init_resolutions(st, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    // Auto-chain settling: each extra (resolve_overloads,
-    // resolve_auto_types) pair lets one more `auto = obj.method()`
-    // hop along the chain. Two extra cycles cover the common
-    // range-based-for shape:
-    //   1.  auto __range = expr;                    // cycle 1
-    //   2.  auto __it    = __range.begin();          // cycle 2
-    //   3.  operator!= dispatch on __it / __end      // cycle 3
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
+    if (resolve_overloads(st, registry, diagnostics_, *root)) {
+        sync_closure_init_resolutions(st, *root);
+        resolve_auto_types_with_instances(st, *root, registry);
+        // Short-circuit each step when the picker reports the chain
+        // has settled.
+        if (resolve_overloads(st, registry, diagnostics_, *root)) {
+            resolve_auto_types_with_instances(st, *root, registry);
+            if (resolve_overloads(st, registry, diagnostics_, *root)) {
+                resolve_auto_types_with_instances(st, *root, registry);
+            }
+        }
+    }
     // Second eager instantiation pass — the C3 picker's on-demand
     // path created function instances (`wrap<int>`) whose substituted
     // bodies may still mention non-dependent class templates

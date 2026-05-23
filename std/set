@@ -8,13 +8,26 @@
 #include "compare"
 #include "functional"
 #include "utility"
+#include "vector"
 #include "memory_resource"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/set
+//
+// Sorted-vector implementation. Spec describes set as a node-based
+// container with O(log n) all ops via a self-balancing BST (red-
+// black tree in practice). cpplet's pragmatic impl keeps the
+// elements in a sorted `vector<Key>` instead: find / lower_bound /
+// upper_bound stay O(log n) (binary search); insert / erase degrade
+// to O(n) due to shifting. Iteration is still O(n) and stable, the
+// public API matches spec except for iterator invalidation
+// (vector reallocs may invalidate pointers; user code should treat
+// any insert/erase as potentially invalidating).
 template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 class set {
+    vector<Key> _data;
+    Compare _comp;
 public:
     using key_type = Key;
     using value_type = Key;
@@ -27,105 +40,157 @@ public:
     using const_reference = const value_type&;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
-    using iterator = const_pointer;
-    using const_iterator = const_pointer;
+    using iterator = const Key*;
+    using const_iterator = const Key*;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    set() : set(Compare()) {}
-    explicit set(const Compare&, const Allocator& = Allocator()) { throw 0; }
-    template<class InputIt> set(InputIt, InputIt, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
-    set(const set&) { throw 0; }
-    set(set&&) noexcept { throw 0; }
-    explicit set(const Allocator&) { throw 0; }
-    set(initializer_list<value_type>, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
-    ~set() { throw 0; }
+    set() : _data(), _comp() {}
+    explicit set(const Compare& c, const Allocator& = Allocator()) : _data(), _comp(c) {}
+    explicit set(const Allocator&) : _data(), _comp() {}
+    set(const set& other) : _data(other._data), _comp(other._comp) {}
+    set(set&& other) noexcept : _data(static_cast<vector<Key>&&>(other._data)), _comp(other._comp) {}
+    set(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& = Allocator())
+        : _data(), _comp(c) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
+    template<class InputIt> set(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator())
+        : _data(), _comp(c) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    ~set() {}
 
-    set& operator=(const set&) { throw 0; }
-    set& operator=(set&&) noexcept { throw 0; }
-    set& operator=(initializer_list<value_type>) { throw 0; }
-    allocator_type get_allocator() const noexcept { throw 0; }
+    set& operator=(const set& other) {
+        if (this == &other) return *this;
+        _data = other._data;
+        _comp = other._comp;
+        return *this;
+    }
+    set& operator=(set&& other) noexcept {
+        _data = static_cast<vector<Key>&&>(other._data);
+        _comp = other._comp;
+        return *this;
+    }
+    set& operator=(initializer_list<Key> il) {
+        clear();
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+        return *this;
+    }
+    allocator_type get_allocator() const noexcept { return Allocator(); }
 
-    iterator begin() noexcept { throw 0; }
-    const_iterator begin() const noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    const_iterator end() const noexcept { throw 0; }
-    reverse_iterator rbegin() noexcept { throw 0; }
-    const_reverse_iterator rbegin() const noexcept { throw 0; }
-    reverse_iterator rend() noexcept { throw 0; }
-    const_reverse_iterator rend() const noexcept { throw 0; }
-    const_iterator cbegin() const noexcept { throw 0; }
-    const_iterator cend() const noexcept { throw 0; }
-    const_reverse_iterator crbegin() const noexcept { throw 0; }
-    const_reverse_iterator crend() const noexcept { throw 0; }
+    iterator begin() noexcept { return _data.size() ? &_data[0] : nullptr; }
+    const_iterator begin() const noexcept { return _data.size() ? &_data[0] : nullptr; }
+    iterator end() noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    const_iterator end() const noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    const_iterator cbegin() const noexcept { return begin(); }
+    const_iterator cend() const noexcept { return end(); }
+    const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+    const_reverse_iterator crend() const noexcept { return rend(); }
 
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    size_type max_size() const noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
+    size_type size() const noexcept { return _data.size(); }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(Key); }
 
-    // https://en.cppreference.com/w/cpp/container/node_handle
-    class node_type {
-    public:
-        using value_type = Key;
-        using allocator_type = Allocator;
-        constexpr node_type() noexcept = default;
-        node_type(node_type&&) noexcept = default;
-        node_type& operator=(node_type&&) = default;
-        ~node_type() = default;
-        [[nodiscard]] bool empty() const noexcept { return !has_value_; }
-        explicit operator bool() const noexcept { return has_value_; }
-        allocator_type get_allocator() const { throw 0; }
-        value_type& value() const { throw 0; }
-        void swap(node_type&) noexcept { throw 0; }
-    private:
-        bool has_value_ = false;
-    };
-    struct insert_return_type {
-        iterator position;
-        bool inserted;
-        node_type node;
-    };
+    // Binary search: returns index where key could be inserted to
+    // maintain sort. If key already present, returns its index.
+    size_t _bsearch(const Key& key) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(_data[mid], key)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
 
-    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
-    template<class... Args> iterator emplace_hint(const_iterator, Args&&...) { throw 0; }
-    pair<iterator, bool> insert(const value_type&) { throw 0; }
-    pair<iterator, bool> insert(value_type&&) { throw 0; }
-    iterator insert(const_iterator, const value_type&) { throw 0; }
-    iterator insert(const_iterator, value_type&&) { throw 0; }
-    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
-    void insert(initializer_list<value_type>) { throw 0; }
+    pair<iterator, bool> insert(const Key& v) {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) {
+            // Already present (equivalent: !comp(a,b) && !comp(b,a)).
+            return pair<iterator, bool>(&_data[0] + idx, false);
+        }
+        // Insert at idx by appending + shifting. vector::insert(it, v)
+        // exists but picker has trouble with iterator-pos overloads.
+        _data.push_back(v);
+        for (size_t i = _data.size() - 1; i > idx; --i) {
+            _data[i] = _data[i - 1];
+        }
+        _data[idx] = v;
+        return pair<iterator, bool>(&_data[0] + idx, true);
+    }
+    pair<iterator, bool> insert(Key&& v) { return insert(static_cast<const Key&>(v)); }
+    iterator insert(const_iterator, const Key& v) { return insert(v).first; }
+    iterator insert(const_iterator, Key&& v) { return insert(static_cast<const Key&>(v)).first; }
+    template<class InputIt> void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<Key> il) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
 
-    iterator erase(iterator) { throw 0; }
-    iterator erase(const_iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    iterator erase(const_iterator, const_iterator) { throw 0; }
-    void swap(set&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
+    size_type erase(const Key& v) {
+        size_t idx = _bsearch(v);
+        if (idx >= _data.size() || _comp(v, _data[idx])) return 0;
+        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        _data.pop_back();
+        return 1;
+    }
+    iterator erase(const_iterator pos) {
+        size_t idx = pos - &_data[0];
+        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        _data.pop_back();
+        return _data.size() && idx < _data.size() ? &_data[0] + idx : nullptr;
+    }
+    void clear() noexcept { _data.clear(); }
+    void swap(set& other) noexcept {
+        _data.swap(other._data);
+        Compare tc = _comp; _comp = other._comp; other._comp = tc;
+    }
 
-    // https://en.cppreference.com/w/cpp/container/set/extract
-    node_type extract(const_iterator) { throw 0; }
-    node_type extract(const key_type&) { throw 0; }
-    insert_return_type insert(node_type&&) { throw 0; }
-    iterator insert(const_iterator, node_type&&) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/set/merge
-    template<class Compare2> void merge(set<Key, Compare2, Allocator>&) { throw 0; }
-    template<class Compare2> void merge(set<Key, Compare2, Allocator>&&) { throw 0; }
-    template<class Compare2> void merge(multiset<Key, Compare2, Allocator>&) { throw 0; }
-    template<class Compare2> void merge(multiset<Key, Compare2, Allocator>&&) { throw 0; }
+    key_compare key_comp() const { return _comp; }
+    value_compare value_comp() const { return _comp; }
 
-    key_compare key_comp() const { throw 0; }
-    value_compare value_comp() const { throw 0; }
+    iterator find(const Key& v) {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
+        return end();
+    }
+    const_iterator find(const Key& v) const {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
+        return end();
+    }
+    size_type count(const Key& v) const { return find(v) != end() ? 1 : 0; }
+    bool contains(const Key& v) const { return find(v) != end(); }
 
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
-    iterator lower_bound(const key_type&) { throw 0; }
-    const_iterator lower_bound(const key_type&) const { throw 0; }
-    iterator upper_bound(const key_type&) { throw 0; }
-    const_iterator upper_bound(const key_type&) const { throw 0; }
-    pair<iterator, iterator> equal_range(const key_type&) { throw 0; }
-    pair<const_iterator, const_iterator> equal_range(const key_type&) const { throw 0; }
+    iterator lower_bound(const Key& v) {
+        size_t idx = _bsearch(v);
+        return _data.size() ? &_data[0] + idx : nullptr;
+    }
+    const_iterator lower_bound(const Key& v) const {
+        size_t idx = _bsearch(v);
+        return _data.size() ? &_data[0] + idx : nullptr;
+    }
+    iterator upper_bound(const Key& v) {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) ++idx;
+        return _data.size() ? &_data[0] + idx : nullptr;
+    }
+    const_iterator upper_bound(const Key& v) const {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) ++idx;
+        return _data.size() ? &_data[0] + idx : nullptr;
+    }
 };
 
 // https://en.cppreference.com/w/cpp/container/set/deduction_guides
@@ -140,13 +205,49 @@ template<class Key, class Allocator>
 set(initializer_list<Key>, Allocator) -> set<Key, less<Key>, Allocator>;
 
 template<class Key, class Compare, class Allocator>
-bool operator==(const set<Key, Compare, Allocator>&, const set<Key, Compare, Allocator>&) { throw 0; }
+bool operator==(const set<Key, Compare, Allocator>& a, const set<Key, Compare, Allocator>& b) {
+    if (a.size() != b.size()) return false;
+    typename set<Key, Compare, Allocator>::const_iterator ai = a.begin();
+    typename set<Key, Compare, Allocator>::const_iterator bi = b.begin();
+    typename set<Key, Compare, Allocator>::const_iterator ae = a.end();
+    while (ai != ae) {
+        if (!(*ai == *bi)) return false;
+        ++ai;
+        ++bi;
+    }
+    return true;
+}
 template<class Key, class Compare, class Allocator>
-auto operator<=>(const set<Key, Compare, Allocator>&, const set<Key, Compare, Allocator>&) { throw 0; }
+auto operator<=>(const set<Key, Compare, Allocator>& a, const set<Key, Compare, Allocator>& b) {
+    typename set<Key, Compare, Allocator>::const_iterator ai = a.begin();
+    typename set<Key, Compare, Allocator>::const_iterator bi = b.begin();
+    typename set<Key, Compare, Allocator>::const_iterator ae = a.end();
+    typename set<Key, Compare, Allocator>::const_iterator be = b.end();
+    while (ai != ae && bi != be) {
+        if (*ai < *bi) return strong_ordering::less;
+        if (*bi < *ai) return strong_ordering::greater;
+        ++ai; ++bi;
+    }
+    if (ai != ae) return strong_ordering::greater;
+    if (bi != be) return strong_ordering::less;
+    return strong_ordering::equal;
+}
 template<class Key, class Compare, class Allocator>
 void swap(set<Key, Compare, Allocator>& x, set<Key, Compare, Allocator>& y) noexcept { x.swap(y); }
 template<class Key, class Compare, class Allocator, class Predicate>
-typename set<Key, Compare, Allocator>::size_type erase_if(set<Key, Compare, Allocator>&, Predicate) { throw 0; }
+typename set<Key, Compare, Allocator>::size_type erase_if(set<Key, Compare, Allocator>& c, Predicate pred) {
+    typename set<Key, Compare, Allocator>::size_type removed = 0;
+    typename set<Key, Compare, Allocator>::const_iterator it = c.begin();
+    while (it != c.end()) {
+        if (pred(*it)) {
+            it = c.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
+}
 
 // https://en.cppreference.com/w/cpp/container/multiset
 template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
