@@ -19,128 +19,174 @@
 #define __STDBIT_W_ULL 64
 
 // --- leading_zeros: count of high-order zero bits. All-zero input
-// returns the type width.
+// returns the type width. O(log W) binary-search reduces tree-interp
+// runtime vs. per-bit loops.
 
 inline unsigned int stdc_leading_zeros_uc(unsigned char v) {
+    if (v == 0) return __STDBIT_W_UC;
     unsigned int n = 0;
-    for (int i = __STDBIT_W_UC - 1; i >= 0; --i) {
-        if (v & ((unsigned char)1 << i)) break;
-        ++n;
-    }
+    if (!(v & 0xF0)) { n += 4; v <<= 4; }
+    if (!(v & 0xC0)) { n += 2; v <<= 2; }
+    if (!(v & 0x80)) { n += 1; }
     return n;
 }
 inline unsigned int stdc_leading_zeros_us(unsigned short v) {
+    if (v == 0) return __STDBIT_W_US;
     unsigned int n = 0;
-    for (int i = __STDBIT_W_US - 1; i >= 0; --i) {
-        if (v & ((unsigned short)1 << i)) break;
-        ++n;
-    }
+    if (!(v & 0xFF00)) { n += 8; v <<= 8; }
+    if (!(v & 0xF000)) { n += 4; v <<= 4; }
+    if (!(v & 0xC000)) { n += 2; v <<= 2; }
+    if (!(v & 0x8000)) { n += 1; }
     return n;
 }
 inline unsigned int stdc_leading_zeros_ui(unsigned int v) {
+    if (v == 0) return __STDBIT_W_UI;
     unsigned int n = 0;
-    for (int i = __STDBIT_W_UI - 1; i >= 0; --i) {
-        if (v & ((unsigned int)1 << i)) break;
-        ++n;
-    }
+    if (!(v & 0xFFFF0000u)) { n += 16; v <<= 16; }
+    if (!(v & 0xFF000000u)) { n += 8;  v <<= 8; }
+    if (!(v & 0xF0000000u)) { n += 4;  v <<= 4; }
+    if (!(v & 0xC0000000u)) { n += 2;  v <<= 2; }
+    if (!(v & 0x80000000u)) { n += 1; }
     return n;
 }
 inline unsigned int stdc_leading_zeros_ul(unsigned long v) {
+    if (v == 0) return __STDBIT_W_UL;
     unsigned int n = 0;
-    for (int i = __STDBIT_W_UL - 1; i >= 0; --i) {
-        if (v & ((unsigned long)1 << i)) break;
-        ++n;
-    }
+    if (!(v & 0xFFFFFFFF00000000ul)) { n += 32; v <<= 32; }
+    if (!(v & 0xFFFF000000000000ul)) { n += 16; v <<= 16; }
+    if (!(v & 0xFF00000000000000ul)) { n += 8;  v <<= 8; }
+    if (!(v & 0xF000000000000000ul)) { n += 4;  v <<= 4; }
+    if (!(v & 0xC000000000000000ul)) { n += 2;  v <<= 2; }
+    if (!(v & 0x8000000000000000ul)) { n += 1; }
     return n;
 }
 inline unsigned int stdc_leading_zeros_ull(unsigned long long v) {
+    if (v == 0) return __STDBIT_W_ULL;
     unsigned int n = 0;
-    for (int i = __STDBIT_W_ULL - 1; i >= 0; --i) {
-        if (v & ((unsigned long long)1 << i)) break;
-        ++n;
-    }
+    if (!(v & 0xFFFFFFFF00000000ull)) { n += 32; v <<= 32; }
+    if (!(v & 0xFFFF000000000000ull)) { n += 16; v <<= 16; }
+    if (!(v & 0xFF00000000000000ull)) { n += 8;  v <<= 8; }
+    if (!(v & 0xF000000000000000ull)) { n += 4;  v <<= 4; }
+    if (!(v & 0xC000000000000000ull)) { n += 2;  v <<= 2; }
+    if (!(v & 0x8000000000000000ull)) { n += 1; }
     return n;
 }
 #define stdc_leading_zeros(x) stdc_leading_zeros_ui(x)
 
-// --- leading_ones: high-order one bits.
+// --- leading_ones: high-order one bits. `~v` in cpplet leaks
+// high-bit garbage past the type's width for all-ones inputs, so
+// mask back down to the declared width.
 
-inline unsigned int stdc_leading_ones_uc(unsigned char v)        { return stdc_leading_zeros_uc((unsigned char)~v); }
-inline unsigned int stdc_leading_ones_us(unsigned short v)       { return stdc_leading_zeros_us((unsigned short)~v); }
-inline unsigned int stdc_leading_ones_ui(unsigned int v)         { return stdc_leading_zeros_ui(~v); }
-inline unsigned int stdc_leading_ones_ul(unsigned long v)        { return stdc_leading_zeros_ul(~v); }
-inline unsigned int stdc_leading_ones_ull(unsigned long long v)  { return stdc_leading_zeros_ull(~v); }
+inline unsigned int stdc_leading_ones_uc(unsigned char v)        { return stdc_leading_zeros_uc((unsigned char)(~(unsigned int)v & 0xFFu)); }
+inline unsigned int stdc_leading_ones_us(unsigned short v)       { return stdc_leading_zeros_us((unsigned short)(~(unsigned int)v & 0xFFFFu)); }
+inline unsigned int stdc_leading_ones_ui(unsigned int v)         { return stdc_leading_zeros_ui((~v) & 0xFFFFFFFFu); }
+inline unsigned int stdc_leading_ones_ul(unsigned long v)        { return stdc_leading_zeros_ul((~v) & 0xFFFFFFFFFFFFFFFFul); }
+inline unsigned int stdc_leading_ones_ull(unsigned long long v)  { return stdc_leading_zeros_ull((~v) & 0xFFFFFFFFFFFFFFFFull); }
 #define stdc_leading_ones(x) stdc_leading_ones_ui(x)
 
-// --- trailing_zeros: low-order zero bits.
+// --- trailing_zeros: low-order zero bits. O(log W) binary search.
 
 inline unsigned int stdc_trailing_zeros_uc(unsigned char v) {
     if (v == 0) return __STDBIT_W_UC;
     unsigned int n = 0;
-    while (!(v & (unsigned char)1)) { v >>= 1; ++n; }
+    if (!(v & 0x0F)) { n += 4; v >>= 4; }
+    if (!(v & 0x03)) { n += 2; v >>= 2; }
+    if (!(v & 0x01)) { n += 1; }
     return n;
 }
 inline unsigned int stdc_trailing_zeros_us(unsigned short v) {
     if (v == 0) return __STDBIT_W_US;
     unsigned int n = 0;
-    while (!(v & (unsigned short)1)) { v >>= 1; ++n; }
+    if (!(v & 0x00FF)) { n += 8; v >>= 8; }
+    if (!(v & 0x000F)) { n += 4; v >>= 4; }
+    if (!(v & 0x0003)) { n += 2; v >>= 2; }
+    if (!(v & 0x0001)) { n += 1; }
     return n;
 }
 inline unsigned int stdc_trailing_zeros_ui(unsigned int v) {
     if (v == 0) return __STDBIT_W_UI;
     unsigned int n = 0;
-    while (!(v & 1u)) { v >>= 1; ++n; }
+    if (!(v & 0x0000FFFFu)) { n += 16; v >>= 16; }
+    if (!(v & 0x000000FFu)) { n += 8;  v >>= 8; }
+    if (!(v & 0x0000000Fu)) { n += 4;  v >>= 4; }
+    if (!(v & 0x00000003u)) { n += 2;  v >>= 2; }
+    if (!(v & 0x00000001u)) { n += 1; }
     return n;
 }
 inline unsigned int stdc_trailing_zeros_ul(unsigned long v) {
     if (v == 0) return __STDBIT_W_UL;
     unsigned int n = 0;
-    while (!(v & 1ul)) { v >>= 1; ++n; }
+    if (!(v & 0x00000000FFFFFFFFul)) { n += 32; v >>= 32; }
+    if (!(v & 0x000000000000FFFFul)) { n += 16; v >>= 16; }
+    if (!(v & 0x00000000000000FFul)) { n += 8;  v >>= 8; }
+    if (!(v & 0x000000000000000Ful)) { n += 4;  v >>= 4; }
+    if (!(v & 0x0000000000000003ul)) { n += 2;  v >>= 2; }
+    if (!(v & 0x0000000000000001ul)) { n += 1; }
     return n;
 }
 inline unsigned int stdc_trailing_zeros_ull(unsigned long long v) {
     if (v == 0) return __STDBIT_W_ULL;
     unsigned int n = 0;
-    while (!(v & 1ull)) { v >>= 1; ++n; }
+    if (!(v & 0x00000000FFFFFFFFull)) { n += 32; v >>= 32; }
+    if (!(v & 0x000000000000FFFFull)) { n += 16; v >>= 16; }
+    if (!(v & 0x00000000000000FFull)) { n += 8;  v >>= 8; }
+    if (!(v & 0x000000000000000Full)) { n += 4;  v >>= 4; }
+    if (!(v & 0x0000000000000003ull)) { n += 2;  v >>= 2; }
+    if (!(v & 0x0000000000000001ull)) { n += 1; }
     return n;
 }
 #define stdc_trailing_zeros(x) stdc_trailing_zeros_ui(x)
 
-// --- trailing_ones.
+// --- trailing_ones. Same `~v` masking workaround as leading_ones.
 
-inline unsigned int stdc_trailing_ones_uc(unsigned char v)       { return stdc_trailing_zeros_uc((unsigned char)~v); }
-inline unsigned int stdc_trailing_ones_us(unsigned short v)      { return stdc_trailing_zeros_us((unsigned short)~v); }
-inline unsigned int stdc_trailing_ones_ui(unsigned int v)        { return stdc_trailing_zeros_ui(~v); }
-inline unsigned int stdc_trailing_ones_ul(unsigned long v)       { return stdc_trailing_zeros_ul(~v); }
-inline unsigned int stdc_trailing_ones_ull(unsigned long long v) { return stdc_trailing_zeros_ull(~v); }
+inline unsigned int stdc_trailing_ones_uc(unsigned char v)       { return stdc_trailing_zeros_uc((unsigned char)(~(unsigned int)v & 0xFFu)); }
+inline unsigned int stdc_trailing_ones_us(unsigned short v)      { return stdc_trailing_zeros_us((unsigned short)(~(unsigned int)v & 0xFFFFu)); }
+inline unsigned int stdc_trailing_ones_ui(unsigned int v)        { return stdc_trailing_zeros_ui((~v) & 0xFFFFFFFFu); }
+inline unsigned int stdc_trailing_ones_ul(unsigned long v)       { return stdc_trailing_zeros_ul((~v) & 0xFFFFFFFFFFFFFFFFul); }
+inline unsigned int stdc_trailing_ones_ull(unsigned long long v) { return stdc_trailing_zeros_ull((~v) & 0xFFFFFFFFFFFFFFFFull); }
 #define stdc_trailing_ones(x) stdc_trailing_ones_ui(x)
 
-// --- count_ones: total popcount.
+// --- count_ones: total popcount. SWAR / "Hamming weight" trick is
+// O(log W) constant-time without loops.
 
 inline unsigned int stdc_count_ones_uc(unsigned char v) {
-    unsigned int n = 0;
-    while (v) { n += (v & (unsigned char)1); v >>= 1; }
-    return n;
+    v = (v & 0x55) + ((v >> 1) & 0x55);
+    v = (v & 0x33) + ((v >> 2) & 0x33);
+    v = (v & 0x0F) + ((v >> 4) & 0x0F);
+    return v;
 }
 inline unsigned int stdc_count_ones_us(unsigned short v) {
-    unsigned int n = 0;
-    while (v) { n += (v & (unsigned short)1); v >>= 1; }
-    return n;
+    v = (v & 0x5555) + ((v >> 1) & 0x5555);
+    v = (v & 0x3333) + ((v >> 2) & 0x3333);
+    v = (v & 0x0F0F) + ((v >> 4) & 0x0F0F);
+    v = (v & 0x00FF) + ((v >> 8) & 0x00FF);
+    return v;
 }
 inline unsigned int stdc_count_ones_ui(unsigned int v) {
-    unsigned int n = 0;
-    while (v) { n += (v & 1u); v >>= 1; }
-    return n;
+    v = (v & 0x55555555u) + ((v >> 1) & 0x55555555u);
+    v = (v & 0x33333333u) + ((v >> 2) & 0x33333333u);
+    v = (v & 0x0F0F0F0Fu) + ((v >> 4) & 0x0F0F0F0Fu);
+    v = (v & 0x00FF00FFu) + ((v >> 8) & 0x00FF00FFu);
+    v = (v & 0x0000FFFFu) + ((v >> 16) & 0x0000FFFFu);
+    return v;
 }
 inline unsigned int stdc_count_ones_ul(unsigned long v) {
-    unsigned int n = 0;
-    while (v) { n += (unsigned int)(v & 1ul); v >>= 1; }
-    return n;
+    v = (v & 0x5555555555555555ul) + ((v >> 1) & 0x5555555555555555ul);
+    v = (v & 0x3333333333333333ul) + ((v >> 2) & 0x3333333333333333ul);
+    v = (v & 0x0F0F0F0F0F0F0F0Ful) + ((v >> 4) & 0x0F0F0F0F0F0F0F0Ful);
+    v = (v & 0x00FF00FF00FF00FFul) + ((v >> 8) & 0x00FF00FF00FF00FFul);
+    v = (v & 0x0000FFFF0000FFFFul) + ((v >> 16) & 0x0000FFFF0000FFFFul);
+    v = (v & 0x00000000FFFFFFFFul) + ((v >> 32) & 0x00000000FFFFFFFFul);
+    return (unsigned int)v;
 }
 inline unsigned int stdc_count_ones_ull(unsigned long long v) {
-    unsigned int n = 0;
-    while (v) { n += (unsigned int)(v & 1ull); v >>= 1; }
-    return n;
+    v = (v & 0x5555555555555555ull) + ((v >> 1) & 0x5555555555555555ull);
+    v = (v & 0x3333333333333333ull) + ((v >> 2) & 0x3333333333333333ull);
+    v = (v & 0x0F0F0F0F0F0F0F0Full) + ((v >> 4) & 0x0F0F0F0F0F0F0F0Full);
+    v = (v & 0x00FF00FF00FF00FFull) + ((v >> 8) & 0x00FF00FF00FF00FFull);
+    v = (v & 0x0000FFFF0000FFFFull) + ((v >> 16) & 0x0000FFFF0000FFFFull);
+    v = (v & 0x00000000FFFFFFFFull) + ((v >> 32) & 0x00000000FFFFFFFFull);
+    return (unsigned int)v;
 }
 #define stdc_count_ones(x) stdc_count_ones_ui(x)
 
@@ -156,11 +202,11 @@ inline unsigned int stdc_count_zeros_ull(unsigned long long v)   { return __STDB
 // --- first_leading_zero / first_leading_one: 1-based index from MSB
 // of the first matching bit, or 0 if none.
 
-inline unsigned int stdc_first_leading_zero_uc(unsigned char v)        { unsigned int lz = stdc_leading_zeros_uc((unsigned char)~v); return lz == __STDBIT_W_UC ? 0 : lz + 1; }
-inline unsigned int stdc_first_leading_zero_us(unsigned short v)       { unsigned int lz = stdc_leading_zeros_us((unsigned short)~v); return lz == __STDBIT_W_US ? 0 : lz + 1; }
-inline unsigned int stdc_first_leading_zero_ui(unsigned int v)         { unsigned int lz = stdc_leading_zeros_ui(~v); return lz == __STDBIT_W_UI ? 0 : lz + 1; }
-inline unsigned int stdc_first_leading_zero_ul(unsigned long v)        { unsigned int lz = stdc_leading_zeros_ul(~v); return lz == __STDBIT_W_UL ? 0 : lz + 1; }
-inline unsigned int stdc_first_leading_zero_ull(unsigned long long v)  { unsigned int lz = stdc_leading_zeros_ull(~v); return lz == __STDBIT_W_ULL ? 0 : lz + 1; }
+inline unsigned int stdc_first_leading_zero_uc(unsigned char v)        { unsigned int lz = stdc_leading_zeros_uc((unsigned char)(~(unsigned int)v & 0xFFu)); return lz == __STDBIT_W_UC ? 0 : lz + 1; }
+inline unsigned int stdc_first_leading_zero_us(unsigned short v)       { unsigned int lz = stdc_leading_zeros_us((unsigned short)(~(unsigned int)v & 0xFFFFu)); return lz == __STDBIT_W_US ? 0 : lz + 1; }
+inline unsigned int stdc_first_leading_zero_ui(unsigned int v)         { unsigned int lz = stdc_leading_zeros_ui((~v) & 0xFFFFFFFFu); return lz == __STDBIT_W_UI ? 0 : lz + 1; }
+inline unsigned int stdc_first_leading_zero_ul(unsigned long v)        { unsigned int lz = stdc_leading_zeros_ul((~v) & 0xFFFFFFFFFFFFFFFFul); return lz == __STDBIT_W_UL ? 0 : lz + 1; }
+inline unsigned int stdc_first_leading_zero_ull(unsigned long long v)  { unsigned int lz = stdc_leading_zeros_ull((~v) & 0xFFFFFFFFFFFFFFFFull); return lz == __STDBIT_W_ULL ? 0 : lz + 1; }
 #define stdc_first_leading_zero(x) stdc_first_leading_zero_ui(x)
 
 inline unsigned int stdc_first_leading_one_uc(unsigned char v)        { unsigned int lz = stdc_leading_zeros_uc(v); return lz == __STDBIT_W_UC ? 0 : lz + 1; }
@@ -172,11 +218,11 @@ inline unsigned int stdc_first_leading_one_ull(unsigned long long v)  { unsigned
 
 // --- first_trailing_zero / first_trailing_one: 1-based index from LSB.
 
-inline unsigned int stdc_first_trailing_zero_uc(unsigned char v)        { unsigned int tz = stdc_trailing_zeros_uc((unsigned char)~v); return tz == __STDBIT_W_UC ? 0 : tz + 1; }
-inline unsigned int stdc_first_trailing_zero_us(unsigned short v)       { unsigned int tz = stdc_trailing_zeros_us((unsigned short)~v); return tz == __STDBIT_W_US ? 0 : tz + 1; }
-inline unsigned int stdc_first_trailing_zero_ui(unsigned int v)         { unsigned int tz = stdc_trailing_zeros_ui(~v); return tz == __STDBIT_W_UI ? 0 : tz + 1; }
-inline unsigned int stdc_first_trailing_zero_ul(unsigned long v)        { unsigned int tz = stdc_trailing_zeros_ul(~v); return tz == __STDBIT_W_UL ? 0 : tz + 1; }
-inline unsigned int stdc_first_trailing_zero_ull(unsigned long long v)  { unsigned int tz = stdc_trailing_zeros_ull(~v); return tz == __STDBIT_W_ULL ? 0 : tz + 1; }
+inline unsigned int stdc_first_trailing_zero_uc(unsigned char v)        { unsigned int tz = stdc_trailing_zeros_uc((unsigned char)(~(unsigned int)v & 0xFFu)); return tz == __STDBIT_W_UC ? 0 : tz + 1; }
+inline unsigned int stdc_first_trailing_zero_us(unsigned short v)       { unsigned int tz = stdc_trailing_zeros_us((unsigned short)(~(unsigned int)v & 0xFFFFu)); return tz == __STDBIT_W_US ? 0 : tz + 1; }
+inline unsigned int stdc_first_trailing_zero_ui(unsigned int v)         { unsigned int tz = stdc_trailing_zeros_ui((~v) & 0xFFFFFFFFu); return tz == __STDBIT_W_UI ? 0 : tz + 1; }
+inline unsigned int stdc_first_trailing_zero_ul(unsigned long v)        { unsigned int tz = stdc_trailing_zeros_ul((~v) & 0xFFFFFFFFFFFFFFFFul); return tz == __STDBIT_W_UL ? 0 : tz + 1; }
+inline unsigned int stdc_first_trailing_zero_ull(unsigned long long v)  { unsigned int tz = stdc_trailing_zeros_ull((~v) & 0xFFFFFFFFFFFFFFFFull); return tz == __STDBIT_W_ULL ? 0 : tz + 1; }
 #define stdc_first_trailing_zero(x) stdc_first_trailing_zero_ui(x)
 
 inline unsigned int stdc_first_trailing_one_uc(unsigned char v)        { unsigned int tz = stdc_trailing_zeros_uc(v); return tz == __STDBIT_W_UC ? 0 : tz + 1; }

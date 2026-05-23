@@ -567,6 +567,14 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         }
     }
     if (!needs_lvalue) operand = to_rvalue(std::move(operand));
+    // `!q` where `q` is a class with `operator bool() const`: the
+    // outer `contextual_to_bool` in `lower_if` runs on the whole
+    // `!q` expression (already Bool-typed) and so never reaches the
+    // class-typed operand. Wrap the operand here so the conversion
+    // operator actually dispatches. CB-113.
+    if (op == UnOp::LogicalNot && operand) {
+        operand = contextual_to_bool(std::move(operand), *n.children[0]);
+    }
     if (operand) {
         // AddrOf: result is `pointer-to-operand`. Deref: result
         // is the pointee. Inc/dec keep the operand's type
@@ -981,8 +989,34 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
     }
     IrNodePtr obj_ir = lower_expr(obj_ast);
     if (!obj_ir) return placeholder(n, "member-access obj didn't lower");
-    // `->` arrow access requires deref first.
+    // `->` arrow access. Per [expr.ref]/2, if `obj` is a class type
+    // with a user-defined `operator->`, the expression `obj->member`
+    // is rewritten as `(obj.operator->())->member`. Apply
+    // recursively until we hit a pointer / reference. Without this,
+    // `it->m` on a struct iterator with `operator->` faults
+    // "member-access on non-class type". CB-123.
     if (n.punct_id == PunctuatorId::Arrow) {
+        while (obj_ir && obj_ir->type) {
+            TypePtr t = obj_ir->type;
+            if (t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+            if (t->kind != TypeKind::Struct || !t->class_def) break;
+            Class* cls = t->class_def;
+            bool ambiguous = false;
+            Function* op_arrow = find_method(cls, "operator->", ambiguous,
+                                              /*receiver_is_const=*/true, 0);
+            if (!op_arrow || ambiguous) break;
+            obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+            auto this_addr = make_node(IrKind::UnaryOp, n);
+            this_addr->un_op = UnOp::AddrOf;
+            this_addr->type = module_->types.pointer_to(
+                module_->types.struct_of(cls));
+            this_addr->children.push_back(std::move(obj_ir));
+            auto call = make_node(IrKind::Call, n);
+            call->callee = op_arrow;
+            call->type = op_arrow->return_type;
+            call->children.push_back(std::move(this_addr));
+            obj_ir = std::move(call);
+        }
         auto deref = make_node(IrKind::UnaryOp, n);
         deref->un_op = UnOp::Deref;
         if (obj_ir->type

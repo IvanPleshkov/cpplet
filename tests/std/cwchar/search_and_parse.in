@@ -1,0 +1,82 @@
+// `<cwchar>`: wcschr / wcsrchr / wcsstr / wcsspn / wcscspn / wcspbrk
+// + wcstol family. Non-const overloads are dropped per CB-105 picker
+// disambiguation.
+
+#include <cwchar>
+
+int main() {
+    const wchar_t* s = L"hello world";
+
+    // wcschr: first occurrence
+    const wchar_t* w = std::wcschr(s, (wchar_t)'w');
+    if (w == nullptr) return 1;
+    if (*w != (wchar_t)'w') return 2;
+    if (w - s != 6) return 3;
+
+    // wcschr: not found
+    if (std::wcschr(s, (wchar_t)'z') != nullptr) return 4;
+
+    // wcschr: null-terminator counts (per spec)
+    const wchar_t* term = std::wcschr(s, (wchar_t)0);
+    if (term - s != 11) return 5;
+
+    // wcsrchr: last occurrence
+    const wchar_t* last_l = std::wcsrchr(s, (wchar_t)'l');
+    if (last_l == nullptr) return 6;
+    if (last_l - s != 9) return 7;
+    const wchar_t* last_h = std::wcsrchr(s, (wchar_t)'h');
+    if (last_h - s != 0) return 8;
+
+    // wcsstr: substring
+    const wchar_t* sub = std::wcsstr(s, L"world");
+    if (sub == nullptr) return 9;
+    if (sub - s != 6) return 10;
+
+    // wcsstr: empty needle matches start
+    const wchar_t* empty = std::wcsstr(s, L"");
+    if (empty != s) return 11;
+
+    // wcsstr: not found
+    if (std::wcsstr(s, L"xyz") != nullptr) return 12;
+
+    // wcsspn / wcscspn
+    if (std::wcsspn(L"abcXYZ", L"abc") != 3) return 13;
+    if (std::wcsspn(L"abcXYZ", L"XYZ") != 0) return 14;
+    if (std::wcscspn(L"abcXYZ", L"XYZ") != 3) return 15;
+
+    // wcspbrk
+    const wchar_t* p = std::wcspbrk(L"hello world", L"wo");
+    if (p == nullptr) return 16;
+    if (*p != (wchar_t)'o') return 17;  // 'o' in hello comes before 'w'
+
+    // wcstol family
+    wchar_t* end;
+    long v = std::wcstol(L"12345", &end, 10);
+    if (v != 12345) return 18;
+
+    v = std::wcstol(L"-99", &end, 10);
+    if (v != -99) return 19;
+
+    v = std::wcstol(L"ff", &end, 16);
+    if (v != 255) return 20;
+
+    v = std::wcstol(L"0xCAFE", &end, 0);
+    if (v != 51966) return 21;
+
+    long long ll = std::wcstoll(L"9000000000", &end, 10);
+    if (ll != 9000000000ll) return 22;
+
+    unsigned long long ull = std::wcstoull(L"ffffffff", &end, 16);
+    if (ull != 4294967295ull) return 23;
+
+    double d = std::wcstod(L"3.14", &end);
+    if (d < 3.13 || d > 3.15) return 24;
+
+    // wcsncat appends count chars
+    wchar_t buf[16];
+    buf[0] = (wchar_t)'a'; buf[1] = (wchar_t)'b'; buf[2] = (wchar_t)0;
+    std::wcsncat(buf, L"cdef", 2);
+    if (std::wcscmp(buf, L"abcd") != 0) return 25;
+
+    return 0;
+}

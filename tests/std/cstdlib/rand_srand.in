@@ -1,0 +1,38 @@
+// `std::rand` / `std::srand` — linear-congruential PRNG. Spec-conformant
+// behaviour: seeded the same way → produces the same sequence.
+
+#include <cstdlib>
+
+int main() {
+    std::srand(42);
+    int a = std::rand();
+    int b = std::rand();
+    int c = std::rand();
+
+    // Determinism: re-seed, get the same first value.
+    std::srand(42);
+    if (std::rand() != a) return 1;
+    if (std::rand() != b) return 2;
+    if (std::rand() != c) return 3;
+
+    // Non-negative and within RAND_MAX
+    if (a < 0 || b < 0 || c < 0) return 4;
+    if (a > RAND_MAX || b > RAND_MAX || c > RAND_MAX) return 5;
+
+    // Three values shouldn't all be equal (extremely unlikely with LCG)
+    if (a == b && b == c) return 6;
+
+    // Different seed → different sequence
+    std::srand(99);
+    int x = std::rand();
+    if (x == a) return 7;
+
+    // Distribution sanity: across 100 draws all values land in range
+    std::srand(1);
+    for (int i = 0; i < 100; ++i) {
+        int v = std::rand();
+        if (v < 0 || v > RAND_MAX) return 8;
+    }
+
+    return 0;
+}

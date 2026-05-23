@@ -1,6 +1,5 @@
 #include "semantics/adl.h"
 
-#include <cstdio>
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"

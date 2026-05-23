@@ -1,0 +1,45 @@
+// `<cinttypes>` — integer parsing for `intmax_t` / `uintmax_t` plus
+// abs / div on the largest integer type. cpplet's `strtoimax` /
+// `strtoumax` delegate to `<cstdlib>::strtoll` / `strtoull` since
+// `intmax_t` is `long long` on this target.
+
+#include <cinttypes>
+
+int main() {
+    // imaxabs
+    if (std::imaxabs(-42) != 42) return 1;
+    if (std::imaxabs(99) != 99) return 2;
+
+    // imaxdiv
+    std::imaxdiv_t qr = std::imaxdiv(17, 5);
+    if (qr.quot != 3) return 3;
+    if (qr.rem != 2) return 4;
+
+    qr = std::imaxdiv(-17, 5);
+    if (qr.quot != -3) return 5;
+    if (qr.rem != -2) return 6;
+
+    // strtoimax decimal
+    char* end;
+    std::intmax_t v = std::strtoimax("12345", &end, 10);
+    if (v != 12345) return 7;
+    if (*end != '\0') return 8;
+
+    // strtoimax hex
+    v = std::strtoimax("0xCAFE", &end, 16);
+    if (v != 51966) return 9;
+
+    // strtoimax negative
+    v = std::strtoimax("-100", &end, 10);
+    if (v != -100) return 10;
+
+    // strtoumax
+    std::uintmax_t u = std::strtoumax("ff", &end, 16);
+    if (u != 255) return 11;
+
+    // strtoumax large
+    u = std::strtoumax("18446744073709551615", &end, 10);
+    if (u != 18446744073709551615ull) return 12;
+
+    return 0;
+}

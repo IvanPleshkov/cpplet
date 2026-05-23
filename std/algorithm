@@ -10,7 +10,7 @@
 
 namespace std {
 
-template<class T> struct pair;
+template<class T1, class T2> struct pair;
 
 template<class T, class Proj = identity, class Comp = ranges::less>
 struct min_max_result { T min; T max; };

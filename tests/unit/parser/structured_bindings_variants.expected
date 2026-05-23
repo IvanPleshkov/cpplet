@@ -11117,9 +11117,58 @@
                         (NameRef T2)))))
                 (NameRef y)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+              (IfStmt
+                (BinaryOp <
+                  (MemberAccess .
+                    (NameRef x)
+                    (NameRef first))
+                  (MemberAccess .
+                    (NameRef y)
+                    (NameRef first)))
+                (ReturnStmt
+                  (QualifiedName
+                    (NameRef strong_ordering)
+                    (NameRef less))))
+              (IfStmt
+                (BinaryOp <
+                  (MemberAccess .
+                    (NameRef y)
+                    (NameRef first))
+                  (MemberAccess .
+                    (NameRef x)
+                    (NameRef first)))
+                (ReturnStmt
+                  (QualifiedName
+                    (NameRef strong_ordering)
+                    (NameRef greater))))
+              (IfStmt
+                (BinaryOp <
+                  (MemberAccess .
+                    (NameRef x)
+                    (NameRef second))
+                  (MemberAccess .
+                    (NameRef y)
+                    (NameRef second)))
+                (ReturnStmt
+                  (QualifiedName
+                    (NameRef strong_ordering)
+                    (NameRef less))))
+              (IfStmt
+                (BinaryOp <
+                  (MemberAccess .
+                    (NameRef y)
+                    (NameRef second))
+                  (MemberAccess .
+                    (NameRef x)
+                    (NameRef second)))
+                (ReturnStmt
+                  (QualifiedName
+                    (NameRef strong_ordering)
+                    (NameRef greater))))
+              (ReturnStmt
+                (QualifiedName
+                  (NameRef strong_ordering)
+                  (NameRef equal)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

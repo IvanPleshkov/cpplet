@@ -40,13 +40,86 @@ wint_t putwchar(wchar_t ch) { throw 0; }
 wint_t ungetwc(wint_t ch, FILE* stream) { throw 0; }
 int fwide(FILE* stream, int mode) { throw 0; }
 
-double wcstod(const wchar_t* str, wchar_t** str_end) { throw 0; }
-float wcstof(const wchar_t* str, wchar_t** str_end) { throw 0; }
-long double wcstold(const wchar_t* str, wchar_t** str_end) { throw 0; }
-long wcstol(const wchar_t* str, wchar_t** str_end, int base) { throw 0; }
-long long wcstoll(const wchar_t* str, wchar_t** str_end, int base) { throw 0; }
-unsigned long wcstoul(const wchar_t* str, wchar_t** str_end, int base) { throw 0; }
-unsigned long long wcstoull(const wchar_t* str, wchar_t** str_end, int base) { throw 0; }
+// wcs*-to-number: mirror of the strtol family with wchar_t.
+inline long long wcstoll(const wchar_t* str, wchar_t** str_end, int base) {
+    size_t i = 0;
+    while (str[i] == (wchar_t)' ' || str[i] == (wchar_t)'\t' || str[i] == (wchar_t)'\n') ++i;
+    bool neg = false;
+    if (str[i] == (wchar_t)'+') ++i;
+    else if (str[i] == (wchar_t)'-') { neg = true; ++i; }
+    if ((base == 0 || base == 16) && str[i] == (wchar_t)'0' && (str[i+1] == (wchar_t)'x' || str[i+1] == (wchar_t)'X')) {
+        i += 2; base = 16;
+    } else if (base == 0 && str[i] == (wchar_t)'0') { base = 8; }
+    else if (base == 0) { base = 10; }
+    long long n = 0;
+    while (true) {
+        wchar_t c = str[i];
+        int d = -1;
+        if (c >= (wchar_t)'0' && c <= (wchar_t)'9') d = c - (wchar_t)'0';
+        else if (c >= (wchar_t)'a' && c <= (wchar_t)'z') d = c - (wchar_t)'a' + 10;
+        else if (c >= (wchar_t)'A' && c <= (wchar_t)'Z') d = c - (wchar_t)'A' + 10;
+        if (d < 0 || d >= base) break;
+        n = n * (long long)base + (long long)d;
+        ++i;
+    }
+    if (str_end != nullptr) *str_end = const_cast<wchar_t*>(str) + i;
+    return neg ? -n : n;
+}
+inline long wcstol(const wchar_t* str, wchar_t** str_end, int base) {
+    return (long)wcstoll(str, str_end, base);
+}
+inline unsigned long long wcstoull(const wchar_t* str, wchar_t** str_end, int base) {
+    size_t i = 0;
+    while (str[i] == (wchar_t)' ' || str[i] == (wchar_t)'\t' || str[i] == (wchar_t)'\n') ++i;
+    bool neg = false;
+    if (str[i] == (wchar_t)'+') ++i;
+    else if (str[i] == (wchar_t)'-') { neg = true; ++i; }
+    if ((base == 0 || base == 16) && str[i] == (wchar_t)'0' && (str[i+1] == (wchar_t)'x' || str[i+1] == (wchar_t)'X')) {
+        i += 2; base = 16;
+    } else if (base == 0 && str[i] == (wchar_t)'0') { base = 8; }
+    else if (base == 0) { base = 10; }
+    unsigned long long n = 0;
+    while (true) {
+        wchar_t c = str[i];
+        int d = -1;
+        if (c >= (wchar_t)'0' && c <= (wchar_t)'9') d = c - (wchar_t)'0';
+        else if (c >= (wchar_t)'a' && c <= (wchar_t)'z') d = c - (wchar_t)'a' + 10;
+        else if (c >= (wchar_t)'A' && c <= (wchar_t)'Z') d = c - (wchar_t)'A' + 10;
+        if (d < 0 || d >= base) break;
+        n = n * (unsigned long long)base + (unsigned long long)d;
+        ++i;
+    }
+    if (str_end != nullptr) *str_end = const_cast<wchar_t*>(str) + i;
+    return neg ? (unsigned long long)0 - n : n;
+}
+inline unsigned long wcstoul(const wchar_t* str, wchar_t** str_end, int base) {
+    return (unsigned long)wcstoull(str, str_end, base);
+}
+inline double wcstod(const wchar_t* str, wchar_t** str_end) {
+    size_t i = 0;
+    while (str[i] == (wchar_t)' ' || str[i] == (wchar_t)'\t' || str[i] == (wchar_t)'\n') ++i;
+    bool neg = false;
+    if (str[i] == (wchar_t)'+') ++i;
+    else if (str[i] == (wchar_t)'-') { neg = true; ++i; }
+    double n = 0.0;
+    while (str[i] >= (wchar_t)'0' && str[i] <= (wchar_t)'9') {
+        n = n * 10.0 + (double)(str[i] - (wchar_t)'0');
+        ++i;
+    }
+    if (str[i] == (wchar_t)'.') {
+        ++i;
+        double frac = 0.1;
+        while (str[i] >= (wchar_t)'0' && str[i] <= (wchar_t)'9') {
+            n = n + (double)(str[i] - (wchar_t)'0') * frac;
+            frac = frac * 0.1;
+            ++i;
+        }
+    }
+    if (str_end != nullptr) *str_end = const_cast<wchar_t*>(str) + i;
+    return neg ? -n : n;
+}
+inline float wcstof(const wchar_t* str, wchar_t** str_end) { return (float)wcstod(str, str_end); }
+inline long double wcstold(const wchar_t* str, wchar_t** str_end) { return (long double)wcstod(str, str_end); }
 
 inline wchar_t* wcscpy(wchar_t* dest, const wchar_t* src) {
     wchar_t* d = dest;
@@ -65,8 +138,23 @@ inline wchar_t* wcscat(wchar_t* dest, const wchar_t* src) {
     while ((*d = *src) != (wchar_t)0) { ++d; ++src; }
     return dest;
 }
-wchar_t* wcsncat(wchar_t* dest, const wchar_t* src, size_t count) { throw 0; }
-size_t wcsxfrm(wchar_t* dest, const wchar_t* src, size_t count) { throw 0; }
+inline wchar_t* wcsncat(wchar_t* dest, const wchar_t* src, size_t count) {
+    wchar_t* d = dest;
+    while (*d != (wchar_t)0) ++d;
+    size_t i = 0;
+    while (i < count && src[i] != (wchar_t)0) { *d = src[i]; ++d; ++i; }
+    *d = (wchar_t)0;
+    return dest;
+}
+// wcsxfrm is locale-dependent; in cpplet's C-locale it's effectively
+// wcsncpy + length report.
+inline size_t wcsxfrm(wchar_t* dest, const wchar_t* src, size_t count) {
+    size_t n = 0;
+    while (src[n] != (wchar_t)0) ++n;
+    size_t i = 0;
+    while (i < count && i <= n) { dest[i] = src[i]; ++i; }
+    return n;
+}
 
 inline size_t wcslen(const wchar_t* str) {
     size_t n = 0;
@@ -87,17 +175,78 @@ inline int wcsncmp(const wchar_t* lhs, const wchar_t* rhs, size_t count) {
     }
     return 0;
 }
-int wcscoll(const wchar_t* lhs, const wchar_t* rhs) { throw 0; }
-const wchar_t* wcschr(const wchar_t*, wchar_t) { throw 0; }
-wchar_t* wcschr(wchar_t*, wchar_t) { throw 0; }
-const wchar_t* wcsrchr(const wchar_t*, wchar_t) { throw 0; }
-wchar_t* wcsrchr(wchar_t*, wchar_t) { throw 0; }
-size_t wcsspn(const wchar_t*, const wchar_t*) { throw 0; }
-size_t wcscspn(const wchar_t*, const wchar_t*) { throw 0; }
-const wchar_t* wcspbrk(const wchar_t*, const wchar_t*) { throw 0; }
-wchar_t* wcspbrk(wchar_t*, const wchar_t*) { throw 0; }
-const wchar_t* wcsstr(const wchar_t*, const wchar_t*) { throw 0; }
-wchar_t* wcsstr(wchar_t*, const wchar_t*) { throw 0; }
+// wcscoll without a locale is effectively wcscmp.
+inline int wcscoll(const wchar_t* lhs, const wchar_t* rhs) { return wcscmp(lhs, rhs); }
+
+// Find first / last occurrence of ch in the wide string.
+inline const wchar_t* wcschr(const wchar_t* s, wchar_t ch) {
+    while (*s != (wchar_t)0) {
+        if (*s == ch) return s;
+        ++s;
+    }
+    return ch == (wchar_t)0 ? s : nullptr;
+}
+// Non-const wcschr overload omitted (CB-105 picker dispatch).
+inline const wchar_t* wcsrchr(const wchar_t* s, wchar_t ch) {
+    const wchar_t* last = nullptr;
+    while (*s != (wchar_t)0) {
+        if (*s == ch) last = s;
+        ++s;
+    }
+    if (ch == (wchar_t)0) return s;
+    return last;
+}
+// Non-const wcsrchr overload omitted (CB-105 picker dispatch).
+
+// Length of the initial run of `s` characters belonging /not belonging
+// to the `delim` set.
+inline size_t wcsspn(const wchar_t* s, const wchar_t* delim) {
+    size_t n = 0;
+    while (s[n] != (wchar_t)0) {
+        bool match = false;
+        for (size_t j = 0; delim[j] != (wchar_t)0; ++j) {
+            if (s[n] == delim[j]) { match = true; break; }
+        }
+        if (!match) break;
+        ++n;
+    }
+    return n;
+}
+inline size_t wcscspn(const wchar_t* s, const wchar_t* delim) {
+    size_t n = 0;
+    while (s[n] != (wchar_t)0) {
+        for (size_t j = 0; delim[j] != (wchar_t)0; ++j) {
+            if (s[n] == delim[j]) return n;
+        }
+        ++n;
+    }
+    return n;
+}
+inline const wchar_t* wcspbrk(const wchar_t* s, const wchar_t* delim) {
+    while (*s != (wchar_t)0) {
+        for (size_t j = 0; delim[j] != (wchar_t)0; ++j) {
+            if (*s == delim[j]) return s;
+        }
+        ++s;
+    }
+    return nullptr;
+}
+// Non-const wcspbrk overload omitted (CB-105 picker dispatch).
+
+// Find `needle` in `haystack`; returns null if not present. Empty
+// needle matches at position 0.
+inline const wchar_t* wcsstr(const wchar_t* haystack, const wchar_t* needle) {
+    if (needle[0] == (wchar_t)0) return haystack;
+    for (size_t i = 0; haystack[i] != (wchar_t)0; ++i) {
+        size_t j = 0;
+        while (needle[j] != (wchar_t)0 && haystack[i + j] == needle[j]) ++j;
+        if (needle[j] == (wchar_t)0) return haystack + i;
+    }
+    return nullptr;
+}
+// Non-const wcsstr overload omitted — having both overloads breaks
+// picker dispatch (CB-105 family); the const version covers the
+// common `const wchar_t*` callers.
 wchar_t* wcstok(wchar_t* str, const wchar_t* delim, wchar_t** ptr) { throw 0; }
 
 const wchar_t* wmemchr(const wchar_t*, wchar_t, size_t) { throw 0; }

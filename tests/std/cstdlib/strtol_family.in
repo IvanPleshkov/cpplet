@@ -1,0 +1,81 @@
+// `std::strtol` / `strtoll` / `strtoul` / `strtoull` — string-to-int
+// with base argument and end-pointer-out. Plus `strtod` / `strtof` /
+// `strtold` (cpplet implements decimal-only, no exponent).
+
+#include <cstdlib>
+
+int main() {
+    char* end;
+
+    // strtol decimal
+    long v = std::strtol("12345", &end, 10);
+    if (v != 12345) return 1;
+    if (*end != '\0') return 2;
+
+    // Negative
+    v = std::strtol("-99", &end, 10);
+    if (v != -99) return 3;
+
+    // Leading whitespace + sign
+    v = std::strtol("   -42abc", &end, 10);
+    if (v != -42) return 4;
+    if (*end != 'a') return 5;
+
+    // Hex
+    v = std::strtol("ff", &end, 16);
+    if (v != 255) return 6;
+    v = std::strtol("0xCAFE", &end, 16);
+    if (v != 51966) return 7;
+
+    // Octal
+    v = std::strtol("777", &end, 8);
+    if (v != 511) return 8;
+
+    // Binary
+    v = std::strtol("1010", &end, 2);
+    if (v != 10) return 9;
+
+    // Auto-detect (base 0): 0x → hex, 0 → octal, else → decimal
+    v = std::strtol("0xFF", &end, 0);
+    if (v != 255) return 10;
+    v = std::strtol("042", &end, 0);
+    if (v != 34) return 11;
+    v = std::strtol("42", &end, 0);
+    if (v != 42) return 12;
+
+    // strtoll
+    long long ll = std::strtoll("9000000000", &end, 10);
+    if (ll != 9000000000ll) return 13;
+
+    // strtoul
+    unsigned long u = std::strtoul("12345", &end, 10);
+    if (u != 12345ul) return 14;
+
+    // strtoull
+    unsigned long long ull = std::strtoull("ffffffffffffffff", &end, 16);
+    if (ull != 18446744073709551615ull) return 15;
+
+    // strtod
+    double d = std::strtod("3.14", &end);
+    if (d < 3.13 || d > 3.15) return 16;
+    if (*end != '\0') return 17;
+
+    // strtod with leading sign
+    d = std::strtod("-2.5", &end);
+    if (d < -2.51 || d > -2.49) return 18;
+
+    // strtod stops at non-digit
+    d = std::strtod("1.5xyz", &end);
+    if (d < 1.49 || d > 1.51) return 19;
+    if (*end != 'x') return 20;
+
+    // strtof / strtold (wrap strtod)
+    float f = std::strtof("0.25", &end);
+    if (f < 0.24f || f > 0.26f) return 21;
+
+    // null str_end is allowed
+    v = std::strtol("100", nullptr, 10);
+    if (v != 100) return 22;
+
+    return 0;
+}

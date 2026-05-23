@@ -315,16 +315,64 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     const std::string_view nm = name_of(*sd.children[0], st);
     if (nm.empty()) return;
 
-    Declaration* decl = st.make_declaration(nm, DeclKind::Type, parent, &sd);
-    decl->location = sd.start_loc;
-    // Create the Class scope. `owning_decl` makes the round-trip
-    // Scope ↔ Declaration O(1) so `walk_chain` can reach the class's
-    // `bases` when extending an unqualified lookup with inherited
-    // members.
-    Scope* class_scope = st.make_scope(ScopeKind::Class, parent, &sd);
-    class_scope->owning_decl = decl;
-    decl->introduced_scope = class_scope;
-    st.bind_node_scope(&sd, class_scope);
+    // Detect redeclaration: forward decl `struct X;` followed by body
+    // `struct X { ... };`, or two forward decls. Both shapes must
+    // coalesce into a single Declaration so specializations registered
+    // against the name (which iterate parent->by_name and pick the
+    // first matching candidate) and template-decl bindings (via
+    // bind_template_decl, keyed off the body's TemplateDecl AST) end
+    // up pointing to the same primary. Without coalescing, scope_builder
+    // registers specs against the forward's Declaration while
+    // materialize_one looks up the body's Declaration, finds zero specs,
+    // and falls through to the primary body — wrong instance selected.
+    bool has_body = false;
+    for (const auto& c : sd.children) {
+        if (c && c->kind == NodeKind::ClassBody) { has_body = true; break; }
+    }
+    Declaration* existing = nullptr;
+    if (const auto* hit = parent->find_direct(nm)) {
+        for (Declaration* cand : *hit) {
+            if (cand->kind != DeclKind::Type) continue;
+            if (!cand->ast_node) continue;
+            if (cand->ast_node->kind != NodeKind::ClassDecl) continue;
+            existing = cand;
+            break;
+        }
+    }
+    Declaration* decl;
+    Scope* class_scope;
+    if (existing) {
+        decl = existing;
+        if (has_body) {
+            // Upgrade forward → body: re-point ast_node to the body
+            // so member walks / aggregate field enumeration see the
+            // body. Refresh the class scope's `ast_node` too —
+            // downstream code walks `scope->ast_node` (injected-
+            // class-name lookup, aggregate-init shape) to reach
+            // ClassBody, and the forward decl carries no body.
+            decl->ast_node = &sd;
+        }
+        class_scope = decl->introduced_scope;
+        if (!class_scope) {
+            class_scope = st.make_scope(ScopeKind::Class, parent, &sd);
+            class_scope->owning_decl = decl;
+            decl->introduced_scope = class_scope;
+        } else if (has_body) {
+            class_scope->ast_node = &sd;
+        }
+        st.bind_node_scope(&sd, class_scope);
+    } else {
+        decl = st.make_declaration(nm, DeclKind::Type, parent, &sd);
+        decl->location = sd.start_loc;
+        // Create the Class scope. `owning_decl` makes the round-trip
+        // Scope ↔ Declaration O(1) so `walk_chain` can reach the class's
+        // `bases` when extending an unqualified lookup with inherited
+        // members.
+        class_scope = st.make_scope(ScopeKind::Class, parent, &sd);
+        class_scope->owning_decl = decl;
+        decl->introduced_scope = class_scope;
+        st.bind_node_scope(&sd, class_scope);
+    }
     // Resolve direct base classes via ordinary lookup in the class's
     // enclosing scope. We populate `decl->bases` with the resolved
     // Declarations so `is_derived_from` can walk the graph for B5
@@ -1283,10 +1331,70 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             break;
     }
     if (nm.empty()) return;
-    const auto* hit = parent->find_direct(nm);
-    if (!hit || hit->empty()) return;
-    Declaration* d = hit->back();
+    Declaration* d = nullptr;
+    if (const auto* hit = parent->find_direct(nm); hit && !hit->empty()) {
+        d = hit->back();
+    } else {
+        // Templated friend in a class body: the `DeclModifierList`
+        // visit rerouted the inner Declaration out of `parent` (the
+        // class scope) into the enclosing namespace AND pulled it
+        // out of `by_name`, leaving it on the class's
+        // `hidden_friends` list for ADL routing. Without this
+        // search, `is_template` / `template_decl_node` would never
+        // get pinned on the friend's Declaration — the picker
+        // treats it as a concrete function, fails to deduce U for
+        // `template<U> friend bool operator==(const C&, const
+        // C<U>&)`, and `a == b` falls back to the default
+        // field-wise compare. CB-114.
+        if (parent->owning_decl) {
+            for (Declaration* hf : parent->owning_decl->hidden_friends) {
+                if (hf && hf->name == nm
+                    && hf->ast_node == &inner_decl) {
+                    d = hf;
+                    break;
+                }
+            }
+        }
+    }
+    if (!d) return;
     d->is_template = true;
+    // Redeclaration: merge default-arg subtrees from the prior
+    // TemplateDecl into this one. Common pattern:
+    //   template<class Rep, class P = ratio<1>> class duration;
+    //   template<class Rep, class P> class duration { ... };
+    // Body members reference Body's template-param Declarations,
+    // so we must pin `template_decl_node` to the body's td (else
+    // substitution misses by-Decl). But default-arg lookup at call
+    // sites (`seconds = duration<long long>`) reads param-default
+    // subtrees off the same td — so before overwriting, copy any
+    // default the prior td carries that the new one lacks.
+    if (d->template_decl_node && d->template_decl_node != &td
+        && !d->template_decl_node->children.empty()
+        && !td.children.empty()
+        && d->template_decl_node->children[0]->kind == NodeKind::TemplateParamList
+        && td.children[0]->kind == NodeKind::TemplateParamList) {
+        Node& new_params = const_cast<Node&>(*td.children[0]);
+        const Node& old_params = *d->template_decl_node->children[0];
+        const std::size_t n = std::min(new_params.children.size(),
+                                         old_params.children.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            Node& np = *new_params.children[i];
+            const Node& op = *old_params.children[i];
+            if (np.kind != op.kind) continue;
+            if (np.kind == NodeKind::TemplateTypeParam) {
+                if (np.children.size() >= 2 && np.children[1]) continue;
+                if (op.children.size() < 2 || !op.children[1]) continue;
+                np.children.push_back(deep_copy(*op.children[1]));
+            } else if (np.kind == NodeKind::TemplateNonTypeParam) {
+                if (np.children.size() >= 3 && np.children[2]) continue;
+                if (op.children.size() < 3 || !op.children[2]) continue;
+                while (np.children.size() < 2) {
+                    np.children.push_back(nullptr);
+                }
+                np.children.push_back(deep_copy(*op.children[2]));
+            }
+        }
+    }
     d->template_decl_node = &td;
     st.bind_template_decl(&td, d);
 
@@ -1325,6 +1433,25 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     }
     if (d->introduced_scope) {
         Scope* inner = d->introduced_scope;
+        // Redeclaration path: a previous TemplateDecl of the same
+        // template already spliced its own tparam_scope between the
+        // class and the namespace, so `d->introduced_scope` is now
+        // a TemplateParams scope wrapping the actual class scope.
+        // Unwrap it — we want to splice the class scope into THIS
+        // call's tparam_scope, not the prior tparam_scope itself
+        // (which would nest tparam_scopes and leave template-param
+        // references resolving through the wrong T/Allocator chain).
+        if (inner->kind == ScopeKind::TemplateParams) {
+            Scope* class_inner = nullptr;
+            for (Scope* child : inner->children) {
+                if (child && child->kind == ScopeKind::Class
+                    && child->owning_decl == d) {
+                    class_inner = child;
+                    break;
+                }
+            }
+            if (class_inner) inner = class_inner;
+        }
         if (inner->parent && inner->parent != tparam_scope) {
             auto& sib = inner->parent->children;
             sib.erase(std::remove(sib.begin(), sib.end(), inner), sib.end());
