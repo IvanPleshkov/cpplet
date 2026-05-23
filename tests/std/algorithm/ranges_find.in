@@ -1,0 +1,29 @@
+// `std::ranges::find` / `find_if` / `find_if_not` — niebloid CPO.
+// CB-102 + CB-104 unblock the iterator-pair overloads.
+
+#include <algorithm>
+
+int main() {
+    int arr[6] = {1, 2, 3, 4, 5, 3};
+
+    // find: returns iterator to first match.
+    int* it = std::ranges::find(arr, arr + 6, 3);
+    if (it - arr != 2) return 1;
+    if (*it != 3) return 2;
+
+    // find: not found -> end.
+    int* miss = std::ranges::find(arr, arr + 6, 99);
+    if (miss != arr + 6) return 3;
+
+    // find_if.
+    auto is_even = [](int x) { return x % 2 == 0; };
+    int* even = std::ranges::find_if(arr, arr + 6, is_even);
+    if (*even != 2) return 4;
+
+    // find_if_not.
+    auto is_lt5 = [](int x) { return x < 5; };
+    int* ge5 = std::ranges::find_if_not(arr, arr + 6, is_lt5);
+    if (*ge5 != 5) return 5;
+
+    return 0;
+}

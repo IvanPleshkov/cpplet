@@ -1,0 +1,16 @@
+// CB-93: `static_cast<size_type>(-1)` where `size_type` reaches
+// `unsigned long` through the canonical decltype-alias chain
+// (`using size_t = decltype(sizeof(0));`). Without the fix
+// `lower_type` returned null for the `DecltypeExpr` body, the cast's
+// target type stayed unknown, and the `-1` literal was stored as the
+// signed value with no `Convert` to flip its bits — `x > 1000000`
+// then returned false. Adding a `case NodeKind::DecltypeExpr` that
+// recognises the `decltype(sizeof(…))` shape lowers it to
+// `unsigned long`, so the rest of the cast / wrap path lights up.
+
+#include <cstddef>
+
+int main() {
+    std::size_t x = static_cast<std::size_t>(-1);
+    return x > 1000000 ? 0 : 1;
+}

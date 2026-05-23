@@ -22,13 +22,20 @@ public:
     static constexpr result_type max() noexcept { return m - 1; }
     static constexpr result_type default_seed = 1;
 
-    linear_congruential_engine() : linear_congruential_engine(default_seed) {}
-    explicit linear_congruential_engine(result_type s) { throw 0; }
-    template<class Sseq> explicit linear_congruential_engine(Sseq& q) { throw 0; }
-    void seed(result_type = default_seed) { throw 0; }
-    template<class Sseq> void seed(Sseq&) { throw 0; }
-    result_type operator()() { throw 0; }
-    void discard(unsigned long long) { throw 0; }
+    linear_congruential_engine() : state_(default_seed) {}
+    explicit linear_congruential_engine(result_type s) : state_(s == 0 && c == 0 ? default_seed : s) {}
+    template<class Sseq> explicit linear_congruential_engine(Sseq& q) : state_(default_seed) {}
+    void seed(result_type s = default_seed) { state_ = (s == 0 && c == 0) ? default_seed : s; }
+    template<class Sseq> void seed(Sseq&) { state_ = default_seed; }
+    result_type operator()() {
+        state_ = (a * state_ + c) % m;
+        return state_;
+    }
+    void discard(unsigned long long n) {
+        for (unsigned long long i = 0; i < n; ++i) state_ = (a * state_ + c) % m;
+    }
+private:
+    result_type state_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/mersenne_twister_engine

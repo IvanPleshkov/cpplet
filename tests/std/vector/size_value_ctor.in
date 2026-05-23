@@ -1,0 +1,38 @@
+// `std::vector(size_type n)` value-initialises; `vector(n, v)` fills.
+
+#include <vector>
+
+int main() {
+    // Default-fill ctor: n value-initialised T() — zero for int.
+    std::vector<int> v(5);
+    if (v.size() != 5) return 1;
+    if (v.capacity() < 5) return 2;
+    for (int i = 0; i < 5; ++i) {
+        if (v[i] != 0) return 3;
+    }
+
+    // Fill ctor: n copies of value.
+    std::vector<int> w(4, 99);
+    if (w.size() != 4) return 4;
+    for (int i = 0; i < 4; ++i) {
+        if (w[i] != 99) return 5;
+    }
+
+    // n == 0 — empty vector, no allocation.
+    std::vector<int> e(0);
+    if (e.size() != 0) return 6;
+    if (!e.empty()) return 7;
+
+    std::vector<int> e2(0, 42);
+    if (e2.size() != 0) return 8;
+
+    // Mutate after fill ctor.
+    w[2] = 1;
+    if (w[2] != 1) return 9;
+    if (w[3] != 99) return 10;
+    w.push_back(123);
+    if (w.size() != 5) return 11;
+    if (w[4] != 123) return 12;
+
+    return 0;
+}

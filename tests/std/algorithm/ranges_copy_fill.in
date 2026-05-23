@@ -1,0 +1,32 @@
+// `std::ranges::copy` / `copy_if` / `fill` / `reverse`.
+
+#include <algorithm>
+
+int main() {
+    int src[5] = {10, 20, 30, 40, 50};
+    int dst[5] = {0};
+
+    // copy.
+    std::ranges::copy(src, src + 5, dst);
+    if (dst[0] != 10) return 1;
+    if (dst[4] != 50) return 2;
+
+    // copy_if.
+    int out[5] = {0};
+    auto big = [](int x) { return x >= 30; };
+    int* end = std::ranges::copy_if(src, src + 5, out, big);
+    if (end - out != 3) return 3;
+    if (out[0] != 30 || out[1] != 40 || out[2] != 50) return 4;
+
+    // fill.
+    int fill_buf[4] = {0};
+    std::ranges::fill(fill_buf, fill_buf + 4, 7);
+    for (int i = 0; i < 4; ++i) if (fill_buf[i] != 7) return 5;
+
+    // reverse.
+    int rev[5] = {1, 2, 3, 4, 5};
+    std::ranges::reverse(rev, rev + 5);
+    if (rev[0] != 5 || rev[4] != 1) return 6;
+
+    return 0;
+}

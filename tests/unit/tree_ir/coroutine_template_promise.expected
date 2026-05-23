@@ -1061,12 +1061,14 @@
         (Return
           (BoolConst false)))))
   (Function integral_constant<size_t, 0>::operator value_type constexpr
+    (Returns (Int 64 unsigned))
     (Param this (Pointer (Struct integral_constant<size_t, 0>)))
     (Body
       (Block
         (Return
           (IntConst 0)))))
   (Function integral_constant<size_t, 0>::operator() constexpr
+    (Returns (Int 64 unsigned))
     (Param this (Pointer (Struct integral_constant<size_t, 0>)))
     (Body
       (Block
@@ -1551,6 +1553,8 @@
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block)))
+  (GlobalVar Len (Int 64 unsigned))
+  (GlobalVar Len (Int 64 unsigned))
   (GlobalVar less (Struct partial_ordering)
     (Construct partial_ordering
       (UnaryOp Neg

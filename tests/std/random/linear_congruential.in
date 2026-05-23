@@ -1,0 +1,36 @@
+// `std::linear_congruential_engine` and the `minstd_rand0` /
+// `minstd_rand` typedefs — deterministic LCG output sequence.
+
+#include <random>
+
+int main() {
+    // minstd_rand0: a=16807, c=0, m=2^31-1, seed 1.
+    // First three values from Park-Miller (well-known reference).
+    std::minstd_rand0 g0(1);
+    if (g0() != 16807u) return 1;
+    if (g0() != 282475249u) return 2;
+    if (g0() != 1622650073u) return 3;
+
+    // Same seed → same sequence (deterministic).
+    std::minstd_rand0 g0b(1);
+    if (g0b() != 16807u) return 4;
+
+    // Different seed → different sequence.
+    std::minstd_rand0 g0c(42);
+    auto v = g0c();
+    if (v == 16807u) return 5;
+
+    // discard skips ahead.
+    std::minstd_rand0 a(1);
+    std::minstd_rand0 b(1);
+    a(); a(); a();
+    b.discard(3);
+    if (a() != b()) return 6;
+
+    // seed() resets to default_seed (1).
+    std::minstd_rand0 r(99);
+    r.seed();
+    if (r() != 16807u) return 7;
+
+    return 0;
+}

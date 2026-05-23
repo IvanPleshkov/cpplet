@@ -189,6 +189,22 @@ TypePtr Lowerer::lower_type(const Node& t) {
             return t.children.empty()
                 ? nullptr
                 : lower_type(*t.children[0]);
+        case NodeKind::DecltypeExpr:
+            // `decltype(sizeof(X))` / `decltype(sizeof X)` lowers
+            // to `unsigned long` (cpplet's `size_t`). The
+            // canonical `using size_t = decltype(sizeof(0));` in
+            // <cstddef> reaches here when the alias-chase steps
+            // into the decltype body. Without this, `size_t`'s
+            // ultimate type stays unknown and downstream casts
+            // (`static_cast<size_t>(-1)`) can't emit a Convert.
+            // CB-93.
+            if (!t.children.empty()
+                && t.children[0]
+                && (t.children[0]->kind == NodeKind::SizeofExpr
+                     || t.children[0]->kind == NodeKind::SizeofType)) {
+                return a.int_t(64, /*is_signed=*/false);
+            }
+            return nullptr;
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
             // `Cls<args>::member` — QualifiedName whose first

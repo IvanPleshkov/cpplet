@@ -1,0 +1,28 @@
+// CB-56 (unnamed): the array-reference parameter form WITHOUT a
+// parameter name — `T (&)[N]` — used by `std::size`, `std::cbegin`
+// etc. The parser leaves the outer parens as a ParenGroup with
+// three peer children — `[Type, ParenGroup{&|*}, BracketGroup{N}]`
+// — because there's no inner expression to fold into a ParenExpr
+// (the named form lands as `SubscriptExpr(CallExpr(T, ArgList(
+// UnaryOp&(a))), N)` which has its own rescue branch).
+//
+// `func-param-rescue` now recognises this 3-peer ParenGroup shape
+// and rewrites it into `ParamList(ParamDecl(ReferenceType(
+// ArrayType(T, N))))`, so the FuncDef folds and template
+// deduction reaches the array-ref overload.
+//
+// Note: the canonical std-side form uses `const T (&)[N]` — that
+// still fails template deduction (an int[5] arg won't bind to a
+// `const T (&)[N]` parameter through the current deducer), but
+// that's a separate const-array-binding issue. The unnamed-form
+// PARSE itself works, which is the prereq for any future fix.
+
+namespace test {
+template<class T, unsigned long N>
+constexpr unsigned long my_size(T (&)[N]) noexcept { return N; }
+}
+
+int main() {
+    int arr[5] = {1, 2, 3, 4, 5};
+    return test::my_size(arr) == 5 ? 0 : 1;
+}

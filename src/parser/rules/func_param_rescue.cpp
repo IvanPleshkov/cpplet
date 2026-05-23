@@ -22,7 +22,9 @@ namespace {
 class FuncParamRescueRule : public Rule {
 public:
     std::string_view name() const override { return "func-param-rescue"; }
-    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenExpr; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup;
+    }
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
@@ -59,8 +61,61 @@ public:
             || (name->kind != NodeKind::NameRef
                 && name->kind != NodeKind::QualifiedName
                 && name->kind != NodeKind::OperatorName)) return {};
-        if (!pe || pe->kind != NodeKind::ParenExpr) return {};
+        if (!pe) return {};
         (void)type;
+        // Unnamed reference/pointer-to-array param shape:
+        // `T (&)[N]` / `T (*)[N]` (no parameter name).
+        // The parser leaves the outer parens as a ParenGroup with
+        // three peer children — `[Type, ParenGroup{&|*}, BracketGroup{N}]`
+        // — because there is no inner expression to fold into a
+        // ParenExpr. Rewrite the ParenGroup's contents into
+        // `ParamList{ParamDecl{ReferenceType|PointerType{ArrayType{T,N}}}}`.
+        // CB-56 (unnamed) — pairs with the named branch below; without
+        // it the unnamed-form overload of `std::size` / `std::cbegin`
+        // never folds into a FuncDef.
+        if (pe->kind == NodeKind::ParenGroup
+            && pe->children.size() == 3
+            && pe->children[0]
+            && pe->children[1]
+            && pe->children[2]
+            && is_type_kind(pe->children[0]->kind)
+            && pe->children[1]->kind == NodeKind::ParenGroup
+            && pe->children[1]->children.size() == 1
+            && pe->children[1]->children[0]
+            && pe->children[1]->children[0]->kind == NodeKind::TokenPunct
+            && (pe->children[1]->children[0]->punct_id == PunctuatorId::Amp
+                 || pe->children[1]->children[0]->punct_id == PunctuatorId::Star)
+            && pe->children[2]->kind == NodeKind::BracketGroup
+            && pe->children[2]->children.size() == 1
+            && pe->children[2]->children[0]
+            && (pe->children[2]->children[0]->kind == NodeKind::NameRef
+                 || pe->children[2]->children[0]->kind
+                     == NodeKind::IntegerLit)) {
+            const Node& ty = *pe->children[0];
+            const Node& size_n = *pe->children[2]->children[0];
+            const PunctuatorId ptr_or_ref =
+                pe->children[1]->children[0]->punct_id;
+            auto arr = fresh(NodeKind::ArrayType, ty, size_n);
+            arr->children.push_back(deep_copy(ty));
+            arr->children.push_back(deep_copy(size_n));
+            auto wrap = fresh(
+                ptr_or_ref == PunctuatorId::Star
+                    ? NodeKind::PointerType
+                    : NodeKind::ReferenceType,
+                ty, size_n);
+            if (ptr_or_ref == PunctuatorId::Amp) {
+                wrap->punct_id = PunctuatorId::Amp;
+            }
+            wrap->children.push_back(std::move(arr));
+            auto pd = fresh(NodeKind::ParamDecl, ty, size_n);
+            pd->children.push_back(std::move(wrap));
+            auto pl = fresh(NodeKind::ParamList, ty, size_n);
+            pl->children.push_back(std::move(pd));
+            auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
+            pg->children.push_back(std::move(pl));
+            return {1, std::move(pg)};
+        }
+        if (pe->kind != NodeKind::ParenExpr) return {};
         if (pe->children.size() != 1) return {};
         const Node& inner = *pe->children[0];
         // Unnamed-Type-param shape: `Cls(Tag)` (Tag is a single

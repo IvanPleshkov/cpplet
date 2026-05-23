@@ -1,7 +1,19 @@
-# Compiler blockers discovered while implementing `std/`
+# Compiler blockers discovered while implementing `std/` — **archived**
 
-This file is the canonical list of tree-interp / resolver limitations that
-the parallel std-implementation session has hit while trying to write
+> **STATUS: archived / closed for new entries.** This file is the
+> historical log of compiler limitations that the std-implementation
+> session encountered between CB-1 and CB-111. Resolved entries stay
+> here for git-blame context; the still-open / partially-resolved
+> subset has been moved into [**open-blockers.md**](open-blockers.md),
+> which is the active tracker for new work. New CB IDs should be
+> opened against `open-blockers.md`.
+>
+> If a test `.skip` file links to a `compiler-blockers.md#cb-N` anchor
+> and the underlying issue is still open, the same anchor exists in
+> `open-blockers.md` (the new file preserves the legacy CB IDs).
+
+This file was the canonical list of tree-interp / resolver limitations
+that the parallel std-implementation session hit while trying to write
 **standard-compliant** bodies in `std/*` headers. Each entry has a
 **minimal repro** that fails on the pinned binary
 ([`.work-std/cpplet`](../../.work-std/)) plus a list of std surface it
@@ -71,7 +83,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-53](#cb-53--enable_if_t-alias-template-doesnt-resolve-to-t) | ✅ ~~`std::enable_if_t<true, int>` doesn't become `int`~~ — landed (shared fix with CB-52, see that entry for details) | medium |
 | [CB-54](#cb-54--implicit-conversion-from-integral_constant-braced-temp-misses) | ✅ User-defined conversion T → primitive landed. (a) `conversion-op-decl` now folds the definition shape (`{ body }`), landed under CB-101; (b) `collect_one_function` spells conversion-op names from the FuncDef's RETURN type rather than the source `OperatorName.text` so post-substitute `operator T()` becomes `operator int()` (CB-101 partial) — extended here to handle alias-target returns (`operator value_type()` resolved to its target's primitive kind); (c) `lower_var_decl` now invokes a class's conversion operator when the init is class-typed and the var is a builtin (Int / Bool / Float) — iterates the class methods for any `operator <…>` whose return type matches the var's kind/width, materialises the init, and emits `Call(operator <…>, &temp)`. Regression test: [`tests/unit/tree_interp/cb54_user_conversion_to_primitive.in`](../../tests/unit/tree_interp/cb54_user_conversion_to_primitive.in) | resolved |
 | [CB-55](#cb-55--stdnext-second-arg-doesnt-bridge-to-iterator_traitsdifference_type) | ✅ `std::next(it, 3)` — landed. `deduce_template_args`'s second-arg pattern was `typename iterator_traits<InputIt>::difference_type` — a non-deducible context per [temp.deduct.type]/5 that the deducer was treating as a structural mismatch, rejecting the candidate. Fix: accept QualifiedName patterns as wildcards in `deduce_pattern` (deduction skips the position; the post-deduction `rank_template_candidate` runs `conversion_rank` against the substituted concrete type for the real compatibility check). Companion fallback in `rank_template_candidate`: when the substituted param is still an unresolved trait-member QualifiedName, accept the arg with `kRankUserConversion` so the candidate stays viable | resolved |
-| [CB-56](#cb-56--stdbeginend-raw-array-overload-not-preferred) | ✅ Partial — named array-ref form `T (&a)[N]` now parses via a new `func-param-rescue` branch. The ParenExpr-with-inner `SubscriptExpr(CallExpr(T, ArgList(UnaryOp&(a))), N)` shape rewrites into `ParamDecl(ReferenceType(ArrayType(T, N)), a)` so the canonical `begin(T(&a)[N])` / `end(T(&a)[N])` overloads in `<iterator>` now fold into `FuncDef` and reach the picker. `std::end(arr) - std::begin(arr)` works. UNNAMED form `(const T (&)[N])` used by `std::size` parses differently (ParenGroup-with-bare-`&`) and would need a separate rescue; left for follow-on. Regression test: [`tests/unit/tree_interp/cb56_array_iterator_overload.in`](../../tests/unit/tree_interp/cb56_array_iterator_overload.in) | partial |
+| [CB-56](#cb-56--stdbeginend-raw-array-overload-not-preferred) | ✅ Partial — named array-ref form `T (&a)[N]` now parses via a `func-param-rescue` branch (ParenExpr-with-inner `SubscriptExpr(CallExpr(T, ArgList(UnaryOp&(a))), N)` → `ParamDecl(ReferenceType(ArrayType(T, N)), a)`). UNNAMED form `T (&)[N]` (parsed as ParenGroup with peer `[Type, ParenGroup{&}, BracketGroup{N}]`) now parses too via a second branch in the same rule. Both `std::end(arr) - std::begin(arr)` (named) and `test::my_size(arr)` (unnamed, no `const`) reach the picker. Remaining residual: const-qualified array binding — `const T (&)[N]` parameter doesn't deduce against a non-const `int[N]` arg, so the canonical `std::size(arr)` / `std::cbegin` overloads still don't pick. That's a deducer / candidate-rank issue, not parsing. Regression tests: [`tests/unit/tree_interp/cb56_array_iterator_overload.in`](../../tests/unit/tree_interp/cb56_array_iterator_overload.in), [`tests/unit/tree_interp/cb56_unnamed_array_ref_param.in`](../../tests/unit/tree_interp/cb56_unnamed_array_ref_param.in) | partial |
 | [CB-57](#cb-57--unsigned-shift-overflow-not-truncated-to-ts-bit-width) | ✅ ~~`0x10u << 28` for `unsigned int` yields `0x1_0000_0000` instead of `0`~~ — landed (tree-interp `BitShl` now masks to LHS bit-width when the LHS slot type is unsigned; var-decl and call slots pin the declared type so the mask sees the right width; integer-literal suffixes `u`/`l`/`ll` now thread from lexer through AST through deduce / IR so `0x80000000u` round-trips as `unsigned int` and `std::rotl(0x80000000u, 1)` deduces `T = unsigned int`) | medium |
 | [CB-58](#cb-58--static-const-member-defined-out-of-class-doesnt-resolve) | ✅ ~~`struct X { static const X less; }; inline constexpr X X::less{-1};` — qualified `X::less` access fails ("member-access on non-class type" / "qualified-name: unresolved"). The out-of-class `inline constexpr` definition doesn't bind to the in-class declaration. Blocks `<compare>::strong_ordering::less` / `weak_ordering::less` / `partial_ordering::less` etc. — every 3-way-ordering category constant~~ — landed. Out-of-line `Type Cls::name{...}` now parses into a `VarDecl` (var-decl / init-list / expr-stmt rule extensions for QualifiedName declarators), `register_var_decl` re-points the in-class Declaration at the out-of-line VarDecl so the initializer is reachable, `lookup()` prefers the body-bearing class scope over the forward, and IR `collect_globals_inner` + `resolve_class_decl` follow the same forward-vs-body preference | high |
 | [CB-59](#cb-59--assign-from-static_castt-yields-zero) | ✅ ~~`a = static_cast<int&&>(b);` leaves `a == 0` instead of `a == 7`~~ — landed (tree-interp `Assign` and `VarDecl` now deref a Reference-typed rvalue payload when the destination slot isn't itself a reference; pre-fix the `bind_ref → AddrOf` IR shape was carrying a `Value*` payload that got copied verbatim into the primitive slot). `std::swap<T>` for primitives works | high |
@@ -92,7 +104,7 @@ code until the upstream compiler session lifts the limitation.
 | [CB-90](#cb-90--cpo-invocation-through-inline-constexpr-fn-not-callable) | ✅ T1.2 — CPO invocation `inline constexpr __fn func{}; func(args);` landed. The resolver pinned the call's target to `__fn::operator()` directly, so `lower_call_expr` skipped its `!target` callable-object dispatch and emitted `Call(operator(), args)` with NO `this` arg — the interpreter then read `args[0]` as `this`. Fix: after the implicit-`this` (same-class) branch, when target's name carries an `operator()` (or `operator()<...>`) marker, walk the scope chain for a variable / global with the callee's name whose class matches the target's `owning_class`, synthesise `&recv` as the `this` arg. Unblocks the entire `std::ranges::*` CPO surface | resolved |
 | [CB-91](#cb-91--destroy_at-on-class-with-overloaded-ctors-fails-lookup) | ✅ T2.1 — pseudo-destructor lookup landed. `lower_call_expr`'s member-call branch called `find_method(cls, method_ast.text, …)` with the bare class name `P` (parser stores `~P` as a NameRef whose text is `P` with `is_destructor_name=true`), which matched every same-name ctor entry and reported ambiguity. Fix: when `is_dtor_call`, prepend `~` to the lookup name so the destructor's synthetic `~ClassName` slot matches directly. Regression test: [`tests/unit/tree_interp/cb91_destroy_at_overloaded_ctors.in`](../../tests/unit/tree_interp/cb91_destroy_at_overloaded_ctors.in) | resolved |
 | [CB-92](#cb-92--functional-cast-of-static_castintarg-on-primitive-doesnt-fold) | ✅ T2.2 — functional-cast of `static_cast<int&&>` on primitive landed. Two combined gaps: (a) parser had no rule for `BuiltinType (args)` in expression position so the fold never produced a `CallExpr(BuiltinType, ArgList)`; (b) the existing BuiltinType-cast branch in `lower_call_expr` blindly overrode the inner's type with the cast target, masking the Reference type that downstream VarDecl / Assign / call-arg-binding handlers use to know "deref the Value*  before storing into a non-reference slot." Fix: new `builtin-functional-cast` parser rule + preserve the Reference type when inner is reference-typed (existing deref-on-store paths then fire). Regression test: [`tests/unit/tree_interp/cb92_functional_cast_static_cast.in`](../../tests/unit/tree_interp/cb92_functional_cast_static_cast.in) | resolved |
-| [CB-93](#cb-93--static_castunsignedt-1-doesnt-wrap-to-all-ones) | Partially resolved (T2.4 verify). `static_cast<unsigned long>(-1)` / `static_cast<std::size_t>(-1)` in non-template code DOES wrap to all-ones (the lower_expr CastExpr path emits a `Convert` node that handles the int-to-int signedness change). Residual: in a class template body where `size_type = std::size_t` (decltype(sizeof(0)) alias chain), `static_cast<size_type>(-1)` reduces to `(UnaryOp Neg (IntConst 1))` with no Convert — the alias chain doesn't land on `unsigned long` during template-body lowering. With a DIRECT alias `using size_type = unsigned long;` the canonical form works. Workaround: keep the literal `18446744073709551615ULL` shape in `std/string_view::max_size()` until the decltype-alias case lands | medium |
+| [CB-93](#cb-93--static_castunsignedt-1-doesnt-wrap-to-all-ones) | ✅ Resolved. `static_cast<size_type>(-1)` now wraps to all-ones even through the canonical `using size_t = decltype(sizeof(0));` alias chain. `lower_type` got a `case NodeKind::DecltypeExpr` that recognises the `decltype(sizeof(…))` body shape and returns `unsigned long` (`a.int_t(64, /*is_signed=*/false)`) — without it, the DecltypeExpr leaf returned null, the cast's target type stayed unknown, and the `-1` literal stored as the signed value with no `Convert` to flip its bits. Regression test: [`tests/unit/tree_interp/cb93_decltype_alias_cast.in`](../../tests/unit/tree_interp/cb93_decltype_alias_cast.in) | resolved |
 | [CB-94](#cb-94--friend-bool-operator--default-without--doesnt-generate-body) | ✅ Defaulted `==` without sibling `<=>` landed. The existing `derive_comparison_ops` pass only triggered on a defaulted `<=>` and synthesised all six relational / equality bodies from it. Fix: `is_equality_default_decl` recognises the standalone `==` shape; `process_class_body` synthesises `==` + `!=` bodies for each equality-only position (`build_equality_body` already handles the field-wise pairwise compare). The first synth REPLACES the original defaulted FuncDecl in place (otherwise the body-less original would coexist with the synthesised body and the picker could land on the empty one); `!=` inserts after. The source FuncDecl is deep-copied before the splice so the `!=` synth sees a stable reference even after the `==` splice mutates the slot. Regression test: [`tests/unit/tree_interp/cb94_defaulted_equality_only.in`](../../tests/unit/tree_interp/cb94_defaulted_equality_only.in) | resolved |
 | [CB-95](#cb-95--local-class-struct-x--inside-function-body-fails) | ✅ Local `struct` / `enum` decls inside a function body land. The class itself was already collected by the walker; the local decl AST just needed a no-op `lower_stmt` branch instead of the "unsupported statement kind" placeholder (`lower_stmt.cpp`'s ClassDecl/EnumDecl cases now emit an empty Block). The enum case additionally needed `enum-decl`'s parent-kind list to include `Block` (previously Root / NamespaceBody / ClassBody only); a separate refuse-on-`using` guard keeps `using enum Suit;` parsing as a using-enum-declaration. Regression test: [`tests/unit/tree_interp/cb95_local_class.in`](../../tests/unit/tree_interp/cb95_local_class.in) | resolved |
 | [CB-96](#cb-96--forwarding-ref--operands-rejected-as-non-arith) | ✅ Forwarding-ref `<=>` operands landed. `lower_binary_op`'s spaceship branch classified the operand types by their raw `kind` — for a forwarding-reference body the operand kind was `Reference`, not in the arith / pointer set, so the lowering bailed to a "non-arith operands" placeholder. Fix: peel one level of Reference before classifying. The `to_rvalue` wrap that follows reads the referent's value at runtime, so the IR shape is correct once we accept the operand types. Unblocks the canonical `compare_three_way::operator()` body. Regression test: [`tests/unit/tree_interp/cb96_forwarding_ref_spaceship.in`](../../tests/unit/tree_interp/cb96_forwarding_ref_spaceship.in) | resolved |
@@ -102,7 +114,15 @@ code until the upstream compiler session lifts the limitation.
 | [CB-100](#cb-100--unnamed-type-param-ctor-and-mem-init-list-cascade) | ✅ Unnamed-Type-param ctor (`Cls(Tag)` — the canonical `std::optional(nullopt_t)` / `std::expected(in_place_t)` shape) landed. `paren-expr` lifted `(Tag)` to `ParenExpr{NameRef Tag}` before `ctor-def` could claim it, the ctor stayed loose, the trailing `: f1(...), f2(...)` mem-init-list captured only the first entry, and `ctor-def` then mis-claimed subsequent mem-inits as inner ctors. Lookup of fields the fake ctors shadowed (`storage_` on `optional`) came back ambiguous. Fix: `func-param-rescue` grew a NameRef-branch rescue (mirrors the vexing-parse `Cls(Box& y)` shape); `ctor-def` defends against a stray `,` to its left. Regression test: [`tests/unit/tree_interp/cb100_unnamed_param_ctor.in`](../../tests/unit/tree_interp/cb100_unnamed_param_ctor.in) | resolved |
 | [CB-101](#cb-101--explicit-operator-bool-in-bool-context-doesnt-invoke) | ✅ `if (opt)` / `while (it)` etc. on a class with `explicit operator bool()` landed. `conversion-op-decl` only handled the decl form (`operator bool() const;`); the canonical definition shape (`operator bool() const { … }`) fell through. `collect_one_function`'s OperatorName branch routed only operators with a `punct_id` — `keyword_id`-bearing conversion operators (`operator bool`, `operator int`) never registered. And `lower_if` fed the raw struct value into `to_bool`, which silently returns false for any ValueList payload. Fix: (a) extend `conversion-op-decl` to also emit FuncDef for the body form; (b) extend `collect_one_function` to spell `operator <kw>` / `operator <name>` for conversion ops; (c) new `contextual_to_bool` helper synthesises `Call(operator bool, &cond)` when an `if` condition's type carries one. Regression test: [`tests/unit/tree_interp/cb101_explicit_operator_bool.in`](../../tests/unit/tree_interp/cb101_explicit_operator_bool.in) | resolved |
 | [CB-102](#cb-102--templated-cpo-operator-via-qualified-namespace-name) | ✅ `ns::func(5)` where `func` is `constexpr fn{}` with templated `operator()` lands. `resolve_callee` dropped the `path.size() == 1` gate on the callable-object dispatch path so qualified-name CPOs now reach `pick_best` and the template gets instantiated. The type lookup uses the variable's own owning scope (was caller's scope, which missed `fn` inside `ns`). The QualifiedName leaf stays unbound when the picked target came via callable-object dispatch so `lower_call_expr` can recover `&func` as the implicit `this` arg — extended that branch to handle QualifiedName callees and `global_var_map_` lookups alongside the existing NameRef + `var_map_` shape. Regression test: [`tests/unit/tree_interp/cb102_qualified_templated_cpo.in`](../../tests/unit/tree_interp/cb102_qualified_templated_cpo.in) | resolved |
-| [CB-103](#cb-103--tag-literal-with-extra-args-to-ctor-or-fn-fails) | ✅ Partial — free-function form `void f(std::in_place_t)` now parses. `func-param-rescue` got a new branch: in the func-decl-shape (Type-Name-ParenExpr at Root / NamespaceBody / ClassBody), an unnamed bare NameRef / QualifiedName inside the ParenExpr rewrites into `ParamDecl(NameRef/QualifiedName)` so the func-def folds and the call resolves. The optional / expected ctor variants (`optional<int>(in_place, 42)`) still depend on a std-side `in_place_t, Args&&...` ctor — cpplet's minimal `<optional>` / `<expected>` don't declare them yet, so those repros need std additions, not more compiler work. Regression test: [`tests/unit/tree_interp/cb103_unnamed_tag_param.in`](../../tests/unit/tree_interp/cb103_unnamed_tag_param.in) | partial |
+| [CB-103](#cb-103--tag-literal-with-extra-args-to-ctor-or-fn-fails) | ✅ Partial — free-function form `void f(std::in_place_t)` now parses. `func-param-rescue` got a branch: in the func-decl-shape (Type-Name-ParenExpr at Root / NamespaceBody / ClassBody), an unnamed bare NameRef / QualifiedName inside the ParenExpr rewrites into `ParamDecl(NameRef/QualifiedName)` so the func-def folds and the call resolves. The `optional<int>(in_place, 42)` / `expected<int,int>(in_place, 42)` variants remain blocked but the residual is COMPILER-SIDE, not std-side: `<expected>` already declares the `template<class... Args> expected(in_place_t, Args&&...)` ctor and it still fails. The picker can't deduce a templated callable whose first param is a NON-deduced tag (`in_place_t`) followed by a deduced pack — call resolves only when the leading tag is the SOLE arg. Same shape applies to free functions (`sum(tag, 20, 22)` also fails). Regression test: [`tests/unit/tree_interp/cb103_unnamed_tag_param.in`](../../tests/unit/tree_interp/cb103_unnamed_tag_param.in) | partial |
+| [CB-104](#cb-104--unnamed-parameter-pack-in-templated-operator-doesnt-resolve) | Unnamed pack `operator()(A&&...)` on CPO struct → `ns::cpo(args)` reports unresolved. Naming the pack (`A&&... args`) makes it resolve. Blocks the canonical `std::ranges::*` stub shape | high |
+| [CB-105](#cb-105--requires-clause-disambiguation-fails-for-3-arg-member-overload) | `insert(pos, size_t, T&)` vs `template<In> requires !is_integral_v<In> insert(pos, In, In)` — picker picks size_t even when args are `int*`. CB-38's identical 2-arg shape (`assign`) works. Blocks canonical `vector::insert(pos, InputIt, InputIt)` | high |
+| [CB-106](#cb-106--variadic-template-member-with-pointer-first-arg-not-found) | `template<class... Args> R emplace(T* pos, Args&&... args)` on a class template → `v.emplace(ptr, x)` reports "method not found". Same shape with `int pos` (non-pointer) works. Blocks `vector::emplace(const_iterator, Args...)` and any container `emplace(iter, args)` | high |
+| [CB-107](#cb-107--templated-member-operator-on-class-template-corrupts-receiver) | `a += b` where both are `C<int>` and only overload is `template<class X> C& operator+=(const C<X>&)` — call lowers but receiver gets corrupted (subsequent `a.v` faults "FieldAccess parent is not a struct value"). Blocks `std::complex<T>` cross-precision compound assignment | medium |
+| [CB-108](#cb-108--ref-qualified-member-method-not-found-by-picker) | `template<class F> auto and_then(F&& f) &` — member method with `&` (or `&&`) ref-qualifier reports "method not found" at the call site. Removing the qualifier makes it resolve. Blocks `optional::and_then`/`transform`/`or_else` (and the matching `expected::*` family) which spec ALL versions per ref-qualifier | medium |
+| [CB-109](#cb-109--reverse_iterator-namespace-scope-operator-shadows-adl) | Adding free `template<class I1, class I2> bool operator!=(const reverse_iterator<I1>&, const reverse_iterator<I2>&)` at namespace `std` scope breaks `array != array` / `vector != vector` / `optional != optional` / `complex != complex` — picker matches the reverse_iterator overload for unrelated TemplateId args. Only `==` can safely be free. Blocks idiomatic `for (auto it = v.rbegin(); it != v.rend(); ++it)` | high |
+| [CB-110](#cb-110--auto-deduction-from-static-method-via-using-alias-loses-class-type) | `auto z = std::chrono::seconds::min();` followed by `z.count()` faults "member-call on non-class type". Spelling the type explicitly (`std::chrono::seconds z = …`) works. Affects every duration / time_point static factory through their using-alias spelling | high |
+| [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | `v.insert(pos, {1, 2, 3})` reports "multi-element brace-init not yet supported." CB-47 fixed the single-arg call form `f({1,2,3})`; the multi-arg member-call shape with init_list as a non-first parameter still hits the placeholder | medium |
 | T4.5 — chrono::seconds::zero() through using-alias chain | ✅ Static-method call through a `using` alias to a class-template instance whose canonical name uses BuiltinType modifiers (`long long int`) AND a nested-TemplateId default arg (`ratio<1, 1>` filled from `Period = ratio<1>`). Two fixes in `lookup.cpp`: (a) `spell_type_canonical` now emits BuiltinType modifiers (was bare keyword, so `Cls<long long>` keyed as `Cls<int>` and missed the registered instance); (b) new `spell_type_canonical_with_defaults` recursively fills nested-TemplateId defaults during the alias-target scope chase, so `duration<int64_t>` lookups land on the registered `duration<int64_t, ratio<1, 1>>` rather than the partially-default-filled `duration<int64_t, ratio<1>>`. Regression test: [`tests/unit/tree_interp/cb_t45_chrono_seconds_zero.in`](../../tests/unit/tree_interp/cb_t45_chrono_seconds_zero.in) | resolved |
 
 ## CB-1 — Value-initialisation of a primitive via a `using` alias
@@ -5463,42 +5483,61 @@ uses this shape with a comment noting the canonical-form gap.
 
 ## CB-93 — `static_cast<UnsignedT>(-1)` doesn't wrap to all-ones
 
-**Symptom.**
+✅ **Resolved.**
+
+**Original symptom.**
 
 ```cpp
 #include <cstddef>
 int main() {
     std::size_t x = static_cast<std::size_t>(-1);
-    return x > 1000000 ? 0 : 1;   // ❌ returns 1, x is small (≤ 10 by probe)
+    return x > 1000000 ? 0 : 1;   // ❌ used to return 1, now returns 0
 }
 ```
 
 `static_cast<size_t>(-1)` is the canonical "all-ones" expression for
-unsigned types. cpplet doesn't fold it to `0xFF...FF` — the resulting
-value is small.
+unsigned types. `std::size_t` reaches `unsigned long` via the
+canonical decltype-alias chain `using size_t = decltype(sizeof(0));`
+in `<cstddef>`. The cast-target lowering walked through `UsingAliasDecl`
+into the `DecltypeExpr` body and there `lower_type` had no case for
+`DecltypeExpr` — it returned null. With the target type unknown,
+the CastExpr emitted no `Convert`, and the literal `-1` stayed as
+the signed value (≈ a small negative); `x > 1000000` was then false.
 
-### What works
+### Fix
 
-- `~0ULL` literal — folds to `18446744073709551615`.
-- `numeric_limits<size_t>::max()` — returns `ULONG_MAX` via the
-  `size_t = unsigned long` alias path (see CB-89 — `size_t` happens
-  to land on the right spec; direct `unsigned long` does not).
-- Direct `(size_t)-1` C-style cast — likely same gap, not separately
-  probed.
-
-### Impact
-
-Blocks canonical `max_size()` / `npos` constants:
+`lower_type` got a `case NodeKind::DecltypeExpr` that recognises
+the `decltype(sizeof(X))` / `decltype(sizeof X)` body shape and
+returns `unsigned long` (cpplet's `size_t` canonical form):
 
 ```cpp
-constexpr size_type max_size() const noexcept {
-    return static_cast<size_type>(-1) / sizeof(CharT);
-}
+case NodeKind::DecltypeExpr:
+    if (!t.children.empty()
+        && t.children[0]
+        && (t.children[0]->kind == NodeKind::SizeofExpr
+             || t.children[0]->kind == NodeKind::SizeofType)) {
+        return a.int_t(64, /*is_signed=*/false);
+    }
+    return nullptr;
 ```
 
-Workaround in `std/string_view::max_size()` uses a fixed
-`9223372036854775807ULL` literal which is correct for 64-bit
-size_type. Once this CB lands, the canonical form can be restored.
+This is a narrow recognition — `decltype` bodies that are NOT
+`sizeof(…)` still fall through to null (the general decltype-of-
+arbitrary-expression case isn't required for the canonical size_t
+spelling). With the target type known, the existing CastExpr path
+emits the int-to-int `Convert` and the literal flips to all-ones.
+
+### Regression test
+
+[`tests/unit/tree_interp/cb93_decltype_alias_cast.in`](../../tests/unit/tree_interp/cb93_decltype_alias_cast.in)
+— `static_cast<std::size_t>(-1) > 1000000` returns 0.
+
+### Knock-on cleanups (not done in this CB; safe to do whenever)
+
+- `std/string_view::max_size()` and `std/string::max_size()`
+  currently use a literal `9223372036854775807ULL` workaround. Now
+  that the canonical `static_cast<size_type>(-1) / sizeof(CharT)`
+  spelling works, those can be restored.
 
 ## CB-94 — `friend bool operator== = default` without `<=>` doesn't generate body
 
@@ -5940,6 +5979,33 @@ first arg of a multi-arg ctor or free function" still hits the parser
 call's overload-set lookup runs, so the matching ctor / function is
 never selected.
 
+**Update (post-CB-104 investigation, May 2026).** The residual is
+isolated to the picker, NOT the std side. `<expected>` already
+declares `template<class... Args> expected(in_place_t, Args&&...)`
+(line 108 of `std/expected`), and it still fails the same way as
+`optional` (which doesn't yet declare the variant). A reduced
+free-function repro confirms the picker rather than the parser:
+
+```cpp
+struct Tag {};
+inline constexpr Tag tag{};
+template<class... Args>
+constexpr int sum(Tag, Args... args) { return (args + ...); }
+int main() { return sum(tag, 20, 22); }   // ❌ call target unresolved
+```
+
+Drop the leading `Tag` (or drop the pack and pass only `tag`) and
+the same callable resolves. The picker's deduction step fails when
+the SIGNATURE mixes a non-deduced fixed leading parameter (the tag
+type) with a trailing deduced pack. Same shape underlies CB-106
+(class-template-member variadic + leading pointer); the two are
+likely the same underlying picker bucket.
+
+Adding the `in_place_t, Args&&...` ctor to `<optional>` is
+symmetric with `<expected>` and would land for free once the picker
+fix arrives — until then, neither std-side nor a test would observe
+behaviour change, so we hold off to keep the std minimal.
+
 ### Std-side surface
 
 - `std::optional<T>(in_place, args...)` — emplace-construct in-place.
@@ -5966,4 +6032,395 @@ std::optional<P> opt(in_place, args); // ❌ blocked on CB-103
 ```
 
 `tests/std/optional/struct_value.in` uses the value-ctor form.
+
+## CB-104 — Unnamed parameter pack in templated `operator()` doesn't resolve
+
+**Severity: HIGH.** Narrow but symmetric with CB-102: even *post*
+CB-102 the qualified-CPO call still fails when the templated
+`operator()` declares the parameter pack **without** a name. This
+is the canonical ranges-CPO stub shape (`(A&&...)` with no `args`
+identifier).
+
+### Repro
+
+```cpp
+namespace outer {
+namespace inner {
+struct __find_fn {
+    template<class... A> constexpr auto operator()(A&&...) const { throw 0; }
+};
+inline constexpr __find_fn find{};
+}}
+
+int main() {
+    outer::inner::find(0);          // ❌ call target unresolved
+    return 0;
+}
+```
+
+Adding a name to the pack — `operator()(A&&... a) const` — makes the
+exact same call resolve (the body then throws as expected).
+
+### What works (post-CB-102)
+
+- **Named pack** `operator()(A&&... a)` — resolves and calls.
+- Single named pack arg with explicit instantiation also works.
+- Non-pack unnamed param `operator()(A&&)` is unaffected (CB-103-class
+  shape and has its own rescue path).
+
+### Likely cause
+
+The CPO dispatch path picks the templated `operator()` by name, then
+needs to deduce the pack from the call's argument list. The unnamed-
+parameter form leaves no `ParamDecl` identifier for the pack-binding
+slot, and the deduction machinery treats the pack as "no parameter"
+rather than "anonymous parameter," so the substitution against
+`A&&...` never runs and the picker reports unresolved. Naming the
+pack creates the ParamDecl and the deduction completes.
+
+### Std-side surface
+
+Every `<algorithm>::ranges::*` CPO stub in `std/algorithm` declared
+as `template<class... A> constexpr auto operator()(A&&...) const`
+hits this. ~80 CPOs. Trivial std-side fix: rename to
+`operator()(A&&... args)`. No call-site changes needed.
+
+### Workaround in std-side tests
+
+Use the named-pack form on every CPO stub. The bodies stay `throw 0`
+until each is implemented — but the call resolving is the prereq for
+test authoring against `std::ranges::*`.
+
+## CB-105 — `requires` clause disambiguation fails for 3-arg member overload
+
+**Severity: HIGH.** CB-38 fixed the 2-arg overload pair (`assign(size_t,
+T)` vs `template<In> requires !is_integral_v<In> assign(In, In)`).
+The 3-arg shape with a leading positional arg doesn't get the same
+treatment.
+
+### Repro
+
+```cpp
+template<class T>
+struct V {
+    using It = T*;
+    int insert(It pos, unsigned long n, const T& x) { return 100; }
+    template<class In>
+    requires (!std::is_integral_v<In>)
+    int insert(It pos, In first, In last) { return 200; }
+};
+
+int main() {
+    V<int> v; int* p = nullptr; int src[2]{};
+    return v.insert(p, src, src + 2);  // expected 200, gets 100
+}
+```
+
+### What works
+
+- 2-arg shape (CB-38) with the same `requires (!is_integral_v<In>)`
+  resolves correctly.
+- C++20 `requires` clause IS evaluated by the picker
+  (`evaluate_constraint`) — just not in this 3-arg overload-set.
+
+### Likely cause
+
+The picker's `rank_template_candidate` runs the constraint check, but
+the 3-arg overload-set's pre-ranking pass picks the `(It, size_t, T)`
+overload by some structural-arg-count score that wins before the
+constraint-eval branch fires for the template candidate. The 2-arg
+shape has no such pre-pick because both overloads are at the same
+template-tier rank.
+
+### Std-side surface
+
+- `vector::insert(const_iterator, InputIt, InputIt)`.
+- Same shape in `deque`, `list`, `string`, `forward_list`, etc.
+
+### Workaround in std-side tests
+
+Use the init_list overload (`insert(pos, initializer_list)`) — std-
+side reroutes that to a hand-rolled inline body that avoids the
+contested overload set. Iterator-pair insert stays unreachable.
+
+## CB-106 — Variadic template member with pointer first arg not found
+
+**Severity: HIGH.** Variadic templated member of a class template whose
+first parameter is a pointer (e.g. `T*` / iterator) reports "method
+not found" at the call site. Same shape with non-pointer first param
+works.
+
+### Repro
+
+```cpp
+template<class T>
+struct V {
+    template<class... Args>
+    int emplace(T* pos, Args&&... args) {
+        return pos == nullptr ? 0 : 1;
+    }
+};
+
+int main() {
+    V<int> v; int x;
+    return v.emplace(&x, 99);  // ❌ method not found
+}
+```
+
+Replacing `T* pos` with `int pos` resolves fine.
+
+### Likely cause
+
+The picker's deduction step for variadic templates derives the pack
+binding from the trailing args, but the leading `T*` pattern's
+candidate-rank against an `int*` call arg lands the candidate in a
+"never picked" bucket — the per-arg score against a pointer
+parameter rejects the variadic template, and there's no fallback
+member to dispatch to.
+
+### Std-side surface
+
+- `vector::emplace(const_iterator, Args&&...)`.
+- Same shape in deque / list / etc.
+- Any `*_n` / `insert_*` member with an iterator + variadic pack.
+
+### Workaround in std-side tests
+
+None on the std side — leave bodies as `throw 0`. Tests can call
+`emplace_back(args)` (no iterator) which works.
+
+## CB-107 — Templated member operator on class template corrupts receiver
+
+**Severity: MEDIUM.** Member operator `template<class X> C& operator+=(
+const C<X>&)` on a class template (primary or full specialisation)
+lowers but the receiver state is corrupted after the call — subsequent
+field access faults.
+
+### Repro
+
+```cpp
+template<class T> class C {
+public:
+    T v;
+    C(T x = T()) : v(x) {}
+    template<class X> C& operator+=(const C<X>& other) {
+        v = v + other.v;
+        return *this;
+    }
+};
+
+int main() {
+    C<int> a(3), b(5);
+    a += b;
+    return a.v == 8 ? 0 : 1;  // ❌ FieldAccess parent is not a struct value at a.v
+}
+```
+
+### Likely cause
+
+Templated `operator+=` member on a class template instantiates per
+call but the picker pins the wrong target (probably the implicit-
+generated `operator=` or treats the call as binary-op-on-primitive
+because it can't see the user-defined templated member). The receiver's
+storage gets clobbered by the mis-dispatch.
+
+### Std-side surface
+
+- `std::complex<T>` cross-precision compound (`+=` / `-=` / `*=` /
+  `/=`) operators that take `complex<X>` with X ≠ T.
+- Any class-template user operator templated on a foreign value type.
+
+### Workaround in std-side tests
+
+Stay on same-T compound assignment (which dispatches to the non-
+templated `operator+=(const T&)` scalar form). Std-side bodies for
+the templated overloads ARE implemented but unreachable; left in
+place so they activate when the picker lands.
+
+## CB-108 — Ref-qualified member method not found by picker
+
+**Severity: MEDIUM.** Member method declared with `&` (or `&&`) ref-
+qualifier reports "method not found" at the call site. Removing the
+ref-qualifier makes the call resolve.
+
+### Repro
+
+```cpp
+struct Opt {
+    int v;
+    template<class F> int and_then(F&& f) & {  // note the trailing &
+        return f(v);
+    }
+};
+
+int main() {
+    Opt o{5};
+    int r = o.and_then([](int x) { return x * 2; });
+    return r == 10 ? 0 : 1;  // ❌ method not found
+}
+```
+
+### Likely cause
+
+The picker's member-lookup ignores ref-qualified overloads — the
+`& / && / const& / const&&` suffix on the function signature isn't
+folded into the candidate set, so the lookup misses entirely. (When
+the call would be ambiguous between two ref-qualified overloads of
+the same name, the picker also has no tiebreak — but the immediate
+miss happens before that point.)
+
+### Std-side surface
+
+- `std::optional<T>::and_then(F) &`, `const&`, `&&`, `const&&`.
+- `std::optional<T>::transform(F)` — same four overloads.
+- `std::optional<T>::or_else(F) const&`, `&&`.
+- `std::expected<T, E>::and_then` / `or_else` / `transform` /
+  `transform_error` — all four ref-qualified variants per name.
+- Any C++23 monadic ops on stdlib types.
+
+### Workaround in std-side tests
+
+None for now — bodies stay `throw 0`. C++ allows the unqualified
+form to substitute for all four `*&` shapes, but spec requires the
+qualified shape and tests that exercise rvalue overloads can't be
+written until this lands.
+
+## CB-109 — `reverse_iterator` namespace-scope `operator!=` shadows ADL
+
+**Severity: HIGH.** Adding a templated free `operator!=` for
+`reverse_iterator<I>` at namespace `std` scope (the canonical spelling
+to support `it != end()` in for-loops) breaks `array != array`,
+`vector != vector`, `optional != optional`, and `complex != complex` —
+the picker matches the reverse_iterator overload for unrelated
+TemplateId args. Without the explicit `!=` for reverse_iterator, the
+for-loop pattern silently terminates at iteration 0 because `!=`
+isn't synthesised from `==`.
+
+### Repro
+
+```cpp
+#include <array>
+#include <iterator>
+
+namespace std {
+template<class I1, class I2>
+constexpr bool operator!=(const reverse_iterator<I1>&, const reverse_iterator<I2>&) {
+    return false;
+}
+}
+
+int main() {
+    std::array<int, 3> a = {1, 2, 3};
+    std::array<int, 3> b = {1, 2, 3};
+    if (a != b) return 1;  // ❌ matches reverse_iterator's `!=`
+    return 0;
+}
+```
+
+### Likely cause
+
+Picker's `operator!=` lookup at the use site collects free templated
+`operator!=` candidates from `std`, but doesn't filter by template-arg
+class match against the call's argument types — `array<int, 3>` gets
+"matched" against `reverse_iterator<I1>` and the picker returns the
+constant `false` instead of synthesising the auto-generated `!=` from
+the existing `array::operator==`.
+
+### Std-side surface
+
+Affects every templated `operator!=` we'd want to declare at namespace
+`std` for an iterator wrapper (move_iterator, common_iterator, etc.).
+Currently we only declare `==`, leaving `!=` synthesis broken for
+those iterators in for-loop contexts.
+
+### Workaround in std-side tests
+
+Re-rewrite for-loops to use `==` with explicit early-break, or stash
+the end iterator and compare with `!(it == end)`. Ugly; ranged-for
+remains the recommended path where applicable.
+
+## CB-110 — `auto` deduction from static method via using-alias loses class type
+
+**Severity: HIGH.** `auto z = Cls::static_method();` followed by `z.x`
+faults "member-call on non-class type" when `Cls` is a using-alias to
+a class-template instance (the canonical chrono / time_point shape).
+Spelling the type explicitly (`Cls z = …;`) preserves the class type
+and `z.x` resolves.
+
+### Repro
+
+```cpp
+#include <chrono>
+
+int main() {
+    auto z = std::chrono::seconds::min();
+    return z.count();  // ❌ member-call on non-class type at z.count()
+}
+```
+
+`std::chrono::seconds z = std::chrono::seconds::min();` works.
+
+### Likely cause
+
+`auto` deduction for a static-method call resolves the callee through
+the alias-chained class (CB-99 fixed the function-template return,
+which lands here), but the deduced class identity is the alias-target
+(`duration<int64_t, ratio<1, 1>>`) rather than the alias-spelled name
+the user wrote. The auto-var-decl's struct-pin then mismatches against
+later member lookups, which key off the alias spelling.
+
+### Std-side surface
+
+- `auto z = chrono::seconds::min() / max() / zero();` (and every
+  other chrono duration / time_point static factory).
+- Any class-template static factory called through a using-alias.
+
+### Workaround in std-side tests
+
+Spell the type explicitly. `chrono/zero_min_max.in` stays parked
+because its expected idiomatic shape uses `auto`.
+
+## CB-111 — Brace-init second arg in multi-arg member call
+
+**Severity: MEDIUM.** CB-47 fixed `f({1,2,3})` against a single
+`initializer_list<E>` parameter. The multi-arg member-call shape with
+init_list as a non-first parameter still hits "multi-element brace-
+init not yet supported."
+
+### Repro
+
+```cpp
+#include <vector>
+int main() {
+    std::vector<int> v = {10, 50};
+    v.insert(v.begin() + 1, {20, 30, 40});  // ❌ multi-element brace-init not yet supported
+    return 0;
+}
+```
+
+`v.insert(v.begin() + 1, il)` with `std::initializer_list<int> il{20,
+30, 40};` works (explicit-typed local).
+
+### Likely cause
+
+CB-47's `build_il_call_arg_block` synthesises the temp init_list when
+the brace-init is in CallExpr arg position, but the helper bails when
+the receiver is a member-call (`obj.method(args)`) rather than a free
+function call. The lowering path differs (`lower_member_call` vs
+`lower_call_expr`), and the member-call branch doesn't know to defer
+ArgList lowering until after a synthesised init_list temp is wired
+into the call's locals.
+
+### Std-side surface
+
+- `vector::insert(pos, {a, b, c})` — multi-arg member-call with
+  init_list as 2nd arg.
+- Same shape for any `insert` / `append` / `replace` on string,
+  deque, list, basic_string, set, map, etc.
+
+### Workaround in std-side tests
+
+Hoist the brace-init to an explicit `std::initializer_list<T>` local
+and pass that. Less ergonomic; documented in
+`tests/std/vector/insert_init_list.in`.
 

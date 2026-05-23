@@ -1,0 +1,27 @@
+// `std::to_array(T(&)[N])` — wrap a C array as a std::array.
+
+#include <array>
+
+int main() {
+    // Lvalue array.
+    int src[5] = {1, 2, 3, 4, 5};
+    auto a = std::to_array(src);
+    if (a.size() != 5) return 1;
+    for (int i = 0; i < 5; ++i) {
+        if (a[i] != src[i]) return 2;
+    }
+
+    // Mutating a doesn't touch src — it's a copy.
+    a[0] = 99;
+    if (src[0] != 1) return 3;
+    if (a[0] != 99) return 4;
+
+    // char array.
+    char cs[3] = {'a', 'b', 'c'};
+    auto ca = std::to_array(cs);
+    if (ca.size() != 3) return 5;
+    if (ca[0] != 'a') return 6;
+    if (ca[2] != 'c') return 7;
+
+    return 0;
+}

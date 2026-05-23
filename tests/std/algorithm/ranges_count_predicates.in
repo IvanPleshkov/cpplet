@@ -1,0 +1,31 @@
+// `std::ranges::count` / `count_if` / `all_of` / `any_of` / `none_of`.
+
+#include <algorithm>
+
+int main() {
+    int arr[8] = {1, 2, 3, 4, 2, 5, 2, 6};
+
+    // count.
+    auto n2 = std::ranges::count(arr, arr + 8, 2);
+    if (n2 != 3) return 1;
+    auto n9 = std::ranges::count(arr, arr + 8, 9);
+    if (n9 != 0) return 2;
+
+    // count_if.
+    auto is_even = [](int x) { return x % 2 == 0; };
+    auto evens = std::ranges::count_if(arr, arr + 8, is_even);
+    if (evens != 5) return 3;
+
+    // all_of / any_of / none_of.
+    auto is_pos = [](int x) { return x > 0; };
+    auto is_neg = [](int x) { return x < 0; };
+    auto eq3 = [](int x) { return x == 3; };
+    if (!std::ranges::all_of(arr, arr + 8, is_pos)) return 4;
+    if (std::ranges::all_of(arr, arr + 8, eq3)) return 5;
+    if (!std::ranges::any_of(arr, arr + 8, eq3)) return 6;
+    if (std::ranges::any_of(arr, arr + 8, is_neg)) return 7;
+    if (!std::ranges::none_of(arr, arr + 8, is_neg)) return 8;
+    if (std::ranges::none_of(arr, arr + 8, eq3)) return 9;
+
+    return 0;
+}

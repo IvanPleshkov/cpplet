@@ -1,0 +1,50 @@
+// `std::ranges::search` / `search_n` / `transform` / `mismatch` /
+// `adjacent_find` / `lexicographical_compare`.
+
+#include <algorithm>
+
+int main() {
+    // search: find subseq.
+    int hay[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    int needle[3] = {4, 5, 6};
+    int* s = std::ranges::search(hay, hay + 10, needle, needle + 3);
+    if (s - hay != 3) return 1;
+
+    // search_n: find n consecutive equal.
+    int rep[8] = {1, 2, 2, 2, 3, 4, 4, 5};
+    int* s2 = std::ranges::search_n(rep, rep + 8, 3, 2);
+    if (s2 - rep != 1) return 2;
+
+    // search_n: not enough.
+    int* s3 = std::ranges::search_n(rep, rep + 8, 4, 2);
+    if (s3 != rep + 8) return 3;
+
+    // transform.
+    int src[4] = {1, 2, 3, 4};
+    int dst[4] = {0};
+    auto sq = [](int x) { return x * x; };
+    std::ranges::transform(src, src + 4, dst, sq);
+    if (dst[0] != 1 || dst[1] != 4 || dst[2] != 9 || dst[3] != 16) return 4;
+
+    // mismatch.
+    int x[5] = {1, 2, 3, 4, 5};
+    int y[5] = {1, 2, 9, 4, 5};
+    auto mm = std::ranges::mismatch(x, x + 5, y);
+    if (mm.first - x != 2) return 5;
+    if (*mm.first != 3) return 6;
+    if (*mm.second != 9) return 7;
+
+    // adjacent_find.
+    int aj[5] = {1, 2, 2, 3, 4};
+    int* a = std::ranges::adjacent_find(aj, aj + 5);
+    if (a - aj != 1) return 8;
+    if (*a != 2) return 9;
+
+    // lexicographical_compare.
+    int p[3] = {1, 2, 3};
+    int q[3] = {1, 2, 4};
+    if (!std::ranges::lexicographical_compare(p, p + 3, q, q + 3)) return 10;
+    if (std::ranges::lexicographical_compare(q, q + 3, p, p + 3)) return 11;
+
+    return 0;
+}

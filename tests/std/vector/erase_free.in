@@ -1,0 +1,39 @@
+// `std::erase(v, value)` and `std::erase_if(v, pred)` non-member free
+// functions — remove-erase idiom collapsed into one call.
+
+#include <vector>
+
+int main() {
+    // erase removes all elements equal to value.
+    std::vector<int> v = {1, 2, 3, 2, 4, 2, 5};
+    auto n = std::erase(v, 2);
+    if (n != 3) return 1;
+    if (v.size() != 4) return 2;
+    int expected[4] = {1, 3, 4, 5};
+    for (int i = 0; i < 4; ++i) if (v[i] != expected[i]) return 3;
+
+    // erase with no match — returns 0.
+    auto m = std::erase(v, 99);
+    if (m != 0) return 4;
+    if (v.size() != 4) return 5;
+
+    // erase_if with predicate.
+    std::vector<int> w = {1, 2, 3, 4, 5, 6};
+    auto k = std::erase_if(w, [](int x) { return x % 2 == 0; });
+    if (k != 3) return 6;
+    if (w.size() != 3) return 7;
+    int e2[3] = {1, 3, 5};
+    for (int i = 0; i < 3; ++i) if (w[i] != e2[i]) return 8;
+
+    // erase_if with no match.
+    auto k2 = std::erase_if(w, [](int x) { return x > 100; });
+    if (k2 != 0) return 9;
+
+    // erase_if removes everything.
+    std::vector<int> u = {1, 2, 3};
+    auto k3 = std::erase_if(u, [](int x) { return x > 0; });
+    if (k3 != 3) return 10;
+    if (!u.empty()) return 11;
+
+    return 0;
+}

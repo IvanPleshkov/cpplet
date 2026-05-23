@@ -110,9 +110,17 @@ template<size_t I, class T, size_t N> struct tuple_element<I, array<T, N>> { usi
 
 // https://en.cppreference.com/w/cpp/container/array/to_array
 template<class T, size_t N>
-constexpr array<remove_cv_t<T>, N> to_array(T (&a)[N]) { throw 0; }
+constexpr array<remove_cv_t<T>, N> to_array(T (&a)[N]) {
+    array<remove_cv_t<T>, N> out{};
+    for (size_t i = 0; i < N; ++i) out[i] = a[i];
+    return out;
+}
 template<class T, size_t N>
-constexpr array<remove_cv_t<T>, N> to_array(T (&&a)[N]) { throw 0; }
+constexpr array<remove_cv_t<T>, N> to_array(T (&&a)[N]) {
+    array<remove_cv_t<T>, N> out{};
+    for (size_t i = 0; i < N; ++i) out[i] = static_cast<T&&>(a[i]);
+    return out;
+}
 
 // https://en.cppreference.com/w/cpp/utility/format/range_formatter
 template<class T, class CharT> struct formatter;

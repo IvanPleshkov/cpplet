@@ -1,0 +1,42 @@
+// `std::ranges::make_heap` / `push_heap` / `pop_heap` / `sort_heap` /
+// `is_heap` / `partition` / `is_partitioned` / `partition_point`.
+
+#include <algorithm>
+
+int main() {
+    // make_heap: largest at front.
+    int h[5] = {3, 1, 4, 1, 5};
+    std::ranges::make_heap(h, h + 5);
+    if (h[0] != 5) return 1;
+    if (!std::ranges::is_heap(h, h + 5)) return 2;
+
+    // sort_heap.
+    std::ranges::sort_heap(h, h + 5);
+    if (h[0] != 1) return 3;
+    if (h[4] != 5) return 4;
+
+    // partition.
+    int p[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    auto is_odd = [](int x) { return x % 2 != 0; };
+    int* mid = std::ranges::partition(p, p + 8, is_odd);
+    // After: odds first then evens. mid is first even.
+    if (mid - p != 4) return 5;
+    for (int* it = p; it != mid; ++it) {
+        if (*it % 2 == 0) return 6;
+    }
+    for (int* it = mid; it != p + 8; ++it) {
+        if (*it % 2 != 0) return 7;
+    }
+
+    // is_partitioned.
+    int q[6] = {1, 3, 5, 2, 4, 6};
+    if (!std::ranges::is_partitioned(q, q + 6, is_odd)) return 8;
+
+    // partition_point on a sorted-by-pred range.
+    auto lt5 = [](int x) { return x < 5; };
+    int r[6] = {1, 2, 3, 5, 6, 7};
+    int* pp = std::ranges::partition_point(r, r + 6, lt5);
+    if (*pp != 5) return 9;
+
+    return 0;
+}

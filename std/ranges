@@ -1928,7 +1928,7 @@ inline constexpr auto to_input = [](auto&& r) { throw 0; };
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/ranges/contains_subrange (C++23 - actually present; C++26 ranges::generate_random)
-struct __generate_random_fn { template<class... A> auto operator()(A&&...) const { throw 0; } };
+struct __generate_random_fn { template<class... A> auto operator()(A&&... args) const { throw 0; } };
 inline constexpr __generate_random_fn generate_random{};
 #endif
 

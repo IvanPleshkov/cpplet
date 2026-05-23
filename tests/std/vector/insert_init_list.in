@@ -1,0 +1,37 @@
+// `std::vector::insert(pos, initializer_list)` — insert multiple via
+// an explicitly-typed init_list at a position.
+
+#include <vector>
+#include <initializer_list>
+
+int main() {
+    std::vector<int> v = {10, 50};
+    std::initializer_list<int> il = {20, 30, 40};
+    v.insert(v.begin() + 1, il);
+    if (v.size() != 5) return 1;
+    int expected[5] = {10, 20, 30, 40, 50};
+    for (int i = 0; i < 5; ++i) if (v[i] != expected[i]) return 2;
+
+    // Insert at begin.
+    std::vector<int> w = {3, 4};
+    std::initializer_list<int> head = {1, 2};
+    w.insert(w.begin(), head);
+    if (w.size() != 4) return 3;
+    int e2[4] = {1, 2, 3, 4};
+    for (int i = 0; i < 4; ++i) if (w[i] != e2[i]) return 4;
+
+    // Insert at end.
+    std::vector<int> u = {1, 2};
+    std::initializer_list<int> tail = {3, 4};
+    u.insert(u.end(), tail);
+    if (u.size() != 4) return 5;
+    for (int i = 0; i < 4; ++i) if (u[i] != e2[i]) return 6;
+
+    // Empty il is no-op.
+    std::vector<int> z = {1, 2, 3};
+    std::initializer_list<int> empty = {};
+    z.insert(z.begin() + 1, empty);
+    if (z.size() != 3) return 7;
+
+    return 0;
+}
