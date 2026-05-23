@@ -1,0 +1,40 @@
+// `<algorithm>::find_if` on `std::vector<P>` for class P with
+// multi-ctor + dtor. CB-88+91+92 chain.
+
+#include <vector>
+#include <algorithm>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+    ~P() {}
+};
+
+int main() {
+    std::vector<P> v;
+    v.emplace_back(1);
+    v.emplace_back(5);
+    v.emplace_back(3);
+    v.emplace_back(8);
+    v.emplace_back(2);
+
+    auto it = std::find_if(v.begin(), v.end(),
+        [](const P& p) { return p.x > 4; });
+    if (it == v.end()) return 1;
+    if (it->x != 5) return 2;
+
+    // count_if.
+    auto n = std::count_if(v.begin(), v.end(),
+        [](const P& p) { return p.x >= 3; });
+    if (n != 3) return 3;
+
+    // any_of / all_of / none_of.
+    if (!std::any_of(v.begin(), v.end(),
+        [](const P& p) { return p.x > 7; })) return 4;
+    if (std::all_of(v.begin(), v.end(),
+        [](const P& p) { return p.x > 4; })) return 5;
+    if (std::none_of(v.begin(), v.end(),
+        [](const P& p) { return p.x == 5; })) return 6;
+    return 0;
+}

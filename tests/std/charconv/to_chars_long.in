@@ -1,0 +1,37 @@
+// `std::to_chars` for `long` / `long long`. CB-89 unblocked correct
+// numeric_limits-aware width / bounds for non-int integral T.
+
+#include <charconv>
+#include <cstring>
+
+int main() {
+    char buf[32];
+
+    // long.
+    long val = 1000000000L;
+    std::to_chars_result r = std::to_chars(buf, buf + 32, val);
+    *r.ptr = '\0';
+    if (std::strcmp(buf, "1000000000") != 0) return 1;
+
+    // Negative long.
+    std::to_chars_result r2 = std::to_chars(buf, buf + 32, -987L);
+    *r2.ptr = '\0';
+    if (std::strcmp(buf, "-987") != 0) return 2;
+
+    // Zero long.
+    std::to_chars_result r3 = std::to_chars(buf, buf + 32, 0L);
+    *r3.ptr = '\0';
+    if (std::strcmp(buf, "0") != 0) return 3;
+
+    // long long.
+    std::to_chars_result r4 = std::to_chars(buf, buf + 32, 9223372036854775000LL);
+    *r4.ptr = '\0';
+    if (std::strcmp(buf, "9223372036854775000") != 0) return 4;
+
+    // unsigned long.
+    std::to_chars_result r5 = std::to_chars(buf, buf + 32, 4294967295UL);
+    *r5.ptr = '\0';
+    if (std::strcmp(buf, "4294967295") != 0) return 5;
+
+    return 0;
+}

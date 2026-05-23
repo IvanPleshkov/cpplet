@@ -1,0 +1,24 @@
+// `std::chrono::year::is_leap()` — Gregorian leap-year rule.
+
+#include <chrono>
+
+int main() {
+    // Divisible by 4 but not by 100: leap.
+    if (!std::chrono::year{2024}.is_leap()) return 1;
+    if (!std::chrono::year{2020}.is_leap()) return 2;
+    if (!std::chrono::year{1996}.is_leap()) return 3;
+
+    // Not divisible by 4: not leap.
+    if (std::chrono::year{2023}.is_leap()) return 4;
+    if (std::chrono::year{2021}.is_leap()) return 5;
+
+    // Divisible by 100 but not by 400: NOT leap.
+    if (std::chrono::year{1900}.is_leap()) return 6;
+    if (std::chrono::year{2100}.is_leap()) return 7;
+
+    // Divisible by 400: leap.
+    if (!std::chrono::year{2000}.is_leap()) return 8;
+    if (!std::chrono::year{1600}.is_leap()) return 9;
+
+    return 0;
+}

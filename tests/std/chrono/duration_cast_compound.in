@@ -1,0 +1,37 @@
+// Compound `duration_cast` chains across SI prefixes.
+// CB-48 follow-on lookup fix unblocked `Period::num` / `::den`
+// resolution in the substituted body — duration_cast works
+// end-to-end with explicit destination types.
+
+#include <chrono>
+
+int main() {
+    // 2 hours → minutes → seconds → ms.
+    std::chrono::hours h(2);
+
+    std::chrono::minutes m = std::chrono::duration_cast<std::chrono::minutes>(h);
+    if (m.count() != 120) return 1;
+
+    std::chrono::seconds s = std::chrono::duration_cast<std::chrono::seconds>(h);
+    if (s.count() != 7200) return 2;
+
+    std::chrono::milliseconds ms = std::chrono::duration_cast<std::chrono::milliseconds>(h);
+    if (ms.count() != 7200000) return 3;
+
+    // microseconds → nanoseconds (× 1000).
+    std::chrono::microseconds us(5);
+    std::chrono::nanoseconds ns = std::chrono::duration_cast<std::chrono::nanoseconds>(us);
+    if (ns.count() != 5000) return 4;
+
+    // 1500ms → 1s (truncation toward zero).
+    std::chrono::milliseconds half_sec(1500);
+    std::chrono::seconds trunc = std::chrono::duration_cast<std::chrono::seconds>(half_sec);
+    if (trunc.count() != 1) return 5;
+
+    // -1500ms → -1s (truncation toward zero).
+    std::chrono::milliseconds neg(-1500);
+    std::chrono::seconds neg_trunc = std::chrono::duration_cast<std::chrono::seconds>(neg);
+    if (neg_trunc.count() != -1) return 6;
+
+    return 0;
+}

@@ -1,0 +1,25 @@
+// `std::expected<T, E>` value-carrying ctor + access for primitive T.
+// CB-88 unblocked the `const T&` + `T&&` ctor pair on primitive T.
+
+#include <expected>
+
+int main() {
+    // Value-construct holds a T.
+    std::expected<int, int> ok(42);
+    if (!ok.has_value()) return 1;
+    if (ok.value() != 42) return 2;
+    if (*ok != 42) return 3;
+    if (ok.value_or(99) != 42) return 4;
+
+    // Copy of a value-holding instance.
+    std::expected<int, int> ok_copy(ok);
+    if (!ok_copy.has_value()) return 5;
+    if (ok_copy.value() != 42) return 6;
+
+    // Value-construct from non-int value to verify deduction.
+    std::expected<int, int> v2(0);
+    if (!v2.has_value()) return 7;
+    if (v2.value() != 0) return 8;
+
+    return 0;
+}

@@ -1,0 +1,57 @@
+// CB-101 regression — `if (opt)` / `while (it)` etc. on a class
+// type with an `explicit operator bool()` (the canonical engaged-
+// state idiom of `optional` / `expected` / smart-pointer types)
+// silently treated the struct value as `false`. Two converging
+// gaps:
+//
+//   1) `conversion-op-decl` only handled the DECL form
+//      (`operator bool() const;`) and bailed on the canonical
+//      definition shape (`operator bool() const { ... }`).
+//      The conversion-op landed as loose siblings, never
+//      synthesised into a FuncDef.
+//   2) Even when the FuncDef was formed (out-of-line decl path),
+//      `collect_one_function`'s OperatorName branch only handled
+//      operators with a `punct_id` (the comparison / arithmetic
+//      family). Conversion operators (`operator bool`,
+//      `operator int`, `operator MyClass`) fell through to
+//      `default: return;` — the method was never registered on
+//      the class.
+//   3) Even with the method registered, `lower_if` /
+//      `lower_while` fed the raw struct value into the
+//      tree-interp's `to_bool`, which returns false for any
+//      ValueList payload regardless of state.
+//
+// Fix:
+//   * Extend `conversion-op-decl` to also accept the
+//     `{ body }` shape (emit FuncDef alongside the existing
+//     FuncDecl path).
+//   * Extend `collect_one_function`'s OperatorName branch with
+//     a fallback for builtin-target / user-target conversion
+//     operators — spell as `operator <kw>` / `operator <name>`
+//     so the member picker can resolve them.
+//   * Add a `contextual_to_bool` helper in the lowerer; route
+//     `if` / (planned: `while`, ternary cond, `!opt`) condition
+//     slots through it. When the condition's type is a class
+//     with an `operator bool` method, synthesise a `Call(operator
+//     bool, &cond)` so the interp's `to_bool` sees a real Bool
+//     payload.
+
+struct Flag {
+    bool v;
+    constexpr Flag(bool b) : v(b) {}
+    constexpr explicit operator bool() const noexcept { return v; }
+};
+
+int main() {
+    Flag t(true);
+    Flag f(false);
+    int hits = 0;
+    if (t) hits++;
+    if (f) hits++;
+    if (hits != 1) return 1;
+    // Negated form via ternary — `if (!cond)` lowers to a
+    // separate path; not in scope here. Verify the basic
+    // implicit-bool conversion only.
+    if (!t.v) return 2;
+    return 0;
+}

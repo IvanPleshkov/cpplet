@@ -1,0 +1,50 @@
+// CB-100 regression — a ctor with an unnamed Type-param (e.g.
+// `Cls(Tag)`, the canonical `std::optional(nullopt_t)` /
+// `std::expected(in_place_t)` / variant tag-ctor shape) failed
+// to parse as a CtorDef. The parser had:
+//   * `paren-expr` (early in the rule pipeline) folded the
+//     `(Tag)` ParenGroup{NameRef Tag} into `ParenExpr{NameRef
+//     Tag}` because a single NameRef IS expr-kind.
+//   * `ctor-def` (later, requiring ParenGroup with ParamList /
+//     Type-shape content) didn't recognise the ParenExpr form
+//     and left the ctor name + parens as loose siblings.
+//
+// The downstream cascade was worse than just "missing ctor":
+//   * `mem-init-list` couldn't see the colon's head as a
+//     ParenGroup, bailed, and only captured the FIRST mem-init
+//     (`b(false)` in `: b(false), x()`).
+//   * `ctor-def` then fired on the trailing loose `x()` siblings
+//     and mis-claimed them as an inner ctor named `x`.
+//   * scope-builder registered duplicate same-name decls (the
+//     class's `x` FIELD + the fake `x` CTOR), so subsequent
+//     unqualified lookup of `x` inside member-fn bodies came
+//     back ambiguous.
+//
+// Fix: two-part rescue.
+//   1) `func-param-rescue` (already running for the vexing-parse
+//      `Cls(Box& y)` shape) grew a sibling branch that re-folds
+//      `ParenExpr{single NameRef}` back into `ParenGroup{
+//      ParamList{ParamDecl{NameRef}}}` when the immediate context
+//      anchors a member decl (`i == 1`, or prev-prev is a
+//      modifier TokenKw / AccessSpec).
+//   2) `ctor-def` defends against a stray `,` to its left so a
+//      mid-mem-init `, storage_(x)` doesn't get mis-claimed as a
+//      ctor `storage_(x)` when the previous ctor's parens broke.
+
+struct Tag { explicit constexpr Tag(int) {} };
+constexpr Tag kTag{0};
+
+template<class T>
+struct H {
+    T x;
+    bool b;
+    constexpr H() : x(0), b(false) {}
+    constexpr H(Tag) : x(99), b(true) {}
+};
+
+int main() {
+    H<int> h1(kTag);
+    if (!h1.b) return 1;
+    if (h1.x != 99) return 2;
+    return 0;
+}

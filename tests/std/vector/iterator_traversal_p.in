@@ -1,0 +1,43 @@
+// `std::vector<P>` — iterator-based traversal of class P with
+// multi-ctor.
+
+#include <vector>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+    ~P() {}
+};
+
+int main() {
+    std::vector<P> v;
+    for (int i = 1; i <= 5; ++i) v.emplace_back(i);
+    if (v.size() != 5) return 1;
+
+    // Iterator arithmetic.
+    auto b = v.begin();
+    auto e = v.end();
+    if (e - b != 5) return 2;
+    if (b->x != 1) return 3;
+    if ((b + 4)->x != 5) return 4;
+    if ((e - 1)->x != 5) return 5;
+
+    // Iterator-based loop.
+    int sum = 0;
+    for (auto it = v.begin(); it != v.end(); ++it) sum += it->x;
+    if (sum != 15) return 6;
+
+    // count_if via lambda.
+    int cnt = 0;
+    for (auto it = v.begin(); it != v.end(); ++it) {
+        if (it->x > 2) ++cnt;
+    }
+    if (cnt != 3) return 7;
+
+    // Subscript access via begin().
+    if (b[0].x != 1) return 8;
+    if (b[4].x != 5) return 9;
+
+    return 0;
+}

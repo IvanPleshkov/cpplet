@@ -1,0 +1,54 @@
+// `std::vector<P>` full lifecycle: emplace_back, push_back, insert,
+// erase, resize, clear — class P with multiple ctors + dtor.
+// CB-88+91+92 unblocked end-to-end.
+
+#include <vector>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+    ~P() {}
+};
+
+int main() {
+    std::vector<P> v;
+    v.emplace_back(1);
+    v.emplace_back(2);
+    v.emplace_back(3);
+    if (v.size() != 3) return 1;
+    if (v[0].x != 1 || v[2].x != 3) return 2;
+
+    // Insert (lvalue).
+    P z(99);
+    v.insert(v.begin() + 1, z);
+    if (v.size() != 4) return 3;
+    if (v[1].x != 99) return 4;
+    if (v[2].x != 2) return 5;
+
+    // Erase single.
+    v.erase(v.begin());
+    if (v.size() != 3) return 6;
+    if (v[0].x != 99) return 7;
+
+    // Resize-grow.
+    v.resize(6);
+    if (v.size() != 6) return 8;
+    if (v[3].x != 0) return 9;
+    if (v[4].x != 0) return 10;
+
+    // Resize-shrink.
+    v.resize(2);
+    if (v.size() != 2) return 11;
+    if (v[0].x != 99) return 12;
+    if (v[1].x != 2) return 13;
+
+    // Clear walks ~P.
+    v.clear();
+    if (v.size() != 0) return 14;
+
+    // Re-fill.
+    v.emplace_back(7);
+    if (v[0].x != 7) return 15;
+    return 0;
+}

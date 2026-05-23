@@ -301,6 +301,51 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     }
                 }
             }
+            // Same callable-object dispatch for the QUALIFIED-name
+            // callee shape — `std::ranges::distance(b, e)`,
+            // `ns::func(5)`, etc. CB-90 covered the unqualified
+            // case; the qualified case ships every C++20 ranges /
+            // views CPO so it's the canonical std-side spelling.
+            // CB-98. Lower the QualifiedName to its GlobalRef /
+            // VarRef, peek its class type, and synthesise the
+            // implicit `this` address — same shape as the
+            // unqualified path above.
+            if (callee.kind == NodeKind::QualifiedName) {
+                IrNodePtr recv_ir = lower_expr(callee);
+                if (recv_ir && recv_ir->type
+                    && recv_ir->type->kind == TypeKind::Struct
+                    && recv_ir->type->class_def
+                    && (recv_ir->kind == IrKind::VarRef
+                         || recv_ir->kind == IrKind::GlobalRef)) {
+                    Class* cls = recv_ir->type->class_def;
+                    bool ambiguous = false;
+                    int operator_arg_count = -1;
+                    if (n.children.size() >= 2 && n.children[1]
+                        && n.children[1]->kind == NodeKind::ArgList) {
+                        operator_arg_count = static_cast<int>(
+                            n.children[1]->children.size());
+                    }
+                    Function* method = find_method(cls,
+                                                    std::string_view("operator()"),
+                                                    ambiguous,
+                                                    /*receiver_is_const=*/false,
+                                                    operator_arg_count);
+                    if (method) {
+                        TypePtr recv_type = recv_ir->type;
+                        auto this_addr = make_node(IrKind::UnaryOp, n);
+                        this_addr->un_op = UnOp::AddrOf;
+                        this_addr->type =
+                            module_->types.pointer_to(recv_type);
+                        this_addr->children.push_back(std::move(recv_ir));
+                        auto out = make_node(IrKind::Call, n);
+                        out->callee = method;
+                        out->type = method->return_type;
+                        out->children.push_back(std::move(this_addr));
+                        lower_call_args(n, *out, /*this_arg=*/nullptr);
+                        return out;
+                    }
+                }
+            }
             // Callable class FIELD: `del_(ptr_)` inside a method
             // body where `del_` is a class-typed field of the
             // enclosing class. The resolver pinned the NameRef's
@@ -624,21 +669,101 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // the primary's `ast_node` over). The receiver variable
         // sits in scope under the same name as the callee; pull
         // it back out and prepend the `this` pointer to the args.
-        if (target->owning_class && callee.kind == NodeKind::NameRef
+        if (target->owning_class
+            && (callee.kind == NodeKind::NameRef
+                 || callee.kind == NodeKind::QualifiedName)
             && current_scope_) {
             Variable* recv_var = nullptr;
-            for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
-                const auto* decls = s->find_direct(callee.text);
-                if (!decls) continue;
-                for (Declaration* d : *decls) {
-                    if (d->kind != DeclKind::Variable) continue;
-                    auto it = var_map_.find(d);
-                    if (it != var_map_.end()) {
-                        recv_var = it->second;
+            if (callee.kind == NodeKind::QualifiedName) {
+                // Walk the QualifiedName path through the symbol-
+                // table to find the receiver Variable. The leaf
+                // NameRef's `resolved_decl` would normally point at
+                // the variable, but for CPO callable-object dispatch
+                // (`ns::func(args)` where `func`'s `operator()` is
+                // the target) the leaf intentionally stays unbound
+                // so the implicit `this` arg synthesis here can
+                // recover `&func`. CB-102.
+                Scope* cur = const_cast<Scope*>(&st_.root());
+                for (std::size_t i = 0; i + 1 < callee.children.size(); ++i) {
+                    const Node* c = callee.children[i].get();
+                    if (!c || c->kind != NodeKind::NameRef) {
+                        cur = nullptr;
                         break;
                     }
+                    const auto* hit = cur->find_direct(c->text);
+                    if (!hit) { cur = nullptr; break; }
+                    Scope* next = nullptr;
+                    for (const Declaration* cand : *hit) {
+                        if (cand && cand->introduced_scope) {
+                            next = cand->introduced_scope;
+                            break;
+                        }
+                    }
+                    if (!next) { cur = nullptr; break; }
+                    cur = next;
                 }
-                if (recv_var) break;
+                GlobalVar* recv_global = nullptr;
+                if (cur && !callee.children.empty()
+                    && callee.children.back()
+                    && callee.children.back()->kind == NodeKind::NameRef) {
+                    const auto* hit = cur->find_direct(
+                        callee.children.back()->text);
+                    if (hit) {
+                        for (Declaration* cand : *hit) {
+                            if (!cand) continue;
+                            if (cand->kind != DeclKind::Variable) continue;
+                            auto it = var_map_.find(cand);
+                            if (it != var_map_.end()) {
+                                recv_var = it->second;
+                                break;
+                            }
+                            auto git = global_var_map_.find(cand);
+                            if (git != global_var_map_.end()) {
+                                recv_global = git->second;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (recv_global) {
+                    auto gref = make_node(IrKind::GlobalRef, n);
+                    gref->global_ref = recv_global;
+                    gref->type = recv_global->type;
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->type =
+                        module_->types.pointer_to(recv_global->type);
+                    this_addr->children.push_back(std::move(gref));
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = target;
+                    out->type = target->return_type;
+                    out->children.push_back(std::move(this_addr));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
+            }
+            if (!recv_var) {
+                const std::string_view name_to_find =
+                    (callee.kind == NodeKind::NameRef)
+                        ? callee.text
+                        : (callee.children.empty() || !callee.children.back()
+                            ? std::string_view{}
+                            : callee.children.back()->text);
+                if (!name_to_find.empty()) {
+                    for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
+                        const auto* decls = s->find_direct(name_to_find);
+                        if (!decls) continue;
+                        for (Declaration* d : *decls) {
+                            if (d->kind != DeclKind::Variable) continue;
+                            auto it = var_map_.find(d);
+                            if (it != var_map_.end()) {
+                                recv_var = it->second;
+                                break;
+                            }
+                        }
+                        if (recv_var) break;
+                    }
+                }
             }
             if (recv_var && recv_var->type
                 && recv_var->type->kind == TypeKind::Struct
@@ -960,15 +1085,46 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     cv->children.push_back(std::move(inner));
                     return cv;
                 }
-                // Reference-typed inner (typical from
+                // Reference-typed inner — typically from
                 // `static_cast<T&&>(arg)` in a perfect-forwarding
-                // pack expansion) — keep the Reference type so the
-                // downstream VarDecl / Assign / call-arg-binding
-                // auto-deref logic strips the `Value*` payload
-                // into the target slot. Overwriting the type to
-                // `int` here would mask the Reference and the
-                // pointer would be stored verbatim. CB-92.
-                if (inner_is_ref) return inner;
+                // body. Two sub-cases:
+                //   (1) inner = `LValueToRValue(VarRef<Ref>)`. The
+                //       VarRef's `place_of` already auto-derefs
+                //       Reference vars, so the LValueToRValue
+                //       collapses to the referent's value at
+                //       runtime. Keep the Reference type so the
+                //       downstream VarDecl / Assign / call-arg-
+                //       binding auto-deref logic strips the
+                //       `Value*` payload into the target slot
+                //       when the value lands in a non-reference
+                //       slot.
+                //   (2) inner = `AddrOf(...)` (e.g. from
+                //       `static_cast<T&&>(literal)` whose
+                //       `bind_ref` Materialises + AddrOf, or from
+                //       a Reference field/subscript that doesn't
+                //       auto-deref). Emit an explicit Deref so
+                //       contexts without deref-on-store (ternary
+                //       branch, BinaryOp operand, return-value
+                //       slot) see the underlying value rather
+                //       than the bound pointer. CB-92.
+                if (inner_is_ref) {
+                    const bool inner_is_lvr_of_varref =
+                        inner->kind == IrKind::LValueToRValue
+                        && !inner->children.empty()
+                        && inner->children[0]
+                        && inner->children[0]->kind == IrKind::VarRef;
+                    if (inner_is_lvr_of_varref) {
+                        return inner;
+                    }
+                    auto deref = make_node(IrKind::UnaryOp, n);
+                    deref->un_op = UnOp::Deref;
+                    deref->type = inner->type->pointee;
+                    deref->children.push_back(std::move(inner));
+                    auto lvr = make_node(IrKind::LValueToRValue, n);
+                    lvr->type = target_type;
+                    lvr->children.push_back(std::move(deref));
+                    return lvr;
+                }
                 inner->type = target_type;
                 return inner;
             }

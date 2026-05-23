@@ -117,6 +117,16 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // moves on; semantics already registered the alias.
             out = make_node(IrKind::Block, n);
             break;
+        case NodeKind::ClassDecl:
+        case NodeKind::EnumDecl:
+            // Local class/enum definition (`struct X { ... };` /
+            // `enum E { ... };` inside a function body). The class's
+            // members are already collected into `module_->classes`
+            // by the lowering walker, so the local decl itself has no
+            // runtime effect — the type comes into scope and any
+            // following `X x;` lowers normally. CB-95.
+            out = make_node(IrKind::Block, n);
+            break;
         default:
             out = placeholder(n, "unsupported statement kind");
             break;
@@ -147,10 +157,44 @@ IrNodePtr Lowerer::lower_block(const Node& n) {
     return out;
 }
 
+// If the condition's value is a class type with an `operator bool()`
+// (the canonical "engaged-state" idiom for `optional` / `expected` /
+// smart-pointer types), rewrite it into a `Call(operator bool, &cond)`
+// so the tree-interp's `to_bool` sees a real Bool payload instead of
+// silently treating the struct as false. CB-101 — `if (opt)` /
+// `while (it)` / ternary cond / `!opt` etc.
+IrNodePtr Lowerer::contextual_to_bool(IrNodePtr cond, const Node& src) {
+    if (!cond || !cond->type) return cond;
+    TypePtr ct = cond->type;
+    if (ct->kind == TypeKind::Reference && ct->pointee) ct = ct->pointee;
+    if (ct->kind != TypeKind::Struct || !ct->class_def) return cond;
+    Class* cls = ct->class_def;
+    bool ambiguous = false;
+    Function* op_bool = find_method(cls, "operator bool", ambiguous,
+                                     /*receiver_is_const=*/true, 0);
+    if (!op_bool || ambiguous) return cond;
+    // Need an addressable lvalue for the `this` arg. Materialize a
+    // prvalue (class-typed call return etc.) so we can take its
+    // address; existing lvalues pass through.
+    cond = materialize_if_class_prvalue(std::move(cond), src);
+    auto this_addr = make_node(IrKind::UnaryOp, src);
+    this_addr->un_op = UnOp::AddrOf;
+    this_addr->type = module_->types.pointer_to(
+        module_->types.struct_of(cls));
+    this_addr->children.push_back(std::move(cond));
+    auto call = make_node(IrKind::Call, src);
+    call->callee = op_bool;
+    call->type = op_bool->return_type;
+    call->children.push_back(std::move(this_addr));
+    return call;
+}
+
 IrNodePtr Lowerer::lower_if(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "if missing parts");
     auto out = make_node(IrKind::If, n);
-    out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
+    out->children.push_back(
+        contextual_to_bool(to_rvalue(lower_expr(*n.children[0])),
+                            *n.children[0]));
     out->children.push_back(lower_stmt(*n.children[1]));
     if (n.children.size() >= 3 && n.children[2]) {
         out->children.push_back(lower_stmt(*n.children[2]));
@@ -947,6 +991,53 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                             module_->types.pointer_to(fn_t);
                         init = std::move(out_addr);
                     }
+                }
+            }
+            // User-defined conversion T → primitive when init is a
+            // class-typed prvalue / lvalue and the var is a builtin
+            // (int / bool / float / …). The class's conversion
+            // operator (synthesised by `conversion-op-decl`) has
+            // a name like `operator int` / `operator bool` /
+            // `operator value_type` (alias target). Iterate the
+            // class's methods and pick any whose name starts with
+            // `operator ` AND whose return type lowers compatible
+            // with `v_ptr->type`. Materialise the init, then emit
+            // `Call(op, &temp)`. CB-54.
+            if (init && init->type
+                && init->type->kind == TypeKind::Struct
+                && init->type->class_def
+                && v_ptr->type
+                && (v_ptr->type->kind == TypeKind::Int
+                     || v_ptr->type->kind == TypeKind::Bool
+                     || v_ptr->type->kind == TypeKind::Float)) {
+                Class* cls = init->type->class_def;
+                Function* op_fn = nullptr;
+                for (Function* m : cls->methods) {
+                    if (!m || m->owning_class != cls) continue;
+                    if (m->name.size() < 9) continue;
+                    if (m->name.substr(0, 9) != "operator ") continue;
+                    if (m->name == "operator()"
+                        || m->name == "operator=") continue;
+                    if (!m->return_type) continue;
+                    if (m->return_type->kind != v_ptr->type->kind) continue;
+                    if (m->return_type->kind == TypeKind::Int
+                        && m->return_type->int_.bits
+                              != v_ptr->type->int_.bits) continue;
+                    op_fn = m; break;
+                }
+                if (op_fn) {
+                    init = materialize_if_class_prvalue(
+                        std::move(init), n);
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->type = module_->types.pointer_to(
+                        module_->types.struct_of(cls));
+                    this_addr->children.push_back(std::move(init));
+                    auto call = make_node(IrKind::Call, n);
+                    call->callee = op_fn;
+                    call->type = op_fn->return_type;
+                    call->children.push_back(std::move(this_addr));
+                    init = std::move(call);
                 }
             }
             const bool is_ref = v_ptr->type

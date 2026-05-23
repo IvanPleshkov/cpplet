@@ -35,6 +35,21 @@ bool is_spaceship_decl(const Node& outer) {
         && name.punct_id == PunctuatorId::Spaceship;
 }
 
+// `friend bool operator== = default;` (or member form) without a
+// sibling defaulted `<=>`. CB-94 — chrono::weekday / stop_token /
+// any equality-only class. We synthesise just the `==` body
+// (matching field-wise equality, mirroring `build_equality_body`)
+// when no spaceship exists in the same class body.
+bool is_equality_default_decl(const Node& outer) {
+    const Node& n = *unwrap_modifier_list(outer);
+    if (n.kind != NodeKind::FuncDecl && n.kind != NodeKind::FuncDef) return false;
+    if (!n.is_defaulted) return false;
+    if (n.children.size() < 2) return false;
+    const Node& name = *n.children[1];
+    return name.kind == NodeKind::OperatorName
+        && name.punct_id == PunctuatorId::Equal;
+}
+
 // True if `outer` is a `DeclModifierList` whose modifier set includes
 // `constexpr` (or `consteval`). Used to propagate the constexpr-ness
 // of the source `<=>` onto each synthesised relational/equality op.
@@ -376,13 +391,24 @@ std::vector<std::string_view> collect_field_names(const Node& body) {
 
 void process_class_body(Node& body) {
     std::vector<std::size_t> spaceship_positions;
+    std::vector<std::size_t> equality_only_positions;
     for (std::size_t k = 0; k < body.children.size(); ++k) {
         const Node* c = body.children[k].get();
-        if (c && is_spaceship_decl(*c)) {
+        if (!c) continue;
+        if (is_spaceship_decl(*c)) {
             spaceship_positions.push_back(k);
+        } else if (is_equality_default_decl(*c)) {
+            equality_only_positions.push_back(k);
         }
     }
-    if (spaceship_positions.empty()) return;
+    // When the class has a defaulted `<=>`, the synthesised `==`
+    // (one of the six derived ops) covers any standalone defaulted
+    // `==` too; skip the equality-only path. CB-94.
+    if (!spaceship_positions.empty()) {
+        equality_only_positions.clear();
+    }
+    if (spaceship_positions.empty()
+        && equality_only_positions.empty()) return;
 
     const std::vector<std::string_view> fields = collect_field_names(body);
 
@@ -437,6 +463,65 @@ void process_class_body(Node& body) {
             }
             body.children.insert(body.children.begin() + pos + 1 + i,
                                  std::move(to_insert));
+        }
+    }
+
+    // Standalone defaulted `==` (no sibling `<=>`). Synthesise the
+    // `==` body and the matching `!=` op; insert AFTER the source
+    // decl so the picker still sees the user's defaulted FuncDecl
+    // first when iterating. CB-94.
+    for (auto it = equality_only_positions.rbegin();
+         it != equality_only_positions.rend(); ++it) {
+        const std::size_t pos = *it;
+        const Node& outer = *body.children[pos];
+        // Take an owned deep copy of the source FuncDecl so the
+        // synth_comparison_def calls below have a stable reference
+        // even after we splice the first synth into body.children
+        // (replacing the original outer's slot). Same trick the
+        // spaceship loop avoids by inserting AFTER rather than
+        // replacing.
+        NodePtr src_copy = deep_copy(*unwrap_modifier_list(outer));
+        const Node& src = *src_copy;
+        const bool propagate_constexpr = source_is_constexpr(outer);
+        const bool friend_form = source_is_friend(outer);
+        // Generate `==` and `!=` only — no relational derivation
+        // without a `<=>` source per [class.compare.default]/3.
+        // First synth REPLACES the source defaulted-`==` decl
+        // (otherwise the body-less original would coexist with
+        // the synthesised body, and the member picker — iterating
+        // in declaration order — could land on the empty one).
+        // Second synth (`!=`) inserts after.
+        const std::array<PunctuatorId, 2> kEqOps = {
+            PunctuatorId::Equal,
+            PunctuatorId::NotEqual,
+        };
+        for (std::size_t i = 0; i < kEqOps.size(); ++i) {
+            NodePtr synth = synth_comparison_def(src, kEqOps[i], fields,
+                                                  friend_form);
+            synth->start_loc.column += i + 1;
+            NodePtr to_insert = std::move(synth);
+            if (propagate_constexpr || friend_form) {
+                auto wrap = std::make_unique<Node>();
+                wrap->kind = NodeKind::DeclModifierList;
+                wrap->start_loc = to_insert->start_loc;
+                wrap->end_loc = to_insert->end_loc;
+                if (friend_form) {
+                    wrap->children.push_back(
+                        make_modifier_kw(KeywordId::Friend, *to_insert));
+                }
+                if (propagate_constexpr) {
+                    wrap->children.push_back(
+                        make_modifier_kw(KeywordId::Constexpr, *to_insert));
+                }
+                wrap->children.push_back(std::move(to_insert));
+                to_insert = std::move(wrap);
+            }
+            if (i == 0) {
+                body.children[pos] = std::move(to_insert);
+            } else {
+                body.children.insert(body.children.begin() + pos + i,
+                                     std::move(to_insert));
+            }
         }
     }
 }

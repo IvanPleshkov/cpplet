@@ -1,0 +1,32 @@
+// `friend bool operator==(const C&, const C&) = default` for class
+// with single private field. CB-94 unblocked the defaulted-friend-
+// equality body generation.
+
+#include <compare>
+
+class C {
+    unsigned char v_;
+public:
+    constexpr explicit C(unsigned v) : v_(v) {}
+    friend constexpr bool operator==(const C&, const C&) noexcept = default;
+};
+
+class D {
+    int v_;
+public:
+    constexpr explicit D(int v) : v_(v) {}
+    friend constexpr bool operator==(const D&, const D&) noexcept = default;
+};
+
+int main() {
+    C a{1}, b{1}, c{2};
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    if (!(a != c)) return 3;
+
+    D x{7}, y{7}, z{8};
+    if (!(x == y)) return 4;
+    if (x == z) return 5;
+    if (!(x != z)) return 6;
+    return 0;
+}

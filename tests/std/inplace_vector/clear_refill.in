@@ -1,0 +1,40 @@
+// `std::inplace_vector<P>::clear` followed by refilling. CB-91
+// ensures destruction completes cleanly for multi-ctor P.
+
+#include <inplace_vector>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+    ~P() {}
+};
+
+int main() {
+    std::inplace_vector<P, 8> v;
+    for (int i = 1; i <= 5; ++i) v.emplace_back(i);
+    if (v.size() != 5) return 1;
+    if (v[4].x != 5) return 2;
+
+    // Clear walks ~P on each.
+    v.clear();
+    if (v.size() != 0) return 3;
+
+    // Refill works after clear.
+    for (int i = 10; i <= 13; ++i) v.emplace_back(i);
+    if (v.size() != 4) return 4;
+    if (v[0].x != 10) return 5;
+    if (v[3].x != 13) return 6;
+
+    // pop_back works after refill.
+    v.pop_back();
+    if (v.size() != 3) return 7;
+    if (v[2].x != 12) return 8;
+
+    // Erase from middle.
+    v.erase(v.begin() + 1);
+    if (v.size() != 2) return 9;
+    if (v[0].x != 10) return 10;
+    if (v[1].x != 12) return 11;
+    return 0;
+}

@@ -1,0 +1,39 @@
+// `std::partial_sort_copy(src, src_end, dst, dst_end)` — copy up to
+// N smallest elements from src into dst in sorted order.
+
+#include <algorithm>
+#include <functional>
+
+int main() {
+    int src[7] = {5, 2, 7, 1, 3, 4, 6};
+    int dst[4];
+    int* end = std::partial_sort_copy(src, src + 7, dst, dst + 4);
+    if (end != dst + 4) return 1;
+    if (dst[0] != 1) return 2;
+    if (dst[1] != 2) return 3;
+    if (dst[2] != 3) return 4;
+    if (dst[3] != 4) return 5;
+
+    // Smaller dst than src.
+    int dst2[2];
+    int* end2 = std::partial_sort_copy(src, src + 7, dst2, dst2 + 2);
+    if (end2 != dst2 + 2) return 6;
+    if (dst2[0] != 1) return 7;
+    if (dst2[1] != 2) return 8;
+
+    // dst >= src — copies all of src.
+    int dst3[10];
+    int* end3 = std::partial_sort_copy(src, src + 7, dst3, dst3 + 10);
+    if (end3 != dst3 + 7) return 9;
+    if (dst3[0] != 1) return 10;
+    if (dst3[6] != 7) return 11;
+
+    // With Compare: largest N.
+    int dst4[3];
+    std::partial_sort_copy(src, src + 7, dst4, dst4 + 3, std::greater<int>{});
+    if (dst4[0] != 7) return 12;
+    if (dst4[1] != 6) return 13;
+    if (dst4[2] != 5) return 14;
+
+    return 0;
+}

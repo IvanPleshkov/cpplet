@@ -1,0 +1,31 @@
+// `std::bitset<N>` constructed from various integer widths.
+
+#include <bitset>
+
+int main() {
+    // 64-bit construction from unsigned long long.
+    std::bitset<64> a(0xFFFFFFFFULL);
+    if (a.count() != 32) return 1;
+    if (!a.any()) return 2;
+    if (a.none()) return 3;
+    if (a.all()) return 4;
+    if (a.size() != 64) return 5;
+
+    // All bits set.
+    std::bitset<32> b(0xFFFFFFFFULL);
+    if (b.count() != 32) return 6;
+    if (!b.all()) return 7;
+
+    // Empty.
+    std::bitset<16> c(0ULL);
+    if (c.count() != 0) return 8;
+    if (!c.none()) return 9;
+    if (c.any()) return 10;
+
+    // Single bit (LSB).
+    std::bitset<8> d(1ULL);
+    if (d.count() != 1) return 11;
+    if (!d.test(0)) return 12;
+    if (d.test(1)) return 13;
+    return 0;
+}

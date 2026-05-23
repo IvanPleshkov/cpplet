@@ -1,0 +1,26 @@
+// `std::chrono::abs` / `floor` — free functions on duration.
+
+#include <chrono>
+
+int main() {
+    // abs.
+    std::chrono::seconds neg(-5);
+    std::chrono::seconds a = std::chrono::abs(neg);
+    if (a.count() != 5) return 1;
+
+    std::chrono::seconds pos(7);
+    std::chrono::seconds b = std::chrono::abs(pos);
+    if (b.count() != 7) return 2;
+
+    // floor: rounds toward -infinity.
+    std::chrono::milliseconds ms(1500);
+    std::chrono::seconds f1 = std::chrono::floor<std::chrono::seconds>(ms);
+    if (f1.count() != 1) return 3;
+
+    // floor on exact boundary.
+    std::chrono::milliseconds exact(2000);
+    std::chrono::seconds f2 = std::chrono::floor<std::chrono::seconds>(exact);
+    if (f2.count() != 2) return 4;
+
+    return 0;
+}

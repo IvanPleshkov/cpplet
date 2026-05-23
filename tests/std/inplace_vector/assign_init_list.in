@@ -1,0 +1,28 @@
+// `std::inplace_vector::assign(init_list)` for primitive and long types.
+
+#include <inplace_vector>
+
+int main() {
+    std::inplace_vector<int, 8> v;
+    v.assign({1, 2, 3, 4, 5});
+    if (v.size() != 5) return 1;
+    for (int i = 0; i < 5; ++i) if (v[i] != i + 1) return 2 + i;
+
+    // Reassign smaller.
+    v.assign({10, 20});
+    if (v.size() != 2) return 7;
+    if (v[0] != 10 || v[1] != 20) return 8;
+
+    // Reassign larger.
+    v.assign({100, 200, 300, 400});
+    if (v.size() != 4) return 9;
+    if (v[0] != 100 || v[3] != 400) return 10;
+
+    // Reassign with longs.
+    std::inplace_vector<long, 8> lv;
+    lv.assign({10L, 20L, 30L, 40L, 50L});
+    if (lv.size() != 5) return 11;
+    if (lv[0] != 10L || lv[4] != 50L) return 12;
+
+    return 0;
+}

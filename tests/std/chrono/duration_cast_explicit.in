@@ -1,0 +1,37 @@
+// `std::chrono::duration_cast` between SI-prefix durations — uses
+// explicit destination types because `auto x = duration_cast<…>(…)`
+// is gated on CB-99 (auto deduction over function-template return).
+
+#include <chrono>
+
+int main() {
+    // 1 second = 1000 milliseconds.
+    std::chrono::seconds one_sec(1);
+    std::chrono::milliseconds in_ms = std::chrono::duration_cast<std::chrono::milliseconds>(one_sec);
+    if (in_ms.count() != 1000) return 1;
+
+    // 1 second = 1000000 microseconds.
+    std::chrono::microseconds in_us = std::chrono::duration_cast<std::chrono::microseconds>(one_sec);
+    if (in_us.count() != 1000000) return 2;
+
+    // Down-cast truncates toward zero.
+    std::chrono::milliseconds ms_1500(1500);
+    std::chrono::seconds secs = std::chrono::duration_cast<std::chrono::seconds>(ms_1500);
+    if (secs.count() != 1) return 3;
+
+    // 1 minute = 60 seconds.
+    std::chrono::minutes one_min(1);
+    std::chrono::seconds in_s = std::chrono::duration_cast<std::chrono::seconds>(one_min);
+    if (in_s.count() != 60) return 4;
+
+    // 2 hours = 7200 seconds.
+    std::chrono::hours two_hr(2);
+    std::chrono::seconds in_s2 = std::chrono::duration_cast<std::chrono::seconds>(two_hr);
+    if (in_s2.count() != 7200) return 5;
+
+    // 1 minute = 60000 milliseconds.
+    std::chrono::milliseconds min_ms = std::chrono::duration_cast<std::chrono::milliseconds>(one_min);
+    if (min_ms.count() != 60000) return 6;
+
+    return 0;
+}

@@ -1,0 +1,36 @@
+// `friend auto operator<=>(const C&, const C&) = default` — defaulted
+// three-way comparison.
+
+#include <compare>
+
+class C {
+    int v_;
+public:
+    constexpr explicit C(int v) : v_(v) {}
+    friend constexpr auto operator<=>(const C&, const C&) noexcept = default;
+};
+
+class D {
+    long v_;
+public:
+    constexpr explicit D(long v) : v_(v) {}
+    friend constexpr auto operator<=>(const D&, const D&) noexcept = default;
+};
+
+int main() {
+    C a{7}, b{7}, c{8};
+    // Defaulted <=> auto-generates ==, !=, <, >, <=, >=.
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    if (!(a < c)) return 3;
+    if (a > c) return 4;
+    if (!(a <= b)) return 5;
+    if (!(a >= b)) return 6;
+    if (!(c > a)) return 7;
+
+    D x{100L}, y{100L}, z{200L};
+    if (!(x == y)) return 8;
+    if (!(x < z)) return 9;
+    if (!(z > x)) return 10;
+    return 0;
+}

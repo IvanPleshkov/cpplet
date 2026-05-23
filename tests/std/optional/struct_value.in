@@ -1,0 +1,37 @@
+// `std::optional<P>` for struct P — value-carrying ctor copies the
+// arg into storage.
+
+#include <optional>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+};
+
+int main() {
+    P src(42);
+    std::optional<P> opt(src);
+    if (!opt.has_value()) return 1;
+
+    // Copy from rvalue.
+    std::optional<P> opt2(P(99));
+    if (!opt2.has_value()) return 2;
+
+    // Default-empty.
+    std::optional<P> empty;
+    if (empty.has_value()) return 3;
+
+    // Copy of empty.
+    std::optional<P> empty_copy(empty);
+    if (empty_copy.has_value()) return 4;
+
+    // Copy of full.
+    std::optional<P> full_copy(opt);
+    if (!full_copy.has_value()) return 5;
+
+    // Reset clears.
+    opt.reset();
+    if (opt.has_value()) return 6;
+    return 0;
+}

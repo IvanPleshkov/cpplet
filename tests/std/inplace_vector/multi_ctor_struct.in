@@ -1,0 +1,48 @@
+// `std::inplace_vector<P>` full lifecycle for class P with multiple
+// ctors + explicit dtor. CB-88+91+92 unblocked end-to-end.
+
+#include <inplace_vector>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+    ~P() {}
+};
+
+int main() {
+    std::inplace_vector<P, 8> v;
+    v.emplace_back(10);
+    v.emplace_back(20);
+    v.emplace_back(30);
+    v.emplace_back(40);
+    if (v.size() != 4) return 1;
+    if (v[0].x != 10) return 2;
+    if (v[1].x != 20) return 3;
+    if (v[2].x != 30) return 4;
+    if (v[3].x != 40) return 5;
+
+    // pop_back removes one element (destroys it via ~P).
+    v.pop_back();
+    if (v.size() != 3) return 6;
+    if (v[2].x != 30) return 7;
+
+    // Insert + erase with multi-ctor P.
+    P fifty(50);
+    v.insert(v.begin() + 1, fifty);
+    if (v.size() != 4) return 8;
+    if (v[1].x != 50) return 9;
+
+    v.erase(v.begin());
+    if (v.size() != 3) return 10;
+    if (v[0].x != 50) return 11;
+
+    // clear walks ~P on remaining elements.
+    v.clear();
+    if (v.size() != 0) return 12;
+
+    // Re-fill after clear.
+    v.emplace_back(99);
+    if (v[0].x != 99) return 13;
+    return 0;
+}

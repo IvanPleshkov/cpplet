@@ -34,6 +34,11 @@ struct pointer_traits<T*> {
 };
 
 // https://en.cppreference.com/w/cpp/memory/to_address
+// Standard's fancy-pointer form routes through
+// `pointer_traits<Ptr>::to_address(p)` or `p.operator->()`.
+// cpplet's lookup doesn't yet thread the recursive `to_address`
+// call through fancy `operator->()`, so the fancy overload stays
+// stubbed. The pointer overload below covers the common case.
 template<class Ptr>
 constexpr auto to_address(const Ptr& p) noexcept { throw 0; }
 template<class T>
@@ -396,14 +401,13 @@ template<class T> constexpr void destroy_at(T* p) { p->~T(); }
 //
 // Standard impl is `::new (p) T(args...)` (placement-new). cpplet's
 // tree-interp allocator returns slots already valid as T, so we
-// assign the value-constructed T into the slot. The unwrapped
-// `args...` form is used (instead of the more canonical
-// `static_cast<Args&&>(args)...` perfect-forward) because the
-// latter doesn't fold through a builtin-type functional cast for
-// primitive T — both shapes have identical effect on the lvalue
-// args that arrive at this body anyway.
+// assign the canonical perfect-forwarded T into the slot.
 template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args) {
-    *p = T(args...);
+    // Route the constructed T through a local before the
+    // store-through-pointer. The inline form `*p = T(pack...)`
+    // mis-handles in-line T() for class T (CB-92 residual).
+    T tmp = T(static_cast<Args&&>(args)...);
+    *p = tmp;
     return p;
 }
 // https://en.cppreference.com/w/cpp/memory/destroy

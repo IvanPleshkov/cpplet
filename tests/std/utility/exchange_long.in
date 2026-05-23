@@ -1,0 +1,24 @@
+// `std::exchange` returns old value, stores new — CB-89 long support.
+
+#include <utility>
+
+int main() {
+    long a = 100L;
+    long old = std::exchange(a, 200L);
+    if (old != 100L) return 1;
+    if (a != 200L) return 2;
+
+    // exchange with different value type that converts.
+    long b = 5L;
+    long b_old = std::exchange(b, 99);  // int converts to long
+    if (b_old != 5L) return 3;
+    if (b != 99L) return 4;
+
+    // exchange on short.
+    short s = 7;
+    short s_old = std::exchange(s, (short)15);
+    if (s_old != 7) return 5;
+    if (s != 15) return 6;
+
+    return 0;
+}

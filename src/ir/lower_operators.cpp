@@ -369,8 +369,21 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             || !lhs_lo->type || !rhs_lo->type) {
             return placeholder(n, "spaceship: operand didn't lower");
         }
-        const TypeKind lk = lhs_lo->type->kind;
-        const TypeKind rk = rhs_lo->type->kind;
+        // Peel Reference for the arith / pointer kind check. A
+        // forwarding-reference template body (`T&& <=> U&&` with
+        // `T = U = int`) carries Reference(int) on each operand;
+        // the comparison itself reads the referent's value once
+        // `to_rvalue` wraps the operand below. Without peeling
+        // here the canonical `compare_three_way::operator()` body
+        // tripped "spaceship: non-arith operands." CB-96.
+        auto peeled_kind = [](TypePtr t) {
+            if (t && t->kind == TypeKind::Reference && t->pointee) {
+                return t->pointee->kind;
+            }
+            return t ? t->kind : TypeKind::Reference;
+        };
+        const TypeKind lk = peeled_kind(lhs_lo->type);
+        const TypeKind rk = peeled_kind(rhs_lo->type);
         const bool both_arith =
             (lk == TypeKind::Int || lk == TypeKind::Bool
              || lk == TypeKind::Float)

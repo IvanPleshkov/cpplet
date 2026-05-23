@@ -13,14 +13,23 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/utility/functional/invoke
+//
+// Standard requires routing through the pointer-to-member / pointer-
+// to-data-member dispatch (see [func.invoke]); for the common cases
+// (function pointer, lambda, generic callable) a direct
+// `f(args...)` collapses to the right call.
 template<class F, class... Args>
 constexpr invoke_result_t<F, Args...> invoke(F&& f, Args&&... args)
-    noexcept(is_nothrow_invocable_v<F, Args...>) { throw 0; }
+    noexcept(is_nothrow_invocable_v<F, Args...>) {
+    return f(args...);
+}
 
 // https://en.cppreference.com/w/cpp/utility/functional/invoke_r
 template<class R, class F, class... Args>
 constexpr R invoke_r(F&& f, Args&&... args)
-    noexcept(is_nothrow_invocable_r_v<R, F, Args...>) { throw 0; }
+    noexcept(is_nothrow_invocable_r_v<R, F, Args...>) {
+    return static_cast<R>(f(args...));
+}
 
 // https://en.cppreference.com/w/cpp/utility/functional/plus
 template<class T = void>

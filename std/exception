@@ -47,7 +47,9 @@ terminate_handler get_terminate() noexcept { throw 0; }
 terminate_handler set_terminate(terminate_handler f) noexcept { throw 0; }
 
 // https://en.cppreference.com/w/cpp/error/uncaught_exception
-int uncaught_exceptions() noexcept { throw 0; }
+// cpplet has no runtime exception-counting; for the canonical
+// "should I throw too?" use case this is 0 outside catch blocks.
+int uncaught_exceptions() noexcept { return 0; }
 
 // https://en.cppreference.com/w/cpp/error/exception_ptr
 class exception_ptr {

@@ -1,0 +1,27 @@
+// `std::expected<T, E>` constructed from `std::unexpected<E>`.
+
+#include <expected>
+
+int main() {
+    // Construct expected from unexpected (error path).
+    std::unexpected<int> u(-7);
+    std::expected<int, int> bad(u);
+    if (bad.has_value()) return 1;
+    if (bad.error() != -7) return 2;
+
+    // Copy from another unexpected.
+    auto u2 = std::unexpected<int>(-42);
+    std::expected<int, int> bad2(u2);
+    if (bad2.has_value()) return 3;
+    if (bad2.error() != -42) return 4;
+
+    // Direct value compared.
+    std::expected<int, int> ok(99);
+    if (!ok.has_value()) return 5;
+    if (ok.value() != 99) return 6;
+
+    // Modify error through reference.
+    bad.error() = -100;
+    if (bad.error() != -100) return 7;
+    return 0;
+}

@@ -1,0 +1,27 @@
+// T4.5: `std::chrono::seconds::zero()` — static method through a
+// using-alias to a template instance. `seconds` is
+// `duration<int64_t>`, and the registered instance is keyed as
+// `duration<int64_t, ratio<1, 1>>` (default `Period = ratio<1>` with
+// ratio's own `Den = 1` default expanded). Two converging fixes:
+//   * `spell_type_canonical` (lookup.cpp) now emits BuiltinType
+//     modifiers (`long long int`, not bare `int`) so the canonical
+//     key matches the instance name for any `long`/`short`/
+//     `unsigned`-modified arg. Without this, `Cls<long long>::m` for
+//     a single-arg primary already missed.
+//   * `spell_type_canonical_with_defaults` is new and recursively
+//     fills nested-TemplateId defaults during the alias-target
+//     scope chase. Without it `duration<int64_t>` got keyed as
+//     `duration<int64_t, ratio<1>>` (one default level filled), and
+//     the registered `duration<int64_t, ratio<1, 1>>` never matched.
+//
+// Auto-typed return (`auto z = ...::zero();`) still leans on the
+// CB-99-style auto-from-template path and is exercised by other
+// tests — here we use an explicit `seconds` type to keep the test
+// focused on the alias-target-scope chain.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds z = std::chrono::seconds::zero();
+    return z.count();
+}

@@ -40,6 +40,13 @@ public:
         // no name slot. The leading bracket is at offset 1; the rest
         // of the rule shares the same multi-dim collection logic.
         //
+        // Also fires in template-arg position: `Cls<int[5]>` (or
+        // `using A = int[5];` after the alias's `=` token) — same
+        // anonymous shape, different parent. The ParenGroup gate
+        // alone was too narrow. We use the trailing terminator
+        // check (`>` / `,` / `;`) below to confirm we're not in an
+        // expression-shaped context. CB-50.
+        //
         // Type-vs-expression disambiguation: a bare NameRef whose
         // ordinary lookup yields a Variable / Field is the
         // subscript-base of an expression `s[i]`, NOT an anonymous
@@ -49,14 +56,47 @@ public:
         // doesn't contain anything else after the brackets — both
         // signals favour the param-list reading.
         bool anon = (nm && nm->kind == NodeKind::BracketGroup
-                       && p.kind == NodeKind::ParenGroup);
-        if (anon && t->kind == NodeKind::NameRef) {
+                       && (p.kind == NodeKind::ParenGroup
+                            || p.kind == NodeKind::Root
+                            || p.kind == NodeKind::NamespaceBody
+                            || p.kind == NodeKind::ClassBody
+                            || p.kind == NodeKind::Block
+                            || p.kind == NodeKind::TemplateArgList));
+        // Pre-template-id-fold template-arg context check: if the
+        // slot immediately before the NameRef is the `<` token of
+        // a pending template-arg list, the inner NameRef is
+        // unambiguously a type (a partial-spec head's template
+        // arg, before `template-id-typed` folds the surrounding
+        // `Name<…>` into a TemplateId). Skip the resolved_decl
+        // gate in that context — `mark_dependent_names` hasn't
+        // pinned the template-param's kind yet at parse time.
+        //
+        // Restricted to decl-scope / template-decl parents (Root /
+        // NamespaceBody / ClassBody). Inside a ParenGroup, `<` is
+        // overwhelmingly a comparison operator (`if (a < b[i])`),
+        // and the partial-spec template-id pattern can't appear
+        // there — gating by parent stops the rule from misfolding
+        // `b[i]` into `ArrayType(b, i)` in `a < b[i]`.
+        const bool prev_is_template_lt =
+            (i > 0
+             && is_punct(peek(p, i, -1), PunctuatorId::Less)
+             && (p.kind == NodeKind::Root
+                  || p.kind == NodeKind::NamespaceBody
+                  || p.kind == NodeKind::ClassBody));
+        if (anon && t->kind == NodeKind::NameRef
+            && p.kind != NodeKind::TemplateArgList
+            && !prev_is_template_lt) {
             // Only allow when the NameRef resolves to a type. If
             // resolved_decl is null we can't tell — bias toward the
-            // expression reading.
+            // expression reading. Template type-params (`T` from a
+            // surrounding `template<class T>`) count as types so
+            // `template<class T, int N> struct id<T[N]>` parses the
+            // partial-spec head as an ArrayType. CB-50.
             if (!t->resolved_decl
                 || (t->resolved_decl->kind != DeclKind::Type
-                     && t->resolved_decl->kind != DeclKind::TypeAlias)) {
+                     && t->resolved_decl->kind != DeclKind::TypeAlias
+                     && t->resolved_decl->kind
+                         != DeclKind::TemplateParam)) {
                 anon = false;
             }
         }
@@ -91,6 +131,15 @@ public:
                 case PunctuatorId::Assign:
                 case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
+                    term_ok = true;
+                    break;
+                // Template-arg / using-alias-RHS context. CB-50 —
+                // `int[5]` in `Cls<int[5]>` (closing `>`) or in
+                // `using A = int[5];` (the semicolon's already
+                // covered; the `>` here covers the in-template-arg
+                // case before the TemplateId fold).
+                case PunctuatorId::Greater:
+                case PunctuatorId::RightShift:
                     term_ok = true;
                     break;
                 default:

@@ -1,0 +1,30 @@
+// `std::reverse_iterator` basic ops — ctor, dereference, equality,
+// `base()`, factory.
+
+#include <iterator>
+
+int main() {
+    int arr[5] = {1, 2, 3, 4, 5};
+    std::reverse_iterator<int*> rb(arr + 5);  // points to 5
+    std::reverse_iterator<int*> re(arr);      // past-the-end
+
+    // Dereference.
+    if (*rb != 5) return 1;
+
+    // Equality.
+    if (rb == re) return 2;
+    {
+        std::reverse_iterator<int*> rb2(arr + 5);
+        if (!(rb == rb2)) return 3;
+    }
+
+    // base() returns the underlying iterator.
+    if (rb.base() != arr + 5) return 4;
+    if (re.base() != arr) return 5;
+
+    // make_reverse_iterator factory.
+    auto mr = std::make_reverse_iterator(arr + 3);
+    if (*mr != 3) return 6;
+
+    return 0;
+}

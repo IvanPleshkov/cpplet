@@ -13,6 +13,18 @@ struct Match { NodePtr node; std::size_t consumed; };
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const bool in_class = (p.kind == NodeKind::ClassBody);
     if (in_class && !at_member_decl_start(p, i)) return std::nullopt;
+    // A `,` immediately to our left means we're in the middle of a
+    // mem-init-list (`: f1(...), f2(...), …`) — the previous ctor's
+    // params broke during the fixpoint and left the trailing
+    // mem-inits as loose siblings. `at_member_decl_start` returns
+    // true here only because the punct doesn't match its explicit
+    // reject set; defend the ctor-shape match against this case so
+    // a mem-init `storage_(x)` doesn't get mis-claimed as a ctor
+    // `storage_(x)`. CB-100 follow-on.
+    if (in_class && i > 0) {
+        const Node* prev = peek(p, i, -1);
+        if (is_punct(prev, PunctuatorId::Comma)) return std::nullopt;
+    }
     const Node* n = peek(p, i);
     const Node* pg = peek(p, i, 1);
     if (!n) return std::nullopt;

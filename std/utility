@@ -6,6 +6,7 @@
 #include "type_traits"
 #include "initializer_list"
 #include "compare"
+#include "limits"
 
 namespace std {
 
@@ -95,7 +96,12 @@ constexpr int cmp_greater(auto t, auto u) noexcept { return t > u; }
 constexpr int cmp_less_equal(auto t, auto u) noexcept { return t <= u; }
 constexpr int cmp_greater_equal(auto t, auto u) noexcept { return t >= u; }
 // https://en.cppreference.com/w/cpp/utility/in_range
-template<class R, class T> constexpr bool in_range(T t) noexcept { throw 0; }
+// Returns true if `t` is representable in `R`. Uses cmp_* family
+// to bridge signedness correctly.
+template<class R, class T> constexpr bool in_range(T t) noexcept {
+    return cmp_greater_equal(t, numeric_limits<R>::min())
+        && cmp_less_equal(t, numeric_limits<R>::max());
+}
 
 // https://en.cppreference.com/w/cpp/utility/piecewise_construct_t
 struct piecewise_construct_t { explicit piecewise_construct_t() = default; };
@@ -132,8 +138,8 @@ struct pair {
     constexpr pair(const pair<U1, U2>& p) : first(p.first), second(p.second) {}
     template<class U1, class U2>
     constexpr pair(pair<U1, U2>&& p) : first(static_cast<U1&&>(p.first)), second(static_cast<U2&&>(p.second)) {}
-    pair(const pair&) = default;
-    pair(pair&&) = default;
+    constexpr pair(const pair& p) : first(p.first), second(p.second) {}
+    constexpr pair(pair&& p) : first(static_cast<T1&&>(p.first)), second(static_cast<T2&&>(p.second)) {}
 
     // https://en.cppreference.com/w/cpp/utility/pair/operator%3D
     constexpr pair& operator=(const pair& p) { first = p.first; second = p.second; return *this; }

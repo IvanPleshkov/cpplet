@@ -1,0 +1,21 @@
+// `std::expected<T, E>` — value-access via `value()` and `*expected`.
+
+#include <expected>
+
+int main() {
+    std::expected<int, int> ok(42);
+    if (!ok.has_value()) return 1;
+    if (ok.value() != 42) return 2;
+    if (*ok != 42) return 3;
+    if (ok.value_or(99) != 42) return 4;
+
+    // Modify through value() reference.
+    ok.value() = 100;
+    if (ok.value() != 100) return 5;
+
+    // Modify through *expected.
+    *ok = 200;
+    if (ok.value() != 200) return 6;
+
+    return 0;
+}

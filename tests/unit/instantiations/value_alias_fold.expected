@@ -16,14 +16,15 @@
             (NameRef T dependent)
             (NameRef value)
             (NameRef v dependent)))
-        (TokenKw constexpr)
-        (OperatorName operator T)
-        (ParenGroup)
-        (TokenKw const)
-        (TokenKw noexcept)
-        (Block
-          (ReturnStmt
-            (NameRef v dependent))))))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef const
+            (NameRef T dependent)
+            (OperatorName operator T)
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (NameRef v dependent))))))))
   (TemplateDecl
     (TemplateParamList
       (TemplateNonTypeParam
@@ -102,14 +103,15 @@
         (BuiltinType bool)
         (NameRef value)
         (BoolLit true)))
-    (TokenKw constexpr)
-    (OperatorName operator T)
-    (ParenGroup)
-    (TokenKw const)
-    (TokenKw noexcept)
-    (Block
-      (ReturnStmt
-        (BoolLit true)))))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (FuncDef const
+        (BuiltinType bool)
+        (OperatorName operator T)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (BoolLit true)))))))
 
 == Instance: integral_constant<bool, false> ==
 (ClassDecl struct
@@ -122,12 +124,13 @@
         (BuiltinType bool)
         (NameRef value)
         (BoolLit false)))
-    (TokenKw constexpr)
-    (OperatorName operator T)
-    (ParenGroup)
-    (TokenKw const)
-    (TokenKw noexcept)
-    (Block
-      (ReturnStmt
-        (BoolLit false)))))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (FuncDef const
+        (BuiltinType bool)
+        (OperatorName operator T)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (BoolLit false)))))))
 

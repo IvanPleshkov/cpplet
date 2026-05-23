@@ -1,0 +1,26 @@
+// `std::expected<T, E>::emplace` and `swap`.
+
+#include <expected>
+
+int main() {
+    // emplace replaces value.
+    std::expected<int, int> ok(0);
+    auto& v = ok.emplace(42);
+    if (v != 42) return 1;
+    if (!ok.has_value()) return 2;
+    if (ok.value() != 42) return 3;
+
+    // swap two value-holding expected.
+    std::expected<int, int> a(1);
+    std::expected<int, int> b(2);
+    a.swap(b);
+    if (a.value() != 2) return 4;
+    if (b.value() != 1) return 5;
+
+    // std::swap free function.
+    std::swap(a, b);
+    if (a.value() != 1) return 6;
+    if (b.value() != 2) return 7;
+
+    return 0;
+}

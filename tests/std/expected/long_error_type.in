@@ -1,0 +1,28 @@
+// `std::expected<T, E>` with long error type.
+
+#include <expected>
+
+int main() {
+    // expected<int, long> value path.
+    std::expected<int, long> a(42);
+    if (!a.has_value()) return 1;
+    if (a.value() != 42) return 2;
+
+    // Construct from std::unexpected<long>.
+    std::unexpected<long> ul(-1000L);
+    std::expected<int, long> bad(ul);
+    if (bad.has_value()) return 3;
+    if (bad.error() != -1000L) return 4;
+
+    // Mutate error.
+    bad.error() = -2000L;
+    if (bad.error() != -2000L) return 5;
+
+    // value_or returns the alt for non-value.
+    if (bad.value_or(99) != 99) return 6;
+
+    // unexpected<long> copy.
+    auto u2 = std::unexpected<long>(7L);
+    if (u2.error() != 7L) return 7;
+    return 0;
+}

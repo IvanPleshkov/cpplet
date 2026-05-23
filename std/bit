@@ -18,7 +18,7 @@ enum class endian {
 
 // https://en.cppreference.com/w/cpp/numeric/bit_cast
 template<class To, class From>
-constexpr To bit_cast(const From& from) noexcept { throw 0; }
+constexpr To bit_cast(const From& from) noexcept { return __builtin_bit_cast(To, from); }
 
 // https://en.cppreference.com/w/cpp/numeric/byteswap
 template<class T> constexpr T byteswap(T n) noexcept {

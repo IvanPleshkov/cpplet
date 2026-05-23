@@ -1,0 +1,38 @@
+// CB-94 regression — `friend bool operator==(const C&, const C&) =
+// default;` on a class WITHOUT a sibling defaulted `<=>` produced
+// "function 'operator==' has no body" at the call site. The
+// existing `derive_comparison_ops` pass triggered only when a
+// defaulted `<=>` was present (it generated all six relational /
+// equality ops off the spaceship per [class.spaceship]); a
+// standalone defaulted `==` got no body emitted.
+//
+// Affects equality-only std types — `std::chrono::weekday`,
+// `std::stop_token`, and any user class whose semantics include
+// equality but not ordering. cpplet's chrono::weekday currently
+// ships with an explicit body workaround; once this lands the
+// canonical defaulted form can be restored.
+//
+// Fix in `src/semantics/derive_comparison_ops.cpp`: collect
+// equality-only positions (defaulted `==` AT a position where
+// no defaulted `<=>` exists in the same class body) and
+// synthesise `==` + `!=` bodies for each. The existing
+// `build_equality_body` AST builder handles the field-wise
+// pairwise comparison; we just wire the same insertion path
+// the `<=>` case uses (the synthed FuncDef lands inside a
+// DeclModifierList carrying `friend`/`constexpr` as needed).
+
+class C {
+    int v_;
+public:
+    constexpr explicit C(int v) : v_(v) {}
+    friend constexpr bool operator==(const C& a, const C& b) noexcept = default;
+};
+
+int main() {
+    C a{1}, b{1}, c{2};
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    if (a != b) return 3;
+    if (!(a != c)) return 4;
+    return 0;
+}

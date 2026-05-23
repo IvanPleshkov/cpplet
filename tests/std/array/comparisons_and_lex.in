@@ -1,0 +1,35 @@
+// `std::array` equality + `<algorithm>::lexicographical_compare`.
+
+#include <array>
+#include <algorithm>
+
+int main() {
+    std::array<int, 3> a = {1, 2, 3};
+    std::array<int, 3> b = {1, 2, 3};
+    std::array<int, 3> c = {1, 2, 4};
+
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+    if (!(a != c)) return 3;
+
+    // lexicographical_compare via iterators.
+    auto ab = a.begin();
+    auto ae = a.end();
+    auto cb = c.begin();
+    auto ce = c.end();
+    if (!std::lexicographical_compare(ab, ae, cb, ce)) return 4;
+    if (std::lexicographical_compare(cb, ce, ab, ae)) return 5;
+
+    // Equal ranges.
+    auto bb = b.begin();
+    auto be = b.end();
+    if (std::lexicographical_compare(ab, ae, bb, be)) return 6;
+
+    // Longer wins on prefix match.
+    std::array<int, 2> d = {1, 2};
+    auto db = d.begin();
+    auto de = d.end();
+    if (!std::lexicographical_compare(db, de, ab, ae)) return 7;
+    if (std::lexicographical_compare(ab, ae, db, de)) return 8;
+    return 0;
+}

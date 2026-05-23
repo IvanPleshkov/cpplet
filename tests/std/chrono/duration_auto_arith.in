@@ -1,0 +1,30 @@
+// `auto x = duration_op(...)` — CB-99 unblocks auto deduction over
+// duration binary-op returns.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds s(10);
+    std::chrono::seconds t(3);
+
+    // s - t.
+    auto diff = s - t;
+    if (diff.count() != 7) return 1;
+
+    // s + t.
+    auto sum = s + t;
+    if (sum.count() != 13) return 2;
+
+    // Across left-to-right chain.
+    std::chrono::seconds u(2);
+    auto chain = s + t - u;
+    if (chain.count() != 11) return 3;
+
+    // ms variant.
+    std::chrono::milliseconds m1(500);
+    std::chrono::milliseconds m2(1500);
+    auto m_sum = m1 + m2;
+    if (m_sum.count() != 2000) return 4;
+
+    return 0;
+}

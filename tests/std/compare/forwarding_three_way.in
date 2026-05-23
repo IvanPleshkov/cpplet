@@ -1,0 +1,29 @@
+// Forwarding-reference `<=>` in a function-template body.
+// CB-96 unblocked spaceship on forwarding-ref operands.
+
+#include <compare>
+
+template<class T, class U>
+auto cmp(T&& t, U&& u) {
+    return t <=> u;
+}
+
+int main() {
+    auto r1 = cmp(3, 5);
+    if (!(r1 < 0)) return 1;
+
+    auto r2 = cmp(5, 5);
+    if (!(r2 == 0)) return 2;
+
+    auto r3 = cmp(7, 5);
+    if (!(r3 > 0)) return 3;
+
+    // Cross-type.
+    auto r4 = cmp(3, 5L);
+    if (!(r4 < 0)) return 4;
+
+    auto r5 = cmp(7L, 5);
+    if (!(r5 > 0)) return 5;
+
+    return 0;
+}

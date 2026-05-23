@@ -1,0 +1,28 @@
+// `std::bit_cast` — reinterprets bits between same-size types.
+
+#include <bit>
+
+int main() {
+    // Integer ↔ integer same size.
+    int x = 42;
+    unsigned u = std::bit_cast<unsigned>(x);
+    if (u != 42u) return 1;
+
+    // Negative through bitcast.
+    int neg = -1;
+    unsigned u_neg = std::bit_cast<unsigned>(neg);
+    if (u_neg != 0xFFFFFFFFu) return 2;
+
+    // Round-trip.
+    unsigned u2 = 0x12345678u;
+    int i2 = std::bit_cast<int>(u2);
+    unsigned u3 = std::bit_cast<unsigned>(i2);
+    if (u3 != u2) return 3;
+
+    // Float ↔ uint32.
+    float f = 1.0f;
+    unsigned uf = std::bit_cast<unsigned>(f);
+    if (uf != 0x3f800000u) return 4;
+
+    return 0;
+}

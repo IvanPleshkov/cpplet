@@ -1,0 +1,21 @@
+// CB-95: local class / enum inside a function body. The class is
+// already collected by the lowering walker; the local decl was
+// previously hitting "unsupported statement kind" in `lower_stmt`.
+// Now it lowers to an empty Block — the type comes into scope and the
+// rest of the body uses it as if it were a file-scope class. The
+// enum form additionally needed `enum-decl` to accept a `Block`
+// parent in its parse rule.
+
+int main() {
+    struct X {
+        int v;
+        int get() { return v; }
+    };
+    X x;
+    x.v = 7;
+
+    enum E { A = 10, B = 20 };
+    E e = B;
+
+    return x.get() + e;  // 7 + 20 = 27
+}

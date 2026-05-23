@@ -1,0 +1,25 @@
+// `auto x = std::get<I>(pair)` — CB-99 unblocks auto over function-
+// template returns including `std::get` family.
+
+#include <utility>
+
+int main() {
+    auto p = std::make_pair(1, 2L);
+    auto a = std::get<0>(p);
+    auto b = std::get<1>(p);
+    if (a != 1) return 1;
+    if (b != 2L) return 2;
+
+    // Same on type-tagged pair.
+    std::pair<int, long> q(7, 8L);
+    auto qa = std::get<int>(q);
+    auto qb = std::get<long>(q);
+    if (qa != 7) return 3;
+    if (qb != 8L) return 4;
+
+    // Mutate through reference returned by get<>.
+    std::get<0>(p) = 100;
+    if (p.first != 100) return 5;
+
+    return 0;
+}

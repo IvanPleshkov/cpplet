@@ -1,0 +1,46 @@
+// `std::chrono::duration` — full operator surface: unary +/-,
+// pre/post inc/dec, compound +=/-=/*=/=/%=.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds a(10);
+
+    // unary -.
+    std::chrono::seconds neg = -a;
+    if (neg.count() != -10) return 1;
+
+    // unary +.
+    std::chrono::seconds pos = +a;
+    if (pos.count() != 10) return 2;
+
+    // post-increment.
+    a++;
+    if (a.count() != 11) return 3;
+
+    // pre-decrement.
+    --a;
+    if (a.count() != 10) return 4;
+
+    // compound +=.
+    a += std::chrono::seconds(5);
+    if (a.count() != 15) return 5;
+
+    // compound -=.
+    a -= std::chrono::seconds(3);
+    if (a.count() != 12) return 6;
+
+    // compound *=.
+    a *= 2L;
+    if (a.count() != 24) return 7;
+
+    // compound /=.
+    a /= 4L;
+    if (a.count() != 6) return 8;
+
+    // compound %=.
+    a %= 4L;
+    if (a.count() != 2) return 9;
+
+    return 0;
+}

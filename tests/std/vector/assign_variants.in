@@ -1,0 +1,39 @@
+// `std::vector::assign(n, v)` / `assign(it, it)` / `assign(init_list)`.
+
+#include <vector>
+
+int main() {
+    // assign(n, value).
+    std::vector<int> v;
+    v.assign(5, 7);
+    if (v.size() != 5) return 1;
+    for (int x : v) if (x != 7) return 2;
+
+    // assign smaller via (n, value).
+    v.assign(3, 99);
+    if (v.size() != 3) return 3;
+    if (v[0] != 99) return 4;
+
+    // assign(iter, iter).
+    int src[4] = {10, 20, 30, 40};
+    v.assign(src, src + 4);
+    if (v.size() != 4) return 5;
+    if (v[0] != 10) return 6;
+    if (v[3] != 40) return 7;
+
+    // assign(init_list).
+    v.assign({100, 200, 300});
+    if (v.size() != 3) return 8;
+    if (v[0] != 100) return 9;
+    if (v[2] != 300) return 10;
+
+    // assign reset to empty.
+    v.assign(0, 0);
+    if (v.size() != 0) return 11;
+
+    // Re-fill after empty.
+    v.assign({1, 2, 3, 4, 5});
+    if (v.size() != 5) return 12;
+
+    return 0;
+}

@@ -1,0 +1,40 @@
+// `std::inplace_vector<P>::resize` for class P with multi-ctor + dtor.
+
+#include <inplace_vector>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+    ~P() {}
+};
+
+int main() {
+    std::inplace_vector<P, 16> v;
+    v.emplace_back(1);
+    v.emplace_back(2);
+    if (v.size() != 2) return 1;
+
+    // Grow with default-constructed P(): tail elements get P::x == 0.
+    v.resize(5);
+    if (v.size() != 5) return 2;
+    if (v[0].x != 1 || v[1].x != 2) return 3;
+    if (v[2].x != 0 || v[3].x != 0 || v[4].x != 0) return 4;
+
+    // Shrink: ~P invoked for elements 2..4.
+    v.resize(2);
+    if (v.size() != 2) return 5;
+    if (v[0].x != 1 || v[1].x != 2) return 6;
+
+    // Grow with explicit value.
+    P seven(7);
+    v.resize(4, seven);
+    if (v.size() != 4) return 7;
+    if (v[2].x != 7 || v[3].x != 7) return 8;
+    if (v[0].x != 1 || v[1].x != 2) return 9;
+
+    // Resize to 0 — equivalent to clear.
+    v.resize(0);
+    if (v.size() != 0) return 10;
+    return 0;
+}

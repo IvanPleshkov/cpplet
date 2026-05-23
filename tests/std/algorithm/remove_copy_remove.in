@@ -1,0 +1,40 @@
+// `<algorithm>::remove` / `remove_copy` / `remove_if` / `remove_copy_if`.
+
+#include <algorithm>
+
+int main() {
+    // remove: move !v elements to the front; return new logical end.
+    int a[7] = {1, 2, 3, 2, 4, 2, 5};
+    int* e = std::remove(a, a + 7, 2);
+    int n = e - a;
+    if (n != 4) return 1;
+    if (a[0] != 1) return 2;
+    if (a[1] != 3) return 3;
+    if (a[2] != 4) return 4;
+    if (a[3] != 5) return 5;
+
+    // remove_if.
+    int b[5] = {1, 2, 3, 4, 5};
+    int* e2 = std::remove_if(b, b + 5, [](int x) { return x % 2 == 0; });
+    int n2 = e2 - b;
+    if (n2 != 3) return 6;
+    if (b[0] != 1 || b[1] != 3 || b[2] != 5) return 7;
+
+    // remove_copy: write filtered to dst.
+    int src[7] = {1, 2, 3, 2, 4, 2, 5};
+    int dst[10];
+    int* e3 = std::remove_copy(src, src + 7, dst, 2);
+    int n3 = e3 - dst;
+    if (n3 != 4) return 8;
+    if (dst[0] != 1 || dst[3] != 5) return 9;
+
+    // remove_copy_if.
+    int dst2[10];
+    int* e4 = std::remove_copy_if(src, src + 7, dst2, [](int x) { return x > 3; });
+    int n4 = e4 - dst2;
+    if (n4 != 5) return 10;
+    if (dst2[0] != 1) return 11;
+    if (dst2[4] != 2) return 12;
+
+    return 0;
+}

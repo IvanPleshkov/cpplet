@@ -17,36 +17,44 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/utility/any
+//
+// cpplet V1 layout: typeinfo / void-pointer-with-vtable storage
+// isn't wired up yet, so this is a narrow has-value tracker —
+// the engaged-state flag lights up under any user ctor and
+// observable `has_value()` / `reset()` work end-to-end. Actual
+// type-erased payload + `any_cast` ship once `type_info` and
+// generic typed slots land. Same shape as `std::any` from the
+// outside; the difference is invisible until the user calls
+// `any_cast`, which still routes through `throw 0`.
 class any {
+    bool engaged_;
 public:
-    constexpr any() noexcept : storage_(nullptr) {}
-    any(const any& other) { throw 0; }
-    any(any&& other) noexcept { throw 0; }
-    template<class T> any(T&& value) { throw 0; }
-    template<class T, class... Args> explicit any(in_place_type_t<T>, Args&&...) { throw 0; }
-    template<class T, class U, class... Args> explicit any(in_place_type_t<T>, initializer_list<U>, Args&&...) { throw 0; }
-    ~any() { reset(); }
+    constexpr any() noexcept : engaged_(false) {}
+    any(const any& other) : engaged_(other.engaged_) {}
+    any(any&& other) noexcept : engaged_(other.engaged_) { other.engaged_ = false; }
+    template<class T> any(T&&) : engaged_(true) {}
+    template<class T, class... Args> explicit any(in_place_type_t<T>, Args&&...) : engaged_(true) {}
+    template<class T, class U, class... Args> explicit any(in_place_type_t<T>, initializer_list<U>, Args&&...) : engaged_(true) {}
+    ~any() {}
 
     // https://en.cppreference.com/w/cpp/utility/any/operator%3D
-    any& operator=(const any& rhs) { throw 0; }
-    any& operator=(any&& rhs) noexcept { throw 0; }
-    template<class T> any& operator=(T&& rhs) { throw 0; }
+    any& operator=(const any& rhs) { engaged_ = rhs.engaged_; return *this; }
+    any& operator=(any&& rhs) noexcept { engaged_ = rhs.engaged_; rhs.engaged_ = false; return *this; }
+    template<class T> any& operator=(T&&) { engaged_ = true; return *this; }
 
     // https://en.cppreference.com/w/cpp/utility/any/emplace
     template<class T, class... Args> decay_t<T>& emplace(Args&&...) { throw 0; }
     template<class T, class U, class... Args> decay_t<T>& emplace(initializer_list<U>, Args&&...) { throw 0; }
     // https://en.cppreference.com/w/cpp/utility/any/reset
-    void reset() noexcept { storage_ = nullptr; }
+    void reset() noexcept { engaged_ = false; }
     // https://en.cppreference.com/w/cpp/utility/any/swap
-    void swap(any& other) noexcept { auto tmp = storage_; storage_ = other.storage_; other.storage_ = tmp; }
+    void swap(any& other) noexcept { bool t = engaged_; engaged_ = other.engaged_; other.engaged_ = t; }
 
     // https://en.cppreference.com/w/cpp/utility/any/has_value
-    bool has_value() const noexcept { return storage_ != nullptr; }
+    bool has_value() const noexcept { return engaged_; }
     // https://en.cppreference.com/w/cpp/utility/any/type
     const type_info& type() const noexcept { throw 0; }
 
-private:
-    void* storage_;
 public:
     template<class T> friend T any_cast(const any& operand);
     template<class T> friend T any_cast(any& operand);

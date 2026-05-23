@@ -1,0 +1,17 @@
+// `std::make_optional<T>(args...)` factory.
+
+#include <optional>
+
+int main() {
+    // Deducing form: make_optional(v) → optional<decay_t<decltype(v)>>.
+    std::optional<int> opt1 = std::make_optional(42);
+    if (!opt1.has_value()) return 1;
+
+    auto opt2 = std::make_optional(100);
+    if (!opt2.has_value()) return 2;
+
+    // long.
+    std::optional<long> opt3 = std::make_optional(7L);
+    if (!opt3.has_value()) return 3;
+    return 0;
+}

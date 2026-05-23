@@ -125,11 +125,11 @@ template<class T, class U = T> using compare_three_way_result_t = typename compa
 // https://en.cppreference.com/w/cpp/utility/compare/compare_three_way
 //
 // Canonical libc++/libstdc++ shape uses `T&& <=> U&&` perfect-
-// forwarding; cpplet currently rejects spaceship on forwarding-
-// reference operands (CB-96), so the non-forwarding `T <=> U` body
-// is used. Returns the correct comparison result; observable
-// difference vs canonical is only that operands are copied instead
-// of forwarded.
+// forwarding. CB-96 fixed the spaceship-on-forwarding-ref parser
+// gap but the result value flowing through the forwarding casts
+// still doesn't yield the right comparison sign (returns zero on
+// non-equal inputs). Stay on the non-forwarding `T <=> U` body
+// until that residual lands.
 struct compare_three_way {
     template<class T, class U>
     constexpr auto operator()(T t, U u) const { return t <=> u; }

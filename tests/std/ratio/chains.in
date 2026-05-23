@@ -1,0 +1,27 @@
+// `<ratio>` chains: ratio_add / ratio_multiply through intermediate
+// types.
+
+#include <ratio>
+
+int main() {
+    using R1 = std::ratio<2, 4>;  // = 1/2
+    if (R1::num != 1) return 1;
+    if (R1::den != 2) return 2;
+
+    using R2 = std::ratio_add<R1, std::ratio<1, 6>>;  // 1/2 + 1/6 = 4/6 = 2/3
+    if (R2::num != 2) return 3;
+    if (R2::den != 3) return 4;
+
+    using R3 = std::ratio_multiply<R1, std::ratio<2, 3>>;  // 1/2 * 2/3 = 2/6 = 1/3
+    if (R3::num != 1) return 5;
+    if (R3::den != 3) return 6;
+
+    using R4 = std::ratio_divide<R3, R1>;  // 1/3 / (1/2) = 2/3
+    if (R4::num != 2) return 7;
+    if (R4::den != 3) return 8;
+
+    using R5 = std::ratio_subtract<std::ratio<3, 4>, std::ratio<1, 4>>;  // 1/2
+    if (R5::num != 1) return 9;
+    if (R5::den != 2) return 10;
+    return 0;
+}

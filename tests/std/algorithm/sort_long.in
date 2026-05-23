@@ -1,0 +1,27 @@
+// `<algorithm>` sort / find / count on long arrays.
+
+#include <algorithm>
+
+int main() {
+    long arr[5] = {30L, 10L, 50L, 20L, 40L};
+    std::sort(arr, arr + 5);
+    if (arr[0] != 10L) return 1;
+    if (arr[1] != 20L) return 2;
+    if (arr[2] != 30L) return 3;
+    if (arr[3] != 40L) return 4;
+    if (arr[4] != 50L) return 5;
+
+    // find
+    long* p = std::find(arr, arr + 5, 30L);
+    if (p != arr + 2) return 6;
+
+    // binary_search on sorted array.
+    if (!std::binary_search(arr, arr + 5, 40L)) return 7;
+    if (std::binary_search(arr, arr + 5, 99L)) return 8;
+
+    // count
+    long arr2[5] = {1L, 2L, 1L, 3L, 1L};
+    if (std::count(arr2, arr2 + 5, 1L) != 3) return 9;
+
+    return 0;
+}

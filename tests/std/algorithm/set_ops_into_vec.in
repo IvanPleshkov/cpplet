@@ -1,0 +1,41 @@
+// `<algorithm>` set operations with `back_inserter(vector)`.
+
+#include <vector>
+#include <algorithm>
+#include <iterator>
+
+int main() {
+    int a[] = {1, 3, 5, 7, 9};
+    int b[] = {2, 3, 5, 8, 11};
+
+    // set_union into vector.
+    std::vector<int> u;
+    std::set_union(a, a + 5, b, b + 5, std::back_inserter(u));
+    if (u.size() != 8) return 1;
+    if (u[0] != 1) return 2;
+    if (u[1] != 2) return 3;
+    if (u[7] != 11) return 4;
+
+    // set_intersection into vector.
+    std::vector<int> i;
+    std::set_intersection(a, a + 5, b, b + 5, std::back_inserter(i));
+    if (i.size() != 2) return 5;
+    if (i[0] != 3) return 6;
+    if (i[1] != 5) return 7;
+
+    // set_difference (a − b).
+    std::vector<int> d;
+    std::set_difference(a, a + 5, b, b + 5, std::back_inserter(d));
+    if (d.size() != 3) return 8;
+    if (d[0] != 1) return 9;
+    if (d[1] != 7) return 10;
+    if (d[2] != 9) return 11;
+
+    // set_symmetric_difference.
+    std::vector<int> s;
+    std::set_symmetric_difference(a, a + 5, b, b + 5, std::back_inserter(s));
+    if (s.size() != 6) return 12;
+    if (s[0] != 1) return 13;
+    if (s[5] != 11) return 14;
+    return 0;
+}

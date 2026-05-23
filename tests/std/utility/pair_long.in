@@ -1,0 +1,25 @@
+// `std::pair` with mixed int/long fields. CB-89 unblocked correct
+// numeric_limits<long> which the deduction paths rely on.
+
+#include <utility>
+
+int main() {
+    std::pair<int, long> p(42, 1000L);
+    if (p.first != 42) return 1;
+    if (p.second != 1000L) return 2;
+
+    auto q = std::make_pair(7, 8L);
+    if (q.first != 7) return 3;
+    if (q.second != 8L) return 4;
+
+    // Copy from another pair.
+    std::pair<int, long> r(p);
+    if (r.first != 42 || r.second != 1000L) return 5;
+
+    // Long fields can hold large values now (CB-89).
+    std::pair<long, long> big(1000000000L, 2000000000L);
+    if (big.first != 1000000000L) return 6;
+    if (big.second != 2000000000L) return 7;
+
+    return 0;
+}

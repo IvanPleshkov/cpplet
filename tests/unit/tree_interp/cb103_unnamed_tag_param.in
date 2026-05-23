@@ -1,0 +1,25 @@
+// CB-103: free function with a single unnamed type-name parameter,
+// `void f(std::in_place_t)`. `func-param-rescue` only handled the
+// in-`ClassBody` ctor-shape (`Cls(Tag)` from CB-100); the free-
+// function variant fell through because `ctor_shape` was false and
+// no other branch matched the bare-NameRef / bare-QualifiedName
+// inside the ParenExpr. Without the rescue the param-list never
+// folded, the FuncDef never registered, and `f(std::in_place)`
+// reported "call target unresolved" at the call site.
+//
+// The optional/expected ctor variants (`std::optional<int>(
+// std::in_place, 42)`) still depend on a std-side `in_place_t,
+// Args&&...` ctor in `std::optional` / `std::expected` — cpplet's
+// minimal headers don't declare those yet, so those repros stay
+// outside this regression's scope.
+
+#include <utility>
+
+int g_count = 0;
+void f(std::in_place_t) { g_count = 42; }
+void g(std::nullopt_t);  // forward decl with QualifiedName param
+
+int main() {
+    f(std::in_place);
+    return g_count == 42 ? 0 : 1;
+}

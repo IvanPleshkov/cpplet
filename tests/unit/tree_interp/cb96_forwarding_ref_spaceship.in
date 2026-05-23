@@ -1,0 +1,47 @@
+// CB-96 regression — `template<class T, class U> auto cmp(T&& t,
+// U&& u) { return t <=> u; }` tripped "spaceship: non-arith
+// operands" on primitive lvalue args. The substituted body's
+// operand types are `Reference(int)` / `Reference(int)`, and
+// `lower_binary_op`'s spaceship branch checked `lhs->type->kind`
+// directly — Reference isn't in the arith / pointer kind set, so
+// the body fell through to a placeholder.
+//
+// Fix: peel one level of Reference before classifying the operand
+// kind for arith vs pointer. The `to_rvalue` wrap that follows
+// already reads the referent's value at runtime, so the IR shape
+// is correct once we accept the operand types.
+//
+// Unblocks the canonical libc++/libstdc++ `compare_three_way::
+// operator()` body:
+//
+//   struct compare_three_way {
+//       template<class T, class U>
+//       constexpr auto operator()(T&& t, U&& u) const {
+//           return static_cast<T&&>(t) <=> static_cast<U&&>(u);
+//       }
+//   };
+
+template<class T, class U>
+auto cmp(T&& t, U&& u) { return t <=> u; }
+
+template<class T, class U>
+auto cmp_static_cast(T&& t, U&& u) {
+    return static_cast<T&&>(t) <=> static_cast<U&&>(u);
+}
+
+int main() {
+    auto r = cmp(3, 5);
+    if (!(r < 0)) return 1;
+
+    auto r2 = cmp(5, 3);
+    if (!(r2 > 0)) return 2;
+
+    auto r3 = cmp(7, 7);
+    if (!(r3 == 0)) return 3;
+
+    // Canonical compare_three_way body shape.
+    auto r4 = cmp_static_cast(1, 2);
+    if (!(r4 < 0)) return 4;
+
+    return 0;
+}

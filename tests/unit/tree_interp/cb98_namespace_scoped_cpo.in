@@ -1,0 +1,41 @@
+// CB-98 regression — namespace-scoped CPO call `ns::func(args)`.
+// CB-90 landed the unqualified `func(args)` shape for a top-level
+// `inline constexpr fn func{};`. Every C++20 ranges / views CPO
+// (`std::ranges::distance`, `ranges::find`, `views::all`, …) ships
+// inside a namespace, so the canonical std-side spelling goes
+// through `lower_call_expr`'s QualifiedName-callee branch — which
+// hadn't been wired into the callable-object dispatch and fell
+// through to "call target unresolved."
+//
+// Root cause: the callable-object branch in `src/ir/lower_call.cpp`
+// gated on `callee.kind == NodeKind::NameRef`, finding the receiver
+// by walking the scope chain. The QualifiedName form needs the
+// same `&recv → this` synthesis but skipped the gate.
+//
+// Fix: alongside the NameRef branch, handle QualifiedName callees
+// — lower the QN to its `VarRef` / `GlobalRef`, peek its class
+// type for `operator()`, and emit the same implicit-`this` member
+// call. Unblocks the entire `std::ranges::*` and `std::views::*`
+// CPO surface.
+
+namespace ns {
+    struct add_one_fn {
+        constexpr int operator()(int x) const { return x + 1; }
+    };
+    inline constexpr add_one_fn add_one{};
+
+    struct mul_fn {
+        constexpr int operator()(int x, int y) const { return x * y; }
+    };
+    inline constexpr mul_fn mul{};
+}
+
+int main() {
+    // Single-arg qualified CPO call.
+    if (ns::add_one(5) != 6) return 1;
+    // Multi-arg.
+    if (ns::mul(3, 7) != 21) return 2;
+    // Used inside an expression.
+    if (ns::add_one(ns::mul(2, 4)) != 9) return 3;
+    return 0;
+}

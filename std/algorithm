@@ -702,9 +702,36 @@ constexpr ForwardIt shift_right(ForwardIt first, ForwardIt last, D n) {
     return first + n;
 }
 // https://en.cppreference.com/w/cpp/algorithm/shuffle
-template<class RandomIt, class URBG> void shuffle(RandomIt, RandomIt, URBG&&) { throw 0; }
+// Fisher-Yates: for i = n-1 downto 1, swap arr[i] with arr[g()%(i+1)].
+template<class RandomIt, class URBG>
+void shuffle(RandomIt first, RandomIt last, URBG&& g) {
+    auto n = last - first;
+    for (auto i = n - 1; i > 0; --i) {
+        auto j = g() % (i + 1);
+        auto tmp = first[i]; first[i] = first[j]; first[j] = tmp;
+    }
+}
 // https://en.cppreference.com/w/cpp/algorithm/sample
-template<class PopulationIt, class SampleIt, class Distance, class URBG> SampleIt sample(PopulationIt, PopulationIt, SampleIt, Distance, URBG&&) { throw 0; }
+// Reservoir sampling: fill dst[0..n) with first n src; for each
+// subsequent src item, pick a random index in [0, src_idx]; if it
+// falls in [0, n) replace dst[idx] with the new item.
+template<class PopulationIt, class SampleIt, class Distance, class URBG>
+SampleIt sample(PopulationIt first, PopulationIt last, SampleIt out, Distance n, URBG&& g) {
+    Distance filled = 0;
+    while (first != last && filled < n) {
+        out[filled] = *first;
+        ++filled;
+        ++first;
+    }
+    Distance src_idx = filled;
+    while (first != last) {
+        auto j = g() % (src_idx + 1);
+        if (static_cast<Distance>(j) < n) out[j] = *first;
+        ++first;
+        ++src_idx;
+    }
+    return out + filled;
+}
 
 // https://en.cppreference.com/w/cpp/algorithm/is_partitioned
 template<class InputIt, class UnaryPredicate>
@@ -850,7 +877,8 @@ constexpr void stable_sort(RandomIt first, RandomIt last, Compare comp) {
 // cpplet inlines a selection sort over the whole range (the
 // post-condition is met by full-sort).
 template<class RandomIt>
-constexpr void partial_sort(RandomIt first, RandomIt /*middle*/, RandomIt last) {
+constexpr void partial_sort(RandomIt first, RandomIt middle, RandomIt last) {
+    (void)middle;
     for (RandomIt i = first; i != last; ++i) {
         RandomIt min_it = i;
         RandomIt j = i;
@@ -865,7 +893,8 @@ constexpr void partial_sort(RandomIt first, RandomIt /*middle*/, RandomIt last) 
     }
 }
 template<class RandomIt, class Compare>
-constexpr void partial_sort(RandomIt first, RandomIt /*middle*/, RandomIt last, Compare comp) {
+constexpr void partial_sort(RandomIt first, RandomIt middle, RandomIt last, Compare comp) {
+    (void)middle;
     for (RandomIt i = first; i != last; ++i) {
         RandomIt min_it = i;
         RandomIt j = i;
@@ -881,10 +910,27 @@ constexpr void partial_sort(RandomIt first, RandomIt /*middle*/, RandomIt last, 
 }
 template<class InputIt, class RandomIt>
 constexpr RandomIt partial_sort_copy(InputIt first, InputIt last, RandomIt d_first, RandomIt d_last) {
-    // Copy up to (d_last - d_first) elements then sort them.
+    // Per [alg.partial.sort.copy]: copy up to (d_last - d_first)
+    // smallest elements from [first, last) in sorted order.
     RandomIt d = d_first;
     while (first != last && d != d_last) { *d = *first; ++first; ++d; }
     sort(d_first, d);
+    while (first != last) {
+        if (*first < *(d - 1)) {
+            *(d - 1) = *first;
+            // bubble-sort the new element backwards.
+            RandomIt k = d - 1;
+            while (k != d_first) {
+                RandomIt prev = k;
+                --prev;
+                if (*k < *prev) {
+                    auto t = *prev; *prev = *k; *k = t;
+                    k = prev;
+                } else break;
+            }
+        }
+        ++first;
+    }
     return d;
 }
 template<class InputIt, class RandomIt, class Compare>
@@ -892,6 +938,21 @@ constexpr RandomIt partial_sort_copy(InputIt first, InputIt last, RandomIt d_fir
     RandomIt d = d_first;
     while (first != last && d != d_last) { *d = *first; ++first; ++d; }
     sort(d_first, d, comp);
+    while (first != last) {
+        if (comp(*first, *(d - 1))) {
+            *(d - 1) = *first;
+            RandomIt k = d - 1;
+            while (k != d_first) {
+                RandomIt prev = k;
+                --prev;
+                if (comp(*k, *prev)) {
+                    auto t = *prev; *prev = *k; *k = t;
+                    k = prev;
+                } else break;
+            }
+        }
+        ++first;
+    }
     return d;
 }
 template<class ForwardIt> constexpr bool is_sorted(ForwardIt first, ForwardIt last) {
@@ -1766,6 +1827,10 @@ template<class InputIt> constexpr auto fold_left_first(InputIt, InputIt, auto) {
 template<class InputIt> constexpr auto fold_right_last(InputIt, InputIt, auto) { throw 0; }
 
 namespace ranges {
+// CPO bodies are stub `throw 0` until the **templated** namespace-
+// scoped CPO call path lands. CB-98 fixed concrete `ns::func(int)`,
+// but templated `ns::func<Args>(args)` still trips the picker.
+// Tracked separately — these stay parked.
 // https://en.cppreference.com/w/cpp/algorithm/ranges/find
 struct __find_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };
 struct __find_if_fn { template<class... A> constexpr auto operator()(A&&...) const { throw 0; } };

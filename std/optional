@@ -115,13 +115,12 @@ public:
     // wire up exception types end-to-end.
     constexpr T& value() { if (!has_value_) throw 0; return storage_; }
     constexpr const T& value() const { if (!has_value_) throw 0; return storage_; }
-    // https://en.cppreference.com/w/cpp/utility/optional/value_or
-    template<class U> constexpr T value_or(U&& v) const& {
+    // https://en.cppreference.com/w/cpp/utility/optional/value_or.
+    // Standard has lvalue / rvalue ref-qualified overloads;
+    // cpplet's member picker doesn't yet discriminate the
+    // ref-qualified pair, collapse to a const-lvalue form.
+    template<class U> constexpr T value_or(U&& v) const {
         if (has_value_) return storage_;
-        return T(static_cast<U&&>(v));
-    }
-    template<class U> constexpr T value_or(U&& v) && {
-        if (has_value_) return static_cast<T&&>(storage_);
         return T(static_cast<U&&>(v));
     }
 

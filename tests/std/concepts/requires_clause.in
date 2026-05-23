@@ -1,0 +1,28 @@
+// C++20 `requires` clause with `<concepts>` predicates.
+
+#include <concepts>
+
+template<class T>
+requires std::integral<T>
+constexpr T add_one(T x) { return x + 1; }
+
+template<class T>
+requires std::floating_point<T>
+constexpr T double_it(T x) { return x * T(2); }
+
+template<class T>
+requires std::signed_integral<T>
+constexpr T negate(T x) { return -x; }
+
+int main() {
+    if (add_one(7) != 8) return 1;
+    if (add_one(100L) != 101L) return 2;
+    if (add_one((short)5) != 6) return 3;
+
+    if (double_it(3.5) != 7.0) return 4;
+
+    if (negate(7) != -7) return 5;
+    if (negate(-3L) != 3L) return 6;
+
+    return 0;
+}

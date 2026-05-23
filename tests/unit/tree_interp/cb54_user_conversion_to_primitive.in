@@ -1,0 +1,51 @@
+// CB-54 regression — `int v = ic<int, 5>{}` didn't invoke the
+// class's `operator int()` conversion operator; instead the
+// braced temp got stuffed into the int slot as a struct value.
+// `v` then read as 0 (the int payload of the zero-init struct).
+//
+// Two converging gaps:
+//   1) Conversion-op method name was spelt from the source
+//      `OperatorName.text` ("T" in `operator T() const`), which
+//      doesn't get substituted at template instantiation —
+//      every instance kept name "operator T" instead of
+//      "operator int" / "operator long". collect_one_function's
+//      conversion-op spelling now reads from the FuncDef's
+//      RETURN type so the post-substitute spelling reflects the
+//      concrete target.
+//   2) lower_var_decl had no path that recognised "class init →
+//      primitive var" and invoked a conversion operator. The
+//      braced-init for the class got stuffed directly into the
+//      primitive slot. We now check the class's methods for any
+//      "operator <something>" whose return type matches the var's
+//      builtin kind, materialise the init, and emit
+//      `Call(operator <...>, &temp)`.
+//
+// Member-search uses fuzzy match by return-type kind/width rather
+// than literal name lookup so `using value_type = T;` →
+// `operator value_type()` (the canonical `integral_constant`
+// shape) is also picked up — the return type lowers to the
+// alias's target, which matches the var's primitive after
+// substitution.
+
+template<class T, T V>
+struct ic {
+    using value_type = T;
+    static constexpr T value = V;
+    constexpr operator value_type() const noexcept { return V; }
+};
+
+struct Wrap {
+    int x;
+    constexpr Wrap(int v) : x(v) {}
+    constexpr operator int() const noexcept { return x; }
+};
+
+int main() {
+    int v = ic<int, 5>{};
+    if (v != 5) return 1;
+    long l = ic<long, 42L>{};
+    if (l != 42L) return 2;
+    int w = Wrap(7);
+    if (w != 7) return 3;
+    return 0;
+}

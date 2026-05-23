@@ -1,0 +1,31 @@
+// `std::expected<T, E>(unexpected<G>)` ctor + `std::unexpected<E>` ops.
+
+#include <expected>
+
+int main() {
+    // unexpected: holds an error.
+    std::unexpected<int> u(-7);
+    if (u.error() != -7) return 1;
+
+    // Copy ctor for unexpected.
+    std::unexpected<int> u2(u);
+    if (u2.error() != -7) return 2;
+
+    // unexpected::swap.
+    std::unexpected<int> a(10);
+    std::unexpected<int> b(20);
+    a.swap(b);
+    if (a.error() != 20) return 3;
+    if (b.error() != 10) return 4;
+
+    // unexpected with long.
+    std::unexpected<long> ul(1000L);
+    if (ul.error() != 1000L) return 5;
+
+    // unexpected ::error() mutating ref.
+    std::unexpected<int> m(5);
+    m.error() = 99;
+    if (m.error() != 99) return 6;
+
+    return 0;
+}

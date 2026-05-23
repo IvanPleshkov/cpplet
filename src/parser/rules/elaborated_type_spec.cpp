@@ -75,6 +75,13 @@ public:
                 || after->kind == NodeKind::BaseSpecList) return {};
             if (after->kind == NodeKind::NameRef
                 && after->text == "final") return {};
+            // `struct Foo<args>` — class-template partial spec head.
+            // The `<` opens a TemplateArgList; class-decl will fold
+            // `struct Foo<args> : Base { … };` once template-id-typed
+            // has wrapped `Foo<args>` into a TemplateId. Eating the
+            // `struct` here would orphan the trailing brace/colon and
+            // leave the spec un-registered. CB-50.
+            if (is_punct(after, PunctuatorId::Less)) return {};
         }
         // Refuse to fire in contexts that own the `class T` /
         // `struct T` shape:

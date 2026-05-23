@@ -1,0 +1,40 @@
+// `<chrono>::seconds` works with `<algorithm>::sort` and
+// `<numeric>::accumulate` since CB-48 follow-on landed duration_cast
+// and CB-89 unblocked numeric_limits-aware paths.
+
+#include <chrono>
+#include <algorithm>
+#include <numeric>
+
+int main() {
+    std::chrono::seconds arr[5] = {
+        std::chrono::seconds(30), std::chrono::seconds(10),
+        std::chrono::seconds(50), std::chrono::seconds(20),
+        std::chrono::seconds(40)
+    };
+
+    // sort by ascending duration.
+    std::sort(arr, arr + 5);
+    if (arr[0].count() != 10) return 1;
+    if (arr[1].count() != 20) return 2;
+    if (arr[2].count() != 30) return 3;
+    if (arr[3].count() != 40) return 4;
+    if (arr[4].count() != 50) return 5;
+
+    // accumulate.
+    std::chrono::seconds total = std::accumulate(arr, arr + 5, std::chrono::seconds(0));
+    if (total.count() != 150) return 6;
+
+    // accumulate with non-zero seed.
+    std::chrono::seconds with_seed = std::accumulate(arr, arr + 5, std::chrono::seconds(100));
+    if (with_seed.count() != 250) return 7;
+
+    // find/binary_search via std::chrono::seconds comparisons.
+    std::chrono::seconds* p = std::find(arr, arr + 5, std::chrono::seconds(30));
+    if (p != arr + 2) return 8;
+
+    if (!std::binary_search(arr, arr + 5, std::chrono::seconds(40))) return 9;
+    if (std::binary_search(arr, arr + 5, std::chrono::seconds(99))) return 10;
+
+    return 0;
+}

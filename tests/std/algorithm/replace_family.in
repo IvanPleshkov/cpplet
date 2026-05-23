@@ -1,0 +1,48 @@
+// `<algorithm>::replace` / `replace_if` / `replace_copy` /
+// `replace_copy_if`.
+
+#include <algorithm>
+
+int main() {
+    // replace.
+    int a[5] = {1, 2, 3, 4, 5};
+    std::replace(a, a + 5, 3, 99);
+    if (a[0] != 1) return 1;
+    if (a[2] != 99) return 2;
+    if (a[4] != 5) return 3;
+
+    // replace not-present is no-op.
+    int b[5] = {1, 2, 3, 4, 5};
+    std::replace(b, b + 5, 100, 0);
+    for (int i = 0; i < 5; ++i) if (b[i] != i + 1) return 4;
+
+    // replace_if.
+    int c[5] = {1, 2, 3, 4, 5};
+    std::replace_if(c, c + 5, [](int x) { return x > 3; }, 0);
+    if (c[0] != 1) return 5;
+    if (c[1] != 2) return 6;
+    if (c[2] != 3) return 7;
+    if (c[3] != 0) return 8;
+    if (c[4] != 0) return 9;
+
+    // replace_copy.
+    int src[5] = {1, 2, 3, 4, 5};
+    int dst[5];
+    std::replace_copy(src, src + 5, dst, 3, 99);
+    if (dst[0] != 1) return 10;
+    if (dst[2] != 99) return 11;
+    if (dst[4] != 5) return 12;
+    // Source untouched.
+    if (src[2] != 3) return 13;
+
+    // replace_copy_if.
+    int dst2[5];
+    std::replace_copy_if(src, src + 5, dst2, [](int x) { return x % 2 == 0; }, -1);
+    if (dst2[0] != 1) return 14;
+    if (dst2[1] != -1) return 15;
+    if (dst2[2] != 3) return 16;
+    if (dst2[3] != -1) return 17;
+    if (dst2[4] != 5) return 18;
+
+    return 0;
+}

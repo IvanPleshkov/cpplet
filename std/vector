@@ -222,7 +222,18 @@ public:
     // template ranking.
     template<class InputIt>
     requires (!is_integral_v<InputIt>)
-    constexpr void assign(InputIt first, InputIt last) { throw 0; }
+    constexpr void assign(InputIt first, InputIt last) {
+        for (size_type i = 0; i < _size; ++i) {
+            allocator_traits<Allocator>::destroy(_alloc, _data + i);
+        }
+        _size = 0;
+        while (first != last) {
+            if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+            allocator_traits<Allocator>::construct(_alloc, _data + _size, *first);
+            ++_size;
+            ++first;
+        }
+    }
     // Destroy current elements, grow the backing storage when
     // `n > _cap`, and construct `n` copies of `value`. The
     // allocator stays put — `assign` is not allocator-propagating
@@ -244,7 +255,17 @@ public:
         }
         _size = n;
     }
-    constexpr void assign(initializer_list<T> il) { throw 0; }
+    constexpr void assign(initializer_list<T> il) {
+        for (size_type i = 0; i < _size; ++i) {
+            allocator_traits<Allocator>::destroy(_alloc, _data + i);
+        }
+        _size = 0;
+        for (auto it = il.begin(); it != il.end(); ++it) {
+            if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+            allocator_traits<Allocator>::construct(_alloc, _data + _size, *it);
+            ++_size;
+        }
+    }
     // https://en.cppreference.com/w/cpp/container/vector/assign_range
     template<class R> constexpr void assign_range(R&& rg) { throw 0; }
     // https://en.cppreference.com/w/cpp/container/vector/get_allocator

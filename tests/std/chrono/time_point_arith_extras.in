@@ -1,0 +1,24 @@
+// `std::chrono::time_point` ± duration arithmetic.
+
+#include <chrono>
+
+int main() {
+    std::chrono::system_clock::time_point ep1;
+    std::chrono::seconds offset(60);
+
+    // time_point + duration -> time_point.
+    std::chrono::system_clock::time_point a = ep1 + offset;
+
+    // time_point - duration -> time_point.
+    std::chrono::system_clock::time_point b = ep1 - std::chrono::seconds(30);
+
+    // Steady clock.
+    std::chrono::steady_clock::time_point sa;
+    std::chrono::steady_clock::time_point sb = sa + std::chrono::milliseconds(500);
+
+    // High resolution clock.
+    std::chrono::high_resolution_clock::time_point ha;
+
+    (void)a; (void)b; (void)sb; (void)ha;
+    return 0;
+}

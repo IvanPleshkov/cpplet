@@ -669,7 +669,58 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             case PunctuatorId::Comma:        buf += ",";   break;
             case PunctuatorId::LeftParen:    buf += "()";  break;
             case PunctuatorId::LeftBracket:  buf += "[]";  break;
-            default: return;
+            default:
+                // Conversion operator — `operator bool() const`,
+                // `operator int()`, `operator MyClass()`, …
+                // Synthesised by `conversion-op-decl` with a
+                // typed return and an `OperatorName` carrying the
+                // target's keyword_id (builtin) or text (user).
+                // After template instantiation `operator T()`
+                // becomes `operator int()` BUT the OperatorName's
+                // text stays "T" — substitute only walks NameRef
+                // shapes. Pull the spelling from the FuncDef's
+                // RETURN type so the post-substitute spelling
+                // reflects the concrete target. CB-101 / CB-54.
+                const Node* ret_ty = fn_ast.children.empty()
+                    ? nullptr : fn_ast.children[0].get();
+                auto spell_builtin = [&](KeywordId kw) -> bool {
+                    switch (kw) {
+                        case KeywordId::Bool:      buf += "bool"; return true;
+                        case KeywordId::Char:      buf += "char"; return true;
+                        case KeywordId::Int:       buf += "int"; return true;
+                        case KeywordId::Long:      buf += "long"; return true;
+                        case KeywordId::Short:     buf += "short"; return true;
+                        case KeywordId::Float:     buf += "float"; return true;
+                        case KeywordId::Double:    buf += "double"; return true;
+                        case KeywordId::Void:      buf += "void"; return true;
+                        case KeywordId::Auto:      buf += "auto"; return true;
+                        case KeywordId::Signed:    buf += "signed"; return true;
+                        case KeywordId::Unsigned:  buf += "unsigned"; return true;
+                        case KeywordId::WCharT:    buf += "wchar_t"; return true;
+                        case KeywordId::Char8T:    buf += "char8_t"; return true;
+                        case KeywordId::Char16T:   buf += "char16_t"; return true;
+                        case KeywordId::Char32T:   buf += "char32_t"; return true;
+                        default: return false;
+                    }
+                };
+                bool ok = false;
+                buf += " ";
+                if (ret_ty && ret_ty->kind == NodeKind::BuiltinType) {
+                    ok = spell_builtin(ret_ty->keyword_id);
+                } else if (ret_ty && ret_ty->kind == NodeKind::NameRef
+                           && !ret_ty->text.empty()) {
+                    buf.append(ret_ty->text.data(),
+                                ret_ty->text.size());
+                    ok = true;
+                } else if (name_n.keyword_id != KeywordId::Invalid) {
+                    ok = spell_builtin(name_n.keyword_id);
+                } else if (!name_n.text.empty()) {
+                    buf.append(name_n.text.data(),
+                                name_n.text.size());
+                    ok = true;
+                }
+                if (!ok) return;
+                break;
         }
         fn_name = st_.intern(buf);
     } else {

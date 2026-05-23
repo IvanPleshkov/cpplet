@@ -1,0 +1,36 @@
+// `std::construct_at(p, args)` for class T with multi-ctor.
+
+#include <memory>
+
+struct P {
+    int x;
+    int y;
+    P() : x(0), y(0) {}
+    P(int xx) : x(xx), y(0) {}
+    P(int xx, int yy) : x(xx), y(yy) {}
+};
+
+int main() {
+    // 0-arg ctor.
+    P a;
+    std::construct_at(&a);
+    if (a.x != 0 || a.y != 0) return 1;
+
+    // 1-arg ctor.
+    P b;
+    std::construct_at(&b, 42);
+    if (b.x != 42 || b.y != 0) return 2;
+
+    // 2-arg ctor.
+    P c;
+    std::construct_at(&c, 7, 13);
+    if (c.x != 7 || c.y != 13) return 3;
+
+    // Returns the pointer.
+    P d;
+    P* dp = std::construct_at(&d, 99, 100);
+    if (dp != &d) return 4;
+    if (d.x != 99 || d.y != 100) return 5;
+
+    return 0;
+}

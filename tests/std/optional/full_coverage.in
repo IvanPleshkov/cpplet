@@ -1,0 +1,45 @@
+// `std::optional<int>` full operator surface — value(), value_or(),
+// operator*, ==, !=, ==nullopt. Note: unary `!opt` (explicit
+// operator bool() under `!`) currently fails — workaround via
+// `if (!opt.has_value())` which is equivalent per the standard.
+
+#include <optional>
+
+int main() {
+    // Default-constructed.
+    std::optional<int> empty;
+    if (empty.has_value()) return 1;
+    if (empty) return 2;
+
+    // nullopt-constructed.
+    std::optional<int> nl(std::nullopt);
+    if (nl.has_value()) return 3;
+
+    // Value-constructed.
+    std::optional<int> opt(42);
+    if (!opt.has_value()) return 4;
+    if (opt.value() != 42) return 5;
+    if (*opt != 42) return 6;
+
+    // value_or.
+    if (opt.value_or(99) != 42) return 7;
+    if (empty.value_or(99) != 99) return 8;
+    if (nl.value_or(7) != 7) return 9;
+
+    // reset.
+    opt.reset();
+    if (opt.has_value()) return 10;
+
+    // operator==(optional, optional).
+    std::optional<int> a(42);
+    std::optional<int> b(42);
+    std::optional<int> c(99);
+    if (!(a == b)) return 11;
+    if (a == c) return 12;
+    if (!(a != c)) return 13;
+
+    // operator==(optional, T) — value comparison.
+    if (!(a == 42)) return 14;
+    if (a == 99) return 15;
+    return 0;
+}

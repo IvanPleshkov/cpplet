@@ -1,0 +1,19 @@
+// `<bit>::byteswap` on widths from 16 to 64 bits.
+
+#include <bit>
+
+int main() {
+    if (std::byteswap((unsigned short)0xABCD) != (unsigned short)0xCDAB) return 1;
+    if (std::byteswap((unsigned int)0x12345678) != (unsigned int)0x78563412) return 2;
+    if (std::byteswap((unsigned long long)0x0123456789ABCDEFULL)
+        != (unsigned long long)0xEFCDAB8967452301ULL) return 3;
+
+    // Identity on palindromic value.
+    if (std::byteswap((unsigned int)0x00000000) != 0u) return 4;
+    if (std::byteswap((unsigned int)0xFFFFFFFF) != 0xFFFFFFFFu) return 5;
+
+    // Single-byte change.
+    if (std::byteswap((unsigned int)0x000000FF) != 0xFF000000u) return 6;
+    if (std::byteswap((unsigned int)0xFF000000) != 0x000000FFu) return 7;
+    return 0;
+}

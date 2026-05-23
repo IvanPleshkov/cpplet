@@ -20,6 +20,16 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/utility/variant
+//
+// cpplet V1 layout: keep ALL alternatives resident in their own
+// slots, with `index_` as the active-arm tag. Standard wording
+// requires a discriminated-union storage so only one alternative
+// is alive at a time; observable behaviour matches for the
+// supported subset (index / get-by-index / by-value ctor) because
+// every accessor gates through `index_`. Costs the sum of every
+// alternative's size, plus the index. Specialised for 1 and 2
+// alternatives — the variadic surface ships as `throw 0` until
+// member-pack expansion lands.
 template<class... Types>
 class variant {
 public:
@@ -52,6 +62,49 @@ public:
     void swap(variant&) noexcept { throw 0; }
 };
 
+template<class T0, class T1>
+class variant<T0, T1> {
+    T0 v0_;
+    T1 v1_;
+    size_t index_;
+public:
+    constexpr variant() : v0_(), v1_(), index_(0) {}
+    constexpr variant(const variant& o) : v0_(o.v0_), v1_(o.v1_), index_(o.index_) {}
+    constexpr variant(variant&& o) noexcept : v0_(static_cast<T0&&>(o.v0_)), v1_(static_cast<T1&&>(o.v1_)), index_(o.index_) {}
+    constexpr variant(const T0& v) : v0_(v), v1_(), index_(0) {}
+    constexpr variant(T0&& v) : v0_(static_cast<T0&&>(v)), v1_(), index_(0) {}
+    constexpr variant(const T1& v) : v0_(), v1_(v), index_(1) {}
+    constexpr variant(T1&& v) : v0_(), v1_(static_cast<T1&&>(v)), index_(1) {}
+    ~variant() {}
+
+    constexpr variant& operator=(const variant& o) {
+        v0_ = o.v0_; v1_ = o.v1_; index_ = o.index_; return *this;
+    }
+    constexpr variant& operator=(variant&& o) noexcept {
+        v0_ = static_cast<T0&&>(o.v0_); v1_ = static_cast<T1&&>(o.v1_); index_ = o.index_; return *this;
+    }
+    constexpr variant& operator=(const T0& v) { v0_ = v; index_ = 0; return *this; }
+    constexpr variant& operator=(T0&& v) { v0_ = static_cast<T0&&>(v); index_ = 0; return *this; }
+    constexpr variant& operator=(const T1& v) { v1_ = v; index_ = 1; return *this; }
+    constexpr variant& operator=(T1&& v) { v1_ = static_cast<T1&&>(v); index_ = 1; return *this; }
+
+    constexpr size_t index() const noexcept { return index_; }
+    constexpr bool valueless_by_exception() const noexcept { return false; }
+    void swap(variant& o) noexcept {
+        T0 t0 = static_cast<T0&&>(v0_); v0_ = static_cast<T0&&>(o.v0_); o.v0_ = static_cast<T0&&>(t0);
+        T1 t1 = static_cast<T1&&>(v1_); v1_ = static_cast<T1&&>(o.v1_); o.v1_ = static_cast<T1&&>(t1);
+        size_t ti = index_; index_ = o.index_; o.index_ = ti;
+    }
+    // Exposed for the free get<I>() friends below; underscored
+    // because cpplet's friend-template lookup gap means free
+    // `get` can't directly read the private slots through a
+    // friend declaration today.
+    constexpr T0& __v0() noexcept { return v0_; }
+    constexpr const T0& __v0() const noexcept { return v0_; }
+    constexpr T1& __v1() noexcept { return v1_; }
+    constexpr const T1& __v1() const noexcept { return v1_; }
+};
+
 // https://en.cppreference.com/w/cpp/utility/variant/variant_size
 template<class T> struct variant_size;
 template<class... Types> struct variant_size<variant<Types...>> : integral_constant<size_t, sizeof...(Types)> {};
@@ -72,10 +125,25 @@ template<class T, class... Types>
 constexpr bool holds_alternative(const variant<Types...>& v) noexcept { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/variant/get
-template<size_t I, class... Types>
-constexpr variant_alternative_t<I, variant<Types...>>& get(variant<Types...>& v) { throw 0; }
-template<size_t I, class... Types>
-constexpr const variant_alternative_t<I, variant<Types...>>& get(const variant<Types...>& v) { throw 0; }
+// Two-alternative specialisations on the public `__v0` / `__v1`
+// accessors (see comment in `variant<T0, T1>` for why these aren't
+// friends). Index-mismatched calls throw `bad_variant_access`-ish
+// via `throw 0` for now; once cpplet wires up named exception
+// types we'll route through the standard's `bad_variant_access`.
+template<size_t I, class T0, class T1>
+constexpr auto& get(variant<T0, T1>& v) {
+    if (v.index() != I) throw 0;
+    if constexpr (I == 0) return v.__v0();
+    else return v.__v1();
+}
+template<size_t I, class T0, class T1>
+constexpr const auto& get(const variant<T0, T1>& v) {
+    if (v.index() != I) throw 0;
+    if constexpr (I == 0) return v.__v0();
+    else return v.__v1();
+}
+// Variadic surface — kept as `throw 0` until member-pack
+// expansion lands the general implementation.
 template<size_t I, class... Types>
 constexpr variant_alternative_t<I, variant<Types...>>&& get(variant<Types...>&& v) { throw 0; }
 template<size_t I, class... Types>

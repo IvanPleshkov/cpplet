@@ -1,0 +1,44 @@
+// `std::destroy_at(&p)` for class with multiple ctors. CB-91 landed —
+// pseudo-destructor lookup correctly finds `~P` instead of mis-matching
+// the same-named ctor.
+
+#include <memory>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+};
+
+struct Q {
+    int y;
+    Q() : y(0) {}
+    Q(int a, int b) : y(a + b) {}
+    Q(int a) : y(a) {}
+};
+
+int main() {
+    P p1;
+    std::destroy_at(&p1);
+
+    P p2(42);
+    std::destroy_at(&p2);
+
+    Q q1;
+    std::destroy_at(&q1);
+
+    Q q2(5);
+    std::destroy_at(&q2);
+
+    Q q3(3, 4);
+    std::destroy_at(&q3);
+
+    // Range destroy via destroy() / destroy_n().
+    P arr[3];
+    std::destroy(arr, arr + 3);
+
+    Q qarr[2];
+    std::destroy_n(qarr, 2);
+
+    return 0;
+}

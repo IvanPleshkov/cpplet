@@ -13,6 +13,12 @@ struct Match { NodePtr node; std::size_t consumed; };
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* k = peek(p, i);
     if (!is_kw(k, KeywordId::Enum)) return std::nullopt;
+    // Refuse `using enum Name;` — that's a using-enum-declaration
+    // owned by `using-directive`, not a fresh enum forward decl.
+    // The enum-key here is part of the using-clause's grammar.
+    if (i > 0 && is_kw(peek(p, i, -1), KeywordId::Using)) {
+        return std::nullopt;
+    }
 
     std::size_t cur = i + 1;
     bool scoped = false;
@@ -112,7 +118,10 @@ public:
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
-            || k == NodeKind::ClassBody;
+            || k == NodeKind::ClassBody
+            // Local enum (`int main() { enum E { … }; }`). Mirrors
+            // `class-decl`'s Block allowance. CB-95.
+            || k == NodeKind::Block;
     }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (auto m = enum_decl_logic::try_match(p, i)) {

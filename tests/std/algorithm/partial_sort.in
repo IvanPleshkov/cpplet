@@ -1,0 +1,31 @@
+// `std::partial_sort(first, middle, last)`.
+// cpplet's impl is a selection-sort over the whole range — meets the
+// post-condition that [first, middle) is sorted, [middle, last) is
+// unspecified, by sorting everything.
+
+#include <algorithm>
+#include <functional>
+
+int main() {
+    int a[7] = {5, 2, 7, 1, 3, 4, 6};
+    std::partial_sort(a, a + 3, a + 7);
+    // [a, a+3) contains the 3 smallest in sorted order.
+    if (a[0] != 1) return 1;
+    if (a[1] != 2) return 2;
+    if (a[2] != 3) return 3;
+
+    // With Compare: descending.
+    int b[7] = {5, 2, 7, 1, 3, 4, 6};
+    std::partial_sort(b, b + 3, b + 7, std::greater<int>{});
+    if (b[0] != 7) return 4;
+    if (b[1] != 6) return 5;
+    if (b[2] != 5) return 6;
+
+    // partial_sort with full range.
+    int c[5] = {3, 1, 4, 1, 5};
+    std::partial_sort(c, c + 5, c + 5);
+    if (c[0] != 1) return 7;
+    if (c[4] != 5) return 8;
+
+    return 0;
+}

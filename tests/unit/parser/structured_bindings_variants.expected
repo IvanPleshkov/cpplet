@@ -262,14 +262,15 @@
             (UsingAliasDecl
               (NameRef type)
               (NameRef integral_constant))
-            (TokenKw constexpr)
-            (OperatorName operator value_type)
-            (ParenGroup)
-            (TokenKw const)
-            (TokenKw noexcept)
-            (Block
-              (ReturnStmt
-                (NameRef value)))
+            (DeclModifierList
+              (TokenKw constexpr)
+              (FuncDef const
+                (NameRef value_type)
+                (OperatorName operator value_type)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (NameRef value)))))
             (DeclModifierList
               (TokenKw constexpr)
               (FuncDef const
@@ -913,7 +914,7 @@
           (TemplateId
             (NameRef is_bounded_array)
             (TemplateArgList
-              (SubscriptExpr
+              (ArrayType
                 (NameRef T)
                 (NameRef N))))
           (BaseSpec
@@ -928,19 +929,19 @@
           (BaseSpec
             (NameRef false_type))
           (ClassBody struct)))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw struct)
-      (BinaryOp <
-        (NameRef is_unbounded_array)
-        (NameRef T))
-      (BracketGroup)
-      (TokenPunct >)
-      (TokenPunct :)
-      (NameRef true_type)
-      (ClassBody struct)
-      (TokenPunct ;)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef is_unbounded_array)
+            (TemplateArgList
+              (ArrayType
+                (NameRef T))))
+          (BaseSpec
+            (NameRef true_type))
+          (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -1390,30 +1391,30 @@
                 (NameRef size_t)
                 (IntegerLit 0))))
           (ClassBody struct)))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw struct)
-      (BinaryOp <
-        (NameRef rank)
-        (NameRef T))
-      (BracketGroup)
-      (TokenPunct >)
-      (TokenPunct :)
-      (TemplateId
-        (NameRef integral_constant)
-        (TemplateArgList
-          (NameRef size_t)
-          (BinaryOp +
-            (QualifiedName
-              (TemplateId
-                (NameRef rank)
-                (TemplateArgList
-                  (NameRef T)))
-              (NameRef value))
-            (IntegerLit 1))))
-      (ClassBody struct)
-      (TokenPunct ;)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef rank)
+            (TemplateArgList
+              (ArrayType
+                (NameRef T))))
+          (BaseSpec
+            (TemplateId
+              (NameRef integral_constant)
+              (TemplateArgList
+                (NameRef size_t)
+                (BinaryOp +
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef rank)
+                      (TemplateArgList
+                        (NameRef T)))
+                    (NameRef value))
+                  (IntegerLit 1)))))
+          (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -1425,7 +1426,7 @@
           (TemplateId
             (NameRef rank)
             (TemplateArgList
-              (SubscriptExpr
+              (ArrayType
                 (NameRef T)
                 (NameRef N))))
           (BaseSpec
@@ -1459,25 +1460,24 @@
                 (NameRef size_t)
                 (IntegerLit 0))))
           (ClassBody struct)))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw struct)
-      (NameRef extent)
-      (TokenPunct <)
-      (NameRef T)
-      (BracketGroup)
-      (TokenPunct ,)
-      (IntegerLit 0)
-      (TokenPunct >)
-      (TokenPunct :)
-      (TemplateId
-        (NameRef integral_constant)
-        (TemplateArgList
-          (NameRef size_t)
-          (IntegerLit 0)))
-      (ClassBody struct)
-      (TokenPunct ;)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef extent)
+            (TemplateArgList
+              (ArrayType
+                (NameRef T))
+              (IntegerLit 0)))
+          (BaseSpec
+            (TemplateId
+              (NameRef integral_constant)
+              (TemplateArgList
+                (NameRef size_t)
+                (IntegerLit 0))))
+          (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -1489,7 +1489,7 @@
           (TemplateId
             (NameRef extent)
             (TemplateArgList
-              (SubscriptExpr
+              (ArrayType
                 (NameRef T)
                 (NameRef N))
               (IntegerLit 0)))
@@ -1500,30 +1500,29 @@
                 (NameRef size_t)
                 (NameRef N))))
           (ClassBody struct)))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T))
-        (TemplateNonTypeParam
-          (BuiltinType unsigned int)
-          (NameRef N)))
-      (TokenKw struct)
-      (NameRef extent)
-      (TokenPunct <)
-      (NameRef T)
-      (BracketGroup)
-      (TokenPunct ,)
-      (NameRef N)
-      (TokenPunct >)
-      (TokenPunct :)
-      (TemplateId
-        (NameRef extent)
-        (TemplateArgList
-          (NameRef T)
-          (BinaryOp -
-            (NameRef N)
-            (IntegerLit 1))))
-      (ClassBody struct)
-      (TokenPunct ;)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateNonTypeParam
+            (BuiltinType unsigned int)
+            (NameRef N)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef extent)
+            (TemplateArgList
+              (ArrayType
+                (NameRef T))
+              (NameRef N)))
+          (BaseSpec
+            (TemplateId
+              (NameRef extent)
+              (TemplateArgList
+                (NameRef T)
+                (BinaryOp -
+                  (NameRef N)
+                  (IntegerLit 1)))))
+          (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -1538,7 +1537,7 @@
           (TemplateId
             (NameRef extent)
             (TemplateArgList
-              (SubscriptExpr
+              (ArrayType
                 (NameRef T)
                 (NameRef I))
               (NameRef N)))
@@ -2693,20 +2692,20 @@
             (UsingAliasDecl
               (NameRef type)
               (NameRef T)))))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw struct)
-      (BinaryOp <
-        (NameRef remove_extent)
-        (NameRef T))
-      (BracketGroup)
-      (TokenPunct >)
-      (ClassBody struct
-        (UsingAliasDecl
-          (NameRef type)
-          (NameRef T)))
-      (TokenPunct ;)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef remove_extent)
+            (TemplateArgList
+              (ArrayType
+                (NameRef T))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (NameRef T)))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -2718,7 +2717,7 @@
           (TemplateId
             (NameRef remove_extent)
             (TemplateArgList
-              (SubscriptExpr
+              (ArrayType
                 (NameRef T)
                 (NameRef N))))
           (ClassBody struct
@@ -2747,25 +2746,25 @@
             (UsingAliasDecl
               (NameRef type)
               (NameRef T)))))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw struct)
-      (BinaryOp <
-        (NameRef remove_all_extents)
-        (NameRef T))
-      (BracketGroup)
-      (TokenPunct >)
-      (ClassBody struct
-        (UsingAliasDecl
-          (NameRef type)
-          (QualifiedName
-            (TemplateId
-              (NameRef remove_all_extents)
-              (TemplateArgList
-                (NameRef T)))
-            (NameRef type))))
-      (TokenPunct ;)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef remove_all_extents)
+            (TemplateArgList
+              (ArrayType
+                (NameRef T))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedName
+                (TemplateId
+                  (NameRef remove_all_extents)
+                  (TemplateArgList
+                    (NameRef T)))
+                (NameRef type))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -2777,7 +2776,7 @@
           (TemplateId
             (NameRef remove_all_extents)
             (TemplateArgList
-              (SubscriptExpr
+              (ArrayType
                 (NameRef T)
                 (NameRef N))))
           (ClassBody struct
@@ -5319,15 +5318,16 @@
               (QualifiedType const
                 (NameRef weak_ordering))
               (NameRef greater)))
-          (TokenKw constexpr)
-          (OperatorName operator partial_ordering)
-          (ParenGroup)
-          (TokenKw const)
-          (TokenKw noexcept)
-          (Block
-            (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))
+          (DeclModifierList
+            (TokenKw constexpr)
+            (FuncDef const
+              (NameRef partial_ordering)
+              (OperatorName operator partial_ordering)
+              (ParamList)
+              (Block
+                (ExprStmt
+                  (ThrowExpr
+                    (IntegerLit 0))))))
           (TokenKw friend)
           (TokenKw constexpr)
           (BuiltinType bool)
@@ -5626,24 +5626,26 @@
               (QualifiedType const
                 (NameRef strong_ordering))
               (NameRef greater)))
-          (TokenKw constexpr)
-          (OperatorName operator partial_ordering)
-          (ParenGroup)
-          (TokenKw const)
-          (TokenKw noexcept)
-          (Block
-            (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))
-          (TokenKw constexpr)
-          (OperatorName operator weak_ordering)
-          (ParenGroup)
-          (TokenKw const)
-          (TokenKw noexcept)
-          (Block
-            (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))
+          (DeclModifierList
+            (TokenKw constexpr)
+            (FuncDef const
+              (NameRef partial_ordering)
+              (OperatorName operator partial_ordering)
+              (ParamList)
+              (Block
+                (ExprStmt
+                  (ThrowExpr
+                    (IntegerLit 0))))))
+          (DeclModifierList
+            (TokenKw constexpr)
+            (FuncDef const
+              (NameRef weak_ordering)
+              (OperatorName operator weak_ordering)
+              (ParamList)
+              (Block
+                (ExprStmt
+                  (ThrowExpr
+                    (IntegerLit 0))))))
           (TokenKw friend)
           (TokenKw constexpr)
           (BuiltinType bool)
@@ -6343,6 +6345,3532 @@
   (NamespaceDecl
     (NameRef std)
     (NamespaceBody
+      (EnumDecl
+        (NameRef float_round_style)
+        (Enumerator
+          (NameRef round_indeterminate)
+          (UnaryOp -
+            (IntegerLit 1)))
+        (Enumerator
+          (NameRef round_toward_zero)
+          (IntegerLit 0))
+        (Enumerator
+          (NameRef round_to_nearest)
+          (IntegerLit 1))
+        (Enumerator
+          (NameRef round_toward_infinity)
+          (IntegerLit 2))
+        (Enumerator
+          (NameRef round_toward_neg_infinity)
+          (IntegerLit 3)))
+      (EnumDecl
+        (NameRef float_denorm_style)
+        (Enumerator
+          (NameRef denorm_indeterminate)
+          (UnaryOp -
+            (IntegerLit 1)))
+        (Enumerator
+          (NameRef denorm_absent)
+          (IntegerLit 0))
+        (Enumerator
+          (NameRef denorm_present)
+          (IntegerLit 1)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl class
+          (NameRef numeric_limits)
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef min_exponent)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef min_exponent10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_exponent)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_exponent10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_infinity)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_quiet_NaN)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_signaling_NaN)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (NameRef float_denorm_style)
+                (NameRef has_denorm)
+                (NameRef denorm_absent)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_denorm_loss)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef infinity)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef quiet_NaN)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef signaling_NaN)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (NameRef T)
+                (NameRef denorm_min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef T)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef tinyness_before)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (NameRef float_round_style)
+                (NameRef round_style)
+                (NameRef round_toward_zero))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (QualifiedType const
+                (NameRef T))))
+          (BaseSpec public
+            (TemplateId
+              (NameRef numeric_limits)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody class)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (QualifiedType volatile
+                (NameRef T))))
+          (BaseSpec public
+            (TemplateId
+              (NameRef numeric_limits)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody class)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (QualifiedType const
+                (QualifiedType volatile
+                  (NameRef T)))))
+          (BaseSpec public
+            (TemplateId
+              (NameRef numeric_limits)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody class)))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType bool)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType bool)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (BoolLit false)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType bool)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (BoolLit true)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType bool)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (BoolLit false)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 1)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType bool)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType bool)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType char)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (UnaryOp -
+                        (IntegerLit 128)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 127)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (UnaryOp -
+                        (IntegerLit 128)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 7)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit true))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType signed char)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType signed char)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (UnaryOp -
+                        (IntegerLit 128)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType signed char)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 127)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType signed char)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (UnaryOp -
+                        (IntegerLit 128)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 7)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType signed char)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType signed char)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit true))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType unsigned char)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned char)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned char)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 255)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned char)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 8)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned char)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned char)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType short int)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType short int)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (UnaryOp -
+                        (IntegerLit 32768)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType short int)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 32767)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType short int)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (UnaryOp -
+                        (IntegerLit 32768)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 15)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 4)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType short int)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType short int)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit true))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType unsigned short int)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned short int)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned short int)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 65535)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned short int)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 16)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 4)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned short int)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned short int)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType int)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType int)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 2147483647))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType int)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 2147483647)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType int)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 2147483647))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 31)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 9)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType int)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType int)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit true))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType unsigned int)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned int)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned int)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 4294967295)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned int)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 32)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 9)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned int)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned int)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType long int)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long int)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 9223372036854775807))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long int)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 9223372036854775807)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long int)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 9223372036854775807))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 63)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 18)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long int)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long int)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit true))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType unsigned long int)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long int)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long int)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit -1)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long int)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 64)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 19)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long int)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long int)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType long long int)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long long int)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 9223372036854775807))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long long int)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 9223372036854775807)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long long int)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 9223372036854775807))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 63)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 18)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long long int)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long long int)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit true))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType unsigned long long int)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long long int)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long long int)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit -1)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long long int)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 64)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 19)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long long int)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType unsigned long long int)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType wchar_t)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType wchar_t)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 2147483647))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType wchar_t)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 2147483647)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType wchar_t)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (ParenExpr
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 2147483647))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 31)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 9)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType wchar_t)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType wchar_t)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit true))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType char8_t)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char8_t)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char8_t)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 255)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char8_t)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 8)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char8_t)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char8_t)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType char16_t)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char16_t)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char16_t)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 65535)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char16_t)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 16)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 4)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char16_t)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char16_t)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType char32_t)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char32_t)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char32_t)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 4294967295)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char32_t)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 32)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 9)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 0)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char32_t)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType char32_t)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (UnaryOp !
+                  (BoolLit false))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType float)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 1.17549e-38)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 3.40282e+38)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (UnaryOp -
+                      (FloatLit 3.40282e+38))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 24)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 6)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 9)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 1.19209e-07)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 0.5)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef min_exponent)
+                (ParenExpr
+                  (UnaryOp -
+                    (IntegerLit 125)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef min_exponent10)
+                (ParenExpr
+                  (UnaryOp -
+                    (IntegerLit 37)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_exponent)
+                (IntegerLit 128)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_exponent10)
+                (IntegerLit 38)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_infinity)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_quiet_NaN)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_signaling_NaN)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (NameRef float_denorm_style)
+                (NameRef has_denorm)
+                (NameRef denorm_present)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_denorm_loss)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef infinity)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_huge_valf)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef quiet_NaN)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_nanf)
+                      (ArgList
+                        (StringLit "")))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef signaling_NaN)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_nansf)
+                      (ArgList
+                        (StringLit "")))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType float)
+                (NameRef denorm_min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 1.4013e-45)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef tinyness_before)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (NameRef float_round_style)
+                (NameRef round_style)
+                (NameRef round_to_nearest))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType double)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 2.22507e-308)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 1.79769e+308)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (UnaryOp -
+                      (FloatLit 1.79769e+308))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 53)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 15)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 17)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 2.22045e-16)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 0.5)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef min_exponent)
+                (ParenExpr
+                  (UnaryOp -
+                    (IntegerLit 1021)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef min_exponent10)
+                (ParenExpr
+                  (UnaryOp -
+                    (IntegerLit 307)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_exponent)
+                (IntegerLit 1024)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_exponent10)
+                (IntegerLit 308)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_infinity)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_quiet_NaN)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_signaling_NaN)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (NameRef float_denorm_style)
+                (NameRef has_denorm)
+                (NameRef denorm_present)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_denorm_loss)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef infinity)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_huge_val)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef quiet_NaN)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_nan)
+                      (ArgList
+                        (StringLit "")))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef signaling_NaN)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_nans)
+                      (ArgList
+                        (StringLit "")))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType double)
+                (NameRef denorm_min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 4.94066e-324)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef tinyness_before)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (NameRef float_round_style)
+                (NameRef round_style)
+                (NameRef round_to_nearest))))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl class
+          (TemplateId
+            (NameRef numeric_limits)
+            (TemplateArgList
+              (BuiltinType long double)))
+          (ClassBody class
+            (AccessSpec public)
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_specialized)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef max)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit inf)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef lowest)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (UnaryOp -
+                      (FloatLit inf))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits)
+                (IntegerLit 64)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef digits10)
+                (IntegerLit 18)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_digits10)
+                (IntegerLit 21)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_integer)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_exact)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef radix)
+                (IntegerLit 2)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef epsilon)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 1.0842e-19)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef round_error)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 0.5)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef min_exponent)
+                (ParenExpr
+                  (UnaryOp -
+                    (IntegerLit 16381)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef min_exponent10)
+                (ParenExpr
+                  (UnaryOp -
+                    (IntegerLit 4931)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_exponent)
+                (IntegerLit 16384)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef max_exponent10)
+                (IntegerLit 4932)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_infinity)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_quiet_NaN)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_signaling_NaN)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (NameRef float_denorm_style)
+                (NameRef has_denorm)
+                (NameRef denorm_present)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef has_denorm_loss)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef infinity)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_huge_vall)
+                      (ArgList))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef quiet_NaN)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_nanl)
+                      (ArgList
+                        (StringLit "")))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef signaling_NaN)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (CallExpr
+                      (NameRef __builtin_nansl)
+                      (ArgList
+                        (StringLit "")))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (FuncDef
+                (BuiltinType long double)
+                (NameRef denorm_min)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (FloatLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_iec559)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_bounded)
+                (BoolLit true)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_modulo)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef traps)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef tinyness_before)
+                (BoolLit false)))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (NameRef float_round_style)
+                (NameRef round_style)
+                (NameRef round_to_nearest))))))))
+  (NamespaceDecl
+    (NameRef std)
+    (NamespaceBody
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -6976,9 +10504,32 @@
                 (NameRef T)
                 (NameRef t)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+              (ReturnStmt
+                (BinaryOp &&
+                  (CallExpr
+                    (NameRef cmp_greater_equal)
+                    (ArgList
+                      (NameRef t)
+                      (CallExpr
+                        (QualifiedName
+                          (TemplateId
+                            (NameRef numeric_limits)
+                            (TemplateArgList
+                              (NameRef R)))
+                          (NameRef min))
+                        (ArgList))))
+                  (CallExpr
+                    (NameRef cmp_less_equal)
+                    (ArgList
+                      (NameRef t)
+                      (CallExpr
+                        (QualifiedName
+                          (TemplateId
+                            (NameRef numeric_limits)
+                            (TemplateArgList
+                              (NameRef R)))
+                          (NameRef max))
+                        (ArgList))))))))))
       (ClassDecl struct
         (NameRef piecewise_construct_t)
         (ClassBody struct
@@ -7247,19 +10798,59 @@
                             (NameRef p)
                             (NameRef second))))))
                   (Block))))
-            (CtorDecl
-              (NameRef pair)
-              (ParamList
-                (ParamDecl
-                  (ReferenceType
-                    (QualifiedType const
-                      (NameRef pair))))))
-            (CtorDecl
-              (NameRef pair)
-              (ParamList
-                (ParamDecl
-                  (ReferenceType
-                    (NameRef pair)))))
+            (DeclModifierList
+              (TokenKw constexpr)
+              (CtorDef
+                (NameRef pair)
+                (ParamList
+                  (ParamDecl
+                    (ReferenceType
+                      (QualifiedType const
+                        (NameRef pair)))
+                    (NameRef p)))
+                (MemInitList
+                  (MemInit
+                    (NameRef first)
+                    (ArgList
+                      (MemberAccess .
+                        (NameRef p)
+                        (NameRef first))))
+                  (MemInit
+                    (NameRef second)
+                    (ArgList
+                      (MemberAccess .
+                        (NameRef p)
+                        (NameRef second)))))
+                (Block)))
+            (DeclModifierList
+              (TokenKw constexpr)
+              (CtorDef
+                (NameRef pair)
+                (ParamList
+                  (ParamDecl
+                    (ReferenceType
+                      (NameRef pair))
+                    (NameRef p)))
+                (MemInitList
+                  (MemInit
+                    (NameRef first)
+                    (ArgList
+                      (NamedCast static_cast
+                        (ReferenceType
+                          (NameRef T1))
+                        (MemberAccess .
+                          (NameRef p)
+                          (NameRef first)))))
+                  (MemInit
+                    (NameRef second)
+                    (ArgList
+                      (NamedCast static_cast
+                        (ReferenceType
+                          (NameRef T2))
+                        (MemberAccess .
+                          (NameRef p)
+                          (NameRef second))))))
+                (Block)))
             (DeclModifierList
               (TokenKw constexpr)
               (FuncDef

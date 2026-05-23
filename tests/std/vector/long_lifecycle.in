@@ -1,0 +1,48 @@
+// `std::vector<long>` full lifecycle + interop with <algorithm> /
+// <numeric>. CB-89 unblocked correct numeric_limits<long> which the
+// container's growth / boundary logic uses.
+
+#include <vector>
+#include <algorithm>
+#include <numeric>
+
+int main() {
+    std::vector<long> v;
+    for (long i = 1L; i <= 10L; ++i) v.push_back(i);
+    if (v.size() != 10) return 1;
+    if (v[0] != 1L || v[9] != 10L) return 2;
+
+    // accumulate via auto-deduced begin/end.
+    auto b = v.begin();
+    auto e = v.end();
+    long s = std::accumulate(b, e, 0L);
+    if (s != 55L) return 3;
+
+    // sort descending via Compare lambda.
+    std::sort(b, e, [](long a, long c) { return a > c; });
+    if (v[0] != 10L) return 4;
+    if (v[9] != 1L) return 5;
+
+    // resize-grow with explicit value.
+    std::vector<long> w;
+    w.resize(5, 42L);
+    if (w.size() != 5) return 6;
+    if (w[0] != 42L || w[4] != 42L) return 7;
+
+    // resize-shrink.
+    w.resize(2);
+    if (w.size() != 2) return 8;
+    if (w[0] != 42L || w[1] != 42L) return 9;
+
+    // erase-remove idiom via predicate.
+    std::vector<long> u;
+    for (long i = 1L; i <= 10L; ++i) u.push_back(i);
+    auto ub = u.begin();
+    auto ue = u.end();
+    auto new_end = std::remove_if(ub, ue, [](long x) { return x % 2 == 0; });
+    u.resize(new_end - ub);
+    if (u.size() != 5) return 10;
+    if (u[0] != 1L || u[4] != 9L) return 11;
+
+    return 0;
+}

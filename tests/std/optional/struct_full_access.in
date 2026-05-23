@@ -1,0 +1,30 @@
+// `std::optional<P>` value access via `value()` and `*optional`.
+
+#include <optional>
+
+struct P {
+    int x, y;
+    P() : x(0), y(0) {}
+    P(int xx, int yy) : x(xx), y(yy) {}
+};
+
+int main() {
+    std::optional<P> opt(P(7, 13));
+    if (!opt.has_value()) return 1;
+    if (opt.value().x != 7) return 2;
+    if (opt.value().y != 13) return 3;
+
+    // Modify through value() ref.
+    opt.value().x = 100;
+    if (opt.value().x != 100) return 4;
+
+    // *opt access.
+    if ((*opt).x != 100) return 5;
+    if ((*opt).y != 13) return 6;
+
+    // Reset clears.
+    opt.reset();
+    if (opt.has_value()) return 7;
+
+    return 0;
+}

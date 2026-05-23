@@ -63,6 +63,122 @@ public:
         (void)type;
         if (pe->children.size() != 1) return {};
         const Node& inner = *pe->children[0];
+        // Unnamed-Type-param shape: `Cls(Tag)` (Tag is a single
+        // NameRef of a type) inside a ClassBody ctor preamble.
+        // Rewrite into `ParenGroup{ParamList{ParamDecl{NameRef}}}`
+        // so the standard ctor-def rule can claim the shape on
+        // the next pass. Unblocks `optional<int>(std::nullopt)`,
+        // `expected(in_place)`, every variant tag-ctor
+        // `variant(in_place_index_t<N>)`. CB-100.
+        //
+        // Disambiguation: only fire when the slot immediately
+        // before the ctor name is a clean decl-context anchor —
+        // class-body start (i == 1 means slot 0 IS the NameRef
+        // ctor name), a modifier `TokenKw` (constexpr / explicit
+        // / static / …), or an `AccessSpec` (`public:` etc.).
+        // Otherwise a stray mem-init `, size_(N)` left loose
+        // after a previous ctor's parens broke would match the
+        // same NameRef + ParenExpr{NameRef} silhouette and get
+        // mis-claimed as a ctor named `size_` (CB-100 follow-on
+        // surfaced on span's `type_identity_t<element_type>(&arr)[N]`
+        // ctor head where the array-of-ref shape leaves the
+        // mem-inits loose).
+        if (inner.kind == NodeKind::NameRef && ctor_shape) {
+            bool decl_anchor = (i == 1);
+            if (!decl_anchor && i >= 2) {
+                const Node* prev2 = peek(p, i, -2);
+                if (prev2) {
+                    if (prev2->kind == NodeKind::TokenKw
+                        || prev2->kind == NodeKind::AccessSpec) {
+                        decl_anchor = true;
+                    }
+                }
+            }
+            if (decl_anchor) {
+                auto pd = fresh(NodeKind::ParamDecl, inner, inner);
+                pd->children.push_back(deep_copy(inner));
+                auto pl = fresh(NodeKind::ParamList, inner, inner);
+                pl->children.push_back(std::move(pd));
+                auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
+                pg->children.push_back(std::move(pl));
+                return {1, std::move(pg)};
+            }
+        }
+        // Unnamed-Type-param for a free function: `void f(Tag)` /
+        // `void f(ns::Tag)`. Same shape as the ctor case (single
+        // type-name in ParenExpr) but in the function-decl context
+        // (Type return slot at i-2). Accepts NameRef and
+        // QualifiedName as the inner type spelling — the canonical
+        // `std::in_place_t` is qualified. CB-103.
+        if (!ctor_shape
+            && (inner.kind == NodeKind::NameRef
+                 || inner.kind == NodeKind::QualifiedName)) {
+            auto pd = fresh(NodeKind::ParamDecl, inner, inner);
+            pd->children.push_back(deep_copy(inner));
+            auto pl = fresh(NodeKind::ParamList, inner, inner);
+            pl->children.push_back(std::move(pd));
+            auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
+            pg->children.push_back(std::move(pl));
+            return {1, std::move(pg)};
+        }
+        // Reference/pointer-to-array param: `T (&a)[N]` /
+        // `T (*a)[N]`. cpplet parses the inner as
+        //   `SubscriptExpr(CallExpr(T, ArgList(UnaryOp&|*(a))), N)`
+        // because `T(&a)` looks like a call and `[N]` like a subscript.
+        // Rewrite into
+        //   `ParamDecl(ReferenceType|PointerType(ArrayType(T, N)), a)`.
+        // CB-56 — without this rescue the array-reference overload of
+        // `begin` / `end` / `size` from `<iterator>` never folds into
+        // a FuncDef and the picker for `std::end(arr)` only sees the
+        // generic `end(C&)` form (which chokes on `arr.end()`).
+        if (inner.kind == NodeKind::SubscriptExpr
+            && inner.children.size() == 2
+            && inner.children[0]
+            && inner.children[0]->kind == NodeKind::CallExpr
+            && inner.children[0]->children.size() == 2) {
+            const Node& call = *inner.children[0];
+            const Node& callee = *call.children[0];
+            const Node& arglist = *call.children[1];
+            if (is_type_kind(callee.kind)
+                && arglist.kind == NodeKind::ArgList
+                && arglist.children.size() == 1
+                && arglist.children[0]
+                && arglist.children[0]->kind == NodeKind::UnaryOp
+                && (arglist.children[0]->punct_id == PunctuatorId::Amp
+                     || arglist.children[0]->punct_id == PunctuatorId::Star)
+                && arglist.children[0]->children.size() == 1
+                && arglist.children[0]->children[0]
+                && arglist.children[0]->children[0]->kind
+                    == NodeKind::NameRef) {
+                const Node& size_n = *inner.children[1];
+                if (size_n.kind == NodeKind::NameRef
+                    || size_n.kind == NodeKind::IntegerLit) {
+                    const Node& name_n = *arglist.children[0]->children[0];
+                    const PunctuatorId ptr_or_ref =
+                        arglist.children[0]->punct_id;
+                    auto arr = fresh(NodeKind::ArrayType, callee, size_n);
+                    arr->children.push_back(deep_copy(callee));
+                    arr->children.push_back(deep_copy(size_n));
+                    auto wrap = fresh(
+                        ptr_or_ref == PunctuatorId::Star
+                            ? NodeKind::PointerType
+                            : NodeKind::ReferenceType,
+                        callee, size_n);
+                    if (ptr_or_ref == PunctuatorId::Amp) {
+                        wrap->punct_id = PunctuatorId::Amp;
+                    }
+                    wrap->children.push_back(std::move(arr));
+                    auto pd = fresh(NodeKind::ParamDecl, callee, name_n);
+                    pd->children.push_back(std::move(wrap));
+                    pd->children.push_back(deep_copy(name_n));
+                    auto pl = fresh(NodeKind::ParamList, callee, name_n);
+                    pl->children.push_back(std::move(pd));
+                    auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
+                    pg->children.push_back(std::move(pl));
+                    return {1, std::move(pg)};
+                }
+            }
+        }
         if (inner.kind != NodeKind::BinaryOp) return {};
         // `&` / `*` / `&&` (rvalue / forwarding reference). The
         // `&&` case is rare in non-template params but common in

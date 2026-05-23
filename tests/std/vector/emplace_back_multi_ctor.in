@@ -1,0 +1,40 @@
+// `std::vector<P>::emplace_back(args...)` for class P with multiple
+// ctors. CB-88 (dual ctor primitive) + CB-91 (destroy_at multi-ctor) +
+// CB-92 (functional-cast primitive) unblocked this end-to-end shape
+// — emplace_back materialises P from forwarded args, the value lands
+// in storage, and the destructor walk on clear() finds `~P` cleanly.
+
+#include <vector>
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(int v) : x(v) {}
+    ~P() {}
+};
+
+int main() {
+    std::vector<P> v;
+    v.emplace_back(10);
+    v.emplace_back(20);
+    v.emplace_back(30);
+    if (v.size() != 3) return 1;
+    if (v[0].x != 10) return 2;
+    if (v[1].x != 20) return 3;
+    if (v[2].x != 30) return 4;
+
+    // Growth: triggers _grow_storage which moves elements.
+    for (int i = 0; i < 10; ++i) v.emplace_back(100 + i);
+    if (v.size() != 13) return 5;
+    if (v[3].x != 100) return 6;
+    if (v[12].x != 109) return 7;
+
+    // Clear: walks ~P on each element (CB-91 destroy_at multi-ctor).
+    v.clear();
+    if (v.size() != 0) return 8;
+
+    // Re-fill after clear works.
+    v.emplace_back(99);
+    if (v[0].x != 99) return 9;
+    return 0;
+}

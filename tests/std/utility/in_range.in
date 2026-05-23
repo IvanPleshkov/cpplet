@@ -1,0 +1,29 @@
+// `std::in_range<R>(t)` — true if t representable in R.
+
+#include <utility>
+#include <climits>
+
+int main() {
+    // int range.
+    if (!std::in_range<int>(100)) return 1;
+    if (!std::in_range<int>(0)) return 2;
+    if (!std::in_range<int>(-1)) return 3;
+    if (!std::in_range<int>(INT_MAX)) return 4;
+    if (!std::in_range<int>(INT_MIN)) return 5;
+
+    // long->short out of range.
+    if (std::in_range<short>(100000L)) return 6;
+    if (std::in_range<short>(-100000L)) return 7;
+
+    // short within range.
+    if (!std::in_range<short>(100)) return 8;
+    if (!std::in_range<short>(-100)) return 9;
+    if (!std::in_range<short>(SHRT_MAX)) return 10;
+
+    // Signed -> unsigned: negatives are out of range.
+    if (std::in_range<unsigned>(-1)) return 11;
+    if (std::in_range<unsigned>(-100)) return 12;
+    if (!std::in_range<unsigned>(100)) return 13;
+
+    return 0;
+}

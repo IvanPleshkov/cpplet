@@ -1,0 +1,23 @@
+// `std::invoke(f, args...)` over lambdas and generic callables.
+
+#include <functional>
+
+int main() {
+    // Lambda.
+    auto r1 = std::invoke([](int a, int b) { return a + b; }, 3, 4);
+    if (r1 != 7) return 1;
+
+    auto r2 = std::invoke([](int a, int b) { return a * b; }, 5, 6);
+    if (r2 != 30) return 2;
+
+    // invoke_r with explicit return type.
+    auto r4 = std::invoke_r<long>([](int a, int b) { return a + b; }, 100, 200);
+    if (r4 != 300L) return 3;
+
+    // invoke with no args + lambda capture by value.
+    int x = 99;
+    auto r5 = std::invoke([x]() { return x + 1; });
+    if (r5 != 100) return 4;
+
+    return 0;
+}

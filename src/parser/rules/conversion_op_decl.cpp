@@ -70,8 +70,14 @@ public:
             }
             break;
         }
+        // Accept either a trailing `;` (decl-only — emit FuncDecl)
+        // or a trailing `{ ... }` (definition — emit FuncDef). The
+        // canonical std-side shape for `explicit operator bool()
+        // const noexcept { return has_value_; }` ships as a
+        // definition; the DECL-only path was insufficient.
         const Node* term = p.children[after_pg].get();
-        if (!is_punct(term, PunctuatorId::Semicolon)) return {};
+        const bool is_def = (term && term->kind == NodeKind::Block);
+        if (!is_def && !is_punct(term, PunctuatorId::Semicolon)) return {};
 
         // Synthesise the implicit return-type: a `BuiltinType` for
         // builtin targets, or a `NameRef` for user-typed targets.
@@ -85,7 +91,10 @@ public:
             ret->text = op->text;
         }
 
-        auto rep = fresh(NodeKind::FuncDecl, *op, *term);
+        const NodeKind out_kind = is_def
+            ? NodeKind::FuncDef
+            : NodeKind::FuncDecl;
+        auto rep = fresh(out_kind, *op, *term);
         if (is_const) rep->keyword_id = KeywordId::Const;
         rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(ret));
@@ -94,6 +103,9 @@ public:
             rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        }
+        if (is_def) {
+            rep->children.push_back(std::move(p.children[after_pg]));
         }
         return {after_pg + 1 - i, std::move(rep)};
     }

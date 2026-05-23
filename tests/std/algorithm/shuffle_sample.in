@@ -1,0 +1,57 @@
+// `std::shuffle` (Fisher-Yates) and `std::sample` (reservoir).
+
+#include <algorithm>
+
+// Simple deterministic URBG suitable for tests — meets the
+// `result_type operator()()` contract without depending on
+// `<random>` engines.
+struct FixedRng {
+    unsigned long state;
+    FixedRng() : state(12345) {}
+    unsigned long operator()() {
+        state = state * 1103515245UL + 12345UL;
+        return state;
+    }
+};
+
+int main() {
+    // Shuffle preserves the multiset (sum stays equal).
+    int a[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    FixedRng g1;
+    std::shuffle(a, a + 10, g1);
+    int sum = 0;
+    for (int i = 0; i < 10; ++i) sum += a[i];
+    if (sum != 55) return 1;
+
+    // Each element from {1..10} appears exactly once.
+    int counts[11] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 10; ++i) {
+        if (a[i] < 1 || a[i] > 10) return 2;
+        ++counts[a[i]];
+    }
+    for (int i = 1; i <= 10; ++i) {
+        if (counts[i] != 1) return 3;
+    }
+
+    // Sample 5 from 10 — result is 5 elements, all from src.
+    int src[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    int dst[5];
+    FixedRng g2;
+    int* end = std::sample(src, src + 10, dst, 5, g2);
+    if (end - dst != 5) return 4;
+    for (int i = 0; i < 5; ++i) {
+        if (dst[i] < 1 || dst[i] > 10) return 5;
+    }
+
+    // Sample with n > size — copies all of src.
+    int src2[3] = {100, 200, 300};
+    int dst2[10];
+    FixedRng g3;
+    int* e2 = std::sample(src2, src2 + 3, dst2, 10, g3);
+    if (e2 - dst2 != 3) return 6;
+    int s2 = 0;
+    for (int i = 0; i < 3; ++i) s2 += dst2[i];
+    if (s2 != 600) return 7;
+
+    return 0;
+}

@@ -1,0 +1,29 @@
+// `numeric_limits<T>::digits10` and friends for non-int T.
+// CB-89 unblocked correct values across spec arms.
+
+#include <limits>
+#include <climits>
+
+int main() {
+    // digits10 = decimal digits the type can represent without loss.
+    if (std::numeric_limits<short>::digits10 != 4) return 1;
+    if (std::numeric_limits<int>::digits10 != 9) return 2;
+    if (std::numeric_limits<long>::digits10 != 18) return 3;
+    if (std::numeric_limits<unsigned long>::digits10 != 19) return 4;
+    if (std::numeric_limits<long long>::digits10 != 18) return 5;
+
+    // min for unsigned is 0.
+    if (std::numeric_limits<unsigned short>::min() != 0) return 6;
+    if (std::numeric_limits<unsigned int>::min() != 0u) return 7;
+    if (std::numeric_limits<unsigned long>::min() != 0UL) return 8;
+    if (std::numeric_limits<unsigned long long>::min() != 0ULL) return 9;
+
+    // lowest() == min() for signed integers.
+    if (std::numeric_limits<short>::lowest() != std::numeric_limits<short>::min()) return 10;
+    if (std::numeric_limits<long>::lowest() != std::numeric_limits<long>::min()) return 11;
+
+    // is_specialized.
+    if (!std::numeric_limits<long>::is_specialized) return 12;
+    if (!std::numeric_limits<unsigned long long>::is_specialized) return 13;
+    return 0;
+}

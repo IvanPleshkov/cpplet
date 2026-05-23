@@ -18,10 +18,22 @@ std::unordered_set<std::string_view> spec_type_params(
     const Node& params = *td.children[0];
     if (params.kind != NodeKind::TemplateParamList) return out;
     for (const auto& p : params.children) {
-        if (p->kind != NodeKind::TemplateTypeParam) continue;
-        if (p->children.empty()) continue;
-        if (p->children[0]->kind != NodeKind::NameRef) continue;
-        out.insert(p->children[0]->text);
+        if (!p) continue;
+        // Include both type-template-params (`class T`) and non-type
+        // template params (`int N`) — `deduce_pattern`'s ArrayType
+        // size-slot binding (`T[N]` partial-spec head) needs N in
+        // the param set so the NameRef `N` in the pattern gets
+        // recognised as deducible. CB-50.
+        if (p->kind == NodeKind::TemplateTypeParam) {
+            if (p->children.empty()) continue;
+            if (p->children[0]->kind != NodeKind::NameRef) continue;
+            out.insert(p->children[0]->text);
+        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+            // children[0] = type, children[1] = name.
+            if (p->children.size() < 2 || !p->children[1]) continue;
+            if (p->children[1]->kind != NodeKind::NameRef) continue;
+            out.insert(p->children[1]->text);
+        }
     }
     return out;
 }

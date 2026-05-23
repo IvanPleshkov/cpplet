@@ -1,0 +1,34 @@
+// `std::array<long, N>` interop with `<algorithm>` / `<numeric>`.
+
+#include <array>
+#include <algorithm>
+#include <numeric>
+
+int main() {
+    std::array<long, 5> a = {30L, 10L, 50L, 20L, 40L};
+
+    // sort via auto-deduced begin/end.
+    auto b = a.begin();
+    auto e = a.end();
+    std::sort(b, e);
+    if (a[0] != 10L) return 1;
+    if (a[1] != 20L) return 2;
+    if (a[2] != 30L) return 3;
+    if (a[3] != 40L) return 4;
+    if (a[4] != 50L) return 5;
+
+    // accumulate.
+    long sum = std::accumulate(b, e, 0L);
+    if (sum != 150L) return 6;
+
+    // find.
+    auto p = std::find(b, e, 30L);
+    if (p == e) return 7;
+    if (*p != 30L) return 8;
+
+    // binary_search (array is now sorted).
+    if (!std::binary_search(b, e, 40L)) return 9;
+    if (std::binary_search(b, e, 99L)) return 10;
+
+    return 0;
+}

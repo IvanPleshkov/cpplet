@@ -1,0 +1,15 @@
+// CB-54: implicit conversion from `integral_constant<T, v>{}` braced
+// temp. Both `int v = ic{};` (via `operator value_type() const`) and
+// `int v = ic{}();` (via call operator) need to fire. The fix landed
+// alongside the broader user-conversion-to-primitive work in CB-54
+// (see `lower_var_decl`'s class-init branch). This test pins the
+// integral_constant-shaped invocation so any regression to the
+// per-type conversion / call-operator path surfaces here directly.
+
+#include <type_traits>
+
+int main() {
+    int a = std::integral_constant<int, 5>{};
+    int b = std::integral_constant<int, 9>{}();
+    return a + b;  // 5 + 9 = 14
+}

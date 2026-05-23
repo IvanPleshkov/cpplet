@@ -1,0 +1,44 @@
+// `auto x = factory<…>(…)` over std factory templates.
+// CB-99 unblocked function-template return-type deduction onto auto.
+
+#include <utility>
+#include <optional>
+#include <algorithm>
+#include <numeric>
+#include <chrono>
+
+int main() {
+    // std::make_pair.
+    auto p = std::make_pair(1, 2L);
+    if (p.first != 1) return 1;
+    if (p.second != 2L) return 2;
+
+    // std::make_optional.
+    auto opt = std::make_optional(42);
+    if (!opt.has_value()) return 3;
+    if (opt.value() != 42) return 4;
+
+    // std::min_element.
+    int arr[5] = {3, 1, 5, 2, 4};
+    auto mn = std::min_element(arr, arr + 5);
+    if (*mn != 1) return 5;
+
+    // std::max_element.
+    auto mx = std::max_element(arr, arr + 5);
+    if (*mx != 5) return 6;
+
+    // std::accumulate.
+    auto s = std::accumulate(arr, arr + 5, 0);
+    if (s != 15) return 7;
+
+    // std::find.
+    auto pos = std::find(arr, arr + 5, 5);
+    if (*pos != 5) return 8;
+
+    // std::chrono::duration_cast.
+    std::chrono::seconds sec(60);
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(sec);
+    if (ms.count() != 60000) return 9;
+
+    return 0;
+}

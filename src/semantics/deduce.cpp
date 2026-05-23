@@ -391,10 +391,79 @@ NodePtr infer_type(const Node& expr,
                             SubstitutionMap m;
                             SubstitutionPackMap mp;
                             std::vector<NodePtr> storage;
+                            // Seed the deduction map with EXPLICIT
+                            // template args from the call site's
+                            // TemplateId callee (`make<Foo>(42)` →
+                            // pre-bind T = Foo). The deduce pass
+                            // then fills in any non-explicit params
+                            // from the call args. Without this seed,
+                            // a function template whose return type
+                            // is its template param (`template<class T>
+                            // T make(int)` returning `T`) leaves the
+                            // return as a dependent NameRef because
+                            // `T` isn't reachable from the args
+                            // alone — `auto x = make<Foo>(42)` then
+                            // sees `auto = T` (unknown) and `x`
+                            // lands typed `?`. CB-99.
+                            const Node& callee_n = *expr.children[0];
+                            if (callee_n.kind == NodeKind::TemplateId
+                                && callee_n.children.size() >= 2
+                                && callee_n.children[1]
+                                && callee_n.children[1]->kind
+                                       == NodeKind::TemplateArgList) {
+                                const Node& tpl_params =
+                                    *expr.resolved_decl->template_decl_node
+                                        ->children[0];
+                                const Node& tpl_args =
+                                    *callee_n.children[1];
+                                if (tpl_params.kind
+                                    == NodeKind::TemplateParamList) {
+                                    std::size_t ai = 0;
+                                    for (const auto& pp : tpl_params.children) {
+                                        if (!pp) continue;
+                                        if (pp->kind
+                                            != NodeKind::TemplateTypeParam
+                                            && pp->kind
+                                            != NodeKind::TemplateNonTypeParam) {
+                                            continue;
+                                        }
+                                        if (ai >= tpl_args.children.size()) break;
+                                        if (!tpl_args.children[ai]) {
+                                            ++ai; continue;
+                                        }
+                                        // The param's name slot is
+                                        // its NameRef child — pick
+                                        // it up to key the map.
+                                        const Node* name_n = nullptr;
+                                        for (const auto& cc : pp->children) {
+                                            if (cc && cc->kind == NodeKind::NameRef) {
+                                                name_n = cc.get();
+                                                break;
+                                            }
+                                        }
+                                        if (name_n) {
+                                            m[name_n->text] =
+                                                tpl_args.children[ai].get();
+                                        }
+                                        ++ai;
+                                    }
+                                }
+                            }
                             if (deduce_template_args(
                                     *expr.resolved_decl->template_decl_node,
                                     call_args, st, scope,
                                     m, mp, storage)) {
+                                SubstitutionResult sr =
+                                    substitute(*ret, m, mp);
+                                if (sr.ok && sr.tree) {
+                                    return std::move(sr.tree);
+                                }
+                            } else if (!m.empty()) {
+                                // Deduction from args failed (e.g.
+                                // template param appears only in
+                                // return type), but the explicit
+                                // template-arg seed gives us enough
+                                // to substitute. Try anyway.
                                 SubstitutionResult sr =
                                     substitute(*ret, m, mp);
                                 if (sr.ok && sr.tree) {
@@ -447,8 +516,28 @@ NodePtr infer_type(const Node& expr,
                     return n.resolved_decl->kind == DeclKind::Type
                         || n.resolved_decl->kind == DeclKind::TypeAlias;
                 };
+                // TemplateId is a TYPE only when its head names a
+                // class / alias template. Function templates
+                // (`make<Foo>(42)`) carry a TemplateId callee too,
+                // but those are CALL targets, not value-init
+                // shapes — gate on the leaf's resolved_decl. CB-99.
+                auto template_id_is_type = [&](const Node& tid) -> bool {
+                    if (tid.kind != NodeKind::TemplateId) return false;
+                    if (tid.children.empty() || !tid.children[0]) return false;
+                    const Node& head = *tid.children[0];
+                    if (head.resolved_decl) {
+                        return head.resolved_decl->kind == DeclKind::Type
+                            || head.resolved_decl->kind == DeclKind::TypeAlias;
+                    }
+                    // Fallback: when the head's resolved_decl
+                    // hasn't been pinned (first resolver pass on
+                    // a freshly-formed call site), assume type —
+                    // matches the historic behaviour before
+                    // the function-template case got disambig'd.
+                    return true;
+                };
                 const bool callee_is_type =
-                    callee_n.kind == NodeKind::TemplateId
+                    template_id_is_type(callee_n)
                     || callee_n.kind == NodeKind::BuiltinType
                     || (callee_n.kind == NodeKind::QualifiedName
                         && qname_is_type(callee_n))
@@ -1165,6 +1254,19 @@ bool deduce_pattern(const Node& pattern,
                              /*arg_is_lvalue=*/false, strict_partial_spec)) {
             return false;
         }
+        // In strict partial-spec mode, an unbounded pattern (`T[]`)
+        // must only match an unbounded arg (`T[]`) — never a bounded
+        // one (`T[3]`). Per [temp.deduct.partial], the array-extent
+        // shape is part of the spec's pattern. Without this check, an
+        // `extent<T[], 0>` partial spec would absorb `extent<T[N], 0>`
+        // for any concrete `T[3]`, leaving the more-specialised
+        // bounded form unable to dominate at partial-ordering time.
+        // CB-50.
+        if (strict_partial_spec) {
+            const bool pattern_has_size = pattern.children.size() >= 2;
+            const bool arg_has_size = arg.children.size() >= 2;
+            if (pattern_has_size != arg_has_size) return false;
+        }
         // Size slot (optional in source; required for size deduction).
         if (pattern.children.size() < 2) return true;
         const Node& size_pattern = *pattern.children[1];
@@ -1172,7 +1274,25 @@ bool deduce_pattern(const Node& pattern,
             && type_param_names.count(size_pattern.text)) {
             if (arg.children.size() < 2) return false;
             const Node& size_arg = *arg.children[1];
-            if (size_arg.kind != NodeKind::IntegerLit) return false;
+            // In strict partial-spec mode the arg's size slot may be a
+            // synthesised opaque NameRef (representing another spec's
+            // NTTP treated as a unique unknown). The standard's
+            // partial-ordering rule has us bind the NTTP to the opaque
+            // and keep going so the relative subsumption check still
+            // works. Outside strict mode the size must be a concrete
+            // IntegerLit. CB-50.
+            if (size_arg.kind != NodeKind::IntegerLit) {
+                if (!strict_partial_spec) return false;
+                if (size_arg.kind != NodeKind::NameRef) return false;
+                auto it_opaque = mapping.find(size_pattern.text);
+                if (it_opaque == mapping.end()) {
+                    owned_storage.push_back(deep_copy(size_arg));
+                    mapping[size_pattern.text] = owned_storage.back().get();
+                    return true;
+                }
+                return it_opaque->second->kind == NodeKind::NameRef
+                        && it_opaque->second->text == size_arg.text;
+            }
             auto it = mapping.find(size_pattern.text);
             if (it == mapping.end()) {
                 owned_storage.push_back(deep_copy(size_arg));

@@ -1,0 +1,22 @@
+// `std::chrono::duration_values<Rep>` traits: zero/min/max.
+
+#include <chrono>
+
+int main() {
+    int z = std::chrono::duration_values<int>::zero();
+    if (z != 0) return 1;
+
+    int m = std::chrono::duration_values<int>::min();
+    int M = std::chrono::duration_values<int>::max();
+    if (m >= M) return 2;
+
+    long lz = std::chrono::duration_values<long>::zero();
+    if (lz != 0L) return 3;
+
+    long lmin = std::chrono::duration_values<long>::min();
+    long lmax = std::chrono::duration_values<long>::max();
+    if (lmin >= lmax) return 4;
+
+    // duration_values<int>::max == numeric_limits<int>::max per [time.traits.duration.values].
+    return 0;
+}

@@ -1,0 +1,27 @@
+// `<numeric>` reduce/accumulate on long. CB-89 unblocked
+// numeric_limits<long> which influences default-init zero.
+
+#include <numeric>
+
+int main() {
+    // reduce with explicit init=0L.
+    long arr[5] = {1L, 2L, 3L, 4L, 5L};
+    long r1 = std::reduce(arr, arr + 5, 0L);
+    if (r1 != 15L) return 1;
+
+    // accumulate with explicit init=0L.
+    long arr2[5] = {10L, 20L, 30L, 40L, 50L};
+    long r2 = std::accumulate(arr2, arr2 + 5, 0L);
+    if (r2 != 150L) return 2;
+
+    // reduce with non-zero init.
+    long r3 = std::reduce(arr, arr + 5, 100L);
+    if (r3 != 115L) return 3;
+
+    // accumulate with multiplication op.
+    long arr3[4] = {1L, 2L, 3L, 4L};
+    long r4 = std::accumulate(arr3, arr3 + 4, 1L, [](long a, long b) { return a * b; });
+    if (r4 != 24L) return 4;
+
+    return 0;
+}

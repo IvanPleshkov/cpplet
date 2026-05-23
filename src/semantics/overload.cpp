@@ -2426,13 +2426,18 @@ void resolve_callee(SymbolTable& st,
     LookupResult res = lookup(st, req);
     auto functions = filter_functions(res);
 
-    // Callable-object dispatch: if the unqualified callee is a
-    // Variable whose type is a class with `operator()` in its scope,
-    // re-target the call through that operator. Closes the loop on
-    // lambdas — `auto f = lambda; f(args)` resolves to the closure
-    // class's call operator. Falls back silently when the variable's
-    // type isn't a known class type.
-    if (functions.empty() && path.size() == 1) {
+    // Callable-object dispatch: if the callee is a Variable whose
+    // type is a class with `operator()` in its scope, re-target the
+    // call through that operator. Closes the loop on lambdas —
+    // `auto f = lambda; f(args)` resolves to the closure class's
+    // call operator. Also handles qualified-name CPOs (`ns::func(5)`
+    // where `func` is a `constexpr fn{}` with a templated
+    // `operator()`) — the qualified-name path was originally
+    // gated on `path.size() == 1`, leaving templated CPOs at the
+    // post-resolve `find_method` fallback which doesn't drive
+    // template instantiation. CB-102.
+    bool went_callable_object = false;
+    if (functions.empty()) {
         for (const Declaration* d : res.candidates) {
             if (d->kind != DeclKind::Variable) continue;
             const Node* t = nullptr;
@@ -2498,7 +2503,14 @@ void resolve_callee(SymbolTable& st,
             if (tpath.empty()) continue;
             LookupRequest tr;
             tr.path = tpath;
-            tr.from_scope = scope;
+            // Use the variable's own owning scope as the lookup base
+            // so the type name resolves where the variable was
+            // declared, not where the call site sits. Without this,
+            // `ns::func(5)` (where `func` is `inline constexpr fn{}`
+            // inside `ns`) tries to look up `fn` from `main` and
+            // misses, leaving the callable-object dispatch inert and
+            // the templated `operator()` un-instantiated. CB-102.
+            tr.from_scope = (d->owning_scope ? d->owning_scope : scope);
             tr.kind = LookupKind::Ordinary;
             LookupResult tres = lookup(st, tr);
             // Class-template name lookups can surface both the primary
@@ -2608,7 +2620,10 @@ void resolve_callee(SymbolTable& st,
             for (Declaration* op : *hit) {
                 if (op->kind == DeclKind::Function) functions.push_back(op);
             }
-            if (!functions.empty()) break;
+            if (!functions.empty()) {
+                went_callable_object = true;
+                break;
+            }
         }
     }
 
@@ -2650,7 +2665,14 @@ void resolve_callee(SymbolTable& st,
         // For QualifiedName callees pin on the leaf NameRef too so
         // the IR lowerer's `name_node->resolved_decl` path picks
         // up the binding for chains like `using T = …; T::method`.
+        // EXCEPT when the picked target came from callable-object
+        // dispatch — there the leaf is the receiver Variable
+        // (`func`), and the lower-time callable-object branch needs
+        // to recover `&func` as the `this` arg via the leaf's
+        // original Variable binding. Re-pinning to the operator()
+        // would force the call to drop the implicit `this`. CB-102.
         if (callee.kind == NodeKind::QualifiedName
+            && !went_callable_object
             && !callee.children.empty()
             && callee.children.back()
             && callee.children.back()->kind == NodeKind::NameRef) {

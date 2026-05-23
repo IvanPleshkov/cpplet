@@ -1,0 +1,32 @@
+// CB-102: qualified-name templated CPO call. `ns::func(5)` where
+// `func` is a `constexpr fn{}` carrying a templated `operator()`.
+// Two converging fixes:
+//   * `resolve_callee` (overload.cpp) dropped the `path.size() == 1`
+//     restriction on the callable-object dispatch path so the
+//     `ns::func` shape now reaches `pick_best` and the template
+//     gets instantiated. It also looks up the receiver's type from
+//     the variable's own owning scope (not the caller's), so `fn`
+//     resolves where it was defined (inside `ns`).
+//   * `resolve_callee` leaves the QualifiedName's leaf NameRef
+//     unpinned when the picked target came from callable-object
+//     dispatch — the lower-time CPO branch needs that slot intact
+//     so it can recover `&func` as the implicit `this` arg.
+//   * `lower_call_expr` (lower_call.cpp) extends the
+//     `owning_class`-bearing callable-object dispatch to handle
+//     QualifiedName callees: walk the qualified path through the
+//     symbol table, find the receiver Variable / GlobalVar in
+//     `var_map_` / `global_var_map_`, and prepend its address as
+//     the implicit `this`. Without this, the call lowered with no
+//     `this` arg and the interp dereferenced a null receiver.
+
+namespace ns {
+    struct fn {
+        template<class T>
+        constexpr T operator()(T x) const { return x + 1; }
+    };
+    inline constexpr fn func{};
+}
+
+int main() {
+    return ns::func(5) == 6 ? 0 : 1;
+}

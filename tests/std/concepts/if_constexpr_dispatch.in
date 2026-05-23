@@ -1,0 +1,40 @@
+// `<concepts>` predicates inside `if constexpr` for compile-time
+// type dispatch.
+
+#include <concepts>
+
+template<class T>
+constexpr int classify() {
+    if constexpr (std::same_as<T, int>) return 1;
+    if constexpr (std::integral<T>) return 2;
+    if constexpr (std::floating_point<T>) return 3;
+    return 0;
+}
+
+template<class T>
+constexpr int category() {
+    if constexpr (std::signed_integral<T>) return 1;
+    if constexpr (std::unsigned_integral<T>) return 2;
+    return 0;
+}
+
+template<class T> requires std::default_initializable<T>
+constexpr T zero() { return T(); }
+
+int main() {
+    if (classify<int>() != 1) return 1;
+    if (classify<long>() != 2) return 2;
+    if (classify<unsigned>() != 2) return 3;
+    if (classify<double>() != 3) return 4;
+    if (classify<float>() != 3) return 5;
+
+    if (category<int>() != 1) return 6;
+    if (category<long>() != 1) return 7;
+    if (category<unsigned>() != 2) return 8;
+    if (category<unsigned long>() != 2) return 9;
+
+    if (zero<int>() != 0) return 10;
+    if (zero<long>() != 0L) return 11;
+    if (zero<short>() != 0) return 12;
+    return 0;
+}

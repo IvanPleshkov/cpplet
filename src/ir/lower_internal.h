@@ -491,6 +491,12 @@ private:
 
     IrNodePtr lower_if(const Node& n);
 
+    // Wrap a class-typed condition in a call to its `operator bool()`
+    // when one exists. Used by If / While / Ternary cond / `!opt`
+    // contexts so `if (opt)` invokes `opt.operator bool()` instead
+    // of feeding the raw struct value into `to_bool`. CB-101.
+    IrNodePtr contextual_to_bool(IrNodePtr cond, const Node& src);
+
     IrNodePtr lower_while(const Node& n);
 
     IrNodePtr lower_for(const Node& n);

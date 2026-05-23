@@ -1,0 +1,34 @@
+// `<bit>` operations on unsigned long. CB-89 unblocked correct
+// numeric_limits<unsigned long>::digits = 64, which the bit-width
+// computations depend on.
+
+#include <bit>
+
+int main() {
+    // popcount
+    if (std::popcount(0ULL) != 0) return 1;
+    if (std::popcount(1ULL) != 1) return 2;
+    if (std::popcount(0xFFFFFFFFFFFFFFFFULL) != 64) return 3;
+    if (std::popcount(0x5555555555555555ULL) != 32) return 4;
+
+    // bit_width
+    if (std::bit_width(0ULL) != 0) return 5;
+    if (std::bit_width(1ULL) != 1) return 6;
+    if (std::bit_width(0x80000000ULL) != 32) return 7;
+    if (std::bit_width(0xFFFFFFFFFFFFFFFFULL) != 64) return 8;
+
+    // countl_zero
+    if (std::countl_zero(1ULL) != 63) return 9;
+    if (std::countl_zero(0xFFFFFFFFFFFFFFFFULL) != 0) return 10;
+    if (std::countl_zero(0ULL) != 64) return 11;
+
+    // countr_zero
+    if (std::countr_zero(1ULL) != 0) return 12;
+    if (std::countr_zero(0x100000000ULL) != 32) return 13;
+
+    // bit_ceil / bit_floor for unsigned long
+    if (std::bit_ceil(100UL) != 128UL) return 14;
+    if (std::bit_floor(100UL) != 64UL) return 15;
+    if (std::bit_floor(0x80000000UL) != 0x80000000UL) return 16;
+    return 0;
+}

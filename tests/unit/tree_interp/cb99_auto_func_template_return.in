@@ -1,0 +1,60 @@
+// CB-99 regression — `auto x = make<Foo>(args)` failed to deduce
+// the call's return type onto the var. The local landed typed
+// `?` (unknown), and any subsequent member access on x faulted
+// with "member-call on non-class type". Explicit-type
+// destinations (`Foo x = make<Foo>(args);`) already worked.
+//
+// Root cause: TWO converging gaps in `src/semantics/deduce.cpp`'s
+// `infer_type` for CallExpr.
+//   1) The functional-cast / value-init heuristic at line 539
+//      treated EVERY `TemplateId(...)`-callee CallExpr as a
+//      class-construction value-init (`MyTmpl<int>{args}` shape)
+//      and returned the TemplateId itself as the inferred type.
+//      Function-template calls (`make<Foo>(42)`) carry the same
+//      callee silhouette but are NOT type construction. The
+//      `auto` slot then got filled with `TemplateId(make<Foo>)`
+//      — a function-template id, not a type — and downstream
+//      lookup found nothing matching that "type."
+//   2) Even after gating on the TemplateId's resolved_decl
+//      (DeclKind::Type only), the function-template branch's
+//      deduction skipped explicit template args. With no way to
+//      bind T from the call args (T appears only in the return
+//      type `T make(int)`), substitution silently kept the
+//      dependent `T` NameRef.
+//
+// Fix: (a) discriminate TemplateId callees by the leaf
+// resolved_decl's kind — only treat class-template heads as
+// types. (b) Seed the substitution map with explicit template
+// args from the call site's `TemplateId(callee, args)` shape
+// before deducing from the call args; when deduction fails but
+// the explicit-seed alone has bound every template param, run
+// the substitution anyway.
+//
+// Unblocks the canonical `auto in_ms = std::chrono::duration_cast
+// <std::chrono::milliseconds>(s);` shape and every
+// `auto v = std::make_unique<T>(args…);` / `auto p =
+// std::make_pair(a, b);` style call.
+
+template<class T> T make(int v) { return T(v); }
+struct Foo {
+    int x;
+    Foo(int v) : x(v) {}
+    int get() const { return x; }
+};
+
+template<class T> int identity(T v) { return v; }
+
+int main() {
+    // Return type is the explicit template arg, not deducible
+    // from the call args alone — the canonical "make-style"
+    // shape this CB targets.
+    auto f = make<Foo>(42);
+    if (f.get() != 42) return 1;
+    // Mixed: explicit arg + deducible from arg.
+    auto i = identity<int>(7);
+    if (i != 7) return 2;
+    // Sanity: the explicit-type destination still works.
+    Foo g = make<Foo>(123);
+    if (g.get() != 123) return 3;
+    return 0;
+}

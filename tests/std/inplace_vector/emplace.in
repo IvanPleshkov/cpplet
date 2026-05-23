@@ -51,5 +51,15 @@ int main() {
     u.unchecked_emplace_back(9, 10);
     if (u.size() != 2) return 12;
     if (u[0].x != 7 || u[1].y != 10) return 13;
+
+    // Primitive T: emplace_back(int) via canonical perfect-forward
+    // (CB-92 unblocked `int(static_cast<int&&>(arg))` fold).
+    std::inplace_vector<int, 4> ints;
+    ints.emplace_back(7);
+    ints.emplace_back(8);
+    ints.emplace_back(9);
+    if (ints.size() != 3) return 14;
+    if (ints[0] != 7 || ints[1] != 8 || ints[2] != 9) return 15;
+
     return 0;
 }

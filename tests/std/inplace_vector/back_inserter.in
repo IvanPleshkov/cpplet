@@ -1,0 +1,33 @@
+// `<algorithm>::copy` + `std::back_inserter(inplace_vector)`.
+
+#include <inplace_vector>
+#include <algorithm>
+#include <iterator>
+
+int main() {
+    int src[5] = {1, 2, 3, 4, 5};
+    std::inplace_vector<int, 16> dst;
+    std::copy(src, src + 5, std::back_inserter(dst));
+    if (dst.size() != 5) return 1;
+    for (int i = 0; i < 5; ++i) if (dst[i] != src[i]) return 2 + i;
+
+    // Append more via copy.
+    int src2[3] = {99, 100, 101};
+    std::copy(src2, src2 + 3, std::back_inserter(dst));
+    if (dst.size() != 8) return 7;
+    if (dst[5] != 99 || dst[7] != 101) return 8;
+
+    // transform via back_inserter.
+    std::inplace_vector<int, 8> sq;
+    std::transform(src, src + 5, std::back_inserter(sq), [](int x) { return x * x; });
+    if (sq.size() != 5) return 9;
+    if (sq[0] != 1 || sq[4] != 25) return 10;
+
+    // copy_if into inplace_vector.
+    std::inplace_vector<int, 8> evens;
+    std::copy_if(src, src + 5, std::back_inserter(evens), [](int x) { return x % 2 == 0; });
+    if (evens.size() != 2) return 11;
+    if (evens[0] != 2 || evens[1] != 4) return 12;
+
+    return 0;
+}

@@ -1,0 +1,33 @@
+// `auto x = std::chrono::duration_cast<…>(…)` — CB-99 unblocked the
+// canonical libc++/libstdc++ idiom.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds s(3600);
+
+    auto m = std::chrono::duration_cast<std::chrono::minutes>(s);
+    if (m.count() != 60) return 1;
+
+    auto h = std::chrono::duration_cast<std::chrono::hours>(s);
+    if (h.count() != 1) return 2;
+
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(s);
+    if (ms.count() != 3600000) return 3;
+
+    auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::seconds(1));
+    if (us.count() != 1000000) return 4;
+
+    auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::microseconds(1));
+    if (ns.count() != 1000) return 5;
+
+    // Truncation toward zero.
+    auto truncated = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::milliseconds(1500));
+    if (truncated.count() != 1) return 6;
+
+    // Negative truncation.
+    auto neg_trunc = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::milliseconds(-1500));
+    if (neg_trunc.count() != -1) return 7;
+
+    return 0;
+}

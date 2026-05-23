@@ -16,10 +16,10 @@
     (Methods partial_ordering ~partial_ordering))
   (Class weak_ordering
     (Field value (Int 8 signed))
-    (Methods weak_ordering ~weak_ordering))
+    (Methods weak_ordering operator partial_ordering ~weak_ordering))
   (Class strong_ordering
     (Field value (Int 8 signed))
-    (Methods strong_ordering ~strong_ordering))
+    (Methods strong_ordering operator partial_ordering operator weak_ordering ~strong_ordering))
   (Class compare_three_way
     (Methods ~compare_three_way))
   (Class __strong_order_fn
@@ -45,15 +45,11 @@
     (Field promise (Struct promise_type))
     (Methods ~__CoroFrame_foo))
   (Class integral_constant<bool, true>
-    (Methods operator() ~integral_constant<bool, true>))
+    (Methods operator value_type operator() ~integral_constant<bool, true>))
   (Class integral_constant<bool, false>
-    (Methods operator() ~integral_constant<bool, false>))
+    (Methods operator value_type operator() ~integral_constant<bool, false>))
   (Class integral_constant<size_t, 0>
-    (Methods operator() ~integral_constant<size_t, 0>))
-  (Class integral_constant<size_t, 1>
-    (Methods operator() ~integral_constant<size_t, 1>))
-  (Class extent<T, <expr>>
-    (Methods ~extent<T, <expr>>))
+    (Methods operator value_type operator() ~integral_constant<size_t, 0>))
   (Class add_lvalue_reference<void>
     (Methods ~add_lvalue_reference<void>))
   (Class add_lvalue_reference<const void>
@@ -110,13 +106,11 @@
     (Methods ~make_unsigned<long long int>))
   (Class make_unsigned<unsigned long long int>
     (Methods ~make_unsigned<unsigned long long int>))
-  (Class remove_all_extents<T>
-    (Methods ~remove_all_extents<T>))
   (Class coroutine_handle<void>
     (Field ptr_ (Pointer (Void)))
-    (Methods coroutine_handle<void> coroutine_handle<void> address from_address done operator() resume destroy ~coroutine_handle<void>))
+    (Methods coroutine_handle<void> coroutine_handle<void> coroutine_handle<void> operator= address from_address operator bool done operator() resume destroy ~coroutine_handle<void>))
   (Class coroutine_handle<noop_coroutine_promise>
-    (Methods done operator() resume destroy promise address ~coroutine_handle<noop_coroutine_promise>))
+    (Methods operator bool done operator() resume destroy promise address ~coroutine_handle<noop_coroutine_promise>))
   (Class task<int>
     (Methods ~task<int>))
   (Class promise_type
@@ -402,6 +396,13 @@
                 (VarRef this)))
             (LValueToRValue
               (VarRef v)))))))
+  (Function weak_ordering::operator partial_ordering constexpr
+    (Returns (Struct partial_ordering))
+    (Param this (Pointer (Struct weak_ordering)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
@@ -550,6 +551,20 @@
                 (VarRef this)))
             (LValueToRValue
               (VarRef v)))))))
+  (Function strong_ordering::operator partial_ordering constexpr
+    (Returns (Struct partial_ordering))
+    (Param this (Pointer (Struct strong_ordering)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function strong_ordering::operator weak_ordering constexpr
+    (Returns (Struct weak_ordering))
+    (Param this (Pointer (Struct strong_ordering)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
@@ -1017,6 +1032,13 @@
       (Block
         (Return
           (IntConst 0)))))
+  (Function integral_constant<bool, true>::operator value_type constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct integral_constant<bool, true>)))
+    (Body
+      (Block
+        (Return
+          (BoolConst true)))))
   (Function integral_constant<bool, true>::operator() constexpr
     (Returns (Bool))
     (Param this (Pointer (Struct integral_constant<bool, true>)))
@@ -1024,6 +1046,13 @@
       (Block
         (Return
           (BoolConst true)))))
+  (Function integral_constant<bool, false>::operator value_type constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct integral_constant<bool, false>)))
+    (Body
+      (Block
+        (Return
+          (BoolConst false)))))
   (Function integral_constant<bool, false>::operator() constexpr
     (Returns (Bool))
     (Param this (Pointer (Struct integral_constant<bool, false>)))
@@ -1031,21 +1060,27 @@
       (Block
         (Return
           (BoolConst false)))))
+  (Function integral_constant<size_t, 0>::operator value_type constexpr
+    (Param this (Pointer (Struct integral_constant<size_t, 0>)))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
   (Function integral_constant<size_t, 0>::operator() constexpr
     (Param this (Pointer (Struct integral_constant<size_t, 0>)))
     (Body
       (Block
         (Return
           (IntConst 0)))))
-  (Function integral_constant<size_t, 1>::operator() constexpr
-    (Param this (Pointer (Struct integral_constant<size_t, 1>)))
-    (Body
-      (Block
-        (Return
-          (IntConst 1)))))
   (Function coroutine_handle<void>::coroutine_handle<void> constexpr
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>))))
+  (Function coroutine_handle<void>::coroutine_handle<void> constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Param  ?)
+    (Body
+      (Block)))
   (Function coroutine_handle<void>::coroutine_handle<void>
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>)))
@@ -1059,6 +1094,23 @@
                 (VarRef this)))
             (LValueToRValue
               (VarRef p)))))))
+  (Function coroutine_handle<void>::operator=
+    (Returns (Reference (Struct coroutine_handle<void>)))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Param  ?)
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess coroutine_handle<void>.ptr_
+              (UnaryOp Deref
+                (VarRef this)))
+            (NullPtrConst null)))
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
   (Function coroutine_handle<void>::address constexpr
     (Returns (Pointer (Void)))
     (Param this (Pointer (Struct coroutine_handle<void>)))
@@ -1089,6 +1141,18 @@
             (Call ~coroutine_handle<void>
               (UnaryOp AddrOf
                 (VarRef h))))))))
+  (Function coroutine_handle<void>::operator bool constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this))))
+            (NullPtrConst null))))))
   (Function coroutine_handle<void>::done
     (Returns (Bool))
     (Param this (Pointer (Struct coroutine_handle<void>)))
@@ -1133,6 +1197,13 @@
               (FieldAccess coroutine_handle<void>.ptr_
                 (UnaryOp Deref
                   (VarRef this)))))))))
+  (Function coroutine_handle<noop_coroutine_promise>::operator bool constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Return
+          (BoolConst true)))))
   (Function coroutine_handle<noop_coroutine_promise>::done constexpr
     (Returns (Bool))
     (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
@@ -1320,16 +1391,6 @@
     (Param this (Pointer (Struct integral_constant<size_t, 0>)))
     (Body
       (Block)))
-  (Function integral_constant<size_t, 1>::~integral_constant<size_t, 1>
-    (Returns (Void))
-    (Param this (Pointer (Struct integral_constant<size_t, 1>)))
-    (Body
-      (Block)))
-  (Function extent<T, <expr>>::~extent<T, <expr>>
-    (Returns (Void))
-    (Param this (Pointer (Struct extent<T, <expr>>)))
-    (Body
-      (Block)))
   (Function add_lvalue_reference<void>::~add_lvalue_reference<void>
     (Returns (Void))
     (Param this (Pointer (Struct add_lvalue_reference<void>)))
@@ -1468,11 +1529,6 @@
   (Function make_unsigned<unsigned long long int>::~make_unsigned<unsigned long long int>
     (Returns (Void))
     (Param this (Pointer (Struct make_unsigned<unsigned long long int>)))
-    (Body
-      (Block)))
-  (Function remove_all_extents<T>::~remove_all_extents<T>
-    (Returns (Void))
-    (Param this (Pointer (Struct remove_all_extents<T>)))
     (Body
       (Block)))
   (Function coroutine_handle<void>::~coroutine_handle<void>

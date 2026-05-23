@@ -199,6 +199,50 @@ std::string_view class_decl_name(const Node& class_decl) {
     return name.text;
 }
 
+// Pad `requested` with primary template's default args so a partial
+// spec that names every position still has a chance to match when
+// the call site omits trailing default-bearing args. Example:
+// `extent<int[3]>` calls into `extent<T, unsigned N = 0>` primary;
+// the partial spec `extent<T[N], 0>` has 2 args, the requested has
+// 1 — without padding `try_match_spec` rejects on arity and the
+// primary's `value = 0` wins. CB-50.
+void pad_requested_with_primary_defaults(
+        std::vector<const Node*>& requested,
+        const Node* primary_tdecl) {
+    if (!primary_tdecl
+        || primary_tdecl->kind != NodeKind::TemplateDecl
+        || primary_tdecl->children.empty()
+        || !primary_tdecl->children[0]
+        || primary_tdecl->children[0]->kind
+               != NodeKind::TemplateParamList) {
+        return;
+    }
+    const Node& tpl = *primary_tdecl->children[0];
+    std::size_t ti = 0;
+    for (const auto& pp : tpl.children) {
+        if (!pp) continue;
+        if (pp->kind != NodeKind::TemplateTypeParam
+            && pp->kind != NodeKind::TemplateNonTypeParam) {
+            continue;
+        }
+        if (ti >= requested.size()) {
+            const Node* def = nullptr;
+            if (pp->kind == NodeKind::TemplateNonTypeParam
+                && pp->children.size() >= 3
+                && pp->children[2]) {
+                def = pp->children[2].get();
+            } else if (pp->kind == NodeKind::TemplateTypeParam
+                       && pp->children.size() >= 2
+                       && pp->children[1]) {
+                def = pp->children[1].get();
+            }
+            if (!def) break;
+            requested.push_back(def);
+        }
+        ++ti;
+    }
+}
+
 // Read the direct base of `class_decl` and, when it's a TemplateId
 // (optionally reached via a `using` alias on a bare-NameRef base),
 // return the trailing name of the TemplateId's head. Empty when no
@@ -529,6 +573,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             for (const auto& c : head.children[1]->children) {
                 requested.push_back(c.get());
             }
+            pad_requested_with_primary_defaults(requested, primary_tdecl);
             spec_match = select_specialization(*maps.st, *primary, requested);
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;
@@ -697,6 +742,7 @@ NodePtr try_inline_class_member(
             for (const auto& c : head.children[1]->children) {
                 requested.push_back(c.get());
             }
+            pad_requested_with_primary_defaults(requested, primary_tdecl);
             spec_match = select_specialization(*maps.st, *primary, requested);
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;
@@ -921,6 +967,7 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
             for (const auto& c : head.children[1]->children) {
                 requested.push_back(c.get());
             }
+            pad_requested_with_primary_defaults(requested, primary_tdecl);
             spec_match = select_specialization(*maps.st, *primary, requested);
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;

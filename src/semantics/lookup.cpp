@@ -40,18 +40,53 @@ bool spell_type_canonical(const Node& n, std::string& out) {
             out += '>';
             return true;
         }
-        case NodeKind::BuiltinType:
-            switch (n.keyword_id) {
-                case KeywordId::Void:    out += "void";   return true;
-                case KeywordId::Bool:    out += "bool";   return true;
-                case KeywordId::Int:     out += "int";    return true;
-                case KeywordId::Char:    out += "char";   return true;
-                case KeywordId::Float:   out += "float";  return true;
-                case KeywordId::Double:  out += "double"; return true;
-                case KeywordId::Long:    out += "long";   return true;
-                case KeywordId::Short:   out += "short";  return true;
-                default: return false;
+        case NodeKind::IntegerLit:
+            out += std::to_string(n.int_value);
+            return true;
+        case NodeKind::BoolLit:
+            out += (n.int_value != 0) ? "true" : "false";
+            return true;
+        case NodeKind::BuiltinType: {
+            // Emit modifiers + bare keyword in the same order as
+            // `instantiate.cpp`'s `spell` helper so the canonical
+            // key matches the registered instance name. Without the
+            // modifier prefix `Cls<long long int>::member` is keyed
+            // as `Cls<int>` and the alias-target lookup never finds
+            // the materialised instance. CB-T4.5 (chrono::seconds).
+            auto bare = [](KeywordId k) -> std::string_view {
+                switch (k) {
+                    case KeywordId::Void:    return "void";
+                    case KeywordId::Bool:    return "bool";
+                    case KeywordId::Int:     return "int";
+                    case KeywordId::Char:    return "char";
+                    case KeywordId::Float:   return "float";
+                    case KeywordId::Double:  return "double";
+                    case KeywordId::Long:    return "long";
+                    case KeywordId::Short:   return "short";
+                    default: return {};
+                }
+            };
+            const std::string_view kw = bare(n.keyword_id);
+            if (kw.empty()) return false;
+            const std::uint8_t m = n.type_modifiers;
+            if (m == 0) {
+                out.append(kw.data(), kw.size());
+                return true;
             }
+            bool first = true;
+            auto emit = [&](std::string_view s) {
+                if (!first) out += ' ';
+                out.append(s.data(), s.size());
+                first = false;
+            };
+            if (m & kTypeModUnsigned) emit("unsigned");
+            else if (m & kTypeModSigned) emit("signed");
+            if (m & kTypeModShort) emit("short");
+            if (m & kTypeModLongLong) emit("long long");
+            else if (m & kTypeModLong) emit("long");
+            emit(kw);
+            return true;
+        }
         default:
             return false;
     }
@@ -62,6 +97,81 @@ bool spell_type_canonical(const Node& n, std::string& out) {
 const std::vector<Declaration*>* walk_chain(const Scope* from,
                                              std::string_view name,
                                              bool& ambiguous_out);
+
+// Like `spell_type_canonical` but additionally fills defaults for
+// nested TemplateId args, so the registered instance name (which
+// always uses the fully default-expanded shape — `duration<int64_t,
+// ratio<1, 1>>` not `duration<int64_t, ratio<1>>`) lines up. Used
+// by the alias-target lookup path for `using A = Cls<Inner<x>>;`
+// shapes where the inner template carries its own default args.
+// CB-T4.5 (chrono::seconds).
+//
+// The recursive default-fill only fires when the nested
+// TemplateId's head has a resolved primary attached — without it
+// we can't tell what to fill, so fall back to the plain spelling.
+bool spell_type_canonical_with_defaults(const Node& n, std::string& out) {
+    if (n.kind != NodeKind::TemplateId
+        || n.children.size() < 2
+        || !n.children[0]) {
+        return spell_type_canonical(n, out);
+    }
+    const Node& head = *n.children[0];
+    const Declaration* primary = nullptr;
+    if (head.kind == NodeKind::NameRef) {
+        primary = head.resolved_decl;
+    } else if (head.kind == NodeKind::QualifiedName
+               && !head.children.empty()
+               && head.children.back()) {
+        primary = head.resolved_decl;
+        if (!primary) primary = head.children.back()->resolved_decl;
+    }
+    if (!primary || !primary->template_decl_node
+        || primary->template_decl_node->kind != NodeKind::TemplateDecl
+        || primary->template_decl_node->children.empty()) {
+        return spell_type_canonical(n, out);
+    }
+    const Node& tparams = *primary->template_decl_node->children[0];
+    if (tparams.kind != NodeKind::TemplateParamList) {
+        return spell_type_canonical(n, out);
+    }
+    // Spell head leaf (mirrors `spell_type_canonical`'s TemplateId
+    // case, which doesn't preserve a namespace prefix because the
+    // registry's bucket name is the bare leaf).
+    if (head.kind == NodeKind::NameRef) {
+        out.append(head.text.data(), head.text.size());
+    } else {
+        const Node& leaf = *head.children.back();
+        if (leaf.kind != NodeKind::NameRef) return false;
+        out.append(leaf.text.data(), leaf.text.size());
+    }
+    out += '<';
+    const Node& args = *n.children[1];
+    const std::size_t n_params = tparams.children.size();
+    const std::size_t n_args = (args.kind == NodeKind::TemplateArgList)
+        ? args.children.size() : 0;
+    if (n_args > n_params) return false;
+    for (std::size_t i = 0; i < n_params; ++i) {
+        if (i > 0) out += ", ";
+        const Node* arg_n = nullptr;
+        if (i < n_args && args.children[i]) {
+            arg_n = args.children[i].get();
+        } else {
+            const Node* p = tparams.children[i].get();
+            if (!p) return false;
+            if (p->kind == NodeKind::TemplateTypeParam
+                && p->children.size() >= 2) {
+                arg_n = p->children[1].get();
+            } else if (p->kind == NodeKind::TemplateNonTypeParam
+                       && p->children.size() >= 3) {
+                arg_n = p->children[2].get();
+            }
+        }
+        if (!arg_n) return false;
+        if (!spell_type_canonical_with_defaults(*arg_n, out)) return false;
+    }
+    out += '>';
+    return true;
+}
 
 // Chase a Declaration that names a type-alias (`using T = …;` or
 // `typedef … T;`) to the underlying class Declaration's
@@ -300,7 +410,7 @@ Scope* alias_target_scope(const Declaration* d) {
                                     }
                                 }
                                 if (!arg_n
-                                    || !spell_type_canonical(
+                                    || !spell_type_canonical_with_defaults(
                                         *arg_n, with_defaults)) {
                                     ok2 = false;
                                     break;

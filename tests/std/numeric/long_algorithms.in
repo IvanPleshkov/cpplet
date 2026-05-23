@@ -1,0 +1,37 @@
+// `<numeric>` algorithms on long arrays — partial_sum,
+// adjacent_difference, inner_product, iota.
+
+#include <numeric>
+
+int main() {
+    // partial_sum.
+    long src[5] = {1L, 2L, 3L, 4L, 5L};
+    long ps[5];
+    std::partial_sum(src, src + 5, ps);
+    if (ps[0] != 1L) return 1;
+    if (ps[1] != 3L) return 2;
+    if (ps[2] != 6L) return 3;
+    if (ps[3] != 10L) return 4;
+    if (ps[4] != 15L) return 5;
+
+    // adjacent_difference.
+    long a[5] = {2L, 4L, 6L, 8L, 10L};
+    long ad[5];
+    std::adjacent_difference(a, a + 5, ad);
+    if (ad[0] != 2L) return 6;
+    for (int i = 1; i < 5; ++i) if (ad[i] != 2L) return 7;
+
+    // inner_product.
+    long u[3] = {1L, 2L, 3L};
+    long v[3] = {4L, 5L, 6L};
+    long ip = std::inner_product(u, u + 3, v, 0L);
+    if (ip != 4L + 10L + 18L) return 8;
+
+    // iota.
+    long arr[5] = {0, 0, 0, 0, 0};
+    std::iota(arr, arr + 5, 1000L);
+    if (arr[0] != 1000L) return 9;
+    if (arr[4] != 1004L) return 10;
+
+    return 0;
+}

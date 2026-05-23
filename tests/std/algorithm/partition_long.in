@@ -1,0 +1,39 @@
+// `<algorithm>::partition` on long arrays / vectors.
+
+#include <vector>
+#include <algorithm>
+
+int main() {
+    // Partition int array.
+    int arr[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int* pivot = std::partition(arr, arr + 8, [](int x) { return x % 2 == 0; });
+    int n_evens = pivot - arr;
+    if (n_evens != 4) return 1;
+    // The first 4 must be even (any order).
+    for (int i = 0; i < 4; ++i) if (arr[i] % 2 != 0) return 2;
+    for (int i = 4; i < 8; ++i) if (arr[i] % 2 == 0) return 3;
+
+    // Partition vector<long>.
+    std::vector<long> v;
+    for (long i = 1L; i <= 10L; ++i) v.push_back(i);
+    auto b = v.begin();
+    auto e = v.end();
+    auto p = std::partition(b, e, [](long x) { return x > 5L; });
+    long greater_n = p - b;
+    if (greater_n != 5) return 4;
+    for (auto it = b; it != p; ++it) if (*it <= 5L) return 5;
+    for (auto it = p; it != e; ++it) if (*it > 5L) return 6;
+
+    // partition_point on sorted-partitioned range.
+    int parr[6] = {1, 2, 3, 7, 8, 9};
+    int* pp = std::partition_point(parr, parr + 6, [](int x) { return x < 5; });
+    if (pp - parr != 3) return 7;
+
+    // is_partitioned.
+    if (!std::is_partitioned(parr, parr + 6, [](int x) { return x < 5; })) return 8;
+
+    int mixed[6] = {1, 9, 2, 8, 3, 7};
+    if (std::is_partitioned(mixed, mixed + 6, [](int x) { return x < 5; })) return 9;
+
+    return 0;
+}

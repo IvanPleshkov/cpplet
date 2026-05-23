@@ -1,0 +1,25 @@
+// `std::to_address(T*)` — raw pointer pass-through.
+
+#include <memory>
+
+int main() {
+    int x = 42;
+    int* p = &x;
+    int* r = std::to_address(p);
+    if (r != &x) return 1;
+    if (*r != 42) return 2;
+
+    // Array form.
+    int arr[3] = {10, 20, 30};
+    int* a = arr;
+    int* r2 = std::to_address(a);
+    if (r2 != arr) return 3;
+    if (*r2 != 10) return 4;
+
+    // Const pointer.
+    const int* cp = &x;
+    const int* r3 = std::to_address(cp);
+    if (r3 != &x) return 5;
+
+    return 0;
+}

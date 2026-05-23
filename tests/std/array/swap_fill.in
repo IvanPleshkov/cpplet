@@ -1,0 +1,27 @@
+// `std::array::swap` / `fill`.
+
+#include <array>
+
+int main() {
+    std::array<int, 5> a = {1, 2, 3, 4, 5};
+    std::array<int, 5> b = {10, 20, 30, 40, 50};
+
+    a.swap(b);
+    if (a[0] != 10) return 1;
+    if (a[4] != 50) return 2;
+    if (b[0] != 1) return 3;
+    if (b[4] != 5) return 4;
+
+    // fill.
+    std::array<int, 5> c;
+    c.fill(42);
+    for (int i = 0; i < 5; ++i) if (c[i] != 42) return 5 + i;
+
+    // Long type.
+    std::array<long, 3> d;
+    d.fill(1000L);
+    if (d[0] != 1000L) return 10;
+    if (d[2] != 1000L) return 11;
+
+    return 0;
+}

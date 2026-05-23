@@ -1,0 +1,16 @@
+// CB-50: `int[N]` in template-arg / partial-spec head position. The
+// array_type rule now fires inside `TemplateArgList` and at decl-scope
+// (Root / NamespaceBody / ClassBody) so `extent<int[3]>` becomes a
+// proper TemplateId and the partial spec `extent<T[N], 0>` registers
+// against the primary template. Also covers the partial-ordering tie-
+// break that has to pick the bounded-N spec over the recursive
+// `extent<T[I], N>` spec when both match `<int[3], 0>`.
+#include <type_traits>
+
+int main() {
+    static_assert(std::is_array_v<int[3]>);
+    static_assert(std::extent_v<int[3]> == 3);
+    static_assert(std::extent_v<int[7]> == 7);
+    static_assert(std::extent_v<int> == 0);
+    return 0;
+}

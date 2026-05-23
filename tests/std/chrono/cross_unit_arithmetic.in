@@ -1,0 +1,39 @@
+// Mixed-unit `<chrono>` arithmetic through `duration_cast` —
+// pattern: convert one side to the other's unit then add/subtract.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds s(60);
+
+    // s + ms via cast.
+    std::chrono::milliseconds total =
+        std::chrono::duration_cast<std::chrono::milliseconds>(s) + std::chrono::milliseconds(500);
+    if (total.count() != 60500) return 1;
+
+    // s - ms.
+    std::chrono::milliseconds diff =
+        std::chrono::duration_cast<std::chrono::milliseconds>(s) - std::chrono::milliseconds(1000);
+    if (diff.count() != 59000) return 2;
+
+    // hours to seconds.
+    std::chrono::hours h(2);
+    std::chrono::seconds h_s = std::chrono::duration_cast<std::chrono::seconds>(h);
+    if (h_s.count() != 7200) return 3;
+
+    // hours to milliseconds.
+    std::chrono::milliseconds h_ms = std::chrono::duration_cast<std::chrono::milliseconds>(h);
+    if (h_ms.count() != 7200000) return 4;
+
+    // microseconds to nanoseconds.
+    std::chrono::microseconds us(3);
+    std::chrono::nanoseconds ns = std::chrono::duration_cast<std::chrono::nanoseconds>(us);
+    if (ns.count() != 3000) return 5;
+
+    // ms to hours (round-down).
+    std::chrono::milliseconds m_three_hr(10800000);
+    std::chrono::hours back = std::chrono::duration_cast<std::chrono::hours>(m_three_hr);
+    if (back.count() != 3) return 6;
+
+    return 0;
+}

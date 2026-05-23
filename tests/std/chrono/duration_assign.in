@@ -1,0 +1,26 @@
+// `std::chrono::duration::operator=` — copy-assignment.
+
+#include <chrono>
+
+int main() {
+    std::chrono::seconds a(10);
+    std::chrono::seconds b(20);
+    a = b;
+    if (a.count() != 20) return 1;
+
+    std::chrono::milliseconds m1(500);
+    std::chrono::milliseconds m2(1500);
+    m1 = m2;
+    if (m1.count() != 1500) return 2;
+
+    std::chrono::hours h(0);
+    std::chrono::hours h2(24);
+    h = h2;
+    if (h.count() != 24) return 3;
+
+    // Self-assign.
+    std::chrono::nanoseconds n(7);
+    n = n;
+    if (n.count() != 7) return 4;
+    return 0;
+}

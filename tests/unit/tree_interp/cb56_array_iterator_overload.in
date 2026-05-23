@@ -1,0 +1,24 @@
+// CB-56: `std::begin(arr)` / `std::end(arr)` / `std::rbegin` /
+// `std::rend` on a raw C array. The array-reference overload
+// `template<class T, size_t N> end(T (&a)[N])` parses as an
+// expression `T(&a)[N]` (call + subscript) because the body of the
+// parens looks like one. `func-param-rescue` now recognises the
+// shape and rewrites it into the proper
+//   `ParamDecl(ReferenceType(ArrayType(T, N)), a)`,
+// so the func-def folds and the overload picker sees the array-
+// specific form alongside the generic `end(C&)`. Partial ordering
+// then prefers the array overload because the bounded-array pattern
+// is more specialised than the bare-T-by-reference form.
+//
+// Doesn't cover the unnamed `(const T (&)[N])` form used by
+// `std::size` — that one parses differently (the inner is a
+// `ParenGroup` holding just `&`) and would need a separate rescue.
+
+#include <iterator>
+
+int main() {
+    int arr[5] = {10, 20, 30, 40, 50};
+    auto b = std::begin(arr);
+    auto e = std::end(arr);
+    return e - b;  // 5
+}
