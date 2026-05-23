@@ -115,6 +115,24 @@ TypePtr Lowerer::lower_type(const Node& t) {
         auto it = lower_type_cache_.find(key);
         if (it != lower_type_cache_.end()) return it->second;
     }
+    // Occurs-check: if we're already in the middle of lowering this
+    // exact (node, scope) pair, the chain must be cyclic. The
+    // `using value_type = typename iterator_traits<T>::value_type;`
+    // shape (move_iterator, sub_match) bounces between the bare
+    // `value_type` NameRef and the qualified `iterator_traits<T>::
+    // value_type` chain when T is dependent: the alias-chase loop
+    // walks NameRef→QN→NameRef, and each leg branches into another
+    // chase call without ever making progress. Bail with null so the
+    // caller falls back to its non-chase path (resolve_class_decl /
+    // typed-class lookup) instead of looping.
+    if (!lower_type_in_progress_.insert(key).second) {
+        return nullptr;
+    }
+    struct InProgressGuard {
+        std::unordered_set<LowerTypeCacheKey, LowerTypeCacheKeyHash>* set;
+        LowerTypeCacheKey key;
+        ~InProgressGuard() { set->erase(key); }
+    } guard{&lower_type_in_progress_, key};
     TypePtr result = lower_type_impl(t);
     if (result && cacheable) {
         lower_type_cache_[key] = result;

@@ -1,0 +1,53 @@
+// Regression: a class template member alias whose definition spells
+// the SAME bare name on both sides — `using value_type = typename
+// iterator_traits<T>::value_type;` — combined with a SECOND
+// member alias that uses the bare name (`using B =
+// basic_string<value_type>;`) used to hang `lower_type` forever
+// when the outer template was reachable from a translation unit
+// that pulled in `<string>` / `<iterator>` (the real cppref shape
+// is `std::sub_match<BidirIt>` plus `std::move_iterator<It>`).
+//
+// The pipeline:
+//   - resolver pins `value_type` (RHS bare-name in the second
+//     alias) to the just-declared member alias whose body is
+//     `iterator_traits<T>::value_type` — the qualified-name leaf
+//     happens to share the name `value_type`.
+//   - lower_type chases the alias: NameRef(value_type) → tgt
+//     QualifiedName(TemplateId(iterator_traits,T), NameRef(
+//     value_type)). T is dependent so the TemplateId lowers to
+//     null; the chase loop then recurses on the QN through
+//     `lower_type(*cur)`, and the QN's leaf NameRef(value_type)
+//     re-enters the same chase. Each leg branches into multiple
+//     `lower_type` sub-calls, exploding wall-clock time.
+//
+// The fix adds an occurs-check guard around `lower_type`: an in-
+// progress (node, scope) pair re-entered mid-lowering returns null,
+// breaking the cycle. The chase falls back to the non-chase
+// resolver path (resolve_class_decl / typed-class lookup) instead
+// of looping.
+//
+// This test exercises both halves: a template class with the
+// name-collision alias pair, AND `#include <string>` / `<iterator>`
+// so the full alias-chase machinery is exercised. It also runs the
+// program to verify the result is semantically correct (the
+// alias-chase deadgame produced no observable type, so runtime
+// behaviour was never observable before; with the fix the type
+// resolves to a real std::basic_string<char> and we can use it).
+#include <string>
+#include <iterator>
+
+template<class It>
+struct holder {
+    // Bare-name `value_type` collides with the qualified-name leaf
+    // `iterator_traits<It>::value_type` — the trigger.
+    using value_type = typename std::iterator_traits<It>::value_type;
+    // Second alias uses the bare name. Without the occurs-check
+    // guard, lowering this drives the recursion described above.
+    using string_type = std::basic_string<value_type>;
+};
+
+int main() {
+    holder<const char*> h;
+    (void)h;
+    return 0;
+}

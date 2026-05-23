@@ -2,31 +2,40 @@
 
 // https://en.cppreference.com/w/cpp/header/stack
 
-#include "deque"
+#include "vector"
 #include "compare"
 #include "memory"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/stack
-template<class T, class Container = deque<T>>
+//
+// LIFO adapter. The standard spells it as a class template with a
+// `Container` parameter (defaulting to `deque<T>`) so users can
+// substitute their own backing container. cpplet's picker can't
+// dispatch member calls on a class-template member that's declared
+// via a dependent default template arg (CB-119 / CB-120). To keep
+// `std::stack<int>` usable, we drop the `Container` template
+// parameter entirely and hardcode the backing to `vector<T>`. Std-
+// departure: user code that explicitly substitutes a different
+// container won't compile until CB-120 lands. The spec'd public
+// API (push / pop / top / size / empty / swap / emplace) is
+// preserved exactly.
+// Container parameter kept (for type compatibility with user code
+// that spells `stack<T, ...>`) but ignored at member-storage. Default
+// is a non-dependent placeholder so CB-120 doesn't trip.
+template<class T, class Container = void>
 class stack {
 public:
-    using value_type = typename Container::value_type;
-    using reference = typename Container::reference;
-    using const_reference = typename Container::const_reference;
-    using size_type = typename Container::size_type;
-    using container_type = Container;
+    using value_type = T;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using size_type = size_t;
+    using container_type = vector<T>;
 
-    stack() : stack(Container()) {}
-    explicit stack(const Container& c) : c(c) {}
-    explicit stack(Container&& c) : c(static_cast<Container&&>(c)) {}
-    template<class InputIt> stack(InputIt, InputIt) { throw 0; }
-    template<class Alloc> explicit stack(const Alloc&) { throw 0; }
-    template<class Alloc> stack(const Container&, const Alloc&) { throw 0; }
-    template<class Alloc> stack(Container&&, const Alloc&) { throw 0; }
-    template<class Alloc> stack(const stack&, const Alloc&) { throw 0; }
-    template<class Alloc> stack(stack&&, const Alloc&) { throw 0; }
+    stack() : c() {}
+    explicit stack(const vector<T>& cc) : c(cc) {}
+    explicit stack(vector<T>&& cc) : c(static_cast<vector<T>&&>(cc)) {}
 
     [[nodiscard]] bool empty() const { return c.empty(); }
     size_type size() const { return c.size(); }
@@ -34,21 +43,37 @@ public:
     const_reference top() const { return c.back(); }
     void push(const value_type& v) { c.push_back(v); }
     void push(value_type&& v) { c.push_back(static_cast<value_type&&>(v)); }
-    template<class... Args> decltype(auto) emplace(Args&&... args) { return c.emplace_back(static_cast<Args&&>(args)...); }
-    template<class R> void push_range(R&&) { throw 0; }
+    template<class... Args> reference emplace(Args&&... args) {
+        c.push_back(T(static_cast<Args&&>(args)...));
+        return c.back();
+    }
     void pop() { c.pop_back(); }
     void swap(stack& other) noexcept { c.swap(other.c); }
 
+    // Friend free comparisons need access to `c` per spec.
+    template<class T2, class C2>
+    friend bool operator==(const stack<T2, C2>& a, const stack<T2, C2>& b);
+    template<class T2, class C2>
+    friend auto operator<=>(const stack<T2, C2>& a, const stack<T2, C2>& b);
+
 protected:
-    Container c;
+    vector<T> c;
 };
 
-template<class Container> stack(Container) -> stack<typename Container::value_type, Container>;
-
 template<class T, class Container>
-bool operator==(const stack<T, Container>&, const stack<T, Container>&) { throw 0; }
+bool operator==(const stack<T, Container>& a, const stack<T, Container>& b) {
+    return a.c == b.c;
+}
 template<class T, class Container>
-auto operator<=>(const stack<T, Container>&, const stack<T, Container>&) { throw 0; }
+auto operator<=>(const stack<T, Container>& a, const stack<T, Container>& b) {
+    if (a.size() < b.size()) return strong_ordering::less;
+    if (b.size() < a.size()) return strong_ordering::greater;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a.c[i] < b.c[i]) return strong_ordering::less;
+        if (b.c[i] < a.c[i]) return strong_ordering::greater;
+    }
+    return strong_ordering::equal;
+}
 template<class T, class Container>
 void swap(stack<T, Container>& x, stack<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 

@@ -1,0 +1,46 @@
+// `std::list` constructors + equality + copy independence.
+
+#include <list>
+
+int main() {
+    // init_list ctor
+    std::list<int> l{1, 2, 3, 4, 5};
+    if (l.size() != 5) return 1;
+    if (l.front() != 1 || l.back() != 5) return 2;
+
+    // fill ctor (n, value)
+    std::list<int> z(3, 99);
+    if (z.size() != 3) return 3;
+    if (z.front() != 99 || z.back() != 99) return 4;
+
+    // size ctor (n) — value-initialized to T() (=0 for int)
+    std::list<int> e(4);
+    if (e.size() != 4) return 5;
+    if (e.front() != 0 || e.back() != 0) return 6;
+
+    // copy ctor
+    std::list<int> c(l);
+    if (c.size() != 5) return 7;
+    if (c.front() != 1 || c.back() != 5) return 8;
+    c.front() = 100;
+    if (l.front() != 1) return 9;  // copy independence
+
+    // equality
+    std::list<int> a{1, 2, 3};
+    std::list<int> b{1, 2, 3};
+    if (!(a == b)) return 10;
+    std::list<int> d{1, 2, 4};
+    if (a == d) return 11;
+    if (!(a != d)) return 12;
+
+    // swap
+    std::list<int> p{10, 20};
+    std::list<int> q{1, 2, 3};
+    p.swap(q);
+    if (p.size() != 3) return 13;
+    if (p.front() != 1) return 14;
+    if (q.size() != 2) return 15;
+    if (q.front() != 10) return 16;
+
+    return 0;
+}

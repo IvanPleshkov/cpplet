@@ -1,0 +1,53 @@
+// `std::list` — doubly-linked list with sentinel node. O(1)
+// push_front / push_back / pop_front / pop_back / insert / erase
+// (anywhere via iterator).
+
+#include <list>
+
+int main() {
+    // default-constructed: empty
+    std::list<int> l;
+    if (!l.empty()) return 1;
+    if (l.size() != 0) return 2;
+
+    // push_back grows back
+    l.push_back(10);
+    l.push_back(20);
+    l.push_back(30);
+    if (l.size() != 3) return 3;
+    if (l.front() != 10) return 4;
+    if (l.back() != 30) return 5;
+
+    // push_front grows front
+    l.push_front(5);
+    l.push_front(0);
+    // l = [0, 5, 10, 20, 30]
+    if (l.size() != 5) return 6;
+    if (l.front() != 0) return 7;
+    if (l.back() != 30) return 8;
+
+    // pop_front / pop_back
+    l.pop_front();
+    if (l.front() != 5) return 9;
+    if (l.size() != 4) return 10;
+    l.pop_back();
+    if (l.back() != 20) return 11;
+    if (l.size() != 3) return 12;
+
+    // clear + reuse
+    l.clear();
+    if (!l.empty()) return 13;
+    l.push_back(100);
+    if (l.size() != 1) return 14;
+    if (l.front() != 100) return 15;
+
+    // emplace_back / emplace_front
+    std::list<int> e;
+    e.emplace_back(1);
+    e.emplace_back(2);
+    e.emplace_front(0);
+    if (e.size() != 3) return 16;
+    if (e.front() != 0 || e.back() != 2) return 17;
+
+    return 0;
+}

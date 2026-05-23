@@ -1,0 +1,55 @@
+// `std::forward_list` operator== / !=, free swap, resize, init_list.
+
+#include <forward_list>
+
+int main() {
+    // init_list ctor preserves order
+    std::forward_list<int> a{1, 2, 3};
+    std::forward_list<int>::iterator it = a.begin();
+    if (*it != 1) return 1;
+    ++it; if (*it != 2) return 2;
+    ++it; if (*it != 3) return 3;
+
+    // equality
+    std::forward_list<int> b{1, 2, 3};
+    if (!(a == b)) return 4;
+    std::forward_list<int> c{1, 2, 4};
+    if (a == c) return 5;
+    if (!(a != c)) return 6;
+
+    // <=> via comparison through operator< / >
+    if ((a <=> c) >= 0) return 7;
+    if ((c <=> a) <= 0) return 8;
+    if ((a <=> b) != 0) return 9;
+
+    // swap
+    std::forward_list<int> x{10, 20};
+    std::forward_list<int> y{1, 2, 3};
+    x.swap(y);
+    it = x.begin();
+    if (*it != 1) return 10;
+    it = y.begin();
+    if (*it != 10) return 11;
+
+    // resize grow
+    std::forward_list<int> g{1, 2};
+    g.resize(5, 7);
+    // 1, 2, 7, 7, 7
+    it = g.begin();
+    if (*it != 1) return 20;
+    ++it; if (*it != 2) return 21;
+    ++it; if (*it != 7) return 22;
+    ++it; if (*it != 7) return 23;
+    ++it; if (*it != 7) return 24;
+    ++it; if (it != g.end()) return 25;
+
+    // resize shrink
+    std::forward_list<int> h{1, 2, 3, 4, 5};
+    h.resize(2);
+    it = h.begin();
+    if (*it != 1) return 30;
+    ++it; if (*it != 2) return 31;
+    ++it; if (it != h.end()) return 32;
+
+    return 0;
+}

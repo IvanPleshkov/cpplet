@@ -1,0 +1,33 @@
+// `std::list` works with range-based for — the C++11 way to iterate.
+
+#include <list>
+
+int main() {
+    std::list<int> l{1, 2, 3, 4, 5};
+    int sum = 0;
+    for (int x : l) sum += x;
+    if (sum != 15) return 1;
+
+    // Empty range-for is a no-op
+    std::list<int> e;
+    int count = 0;
+    for (int x : e) { (void)x; ++count; }
+    if (count != 0) return 2;
+
+    // Range-for on single-element list
+    std::list<int> s{42};
+    int v = 0;
+    for (int x : s) v = x;
+    if (v != 42) return 3;
+
+    // Range-for with mutation via reference
+    std::list<int> m{1, 2, 3};
+    for (int& x : m) x = x * 10;
+    int seen[3] = {0, 0, 0};
+    int idx = 0;
+    std::list<int>::iterator it = m.begin();
+    while (it != m.end()) { seen[idx] = *it; ++it; ++idx; }
+    if (seen[0] != 10 || seen[1] != 20 || seen[2] != 30) return 4;
+
+    return 0;
+}

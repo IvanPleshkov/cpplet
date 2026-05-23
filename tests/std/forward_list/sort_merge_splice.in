@@ -1,0 +1,61 @@
+// `std::forward_list::sort` (merge sort), `merge`, `splice_after` —
+// the operations that make singly-linked lists distinctive.
+
+#include <forward_list>
+
+int main() {
+    // sort: typical
+    std::forward_list<int> l{5, 3, 8, 1, 9, 2, 7, 4, 6};
+    l.sort();
+    int expected[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    std::forward_list<int>::iterator it = l.begin();
+    for (int i = 0; i < 9; ++i) {
+        if (*it != expected[i]) return 1 + i;
+        ++it;
+    }
+
+    // sort: already sorted is no-op
+    std::forward_list<int> a{1, 2, 3, 4, 5};
+    a.sort();
+    it = a.begin();
+    for (int i = 1; i <= 5; ++i) {
+        if (*it != i) return 10 + i;
+        ++it;
+    }
+
+    // sort: empty / single
+    std::forward_list<int> e;
+    e.sort();
+    if (!e.empty()) return 20;
+    std::forward_list<int> s{42};
+    s.sort();
+    if (s.front() != 42) return 21;
+
+    // merge: two sorted lists
+    std::forward_list<int> p{1, 3, 5, 7};
+    std::forward_list<int> q{2, 4, 6, 8};
+    p.merge(q);
+    if (!q.empty()) return 30;
+    it = p.begin();
+    for (int i = 1; i <= 8; ++i) {
+        if (*it != i) return 30 + i;
+        ++it;
+    }
+
+    // splice_after — move all of y into x after position 1
+    std::forward_list<int> x{10, 20, 50};
+    std::forward_list<int> y{30, 40};
+    std::forward_list<int>::iterator pos = x.begin();
+    ++pos;  // at 20
+    x.splice_after(pos, y);
+    // x = 10, 20, 30, 40, 50; y empty
+    if (!y.empty()) return 50;
+    int xexp[5] = {10, 20, 30, 40, 50};
+    it = x.begin();
+    for (int i = 0; i < 5; ++i) {
+        if (*it != xexp[i]) return 51 + i;
+        ++it;
+    }
+
+    return 0;
+}

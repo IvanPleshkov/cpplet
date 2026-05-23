@@ -1,0 +1,67 @@
+// `std::forward_list` mid-list mutation via insert_after / erase_after
+// / before_begin — the singly-linked-list mutation interface.
+
+#include <forward_list>
+
+int main() {
+    std::forward_list<int> l{1, 2, 3, 4, 5};
+
+    // Find position before 3 (i.e. pointing AT 2)
+    std::forward_list<int>::iterator pos = l.begin();
+    ++pos;  // at 2
+
+    // insert_after — inserts after pos
+    l.insert_after(pos, 99);
+    // 1, 2, 99, 3, 4, 5
+    int expected[6] = {1, 2, 99, 3, 4, 5};
+    std::forward_list<int>::iterator it = l.begin();
+    for (int i = 0; i < 6; ++i) {
+        if (*it != expected[i]) return 1 + i;
+        ++it;
+    }
+
+    // erase_after — removes the 99
+    pos = l.begin();
+    ++pos;  // at 2
+    l.erase_after(pos);
+    // 1, 2, 3, 4, 5
+    int expected2[5] = {1, 2, 3, 4, 5};
+    it = l.begin();
+    for (int i = 0; i < 5; ++i) {
+        if (*it != expected2[i]) return 10 + i;
+        ++it;
+    }
+
+    // before_begin + insert_after — push at head
+    std::forward_list<int>::iterator bb = l.before_begin();
+    l.insert_after(bb, 0);
+    // 0, 1, 2, 3, 4, 5
+    if (l.front() != 0) return 20;
+
+    // before_begin + erase_after — pop head
+    bb = l.before_begin();
+    l.erase_after(bb);
+    if (l.front() != 1) return 21;
+
+    // insert_after with count — insert 3 copies of 7 after head (1)
+    std::forward_list<int>::iterator b = l.begin();
+    l.insert_after(b, 3, 7);
+    // 1, 7, 7, 7, 2, 3, 4, 5
+    it = l.begin();
+    if (*it != 1) return 30;
+    ++it; if (*it != 7) return 31;
+    ++it; if (*it != 7) return 32;
+    ++it; if (*it != 7) return 33;
+    ++it; if (*it != 2) return 34;
+
+    // emplace_after — picker has trouble with variadic template member
+    // dispatch in this context; users can use insert_after(pos, T(args)).
+    // Test the insert_after equivalent.
+    b = l.begin();
+    l.insert_after(b, 42);
+    std::forward_list<int>::iterator chk = l.begin();
+    ++chk;
+    if (*chk != 42) return 40;
+
+    return 0;
+}

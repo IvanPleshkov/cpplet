@@ -43,6 +43,8 @@ opened in this file should pick up where the archive left off
 | [CB-116](#cb-116--class-template-default-ctor-body-does-not-execute) | `C<int> c;` does NOT run the default ctor body for a class template; only the member-init-list evaluates. `C<int> c{};` (brace-init form) runs the body. Forces all setup into init-list — non-trivial work like `new T[N]; for-loop init` becomes impossible. Blocks `deque`-style lazy allocation in default ctor | high |
 | [CB-117](#cb-117--new-tn-in-member-init-list-does-not-allocate) | `C() : _map(new T[N]) {}` in class-template default ctor — the `new T[N]` expression in member-init-list does not actually allocate; `_map` ends up null. Independent of CB-116 (which is about body execution). Workaround: lazy allocation on first mutator call | high |
 | [CB-118](#cb-118--allocator_traitsallocate-from-deques-push_back-throws-int) | `allocator_traits<Allocator>::allocate(_alloc, CHUNK)` from inside `deque::push_back` body throws an int — the picker can't dispatch the trait call in this specific context. Standalone minimal repros work; vector uses the same shape and works. Specific to deque's structure. Blocks standard-conformant deque (raw `new T[N]` workaround used for default allocator only) | high |
+| [CB-119](#cb-119--deque-as-member-of-class-template-loses-class-type) | `std::deque<T>` as a member of another class template — calls like `c_.empty()` fault "member-call on non-class type." Same shape with `std::vector<T>` / `std::list<T>` member works fine; non-template wrapper with `deque<int>` member works. Specific to (class template) ⊕ (deque<T> with T dependent). Blocks `std::stack<T>` / `std::queue<T>` with default `deque<T>` Container backing | high |
+| [CB-120](#cb-120--dependent-default-template-arg-as-member-type-loses-class-type) | `template<class T, class C = vector<T>> class W { C c; ... };` then `W<int> w; w.method_calling_c_size();` faults "member-call on non-class type." The `c` field, declared via the default template arg whose body depends on the outer `T`, isn't recognized as class type at call sites. Non-dependent default (`= vector<int>`) works; explicit second arg works. Blocks `std::stack<T>` / `std::queue<T>` / any container adapter with spec-default `Container = deque<T>` (or vector<T>) | high |
 
 ---
 
@@ -811,3 +813,50 @@ Use raw `new T[N]` / `delete[]` for chunk allocation in deque. The
 default allocator's `allocate` is `new T[n]` anyway, so behavior
 matches byte-for-byte for the common case. Custom-allocator
 correctness must wait for CB-118 to land.
+
+---
+
+## CB-119 — `deque<T>` as member of class template loses class type
+
+**Severity: HIGH.** When `std::deque<T>` appears as a member of
+another class template (with `T` being the outer template's parameter
+or any dependent type), calls on that member fault "member-call on
+non-class type" — the picker can't propagate the member's deque type
+through the outer template instantiation. `vector<T>` / `list<T>` as
+members work fine, so it's deque-specific. Non-template wrapper with
+`deque<int>` member also works, so it's the template-template combo.
+
+```cpp
+#include <deque>
+
+template<class T>
+class Wrap {
+    std::deque<T> c_;
+public:
+    bool is_empty() const { return c_.empty(); }
+};
+
+int main() {
+    Wrap<int> w;
+    return w.is_empty() ? 0 : 1;   // ❌ "member-call on non-class type"
+}
+```
+
+Likely cause: deque's namespace-scope helpers (`__deque_chunk_ptr<T>`,
+`__deque_iterator<T, A>`) and its complex member layout
+(`ChunkPtr*` map + multiple size/offset fields) confuse the picker
+when one more layer of template indirection is added.
+
+### Std-side surface
+
+- `std::stack<T>` and `std::queue<T>` — both default-template-arg
+  to `Container = deque<T>` per the standard. Picker can't dispatch
+  `c.push_back()` etc. through the adapter.
+- Any user code wrapping deque inside another class template.
+
+### Workaround
+
+Stack / queue can be specialized with `vector<T>` or `list<T>`
+backing as a non-standard default until CB-119 lands. Specifically:
+`std::stack<T, vector<T>>` and `std::queue<T, list<T>>` both
+instantiate fine and pass tests.

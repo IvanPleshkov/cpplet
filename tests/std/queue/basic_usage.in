@@ -1,0 +1,44 @@
+// `std::queue<T>` — FIFO adapter. Spec defaults `Container = deque<T>`;
+// cpplet's impl backs with `list<T>` (O(1) push_back AND pop_front).
+
+#include <queue>
+
+int main() {
+    std::queue<int> q;
+    if (!q.empty()) return 1;
+    if (q.size() != 0) return 2;
+
+    // Push: 10 enters, then 20, then 30
+    q.push(10);
+    q.push(20);
+    q.push(30);
+    if (q.size() != 3) return 3;
+    if (q.empty()) return 4;
+    if (q.front() != 10) return 5;
+    if (q.back() != 30) return 6;
+
+    // FIFO: pop removes front (10), front becomes 20
+    q.pop();
+    if (q.front() != 20) return 7;
+    if (q.back() != 30) return 8;
+    if (q.size() != 2) return 9;
+
+    // emplace adds at back
+    q.emplace(40);
+    if (q.back() != 40) return 10;
+    if (q.size() != 3) return 11;
+
+    // Mutate via front/back
+    q.front() = 99;
+    if (q.front() != 99) return 12;
+    q.back() = 88;
+    if (q.back() != 88) return 13;
+
+    // Drain
+    q.pop();
+    q.pop();
+    q.pop();
+    if (!q.empty()) return 14;
+
+    return 0;
+}

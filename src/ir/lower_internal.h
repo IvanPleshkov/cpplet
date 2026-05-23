@@ -1203,6 +1203,15 @@ private:
     // an `int*` arg lowering as if it were a class type with
     // overloaded operators) is the symptom.
     std::unordered_set<const Node*> lower_type_cache_eligible_;
+    // Occurs-check guard for `lower_type`: every entry-on-the-stack
+    // (node, scope) pair is inserted before `lower_type_impl` runs
+    // and erased on unwind. Re-entry returns null early and breaks
+    // the cyclic NameRef↔QualifiedName chase that the
+    // `using value_type = typename iterator_traits<T>::value_type;`
+    // / `using reference = value_type&&;` shape (move_iterator,
+    // sub_match) produces when T is dependent.
+    std::unordered_set<LowerTypeCacheKey, LowerTypeCacheKeyHash>
+        lower_type_in_progress_;
     // Two-pass refactor: pre-computed per-call-site
     // overload-resolution result, keyed by AST Node*. Populated by
     // `bind_callsites_in_body` at the start of each `lower_bodies`

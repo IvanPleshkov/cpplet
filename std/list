@@ -372,6 +372,177 @@ public:
         }
         return removed;
     }
+
+    // https://en.cppreference.com/w/cpp/container/list/splice
+    //
+    // Transfer all elements from `other` into *this before `pos`.
+    // O(1) — just pointer relinking, no allocation. After splice,
+    // `other` is empty.
+    void splice(const_iterator pos, list& other) {
+        if (other._size == 0 || this == &other) return;
+        _ensure_sentinel();
+        Node* at = pos._node;
+        Node* o_first = other._sentinel->next;
+        Node* o_last = other._sentinel->prev;
+        // Unlink the chain from other.
+        other._sentinel->next = other._sentinel;
+        other._sentinel->prev = other._sentinel;
+        // Splice [o_first, o_last] before `at`.
+        o_first->prev = at->prev;
+        o_last->next = at;
+        at->prev->next = o_first;
+        at->prev = o_last;
+        _size += other._size;
+        other._size = 0;
+    }
+    void splice(const_iterator pos, list&& other) {
+        splice(pos, other);
+    }
+    // Transfer single element pointed to by `it` from `other` to before `pos`.
+    void splice(const_iterator pos, list& other, const_iterator it) {
+        if (this == &other && pos._node == it._node) return;
+        _ensure_sentinel();
+        Node* at = pos._node;
+        Node* n = it._node;
+        // Unlink from other.
+        n->prev->next = n->next;
+        n->next->prev = n->prev;
+        --other._size;
+        // Splice n before at.
+        n->prev = at->prev;
+        n->next = at;
+        at->prev->next = n;
+        at->prev = n;
+        ++_size;
+    }
+    void splice(const_iterator pos, list&& other, const_iterator it) {
+        splice(pos, other, it);
+    }
+
+    // https://en.cppreference.com/w/cpp/container/list/merge
+    //
+    // Merge `other` (assumed sorted) into *this (assumed sorted),
+    // O(n + m). After merge, `other` is empty. Stable.
+    void merge(list& other) {
+        if (this == &other) return;
+        if (other._size == 0) return;
+        _ensure_sentinel();
+        Node* a = _sentinel->next;
+        Node* b = other._sentinel->next;
+        // Build a fresh chain by picking smaller heads.
+        Node* new_head = nullptr;
+        Node* new_tail = nullptr;
+        while (a != _sentinel && b != other._sentinel) {
+            Node* pick;
+            if (b->val < a->val) {
+                pick = b;
+                b = b->next;
+            } else {
+                pick = a;
+                a = a->next;
+            }
+            if (!new_head) { new_head = pick; new_tail = pick; }
+            else { new_tail->next = pick; pick->prev = new_tail; new_tail = pick; }
+        }
+        // Drain leftover from a.
+        while (a != _sentinel) {
+            if (!new_head) { new_head = a; new_tail = a; }
+            else { new_tail->next = a; a->prev = new_tail; new_tail = a; }
+            a = a->next;
+        }
+        // Drain leftover from b.
+        while (b != other._sentinel) {
+            if (!new_head) { new_head = b; new_tail = b; }
+            else { new_tail->next = b; b->prev = new_tail; new_tail = b; }
+            b = b->next;
+        }
+        // Re-link sentinel-headed chain.
+        if (new_head) {
+            _sentinel->next = new_head;
+            new_head->prev = _sentinel;
+            _sentinel->prev = new_tail;
+            new_tail->next = _sentinel;
+        }
+        // Empty other.
+        other._sentinel->next = other._sentinel;
+        other._sentinel->prev = other._sentinel;
+        _size += other._size;
+        other._size = 0;
+    }
+    void merge(list&& other) { merge(other); }
+
+    // https://en.cppreference.com/w/cpp/container/list/sort
+    //
+    // Bottom-up-flavored merge sort on the doubly-linked nodes —
+    // O(n log n) comparisons, O(1) extra space (no new nodes
+    // allocated, only pointer relinking). Stable per the spec.
+    void sort() {
+        if (_size <= 1) return;
+        // Step 1: extract all real nodes into a NULL-terminated
+        // singly-linked chain via .next, leave sentinel empty.
+        Node* head = _sentinel->next;
+        _sentinel->prev->next = nullptr;
+        _sentinel->next = _sentinel;
+        _sentinel->prev = _sentinel;
+        // Step 2: recursive top-down merge sort on the chain.
+        head = _msort_chain(head);
+        // Step 3: re-link back into sentinel-headed doubly-linked.
+        Node* prev = _sentinel;
+        Node* cur = head;
+        while (cur) {
+            cur->prev = prev;
+            prev->next = cur;
+            prev = cur;
+            cur = cur->next;
+        }
+        prev->next = _sentinel;
+        _sentinel->prev = prev;
+    }
+
+private:
+    // Sort a NULL-terminated singly-linked chain (via .next only,
+    // prev unused during sort). Returns the new head.
+    Node* _msort_chain(Node* head) {
+        if (!head || !head->next) return head;
+        // Find middle via slow/fast pointers.
+        Node* slow = head;
+        Node* fast = head->next;
+        while (fast && fast->next) {
+            slow = slow->next;
+            fast = fast->next->next;
+        }
+        Node* second = slow->next;
+        slow->next = nullptr;
+        // Recurse on halves.
+        Node* left = _msort_chain(head);
+        Node* right = _msort_chain(second);
+        // Merge two sorted NULL-terminated chains.
+        return _merge_chains(left, right);
+    }
+    Node* _merge_chains(Node* a, Node* b) {
+        Node* head = nullptr;
+        Node* tail = nullptr;
+        while (a && b) {
+            Node* pick;
+            if (b->val < a->val) {
+                pick = b;
+                b = b->next;
+            } else {
+                pick = a;
+                a = a->next;
+            }
+            if (!head) { head = pick; tail = pick; }
+            else { tail->next = pick; tail = pick; }
+        }
+        Node* rest = a ? a : b;
+        while (rest) {
+            if (!head) { head = rest; tail = rest; }
+            else { tail->next = rest; tail = rest; }
+            rest = rest->next;
+        }
+        return head;
+    }
+public:
 };
 
 // https://en.cppreference.com/w/cpp/container/list/deduction_guides
@@ -383,9 +554,9 @@ list(from_range_t, R&&, Allocator = Allocator()) -> list<typename R::value_type,
 template<class T, class Allocator>
 bool operator==(const list<T, Allocator>& a, const list<T, Allocator>& b) {
     if (a.size() != b.size()) return false;
-    auto ait = a.begin();
-    auto bit = b.begin();
-    auto aend = a.end();
+    __list_iterator<T> ait = a.begin();
+    __list_iterator<T> bit = b.begin();
+    __list_iterator<T> aend = a.end();
     while (ait != aend) {
         if (!(*ait == *bit)) return false;
         ++ait;
@@ -394,11 +565,15 @@ bool operator==(const list<T, Allocator>& a, const list<T, Allocator>& b) {
     return true;
 }
 template<class T, class Allocator>
+bool operator!=(const list<T, Allocator>& a, const list<T, Allocator>& b) {
+    return !(a == b);
+}
+template<class T, class Allocator>
 auto operator<=>(const list<T, Allocator>& a, const list<T, Allocator>& b) {
-    auto ait = a.begin();
-    auto bit = b.begin();
-    auto aend = a.end();
-    auto bend = b.end();
+    __list_iterator<T> ait = a.begin();
+    __list_iterator<T> bit = b.begin();
+    __list_iterator<T> aend = a.end();
+    __list_iterator<T> bend = b.end();
     while (ait != aend && bit != bend) {
         if (*ait < *bit) return strong_ordering::less;
         if (*bit < *ait) return strong_ordering::greater;

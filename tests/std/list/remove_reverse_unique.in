@@ -1,0 +1,53 @@
+// `std::list::remove` / `reverse` / `unique` — node-removal ops
+// distinctive to list (they exist as members because they need
+// O(n) traversal but O(1) per-node unlink).
+
+#include <list>
+
+int main() {
+    // remove
+    std::list<int> r;
+    r.push_back(1);
+    r.push_back(2);
+    r.push_back(2);
+    r.push_back(3);
+    r.push_back(2);
+    r.push_back(4);
+    auto n = r.remove(2);
+    if (n != 3) return 1;
+    if (r.size() != 3) return 2;
+    if (r.front() != 1) return 3;
+    if (r.back() != 4) return 4;
+
+    // remove_if
+    std::list<int> e;
+    e.push_back(1); e.push_back(2); e.push_back(3); e.push_back(4); e.push_back(5);
+    auto k = e.remove_if([](int x) { return x % 2 == 0; });
+    if (k != 2) return 5;
+    if (e.size() != 3) return 6;
+
+    // reverse
+    std::list<int> rv;
+    rv.push_back(1); rv.push_back(2); rv.push_back(3); rv.push_back(4);
+    rv.reverse();
+    // 4, 3, 2, 1
+    if (rv.front() != 4) return 7;
+    if (rv.back() != 1) return 8;
+    std::list<int>::iterator it = rv.begin();
+    if (*it != 4) return 9;
+    ++it;
+    if (*it != 3) return 10;
+    ++it;
+    if (*it != 2) return 11;
+
+    // unique on consecutive duplicates
+    std::list<int> u;
+    u.push_back(1); u.push_back(1); u.push_back(2); u.push_back(2); u.push_back(2); u.push_back(3);
+    auto removed = u.unique();
+    if (removed != 3) return 12;  // 1 dup of 1, 2 dups of 2 = 3
+    if (u.size() != 3) return 13;
+    if (u.front() != 1) return 14;
+    if (u.back() != 3) return 15;
+
+    return 0;
+}

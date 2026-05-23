@@ -1,0 +1,40 @@
+// Mini demo: depth-first traversal of a binary tree's values using
+// std::stack. The classic interview answer to "iterate without
+// recursion." Showcases the stack adapter API in idiomatic form.
+
+#include <stack>
+#include <vector>
+
+int main() {
+    // Mock tree-as-flat-array: index 0 root, children at 2i+1 / 2i+2.
+    //         1
+    //        / \
+    //       2   3
+    //      / \   \
+    //     4   5   6
+    int tree[7] = {1, 2, 3, 4, 5, 0, 6};
+    int valid[7] = {1, 1, 1, 1, 1, 0, 1};  // index 5 is missing
+
+    std::stack<int> stk;
+    stk.push(0);  // root index
+
+    std::vector<int> visited;
+    while (!stk.empty()) {
+        int idx = stk.top();
+        stk.pop();
+        if (idx >= 7 || !valid[idx]) continue;
+        visited.push_back(tree[idx]);
+        // Push right then left so left is processed first
+        stk.push(2 * idx + 2);
+        stk.push(2 * idx + 1);
+    }
+
+    // DFS preorder: 1, 2, 4, 5, 3, 6
+    int expected[6] = {1, 2, 4, 5, 3, 6};
+    if (visited.size() != 6) return 1;
+    for (int i = 0; i < 6; ++i) {
+        if (visited[i] != expected[i]) return 2 + i;
+    }
+
+    return 0;
+}

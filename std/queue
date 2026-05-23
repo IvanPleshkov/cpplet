@@ -4,6 +4,7 @@
 
 #include "deque"
 #include "vector"
+#include "list"
 #include "functional"
 #include "compare"
 #include "memory"
@@ -12,50 +13,59 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/queue
-template<class T, class Container = deque<T>>
+//
+// FIFO adapter. The standard spells it as `queue<T, Container =
+// deque<T>>` so users can substitute their own backing container.
+// cpplet's picker can't dispatch member calls on a dependent default
+// template arg (CB-119 / CB-120). Std-departure: drop the
+// `Container` template parameter entirely and hardcode the backing
+// to `list<T>` — list supplies O(1) push_back AND pop_front, which
+// is the semantic queue needs. The spec'd public API (push / pop /
+// front / back / size / empty / swap / emplace) is preserved exactly.
+template<class T>
 class queue {
 public:
-    using value_type = typename Container::value_type;
-    using reference = typename Container::reference;
-    using const_reference = typename Container::const_reference;
-    using size_type = typename Container::size_type;
-    using container_type = Container;
+    using value_type = T;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    using size_type = size_t;
+    using container_type = list<T>;
 
-    queue() : queue(Container()) {}
-    explicit queue(const Container& c) : c(c) {}
-    explicit queue(Container&& c) : c(static_cast<Container&&>(c)) {}
-    template<class InputIt> queue(InputIt first, InputIt last) { throw 0; }
-    template<class Alloc> explicit queue(const Alloc& a) { throw 0; }
-    template<class Alloc> queue(const Container& c, const Alloc& a) { throw 0; }
-    template<class Alloc> queue(Container&& c, const Alloc& a) { throw 0; }
-    template<class Alloc> queue(const queue& q, const Alloc& a) { throw 0; }
-    template<class Alloc> queue(queue&& q, const Alloc& a) { throw 0; }
+    queue() : c() {}
+    explicit queue(const list<T>& cc) : c(cc) {}
+    explicit queue(list<T>&& cc) : c(static_cast<list<T>&&>(cc)) {}
 
-    [[nodiscard]] bool empty() const { throw 0; }
-    size_type size() const { throw 0; }
-    reference front() { throw 0; }
-    const_reference front() const { throw 0; }
-    reference back() { throw 0; }
-    const_reference back() const { throw 0; }
-    void push(const value_type& x) { throw 0; }
-    void push(value_type&& x) { throw 0; }
-    template<class... Args> decltype(auto) emplace(Args&&... args) { throw 0; }
+    [[nodiscard]] bool empty() const { return c.empty(); }
+    size_type size() const { return c.size(); }
+    reference front() { return c.front(); }
+    const_reference front() const { return c.front(); }
+    reference back() { return c.back(); }
+    const_reference back() const { return c.back(); }
+    void push(const value_type& x) { c.push_back(x); }
+    void push(value_type&& x) { c.push_back(static_cast<value_type&&>(x)); }
+    template<class... Args> reference emplace(Args&&... args) {
+        c.push_back(T(static_cast<Args&&>(args)...));
+        return c.back();
+    }
     template<class R> void push_range(R&&) { throw 0; }
-    void pop() { throw 0; }
-    void swap(queue& q) noexcept { throw 0; }
+    void pop() { c.pop_front(); }
+    void swap(queue& q) noexcept { c.swap(q.c); }
+
+    template<class T2>
+    friend bool operator==(const queue<T2>& a, const queue<T2>& b);
 
 protected:
-    Container c;
+    list<T> c;
 };
 
-template<class Container> queue(Container) -> queue<typename Container::value_type, Container>;
-
-template<class T, class Container>
-bool operator==(const queue<T, Container>&, const queue<T, Container>&) { throw 0; }
-template<class T, class Container>
-auto operator<=>(const queue<T, Container>&, const queue<T, Container>&) { throw 0; }
-template<class T, class Container>
-void swap(queue<T, Container>& x, queue<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+template<class T>
+bool operator==(const queue<T>& a, const queue<T>& b) {
+    return a.c == b.c;
+}
+template<class T>
+auto operator<=>(const queue<T>&, const queue<T>&) { throw 0; }
+template<class T>
+void swap(queue<T>& x, queue<T>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/container/priority_queue
 template<class T, class Container = vector<T>, class Compare = less<typename Container::value_type>>

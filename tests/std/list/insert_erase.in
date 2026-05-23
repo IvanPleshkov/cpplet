@@ -1,0 +1,61 @@
+// `std::list::insert` / `erase` — middle-of-sequence ops with
+// iterator stability (only erased iterators invalidate).
+
+#include <list>
+
+int main() {
+    std::list<int> l;
+    l.push_back(1);
+    l.push_back(2);
+    l.push_back(4);
+    l.push_back(5);
+
+    // Find pos before 4
+    std::list<int>::iterator pos = l.begin();
+    ++pos; ++pos;  // pos at 4
+
+    // insert 3 before 4
+    std::list<int>::iterator ins = l.insert(pos, 3);
+    if (*ins != 3) return 1;
+    if (l.size() != 5) return 2;
+
+    // Verify sequence: 1, 2, 3, 4, 5
+    int expected[5] = {1, 2, 3, 4, 5};
+    int idx = 0;
+    std::list<int>::iterator it = l.begin();
+    while (it != l.end()) {
+        if (*it != expected[idx]) return 3 + idx;
+        ++it;
+        ++idx;
+    }
+    if (idx != 5) return 8;
+
+    // erase middle element (3)
+    std::list<int>::iterator e = l.begin();
+    ++e; ++e;  // at 3
+    e = l.erase(e);
+    if (*e != 4) return 9;
+    if (l.size() != 4) return 10;
+
+    // sequence: 1, 2, 4, 5
+    int expected2[4] = {1, 2, 4, 5};
+    idx = 0;
+    it = l.begin();
+    while (it != l.end()) {
+        if (*it != expected2[idx]) return 11 + idx;
+        ++it;
+        ++idx;
+    }
+
+    // erase range — erase [2, 5)
+    std::list<int>::iterator first = l.begin();
+    ++first;  // at 2
+    std::list<int>::iterator last = l.end();
+    --last;  // at 5
+    l.erase(first, last);
+    // Remaining: 1, 5
+    if (l.size() != 2) return 15;
+    if (l.front() != 1 || l.back() != 5) return 16;
+
+    return 0;
+}

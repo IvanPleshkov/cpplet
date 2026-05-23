@@ -71,15 +71,15 @@ public:
     };
 
     // https://en.cppreference.com/w/cpp/container/forward_list/forward_list
-    constexpr forward_list() noexcept : head_(nullptr) {}
-    explicit forward_list(const Allocator&) noexcept : head_(nullptr) {}
-    explicit forward_list(size_type n, const Allocator& = Allocator()) : head_(nullptr) {
+    constexpr forward_list() noexcept : head_(nullptr), before_(nullptr) {}
+    explicit forward_list(const Allocator&) noexcept : head_(nullptr), before_(nullptr) {}
+    explicit forward_list(size_type n, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
         for (size_type i = 0; i < n; ++i) push_front(T());
     }
-    forward_list(size_type n, const T& v, const Allocator& = Allocator()) : head_(nullptr) {
+    forward_list(size_type n, const T& v, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
         for (size_type i = 0; i < n; ++i) push_front(v);
     }
-    template<class InputIt> forward_list(InputIt first, InputIt last, const Allocator& = Allocator()) : head_(nullptr) {
+    template<class InputIt> forward_list(InputIt first, InputIt last, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
         __node** tail = &head_;
         while (first != last) {
             __node* p = new __node;
@@ -90,7 +90,7 @@ public:
             ++first;
         }
     }
-    forward_list(const forward_list& other) : head_(nullptr) {
+    forward_list(const forward_list& other) : head_(nullptr), before_(nullptr) {
         __node** tail = &head_;
         for (const __node* p = other.head_; p; p = p->next) {
             __node* n = new __node;
@@ -100,8 +100,25 @@ public:
             tail = &n->next;
         }
     }
-    forward_list(forward_list&& other) noexcept : head_(other.head_) { other.head_ = nullptr; }
-    ~forward_list() { clear(); }
+    forward_list(forward_list&& other) noexcept : head_(other.head_), before_(nullptr) { other.head_ = nullptr; }
+    forward_list(initializer_list<T> il, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
+        // Build in order — walk il forward, append at tail to preserve
+        // insertion order. (push_front would reverse.)
+        __node** tail = &head_;
+        const T* src = il.begin();
+        size_type n = il.size();
+        for (size_type i = 0; i < n; ++i) {
+            __node* p = new __node;
+            p->value = src[i];
+            p->next = nullptr;
+            *tail = p;
+            tail = &p->next;
+        }
+    }
+    ~forward_list() {
+        clear();
+        if (before_) { delete before_; before_ = nullptr; }
+    }
 
     forward_list& operator=(const forward_list& other) {
         if (this == &other) return *this;
@@ -122,6 +139,47 @@ public:
         other.head_ = nullptr;
         return *this;
     }
+    forward_list& operator=(initializer_list<T> il) {
+        clear();
+        __node** tail = &head_;
+        const T* src = il.begin();
+        size_type n = il.size();
+        for (size_type i = 0; i < n; ++i) {
+            __node* p = new __node;
+            p->value = src[i];
+            p->next = nullptr;
+            *tail = p;
+            tail = &p->next;
+        }
+        return *this;
+    }
+    void assign(size_type n, const T& v) {
+        clear();
+        for (size_type i = 0; i < n; ++i) push_front(v);
+    }
+    void assign(initializer_list<T> il) { *this = il; }
+
+    // before_begin: returns an iterator positioned "before" the first
+    // element so that insert_after / erase_after can target the head.
+    // Lazy-allocate a "before" sentinel whose `next` aliases head_;
+    // we keep them in sync by overwriting before_->next on every
+    // mutation so begin() and before_begin()++ agree. The sentinel
+    // itself is never visible to the user via iteration.
+    iterator before_begin() noexcept {
+        if (!before_) {
+            before_ = new __node;
+        }
+        before_->next = head_;
+        return iterator(before_);
+    }
+    const_iterator before_begin() const noexcept {
+        if (!before_) {
+            const_cast<forward_list*>(this)->before_ = new __node;
+        }
+        const_cast<forward_list*>(this)->before_->next = head_;
+        return const_iterator(before_);
+    }
+    const_iterator cbefore_begin() const noexcept { return before_begin(); }
 
     iterator begin() noexcept { return iterator(head_); }
     const_iterator begin() const noexcept { return const_iterator(head_); }
@@ -238,19 +296,286 @@ public:
         return count;
     }
 
+    // insert_after / emplace_after / erase_after — the canonical
+    // forward_list mutation interface (linked through `next` only).
+    // When `pos` is the lazy-allocated `before_` sentinel, the
+    // affected slot IS head_ — update head_ explicitly so subsequent
+    // front() / begin() see the new head.
+    iterator insert_after(const_iterator pos, const T& v) {
+        __node* p = new __node;
+        p->value = v;
+        __node* at = const_cast<__node*>(pos.n);
+        if (at == before_) {
+            p->next = head_;
+            head_ = p;
+            before_->next = head_;
+        } else {
+            p->next = at->next;
+            at->next = p;
+        }
+        return iterator(p);
+    }
+    iterator insert_after(const_iterator pos, T&& v) {
+        __node* p = new __node;
+        p->value = static_cast<T&&>(v);
+        __node* at = const_cast<__node*>(pos.n);
+        if (at == before_) {
+            p->next = head_;
+            head_ = p;
+            before_->next = head_;
+        } else {
+            p->next = at->next;
+            at->next = p;
+        }
+        return iterator(p);
+    }
+    iterator insert_after(const_iterator pos, size_type n, const T& v) {
+        for (size_type i = 0; i < n; ++i) {
+            pos = insert_after(pos, v);
+        }
+        return iterator(const_cast<__node*>(pos.n));
+    }
+    iterator insert_after(const_iterator pos, initializer_list<T> il) {
+        const T* src = il.begin();
+        size_type n = il.size();
+        for (size_type i = 0; i < n; ++i) {
+            pos = insert_after(pos, src[i]);
+        }
+        return iterator(const_cast<__node*>(pos.n));
+    }
+    template<class... Args> iterator emplace_after(const_iterator pos, Args&&... args) {
+        return insert_after(pos, T(static_cast<Args&&>(args)...));
+    }
+    iterator erase_after(const_iterator pos) {
+        __node* at = const_cast<__node*>(pos.n);
+        if (at == before_) {
+            __node* dead = head_;
+            if (!dead) return end();
+            head_ = dead->next;
+            before_->next = head_;
+            delete dead;
+            return iterator(head_);
+        }
+        __node* dead = at->next;
+        if (!dead) return end();
+        at->next = dead->next;
+        delete dead;
+        return iterator(at->next);
+    }
+    iterator erase_after(const_iterator pos, const_iterator last) {
+        __node* at = const_cast<__node*>(pos.n);
+        __node* last_n = const_cast<__node*>(last.n);
+        if (at == before_) {
+            __node* cur = head_;
+            while (cur != last_n) {
+                __node* nx = cur->next;
+                delete cur;
+                cur = nx;
+            }
+            head_ = last_n;
+            before_->next = head_;
+            return iterator(last_n);
+        }
+        __node* cur = at->next;
+        while (cur != last_n) {
+            __node* nx = cur->next;
+            delete cur;
+            cur = nx;
+        }
+        at->next = last_n;
+        return iterator(last_n);
+    }
+
+    // size-related: forward_list intentionally has NO `size()` per
+    // the spec (memory-saving), but it DOES have `max_size` and a
+    // resize family.
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(__node); }
+    void resize(size_type n) { resize(n, T()); }
+    void resize(size_type n, const T& v) {
+        size_type cur = 0;
+        __node* p = head_;
+        __node* prev = nullptr;
+        while (p && cur < n) {
+            prev = p;
+            p = p->next;
+            ++cur;
+        }
+        if (cur == n) {
+            // Truncate from here.
+            while (p) {
+                __node* nx = p->next;
+                delete p;
+                p = nx;
+            }
+            if (prev) prev->next = nullptr;
+            else head_ = nullptr;
+        } else {
+            // Extend.
+            while (cur < n) {
+                __node* nn = new __node;
+                nn->value = v;
+                nn->next = nullptr;
+                if (prev) prev->next = nn;
+                else head_ = nn;
+                prev = nn;
+                ++cur;
+            }
+        }
+    }
+
+    // splice_after: move elements from `other` after `pos`.
+    // O(1) for the full-list form (just relink head pointers).
+    void splice_after(const_iterator pos, forward_list& other) {
+        if (this == &other || other.empty()) return;
+        __node* at = const_cast<__node*>(pos.n);
+        // Find tail of other.
+        __node* tail = other.head_;
+        while (tail->next) tail = tail->next;
+        // Splice in.
+        tail->next = at->next;
+        at->next = other.head_;
+        other.head_ = nullptr;
+    }
+    void splice_after(const_iterator pos, forward_list&& other) {
+        splice_after(pos, other);
+    }
+    // Move single element pos_in_other.next out of other and after pos.
+    void splice_after(const_iterator pos, forward_list& other, const_iterator before_it) {
+        __node* at = const_cast<__node*>(pos.n);
+        __node* bef = const_cast<__node*>(before_it.n);
+        __node* moved = bef->next;
+        if (!moved) return;
+        bef->next = moved->next;
+        moved->next = at->next;
+        at->next = moved;
+    }
+    void splice_after(const_iterator pos, forward_list&& other, const_iterator before_it) {
+        splice_after(pos, other, before_it);
+    }
+
+    // merge: assumes both sorted, splices `other`'s nodes into *this
+    // maintaining sort. O(n + m). After merge, `other` is empty.
+    void merge(forward_list& other) {
+        if (this == &other || other.empty()) return;
+        __node* a = head_;
+        __node* b = other.head_;
+        __node* new_head = nullptr;
+        __node* new_tail = nullptr;
+        while (a && b) {
+            __node* pick;
+            if (b->value < a->value) {
+                pick = b;
+                b = b->next;
+            } else {
+                pick = a;
+                a = a->next;
+            }
+            if (!new_head) { new_head = pick; new_tail = pick; }
+            else { new_tail->next = pick; new_tail = pick; }
+        }
+        __node* rest = a ? a : b;
+        while (rest) {
+            if (!new_head) { new_head = rest; new_tail = rest; }
+            else { new_tail->next = rest; new_tail = rest; }
+            rest = rest->next;
+        }
+        if (new_tail) new_tail->next = nullptr;
+        head_ = new_head;
+        other.head_ = nullptr;
+    }
+    void merge(forward_list&& other) { merge(other); }
+
+    // sort: merge sort, O(n log n).
+    void sort() {
+        head_ = _msort(head_);
+    }
+
 private:
+    __node* _msort(__node* h) {
+        if (!h || !h->next) return h;
+        // Split via slow/fast pointer.
+        __node* slow = h;
+        __node* fast = h->next;
+        while (fast && fast->next) {
+            slow = slow->next;
+            fast = fast->next->next;
+        }
+        __node* second = slow->next;
+        slow->next = nullptr;
+        __node* left = _msort(h);
+        __node* right = _msort(second);
+        return _merge_chains(left, right);
+    }
+    __node* _merge_chains(__node* a, __node* b) {
+        __node* new_head = nullptr;
+        __node* new_tail = nullptr;
+        while (a && b) {
+            __node* pick;
+            if (b->value < a->value) {
+                pick = b;
+                b = b->next;
+            } else {
+                pick = a;
+                a = a->next;
+            }
+            if (!new_head) { new_head = pick; new_tail = pick; }
+            else { new_tail->next = pick; new_tail = pick; }
+        }
+        __node* rest = a ? a : b;
+        while (rest) {
+            if (!new_head) { new_head = rest; new_tail = rest; }
+            else { new_tail->next = rest; new_tail = rest; }
+            rest = rest->next;
+        }
+        if (new_tail) new_tail->next = nullptr;
+        return new_head;
+    }
+
     __node* head_;
+    __node* before_;  // lazy-allocated "before-head" sentinel
 };
 
 template<class T, class Allocator>
 bool operator==(const forward_list<T, Allocator>& a, const forward_list<T, Allocator>& b) {
-    auto ai = a.begin(), ae = a.end();
-    auto bi = b.begin(), be = b.end();
+    typename forward_list<T, Allocator>::const_iterator ai = a.begin();
+    typename forward_list<T, Allocator>::const_iterator ae = a.end();
+    typename forward_list<T, Allocator>::const_iterator bi = b.begin();
+    typename forward_list<T, Allocator>::const_iterator be = b.end();
     while (ai != ae && bi != be) {
         if (!(*ai == *bi)) return false;
         ++ai; ++bi;
     }
     return ai == ae && bi == be;
+}
+template<class T, class Allocator>
+bool operator!=(const forward_list<T, Allocator>& a, const forward_list<T, Allocator>& b) {
+    return !(a == b);
+}
+template<class T, class Allocator>
+auto operator<=>(const forward_list<T, Allocator>& a, const forward_list<T, Allocator>& b) {
+    typename forward_list<T, Allocator>::const_iterator ai = a.begin();
+    typename forward_list<T, Allocator>::const_iterator ae = a.end();
+    typename forward_list<T, Allocator>::const_iterator bi = b.begin();
+    typename forward_list<T, Allocator>::const_iterator be = b.end();
+    while (ai != ae && bi != be) {
+        if (*ai < *bi) return strong_ordering::less;
+        if (*bi < *ai) return strong_ordering::greater;
+        ++ai; ++bi;
+    }
+    if (ai != ae) return strong_ordering::greater;
+    if (bi != be) return strong_ordering::less;
+    return strong_ordering::equal;
+}
+template<class T, class Allocator>
+void swap(forward_list<T, Allocator>& x, forward_list<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+
+template<class T, class Allocator, class U>
+typename forward_list<T, Allocator>::size_type erase(forward_list<T, Allocator>& c, const U& value) {
+    return c.remove(value);
+}
+template<class T, class Allocator, class Predicate>
+typename forward_list<T, Allocator>::size_type erase_if(forward_list<T, Allocator>& c, Predicate pred) {
+    return c.remove_if(pred);
 }
 
 namespace pmr { template<class T> using forward_list = std::forward_list<T, polymorphic_allocator<T>>; }
