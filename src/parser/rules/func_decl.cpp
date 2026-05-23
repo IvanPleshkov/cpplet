@@ -49,6 +49,14 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         after_pg = advance(after_pg);
         if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
+    // Ref-qualifier `&` / `&&` between cv-qualifier and exception-
+    // spec; same shape as func_def. CB-108.
+    if (is_punct(p.children[after_pg].get(), PunctuatorId::Amp)
+        || is_punct(p.children[after_pg].get(),
+                     PunctuatorId::LogicalAnd)) {
+        after_pg = advance(after_pg);
+        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    }
     bool spec_noexcept = false;
     after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
     if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;

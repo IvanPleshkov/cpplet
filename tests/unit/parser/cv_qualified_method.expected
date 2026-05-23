@@ -17,38 +17,30 @@
       (TokenKw const)
       (TokenKw volatile)
       (TokenPunct ;)
-      (BuiltinType int)
-      (NameRef by_ref)
-      (ParenGroup)
-      (TokenPunct &)
-      (TokenPunct ;)
-      (BuiltinType int)
-      (NameRef by_rref)
-      (ParenGroup)
-      (TokenPunct &&)
-      (TokenPunct ;)
-      (BuiltinType int)
-      (NameRef by_const_ref)
-      (ParenGroup)
-      (TokenKw const)
-      (TokenPunct &)
-      (TokenPunct ;)
-      (BuiltinType int)
-      (NameRef by_const_rref)
-      (ParenGroup)
-      (TokenKw const)
-      (TokenPunct &&)
-      (TokenPunct ;)
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef by_ref)
+        (ParamList))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef by_rref)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef by_const_ref)
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef by_const_rref)
+        (ParamList))
       (FuncDecl const
         (BuiltinType int)
         (NameRef safe)
         (ParamList))
-      (BuiltinType int)
-      (NameRef safe_rref)
-      (ParenGroup)
-      (TokenPunct &&)
-      (TokenKw noexcept)
-      (TokenPunct ;)
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef safe_rref)
+        (ParamList))
       (FuncDecl const
         (BuiltinType int)
         (NameRef virtual_method)
@@ -76,25 +68,25 @@
           (Block
             (ReturnStmt
               (NameRef value))))
-        (ReferenceType
-          (NameRef T))
-        (NameRef mut_get)
-        (ParenGroup)
-        (TokenPunct &)
-        (Block
-          (ReturnStmt
-            (NameRef value)))
-        (ReferenceType
-          (NameRef T))
-        (NameRef move_get)
-        (ParenGroup)
-        (TokenPunct &&)
-        (Block
-          (ReturnStmt
-            (NamedCast static_cast
-              (ReferenceType
-                (NameRef T))
+        (FuncDef
+          (ReferenceType
+            (NameRef T))
+          (NameRef mut_get)
+          (ParamList)
+          (Block
+            (ReturnStmt
               (NameRef value))))
+        (FuncDef
+          (ReferenceType
+            (NameRef T))
+          (NameRef move_get)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NamedCast static_cast
+                (ReferenceType
+                  (NameRef T))
+                (NameRef value)))))
         (VarDecl
           (NameRef T)
           (NameRef value))))))

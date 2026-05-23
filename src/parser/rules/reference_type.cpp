@@ -43,7 +43,9 @@ public:
         // expects an immediate `...` after the type. Fold the
         // `[Type, &&]` prefix into a ReferenceType here so the
         // remaining `[..., Name]` matches the existing
-        // `Type ... Name` pack-param shape.
+        // `Type ... Name` pack-param shape. Also accept the UNNAMED
+        // pack form `[Type, &&, ...]` (no Name) — the canonical
+        // ranges-CPO `operator()(A&&...)` shape. CB-104.
         if (name && is_punct(name, PunctuatorId::Ellipsis)
             && p.kind == NodeKind::ParenGroup) {
             const Node* after_ellipsis = peek(p, i, 3);

@@ -45,6 +45,9 @@ opened in this file should pick up where the archive left off
 | [CB-118](#cb-118--allocator_traitsallocate-from-deques-push_back-throws-int) | `allocator_traits<Allocator>::allocate(_alloc, CHUNK)` from inside `deque::push_back` body throws an int — the picker can't dispatch the trait call in this specific context. Standalone minimal repros work; vector uses the same shape and works. Specific to deque's structure. Blocks standard-conformant deque (raw `new T[N]` workaround used for default allocator only) | high |
 | [CB-119](#cb-119--deque-as-member-of-class-template-loses-class-type) | `std::deque<T>` as a member of another class template — calls like `c_.empty()` fault "member-call on non-class type." Same shape with `std::vector<T>` / `std::list<T>` member works fine; non-template wrapper with `deque<int>` member works. Specific to (class template) ⊕ (deque<T> with T dependent). Blocks `std::stack<T>` / `std::queue<T>` with default `deque<T>` Container backing | high |
 | [CB-120](#cb-120--dependent-default-template-arg-as-member-type-loses-class-type) | `template<class T, class C = vector<T>> class W { C c; ... };` then `W<int> w; w.method_calling_c_size();` faults "member-call on non-class type." The `c` field, declared via the default template arg whose body depends on the outer `T`, isn't recognized as class type at call sites. Non-dependent default (`= vector<int>`) works; explicit second arg works. Blocks `std::stack<T>` / `std::queue<T>` / any container adapter with spec-default `Container = deque<T>` (or vector<T>) | high |
+| [CB-121](#cb-121--pairconst-t1-const-t2-with-prvalue-temp-argument-faults-uninitialised-reference) | `std::pair<A, B>(A{...}, true)` — the const-ref `x` in `pair(const T1& x, const T2& y) : first(x)...` is treated as unbound at runtime when the actual arg is a prvalue temp. Plain lvalue arg works. Blocks the canonical `return pair<iterator, bool>(iterator(...), true)` shape used by every associative container's `insert` | high |
+| [CB-122](#cb-122--non-zero-member-init-list-values-lost-under-positional-default-init) | `X x;` (positional default-init) for a class with `X() : a(7), b(1.5f) {}` member-init-list — `a` reads as 0, `b` as 0. `X x{};` (brace-init) does run the init-list. Broader than CB-116: also affects non-template classes and float/non-zero members. Blocks any container that needs non-zero defaults (e.g. `_max_load = 1.0f` in unordered_set/unordered_map) | high |
+| [CB-123](#cb-123--user-defined-operator---operator-on-templated-wrapper-class-doesnt-dispatch) | `it->member` on a template-class iterator with `operator->` faults "member-access on non-class type"; `a == b` falls back to bitwise compare (so `it != end` returns false). Free namespace-scope `operator==` for the template works. Blocks any iterator design with a struct wrapper around a pointer — must lift ops to free fns or make the iterator be a raw pointer | high |
 
 ---
 
@@ -860,3 +863,194 @@ Stack / queue can be specialized with `vector<T>` or `list<T>`
 backing as a non-standard default until CB-119 lands. Specifically:
 `std::stack<T, vector<T>>` and `std::queue<T, list<T>>` both
 instantiate fine and pass tests.
+
+---
+
+## CB-120 — Dependent default template arg as member type loses class type
+
+**Severity: HIGH.** When a class template has a second parameter
+with a default that depends on the first (`template<class T, class C
+= vector<T>> class W { C c; ... }`), member calls on the `C c` field
+fault `member-call on non-class type`. The picker doesn't realize the
+default-substituted `c` field is actually a class type once
+instantiation pins `T`. Non-dependent default (`= vector<int>`) works
+fine; supplying the second arg explicitly also works.
+
+```cpp
+#include <vector>
+
+template<class T, class C = std::vector<T>>
+class W {
+    C c;
+public:
+    size_t s() const { return c.size(); }  // ❌ "non-class type"
+};
+
+int main() {
+    W<int> w;
+    return (int)w.s();
+}
+```
+
+### Std-side surface
+
+- `std::stack<T>` / `std::queue<T>` (their `Container = deque<T>`
+  default is doubly cursed: CB-119 for the deque part, CB-120 for
+  the dependent-default part).
+- `std::unordered_set<K, H, P, Alloc = allocator<K>>` —
+  4-template-param shape with `Alloc` default depending on `K`.
+  Repro at instantiation time even though `Alloc` is never used.
+- `std::unordered_map<K, T, H, P, Alloc = allocator<pair<K,T>>>` —
+  same.
+
+### Workaround
+
+Drop the dependent-default template parameter entirely (specialise
+your `using allocator_type = allocator<Key>` directly), or hardcode
+a non-dependent default. The std-side adopted both:
+unordered_set/unordered_map drop the `Allocator` template param;
+stack/queue hardcode `vector<T>`/`list<T>` backings.
+
+---
+
+## CB-121 — `pair(const T1&, const T2&)` with prvalue temp argument faults uninitialised reference
+
+**Severity: HIGH.** Constructing a `std::pair<A, B>` from a prvalue
+in the first slot — typical pattern when returning `pair<iterator,
+bool>` from `insert` — faults
+`use of uninitialised reference 'x'` inside the pair ctor body.
+Pair's ctor is `pair(const T1& x, const T2& y) : first(x), second(y)
+{}`; the `first(x)` member-init reads through the const-ref `x` that
+should bind to the temporary, but the reference is treated as
+unbound at runtime. Plain pre-built lvalues passed in work fine.
+
+```cpp
+#include <utility>
+
+struct Iter { int a; int b; int c; };
+
+int main() {
+    std::pair<Iter, bool> p = std::pair<Iter, bool>(Iter{1, 2, 3}, true);
+    return p.first.a;  // ❌ "uninitialised reference 'x' (at <utility>:134:54)"
+}
+```
+
+### Std-side surface
+
+- `unordered_set::insert` returning `pair<iterator, bool>(iterator(...), true)`.
+  Killed every insert call. Same pattern is the canonical insert
+  shape for all associative containers.
+
+### Workaround
+
+Build the pair field-by-field via default construction + assignment:
+
+```cpp
+pair<iterator, bool> r;
+r.first = iterator(this, bi, nn);
+r.second = true;
+return r;
+```
+
+Adopted in unordered_set / unordered_map `insert` / `emplace` /
+`insert_or_assign` paths.
+
+---
+
+## CB-122 — Non-zero member-init-list values lost under positional default-init
+
+**Severity: HIGH.** Member-init-list values other than zero / null
+silently fail to take effect when an object is created via positional
+default-init (`C c;` or `C<T> c;`). The members end up zero-filled
+instead. Brace-init (`C c{};`) makes the init-list actually run.
+This is broader than CB-116 (which documented body-not-running for
+class-template default ctors); CB-122 also covers init-list values
+in both non-template and template classes.
+
+```cpp
+class X {
+public:
+    int a;
+    float b;
+    size_t c;
+    X() : a(7), b(1.5f), c(99) {}
+};
+
+int main() {
+    X x;           // ❌ a=0, b=0, c=garbage
+    X y{};         // ✅ a=7, b=1.5, c=99
+    return 0;
+}
+```
+
+### Std-side surface
+
+- `std::unordered_set` / `std::unordered_map` storing
+  `float _max_load = 1.0f`. With CB-122 active, `_max_load` reads
+  as 0, so the load-factor check `_size > _max_load * _bcap` becomes
+  `_size > 0` — every insert triggers a rehash. Replaced with an
+  integer `size_t _max_load_pct` that defaults-to-100 lazily in
+  `_ensure()`.
+- Any future container that needs non-zero defaults (e.g. a tunable
+  growth factor, initial capacity).
+
+### Workaround
+
+Encode defaults so that zero-bytes mean "use the documented default,"
+and lazy-initialise on first mutator. Or require the user to write
+brace-init at construction sites (non-ergonomic).
+
+---
+
+## CB-123 — User-defined `operator->` / `operator==` on templated wrapper class doesn't dispatch
+
+**Severity: HIGH.** A class template with a user-defined `operator->`
+or `operator==` member (or namespace-scope free op for the template)
+doesn't get its operator called when source writes `it->member` or
+`a == b`. The picker treats `it->m` as if `it` were a raw pointer
+and emits "member-access on non-class type" because the wrapper is
+not a pointer. Comparison fallback silently uses bitwise compare,
+so `it == end` returns true even when the iterators clearly differ.
+
+```cpp
+template<class T>
+struct Iter {
+    int* p;
+    int* operator->() const { return p; }
+    bool operator==(const Iter& o) const { return p == o.p; }
+};
+
+int main() {
+    int x = 42;
+    Iter<int> it;
+    it.p = &x;
+    int v = it->p;  // ❌ "member-access on non-class type"
+    Iter<int> a, b;
+    a.p = &x; b.p = nullptr;
+    return (a == b) ? 0 : 1;  // ❌ returns 0 (wrong: bitwise compare wins)
+}
+```
+
+Non-template wrappers have the same op-> dispatch issue. Free
+namespace-scope `operator==` for the template DOES work (see
+`std::list` which uses this pattern); the failing case is the
+class-internal definition for class templates.
+
+### Std-side surface
+
+- `std::unordered_map::iterator` originally a nested class with
+  `operator->()` returning `__umap_node*`. `it->key` faulted.
+  Workaround: redesign so iterator is the raw `__umap_node*`
+  itself (thread a global doubly-linked chain through nodes for
+  `_tnext`-based advancement; std-departure on `it->first`/`->second`
+  becomes `it->key`/`->value`).
+- `std::unordered_set::iterator` originally nested. operator==
+  fell back to bitwise compare; `it != end` returned false even
+  when iterator clearly pointed at a live node. Workaround: lift
+  iterator + `operator==/!=` to top-level scope.
+
+### Workaround
+
+Lift the operator(s) to free namespace-scope functions, or redesign
+so the iterator is a raw pointer that the language's built-in
+`->` / `==` handle directly.

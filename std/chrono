@@ -36,7 +36,7 @@ struct duration_values {
 // (`hours{1} + seconds{30}`) requires a `common_type<duration, duration>`
 // specialisation that computes `ratio<gcd(num1, num2), lcm(den1, den2)>`;
 // pending — see plan/std/chrono.md if added.
-template<class Rep, class Period>
+template<class Rep, class Period = ratio<1>>
 class duration {
     Rep rep_;
 public:

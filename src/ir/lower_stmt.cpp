@@ -881,6 +881,31 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         return block;
     }
 
+    // Default-init for class-typed variables with no initializer:
+    // `C c;`. The standard ([dcl.init]/7.1) requires calling C's
+    // default constructor; without this `C<int> c;` silently
+    // skipped the ctor body — only `C<int> c{};` worked. Mirror
+    // the empty-brace path: synthesise an empty InitList and let
+    // `build_class_ctor_call_block` find the no-arg ctor. Falls
+    // through to the bare VarDecl emit when no ctor matches
+    // (aggregate / trivially-default-constructible types stay on
+    // the zero-fill path). CB-116.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() == 2) {
+        Node empty_init;
+        empty_init.kind = NodeKind::InitList;
+        empty_init.start_loc = n.start_loc;
+        empty_init.end_loc = n.end_loc;
+        if (auto block = build_class_ctor_call_block(
+                n, v_ptr, empty_init)) {
+            if (!block_locals_.empty()) {
+                block_locals_.back().push_back(v_ptr);
+            }
+            return block;
+        }
+    }
     auto out = make_node(IrKind::VarDecl, n);
     out->var_ref = v_ptr;
     if (n.children.size() >= 3 && n.children[2]) {
@@ -1192,15 +1217,36 @@ int Lowerer::ctor_param_score(const Function& ctor,
     // and `const T& v ; s = v` both copy the int value — so picking
     // the `&&` form deterministically lands a working ctor. CB-88.
     if (pt->kind == at->kind) {
-        if (pv.ast_back
-            && !pv.ast_back->children.empty()
-            && pv.ast_back->children[0]
-            && pv.ast_back->children[0]->kind
-                 == NodeKind::ReferenceType
-            && pv.ast_back->children[0]->punct_id
-                 == PunctuatorId::LogicalAnd) {
-            return 61;
+        auto is_rvalue_ref_param = [&] {
+            return pv.ast_back
+                && !pv.ast_back->children.empty()
+                && pv.ast_back->children[0]
+                && pv.ast_back->children[0]->kind
+                        == NodeKind::ReferenceType
+                && pv.ast_back->children[0]->punct_id
+                        == PunctuatorId::LogicalAnd;
+        };
+        // Tie-break by exact integer/float-width match — for a
+        // partial-spec ctor pair `V(const T0&)` / `V(const T1&)`
+        // with `T0=int, T1=long`, an `int` arg must prefer the T0
+        // overload (exact width) over the T1 one (would require a
+        // widening conversion). Without this both score 60 and
+        // `pick_constructor` bails as ambiguous, leaving the
+        // var-decl on the bare-init fallback. CB-115.
+        const bool exact_width =
+            (pt->kind == TypeKind::Int
+             && pt->int_.bits == at->int_.bits
+             && pt->int_.sgn == at->int_.sgn)
+            || (pt->kind == TypeKind::Float
+                && pt->float_.bits == at->float_.bits);
+        if (exact_width) {
+            // Within the exact-width band the existing CB-88
+            // tiebreak still applies: prefer the `&&` form when a
+            // dual-ctor primitive shape `H(const T&) + H(T&&)`
+            // lands here with both same-width matches.
+            return is_rvalue_ref_param() ? 66 : 65;
         }
+        if (is_rvalue_ref_param()) return 61;
         return 60;
     }
     return 30;

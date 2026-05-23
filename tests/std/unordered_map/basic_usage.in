@@ -1,0 +1,105 @@
+// `std::unordered_map<K, V>` — hash table with separate chaining.
+// Iteration order is insertion order (cpplet impl uses a global
+// doubly-linked chain through the nodes).
+//
+// std-departures (vs spec):
+//   - `iterator` is `__umap_node<K,V>*` (raw pointer to node):
+//     `it->key` / `it->value` (NOT `it->first` / `it->second`)
+//     and advance is `it = it->tnext` (NOT `++it`); end is
+//     `nullptr` (NOT `m.end()` compared via op==/!=).
+//   - `emplace(K, V)` rather than `insert(K, V)` for 2-arg direct
+//     construction (picker disambiguation: see CB-105).
+
+#include <unordered_map>
+
+int main() {
+    std::unordered_map<int, int> m;
+    if (!m.empty()) return 1;
+    if (m.size() != 0) return 2;
+
+    // emplace
+    m.emplace(1, 10);
+    m.emplace(2, 20);
+    m.emplace(3, 30);
+    std::pair<std::unordered_map<int, int>::iterator, bool> p = m.emplace(2, 99);
+    if (p.second != false) return 3;  // duplicate key => no insert
+    if (m.size() != 3) return 4;
+
+    // operator[]: read
+    if (m[1] != 10) return 5;
+    if (m[2] != 20) return 6;
+    if (m[3] != 30) return 7;
+
+    // operator[]: write existing
+    m[1] = 100;
+    if (m[1] != 100) return 8;
+    if (m.size() != 3) return 9;
+
+    // operator[]: insert default
+    int z = m[99];
+    if (z != 0) return 10;
+    if (m.size() != 4) return 11;
+
+    // at / contains
+    if (m.at(2) != 20) return 12;
+    if (!m.contains(3)) return 13;
+    if (m.contains(1000)) return 14;
+
+    // count
+    if (m.count(1) != 1) return 15;
+    if (m.count(1000) != 0) return 16;
+
+    // find
+    if (m.find(2) == nullptr) return 17;
+    if (m.find(1000) != nullptr) return 18;
+
+    // erase
+    if (m.erase(99) != 1) return 19;
+    if (m.size() != 3) return 20;
+    if (m.contains(99)) return 21;
+
+    // erase missing
+    if (m.erase(1000) != 0) return 22;
+
+    // insert via pair
+    std::pair<int, int> kv;
+    kv.first = 7;
+    kv.second = 70;
+    m.insert(kv);
+    if (m.at(7) != 70) return 23;
+    if (m.size() != 4) return 24;
+
+    // insert_or_assign — overwrites existing
+    m.insert_or_assign(7, 700);
+    if (m.at(7) != 700) return 25;
+    if (m.size() != 4) return 26;
+
+    // insert_or_assign — inserts new
+    m.insert_or_assign(8, 80);
+    if (m.at(8) != 80) return 27;
+    if (m.size() != 5) return 28;
+
+    // iteration: each present key seen exactly once
+    int key_sum = 0;
+    int val_sum = 0;
+    int n = 0;
+    std::unordered_map<int, int>::iterator it = m.begin();
+    while (it != nullptr) {
+        key_sum += it->key;
+        val_sum += it->value;
+        ++n;
+        it = it->tnext;
+    }
+    if (n != 5) return 29;
+    // keys present: 1, 2, 3, 7, 8 -> sum = 21
+    if (key_sum != 21) return 30;
+    // values: 100 + 20 + 30 + 700 + 80 = 930
+    if (val_sum != 930) return 31;
+
+    // clear
+    m.clear();
+    if (!m.empty()) return 32;
+    if (m.size() != 0) return 33;
+
+    return 0;
+}

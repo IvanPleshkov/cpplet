@@ -137,7 +137,30 @@ void collect_templates(const Node& n,
                 nm = wrapped.children[0]->text;
             }
         }
-        if (!nm.empty() && out.find(nm) == out.end()) out[nm] = &n;
+        // Prefer body-bearing class templates over forward declarations.
+        // `template<class T, class A> class deque;` (forward decl)
+        // shouldn't beat `template<class T, class A = allocator<T>>
+        // class deque { ... };` (the definition) — the forward decl
+        // has no ClassBody, so `materialize_one` would deep-copy an
+        // empty class and downstream member-call lookups on
+        // `deque<T>` would all miss. CB-119.
+        if (!nm.empty()) {
+            auto class_has_body = [](const Node* w) {
+                if (!w || w->kind != NodeKind::ClassDecl) return false;
+                for (const auto& c : w->children) {
+                    if (c && c->kind == NodeKind::ClassBody) return true;
+                }
+                return false;
+            };
+            auto existing = out.find(nm);
+            if (existing == out.end()) {
+                out[nm] = &n;
+            } else if (class_has_body(wrapped_p)
+                       && !class_has_body(
+                              template_wrapped_decl(*existing->second))) {
+                out[nm] = &n;
+            }
+        }
     }
     for (const auto& c : n.children) collect_templates(*c, out);
 }

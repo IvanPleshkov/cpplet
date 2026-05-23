@@ -1298,9 +1298,6 @@ bool Lowerer::canonicalize_template_id_with_defaults(const Node& tid,
             if (!spell_arg(*args.children[i], out)) return false;
         } else {
             // Missing trailing arg — pull from the param's default.
-            // TemplateTypeParam layout: (NameRef, [default-type]?).
-            // TemplateNonTypeParam layout: (Type, NameRef,
-            // [default-expr]?).
             const Node* default_node = nullptr;
             if (p.kind == NodeKind::TemplateTypeParam
                 && p.children.size() >= 2) {

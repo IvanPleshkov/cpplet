@@ -1005,6 +1005,21 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             cls, args_holder, var_decl_ast);
     }
     if (!ctor) return nullptr;
+    // Defaulted ctor (`C() = default;`) has no executable body —
+    // calling it would later trip "function has no body" in the
+    // interp. Tree-interp's plain default-init path (zero-fill via
+    // `default_value`) is the correct lowering for any defaulted
+    // ctor anyway: bare-bones member-init / zero-fill happens at
+    // VarDecl emission time. Skip the ctor-call path and let the
+    // caller fall through to its bare-VarDecl branch. CB-116
+    // follow-on (uncovered while fixing the class-template default
+    // ctor body skipping).
+    if (ctor->ast_back) {
+        const Node& cb = *ctor->ast_back;
+        if (cb.kind == NodeKind::CtorDecl || cb.is_defaulted) {
+            return nullptr;
+        }
+    }
     auto block = make_node(IrKind::Block, var_decl_ast);
     // 1) Bare default-init VarDecl.
     auto vd = make_node(IrKind::VarDecl, var_decl_ast);

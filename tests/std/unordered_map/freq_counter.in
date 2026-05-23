@@ -1,0 +1,50 @@
+// Mini demo: word-frequency counter — the iconic std::unordered_map
+// use case. Mirror of tests/std/map/word_counter.in.
+
+#include <unordered_map>
+
+int main() {
+    // Mock token sequence: word IDs as if from tokenisation of
+    // "the cat sat on the mat the cat".
+    int words[8] = {1, 2, 3, 4, 1, 5, 1, 2};
+    int n = 8;
+
+    std::unordered_map<int, int> counts;
+    for (int i = 0; i < n; ++i) {
+        counts[words[i]] = counts[words[i]] + 1;
+    }
+
+    // Expected: 1→3, 2→2, 3→1, 4→1, 5→1
+    if (counts.size() != 5) return 1;
+    if (counts[1] != 3) return 2;
+    if (counts[2] != 2) return 3;
+    if (counts[3] != 1) return 4;
+    if (counts[4] != 1) return 5;
+    if (counts[5] != 1) return 6;
+
+    // Total count across all values = original word count
+    int total = 0;
+    std::unordered_map<int, int>::iterator it = counts.begin();
+    while (it != nullptr) {
+        total += it->value;
+        it = it->tnext;
+    }
+    if (total != n) return 7;
+
+    // Find max-frequency word by walking (cpplet iter order is
+    // insertion order, but the answer should be position-independent).
+    int max_word = -1;
+    int max_count = 0;
+    it = counts.begin();
+    while (it != nullptr) {
+        if (it->value > max_count) {
+            max_count = it->value;
+            max_word = it->key;
+        }
+        it = it->tnext;
+    }
+    if (max_word != 1) return 8;
+    if (max_count != 3) return 9;
+
+    return 0;
+}

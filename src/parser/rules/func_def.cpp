@@ -56,6 +56,20 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         after_pg = advance(after_pg);
         if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
+    // Ref-qualifier `&` or `&&` between the cv-qualifier and the
+    // exception-spec ([dcl.fct]/1). cpplet's parse-only model
+    // doesn't track lvalue/rvalue ref-qualifier semantics; absorb
+    // and discard so the rest of the trailer parses. Without this
+    // the `&` is left as a stray TokenPunct in ClassBody and the
+    // surrounding func-def never folds — the method declaration
+    // ends up unrecognised, blocking `optional::and_then` /
+    // `expected::*` monadic ops. CB-108.
+    if (is_punct(p.children[after_pg].get(), PunctuatorId::Amp)
+        || is_punct(p.children[after_pg].get(),
+                     PunctuatorId::LogicalAnd)) {
+        after_pg = advance(after_pg);
+        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    }
     bool spec_noexcept = false;
     after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
     if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;

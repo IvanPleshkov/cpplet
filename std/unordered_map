@@ -5,220 +5,350 @@
 #include "memory"
 #include "iterator"
 #include "initializer_list"
-#include "compare"
 #include "functional"
 #include "utility"
+#include "stdexcept"
 #include "memory_resource"
 
 namespace std {
 
+// Top-level wrapper structs (nesting in class template trips
+// CB-115 / CB-119 / CB-121 family).
+//
+// Each node lives on TWO linked lists at once:
+//   - `bnext`: the bucket's collision chain (singly-linked).
+//   - `tprev`/`tnext`: a global doubly-linked chain through ALL live
+//     nodes in the table. The iterator is a raw `__umap_node<K,T>*`
+//     and advances via `tnext`, so `it->key` / `it->value` resolves
+//     as plain pointer-member-access (user-defined `operator->` on a
+//     wrapper struct doesn't dispatch — CB-122-style).
+//
+// Std-departure: spec'd `iterator->first` / `->second` becomes
+// `iterator->key` / `->value` because the node fields are bare,
+// not held in a `pair`.
+template<class Key, class T>
+struct __umap_node {
+    Key key;
+    T value;
+    __umap_node<Key, T>* bnext;
+    __umap_node<Key, T>* tprev;
+    __umap_node<Key, T>* tnext;
+};
+template<class Key, class T>
+struct __umap_bucket {
+    __umap_node<Key, T>* head;
+};
+
 // https://en.cppreference.com/w/cpp/container/unordered_map
-template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<pair<const Key, T>>>
+//
+// Hash table with separate chaining; global doubly-linked chain
+// through nodes enables a raw-pointer iterator.
+//
+// Std-departures (shared with unordered_set + map-specific):
+//   1. Drop `Allocator` template parameter — 5-template-arg shape
+//      trips picker confusion. `allocator_type` typedef stays
+//      `allocator<pair<Key, T>>` for source-compat.
+//   2. Bucket storage is a bare `__umap_bucket<Key, T>*` heap
+//      allocation (NOT `vector<...>`); same CB-120 family reason.
+//   3. Iterator dereference yields the node (`it->key`/`it->value`)
+//      rather than a `pair<Key, T>` view (`it->first`/`it->second`).
+template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>>
 class unordered_map {
+    using Node = __umap_node<Key, T>;
+    using Bucket = __umap_bucket<Key, T>;
+
+    Bucket* _buckets;
+    size_t _bcap;
+    size_t _size;
+    Hash _hash;
+    Node* _head;  // first live node in the global chain
+    Node* _tail;  // last live node (push-back position)
+    // Integer-percentage max load (mirrors unordered_set's CB-116
+    // workaround — float-member init-list values don't survive
+    // class-template default-init).
+    size_t _max_load_pct;
+
+    void _ensure() {
+        if (_max_load_pct == 0) _max_load_pct = 100;
+        if (_buckets == nullptr) {
+            _bcap = 16;
+            _buckets = new Bucket[16];
+            for (size_t i = 0; i < 16; ++i) _buckets[i].head = nullptr;
+        }
+    }
+    void _rehash_to(size_t new_count) {
+        Bucket* new_buckets = new Bucket[new_count];
+        for (size_t i = 0; i < new_count; ++i) new_buckets[i].head = nullptr;
+        // Rebuild bucket chains; global tprev/tnext unaffected.
+        Node* p = _head;
+        while (p) {
+            size_t new_bi = _hash(p->key) % new_count;
+            p->bnext = new_buckets[new_bi].head;
+            new_buckets[new_bi].head = p;
+            p = p->tnext;
+        }
+        delete[] _buckets;
+        _buckets = new_buckets;
+        _bcap = new_count;
+    }
+    Node* _find_node(Key k) const {
+        if (!_buckets) return nullptr;
+        size_t bi = _hash(k) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) {
+            if (n->key == k) return n;
+            n = n->bnext;
+        }
+        return nullptr;
+    }
+    // Append a fresh node to the global chain (caller is responsible
+    // for bucket-chain insertion).
+    void _chain_push_back(Node* n) {
+        n->tprev = _tail;
+        n->tnext = nullptr;
+        if (_tail) _tail->tnext = n;
+        else _head = n;
+        _tail = n;
+    }
+    void _chain_unlink(Node* n) {
+        if (n->tprev) n->tprev->tnext = n->tnext;
+        else _head = n->tnext;
+        if (n->tnext) n->tnext->tprev = n->tprev;
+        else _tail = n->tprev;
+    }
 public:
     using key_type = Key;
     using mapped_type = T;
-    using value_type = pair<const Key, T>;
+    using value_type = pair<Key, T>;
     using hasher = Hash;
     using key_equal = Pred;
-    using allocator_type = Allocator;
-    using pointer = typename allocator_traits<Allocator>::pointer;
-    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using allocator_type = allocator<pair<Key, T>>;
+    using pointer = value_type*;
+    using const_pointer = const value_type*;
     using reference = value_type&;
     using const_reference = const value_type&;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
-    using iterator = pointer;
-    using const_iterator = const_pointer;
+
+    // Iterator is the raw node pointer; `it->key` / `it->value` use
+    // ordinary pointer-member-access. Advance is `it = it->tnext`.
+    using iterator = Node*;
+    using const_iterator = const Node*;
     using local_iterator = iterator;
     using const_local_iterator = const_iterator;
 
-    unordered_map() : unordered_map(0) {}
-    explicit unordered_map(size_type n, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
-    template<class InputIt> unordered_map(InputIt, InputIt, size_type = 0, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
-    unordered_map(const unordered_map&) { throw 0; }
-    unordered_map(unordered_map&&) noexcept { throw 0; }
-    unordered_map(initializer_list<value_type>, size_type = 0, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
-    ~unordered_map() { throw 0; }
+    // Init-list zero-filled — non-zero member-init-list values don't
+    // survive class-template default-init (CB-116-family). All
+    // defaults are baked into `_ensure()`.
+    unordered_map()
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {}
+    template<class InputIt> unordered_map(InputIt first, InputIt last)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    ~unordered_map() {
+        Node* p = _head;
+        while (p) { Node* nx = p->tnext; delete p; p = nx; }
+        if (_buckets) delete[] _buckets;
+    }
 
-    unordered_map& operator=(const unordered_map&) { throw 0; }
-    unordered_map& operator=(unordered_map&&) noexcept { throw 0; }
-    unordered_map& operator=(initializer_list<value_type>) { throw 0; }
-    allocator_type get_allocator() const noexcept { throw 0; }
+    allocator_type get_allocator() const noexcept { return allocator<pair<Key, T>>(); }
 
-    iterator begin() noexcept { throw 0; }
-    const_iterator begin() const noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    const_iterator end() const noexcept { throw 0; }
-    const_iterator cbegin() const noexcept { throw 0; }
-    const_iterator cend() const noexcept { throw 0; }
+    iterator begin() noexcept { return _head; }
+    const_iterator begin() const noexcept { return _head; }
+    iterator end() noexcept { return nullptr; }
+    const_iterator end() const noexcept { return nullptr; }
+    const_iterator cbegin() const noexcept { return _head; }
+    const_iterator cend() const noexcept { return nullptr; }
 
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    size_type max_size() const noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+    size_type size() const noexcept { return _size; }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(Node); }
 
-    mapped_type& operator[](const key_type&) { throw 0; }
-    mapped_type& operator[](key_type&&) { throw 0; }
-    mapped_type& at(const key_type&) { throw 0; }
-    const mapped_type& at(const key_type&) const { throw 0; }
+    // operator[] inserts a default-constructed value if key missing.
+    T& operator[](Key k) {
+        _ensure();
+        size_t bi = _hash(k) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) {
+            if (n->key == k) return n->value;
+            n = n->bnext;
+        }
+        Node* nn = new Node;
+        nn->key = k;
+        nn->value = T();
+        nn->bnext = _buckets[bi].head;
+        _buckets[bi].head = nn;
+        _chain_push_back(nn);
+        ++_size;
+        if (_size * 100 > _max_load_pct * _bcap) {
+            _rehash_to(_bcap * 2);
+        }
+        return nn->value;
+    }
+    T& at(Key k) {
+        Node* n = _find_node(k);
+        if (!n) throw out_of_range("unordered_map::at");
+        return n->value;
+    }
+    const T& at(Key k) const {
+        Node* n = _find_node(k);
+        if (!n) throw out_of_range("unordered_map::at");
+        return n->value;
+    }
 
-    // https://en.cppreference.com/w/cpp/container/node_handle
-    class node_type {
-    public:
-        using key_type = Key;
-        using mapped_type = T;
-        using allocator_type = Allocator;
-        constexpr node_type() noexcept = default;
-        node_type(node_type&&) noexcept = default;
-        node_type& operator=(node_type&&) = default;
-        ~node_type() = default;
-        [[nodiscard]] bool empty() const noexcept { return !has_value_; }
-        explicit operator bool() const noexcept { return has_value_; }
-        allocator_type get_allocator() const { throw 0; }
-        key_type& key() const { throw 0; }
-        mapped_type& mapped() const { throw 0; }
-        void swap(node_type&) noexcept { throw 0; }
-    private:
-        bool has_value_ = false;
-    };
-    struct insert_return_type {
-        iterator position;
-        bool inserted;
-        node_type node;
-    };
+    // Two-arg `emplace(Key, T)` covers the common in-place insert
+    // shape. Picker can't disambiguate `insert(Key, T)` against
+    // `template<InputIt> insert(It, It)` (a known CB-105-class issue)
+    // so the standard `insert(pair)` / `emplace(K, T)` split is the
+    // way in.
+    pair<iterator, bool> emplace(Key k, T v) {
+        _ensure();
+        size_t bi = _hash(k) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) {
+            if (n->key == k) {
+                pair<iterator, bool> r;
+                r.first = n;
+                r.second = false;
+                return r;
+            }
+            n = n->bnext;
+        }
+        Node* nn = new Node;
+        nn->key = k;
+        nn->value = v;
+        nn->bnext = _buckets[bi].head;
+        _buckets[bi].head = nn;
+        _chain_push_back(nn);
+        ++_size;
+        if (_size * 100 > _max_load_pct * _bcap) {
+            _rehash_to(_bcap * 2);
+        }
+        pair<iterator, bool> r;
+        r.first = nn;
+        r.second = true;
+        return r;
+    }
+    pair<iterator, bool> insert(pair<Key, T> p) {
+        return emplace(p.first, p.second);
+    }
+    template<class InputIt> void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
 
-    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
-    template<class... Args> iterator emplace_hint(const_iterator, Args&&...) { throw 0; }
-    pair<iterator, bool> insert(const value_type&) { throw 0; }
-    pair<iterator, bool> insert(value_type&&) { throw 0; }
-    template<class P> pair<iterator, bool> insert(P&&) { throw 0; }
-    iterator insert(const_iterator, const value_type&) { throw 0; }
-    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
-    void insert(initializer_list<value_type>) { throw 0; }
+    pair<iterator, bool> insert_or_assign(Key k, T v) {
+        _ensure();
+        size_t bi = _hash(k) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) {
+            if (n->key == k) {
+                n->value = v;
+                pair<iterator, bool> r;
+                r.first = n;
+                r.second = false;
+                return r;
+            }
+            n = n->bnext;
+        }
+        return emplace(k, v);
+    }
 
-    template<class... Args> pair<iterator, bool> try_emplace(const key_type&, Args&&...) { throw 0; }
-    template<class M> pair<iterator, bool> insert_or_assign(const key_type&, M&&) { throw 0; }
+    size_type erase(Key k) {
+        if (!_buckets) return 0;
+        size_t bi = _hash(k) % _bcap;
+        Node** link = &_buckets[bi].head;
+        while (*link) {
+            if ((*link)->key == k) {
+                Node* dead = *link;
+                *link = dead->bnext;
+                _chain_unlink(dead);
+                delete dead;
+                --_size;
+                return 1;
+            }
+            link = &(*link)->bnext;
+        }
+        return 0;
+    }
+    void clear() noexcept {
+        Node* p = _head;
+        while (p) { Node* nx = p->tnext; delete p; p = nx; }
+        _head = nullptr;
+        _tail = nullptr;
+        if (_buckets) {
+            for (size_t bi = 0; bi < _bcap; ++bi) _buckets[bi].head = nullptr;
+        }
+        _size = 0;
+    }
+    void swap(unordered_map& other) noexcept {
+        Bucket* tb = _buckets; _buckets = other._buckets; other._buckets = tb;
+        size_t tc = _bcap; _bcap = other._bcap; other._bcap = tc;
+        size_t ts = _size; _size = other._size; other._size = ts;
+        Hash th = _hash; _hash = other._hash; other._hash = th;
+        Node* hh = _head; _head = other._head; other._head = hh;
+        Node* tt = _tail; _tail = other._tail; other._tail = tt;
+        size_t tm = _max_load_pct; _max_load_pct = other._max_load_pct; other._max_load_pct = tm;
+    }
 
-    iterator erase(iterator) { throw 0; }
-    iterator erase(const_iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    iterator erase(const_iterator, const_iterator) { throw 0; }
-    void swap(unordered_map&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
+    hasher hash_function() const { return _hash; }
+    key_equal key_eq() const { return Pred(); }
 
-    // https://en.cppreference.com/w/cpp/container/unordered_map/extract
-    node_type extract(const_iterator) { throw 0; }
-    node_type extract(const key_type&) { throw 0; }
-    insert_return_type insert(node_type&&) { throw 0; }
-    iterator insert(const_iterator, node_type&&) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/unordered_map/merge
-    template<class H2, class P2> void merge(unordered_map<Key, T, H2, P2, Allocator>&) { throw 0; }
-    template<class H2, class P2> void merge(unordered_map<Key, T, H2, P2, Allocator>&&) { throw 0; }
-    template<class H2, class P2> void merge(unordered_multimap<Key, T, H2, P2, Allocator>&) { throw 0; }
-    template<class H2, class P2> void merge(unordered_multimap<Key, T, H2, P2, Allocator>&&) { throw 0; }
+    iterator find(Key k) {
+        Node* n = _find_node(k);
+        return n ? n : nullptr;
+    }
+    const_iterator find(Key k) const { return _find_node(k); }
+    size_type count(Key k) const { return _find_node(k) != nullptr ? 1 : 0; }
+    bool contains(Key k) const { return _find_node(k) != nullptr; }
 
-    hasher hash_function() const { throw 0; }
-    key_equal key_eq() const { throw 0; }
-
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
-    pair<iterator, iterator> equal_range(const key_type&) { throw 0; }
-    pair<const_iterator, const_iterator> equal_range(const key_type&) const { throw 0; }
-
-    size_type bucket_count() const noexcept { throw 0; }
-    size_type max_bucket_count() const noexcept { throw 0; }
-    size_type bucket_size(size_type) const { throw 0; }
-    size_type bucket(const key_type&) const { throw 0; }
-
-    float load_factor() const noexcept { throw 0; }
-    float max_load_factor() const noexcept { throw 0; }
-    void max_load_factor(float) { throw 0; }
-    void rehash(size_type) { throw 0; }
-    void reserve(size_type) { throw 0; }
+    size_type bucket_count() const noexcept { return _bcap; }
+    size_type bucket_size(size_type bi) const {
+        if (!_buckets || bi >= _bcap) return 0;
+        size_type n = 0;
+        Node* p = _buckets[bi].head;
+        while (p) { ++n; p = p->bnext; }
+        return n;
+    }
+    size_type bucket(Key k) const {
+        if (!_buckets) return 0;
+        return _hash(k) % _bcap;
+    }
+    float load_factor() const noexcept {
+        return _bcap == 0 ? 0.0f : (float)_size / (float)_bcap;
+    }
+    float max_load_factor() const noexcept {
+        return (_max_load_pct == 0 ? 100 : _max_load_pct) / 100.0f;
+    }
+    void max_load_factor(float ml) {
+        size_t pct = (size_t)(ml * 100.0f);
+        _max_load_pct = pct == 0 ? 100 : pct;
+    }
+    void rehash(size_type n) {
+        if (n == 0) n = 16;
+        _rehash_to(n);
+    }
+    void reserve(size_type n) {
+        if (_max_load_pct == 0) _max_load_pct = 100;
+        rehash((n * 100) / _max_load_pct + 1);
+    }
 };
 
-// https://en.cppreference.com/w/cpp/container/unordered_map/deduction_guides
-template<class InputIt, class Hash = hash<typename iterator_traits<InputIt>::value_type::first_type>, class Pred = equal_to<typename iterator_traits<InputIt>::value_type::first_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
-unordered_map(InputIt, InputIt, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator())
-    -> unordered_map<typename iterator_traits<InputIt>::value_type::first_type, typename iterator_traits<InputIt>::value_type::second_type, Hash, Pred, Allocator>;
-template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<pair<const Key, T>>>
-unordered_map(initializer_list<pair<Key, T>>, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator())
-    -> unordered_map<Key, T, Hash, Pred, Allocator>;
-
-template<class Key, class T, class Hash, class Pred, class Allocator>
-bool operator==(const unordered_map<Key, T, Hash, Pred, Allocator>&, const unordered_map<Key, T, Hash, Pred, Allocator>&) { throw 0; }
-template<class Key, class T, class Hash, class Pred, class Allocator>
-void swap(unordered_map<Key, T, Hash, Pred, Allocator>& x, unordered_map<Key, T, Hash, Pred, Allocator>& y) noexcept { x.swap(y); }
-template<class Key, class T, class Hash, class Pred, class Allocator, class Predicate>
-typename unordered_map<Key, T, Hash, Pred, Allocator>::size_type erase_if(unordered_map<Key, T, Hash, Pred, Allocator>&, Predicate) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/container/unordered_multimap
-template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<pair<const Key, T>>>
-class unordered_multimap {
-public:
-    using key_type = Key;
-    using mapped_type = T;
-    using value_type = pair<const Key, T>;
-    using hasher = Hash;
-    using key_equal = Pred;
-    using allocator_type = Allocator;
-    using pointer = typename allocator_traits<Allocator>::pointer;
-    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
-    using size_type = size_t;
-    using difference_type = ptrdiff_t;
-    using reference = value_type&;
-    using const_reference = const value_type&;
-    using iterator = pointer;
-    using const_iterator = const_pointer;
-
-    unordered_multimap() {}
-    explicit unordered_multimap(size_type, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
-    template<class InputIt> unordered_multimap(InputIt, InputIt) { throw 0; }
-    unordered_multimap(const unordered_multimap&) { throw 0; }
-    unordered_multimap(unordered_multimap&&) noexcept { throw 0; }
-    unordered_multimap(initializer_list<value_type>) { throw 0; }
-    ~unordered_multimap() { throw 0; }
-
-    unordered_multimap& operator=(const unordered_multimap&) { throw 0; }
-    unordered_multimap& operator=(unordered_multimap&&) noexcept { throw 0; }
-    iterator begin() noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    template<class... Args> iterator emplace(Args&&...) { throw 0; }
-    iterator insert(const value_type&) { throw 0; }
-    iterator erase(iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    void swap(unordered_multimap&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
-};
-
-// https://en.cppreference.com/w/cpp/container/unordered_multimap/deduction_guides
-template<class InputIt, class Hash = hash<typename iterator_traits<InputIt>::value_type::first_type>, class Pred = equal_to<typename iterator_traits<InputIt>::value_type::first_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
-unordered_multimap(InputIt, InputIt, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator())
-    -> unordered_multimap<typename iterator_traits<InputIt>::value_type::first_type, typename iterator_traits<InputIt>::value_type::second_type, Hash, Pred, Allocator>;
-template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<pair<const Key, T>>>
-unordered_multimap(initializer_list<pair<Key, T>>, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator())
-    -> unordered_multimap<Key, T, Hash, Pred, Allocator>;
-
-template<class Key, class T, class Hash, class Pred, class Allocator>
-bool operator==(const unordered_multimap<Key, T, Hash, Pred, Allocator>&, const unordered_multimap<Key, T, Hash, Pred, Allocator>&) { throw 0; }
-template<class Key, class T, class Hash, class Pred, class Allocator>
-void swap(unordered_multimap<Key, T, Hash, Pred, Allocator>& x, unordered_multimap<Key, T, Hash, Pred, Allocator>& y) noexcept { x.swap(y); }
-template<class Key, class T, class Hash, class Pred, class Allocator, class Predicate>
-typename unordered_multimap<Key, T, Hash, Pred, Allocator>::size_type erase_if(unordered_multimap<Key, T, Hash, Pred, Allocator>&, Predicate) { throw 0; }
-
-namespace pmr {
-template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>>
-using unordered_map = std::unordered_map<Key, T, Hash, Pred, polymorphic_allocator<pair<const Key, T>>>;
-template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>>
-using unordered_multimap = std::unordered_multimap<Key, T, Hash, Pred, polymorphic_allocator<pair<const Key, T>>>;
+// Free comparison + swap.
+template<class Key, class T, class Hash, class Pred>
+bool operator==(const unordered_map<Key, T, Hash, Pred>& a, const unordered_map<Key, T, Hash, Pred>& b) {
+    if (a.size() != b.size()) return false;
+    typename unordered_map<Key, T, Hash, Pred>::const_iterator it = a.begin();
+    while (it) {
+        if (!b.contains(it->key)) return false;
+        if (b.at(it->key) != it->value) return false;
+        it = it->tnext;
+    }
+    return true;
 }
+template<class Key, class T, class Hash, class Pred>
+void swap(unordered_map<Key, T, Hash, Pred>& x, unordered_map<Key, T, Hash, Pred>& y) noexcept { x.swap(y); }
 
 }  // namespace std

@@ -23,6 +23,44 @@ struct __uset_bucket {
     __uset_node<Key>* head;
 };
 
+// Top-level iterator — nested-in-template comparison ops don't dispatch
+// (picker falls back to bitwise compare), so iterator + free
+// `operator==/!=` live at namespace scope. Iterator is self-contained:
+// holds a pointer to the bucket array + capacity, so advancement
+// across bucket boundaries needs no container back-pointer.
+template<class Key>
+class __uset_iterator {
+public:
+    __uset_bucket<Key>* _buckets;
+    size_t _bcap;
+    size_t _bi;
+    __uset_node<Key>* _n;
+    using value_type = Key;
+    using reference = const Key&;
+    using pointer = const Key*;
+    using difference_type = ptrdiff_t;
+    using iterator_category = forward_iterator_tag;
+
+    constexpr const Key& operator*() const { return _n->value; }
+    constexpr const Key* operator->() const { return &_n->value; }
+    __uset_iterator& operator++() {
+        _n = _n->next;
+        while (!_n && ++_bi < _bcap) {
+            _n = _buckets[_bi].head;
+        }
+        return *this;
+    }
+    __uset_iterator operator++(int) { __uset_iterator t = *this; ++(*this); return t; }
+};
+template<class Key>
+constexpr bool operator==(const __uset_iterator<Key>& a, const __uset_iterator<Key>& b) {
+    return a._n == b._n && a._bi == b._bi;
+}
+template<class Key>
+constexpr bool operator!=(const __uset_iterator<Key>& a, const __uset_iterator<Key>& b) {
+    return a._n != b._n || a._bi != b._bi;
+}
+
 // https://en.cppreference.com/w/cpp/container/unordered_set
 //
 // Hash table with separate chaining. Bucket array is a bare
@@ -43,9 +81,15 @@ class unordered_set {
     size_t _bcap;
     size_t _size;
     Hash _hash;
-    float _max_load;
+    // Float-member init in member-init-list silently no-ops under
+    // `unordered_set<int> s;` default-init (CB-116-family). To avoid
+    // a phantom rehash-storm on the first insert, store the max-load
+    // as an integer percentage; zero-default means "use the
+    // documented 1.0 default" and is set lazily in `_ensure()`.
+    size_t _max_load_pct;
 
     void _ensure() {
+        if (_max_load_pct == 0) _max_load_pct = 100;
         if (_buckets == nullptr) {
             _bcap = 16;
             _buckets = new Bucket[16];
@@ -85,40 +129,36 @@ public:
     using size_type = size_t;
     using difference_type = ptrdiff_t;
 
-    // Forward iterator that walks all live nodes across buckets.
-    class iterator {
-    public:
-        unordered_set* _us;
-        size_t _bi;
-        Node* _n;
-
-        constexpr iterator() noexcept : _us(nullptr), _bi(0), _n(nullptr) {}
-        constexpr iterator(unordered_set* us, size_t bi, Node* n) noexcept : _us(us), _bi(bi), _n(n) {}
-        constexpr const Key& operator*() const { return _n->value; }
-        constexpr const Key* operator->() const { return &_n->value; }
-        constexpr iterator& operator++() {
-            _n = _n->next;
-            while (!_n && ++_bi < _us->_bcap) {
-                _n = _us->_buckets[_bi].head;
-            }
-            return *this;
-        }
-        constexpr iterator operator++(int) { iterator t = *this; ++(*this); return t; }
-        constexpr bool operator==(const iterator& o) const { return _n == o._n && _bi == o._bi; }
-        constexpr bool operator!=(const iterator& o) const { return !(*this == o); }
-    };
+    // Forward iterator: lifted to top-level scope as
+    // `__uset_iterator<Key>` so its free `operator==/!=` dispatch
+    // correctly (nested-in-template comparison ops fall back to
+    // bitwise compare — CB-123).
+    using iterator = __uset_iterator<Key>;
     using const_iterator = iterator;
     using local_iterator = iterator;
     using const_local_iterator = const_iterator;
 
-    unordered_set() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load(1.0f) {}
-    unordered_set(initializer_list<Key> il) : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load(1.0f) {
+    // Helper to build an iterator with `_buckets`/`_bcap` snapshot.
+    iterator _make_it(size_t bi, Node* n) noexcept {
+        iterator it;
+        it._buckets = _buckets;
+        it._bcap = _bcap;
+        it._bi = bi;
+        it._n = n;
+        return it;
+    }
+
+    // Init-list left zero-filled — defaults are baked into `_ensure()`
+    // because float / non-zero member-init-list values don't survive
+    // class-template default-init (CB-116-family).
+    unordered_set() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {}
+    unordered_set(initializer_list<Key> il) : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
         const Key* src = il.begin();
         size_t n = il.size();
         for (size_t i = 0; i < n; ++i) insert(src[i]);
     }
     template<class InputIt> unordered_set(InputIt first, InputIt last)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load(1.0f) {
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
         while (first != last) { insert(*first); ++first; }
     }
     ~unordered_set() {
@@ -136,13 +176,13 @@ public:
     iterator begin() noexcept {
         _ensure();
         for (size_t bi = 0; bi < _bcap; ++bi) {
-            if (_buckets[bi].head) return iterator(this, bi, _buckets[bi].head);
+            if (_buckets[bi].head) return _make_it(bi, _buckets[bi].head);
         }
         return end();
     }
     iterator end() noexcept {
         _ensure();
-        return iterator(this, _bcap, nullptr);
+        return _make_it(_bcap, nullptr);
     }
     const_iterator begin() const noexcept { return const_cast<unordered_set*>(this)->begin(); }
     const_iterator end() const noexcept { return const_cast<unordered_set*>(this)->end(); }
@@ -160,7 +200,7 @@ public:
         while (n) {
             if (n->value == v) {
                 pair<iterator, bool> r;
-                r.first = iterator(this, bi, n);
+                r.first = _make_it(bi, n);
                 r.second = false;
                 return r;
             }
@@ -171,15 +211,16 @@ public:
         nn->next = _buckets[bi].head;
         _buckets[bi].head = nn;
         ++_size;
-        // Rehash if load factor exceeded.
-        if ((float)_size > _max_load * (float)_bcap) {
+        // Rehash if load factor exceeded (integer compare:
+        // size > max_load_pct/100 * bcap  ≡  size*100 > pct*bcap).
+        if (_size * 100 > _max_load_pct * _bcap) {
             _rehash_to(_bcap * 2);
             bi = _hash(v) % _bcap;
             nn = _buckets[bi].head;
             while (nn && !(nn->value == v)) nn = nn->next;
         }
         pair<iterator, bool> r;
-        r.first = iterator(this, bi, nn);
+        r.first = _make_it(bi, nn);
         r.second = true;
         return r;
     }
@@ -222,7 +263,7 @@ public:
         size_t tc = _bcap; _bcap = other._bcap; other._bcap = tc;
         size_t ts = _size; _size = other._size; other._size = ts;
         Hash th = _hash; _hash = other._hash; other._hash = th;
-        float tm = _max_load; _max_load = other._max_load; other._max_load = tm;
+        size_t tm = _max_load_pct; _max_load_pct = other._max_load_pct; other._max_load_pct = tm;
     }
 
     hasher hash_function() const { return _hash; }
@@ -233,7 +274,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (n->value == k) return iterator(this, bi, n);
+            if (n->value == k) return _make_it(bi, n);
             n = n->next;
         }
         return end();
@@ -257,16 +298,33 @@ public:
     float load_factor() const noexcept {
         return _bcap == 0 ? 0.0f : (float)_size / (float)_bcap;
     }
-    float max_load_factor() const noexcept { return _max_load; }
-    void max_load_factor(float ml) { _max_load = ml; }
+    float max_load_factor() const noexcept {
+        return (_max_load_pct == 0 ? 100 : _max_load_pct) / 100.0f;
+    }
+    void max_load_factor(float ml) {
+        size_t pct = (size_t)(ml * 100.0f);
+        _max_load_pct = pct == 0 ? 100 : pct;
+    }
     void rehash(size_type n) {
         if (n == 0) n = 16;
         _rehash_to(n);
     }
     void reserve(size_type n) {
-        rehash((size_type)((float)n / _max_load) + 1);
+        if (_max_load_pct == 0) _max_load_pct = 100;
+        rehash((n * 100) / _max_load_pct + 1);
     }
 };
+
+// Iterator advance — defined after `unordered_set` so it can reach
+// the container's `_bcap` / `_buckets` fields.
+template<class Key, class Hash, class Pred>
+__uset_iterator<Key, Hash, Pred>& __uset_iterator<Key, Hash, Pred>::operator++() {
+    _n = _n->next;
+    while (!_n && ++_bi < _us->_bcap) {
+        _n = _us->_buckets[_bi].head;
+    }
+    return *this;
+}
 
 // Free comparison + swap + erase_if.
 template<class Key, class Hash, class Pred>
