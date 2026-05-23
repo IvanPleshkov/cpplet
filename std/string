@@ -215,6 +215,15 @@ template<> struct char_traits<char32_t> {
 #undef _STD_CHAR_TRAITS_DIRECT_BODIES
 
 // https://en.cppreference.com/w/cpp/string/basic_string
+//
+// Heap-backed contiguous CharT buffer + size + capacity. No SBO —
+// every non-empty `basic_string` owns a `new CharT[_cap + 1]`
+// allocation (the `+ 1` is the null terminator slot so `c_str()` is
+// always a valid C string). Default-constructed strings allocate a
+// single-byte buffer holding `CharT()` so `c_str()` / `data()` never
+// return null. `Traits` is consulted for char-level ops (eq/lt/copy);
+// `Allocator` is honored only via `_alloc` storage (allocations go
+// through `new[]` for simplicity, not `allocator_traits::allocate`).
 template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>>
 class basic_string {
 public:
@@ -232,207 +241,738 @@ public:
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    static constexpr size_type npos = -1;
+    static constexpr size_type npos = size_type(-1);
 
+private:
+    CharT* _data;
+    size_type _size;
+    size_type _cap;
+    Allocator _alloc;
+
+    void _grow(size_type new_cap) {
+        // Grow buffer to at least `new_cap` chars (plus null slot).
+        CharT* nd = new CharT[new_cap + 1];
+        for (size_type i = 0; i < _size; ++i) nd[i] = _data[i];
+        nd[_size] = CharT();
+        if (_data) delete[] _data;
+        _data = nd;
+        _cap = new_cap;
+    }
+    void _ensure_cap(size_type n) {
+        if (n <= _cap) return;
+        size_type new_cap = _cap ? _cap : 1;
+        while (new_cap < n) new_cap = new_cap * 2;
+        _grow(new_cap);
+    }
+    void _init_empty() {
+        _data = new CharT[1];
+        _data[0] = CharT();
+        _size = 0;
+        _cap = 0;
+    }
+    void _init_copy(const CharT* s, size_type n) {
+        _cap = n;
+        _data = new CharT[n + 1];
+        for (size_type i = 0; i < n; ++i) _data[i] = s[i];
+        _data[n] = CharT();
+        _size = n;
+    }
+
+public:
     constexpr basic_string() noexcept(noexcept(Allocator())) : basic_string(Allocator()) {}
-    constexpr explicit basic_string(const Allocator&) noexcept { throw 0; }
-    constexpr basic_string(const basic_string&) { throw 0; }
-    constexpr basic_string(basic_string&&) noexcept { throw 0; }
-    constexpr basic_string(const basic_string&, size_type, const Allocator& = Allocator()) { throw 0; }
-    constexpr basic_string(const basic_string&, size_type, size_type, const Allocator& = Allocator()) { throw 0; }
-    constexpr basic_string(basic_string&&, size_type, const Allocator& = Allocator()) { throw 0; }
-    constexpr basic_string(basic_string&&, size_type, size_type, const Allocator& = Allocator()) { throw 0; }
-    constexpr basic_string(const CharT* s, size_type n, const Allocator& = Allocator()) { throw 0; }
-    constexpr basic_string(const CharT* s, const Allocator& = Allocator()) { throw 0; }
+    constexpr explicit basic_string(const Allocator& a) noexcept
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        _init_empty();
+    }
+    constexpr basic_string(const basic_string& other)
+        : _data(nullptr), _size(0), _cap(0), _alloc(other._alloc) {
+        _init_copy(other._data, other._size);
+    }
+    constexpr basic_string(basic_string&& other) noexcept
+        : _data(other._data), _size(other._size), _cap(other._cap), _alloc(other._alloc) {
+        other._data = new CharT[1];
+        other._data[0] = CharT();
+        other._size = 0;
+        other._cap = 0;
+    }
+    constexpr basic_string(const basic_string& other, size_type pos, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        if (pos > other._size) throw out_of_range("basic_string");
+        _init_copy(other._data + pos, other._size - pos);
+    }
+    constexpr basic_string(const basic_string& other, size_type pos, size_type n, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        if (pos > other._size) throw out_of_range("basic_string");
+        size_type avail = other._size - pos;
+        size_type take = n < avail ? n : avail;
+        _init_copy(other._data + pos, take);
+    }
+    constexpr basic_string(basic_string&& other, size_type pos, const Allocator& a = Allocator())
+        : basic_string(static_cast<const basic_string&>(other), pos, a) {}
+    constexpr basic_string(basic_string&& other, size_type pos, size_type n, const Allocator& a = Allocator())
+        : basic_string(static_cast<const basic_string&>(other), pos, n, a) {}
+    constexpr basic_string(const CharT* s, size_type n, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        _init_copy(s, n);
+    }
+    constexpr basic_string(const CharT* s, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        size_type n = Traits::length(s);
+        _init_copy(s, n);
+    }
     constexpr basic_string(nullptr_t) = delete;
-    constexpr basic_string(size_type n, CharT c, const Allocator& = Allocator()) { throw 0; }
-    template<class InputIt> constexpr basic_string(InputIt, InputIt, const Allocator& = Allocator()) { throw 0; }
-    constexpr basic_string(initializer_list<CharT>, const Allocator& = Allocator()) { throw 0; }
+    constexpr basic_string(size_type n, CharT c, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        _cap = n;
+        _data = new CharT[n + 1];
+        for (size_type i = 0; i < n; ++i) _data[i] = c;
+        _data[n] = CharT();
+        _size = n;
+    }
+    template<class InputIt> constexpr basic_string(InputIt first, InputIt last, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        _init_empty();
+        for (auto it = first; it != last; ++it) push_back(*it);
+    }
+    constexpr basic_string(initializer_list<CharT> il, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        _init_copy(il.begin(), il.size());
+    }
     template<class T> constexpr explicit basic_string(const T&, size_type, size_type, const Allocator& = Allocator()) { throw 0; }
     template<class T> constexpr explicit basic_string(const T&, const Allocator& = Allocator()) { throw 0; }
-    constexpr ~basic_string() { throw 0; }
+    constexpr ~basic_string() { if (_data) delete[] _data; }
 
-    constexpr basic_string& operator=(const basic_string&) { throw 0; }
-    constexpr basic_string& operator=(basic_string&&) noexcept { throw 0; }
-    constexpr basic_string& operator=(const CharT* s) { throw 0; }
-    constexpr basic_string& operator=(CharT c) { throw 0; }
-    constexpr basic_string& operator=(initializer_list<CharT>) { throw 0; }
+    constexpr basic_string& operator=(const basic_string& other) {
+        if (this == &other) return *this;
+        _ensure_cap(other._size);
+        for (size_type i = 0; i < other._size; ++i) _data[i] = other._data[i];
+        _data[other._size] = CharT();
+        _size = other._size;
+        return *this;
+    }
+    constexpr basic_string& operator=(basic_string&& other) noexcept {
+        if (this == &other) return *this;
+        if (_data) delete[] _data;
+        _data = other._data;
+        _size = other._size;
+        _cap = other._cap;
+        other._data = new CharT[1];
+        other._data[0] = CharT();
+        other._size = 0;
+        other._cap = 0;
+        return *this;
+    }
+    constexpr basic_string& operator=(const CharT* s) {
+        size_type n = Traits::length(s);
+        _ensure_cap(n);
+        for (size_type i = 0; i < n; ++i) _data[i] = s[i];
+        _data[n] = CharT();
+        _size = n;
+        return *this;
+    }
+    constexpr basic_string& operator=(CharT c) {
+        _ensure_cap(1);
+        _data[0] = c;
+        _data[1] = CharT();
+        _size = 1;
+        return *this;
+    }
+    constexpr basic_string& operator=(initializer_list<CharT> il) {
+        size_type n = il.size();
+        _ensure_cap(n);
+        const CharT* src = il.begin();
+        for (size_type i = 0; i < n; ++i) _data[i] = src[i];
+        _data[n] = CharT();
+        _size = n;
+        return *this;
+    }
     constexpr basic_string& operator=(nullptr_t) = delete;
-    template<class T> constexpr basic_string& operator=(const T&) { throw 0; }
 
-    constexpr iterator begin() noexcept { throw 0; }
-    constexpr const_iterator begin() const noexcept { throw 0; }
-    constexpr iterator end() noexcept { throw 0; }
-    constexpr const_iterator end() const noexcept { throw 0; }
-    constexpr reverse_iterator rbegin() noexcept { throw 0; }
-    constexpr const_reverse_iterator rbegin() const noexcept { throw 0; }
-    constexpr reverse_iterator rend() noexcept { throw 0; }
-    constexpr const_reverse_iterator rend() const noexcept { throw 0; }
-    constexpr const_iterator cbegin() const noexcept { throw 0; }
-    constexpr const_iterator cend() const noexcept { throw 0; }
-    constexpr const_reverse_iterator crbegin() const noexcept { throw 0; }
-    constexpr const_reverse_iterator crend() const noexcept { throw 0; }
+    constexpr iterator begin() noexcept { return _data; }
+    constexpr const_iterator begin() const noexcept { return _data; }
+    constexpr iterator end() noexcept { return _data + _size; }
+    constexpr const_iterator end() const noexcept { return _data + _size; }
+    constexpr reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    constexpr const_iterator cbegin() const noexcept { return _data; }
+    constexpr const_iterator cend() const noexcept { return _data + _size; }
+    constexpr const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr const_reverse_iterator crend() const noexcept { return const_reverse_iterator(begin()); }
 
-    constexpr size_type size() const noexcept { throw 0; }
-    constexpr size_type length() const noexcept { throw 0; }
-    constexpr size_type max_size() const noexcept { throw 0; }
-    constexpr void resize(size_type) { throw 0; }
-    constexpr void resize(size_type, CharT) { throw 0; }
+    constexpr size_type size() const noexcept { return _size; }
+    constexpr size_type length() const noexcept { return _size; }
+    constexpr size_type max_size() const noexcept { return size_type(-1) / 2; }
+    constexpr void resize(size_type n) { resize(n, CharT()); }
+    constexpr void resize(size_type n, CharT c) {
+        if (n > _size) {
+            _ensure_cap(n);
+            for (size_type i = _size; i < n; ++i) _data[i] = c;
+        }
+        _size = n;
+        _data[_size] = CharT();
+    }
     template<class Operation> constexpr void resize_and_overwrite(size_type n, Operation op) { throw 0; }
-    constexpr size_type capacity() const noexcept { throw 0; }
-    constexpr void reserve(size_type res_arg) { throw 0; }
-    constexpr void shrink_to_fit() { throw 0; }
-    constexpr void clear() noexcept { throw 0; }
-    [[nodiscard]] constexpr bool empty() const noexcept { throw 0; }
+    constexpr size_type capacity() const noexcept { return _cap; }
+    constexpr void reserve(size_type res_arg) { _ensure_cap(res_arg); }
+    constexpr void shrink_to_fit() {
+        // Best-effort: drop capacity to size.
+        if (_cap == _size) return;
+        CharT* nd = new CharT[_size + 1];
+        for (size_type i = 0; i < _size; ++i) nd[i] = _data[i];
+        nd[_size] = CharT();
+        if (_data) delete[] _data;
+        _data = nd;
+        _cap = _size;
+    }
+    constexpr void clear() noexcept {
+        _size = 0;
+        if (_data) _data[0] = CharT();
+    }
+    [[nodiscard]] constexpr bool empty() const noexcept { return _size == 0; }
 
-    constexpr const_reference operator[](size_type) const { throw 0; }
-    constexpr reference operator[](size_type) { throw 0; }
-    constexpr const_reference at(size_type) const { throw 0; }
-    constexpr reference at(size_type) { throw 0; }
-    constexpr const CharT& front() const { throw 0; }
-    constexpr CharT& front() { throw 0; }
-    constexpr const CharT& back() const { throw 0; }
-    constexpr CharT& back() { throw 0; }
+    constexpr const_reference operator[](size_type i) const { return _data[i]; }
+    constexpr reference operator[](size_type i) { return _data[i]; }
+    constexpr const_reference at(size_type i) const {
+        if (i >= _size) throw out_of_range("basic_string::at");
+        return _data[i];
+    }
+    constexpr reference at(size_type i) {
+        if (i >= _size) throw out_of_range("basic_string::at");
+        return _data[i];
+    }
+    constexpr const CharT& front() const { return _data[0]; }
+    constexpr CharT& front() { return _data[0]; }
+    constexpr const CharT& back() const { return _data[_size - 1]; }
+    constexpr CharT& back() { return _data[_size - 1]; }
 
-    constexpr basic_string& operator+=(const basic_string&) { throw 0; }
-    constexpr basic_string& operator+=(const CharT*) { throw 0; }
-    constexpr basic_string& operator+=(CharT) { throw 0; }
-    constexpr basic_string& operator+=(initializer_list<CharT>) { throw 0; }
-    template<class T> constexpr basic_string& operator+=(const T&) { throw 0; }
+    // Picker can't disambiguate among `+=(const basic_string&)` /
+    // `+=(const CharT*)` / `+=(CharT)` / `+=(initializer_list<CharT>)`
+    // even with disjoint param types — call sites get routed to the
+    // basic_string overload regardless of arg type, and the conversion
+    // path corrupts. Until the picker grows char-vs-pointer-vs-class
+    // disambiguation for member operators with implicit conversions,
+    // keep the most-frequently-used `(const basic_string&)` overload
+    // and route the others through named `append`/`push_back`. New CB
+    // filed for the picker gap.
+    constexpr basic_string& operator+=(const basic_string& s) { return append(s); }
 
-    constexpr basic_string& append(const basic_string&) { throw 0; }
-    constexpr basic_string& append(const basic_string&, size_type, size_type = npos) { throw 0; }
-    constexpr basic_string& append(const CharT*, size_type) { throw 0; }
-    constexpr basic_string& append(const CharT*) { throw 0; }
-    constexpr basic_string& append(size_type, CharT) { throw 0; }
-    template<class InputIt> constexpr basic_string& append(InputIt, InputIt) { throw 0; }
-    constexpr basic_string& append(initializer_list<CharT>) { throw 0; }
-    constexpr void push_back(CharT) { throw 0; }
+    // append overloads. The InputIt+InputIt template form and the
+    // initializer_list form are dropped — picker treats them as
+    // viable for basic_string args, yielding "ambiguous member."
+    // Callers needing iterator-range append can roll a loop of
+    // push_back. The basic_string substring form (with pos + n) is
+    // also dropped; callers can pre-substring.
+    constexpr basic_string& append(const basic_string& s) {
+        return append(s._data, s._size);
+    }
+    constexpr basic_string& append(const CharT* s, size_type n) {
+        if (n == 0) return *this;
+        _ensure_cap(_size + n);
+        for (size_type i = 0; i < n; ++i) _data[_size + i] = s[i];
+        _size += n;
+        _data[_size] = CharT();
+        return *this;
+    }
+    constexpr basic_string& append(const CharT* s) {
+        return append(s, Traits::length(s));
+    }
+    constexpr basic_string& append(size_type n, CharT c) {
+        if (n == 0) return *this;
+        _ensure_cap(_size + n);
+        for (size_type i = 0; i < n; ++i) _data[_size + i] = c;
+        _size += n;
+        _data[_size] = CharT();
+        return *this;
+    }
+    constexpr void push_back(CharT c) {
+        _ensure_cap(_size + 1);
+        _data[_size] = c;
+        ++_size;
+        _data[_size] = CharT();
+    }
 
-    constexpr basic_string& assign(const basic_string&) { throw 0; }
-    constexpr basic_string& assign(basic_string&&) noexcept { throw 0; }
-    constexpr basic_string& assign(const basic_string&, size_type, size_type = npos) { throw 0; }
-    constexpr basic_string& assign(const CharT*, size_type) { throw 0; }
-    constexpr basic_string& assign(const CharT*) { throw 0; }
-    constexpr basic_string& assign(size_type, CharT) { throw 0; }
-    template<class InputIt> constexpr basic_string& assign(InputIt, InputIt) { throw 0; }
-    constexpr basic_string& assign(initializer_list<CharT>) { throw 0; }
+    constexpr basic_string& assign(const basic_string& s) { return *this = s; }
+    constexpr basic_string& assign(basic_string&& s) noexcept { return *this = static_cast<basic_string&&>(s); }
+    constexpr basic_string& assign(const basic_string& s, size_type pos, size_type n = npos) {
+        if (pos > s._size) throw out_of_range("basic_string::assign");
+        size_type avail = s._size - pos;
+        size_type take = n < avail ? n : avail;
+        return assign(s._data + pos, take);
+    }
+    constexpr basic_string& assign(const CharT* s, size_type n) {
+        _ensure_cap(n);
+        for (size_type i = 0; i < n; ++i) _data[i] = s[i];
+        _data[n] = CharT();
+        _size = n;
+        return *this;
+    }
+    constexpr basic_string& assign(const CharT* s) { return assign(s, Traits::length(s)); }
+    constexpr basic_string& assign(size_type n, CharT c) {
+        _ensure_cap(n);
+        for (size_type i = 0; i < n; ++i) _data[i] = c;
+        _data[n] = CharT();
+        _size = n;
+        return *this;
+    }
+    template<class InputIt> constexpr basic_string& assign(InputIt first, InputIt last) {
+        clear();
+        for (auto it = first; it != last; ++it) push_back(*it);
+        return *this;
+    }
+    constexpr basic_string& assign(initializer_list<CharT> il) {
+        return assign(il.begin(), il.size());
+    }
 
-    constexpr basic_string& insert(size_type, const basic_string&) { throw 0; }
-    constexpr basic_string& insert(size_type, const basic_string&, size_type, size_type = npos) { throw 0; }
-    constexpr basic_string& insert(size_type, const CharT*, size_type) { throw 0; }
-    constexpr basic_string& insert(size_type, const CharT*) { throw 0; }
-    constexpr basic_string& insert(size_type, size_type, CharT) { throw 0; }
-    constexpr iterator insert(const_iterator, CharT) { throw 0; }
-    constexpr iterator insert(const_iterator, size_type, CharT) { throw 0; }
-    template<class InputIt> constexpr iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
-    constexpr iterator insert(const_iterator, initializer_list<CharT>) { throw 0; }
+    constexpr basic_string& insert(size_type pos, const basic_string& s) {
+        return insert(pos, s._data, s._size);
+    }
+    constexpr basic_string& insert(size_type pos, const basic_string& s, size_type spos, size_type n = npos) {
+        if (spos > s._size) throw out_of_range("basic_string::insert");
+        size_type avail = s._size - spos;
+        size_type take = n < avail ? n : avail;
+        return insert(pos, s._data + spos, take);
+    }
+    constexpr basic_string& insert(size_type pos, const CharT* s, size_type n) {
+        if (pos > _size) throw out_of_range("basic_string::insert");
+        if (n == 0) return *this;
+        _ensure_cap(_size + n);
+        for (size_type i = _size; i > pos; --i) _data[i + n - 1] = _data[i - 1];
+        for (size_type i = 0; i < n; ++i) _data[pos + i] = s[i];
+        _size += n;
+        _data[_size] = CharT();
+        return *this;
+    }
+    constexpr basic_string& insert(size_type pos, const CharT* s) {
+        return insert(pos, s, Traits::length(s));
+    }
+    constexpr basic_string& insert(size_type pos, size_type n, CharT c) {
+        if (pos > _size) throw out_of_range("basic_string::insert");
+        if (n == 0) return *this;
+        _ensure_cap(_size + n);
+        for (size_type i = _size; i > pos; --i) _data[i + n - 1] = _data[i - 1];
+        for (size_type i = 0; i < n; ++i) _data[pos + i] = c;
+        _size += n;
+        _data[_size] = CharT();
+        return *this;
+    }
+    constexpr iterator insert(const_iterator p, CharT c) {
+        size_type pos = p - _data;
+        insert(pos, 1, c);
+        return _data + pos;
+    }
+    constexpr iterator insert(const_iterator p, size_type n, CharT c) {
+        size_type pos = p - _data;
+        insert(pos, n, c);
+        return _data + pos;
+    }
+    template<class InputIt> constexpr iterator insert(const_iterator p, InputIt first, InputIt last) {
+        size_type pos = p - _data;
+        size_type i = pos;
+        for (auto it = first; it != last; ++it) {
+            insert(i, 1, *it);
+            ++i;
+        }
+        return _data + pos;
+    }
+    constexpr iterator insert(const_iterator p, initializer_list<CharT> il) {
+        size_type pos = p - _data;
+        insert(pos, il.begin(), il.size());
+        return _data + pos;
+    }
 
-    constexpr basic_string& erase(size_type = 0, size_type = npos) { throw 0; }
-    constexpr iterator erase(const_iterator) { throw 0; }
-    constexpr iterator erase(const_iterator, const_iterator) { throw 0; }
-    constexpr void pop_back() { throw 0; }
+    constexpr basic_string& erase(size_type pos = 0, size_type n = npos) {
+        if (pos > _size) throw out_of_range("basic_string::erase");
+        size_type avail = _size - pos;
+        size_type take = n < avail ? n : avail;
+        for (size_type i = pos + take; i < _size; ++i) _data[i - take] = _data[i];
+        _size -= take;
+        _data[_size] = CharT();
+        return *this;
+    }
+    constexpr iterator erase(const_iterator p) {
+        size_type pos = p - _data;
+        erase(pos, 1);
+        return _data + pos;
+    }
+    constexpr iterator erase(const_iterator first, const_iterator last) {
+        size_type pos = first - _data;
+        size_type n = last - first;
+        erase(pos, n);
+        return _data + pos;
+    }
+    constexpr void pop_back() {
+        if (_size > 0) {
+            --_size;
+            _data[_size] = CharT();
+        }
+    }
 
-    constexpr basic_string& replace(size_type, size_type, const basic_string&) { throw 0; }
-    constexpr basic_string& replace(size_type, size_type, const basic_string&, size_type, size_type = npos) { throw 0; }
-    constexpr basic_string& replace(size_type, size_type, const CharT*, size_type) { throw 0; }
-    constexpr basic_string& replace(size_type, size_type, const CharT*) { throw 0; }
-    constexpr basic_string& replace(size_type, size_type, size_type, CharT) { throw 0; }
-    constexpr basic_string& replace(const_iterator, const_iterator, const basic_string&) { throw 0; }
-    constexpr basic_string& replace(const_iterator, const_iterator, const CharT*, size_type) { throw 0; }
-    constexpr basic_string& replace(const_iterator, const_iterator, const CharT*) { throw 0; }
-    constexpr basic_string& replace(const_iterator, const_iterator, size_type, CharT) { throw 0; }
+    constexpr basic_string& replace(size_type pos, size_type n, const basic_string& s) {
+        return replace(pos, n, s._data, s._size);
+    }
+    constexpr basic_string& replace(size_type pos, size_type n, const basic_string& s, size_type spos, size_type sn = npos) {
+        if (spos > s._size) throw out_of_range("basic_string::replace");
+        size_type avail = s._size - spos;
+        size_type take = sn < avail ? sn : avail;
+        return replace(pos, n, s._data + spos, take);
+    }
+    constexpr basic_string& replace(size_type pos, size_type n, const CharT* s, size_type sn) {
+        if (pos > _size) throw out_of_range("basic_string::replace");
+        size_type avail = _size - pos;
+        size_type take = n < avail ? n : avail;
+        // Effectively erase [pos, pos+take) then insert s[0..sn) at pos.
+        // For correctness we work via two allocations rather than in-place
+        // (in-place needs careful overlap handling for sn vs take).
+        size_type new_size = _size - take + sn;
+        CharT* nd = new CharT[new_size + 1];
+        for (size_type i = 0; i < pos; ++i) nd[i] = _data[i];
+        for (size_type i = 0; i < sn; ++i) nd[pos + i] = s[i];
+        for (size_type i = pos + take; i < _size; ++i) nd[i - take + sn] = _data[i];
+        nd[new_size] = CharT();
+        if (_data) delete[] _data;
+        _data = nd;
+        _size = new_size;
+        if (_cap < new_size) _cap = new_size;
+        return *this;
+    }
+    constexpr basic_string& replace(size_type pos, size_type n, const CharT* s) {
+        return replace(pos, n, s, Traits::length(s));
+    }
+    constexpr basic_string& replace(size_type pos, size_type n, size_type sn, CharT c) {
+        if (pos > _size) throw out_of_range("basic_string::replace");
+        size_type avail = _size - pos;
+        size_type take = n < avail ? n : avail;
+        size_type new_size = _size - take + sn;
+        CharT* nd = new CharT[new_size + 1];
+        for (size_type i = 0; i < pos; ++i) nd[i] = _data[i];
+        for (size_type i = 0; i < sn; ++i) nd[pos + i] = c;
+        for (size_type i = pos + take; i < _size; ++i) nd[i - take + sn] = _data[i];
+        nd[new_size] = CharT();
+        if (_data) delete[] _data;
+        _data = nd;
+        _size = new_size;
+        if (_cap < new_size) _cap = new_size;
+        return *this;
+    }
+    constexpr basic_string& replace(const_iterator i1, const_iterator i2, const basic_string& s) {
+        return replace(i1 - _data, i2 - i1, s);
+    }
+    constexpr basic_string& replace(const_iterator i1, const_iterator i2, const CharT* s, size_type n) {
+        return replace(i1 - _data, i2 - i1, s, n);
+    }
+    constexpr basic_string& replace(const_iterator i1, const_iterator i2, const CharT* s) {
+        return replace(i1 - _data, i2 - i1, s);
+    }
+    constexpr basic_string& replace(const_iterator i1, const_iterator i2, size_type n, CharT c) {
+        return replace(i1 - _data, i2 - i1, n, c);
+    }
     template<class InputIt> constexpr basic_string& replace(const_iterator, const_iterator, InputIt, InputIt) { throw 0; }
-    constexpr basic_string& replace(const_iterator, const_iterator, initializer_list<CharT>) { throw 0; }
+    constexpr basic_string& replace(const_iterator i1, const_iterator i2, initializer_list<CharT> il) {
+        return replace(i1 - _data, i2 - i1, il.begin(), il.size());
+    }
 
-    constexpr size_type copy(CharT*, size_type, size_type = 0) const { throw 0; }
-    constexpr void swap(basic_string&) noexcept { throw 0; }
+    constexpr size_type copy(CharT* s, size_type n, size_type pos = 0) const {
+        if (pos > _size) throw out_of_range("basic_string::copy");
+        size_type avail = _size - pos;
+        size_type take = n < avail ? n : avail;
+        for (size_type i = 0; i < take; ++i) s[i] = _data[pos + i];
+        return take;
+    }
+    constexpr void swap(basic_string& other) noexcept {
+        CharT* td = _data; _data = other._data; other._data = td;
+        size_type ts = _size; _size = other._size; other._size = ts;
+        size_type tc = _cap; _cap = other._cap; other._cap = tc;
+    }
 
-    constexpr const CharT* c_str() const noexcept { throw 0; }
-    constexpr const CharT* data() const noexcept { throw 0; }
-    constexpr CharT* data() noexcept { throw 0; }
-    constexpr allocator_type get_allocator() const noexcept { throw 0; }
+    constexpr const CharT* c_str() const noexcept { return _data; }
+    constexpr const CharT* data() const noexcept { return _data; }
+    constexpr CharT* data() noexcept { return _data; }
+    constexpr allocator_type get_allocator() const noexcept { return _alloc; }
 
-    constexpr size_type find(const basic_string&, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find(const CharT*, size_type = 0) const { throw 0; }
-    constexpr size_type find(CharT, size_type = 0) const noexcept { throw 0; }
+    constexpr size_type find(const basic_string& s, size_type pos = 0) const noexcept {
+        return find(s._data, pos, s._size);
+    }
+    constexpr size_type find(const CharT* s, size_type pos, size_type n) const {
+        if (n == 0) return pos <= _size ? pos : npos;
+        if (pos > _size || _size - pos < n) return npos;
+        for (size_type i = pos; i <= _size - n; ++i) {
+            bool match = true;
+            for (size_type j = 0; j < n; ++j) {
+                if (!Traits::eq(_data[i + j], s[j])) { match = false; break; }
+            }
+            if (match) return i;
+        }
+        return npos;
+    }
+    constexpr size_type find(const CharT* s, size_type pos = 0) const {
+        return find(s, pos, Traits::length(s));
+    }
+    constexpr size_type find(CharT c, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < _size; ++i) {
+            if (Traits::eq(_data[i], c)) return i;
+        }
+        return npos;
+    }
 
-    constexpr size_type rfind(const basic_string&, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type rfind(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type rfind(const CharT*, size_type = npos) const { throw 0; }
-    constexpr size_type rfind(CharT, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type rfind(const basic_string& s, size_type pos = npos) const noexcept {
+        return rfind(s._data, pos, s._size);
+    }
+    constexpr size_type rfind(const CharT* s, size_type pos, size_type n) const {
+        if (n == 0) return pos < _size ? pos : _size;
+        if (n > _size) return npos;
+        size_type max_start = _size - n;
+        if (pos > max_start) pos = max_start;
+        for (size_type i = pos + 1; i > 0; --i) {
+            size_type idx = i - 1;
+            bool match = true;
+            for (size_type j = 0; j < n; ++j) {
+                if (!Traits::eq(_data[idx + j], s[j])) { match = false; break; }
+            }
+            if (match) return idx;
+        }
+        return npos;
+    }
+    constexpr size_type rfind(const CharT* s, size_type pos = npos) const {
+        return rfind(s, pos, Traits::length(s));
+    }
+    constexpr size_type rfind(CharT c, size_type pos = npos) const noexcept {
+        if (_size == 0) return npos;
+        if (pos >= _size) pos = _size - 1;
+        for (size_type i = pos + 1; i > 0; --i) {
+            if (Traits::eq(_data[i - 1], c)) return i - 1;
+        }
+        return npos;
+    }
 
-    constexpr size_type find_first_of(const basic_string&, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find_first_of(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find_first_of(const CharT*, size_type = 0) const { throw 0; }
-    constexpr size_type find_first_of(CharT, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find_last_of(const basic_string&, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type find_last_of(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find_last_of(const CharT*, size_type = npos) const { throw 0; }
-    constexpr size_type find_last_of(CharT, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type find_first_not_of(const basic_string&, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find_first_not_of(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find_first_not_of(const CharT*, size_type = 0) const { throw 0; }
-    constexpr size_type find_first_not_of(CharT, size_type = 0) const noexcept { throw 0; }
-    constexpr size_type find_last_not_of(const basic_string&, size_type = npos) const noexcept { throw 0; }
-    constexpr size_type find_last_not_of(const CharT*, size_type, size_type) const { throw 0; }
-    constexpr size_type find_last_not_of(const CharT*, size_type = npos) const { throw 0; }
-    constexpr size_type find_last_not_of(CharT, size_type = npos) const noexcept { throw 0; }
+    constexpr size_type find_first_of(const basic_string& s, size_type pos = 0) const noexcept {
+        return find_first_of(s._data, pos, s._size);
+    }
+    constexpr size_type find_first_of(const CharT* s, size_type pos, size_type n) const {
+        for (size_type i = pos; i < _size; ++i) {
+            for (size_type j = 0; j < n; ++j) {
+                if (Traits::eq(_data[i], s[j])) return i;
+            }
+        }
+        return npos;
+    }
+    constexpr size_type find_first_of(const CharT* s, size_type pos = 0) const {
+        return find_first_of(s, pos, Traits::length(s));
+    }
+    constexpr size_type find_first_of(CharT c, size_type pos = 0) const noexcept {
+        return find(c, pos);
+    }
+    constexpr size_type find_last_of(const basic_string& s, size_type pos = npos) const noexcept {
+        return find_last_of(s._data, pos, s._size);
+    }
+    constexpr size_type find_last_of(const CharT* s, size_type pos, size_type n) const {
+        if (_size == 0) return npos;
+        if (pos >= _size) pos = _size - 1;
+        for (size_type i = pos + 1; i > 0; --i) {
+            for (size_type j = 0; j < n; ++j) {
+                if (Traits::eq(_data[i - 1], s[j])) return i - 1;
+            }
+        }
+        return npos;
+    }
+    constexpr size_type find_last_of(const CharT* s, size_type pos = npos) const {
+        return find_last_of(s, pos, Traits::length(s));
+    }
+    constexpr size_type find_last_of(CharT c, size_type pos = npos) const noexcept {
+        return rfind(c, pos);
+    }
+    constexpr size_type find_first_not_of(const basic_string& s, size_type pos = 0) const noexcept {
+        return find_first_not_of(s._data, pos, s._size);
+    }
+    constexpr size_type find_first_not_of(const CharT* s, size_type pos, size_type n) const {
+        for (size_type i = pos; i < _size; ++i) {
+            bool hit = false;
+            for (size_type j = 0; j < n; ++j) {
+                if (Traits::eq(_data[i], s[j])) { hit = true; break; }
+            }
+            if (!hit) return i;
+        }
+        return npos;
+    }
+    constexpr size_type find_first_not_of(const CharT* s, size_type pos = 0) const {
+        return find_first_not_of(s, pos, Traits::length(s));
+    }
+    constexpr size_type find_first_not_of(CharT c, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < _size; ++i) {
+            if (!Traits::eq(_data[i], c)) return i;
+        }
+        return npos;
+    }
+    constexpr size_type find_last_not_of(const basic_string& s, size_type pos = npos) const noexcept {
+        return find_last_not_of(s._data, pos, s._size);
+    }
+    constexpr size_type find_last_not_of(const CharT* s, size_type pos, size_type n) const {
+        if (_size == 0) return npos;
+        if (pos >= _size) pos = _size - 1;
+        for (size_type i = pos + 1; i > 0; --i) {
+            bool hit = false;
+            for (size_type j = 0; j < n; ++j) {
+                if (Traits::eq(_data[i - 1], s[j])) { hit = true; break; }
+            }
+            if (!hit) return i - 1;
+        }
+        return npos;
+    }
+    constexpr size_type find_last_not_of(const CharT* s, size_type pos = npos) const {
+        return find_last_not_of(s, pos, Traits::length(s));
+    }
+    constexpr size_type find_last_not_of(CharT c, size_type pos = npos) const noexcept {
+        if (_size == 0) return npos;
+        if (pos >= _size) pos = _size - 1;
+        for (size_type i = pos + 1; i > 0; --i) {
+            if (!Traits::eq(_data[i - 1], c)) return i - 1;
+        }
+        return npos;
+    }
 
-    constexpr basic_string substr(size_type = 0, size_type = npos) const & { throw 0; }
-    constexpr basic_string substr(size_type = 0, size_type = npos) && { throw 0; }
-    constexpr int compare(const basic_string&) const noexcept { throw 0; }
-    constexpr int compare(size_type, size_type, const basic_string&) const { throw 0; }
-    constexpr int compare(size_type, size_type, const basic_string&, size_type, size_type = npos) const { throw 0; }
-    constexpr int compare(const CharT*) const { throw 0; }
-    constexpr int compare(size_type, size_type, const CharT*) const { throw 0; }
-    constexpr int compare(size_type, size_type, const CharT*, size_type) const { throw 0; }
+    // Spec mandates both `substr() const &` and `substr() &&` overloads,
+    // but the picker fails ref-qualified member resolution (CB-108). Keep
+    // the single canonical const-lvalue form — semantically identical for
+    // primitive `CharT` since the move overload would just copy anyway.
+    constexpr basic_string substr(size_type pos = 0, size_type n = npos) const {
+        if (pos > _size) throw out_of_range("basic_string::substr");
+        size_type avail = _size - pos;
+        size_type take = n < avail ? n : avail;
+        return basic_string(_data + pos, take, _alloc);
+    }
+    // compare — only the canonical `(const basic_string&)` form. The
+    // `(const CharT*)` overload tangles with the basic_string one in
+    // free-function template bodies (`operator==(string, cstring)`
+    // gets "ambiguous member compare"). Callers needing to compare
+    // against a cstring can `basic_string(s).compare(other)`.
+    constexpr int compare(const basic_string& s) const noexcept {
+        size_type n = _size < s._size ? _size : s._size;
+        int r = Traits::compare(_data, s._data, n);
+        if (r != 0) return r;
+        if (_size < s._size) return -1;
+        if (s._size < _size) return 1;
+        return 0;
+    }
 
-    constexpr bool starts_with(CharT c) const noexcept { throw 0; }
-    constexpr bool starts_with(const CharT* s) const { throw 0; }
-    constexpr bool ends_with(CharT c) const noexcept { throw 0; }
-    constexpr bool ends_with(const CharT* s) const { throw 0; }
-    constexpr bool contains(CharT c) const noexcept { throw 0; }
-    constexpr bool contains(const CharT* s) const { throw 0; }
+    constexpr bool starts_with(CharT c) const noexcept {
+        return _size > 0 && Traits::eq(_data[0], c);
+    }
+    constexpr bool starts_with(const CharT* s) const {
+        size_type sn = Traits::length(s);
+        if (sn > _size) return false;
+        for (size_type i = 0; i < sn; ++i) {
+            if (!Traits::eq(_data[i], s[i])) return false;
+        }
+        return true;
+    }
+    constexpr bool ends_with(CharT c) const noexcept {
+        return _size > 0 && Traits::eq(_data[_size - 1], c);
+    }
+    constexpr bool ends_with(const CharT* s) const {
+        size_type sn = Traits::length(s);
+        if (sn > _size) return false;
+        size_type off = _size - sn;
+        for (size_type i = 0; i < sn; ++i) {
+            if (!Traits::eq(_data[off + i], s[i])) return false;
+        }
+        return true;
+    }
+    constexpr bool contains(CharT c) const noexcept { return find(c) != npos; }
+    constexpr bool contains(const CharT* s) const { return find(s) != npos; }
 };
 
 template<class InputIt, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
 basic_string(InputIt, InputIt, Allocator = Allocator()) -> basic_string<typename iterator_traits<InputIt>::value_type, char_traits<typename iterator_traits<InputIt>::value_type>, Allocator>;
 
+// operator+ overloads — kept minimal because the picker can't reliably
+// disambiguate `.append(...)` from inside a free-function template
+// (yields "ambiguous member"). Each body composes by allocating a
+// flat buffer of the combined length and writing into it directly,
+// avoiding any member-call dispatch. Rvalue-ref overloads dropped —
+// picker ambiguity is the same shape.
 template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) {
+    using S = basic_string<CharT, Traits, Allocator>;
+    using sz = typename S::size_type;
+    sz na = a.size();
+    sz nb = b.size();
+    sz n = na + nb;
+    S r;
+    r.reserve(n);
+    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
+    for (sz i = 0; i < nb; ++i) r.push_back(b[i]);
+    return r;
+}
 template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(basic_string<CharT, Traits, Allocator>&&, const basic_string<CharT, Traits, Allocator>&) { throw 0; }
+constexpr basic_string<CharT, Traits, Allocator> operator+(const CharT* s, const basic_string<CharT, Traits, Allocator>& a) {
+    using S = basic_string<CharT, Traits, Allocator>;
+    using sz = typename S::size_type;
+    sz ns = Traits::length(s);
+    sz na = a.size();
+    S r;
+    r.reserve(ns + na);
+    for (sz i = 0; i < ns; ++i) r.push_back(s[i]);
+    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
+    return r;
+}
 template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, basic_string<CharT, Traits, Allocator>&&) { throw 0; }
+constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>& a, const CharT* s) {
+    using S = basic_string<CharT, Traits, Allocator>;
+    using sz = typename S::size_type;
+    sz na = a.size();
+    sz ns = Traits::length(s);
+    S r;
+    r.reserve(na + ns);
+    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
+    for (sz i = 0; i < ns; ++i) r.push_back(s[i]);
+    return r;
+}
 template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(basic_string<CharT, Traits, Allocator>&&, basic_string<CharT, Traits, Allocator>&&) { throw 0; }
+constexpr basic_string<CharT, Traits, Allocator> operator+(CharT c, const basic_string<CharT, Traits, Allocator>& a) {
+    using S = basic_string<CharT, Traits, Allocator>;
+    using sz = typename S::size_type;
+    sz na = a.size();
+    S r;
+    r.reserve(na + 1);
+    r.push_back(c);
+    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
+    return r;
+}
 template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(const CharT*, const basic_string<CharT, Traits, Allocator>&) { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(CharT, const basic_string<CharT, Traits, Allocator>&) { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, const CharT*) { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>&, CharT) { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(basic_string<CharT, Traits, Allocator>&&, const CharT*) { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(const CharT*, basic_string<CharT, Traits, Allocator>&&) { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(basic_string<CharT, Traits, Allocator>&&, CharT) { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr basic_string<CharT, Traits, Allocator> operator+(CharT, basic_string<CharT, Traits, Allocator>&&) { throw 0; }
+constexpr basic_string<CharT, Traits, Allocator> operator+(const basic_string<CharT, Traits, Allocator>& a, CharT c) {
+    using S = basic_string<CharT, Traits, Allocator>;
+    using sz = typename S::size_type;
+    sz na = a.size();
+    S r;
+    r.reserve(na + 1);
+    for (sz i = 0; i < na; ++i) r.push_back(a[i]);
+    r.push_back(c);
+    return r;
+}
 
 template<class CharT, class Traits, class Allocator>
-constexpr bool operator==(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) noexcept { throw 0; }
+constexpr bool operator==(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    return a.compare(b) == 0;
+}
 template<class CharT, class Traits, class Allocator>
-constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>&, const basic_string<CharT, Traits, Allocator>&) noexcept { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr bool operator==(const basic_string<CharT, Traits, Allocator>&, const CharT*) { throw 0; }
-template<class CharT, class Traits, class Allocator>
-constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>&, const CharT*) { throw 0; }
+constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    int r = a.compare(b);
+    if (r < 0) return strong_ordering::less;
+    if (r > 0) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
+// Picker doesn't synthesize relational ops from `<=>` (CB-109-ish).
+// Free `operator!=` / `<` / `>` / `<=` / `>=` for basic_string would
+// bleed via picker into unrelated TemplateId args (`array != array`
+// matches basic_string's `!=` and breaks). Until the picker narrows
+// by class-template head, users compare basic_string via `.compare`
+// or via `==` (the only safe free overload, which CB-109 leaves
+// alone). String tests for ordering use `s.compare(t) < 0` etc.
+// `operator==(basic_string, const CharT*)` and `<=>` counterpart
+// dropped — picker ambiguity with the basic_string-vs-basic_string
+// form inside dependent template instantiation. Users can wrap the
+// cstring in a temporary basic_string for comparison.
 
 template<class CharT, class Traits, class Allocator>
 constexpr void swap(basic_string<CharT, Traits, Allocator>& x, basic_string<CharT, Traits, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }

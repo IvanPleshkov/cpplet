@@ -1,0 +1,49 @@
+// `std::string` equality and `operator+` concatenation.
+
+#include <string>
+
+int main() {
+    std::string a("hello");
+    std::string b("hello");
+    std::string c("world");
+
+    // operator==
+    if (!(a == b)) return 1;
+    if (a == c) return 2;
+
+    // spaceship
+    auto r = a <=> c;
+    if (r >= 0) return 3;
+    auto r2 = c <=> a;
+    if (r2 <= 0) return 4;
+    auto r3 = a <=> b;
+    if (r3 != 0) return 5;
+
+    // operator+(string, string)
+    std::string d = a + c;
+    if (d.size() != 10) return 6;
+    if (d[0] != 'h' || d[5] != 'w' || d[9] != 'd') return 7;
+
+    // operator+(cstring, string)
+    std::string e = "hi " + c;
+    if (e.size() != 8) return 8;
+    if (e[0] != 'h' || e[3] != 'w' || e[7] != 'd') return 9;
+
+    // operator+(string, cstring)
+    std::string f = a + "!";
+    if (f.size() != 6) return 10;
+    if (f[5] != '!') return 11;
+
+    // operator+(string, char)
+    std::string g = a + '?';
+    if (g.size() != 6) return 12;
+    if (g[5] != '?') return 13;
+
+    // operator+(char, string)
+    std::string p = 'X' + c;
+    if (p.size() != 6) return 14;
+    if (p[0] != 'X') return 15;
+    if (p[5] != 'd') return 16;
+
+    return 0;
+}

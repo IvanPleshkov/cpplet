@@ -1,0 +1,36 @@
+// `std::string::substr` and `compare`.
+
+#include <string>
+
+int main() {
+    std::string h("hello world");
+
+    // substr middle
+    std::string mid = h.substr(6, 5);
+    if (mid.size() != 5) return 1;
+    if (mid[0] != 'w' || mid[4] != 'd') return 2;
+
+    // substr to end
+    std::string tail = h.substr(6);
+    if (tail.size() != 5) return 3;
+    if (tail[0] != 'w') return 4;
+
+    // substr at end
+    std::string empty = h.substr(11);
+    if (empty.size() != 0) return 5;
+
+    // compare basic_string
+    std::string a("abc");
+    std::string a2("abc");
+    std::string b("abd");
+    if (a.compare(a2) != 0) return 6;
+    if (a.compare(b) >= 0) return 7;
+    if (b.compare(a) <= 0) return 8;
+
+    // shorter < longer prefix
+    std::string sh("ab");
+    if (a.compare(sh) <= 0) return 9;
+    if (sh.compare(a) >= 0) return 10;
+
+    return 0;
+}

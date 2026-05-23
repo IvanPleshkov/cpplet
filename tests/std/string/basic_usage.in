@@ -1,0 +1,79 @@
+// `std::string` basic usage — ctors, accessors, push_back / append,
+// equality, c_str. Heap-backed non-SBO impl.
+
+#include <string>
+
+int main() {
+    // default-ctor + empty
+    std::string s;
+    if (!s.empty()) return 1;
+    if (s.size() != 0) return 2;
+    if (s.length() != 0) return 3;
+
+    // cstring ctor
+    std::string h("hello");
+    if (h.size() != 5) return 4;
+    if (h.empty()) return 5;
+    if (h[0] != 'h') return 6;
+    if (h[4] != 'o') return 7;
+    if (h.front() != 'h') return 8;
+    if (h.back() != 'o') return 9;
+
+    // c_str / data null-terminated
+    const char* p = h.c_str();
+    if (p[0] != 'h' || p[5] != 0) return 10;
+
+    // copy ctor — use explicit `h2(h)` because `h2 = h` copy-init
+    // does shallow struct-copy (compiler picker quirk for class
+    // templates with non-int primitive fields).
+    std::string h2(h);
+    if (h2.size() != 5) return 11;
+    if (h2[0] != 'h') return 12;
+
+    // mutation doesn't affect original
+    h2[0] = 'H';
+    if (h2[0] != 'H') return 13;
+    if (h[0] != 'h') return 14;
+
+    // push_back / pop_back
+    std::string b;
+    b.push_back('a');
+    b.push_back('b');
+    b.push_back('c');
+    if (b.size() != 3) return 15;
+    if (b[2] != 'c') return 16;
+    b.pop_back();
+    if (b.size() != 2) return 17;
+    if (b.back() != 'b') return 18;
+
+    // append basic_string
+    std::string e("hello");
+    std::string suffix(" world");
+    e.append(suffix);
+    if (e.size() != 11) return 19;
+    if (e[10] != 'd') return 20;
+
+    // append cstring
+    std::string w("foo");
+    w.append("bar");
+    if (w.size() != 6) return 21;
+    if (w[3] != 'b') return 22;
+    if (w[5] != 'r') return 23;
+
+    // append(n, c)
+    std::string fill("X");
+    fill.append(3, 'Y');
+    if (fill.size() != 4) return 24;
+    if (fill[1] != 'Y' || fill[3] != 'Y') return 25;
+
+    // clear
+    std::string z("clear me");
+    z.clear();
+    if (!z.empty()) return 26;
+    if (z.size() != 0) return 27;
+    // c_str still valid
+    const char* zp = z.c_str();
+    if (zp[0] != 0) return 28;
+
+    return 0;
+}

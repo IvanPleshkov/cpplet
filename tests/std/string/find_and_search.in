@@ -1,0 +1,45 @@
+// `std::string` find family — find / rfind / find_first_of / etc.
+
+#include <string>
+
+int main() {
+    std::string h("hello world");
+
+    // find char
+    if (h.find('o') != 4) return 1;
+    if (h.find('o', 5) != 7) return 2;
+    if (h.find('z') != std::string::npos) return 3;
+
+    // find string
+    if (h.find("world") != 6) return 4;
+    if (h.find("xyz") != std::string::npos) return 5;
+    if (h.find("hello") != 0) return 6;
+
+    // rfind
+    if (h.rfind('o') != 7) return 7;
+    if (h.rfind('o', 5) != 4) return 8;
+
+    // find_first_of (cstring)
+    if (h.find_first_of("aeiou") != 1) return 9;
+    if (h.find_first_of("xyz") != std::string::npos) return 10;
+
+    // find_first_not_of
+    if (h.find_first_not_of("h") != 1) return 11;
+    if (h.find_first_not_of("hel") != 4) return 12;
+
+    // find_last_of
+    if (h.find_last_of("aeiou") != 7) return 13;
+
+    // starts_with / ends_with / contains
+    if (!h.starts_with('h')) return 14;
+    if (!h.starts_with("hello")) return 15;
+    if (h.starts_with("world")) return 16;
+    if (!h.ends_with('d')) return 17;
+    if (!h.ends_with("world")) return 18;
+    if (h.ends_with("hello")) return 19;
+    if (!h.contains('w')) return 20;
+    if (!h.contains("o w")) return 21;
+    if (h.contains("xyz")) return 22;
+
+    return 0;
+}
