@@ -189,6 +189,34 @@ void collect_alias_templates(const Node& n,
     for (const auto& c : n.children) collect_alias_templates(*c, out);
 }
 
+// Per-`instantiate_all` set of TemplateId nodes whose default-arg
+// fill has already happened. Kept as a function-scope static set
+// because we need the membership check to survive across the queue
+// loop AND across subsequent `instantiate_all` passes (the chain
+// loop in compiler.cpp calls us twice). Marking via a Node flag
+// doesn't work — `deep_copy` would propagate the marker into
+// substituted body subtrees, which would then incorrectly skip
+// THEIR own default-arg fill (vector<int>'s allocator default).
+// Node-pointer membership avoids that since deep_copy gives the
+// copy a fresh address. CB-120.
+std::unordered_set<const Node*>& default_filled_tids() {
+    static std::unordered_set<const Node*> s;
+    return s;
+}
+
+void mark_default_filled(const Node& n) {
+    if (n.kind == NodeKind::TemplateId) {
+        default_filled_tids().insert(&n);
+    }
+    for (const auto& c : n.children) {
+        if (c) mark_default_filled(*c);
+    }
+}
+
+bool is_default_filled(const Node& n) {
+    return default_filled_tids().count(&n) > 0;
+}
+
 bool build_mapping(const Node& template_decl, const Node& template_id,
                     SubstitutionMap& out, SubstitutionPackMap& out_packs) {
     if (template_decl.children.size() < 2) return false;
@@ -284,7 +312,19 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
     // TemplateArgList so subsequent passes (lower, canonicalize) see
     // the full arg list. The TemplateId is the source AST node, so we
     // intentionally const_cast to mutate the children vector.
-    if (pack_idx == SIZE_MAX && bound_head < params.children.size()) {
+    //
+    // Idempotency: subsequent `instantiate_all` passes can re-queue
+    // the SAME template_id node (root scan walks the now-filled
+    // outer args and re-discovers nested TIDs). On a re-visit the
+    // mutation block must NOT add the SAME defaults again — that
+    // would chain-fill nested TIDs' nested defaults, drifting the
+    // canonical away from the registered instance name and turning
+    // `c.empty()` on a `W<int>` member into "non-class type" at
+    // lowering. We mark the TemplateId via `is_destructor_name`
+    // (currently unused on TemplateId nodes) after the first fill;
+    // re-entries detect the marker and skip the mutation. CB-120.
+    if (pack_idx == SIZE_MAX && bound_head < params.children.size()
+        && !is_default_filled(template_id)) {
         Node& mut_args =
             const_cast<Node&>(*template_id.children[1]);
         for (std::size_t i = bound_head; i < params.children.size(); ++i) {
@@ -295,6 +335,17 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             if (!sub.ok || !sub.tree) return false;
             sub.tree->start_loc = template_id.start_loc;
             sub.tree->end_loc = template_id.end_loc;
+            // Mark the appended subtree's TemplateIds as
+            // "already-default-filled" so a subsequent
+            // `instantiate_all` root scan that re-discovers them
+            // through the outer use-site args skips its own
+            // build_mapping mutation. Without this skip, W<int>'s
+            // recorded args drift from `[int, vector<int>]` to
+            // `[int, vector<int, allocator<int>>]` between
+            // instantiate passes, breaking the canonical match
+            // against the registered `W<int, vector<int>>`
+            // instance. CB-120.
+            mark_default_filled(*sub.tree);
             mut_args.children.push_back(std::move(sub.tree));
             // Unnamed param — nothing to bind in the
             // SubstitutionMap, but the synthesised arg still
@@ -302,6 +353,23 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             if (name_node && name_node->kind == NodeKind::NameRef) {
                 out[name_node->text] =
                     mut_args.children.back().get();
+            }
+        }
+        default_filled_tids().insert(&template_id);
+    } else if (pack_idx == SIZE_MAX && bound_head < params.children.size()
+               && is_default_filled(template_id)) {
+        // Re-visit: defaults were already filled and live in args.
+        // Bind the trailing mapping slots from the already-present
+        // args so spell_canonical / substitute(body) still get a
+        // complete mapping.
+        const Node& mut_args = *template_id.children[1];
+        for (std::size_t i = bound_head;
+             i < params.children.size()
+                 && i < mut_args.children.size(); ++i) {
+            const Node* name_node = param_name(*params.children[i]);
+            if (name_node && name_node->kind == NodeKind::NameRef
+                && mut_args.children[i]) {
+                out[name_node->text] = mut_args.children[i].get();
             }
         }
     }

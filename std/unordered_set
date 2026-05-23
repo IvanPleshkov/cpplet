@@ -315,17 +315,6 @@ public:
     }
 };
 
-// Iterator advance — defined after `unordered_set` so it can reach
-// the container's `_bcap` / `_buckets` fields.
-template<class Key, class Hash, class Pred>
-__uset_iterator<Key, Hash, Pred>& __uset_iterator<Key, Hash, Pred>::operator++() {
-    _n = _n->next;
-    while (!_n && ++_bi < _us->_bcap) {
-        _n = _us->_buckets[_bi].head;
-    }
-    return *this;
-}
-
 // Free comparison + swap + erase_if.
 template<class Key, class Hash, class Pred>
 bool operator==(const unordered_set<Key, Hash, Pred>& a, const unordered_set<Key, Hash, Pred>& b) {

@@ -1,0 +1,77 @@
+// C23 <stdbit.h>: bit-manipulation functions. cpplet implements all
+// width variants (_uc / _us / _ui / _ul / _ull) plus the generic
+// macros. Test exercises the `_ui` (unsigned int) family.
+
+#include <stdbit.h>
+
+int main() {
+    // leading_zeros: count of high-order zero bits
+    if (stdc_leading_zeros_ui(0) != 32) return 1;
+    if (stdc_leading_zeros_ui(1) != 31) return 2;
+    if (stdc_leading_zeros_ui(0xFFFFFFFFu) != 0) return 3;
+    if (stdc_leading_zeros_ui(0x80000000u) != 0) return 4;
+    if (stdc_leading_zeros_ui(0x00010000u) != 15) return 5;
+
+    // leading_ones
+    if (stdc_leading_ones_ui(0) != 0) return 6;
+    if (stdc_leading_ones_ui(0xFFFFFFFFu) != 32) return 7;
+    if (stdc_leading_ones_ui(0x80000000u) != 1) return 8;
+    if (stdc_leading_ones_ui(0xF0000000u) != 4) return 9;
+
+    // trailing_zeros
+    if (stdc_trailing_zeros_ui(0) != 32) return 10;
+    if (stdc_trailing_zeros_ui(1) != 0) return 11;
+    if (stdc_trailing_zeros_ui(0x10u) != 4) return 12;
+    if (stdc_trailing_zeros_ui(0x80000000u) != 31) return 13;
+
+    // trailing_ones
+    if (stdc_trailing_ones_ui(0) != 0) return 14;
+    if (stdc_trailing_ones_ui(0xFFFFFFFFu) != 32) return 15;
+    if (stdc_trailing_ones_ui(0x0Fu) != 4) return 16;
+
+    // count_ones / count_zeros
+    if (stdc_count_ones_ui(0) != 0) return 17;
+    if (stdc_count_ones_ui(0xFFu) != 8) return 18;
+    if (stdc_count_ones_ui(0xFFFFFFFFu) != 32) return 19;
+    if (stdc_count_zeros_ui(0) != 32) return 20;
+    if (stdc_count_zeros_ui(0xFFFFFFFFu) != 0) return 21;
+
+    // has_single_bit
+    if (stdc_has_single_bit_ui(0)) return 22;
+    if (!stdc_has_single_bit_ui(1)) return 23;
+    if (!stdc_has_single_bit_ui(8)) return 24;
+    if (stdc_has_single_bit_ui(3)) return 25;
+
+    // bit_width: 1-based position of highest set bit
+    if (stdc_bit_width_ui(0) != 0) return 26;
+    if (stdc_bit_width_ui(1) != 1) return 27;
+    if (stdc_bit_width_ui(15) != 4) return 28;
+    if (stdc_bit_width_ui(16) != 5) return 29;
+
+    // bit_floor: largest power-of-two ≤ v
+    if (stdc_bit_floor_ui(0) != 0) return 30;
+    if (stdc_bit_floor_ui(1) != 1) return 31;
+    if (stdc_bit_floor_ui(15) != 8) return 32;
+    if (stdc_bit_floor_ui(16) != 16) return 33;
+
+    // bit_ceil: smallest power-of-two ≥ v (1 for 0)
+    if (stdc_bit_ceil_ui(0) != 1) return 34;
+    if (stdc_bit_ceil_ui(1) != 1) return 35;
+    if (stdc_bit_ceil_ui(15) != 16) return 36;
+    if (stdc_bit_ceil_ui(16) != 16) return 37;
+
+    // first_trailing_one (1-based, 0 if v == 0)
+    if (stdc_first_trailing_one_ui(0) != 0) return 38;
+    if (stdc_first_trailing_one_ui(1) != 1) return 39;
+    if (stdc_first_trailing_one_ui(8) != 4) return 40;
+
+    // first_leading_one
+    if (stdc_first_leading_one_ui(0) != 0) return 41;
+    if (stdc_first_leading_one_ui(1) != 32) return 42;
+    if (stdc_first_leading_one_ui(0x80000000u) != 1) return 43;
+
+    // Endian macros are defined
+    if (__STDC_ENDIAN_NATIVE__ != __STDC_ENDIAN_LITTLE__) return 44;
+
+    return 0;
+}

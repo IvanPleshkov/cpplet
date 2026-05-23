@@ -1,0 +1,79 @@
+// `std::multimap<K, V>` — sorted-vector dup-allowed companion to
+// `std::map`. Same impl strategy; same std-departures
+// (`value_type = pair<Key, T>`, `Allocator = allocator<pair<Key, T>>`).
+// Equal keys retain insertion order. `count(k)` returns multiplicity;
+// `erase(k)` removes ALL entries with that key.
+
+#include <map>
+
+int main() {
+    std::multimap<int, int> m;
+    if (!m.empty()) return 1;
+
+    std::pair<int, int> p1; p1.first = 1; p1.second = 10;
+    std::pair<int, int> p2; p2.first = 2; p2.second = 20;
+    std::pair<int, int> p3; p3.first = 1; p3.second = 100;
+    std::pair<int, int> p4; p4.first = 3; p4.second = 30;
+    std::pair<int, int> p5; p5.first = 1; p5.second = 1000;
+    m.insert(p1);
+    m.insert(p2);
+    m.insert(p3);
+    m.insert(p4);
+    m.insert(p5);
+    if (m.size() != 5) return 2;
+
+    // count returns multiplicity
+    if (m.count(1) != 3) return 3;
+    if (m.count(2) != 1) return 4;
+    if (m.count(99) != 0) return 5;
+    if (!m.contains(1)) return 6;
+    if (m.contains(99)) return 7;
+
+    // find returns the first occurrence
+    std::multimap<int, int>::iterator it = m.find(1);
+    if (it == m.end()) return 8;
+    if (it->second != 10) return 9;
+
+    // Iteration sorted by key, equal keys in insertion order
+    int ek[5] = {1, 1, 1, 2, 3};
+    int ev[5] = {10, 100, 1000, 20, 30};
+    std::multimap<int, int>::iterator it2 = m.begin();
+    for (int i = 0; i < 5; ++i) {
+        if (it2->first != ek[i]) return 10 + 2 * i;
+        if (it2->second != ev[i]) return 11 + 2 * i;
+        ++it2;
+    }
+
+    // equal_range via lower_bound / upper_bound
+    std::multimap<int, int>::iterator lb = m.lower_bound(1);
+    std::multimap<int, int>::iterator ub = m.upper_bound(1);
+    int seen = 0;
+    int sum = 0;
+    while (lb != ub) {
+        sum += lb->second;
+        ++seen;
+        ++lb;
+    }
+    if (seen != 3) return 22;
+    if (sum != 1110) return 23;  // 10+100+1000
+
+    // erase(key) removes ALL occurrences
+    if (m.erase(1) != 3) return 24;
+    if (m.size() != 2) return 25;
+    if (m.contains(1)) return 26;
+
+    // erase missing returns 0
+    if (m.erase(99) != 0) return 27;
+
+    // erase(iterator) removes one element
+    std::multimap<int, int>::iterator pos = m.find(2);
+    m.erase(pos);
+    if (m.size() != 1) return 28;
+    if (m.contains(2)) return 29;
+
+    // clear
+    m.clear();
+    if (!m.empty()) return 30;
+
+    return 0;
+}

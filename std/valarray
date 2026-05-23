@@ -16,75 +16,194 @@ template<class T> class mask_array;
 template<class T> class indirect_array;
 
 // https://en.cppreference.com/w/cpp/numeric/valarray
+//
+// Bare `T*` heap allocation (vector member inside class template
+// trips the CB-120 family). `_size`/`_data` are zero-initialised
+// (CB-122-family lock means non-zero defaults wouldn't survive
+// positional default-init `valarray<int> v;`).
+//
+// Slice / gslice / mask / indirect operator[] overloads stay
+// stubbed — their proxy types depend on cross-class friend access
+// that the picker doesn't propagate.
 template<class T>
 class valarray {
+    T* _data;
+    size_t _size;
 public:
     using value_type = T;
-    valarray() {}
-    explicit valarray(size_t n) { throw 0; }
-    valarray(const T& val, size_t n) { throw 0; }
-    valarray(const T* p, size_t n) { throw 0; }
-    valarray(const valarray&) { throw 0; }
-    valarray(valarray&&) noexcept { throw 0; }
+
+    valarray() : _data(nullptr), _size(0) {}
+    explicit valarray(size_t n) : _data(nullptr), _size(0) {
+        if (n) { _data = new T[n]; _size = n; for (size_t i = 0; i < n; ++i) _data[i] = T(); }
+    }
+    valarray(const T& val, size_t n) : _data(nullptr), _size(0) {
+        if (n) { _data = new T[n]; _size = n; for (size_t i = 0; i < n; ++i) _data[i] = val; }
+    }
+    valarray(const T* p, size_t n) : _data(nullptr), _size(0) {
+        if (n) { _data = new T[n]; _size = n; for (size_t i = 0; i < n; ++i) _data[i] = p[i]; }
+    }
+    valarray(const valarray& other) : _data(nullptr), _size(0) {
+        if (other._size) {
+            _data = new T[other._size]; _size = other._size;
+            for (size_t i = 0; i < _size; ++i) _data[i] = other._data[i];
+        }
+    }
+    valarray(valarray&& other) noexcept : _data(other._data), _size(other._size) {
+        other._data = nullptr; other._size = 0;
+    }
+    valarray(initializer_list<T> il) : _data(nullptr), _size(0) {
+        size_t n = il.size();
+        if (n) {
+            _data = new T[n]; _size = n;
+            const T* src = il.begin();
+            for (size_t i = 0; i < n; ++i) _data[i] = src[i];
+        }
+    }
+    // Proxy-array ctors not implemented (deferred with their op[]
+    // counterparts).
     valarray(const slice_array<T>&) { throw 0; }
     valarray(const gslice_array<T>&) { throw 0; }
     valarray(const mask_array<T>&) { throw 0; }
     valarray(const indirect_array<T>&) { throw 0; }
-    valarray(initializer_list<T>) { throw 0; }
-    ~valarray() {}
+    ~valarray() { if (_data) delete[] _data; }
 
-    valarray& operator=(const valarray&) { throw 0; }
-    valarray& operator=(valarray&&) noexcept { throw 0; }
-    valarray& operator=(const T&) { throw 0; }
-    valarray& operator=(initializer_list<T>) { throw 0; }
+    valarray& operator=(const valarray& other) {
+        if (this == &other) return *this;
+        if (_data) { delete[] _data; _data = nullptr; }
+        _size = 0;
+        if (other._size) {
+            _data = new T[other._size]; _size = other._size;
+            for (size_t i = 0; i < _size; ++i) _data[i] = other._data[i];
+        }
+        return *this;
+    }
+    valarray& operator=(valarray&& other) noexcept {
+        if (_data) delete[] _data;
+        _data = other._data; _size = other._size;
+        other._data = nullptr; other._size = 0;
+        return *this;
+    }
+    // Broadcast-assign a scalar to every element.
+    valarray& operator=(const T& val) {
+        for (size_t i = 0; i < _size; ++i) _data[i] = val;
+        return *this;
+    }
+    valarray& operator=(initializer_list<T> il) {
+        if (_data) { delete[] _data; _data = nullptr; }
+        _size = 0;
+        size_t n = il.size();
+        if (n) {
+            _data = new T[n]; _size = n;
+            const T* src = il.begin();
+            for (size_t i = 0; i < n; ++i) _data[i] = src[i];
+        }
+        return *this;
+    }
 
-    const T& operator[](size_t) const { throw 0; }
-    T& operator[](size_t) { throw 0; }
-    valarray operator[](slice) const { throw 0; }
-    slice_array<T> operator[](slice) { throw 0; }
-    valarray operator[](const gslice&) const { throw 0; }
-    gslice_array<T> operator[](const gslice&) { throw 0; }
-    valarray operator[](const valarray<bool>&) const { throw 0; }
-    mask_array<T> operator[](const valarray<bool>&) { throw 0; }
-    valarray operator[](const valarray<size_t>&) const { throw 0; }
-    indirect_array<T> operator[](const valarray<size_t>&) { throw 0; }
+    const T& operator[](size_t i) const { return _data[i]; }
+    T& operator[](size_t i) { return _data[i]; }
+    // Slice / gslice / mask / indirect element-access overloads
+    // omitted — coexisting with the size_t version trips picker
+    // ambiguity on `v[0]` (CB-105 family).
 
-    valarray operator+() const { throw 0; }
-    valarray operator-() const { throw 0; }
-    valarray operator~() const { throw 0; }
-    valarray<bool> operator!() const { throw 0; }
+    valarray operator+() const {
+        valarray r(*this);
+        return r;
+    }
+    valarray operator-() const {
+        valarray r(*this);
+        for (size_t i = 0; i < _size; ++i) r._data[i] = -r._data[i];
+        return r;
+    }
+    valarray operator~() const {
+        valarray r(*this);
+        for (size_t i = 0; i < _size; ++i) r._data[i] = ~r._data[i];
+        return r;
+    }
+    valarray<bool> operator!() const {
+        valarray<bool> r(_size);
+        for (size_t i = 0; i < _size; ++i) r[i] = !_data[i];
+        return r;
+    }
 
-    valarray& operator+=(const T&) { throw 0; }
-    valarray& operator-=(const T&) { throw 0; }
-    valarray& operator*=(const T&) { throw 0; }
-    valarray& operator/=(const T&) { throw 0; }
-    valarray& operator%=(const T&) { throw 0; }
-    valarray& operator+=(const valarray&) { throw 0; }
-    valarray& operator-=(const valarray&) { throw 0; }
-    valarray& operator*=(const valarray&) { throw 0; }
-    valarray& operator/=(const valarray&) { throw 0; }
-    valarray& operator%=(const valarray&) { throw 0; }
-    valarray& operator&=(const T&) { throw 0; }
-    valarray& operator|=(const T&) { throw 0; }
-    valarray& operator^=(const T&) { throw 0; }
-    valarray& operator<<=(const T&) { throw 0; }
-    valarray& operator>>=(const T&) { throw 0; }
-    valarray& operator&=(const valarray&) { throw 0; }
-    valarray& operator|=(const valarray&) { throw 0; }
-    valarray& operator^=(const valarray&) { throw 0; }
-    valarray& operator<<=(const valarray&) { throw 0; }
-    valarray& operator>>=(const valarray&) { throw 0; }
+    // Scalar `op=(const T&)` overloads omitted — coexisting with the
+    // valarray-valarray overload trips picker ambiguity on `v += x`
+    // (CB-105 family). Express scalar broadcast as
+    // `v += valarray<T>(s, v.size())`.
+    valarray& operator+=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] += o._data[i]; return *this; }
+    valarray& operator-=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] -= o._data[i]; return *this; }
+    valarray& operator*=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] *= o._data[i]; return *this; }
+    valarray& operator/=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] /= o._data[i]; return *this; }
+    valarray& operator%=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] %= o._data[i]; return *this; }
+    valarray& operator&=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] &= o._data[i]; return *this; }
+    valarray& operator|=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] |= o._data[i]; return *this; }
+    valarray& operator^=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] ^= o._data[i]; return *this; }
+    valarray& operator<<=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] <<= o._data[i]; return *this; }
+    valarray& operator>>=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] >>= o._data[i]; return *this; }
 
-    void swap(valarray&) noexcept { throw 0; }
-    size_t size() const noexcept { throw 0; }
-    T sum() const { throw 0; }
-    T min() const { throw 0; }
-    T max() const { throw 0; }
-    valarray shift(int) const { throw 0; }
-    valarray cshift(int) const { throw 0; }
-    valarray apply(T (*)(T)) const { throw 0; }
-    valarray apply(T (*)(const T&)) const { throw 0; }
-    void resize(size_t, T = T()) { throw 0; }
+    void swap(valarray& other) noexcept {
+        T* td = _data; _data = other._data; other._data = td;
+        size_t ts = _size; _size = other._size; other._size = ts;
+    }
+    size_t size() const noexcept { return _size; }
+    T sum() const {
+        T s = T();
+        for (size_t i = 0; i < _size; ++i) s += _data[i];
+        return s;
+    }
+    T min() const {
+        T m = _data[0];
+        for (size_t i = 1; i < _size; ++i) if (_data[i] < m) m = _data[i];
+        return m;
+    }
+    T max() const {
+        T m = _data[0];
+        for (size_t i = 1; i < _size; ++i) if (m < _data[i]) m = _data[i];
+        return m;
+    }
+    // shift(n): logical shift — elements move toward index 0 by n
+    // positions (positive n) or toward end (negative n); vacated
+    // slots filled with T(). Out-of-range shifts produce all-T().
+    valarray shift(int n) const {
+        valarray r(_size);
+        for (size_t i = 0; i < _size; ++i) {
+            long src = (long)i + n;
+            r._data[i] = (src >= 0 && src < (long)_size) ? _data[src] : T();
+        }
+        return r;
+    }
+    // cshift(n): circular shift — wraps around.
+    valarray cshift(int n) const {
+        valarray r(_size);
+        if (_size == 0) return r;
+        long sz = (long)_size;
+        for (size_t i = 0; i < _size; ++i) {
+            long src = (long)i + n;
+            src = ((src % sz) + sz) % sz;
+            r._data[i] = _data[src];
+        }
+        return r;
+    }
+    valarray apply(T (*f)(T)) const {
+        valarray r(_size);
+        for (size_t i = 0; i < _size; ++i) r._data[i] = f(_data[i]);
+        return r;
+    }
+    valarray apply(T (*f)(const T&)) const {
+        valarray r(_size);
+        for (size_t i = 0; i < _size; ++i) r._data[i] = f(_data[i]);
+        return r;
+    }
+    // resize(n, v): truncate or zero-extend; standard says all
+    // existing elements are dropped and replaced with v.
+    void resize(size_t n, T v = T()) {
+        if (_data) { delete[] _data; _data = nullptr; }
+        _size = 0;
+        if (n) {
+            _data = new T[n]; _size = n;
+            for (size_t i = 0; i < n; ++i) _data[i] = v;
+        }
+    }
 };
 
 // https://en.cppreference.com/w/cpp/numeric/valarray/slice
