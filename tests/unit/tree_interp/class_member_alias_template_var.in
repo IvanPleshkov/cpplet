@@ -1,0 +1,35 @@
+// Regression: a class-member alias-template
+// (`allocator_traits::rebind_alloc<U>`) used as the type of a
+// VARIABLE declaration must not blow up
+// `fold_variable_templates`'s `while (changed)` rewrite loop.
+//
+// `rebind_alloc<U>`'s body is
+//   `typename Alloc::template rebind<U>::other`
+// where `Alloc` is the OUTER class template's parameter. Before
+// the fix `try_inline_alias_template` happily fired on the bare
+// `rebind_alloc<int>` TemplateId that surfaced inside the
+// `AT::rebind_alloc<int> r;` slot — at that point only the
+// alias-template's own param `U` is bound, the outer `Alloc`
+// stays dangling. The substituted body kept references to
+// `Alloc::template rebind<U>::other`, the rewrite loop walked
+// that tree, hit OTHER class-member alias-templates by bare
+// name (`pointer_traits::rebind`), substituted those too leaving
+// `T` dangling, and kept ping-ponging through the unbound-name
+// soup until either the depth bound bit or wall-clock ran out
+// (`<memory>` / `<iterator>` cppreference timeouts).
+//
+// Fix: track alias-templates declared INSIDE a class body
+// (`class_member_alias_templates` in `TargetMaps`) and refuse
+// bare-name inlining of those — they only resolve when the
+// head is a `Cls<X>::alias<U>` QualifiedName supplying the
+// outer-class binding.
+
+#include <memory>
+
+int main() {
+    using A = std::allocator<int>;
+    using AT = std::allocator_traits<A>;
+    AT::rebind_alloc<int> r;
+    (void)r;
+    return 0;
+}

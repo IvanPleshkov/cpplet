@@ -1,0 +1,53 @@
+// `std::deque` constructors, iterators, equality, swap.
+
+#include <deque>
+
+int main() {
+    // init_list ctor
+    std::deque<int> d{1, 2, 3, 4, 5};
+    if (d.size() != 5) return 1;
+    if (d[0] != 1 || d[4] != 5) return 2;
+
+    // fill ctor (n, value)
+    std::deque<int> z(3, 99);
+    if (z.size() != 3) return 3;
+    if (z[0] != 99 || z[2] != 99) return 4;
+
+    // size ctor (n) — value-initialized to T()
+    std::deque<int> e(4);
+    if (e.size() != 4) return 5;
+    if (e[0] != 0 || e[3] != 0) return 6;
+
+    // copy ctor
+    std::deque<int> c(d);
+    if (c.size() != 5) return 7;
+    if (c[0] != 1 || c[4] != 5) return 8;
+    c[0] = 100;
+    if (d[0] != 1) return 9;  // copy independence
+
+    // iterator-via-indexed access works because auto-deduce loses
+    // class type on `auto it = d.begin()`. Use indexed for-loop.
+    int sum = 0;
+    for (size_t i = 0; i < d.size(); ++i) sum += d[i];
+    if (sum != 15) return 10;
+
+    // explicit iterator type — works
+    std::deque<int>::iterator it = d.begin();
+    if (*it != 1) return 11;
+    ++it;
+    if (*it != 2) return 12;
+    it += 2;
+    if (*it != 4) return 13;
+    if ((d.end() - d.begin()) != 5) return 14;
+
+    // swap
+    std::deque<int> a{10, 20};
+    std::deque<int> b{1, 2, 3};
+    a.swap(b);
+    if (a.size() != 3) return 15;
+    if (a[0] != 1) return 16;
+    if (b.size() != 2) return 17;
+    if (b[0] != 10) return 18;
+
+    return 0;
+}

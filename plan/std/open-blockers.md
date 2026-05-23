@@ -40,6 +40,9 @@ opened in this file should pick up where the archive left off
 | [CB-113](#cb-113--unary--on-class-with-operator-bool-faults-in-bool-context) | `if (!q)` where `q` has `operator bool() const` faults "FieldAccess parent is not a struct value" inside the conversion body. `if (q)` works; only the `!` form trips. CB-101 fixed the plain bool-context case | medium |
 | [CB-114](#cb-114--templated-friend-operator-inside-class-template-doesnt-dispatch) | `template<U> friend bool operator==(const C&, const C<U>&)` inside a class template — call `a == b` doesn't run the friend body; picker substitutes a default field-wise compare. Non-template friend (`operator==(const C&, const C&)`) dispatches correctly. CB-84 was about non-template friend; this is its templated-friend cousin | high |
 | [CB-115](#cb-115--two-ctor-partial-spec-disambiguation-corrupts-receiver) | Partial spec `V<T0, T1>` with both `V(const T0&)` and `V(const T1&)` ctors — call `V<int, long> v(42)` lowers but subsequent member access faults "FieldAccess parent is not a struct value." Single-ctor partial-spec works. Picker mis-picks the variant-style 2-ctor disambiguation and loses struct identity. Blocks `std::variant<T0, T1>` end-to-end | high |
+| [CB-116](#cb-116--class-template-default-ctor-body-does-not-execute) | `C<int> c;` does NOT run the default ctor body for a class template; only the member-init-list evaluates. `C<int> c{};` (brace-init form) runs the body. Forces all setup into init-list — non-trivial work like `new T[N]; for-loop init` becomes impossible. Blocks `deque`-style lazy allocation in default ctor | high |
+| [CB-117](#cb-117--new-tn-in-member-init-list-does-not-allocate) | `C() : _map(new T[N]) {}` in class-template default ctor — the `new T[N]` expression in member-init-list does not actually allocate; `_map` ends up null. Independent of CB-116 (which is about body execution). Workaround: lazy allocation on first mutator call | high |
+| [CB-118](#cb-118--allocator_traitsallocate-from-deques-push_back-throws-int) | `allocator_traits<Allocator>::allocate(_alloc, CHUNK)` from inside `deque::push_back` body throws an int — the picker can't dispatch the trait call in this specific context. Standalone minimal repros work; vector uses the same shape and works. Specific to deque's structure. Blocks standard-conformant deque (raw `new T[N]` workaround used for default allocator only) | high |
 
 ---
 
@@ -694,3 +697,117 @@ bind `this` properly to the resulting `v` slot — subsequent
 None — `variant<T0, T1>` is unreachable until this lands. Removed
 `tests/std/variant/get_throws.in` because even `variant<int, long>
 v(42); v.index()` faults before reaching the throw assertion.
+
+---
+
+## CB-116 — Class-template default ctor body does not execute
+
+**Severity: HIGH.** For a class-template default constructor
+`C() { /* body */ }`, the body does NOT execute when the user writes
+`C<int> c;` — only the member-init-list runs. Using brace-init
+`C<int> c{};` makes the body fire normally. Class-template constructors
+that take args (`C(int x) { body }`) DO execute their body for both
+positional and brace forms.
+
+```cpp
+template<class T>
+class C {
+    size_t x_;
+public:
+    C() { x_ = 42; }
+    size_t get() const { return x_; }
+};
+
+int main() {
+    C<int> c;
+    return c.get() == 42 ? 0 : 1;   // ❌ returns 1: body skipped, x_ stays 0
+}
+```
+
+`C<int> c{};` works. `C(int) { body }` ctor body works.
+
+**Std-side surface:**
+
+- Any class template whose default ctor needs to do non-trivial
+  setup beyond member-init. `std::deque<T>`, `std::string` (already
+  in-tree but its default ctor silently leaves storage null), any
+  PMR-bound container that needs to wire its allocator.
+
+**Workaround:** Move all setup into the member-init-list, OR adopt
+"lazy initialization" — set members to a sentinel empty state in the
+init-list and have mutators check + allocate on first use. The deque
+impl uses the lazy approach.
+
+---
+
+## CB-117 — `new T[N]` in member-init-list does not allocate
+
+**Severity: HIGH.** A `new T[N]` expression appearing in a member-
+init-list of a class-template default constructor does not actually
+perform the allocation; the field stays null. This is independent of
+CB-116 — even when the init-list IS the only thing that runs, `new`
+inside it is dropped.
+
+```cpp
+template<class T>
+class C {
+    int* m_;
+public:
+    C() : m_(new int[4]) {}
+    bool ok() { return m_ != nullptr; }
+};
+
+int main() {
+    C<int> c;
+    return c.ok() ? 0 : 1;          // ❌ returns 1: m_ is null
+}
+```
+
+Adding an arg to the ctor (`C(int) : m_(new int[4]) {}`) doesn't help
+— the init-list `new` is still skipped, though the body would now run.
+
+**Std-side surface:** Same as CB-116 — every class-template container
+whose default ctor allocates a backing buffer.
+
+**Workaround:** Same lazy-allocation pattern as CB-116. Set field to
+nullptr in init-list; allocate in the first mutator call.
+
+---
+
+## CB-118 — `allocator_traits::allocate` from deque's push_back throws int
+
+**Severity: HIGH.** Calling `allocator_traits<Allocator>::allocate(
+_alloc, CHUNK)` from inside `std::deque::push_back` body throws an
+int at runtime — the picker can't dispatch the trait call in this
+specific context. Standalone minimal repros with the same shape
+(`template<class T, class A> class C { void push() { ... allocator_
+traits<A>::allocate(a_, CHUNK); ... } };`) work fine. `std::vector`
+uses the identical pattern and works. Specific to deque's structure
+(many members + multiple methods + ChunkPtr wrapper struct +
+namespace-scope iterator?).
+
+```cpp
+#include <deque>
+int main() {
+    std::deque<int> d;
+    d.push_back(10);   // ❌ "terminate called after throwing an instance of 'int'"
+    return 0;
+}
+```
+
+Switching to raw `new T[CHUNK]` makes push_back work.
+
+### Std-side surface
+
+- `std::deque` — every push_back / push_front / insert / emplace
+  must go through allocator_traits per [container.requirements.
+  general]. Current impl uses raw `new T[N]` / `delete[]` as a
+  default-allocator-only workaround. Non-conforming for custom
+  allocators (e.g. `pmr::polymorphic_allocator`).
+
+### Workaround
+
+Use raw `new T[N]` / `delete[]` for chunk allocation in deque. The
+default allocator's `allocate` is `new T[n]` anyway, so behavior
+matches byte-for-byte for the common case. Custom-allocator
+correctness must wait for CB-118 to land.

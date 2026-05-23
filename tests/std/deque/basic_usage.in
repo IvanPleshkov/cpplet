@@ -1,0 +1,49 @@
+// `std::deque` basic usage — block-array-backed double-ended queue
+// with O(1) push_front / push_back / pop_front / pop_back / op[].
+
+#include <deque>
+
+int main() {
+    // default-constructed: empty
+    std::deque<int> d;
+    if (!d.empty()) return 1;
+    if (d.size() != 0) return 2;
+
+    // push_back grows back
+    d.push_back(10);
+    d.push_back(20);
+    d.push_back(30);
+    if (d.size() != 3) return 3;
+    if (d[0] != 10 || d[1] != 20 || d[2] != 30) return 4;
+    if (d.front() != 10 || d.back() != 30) return 5;
+
+    // push_front grows front
+    d.push_front(5);
+    d.push_front(0);
+    // d = [0, 5, 10, 20, 30]
+    if (d.size() != 5) return 6;
+    if (d[0] != 0 || d[1] != 5 || d[2] != 10 || d[3] != 20 || d[4] != 30) return 7;
+    if (d.front() != 0 || d.back() != 30) return 8;
+
+    // pop_front / pop_back
+    d.pop_front();
+    if (d.front() != 5) return 9;
+    if (d.size() != 4) return 10;
+    d.pop_back();
+    if (d.back() != 20) return 11;
+    if (d.size() != 3) return 12;
+
+    // mutation via operator[]
+    d[0] = 99;
+    if (d.front() != 99) return 13;
+    if (d[0] != 99) return 14;
+
+    // clear + reuse
+    d.clear();
+    if (!d.empty()) return 15;
+    d.push_back(100);
+    if (d.size() != 1) return 16;
+    if (d.front() != 100) return 17;
+
+    return 0;
+}

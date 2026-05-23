@@ -1,0 +1,77 @@
+// Regression: the `lower_type` memoisation cache must not key on
+// AST node pointers that came from transient `substitute()`
+// results (the alias-template inline expansion path inside
+// `lower_type` produces such trees). Those nodes get freed when
+// the expansion branch unwinds, and the AST allocator quickly
+// reuses their addresses for unrelated nodes — so a cache entry
+// keyed under a transient pointer can later be returned for a
+// completely different AST node living at the same address.
+//
+// We observed silent type corruption: an `int*` parameter
+// arriving at a substituted template body got lowered as if it
+// were a class type with overloaded `operator*` / `operator++` /
+// `operator=`, turning a plain raw-pointer increment loop into
+// a sequence of `Call operator*` IR nodes. The loop then never
+// terminated at runtime.
+//
+// The cache now keys only on nodes pre-registered as
+// "cache-eligible" — every node reachable from the root AST or
+// from a template instance in the registry, walked once up
+// front before any lowering happens. Transient substitute()
+// products aren't in the set, so they're recomputed every time.
+//
+// This test exercises the exact shape that surfaced the bug: a
+// template function operating on raw `T*` iterators whose body
+// calls the iterator-style API (`*it`, `++it`, `it != end`) on
+// a sink iterator class. The sink_iter's `operator*` /
+// `operator++` lookups go through several alias chains; pointer
+// arguments must continue to resolve as pointers (with builtin
+// UnaryOp), not as class operators.
+
+struct sink_holder {
+    int slot[5];
+    int count;
+    sink_holder() : count(0) { for (int i = 0; i < 5; ++i) slot[i] = 0; }
+};
+
+template<class C>
+struct sink_iter {
+    C* sink_;
+    sink_iter() : sink_(nullptr) {}
+    constexpr explicit sink_iter(C& c) : sink_(&c) {}
+    constexpr sink_iter& operator*() { return *this; }
+    constexpr sink_iter& operator=(int v) {
+        if (sink_) {
+            sink_->slot[sink_->count] = v;
+            ++sink_->count;
+        }
+        return *this;
+    }
+    constexpr sink_iter& operator++() { return *this; }
+    constexpr sink_iter& operator++(int) { return *this; }
+};
+
+template<class It, class OutIt>
+constexpr OutIt my_copy(It first, It last, OutIt d_first) {
+    while (first != last) {
+        *d_first = *first;
+        ++d_first;
+        ++first;
+    }
+    return d_first;
+}
+
+int main() {
+    sink_holder h;
+    int src[5] = {10, 20, 30, 40, 50};
+    sink_iter<sink_holder> sink(h);
+    my_copy(src, src + 5, sink);
+
+    if (h.count != 5) return 1;
+    if (h.slot[0] != 10) return 2;
+    if (h.slot[1] != 20) return 3;
+    if (h.slot[2] != 30) return 4;
+    if (h.slot[3] != 40) return 5;
+    if (h.slot[4] != 50) return 6;
+    return 0;
+}
