@@ -1,0 +1,208 @@
+#include "semantics/canonical_name.h"
+
+#include "semantics/declaration.h"
+
+namespace canonical {
+
+namespace {
+
+bool subtree_has_unbound_template_param(const Node& n);
+
+// True when ANY NameRef leaf in `subtree` either
+//   - carries the cached `is_dependent=true` flag (resolver set at
+//     template-DEFINITION scope for names that bind to template
+//     parameters), or
+//   - resolves directly to a `TemplateParam` Declaration.
+//
+// Used to gate alias-peeling: peeling an alias whose body still
+// references an unbound parameter would expose that parameter and
+// corrupt the canonical key (e.g.
+// `template<class T> using decay_t = typename decay<T>::type;` —
+// peel would spell `decay_t<int>` as `decay<T>::type<int>`).
+bool subtree_has_unbound_template_param(const Node& n) {
+    if (n.kind == NodeKind::NameRef) {
+        if (n.is_dependent) return true;
+        if (n.resolved_decl
+            && n.resolved_decl->kind == DeclKind::TemplateParam) {
+            return true;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && subtree_has_unbound_template_param(*c)) return true;
+    }
+    return false;
+}
+
+// Walk a NameRef through the `using` / `typedef` chain looking for
+// a target this canonicaliser knows how to spell. Returns the
+// chain's terminal target (a non-NameRef shape) when the chain
+// finds one that is non-dependent — peel through using-alias /
+// typedef hops as long as they stay non-dependent, otherwise the
+// caller spells the literal leaf name.
+//
+// Aborts when the next-hop target carries an unbound template
+// parameter — peeling further would expose names that aren't
+// bound in this context (template-alias heads like
+// `decay_t<T>::type`, member aliases inside an unsubstituted
+// class-template body like `using value_type = T`).
+const Node* peel_alias_target(const Node& head) {
+    int peel = 0;
+    const Node* cur = &head;
+    while (peel < 4 && cur && cur->kind == NodeKind::NameRef
+           && cur->resolved_decl
+           && cur->resolved_decl->ast_node) {
+        const Node& ad = *cur->resolved_decl->ast_node;
+        const Node* tgt = nullptr;
+        if (ad.kind == NodeKind::UsingAliasDecl
+            && ad.children.size() >= 2) {
+            tgt = ad.children[1].get();
+        } else if (ad.kind == NodeKind::TypedefDecl
+                   && ad.children.size() >= 2) {
+            tgt = ad.children[0].get();
+        }
+        if (!tgt) return nullptr;
+        if (subtree_has_unbound_template_param(*tgt)) return nullptr;
+        if (tgt->kind != NodeKind::NameRef) return tgt;
+        cur = tgt;
+        ++peel;
+    }
+    return nullptr;
+}
+
+bool spell_builtin_type(const Node& n, std::string& out) {
+    // Delegate to `keyword_spelling` (parser/ast.cpp) so the
+    // canonical key covers the full set of builtin keywords —
+    // `wchar_t`, `char8_t`, `char16_t`, `char32_t`, plus the
+    // arithmetic primitives. The earlier 9-entry switch in the
+    // duplicate spell helpers silently mis-keyed instances whose
+    // template arg used `wchar_t`-family types.
+    const std::string_view kw = keyword_spelling(n.keyword_id);
+    if (kw.empty()) return false;
+    const std::uint8_t m = n.type_modifiers;
+    if (m == 0) {
+        out.append(kw.data(), kw.size());
+        return true;
+    }
+    bool first = true;
+    auto emit = [&](std::string_view s) {
+        if (!first) out += ' ';
+        out.append(s.data(), s.size());
+        first = false;
+    };
+    if (m & kTypeModUnsigned) emit("unsigned");
+    else if (m & kTypeModSigned) emit("signed");
+    if (m & kTypeModShort) emit("short");
+    if (m & kTypeModLongLong) emit("long long");
+    else if (m & kTypeModLong) emit("long");
+    emit(kw);
+    return true;
+}
+
+}  // namespace
+
+bool spell(const Node& n, std::string& out) {
+    switch (n.kind) {
+        case NodeKind::BuiltinType:
+            return spell_builtin_type(n, out);
+        case NodeKind::NameRef: {
+            // Attempt-and-rollback: if peeling produces a target
+            // shape the canonicaliser can't spell (e.g.
+            // `using size_t = decltype(sizeof(0));` — DecltypeExpr
+            // isn't a recognised arg shape), fall back to the
+            // literal alias name. This keeps the canonical key
+            // stable when the underlying type isn't yet expressible
+            // by this helper, instead of leaking `<expr>` markers.
+            if (const Node* tgt = peel_alias_target(n)) {
+                std::string scratch;
+                if (spell(*tgt, scratch)) {
+                    out += scratch;
+                    return true;
+                }
+            }
+            out.append(n.text.data(), n.text.size());
+            return true;
+        }
+        case NodeKind::QualifiedName: {
+            // Try peeling the LEAF: if the qualified chain
+            // ultimately resolves to a `using` / `typedef` alias
+            // (`std::chrono::seconds`, `std::vector<int>::iterator`),
+            // canonicalise to the alias's underlying type — that
+            // way the canonical key matches the one produced for
+            // the unqualified-via-`using namespace` spelling.
+            // Without this peel, `vector<seconds>` and
+            // `vector<std::chrono::seconds>` would key against
+            // different ir::Classes despite naming the same type.
+            //
+            // Attempt-and-rollback: when the peeled target is a
+            // shape this canonicaliser can't fully spell (e.g.
+            // `using size_t = decltype(sizeof(0));` — DecltypeExpr
+            // isn't a recognised arg shape) we fall back to the
+            // verbatim qualified spelling.
+            if (!n.children.empty()
+                && n.children.back()
+                && n.children.back()->kind == NodeKind::NameRef) {
+                if (const Node* tgt = peel_alias_target(*n.children.back())) {
+                    std::string scratch;
+                    if (spell(*tgt, scratch)) {
+                        out += scratch;
+                        return true;
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                if (!n.children[i] || !spell(*n.children[i], out)) return false;
+                if (i + 1 < n.children.size()) out += "::";
+            }
+            return true;
+        }
+        case NodeKind::TemplateId: {
+            if (n.children.empty()
+                || !spell(*n.children[0], out)) return false;
+            out += '<';
+            if (n.children.size() >= 2) {
+                const Node& args = *n.children[1];
+                for (std::size_t i = 0; i < args.children.size(); ++i) {
+                    if (i) out += ", ";
+                    if (!args.children[i]
+                        || !spell(*args.children[i], out)) return false;
+                }
+            }
+            out += '>';
+            return true;
+        }
+        case NodeKind::PointerType:
+            if (n.children.empty()) return false;
+            if (!spell(*n.children[0], out)) return false;
+            out += '*';
+            return true;
+        case NodeKind::ReferenceType:
+            if (n.children.empty()) return false;
+            if (!spell(*n.children[0], out)) return false;
+            out += '&';
+            return true;
+        case NodeKind::QualifiedType: {
+            // `const T` / `volatile T` etc. The keyword is the
+            // qualifier; the type proper is in children[0].
+            out += keyword_spelling(n.keyword_id);
+            out += ' ';
+            if (n.children.empty()) return false;
+            return spell(*n.children[0], out);
+        }
+        case NodeKind::IntegerLit:
+            out += std::to_string(n.int_value);
+            return true;
+        case NodeKind::BoolLit:
+            // BoolLit uses `keyword_id` (True/False) for the value
+            // in instantiate.cpp's spell helper but `int_value` in
+            // lookup.cpp's; both encode the same bit. Prefer
+            // `keyword_id` since that's what the resolver sets
+            // directly for `true` / `false` literals.
+            out += (n.keyword_id == KeywordId::True
+                    || n.int_value != 0) ? "true" : "false";
+            return true;
+        default:
+            return false;
+    }
+}
+
+}  // namespace canonical

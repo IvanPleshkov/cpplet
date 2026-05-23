@@ -1,6 +1,7 @@
 #include "semantics/instantiate.h"
 
 #include "diagnostics/diagnostics.h"
+#include "semantics/canonical_name.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/resolver.h"
@@ -20,119 +21,19 @@
 
 namespace {
 
-// Canonical-spelling helper. Same shape as compiler.cpp's `spell()`,
-// duplicated here so the instantiator doesn't pull in the
-// compiler-driver layer. Two TemplateIds that should yield the same
-// instance map to the same string.
+// Canonical-spelling wrapper. Delegates to the shared
+// `canonical::spell` helper (see `semantics/canonical_name.h`) so
+// the instantiator's registration spelling stays in sync with the
+// alias-target lookup in `lookup.cpp` and the class-instance match
+// in `lower_type.cpp`. Falls back to an `<expr>` placeholder on
+// unrecognised shapes — for the instantiator the canonical name
+// still needs to be produced, even when one of the args is a
+// shape the canonicaliser doesn't reduce (e.g. a still-unsubstituted
+// CallExpr inside an NTTP body); the placeholder keeps the
+// position filled while making the mismatch loud at the dump.
 void spell(const Node& n, std::string& out) {
-    switch (n.kind) {
-        case NodeKind::BuiltinType: {
-            const std::uint8_t m = n.type_modifiers;
-            if (m == 0) {
-                out += keyword_spelling(n.keyword_id);
-                return;
-            }
-            bool first = true;
-            auto emit = [&](std::string_view s) {
-                if (!first) out += ' ';
-                out.append(s.data(), s.size());
-                first = false;
-            };
-            if (m & kTypeModUnsigned) emit("unsigned");
-            else if (m & kTypeModSigned) emit("signed");
-            if (m & kTypeModShort) emit("short");
-            if (m & kTypeModLongLong) emit("long long");
-            else if (m & kTypeModLong) emit("long");
-            emit(keyword_spelling(n.keyword_id));
-            return;
-        }
-        case NodeKind::NameRef: {
-            // Peel through `using` / `typedef` aliases when the
-            // target is a primitive BuiltinType. Without this,
-            // `using value_type = char; basic_string<value_type>`
-            // gets queued for materialisation with the literal
-            // NameRef `value_type` as its arg, registers as
-            // `basic_string<value_type, …>`, and `lower_type`'s
-            // class-instance lookup chases the alias on every
-            // probe — the body keeps referencing
-            // `basic_string<value_type>` so materialisation
-            // re-queues itself, exploding wall-clock time on
-            // `<filesystem>` translation units that open with
-            // this alias-of-template-arg pattern.
-            //
-            // Narrowed to BuiltinType targets: peeling through
-            // aliases whose body is a TemplateId / QualifiedName
-            // would change the canonical spelling of more
-            // complex chains (`using seconds = duration<int64_t>;`)
-            // where the existing pipeline keys instances under
-            // the alias name. Bounded depth-4 mirrors
-            // lower_type's alias-chase loop.
-            int peel = 0;
-            const Node* cur = &n;
-            while (peel < 4 && cur && cur->kind == NodeKind::NameRef
-                   && cur->resolved_decl
-                   && cur->resolved_decl->ast_node) {
-                const Node& ad = *cur->resolved_decl->ast_node;
-                const Node* tgt = nullptr;
-                if (ad.kind == NodeKind::UsingAliasDecl
-                    && ad.children.size() >= 2) {
-                    tgt = ad.children[1].get();
-                } else if (ad.kind == NodeKind::TypedefDecl
-                           && ad.children.size() >= 2) {
-                    tgt = ad.children[0].get();
-                }
-                if (!tgt) break;
-                if (tgt->kind == NodeKind::BuiltinType) {
-                    spell(*tgt, out);
-                    return;
-                }
-                if (tgt->kind != NodeKind::NameRef) break;
-                cur = tgt;
-                ++peel;
-            }
-            out.append(cur->text.data(), cur->text.size());
-            return;
-        }
-        case NodeKind::QualifiedName:
-            for (std::size_t i = 0; i < n.children.size(); ++i) {
-                if (i) out += "::";
-                spell(*n.children[i], out);
-            }
-            return;
-        case NodeKind::TemplateId:
-            if (!n.children.empty()) spell(*n.children[0], out);
-            out += '<';
-            if (n.children.size() >= 2) {
-                const Node& args = *n.children[1];
-                for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (i) out += ", ";
-                    spell(*args.children[i], out);
-                }
-            }
-            out += '>';
-            return;
-        case NodeKind::PointerType:
-            if (!n.children.empty()) spell(*n.children[0], out);
-            out += '*';
-            return;
-        case NodeKind::ReferenceType:
-            if (!n.children.empty()) spell(*n.children[0], out);
-            out += '&';
-            return;
-        case NodeKind::QualifiedType:
-            out += keyword_spelling(n.keyword_id);
-            out += ' ';
-            if (!n.children.empty()) spell(*n.children[0], out);
-            return;
-        case NodeKind::IntegerLit:
-            out += std::to_string(n.int_value);
-            return;
-        case NodeKind::BoolLit:
-            out += (n.keyword_id == KeywordId::True) ? "true" : "false";
-            return;
-        default:
-            out += "<expr>";
-            return;
+    if (!canonical::spell(n, out)) {
+        out += "<expr>";
     }
 }
 

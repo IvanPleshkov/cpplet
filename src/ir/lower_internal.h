@@ -11,6 +11,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
 #include "parser/ast.h"
+#include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"

@@ -1,6 +1,7 @@
 #include "semantics/lookup.h"
 
 #include "parser/ast.h"
+#include "semantics/canonical_name.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -10,124 +11,14 @@ bool is_type_decl(const Declaration& d) {
     return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias;
 }
 
-// Spell a type-shape node as its canonical string representation
-// (`allocator_traits<allocator<int>>`) — used to look up the
-// instance Declaration when chasing a using-alias.
+// Thin wrapper over the shared `canonical::spell` helper (see
+// `semantics/canonical_name.h`) so the alias-target lookup uses the
+// SAME canonical-name function the instantiator's registration
+// path uses. Pre-extraction this was a 90-line duplicate of the
+// instantiator's `spell`; keeping them in sync by hand drifted
+// (BuiltinType modifier ordering, NameRef alias peeling).
 bool spell_type_canonical(const Node& n, std::string& out) {
-    switch (n.kind) {
-        case NodeKind::NameRef: {
-            // Peel through `using` / `typedef` aliases when the
-            // target is a primitive BuiltinType, mirroring the
-            // instantiator's `spell` helper so the canonical key
-            // produced here matches the registered instance
-            // name. Without this, `basic_string<value_type>`
-            // (where `value_type` is `using value_type = char;`)
-            // gets looked up as `basic_string<value_type>` but
-            // the materialised instance is keyed
-            // `basic_string<char, …>` — the mismatch lets the
-            // instance leak into `lower_type`'s on-demand
-            // materialisation loop. Narrowed to BuiltinType
-            // targets so the spelling of more complex chains
-            // (e.g. `using seconds = duration<int64_t>;`) stays
-            // unchanged. Bounded depth-4 mirrors lower_type's
-            // alias-chase loop.
-            int peel = 0;
-            const Node* cur = &n;
-            while (peel < 4 && cur && cur->kind == NodeKind::NameRef
-                   && cur->resolved_decl
-                   && cur->resolved_decl->ast_node) {
-                const Node& ad = *cur->resolved_decl->ast_node;
-                const Node* tgt = nullptr;
-                if (ad.kind == NodeKind::UsingAliasDecl
-                    && ad.children.size() >= 2) {
-                    tgt = ad.children[1].get();
-                } else if (ad.kind == NodeKind::TypedefDecl
-                           && ad.children.size() >= 2) {
-                    tgt = ad.children[0].get();
-                }
-                if (!tgt) break;
-                if (tgt->kind == NodeKind::BuiltinType) {
-                    return spell_type_canonical(*tgt, out);
-                }
-                if (tgt->kind != NodeKind::NameRef) break;
-                cur = tgt;
-                ++peel;
-            }
-            out.append(cur->text.data(), cur->text.size());
-            return true;
-        }
-        case NodeKind::QualifiedName:
-            for (std::size_t i = 0; i < n.children.size(); ++i) {
-                if (!n.children[i]
-                    || !spell_type_canonical(*n.children[i], out)) return false;
-                if (i + 1 < n.children.size()) out += "::";
-            }
-            return true;
-        case NodeKind::TemplateId: {
-            if (n.children.empty()
-                || !spell_type_canonical(*n.children[0], out)) return false;
-            out += '<';
-            if (n.children.size() >= 2) {
-                const Node& args = *n.children[1];
-                for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (i) out += ", ";
-                    if (!args.children[i]
-                        || !spell_type_canonical(*args.children[i], out)) return false;
-                }
-            }
-            out += '>';
-            return true;
-        }
-        case NodeKind::IntegerLit:
-            out += std::to_string(n.int_value);
-            return true;
-        case NodeKind::BoolLit:
-            out += (n.int_value != 0) ? "true" : "false";
-            return true;
-        case NodeKind::BuiltinType: {
-            // Emit modifiers + bare keyword in the same order as
-            // `instantiate.cpp`'s `spell` helper so the canonical
-            // key matches the registered instance name. Without the
-            // modifier prefix `Cls<long long int>::member` is keyed
-            // as `Cls<int>` and the alias-target lookup never finds
-            // the materialised instance. CB-T4.5 (chrono::seconds).
-            auto bare = [](KeywordId k) -> std::string_view {
-                switch (k) {
-                    case KeywordId::Void:    return "void";
-                    case KeywordId::Bool:    return "bool";
-                    case KeywordId::Int:     return "int";
-                    case KeywordId::Char:    return "char";
-                    case KeywordId::Float:   return "float";
-                    case KeywordId::Double:  return "double";
-                    case KeywordId::Long:    return "long";
-                    case KeywordId::Short:   return "short";
-                    default: return {};
-                }
-            };
-            const std::string_view kw = bare(n.keyword_id);
-            if (kw.empty()) return false;
-            const std::uint8_t m = n.type_modifiers;
-            if (m == 0) {
-                out.append(kw.data(), kw.size());
-                return true;
-            }
-            bool first = true;
-            auto emit = [&](std::string_view s) {
-                if (!first) out += ' ';
-                out.append(s.data(), s.size());
-                first = false;
-            };
-            if (m & kTypeModUnsigned) emit("unsigned");
-            else if (m & kTypeModSigned) emit("signed");
-            if (m & kTypeModShort) emit("short");
-            if (m & kTypeModLongLong) emit("long long");
-            else if (m & kTypeModLong) emit("long");
-            emit(kw);
-            return true;
-        }
-        default:
-            return false;
-    }
+    return canonical::spell(n, out);
 }
 
 // Forward decl — `alias_target_scope` falls back to walk_chain when

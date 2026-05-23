@@ -1304,121 +1304,18 @@ bool Lowerer::canonicalize_template_id(const Node& tid, std::string& out,
 }
 
 bool Lowerer::spell_arg(const Node& a, std::string& out) {
-    switch (a.kind) {
-        case NodeKind::IntegerLit:
-            out += std::to_string(a.int_value);
-            return true;
-        case NodeKind::BoolLit:
-            out += (a.int_value != 0) ? "true" : "false";
-            return true;
-        case NodeKind::NameRef: {
-            // Peel through `using` / `typedef` aliases when the
-            // target is a primitive BuiltinType so the canonical
-            // key produced here matches the spelling used by the
-            // instantiator's registration path (which also peels).
-            // See instantiate.cpp::spell for the rationale.
-            // Bounded depth-4 mirrors the alias-chase loop above.
-            int peel = 0;
-            const Node* cur = &a;
-            while (peel < 4 && cur && cur->kind == NodeKind::NameRef
-                   && cur->resolved_decl
-                   && cur->resolved_decl->ast_node) {
-                const Node& ad = *cur->resolved_decl->ast_node;
-                const Node* tgt = nullptr;
-                if (ad.kind == NodeKind::UsingAliasDecl
-                    && ad.children.size() >= 2) {
-                    tgt = ad.children[1].get();
-                } else if (ad.kind == NodeKind::TypedefDecl
-                           && ad.children.size() >= 2) {
-                    tgt = ad.children[0].get();
-                }
-                if (!tgt) break;
-                if (tgt->kind == NodeKind::BuiltinType) {
-                    return spell_arg(*tgt, out);
-                }
-                if (tgt->kind != NodeKind::NameRef) break;
-                cur = tgt;
-                ++peel;
-            }
-            out.append(cur->text.data(), cur->text.size());
-            return true;
-        }
-        case NodeKind::QualifiedName: {
-            for (std::size_t i = 0; i < a.children.size(); ++i) {
-                if (i > 0) out.append("::");
-                if (!spell_arg(*a.children[i], out)) return false;
-            }
-            return true;
-        }
-        case NodeKind::BuiltinType: {
-            // Mirror `instantiate.cpp`'s `spell` for BuiltinType
-            // so canonical names line up. `long` as a template
-            // arg arrives as `BuiltinType(Int, kTypeModLong)`
-            // and must spell as `long int`, not `int`.
-            const std::uint8_t m = a.type_modifiers;
-            if (m == 0) {
-                switch (a.keyword_id) {
-                    case KeywordId::Void:    out += "void";   return true;
-                    case KeywordId::Bool:    out += "bool";   return true;
-                    case KeywordId::Int:     out += "int";    return true;
-                    case KeywordId::Char:    out += "char";   return true;
-                    case KeywordId::Float:   out += "float";  return true;
-                    case KeywordId::Double:  out += "double"; return true;
-                    case KeywordId::Long:    out += "long";   return true;
-                    case KeywordId::Short:   out += "short";  return true;
-                    case KeywordId::Auto:    out += "auto";   return true;
-                    default:                 return false;
-                }
-            }
-            bool first = true;
-            auto emit = [&](std::string_view s) {
-                if (!first) out += ' ';
-                out.append(s.data(), s.size());
-                first = false;
-            };
-            if (m & kTypeModUnsigned) emit("unsigned");
-            else if (m & kTypeModSigned) emit("signed");
-            if (m & kTypeModShort) emit("short");
-            if (m & kTypeModLongLong) emit("long long");
-            else if (m & kTypeModLong) emit("long");
-            std::string_view kw;
-            switch (a.keyword_id) {
-                case KeywordId::Void:    kw = "void";   break;
-                case KeywordId::Bool:    kw = "bool";   break;
-                case KeywordId::Int:     kw = "int";    break;
-                case KeywordId::Char:    kw = "char";   break;
-                case KeywordId::Float:   kw = "float";  break;
-                case KeywordId::Double:  kw = "double"; break;
-                case KeywordId::Long:    kw = "long";   break;
-                case KeywordId::Short:   kw = "short";  break;
-                case KeywordId::Auto:    kw = "auto";   break;
-                default:                 return false;
-            }
-            emit(kw);
-            return true;
-        }
-        case NodeKind::PointerType:
-            if (a.children.empty()) return false;
-            if (!spell_arg(*a.children[0], out)) return false;
-            out += "*";
-            return true;
-        case NodeKind::ReferenceType:
-            if (a.children.empty()) return false;
-            if (!spell_arg(*a.children[0], out)) return false;
-            out += "&";
-            return true;
-        case NodeKind::TemplateId:
-            // Nested TemplateId arg: preserve any namespace
-            // prefix on its head so canonical names match the
-            // instantiator's spelling (which always preserves
-            // `std::`). Without this,
-            // `allocator_traits<std::allocator<int>>` would
-            // build a canonical that strips the inner
-            // `std::` and miss the registered instance.
-            return canonicalize_template_id(a, out, /*preserve_ns=*/true);
-        default:
-            return false;
-    }
+    // Thin wrapper over the shared `canonical::spell` helper (see
+    // `semantics/canonical_name.h`). Nested TemplateId args
+    // preserve namespace prefix naturally — `canonical::spell`
+    // walks QualifiedName-headed TemplateIds child-by-child, so
+    // `allocator_traits<std::allocator<int>>` keeps the inner
+    // `std::`.
+    //
+    // The TOP-LEVEL `canonicalize_template_id` keeps its own
+    // head-stripping logic (the registry buckets instances under
+    // the bare leaf name), so this wrapper is only used for ARG
+    // positions reached from `canonicalize_template_id`.
+    return canonical::spell(a, out);
 }
 
 const Declaration* Lowerer::resolve_class_decl(const Node& name) {
