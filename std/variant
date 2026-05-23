@@ -127,18 +127,16 @@ constexpr bool holds_alternative(const variant<Types...>& v) noexcept { throw 0;
 // https://en.cppreference.com/w/cpp/utility/variant/get
 // Two-alternative specialisations on the public `__v0` / `__v1`
 // accessors (see comment in `variant<T0, T1>` for why these aren't
-// friends). Index-mismatched calls throw `bad_variant_access`-ish
-// via `throw 0` for now; once cpplet wires up named exception
-// types we'll route through the standard's `bad_variant_access`.
+// friends).
 template<size_t I, class T0, class T1>
 constexpr auto& get(variant<T0, T1>& v) {
-    if (v.index() != I) throw 0;
+    if (v.index() != I) throw bad_variant_access();
     if constexpr (I == 0) return v.__v0();
     else return v.__v1();
 }
 template<size_t I, class T0, class T1>
 constexpr const auto& get(const variant<T0, T1>& v) {
-    if (v.index() != I) throw 0;
+    if (v.index() != I) throw bad_variant_access();
     if constexpr (I == 0) return v.__v0();
     else return v.__v1();
 }

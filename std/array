@@ -7,6 +7,7 @@
 #include "type_traits"
 #include "utility"
 #include "tuple"
+#include "stdexcept"
 #include "compare"
 #include "initializer_list"
 #include "algorithm"
@@ -63,8 +64,14 @@ struct array {
     constexpr reference operator[](size_type n) { return elems[n]; }
     constexpr const_reference operator[](size_type n) const { return elems[n]; }
     // https://en.cppreference.com/w/cpp/container/array/at
-    constexpr reference at(size_type n) { if (n >= N) throw 0; return elems[n]; }
-    constexpr const_reference at(size_type n) const { if (n >= N) throw 0; return elems[n]; }
+    constexpr reference at(size_type n) {
+        if (n >= N) throw out_of_range("array::at");
+        return elems[n];
+    }
+    constexpr const_reference at(size_type n) const {
+        if (n >= N) throw out_of_range("array::at");
+        return elems[n];
+    }
     // https://en.cppreference.com/w/cpp/container/array/front
     constexpr reference front() { return elems[0]; }
     constexpr const_reference front() const { return elems[0]; }
@@ -88,7 +95,13 @@ constexpr bool operator==(const array<T, N>& x, const array<T, N>& y) {
     return true;
 }
 template<class T, size_t N>
-constexpr auto operator<=>(const array<T, N>& x, const array<T, N>& y) { throw 0; }
+constexpr auto operator<=>(const array<T, N>& x, const array<T, N>& y) {
+    for (size_t i = 0; i < N; ++i) {
+        if (x[i] < y[i]) return strong_ordering::less;
+        if (y[i] < x[i]) return strong_ordering::greater;
+    }
+    return strong_ordering::equal;
+}
 
 template<class T, size_t N>
 constexpr void swap(array<T, N>& x, array<T, N>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }

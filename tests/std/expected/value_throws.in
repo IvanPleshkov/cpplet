@@ -1,0 +1,21 @@
+// `std::expected<T, E>::value()` on an error state throws
+// `std::bad_expected_access<E>(error())` per [expected.observers].
+
+#include <expected>
+
+int main() {
+    std::expected<int, int> ok(42);
+    if (ok.value() != 42) return 1;
+
+    std::expected<int, int> err(std::unexpected<int>(404));
+    try {
+        err.value();
+        return 2;
+    } catch (const std::bad_expected_access<int>&) {
+        // expected (catching the templated derived)
+    } catch (...) {
+        return 4;
+    }
+
+    return 0;
+}

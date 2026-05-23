@@ -1,0 +1,27 @@
+// `std::vector::operator<=>` — lexicographic spaceship.
+
+#include <vector>
+#include <compare>
+
+int main() {
+    std::vector<int> a = {1, 2, 3};
+    std::vector<int> b = {1, 2, 4};
+    std::vector<int> c = {1, 2, 3};
+
+    // Element-wise diff dominates length.
+    if ((a <=> b) >= 0) return 1;
+    if ((b <=> a) <= 0) return 2;
+    if ((a <=> c) != 0) return 3;
+
+    // Shorter vs longer prefix-match — shorter is less.
+    std::vector<int> shorter = {1, 2};
+    if ((shorter <=> a) >= 0) return 4;
+    if ((a <=> shorter) <= 0) return 5;
+
+    // Empty < any non-empty.
+    std::vector<int> empty;
+    if ((empty <=> a) >= 0) return 6;
+    if ((empty <=> empty) != 0) return 7;
+
+    return 0;
+}

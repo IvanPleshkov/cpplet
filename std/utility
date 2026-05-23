@@ -160,7 +160,13 @@ pair(T1, T2) -> pair<T1, T2>;
 template<class T1, class T2>
 constexpr bool operator==(const pair<T1, T2>& x, const pair<T1, T2>& y) { return x.first == y.first && x.second == y.second; }
 template<class T1, class T2>
-constexpr auto operator<=>(const pair<T1, T2>& x, const pair<T1, T2>& y) { throw 0; }
+constexpr auto operator<=>(const pair<T1, T2>& x, const pair<T1, T2>& y) {
+    if (x.first < y.first) return strong_ordering::less;
+    if (y.first < x.first) return strong_ordering::greater;
+    if (x.second < y.second) return strong_ordering::less;
+    if (y.second < x.second) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
 
 // https://en.cppreference.com/w/cpp/utility/pair/make_pair
 template<class T1, class T2>

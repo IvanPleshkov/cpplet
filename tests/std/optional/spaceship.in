@@ -1,0 +1,32 @@
+// `std::optional::operator<=>` — engaged > disengaged, equal compares value.
+
+#include <optional>
+#include <compare>
+
+int main() {
+    std::optional<int> a(5);
+    std::optional<int> b(7);
+    std::optional<int> same(5);
+    std::optional<int> empty;
+
+    // engaged < engaged by inner value.
+    if ((a <=> b) >= 0) return 1;
+    if ((b <=> a) <= 0) return 2;
+    if ((a <=> same) != 0) return 3;
+
+    // empty < engaged.
+    if ((empty <=> a) >= 0) return 4;
+    if ((a <=> empty) <= 0) return 5;
+    if ((empty <=> empty) != 0) return 6;
+
+    // optional vs nullopt: empty == nullopt, engaged > nullopt.
+    if ((empty <=> std::nullopt) != 0) return 7;
+    if ((a <=> std::nullopt) <= 0) return 8;
+
+    // optional vs scalar.
+    if ((a <=> 5) != 0) return 9;
+    if ((a <=> 10) >= 0) return 10;
+    if ((empty <=> 5) >= 0) return 11;
+
+    return 0;
+}

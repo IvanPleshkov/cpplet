@@ -1,0 +1,32 @@
+// `std::optional<T>::value()` on a disengaged optional throws
+// `std::bad_optional_access` per [optional.observe].
+
+#include <optional>
+
+int main() {
+    std::optional<int> e;
+    try {
+        e.value();
+        return 1;
+    } catch (const std::bad_optional_access&) {
+        // expected
+    } catch (...) {
+        return 2;
+    }
+
+    std::optional<int> v(42);
+    if (v.value() != 42) return 3;
+
+    // After reset, value() throws again.
+    v.reset();
+    try {
+        v.value();
+        return 4;
+    } catch (const std::bad_optional_access&) {
+        // expected
+    } catch (...) {
+        return 5;
+    }
+
+    return 0;
+}

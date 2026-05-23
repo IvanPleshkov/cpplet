@@ -1,0 +1,23 @@
+// `std::array::operator<=>` — lexicographic spaceship.
+
+#include <array>
+#include <compare>
+
+int main() {
+    std::array<int, 3> a = {1, 2, 3};
+    std::array<int, 3> b = {1, 2, 4};
+    std::array<int, 3> c = {1, 2, 3};
+
+    // a < b (last elem 3 < 4).
+    if ((a <=> b) >= 0) return 1;
+    if ((b <=> a) <= 0) return 2;
+
+    // Equal.
+    if ((a <=> c) != 0) return 3;
+
+    // Same length, first-diff drives.
+    std::array<int, 3> d = {0, 99, 99};
+    if ((d <=> a) >= 0) return 4;
+
+    return 0;
+}

@@ -152,8 +152,14 @@ public:
     constexpr bool has_value() const noexcept { return has_value_; }
 
     // https://en.cppreference.com/w/cpp/utility/expected/value
-    constexpr T& value() { if (!has_value_) throw 0; return value_; }
-    constexpr const T& value() const { if (!has_value_) throw 0; return value_; }
+    constexpr T& value() {
+        if (!has_value_) throw bad_expected_access<E>(error_);
+        return value_;
+    }
+    constexpr const T& value() const {
+        if (!has_value_) throw bad_expected_access<E>(error_);
+        return value_;
+    }
     // https://en.cppreference.com/w/cpp/utility/expected/error
     constexpr E& error() noexcept { return error_; }
     constexpr const E& error() const noexcept { return error_; }

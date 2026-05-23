@@ -36,6 +36,10 @@ opened in this file should pick up where the archive left off
 | [CB-109](#cb-109--reverse_iterator-namespace-scope-operator-shadows-adl) | Free `template<I1, I2> bool operator!=(const reverse_iterator<I1>&, const reverse_iterator<I2>&)` at `std` scope breaks `array != array` / `vector != vector` etc. — picker matches it for unrelated TemplateId args | high |
 | [CB-110](#cb-110--auto-deduction-from-static-method-via-using-alias-loses-class-type) | `auto z = chrono::seconds::min(); z.count();` faults "member-call on non-class type." Explicit type works | high |
 | [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | `v.insert(pos, {1, 2, 3})` reports "multi-element brace-init not yet supported." CB-47 fixed single-arg shape; multi-arg member-call still gated | medium |
+| [CB-112](#cb-112--nested-proxy-class-operator-assigned-through-subscript-call) | `v[i] = x` where `operator[]` returns a nested `reference` proxy by value reports "non-reference call used as lvalue." Standalone (non-nested) proxy works. Blocks the canonical `vector<bool>` / `bitset` write idiom | high |
+| [CB-113](#cb-113--unary--on-class-with-operator-bool-faults-in-bool-context) | `if (!q)` where `q` has `operator bool() const` faults "FieldAccess parent is not a struct value" inside the conversion body. `if (q)` works; only the `!` form trips. CB-101 fixed the plain bool-context case | medium |
+| [CB-114](#cb-114--templated-friend-operator-inside-class-template-doesnt-dispatch) | `template<U> friend bool operator==(const C&, const C<U>&)` inside a class template — call `a == b` doesn't run the friend body; picker substitutes a default field-wise compare. Non-template friend (`operator==(const C&, const C&)`) dispatches correctly. CB-84 was about non-template friend; this is its templated-friend cousin | high |
+| [CB-115](#cb-115--two-ctor-partial-spec-disambiguation-corrupts-receiver) | Partial spec `V<T0, T1>` with both `V(const T0&)` and `V(const T1&)` ctors — call `V<int, long> v(42)` lowers but subsequent member access faults "FieldAccess parent is not a struct value." Single-ctor partial-spec works. Picker mis-picks the variant-style 2-ctor disambiguation and loses struct identity. Blocks `std::variant<T0, T1>` end-to-end | high |
 
 ---
 
@@ -504,3 +508,189 @@ member-call (`obj.method(args)`) rather than a free function.
 same shape on string / deque / list / set / map. Worked around in
 `tests/std/vector/insert_init_list.in` by hoisting the brace-init
 to a local.
+
+---
+
+## CB-112 — Nested proxy class `operator=` assigned through subscript call
+
+**Severity: HIGH.** When `operator[]` returns a nested `reference`
+proxy class by value, `v[i] = x` reports "non-reference call used as
+lvalue." A standalone (non-nested) proxy class with the identical
+shape works.
+
+```cpp
+template<class A>
+class V {
+public:
+    bool storage[4];
+    class reference {                       // nested
+        bool* p_;
+    public:
+        reference(bool* p) : p_(p) {}
+        reference& operator=(bool x) { *p_ = x; return *this; }
+    };
+    reference operator[](int i) { return reference(&storage[i]); }
+};
+
+int main() {
+    V<int> v;
+    v[0] = true;                            // ❌ "non-reference call used as lvalue"
+    return 0;
+}
+```
+
+Moving `reference` to a non-nested location resolves the assignment.
+Picker doesn't dispatch through `reference::operator=` when the LHS
+is a call result whose return type is a nested class — it tries to
+write into the temporary's storage slot instead.
+
+**Std-side surface:** `std::vector<bool>::reference` (canonical proxy
+pattern), `std::bitset::reference`, any future proxy-iterator
+containers.
+
+**Workaround:** Read-side works (`bool x = v[i];` invokes the
+implicit `operator bool()` correctly). Write-side stays unreachable;
+test `vector/bool_basic.in` exercises only read-side.
+
+---
+
+## CB-113 — Unary `!` on class with `operator bool` faults in bool context
+
+**Severity: MEDIUM.** `if (!q)` where `q` has `operator bool() const`
+faults inside the conversion-operator body. `if (q)` (no `!`) works.
+CB-101 fixed the plain bool-context dispatch; the `!` path takes a
+different route that doesn't trigger CB-101's `contextual_to_bool`
+synthesis, so the conversion body runs without proper `this` binding
+and `*p_` (or any field access) faults.
+
+```cpp
+struct Proxy {
+    bool* p;
+    Proxy(bool* pp) : p(pp) {}
+    operator bool() const { return *p; }
+};
+
+int main() {
+    bool b = true;
+    Proxy q(&b);
+    if (q) return 0;        // ✅ works (CB-101)
+    if (!q) return 1;       // ❌ "FieldAccess parent is not a struct value" inside operator bool body
+    return 0;
+}
+```
+
+`bool v = q; if (!v) ...` (hoisting to a bool local) works.
+
+**Std-side surface:** Idiomatic null-pointer-style checks
+(`if (!opt)` / `if (!ptr)`) on classes with `operator bool`.
+`std::optional` / `std::expected` / `std::unique_ptr` callers using
+the `!` form.
+
+---
+
+## CB-114 — Templated `friend operator==` inside class template doesn't dispatch
+
+**Severity: HIGH.** CB-84 fixed non-template friend ops. The
+templated-friend variant — canonical for heterogeneous `expected ==
+expected<U,F>` shapes — doesn't dispatch the friend body; picker
+substitutes a default field-wise compare (or some other path that
+ignores the user-written body).
+
+```cpp
+template<class T>
+class C {
+public:
+    T v;
+    C(T x) : v(x) {}
+    template<class U>
+    friend constexpr bool operator==(const C& x, const C<U>& y) {
+        return false;                  // body never runs
+    }
+};
+
+int main() {
+    C<int> a(5), b(5);
+    bool eq = (a == b);
+    return eq ? 1 : 0;                 // expected 0, gets 1 (default eq fired)
+}
+```
+
+Replacing `template<class U> friend ... operator==(const C&, const
+C<U>&)` with non-template `friend ... operator==(const C&, const C&)`
+resolves the dispatch (CB-84 path).
+
+**Std-side surface:**
+
+- `std::expected<T, E>::operator==(const expected<T2, E2>&)` — the
+  spec mandates heterogeneous compare, so the non-template fix
+  doesn't suffice.
+- `std::expected<T, E>::operator==(const unexpected<E2>&)` — same.
+- `std::optional<T>::operator==(const optional<U>&)` (also fixed by
+  `optional`'s free-function form, but same pattern).
+
+**Workaround:** Std-side bodies for `expected`'s comparison family
+stay `throw 0` until this lands. The same-type case can be tested
+via the free-function form when implemented as non-template (e.g.
+optional's free `operator==<T, U>` uses TYPE-PARAM template, not
+class-template-internal friend).
+
+---
+
+## CB-115 — Two-ctor partial-spec disambiguation corrupts receiver
+
+**Severity: HIGH.** When a class-template partial spec declares both
+`V(const T0&)` and `V(const T1&)` ctors (the canonical variant /
+either-type shape), calling `V<int, long> v(42)` lowers but the
+resulting `v` loses its struct identity — subsequent member calls
+fault "FieldAccess parent is not a struct value" inside the picked
+method's body, with `this` not bound to a real instance.
+
+```cpp
+#include <cstddef>
+
+template<class... Types>
+class V {
+public:
+    constexpr std::size_t index() const noexcept { throw 0; }
+};
+
+template<class T0, class T1>
+class V<T0, T1> {
+    std::size_t index_;
+public:
+    constexpr V(const T0&) : index_(0) {}
+    constexpr V(const T1&) : index_(1) {}
+    constexpr std::size_t index() const noexcept { return index_; }
+};
+
+int main() {
+    V<int, long> v(42);
+    return v.index() == 0 ? 0 : 1;   // ❌ FieldAccess parent is not a struct value at index_
+}
+```
+
+Drop one of the two ctors (leaving just `V(const T0&)`) → works.
+
+### Likely cause
+
+`V<int, long>(42)` is ambiguous between `V(const T0&)` (T0=int,
+exact) and `V(const T1&)` (T1=long, int→long conversion). The
+picker should prefer the exact-match T0 ctor but its arg-vs-param
+scoring lands them as equally viable, mis-picks one, AND fails to
+bind `this` properly to the resulting `v` slot — subsequent
+`v.index()` runs the body with a non-struct `this`.
+
+### Std-side surface
+
+- `std::variant<T0, T1>` — every member call (`index()`,
+  `valueless_by_exception()`, `swap()`) faults after construction.
+- `std::variant<int, long>` / `<int, double>` / any 2-arg variant
+  with type-converting first argument.
+- `std::get<I>(variant<T0, T1>)` — internally calls `v.index()`,
+  so transitively broken.
+
+### Workaround in std-side tests
+
+None — `variant<T0, T1>` is unreachable until this lands. Removed
+`tests/std/variant/get_throws.in` because even `variant<int, long>
+v(42); v.index()` faults before reaching the throw assertion.

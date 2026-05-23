@@ -1,0 +1,42 @@
+// `std::string_view::at(pos)` and `substr(pos, n)` throw
+// `std::out_of_range` per [string.view.access] / [string.view.ops].
+
+#include <string_view>
+#include <stdexcept>
+
+int main() {
+    std::string_view sv("hello", 5);
+
+    if (sv.at(0) != 'h') return 1;
+    if (sv.at(4) != 'o') return 2;
+
+    try {
+        sv.at(5);
+        return 3;
+    } catch (const std::out_of_range&) {
+        // expected
+    } catch (...) {
+        return 4;
+    }
+
+    // substr in-range.
+    std::string_view sub = sv.substr(1, 3);
+    if (sub.size() != 3) return 5;
+    if (sub[0] != 'e' || sub[2] != 'l') return 6;
+
+    // substr at end-of-string returns empty.
+    std::string_view end_sub = sv.substr(5);
+    if (end_sub.size() != 0) return 7;
+
+    // substr beyond end throws.
+    try {
+        sv.substr(6);
+        return 8;
+    } catch (const std::out_of_range&) {
+        // expected
+    } catch (...) {
+        return 9;
+    }
+
+    return 0;
+}

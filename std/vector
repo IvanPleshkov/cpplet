@@ -399,8 +399,14 @@ public:
     constexpr reference operator[](size_type n) { return _data[n]; }
     constexpr const_reference operator[](size_type n) const { return _data[n]; }
     // https://en.cppreference.com/w/cpp/container/vector/at
-    constexpr const_reference at(size_type n) const { if (n >= _size) throw 0; return _data[n]; }
-    constexpr reference at(size_type n) { if (n >= _size) throw 0; return _data[n]; }
+    constexpr const_reference at(size_type n) const {
+        if (n >= _size) throw out_of_range("vector::at");
+        return _data[n];
+    }
+    constexpr reference at(size_type n) {
+        if (n >= _size) throw out_of_range("vector::at");
+        return _data[n];
+    }
     // https://en.cppreference.com/w/cpp/container/vector/front
     constexpr reference front() { return _data[0]; }
     constexpr const_reference front() const { return _data[0]; }
@@ -617,7 +623,16 @@ constexpr bool operator==(const vector<T, Allocator>& x, const vector<T, Allocat
     return true;
 }
 template<class T, class Allocator>
-constexpr auto operator<=>(const vector<T, Allocator>& x, const vector<T, Allocator>& y) { throw 0; }
+constexpr auto operator<=>(const vector<T, Allocator>& x, const vector<T, Allocator>& y) {
+    const size_t n = x.size() < y.size() ? x.size() : y.size();
+    for (size_t i = 0; i < n; ++i) {
+        if (x[i] < y[i]) return strong_ordering::less;
+        if (y[i] < x[i]) return strong_ordering::greater;
+    }
+    if (x.size() < y.size()) return strong_ordering::less;
+    if (y.size() < x.size()) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
 template<class T, class Allocator>
 constexpr void swap(vector<T, Allocator>& x, vector<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
@@ -638,57 +653,123 @@ constexpr typename vector<T, Allocator>::size_type erase_if(vector<T, Allocator>
 }
 
 // https://en.cppreference.com/w/cpp/container/vector_bool
+//
+// Non-bit-packed implementation: one `bool` per element in raw
+// storage. The standard permits bit-packing but doesn't require it
+// (the "as if by bitset" wording is non-normative); a flat layout is
+// simpler and keeps `reference` a thin proxy. Trade-off is ~8x memory
+// vs a packed impl — acceptable for cpplet's footprint goals since
+// we're not targeting bitset-heavy workloads.
 template<class Allocator>
 class vector<bool, Allocator> {
+    bool* _data;
+    size_t _size;
+    size_t _cap;
+    Allocator _alloc;
+
+    void _grow(size_t new_cap) {
+        bool* nd = new bool[new_cap];
+        for (size_t i = 0; i < _size; ++i) nd[i] = _data[i];
+        if (_data) delete[] _data;
+        _data = nd;
+        _cap = new_cap;
+    }
 public:
     using value_type = bool;
     using allocator_type = Allocator;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
     using const_reference = bool;
-    using pointer = void*;
-    using const_pointer = const void*;
+    using pointer = bool*;
+    using const_pointer = const bool*;
 
     // https://en.cppreference.com/w/cpp/container/vector_bool/reference
+    // Proxy class — refers back to a slot in the owning vector.
     class reference {
         friend class vector;
-        reference() noexcept;
+        bool* p_;
+        constexpr reference(bool* p) noexcept : p_(p) {}
     public:
         reference(const reference&) = default;
         ~reference() = default;
-        constexpr operator bool() const noexcept { throw 0; }
-        constexpr reference& operator=(bool x) noexcept { throw 0; }
-        constexpr reference& operator=(const reference& x) noexcept { throw 0; }
-        constexpr void flip() noexcept { throw 0; }
+        constexpr operator bool() const noexcept { return *p_; }
+        constexpr reference& operator=(bool x) noexcept { *p_ = x; return *this; }
+        constexpr reference& operator=(const reference& x) noexcept { *p_ = *x.p_; return *this; }
+        constexpr void flip() noexcept { *p_ = !*p_; }
     };
 
-    using iterator = void*;
-    using const_iterator = const void*;
+    using iterator = bool*;
+    using const_iterator = const bool*;
 
-    constexpr vector() noexcept(noexcept(Allocator())) {}
-    constexpr explicit vector(const Allocator& a) noexcept {}
-    constexpr explicit vector(size_type n, const Allocator& a = Allocator()) { throw 0; }
-    constexpr vector(size_type n, const bool& value, const Allocator& a = Allocator()) { throw 0; }
+    constexpr vector() noexcept(noexcept(Allocator()))
+        : _data(nullptr), _size(0), _cap(0), _alloc() {}
+    constexpr explicit vector(const Allocator& a) noexcept
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {}
+    constexpr explicit vector(size_type n, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        if (n > 0) {
+            _data = new bool[n];
+            _cap = n;
+            for (size_type i = 0; i < n; ++i) _data[i] = false;
+            _size = n;
+        }
+    }
+    constexpr vector(size_type n, const bool& value, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        if (n > 0) {
+            _data = new bool[n];
+            _cap = n;
+            for (size_type i = 0; i < n; ++i) _data[i] = value;
+            _size = n;
+        }
+    }
     template<class InputIt> constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) { throw 0; }
-    vector(const vector& x) { throw 0; }
-    vector(vector&& x) noexcept { throw 0; }
-    constexpr vector(initializer_list<bool> il, const Allocator& a = Allocator()) { throw 0; }
-    ~vector() { throw 0; }
+    constexpr vector(initializer_list<bool> il, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        const size_type n = il.size();
+        if (n > 0) {
+            _data = new bool[n];
+            _cap = n;
+            const bool* src = il.begin();
+            for (size_type i = 0; i < n; ++i) _data[i] = src[i];
+            _size = n;
+        }
+    }
+    constexpr ~vector() { if (_data) delete[] _data; }
 
-    vector& operator=(const vector&) { throw 0; }
-    vector& operator=(vector&&) noexcept { throw 0; }
-    vector& operator=(initializer_list<bool>) { throw 0; }
-
-    static constexpr void swap(reference x, reference y) noexcept { throw 0; }
+    static constexpr void swap(reference x, reference y) noexcept {
+        bool t = *x.p_; *x.p_ = *y.p_; *y.p_ = t;
+    }
     // https://en.cppreference.com/w/cpp/container/vector_bool/flip
-    constexpr void flip() noexcept { throw 0; }
+    constexpr void flip() noexcept {
+        for (size_type i = 0; i < _size; ++i) _data[i] = !_data[i];
+    }
 
-    constexpr size_type size() const noexcept { throw 0; }
-    constexpr bool empty() const noexcept { throw 0; }
-    constexpr reference operator[](size_type) { throw 0; }
-    constexpr const_reference operator[](size_type) const { throw 0; }
-    constexpr void push_back(const bool&) { throw 0; }
-    constexpr void clear() noexcept { throw 0; }
+    constexpr size_type size() const noexcept { return _size; }
+    constexpr size_type capacity() const noexcept { return _cap; }
+    constexpr bool empty() const noexcept { return _size == 0; }
+    constexpr reference operator[](size_type i) { return reference(_data + i); }
+    constexpr const_reference operator[](size_type i) const { return _data[i]; }
+    constexpr reference front() { return reference(_data); }
+    constexpr const_reference front() const { return _data[0]; }
+    constexpr reference back() { return reference(_data + _size - 1); }
+    constexpr const_reference back() const { return _data[_size - 1]; }
+    constexpr void push_back(const bool& v) {
+        if (_size == _cap) _grow(_cap == 0 ? 1 : _cap * 2);
+        _data[_size] = v;
+        ++_size;
+    }
+    constexpr void pop_back() { --_size; }
+    constexpr void clear() noexcept { _size = 0; }
+
+    constexpr iterator begin() noexcept { return _data; }
+    constexpr const_iterator begin() const noexcept { return _data; }
+    constexpr iterator end() noexcept { return _data + _size; }
+    constexpr const_iterator end() const noexcept { return _data + _size; }
+
+    constexpr void reserve(size_type n) {
+        if (n > _cap) _grow(n);
+    }
 };
 
 template<class T, class Allocator>

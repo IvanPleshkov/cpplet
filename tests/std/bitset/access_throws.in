@@ -1,0 +1,38 @@
+// `std::bitset<N>::set(pos)` / `reset(pos)` / `flip(pos)` / `test(pos)`
+// throw `std::out_of_range` for `pos >= N` per [bitset.members].
+
+#include <bitset>
+#include <stdexcept>
+
+int main() {
+    std::bitset<8> b;
+
+    // In-range.
+    b.set(0);
+    b.set(7);
+    if (!b.test(0)) return 1;
+    if (!b.test(7)) return 2;
+    if (b.test(3)) return 3;
+
+    // Out-of-range set.
+    try { b.set(8); return 4; }
+    catch (const std::out_of_range&) {}
+    catch (...) { return 5; }
+
+    // Out-of-range reset.
+    try { b.reset(99); return 6; }
+    catch (const std::out_of_range&) {}
+    catch (...) { return 7; }
+
+    // Out-of-range flip.
+    try { b.flip(8); return 8; }
+    catch (const std::out_of_range&) {}
+    catch (...) { return 9; }
+
+    // Out-of-range test.
+    try { b.test(8); return 10; }
+    catch (const std::out_of_range&) {}
+    catch (...) { return 11; }
+
+    return 0;
+}

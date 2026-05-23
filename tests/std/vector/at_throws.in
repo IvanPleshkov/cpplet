@@ -1,0 +1,37 @@
+// `std::vector::at(n)` throws `std::out_of_range` per [vector.access].
+
+#include <vector>
+#include <stdexcept>
+
+int main() {
+    std::vector<int> v = {10, 20, 30};
+
+    // In-range — returns reference.
+    if (v.at(0) != 10) return 1;
+    if (v.at(2) != 30) return 2;
+    v.at(1) = 99;
+    if (v[1] != 99) return 3;
+
+    // Out-of-range — throws out_of_range.
+    try {
+        v.at(3);
+        return 4;
+    } catch (const std::out_of_range&) {
+        // expected
+    } catch (...) {
+        return 5;
+    }
+
+    // Out-of-range on empty.
+    std::vector<int> empty;
+    try {
+        empty.at(0);
+        return 6;
+    } catch (const std::out_of_range&) {
+        // expected
+    } catch (...) {
+        return 7;
+    }
+
+    return 0;
+}

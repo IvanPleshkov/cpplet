@@ -113,8 +113,14 @@ public:
     // Per the standard `value()` throws `bad_optional_access` when
     // empty; cpplet's `throw 0;` substitutes generically until we
     // wire up exception types end-to-end.
-    constexpr T& value() { if (!has_value_) throw 0; return storage_; }
-    constexpr const T& value() const { if (!has_value_) throw 0; return storage_; }
+    constexpr T& value() {
+        if (!has_value_) throw bad_optional_access();
+        return storage_;
+    }
+    constexpr const T& value() const {
+        if (!has_value_) throw bad_optional_access();
+        return storage_;
+    }
     // https://en.cppreference.com/w/cpp/utility/optional/value_or.
     // Standard has lvalue / rvalue ref-qualified overloads;
     // cpplet's member picker doesn't yet discriminate the
@@ -153,20 +159,34 @@ constexpr bool operator==(const optional<T>& lhs, const optional<U>& rhs) {
     return *lhs == *rhs;
 }
 template<class T, class U>
-constexpr auto operator<=>(const optional<T>& lhs, const optional<U>& rhs) { throw 0; }
+constexpr auto operator<=>(const optional<T>& lhs, const optional<U>& rhs) {
+    if (!lhs.has_value() && !rhs.has_value()) return strong_ordering::equal;
+    if (!lhs.has_value()) return strong_ordering::less;
+    if (!rhs.has_value()) return strong_ordering::greater;
+    if (*lhs < *rhs) return strong_ordering::less;
+    if (*rhs < *lhs) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
 template<class T>
 constexpr bool operator==(const optional<T>& opt, nullopt_t) noexcept {
     return !opt.has_value();
 }
 template<class T>
-constexpr auto operator<=>(const optional<T>& opt, nullopt_t) noexcept { throw 0; }
+constexpr auto operator<=>(const optional<T>& opt, nullopt_t) noexcept {
+    return opt.has_value() ? strong_ordering::greater : strong_ordering::equal;
+}
 template<class T, class U>
 constexpr bool operator==(const optional<T>& opt, const U& v) {
     if (!opt.has_value()) return false;
     return *opt == v;
 }
 template<class T, class U>
-constexpr auto operator<=>(const optional<T>&, const U&) { throw 0; }
+constexpr auto operator<=>(const optional<T>& opt, const U& v) {
+    if (!opt.has_value()) return strong_ordering::less;
+    if (*opt < v) return strong_ordering::less;
+    if (v < *opt) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
 
 template<class T>
 constexpr void swap(optional<T>& lhs, optional<T>& rhs) noexcept(noexcept(lhs.swap(rhs))) { lhs.swap(rhs); }
