@@ -57,6 +57,18 @@ public:
         //   A3: flatten fields & methods (own + inherited)
         //   B:  collect free functions + methods into Functions
         //   C:  lower function bodies
+        // Walk the root and every persistent instance tree once
+        // up front to populate `lower_type_cache_eligible_`. The
+        // `lower_type` cache keys on node pointers; only nodes
+        // proven to outlive the Lowerer can be cached safely.
+        // Transient trees produced later by `substitute()` inside
+        // alias-template inline expansion are excluded.
+        mark_lower_type_cache_eligible(root);
+        for (const auto& inst : reg_.entries()) {
+            if (inst && !inst->pruned && inst->tree) {
+                mark_lower_type_cache_eligible(*inst->tree);
+            }
+        }
         collect_classes(root);
         // Template instances live in the InstanceRegistry, not under
         // root. Walk their substituted subtrees so generated
@@ -453,6 +465,13 @@ private:
     std::int64_t sizeof_of_type(TypePtr t) const;
 
     TypePtr lower_type(const Node& t);
+    TypePtr lower_type_impl(const Node& t);
+    // Mark every node reachable from `n` as eligible for the
+    // lower_type cache. Called once per persistent AST tree at
+    // the start of `lower()` — the root AST and each instance
+    // tree from the registry. Subsequent `lower_type` calls
+    // cache results only for nodes in this set.
+    void mark_lower_type_cache_eligible(const Node& n);
 
     const Node* template_decl_of_head(const Node& head);
 
@@ -1132,6 +1151,58 @@ private:
     std::unordered_map<const Node*, Function*>  fn_ast_to_ir_;
     std::unordered_map<const Node*, Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;
+    // Memoised `lower_type` results, keyed by (AST node,
+    // current_scope_). The same alias body Node is reached from
+    // many call sites when walking deep qualified-name chains
+    // (`vector<int>::iterator → allocator_traits<allocator<int>>::
+    // pointer → __detail::alloc_pointer<…>::type → …`) and
+    // re-doing the chain walk every time makes wall-clock time
+    // grow with chain-depth × number-of-fields-mentioning-it on
+    // `<memory>` / `<iterator>` heavy translation units (the
+    // `move_iterator<vector<int>::iterator>` cppref shape).
+    //
+    // The lowering pass doesn't mutate the AST and the module's
+    // class set is populated in `collect_classes` (the very first
+    // phase) — by the time `lower_type` runs, the (node, scope)
+    // → Type mapping is determined.
+    //
+    // CRITICAL: we cache ONLY non-null results. A null return
+    // from `lower_type_impl` can mean "depth-bound reached on
+    // this branch, but a sibling path would have succeeded";
+    // caching that null sticks for the rest of the lowering
+    // session and corrupts IR for the affected types — broke
+    // `output_iterator_template_body` (substituted methods
+    // depending on alias chains that yielded different results
+    // depending on call order).
+    struct LowerTypeCacheKey {
+        const Node* node;
+        const Scope* scope;
+        bool operator==(const LowerTypeCacheKey& o) const {
+            return node == o.node && scope == o.scope;
+        }
+    };
+    struct LowerTypeCacheKeyHash {
+        std::size_t operator()(const LowerTypeCacheKey& k) const {
+            auto a = reinterpret_cast<std::uintptr_t>(k.node);
+            auto b = reinterpret_cast<std::uintptr_t>(k.scope);
+            return std::hash<std::uintptr_t>{}(
+                a * 0x9E3779B97F4A7C15ULL ^ b);
+        }
+    };
+    std::unordered_map<LowerTypeCacheKey, TypePtr,
+                       LowerTypeCacheKeyHash> lower_type_cache_;
+    // Set of AST nodes the cache is allowed to key on — i.e.
+    // nodes the cache is sure will outlive the Lowerer. We
+    // populate this with the entire root AST plus every
+    // instance tree in the registry at the start of `lower()`.
+    // Nodes NOT in this set may be transient (substitute()
+    // products that get freed when the alias-expansion branch
+    // unwinds, then reallocated by the AST allocator for
+    // unrelated trees) — caching them returns stale entries
+    // for the reallocated nodes. Silent type corruption (e.g.
+    // an `int*` arg lowering as if it were a class type with
+    // overloaded operators) is the symptom.
+    std::unordered_set<const Node*> lower_type_cache_eligible_;
     // Two-pass refactor: pre-computed per-call-site
     // overload-resolution result, keyed by AST Node*. Populated by
     // `bind_callsites_in_body` at the start of each `lower_bodies`

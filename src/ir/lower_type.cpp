@@ -63,7 +63,66 @@ std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
     return -1;
 }
 
+void Lowerer::mark_lower_type_cache_eligible(const Node& n) {
+    // Iterative DFS to avoid blowing the stack on deeply nested
+    // AST shapes (long `using`-alias chains in `<memory>` /
+    // `<chrono>` / `<ranges>` headers can recurse hundreds of
+    // levels).
+    std::vector<const Node*> stack;
+    stack.push_back(&n);
+    while (!stack.empty()) {
+        const Node* cur = stack.back();
+        stack.pop_back();
+        if (!cur) continue;
+        if (!lower_type_cache_eligible_.insert(cur).second) continue;
+        for (const auto& c : cur->children) {
+            if (c) stack.push_back(c.get());
+        }
+    }
+}
+
 TypePtr Lowerer::lower_type(const Node& t) {
+    // Memoise (AST node, current_scope_) → Type. The chase loops
+    // inside `lower_type_impl` recursively re-enter for shared
+    // alias-body nodes (`typename allocator_traits<allocator<int>>::
+    // pointer` is named by every `vector<int>::iterator` /
+    // `::const_iterator` / `::pointer` use site). Without caching
+    // wall-clock grows with chain-depth × use-site count on
+    // `<memory>` / `<iterator>` heavy translation units (the
+    // `move_iterator<vector<int>::iterator>` cppref shape).
+    //
+    // Cache only NON-NULL results: a null can mean "depth bound
+    // hit on this particular branch", and a different path to the
+    // same node might land at a different chase depth and succeed.
+    //
+    // Cache only nodes pre-registered as "cache-eligible" in
+    // `lower_type_cache_eligible_`. The set is populated up-front
+    // at the start of `lower()` with every node in the root AST
+    // and every instance tree in the registry — i.e. every node
+    // we know will outlive the Lowerer. Nodes produced LATER by
+    // `substitute()` inside the alias-template inline expansion
+    // path are transient: they're freed when the recursion
+    // unwinds, and the AST allocator quickly reuses their
+    // addresses for unrelated trees. A cache entry keyed under a
+    // transient pointer would then be returned for the reuse,
+    // silently corrupting types (we observed an `int*` argument
+    // being lowered as if it were a class type with overloaded
+    // operator chains, breaking `output_iterator_template_body`).
+    const bool cacheable =
+        lower_type_cache_eligible_.count(&t) > 0;
+    LowerTypeCacheKey key{&t, current_scope_};
+    if (cacheable) {
+        auto it = lower_type_cache_.find(key);
+        if (it != lower_type_cache_.end()) return it->second;
+    }
+    TypePtr result = lower_type_impl(t);
+    if (result && cacheable) {
+        lower_type_cache_[key] = result;
+    }
+    return result;
+}
+
+TypePtr Lowerer::lower_type_impl(const Node& t) {
     // Recursion-depth guard against cyclic / unbounded alias
     // chains. Forty levels is comfortably more than any real
     // type-alias depth (`vector<int>::iterator::value_type`

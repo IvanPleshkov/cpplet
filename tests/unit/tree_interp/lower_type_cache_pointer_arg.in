@@ -1,0 +1,63 @@
+// Regression: the `lower_type` memoisation cache must reject
+// transient AST nodes (substituted trees produced by the
+// alias-template inline expansion path inside `lower_type_impl`).
+// Those nodes get freed when the expansion branch unwinds and
+// the AST allocator quickly reuses their addresses for unrelated
+// nodes. A cache keyed on the raw node pointer without an
+// eligibility check returns the stale entry for the reused
+// address — observed as an `int*` template argument lowering as
+// if it were a class type with overloaded operators
+// (`operator*` / `operator++` / `operator=`), which turned a
+// plain raw-pointer increment loop into a sequence of operator
+// dispatches that diverged at runtime.
+//
+// The fix populates `lower_type_cache_eligible_` once up front
+// (iteratively — recursive walks blew the stack on deep std
+// headers, breaking unrelated tests like `cb96_forwarding_ref_
+// spaceship`) with every node reachable from the root AST and
+// every persistent instance tree. The cache only stores entries
+// keyed under those nodes.
+//
+// This test exercises the path where a template function takes
+// raw pointer parameters and is instantiated via two different
+// concrete pointer types — pulling multiple substituted bodies
+// through `lower_type`. Each substituted body's transient
+// alias-target lookups must NOT pollute the cache: subsequent
+// lookups of the persistent `int*` / `double*` parameter type
+// nodes must keep returning Pointer, not whatever Struct
+// happened to be at the same address earlier.
+
+#include <memory>
+
+template<class T>
+constexpr bool ptr_is_null(T* p) {
+    return p == nullptr;
+}
+
+template<class It>
+constexpr int sum_through_ptrs(It first, It last) {
+    int s = 0;
+    while (first != last) {
+        s += *first;
+        ++first;
+    }
+    return s;
+}
+
+int main() {
+    int arr[5] = {1, 2, 3, 4, 5};
+    if (sum_through_ptrs(arr, arr + 5) != 15) return 1;
+
+    double darr[3] = {1.5, 2.5, 3.0};
+    // sum_through_ptrs<double*> shares the same substituted-body
+    // path as sum_through_ptrs<int*>; the cache must not have
+    // poisoned `double*` with `int*`'s instance result.
+    if (sum_through_ptrs(darr, darr + 3) != 7) return 2;
+
+    // Raw pointer comparison through ptr_is_null<T>.
+    int x = 0;
+    if (ptr_is_null(&x)) return 3;
+    int* np = nullptr;
+    if (!ptr_is_null(np)) return 4;
+    return 0;
+}

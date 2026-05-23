@@ -10,9 +10,94 @@
 
 namespace std {
 
+// Top-level node struct (nested-in-template would trip CB-115).
+// Per [list], list is a doubly-linked sequence container — each node
+// holds the value plus prev/next links to its neighbours. A sentinel
+// node sits one-past-end so begin/end/insert/erase have uniform code
+// paths even at the boundaries.
+template<class T>
+struct __list_node {
+    T val;
+    __list_node<T>* prev;
+    __list_node<T>* next;
+};
+
+// Top-level iterator (nested in list would lose `_node->val` lookup
+// per CB pattern). Bidirectional; survives across push/pop/insert/
+// erase as long as the iterator's own node isn't erased.
+template<class T>
+class __list_iterator {
+public:
+    __list_node<T>* _node;
+    using value_type = T;
+    using reference = T&;
+    using pointer = T*;
+    using difference_type = ptrdiff_t;
+    using iterator_category = bidirectional_iterator_tag;
+
+    constexpr __list_iterator() noexcept : _node(nullptr) {}
+    constexpr __list_iterator(__list_node<T>* n) noexcept : _node(n) {}
+    constexpr reference operator*() const { return _node->val; }
+    constexpr pointer operator->() const { return &_node->val; }
+    constexpr __list_iterator& operator++() { _node = _node->next; return *this; }
+    constexpr __list_iterator operator++(int) { __list_iterator t = *this; _node = _node->next; return t; }
+    constexpr __list_iterator& operator--() { _node = _node->prev; return *this; }
+    constexpr __list_iterator operator--(int) { __list_iterator t = *this; _node = _node->prev; return t; }
+};
+
+template<class T>
+constexpr bool operator==(const __list_iterator<T>& a, const __list_iterator<T>& b) {
+    return a._node == b._node;
+}
+template<class T>
+constexpr bool operator!=(const __list_iterator<T>& a, const __list_iterator<T>& b) {
+    return a._node != b._node;
+}
+
 // https://en.cppreference.com/w/cpp/container/list
+//
+// Doubly-linked list with a sentinel node. `_sentinel.next` is the
+// first real node, `_sentinel.prev` is the last; on an empty list
+// both point back to `&_sentinel` so begin == end. The sentinel is
+// lazy-allocated to work around CB-116 / CB-117 (class-template
+// default ctor body / `new` in init-list don't execute).
+//
+// Allocator usage: per [container.requirements.general], node
+// allocation should route through `allocator_traits<>::*` with a
+// rebound `node_allocator`. cpplet's picker throws an int on that
+// path (CB-118 family) when called from this template's body. As a
+// std-departure we use raw `new __list_node<T>` / `delete`, which
+// matches default-allocator behavior byte-for-byte. Custom allocator
+// support waits on the compiler fix.
 template<class T, class Allocator = allocator<T>>
 class list {
+    using Node = __list_node<T>;
+    Node* _sentinel;
+    size_t _size;
+    Allocator _alloc;
+
+    void _ensure_sentinel() {
+        if (_sentinel == nullptr) {
+            _sentinel = new Node;
+            _sentinel->prev = _sentinel;
+            _sentinel->next = _sentinel;
+        }
+    }
+    // Splice `nn` in between `at->prev` and `at`, increment size.
+    void _insert_before(Node* at, Node* nn) {
+        nn->prev = at->prev;
+        nn->next = at;
+        at->prev->next = nn;
+        at->prev = nn;
+        ++_size;
+    }
+    // Unlink and delete a real node. Caller guarantees `n != _sentinel`.
+    void _unlink_and_free(Node* n) {
+        n->prev->next = n->next;
+        n->next->prev = n->prev;
+        delete n;
+        --_size;
+    }
 public:
     using value_type = T;
     using allocator_type = Allocator;
@@ -22,111 +107,271 @@ public:
     using const_reference = const value_type&;
     using pointer = typename allocator_traits<Allocator>::pointer;
     using const_pointer = typename allocator_traits<Allocator>::const_pointer;
-    using iterator = pointer;
-    using const_iterator = const_pointer;
+    using iterator = __list_iterator<T>;
+    using const_iterator = iterator;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     // https://en.cppreference.com/w/cpp/container/list/list
-    list() : list(Allocator()) {}
-    explicit list(const Allocator&) { throw 0; }
-    explicit list(size_type, const Allocator& = Allocator()) { throw 0; }
-    list(size_type, const T&, const Allocator& = Allocator()) { throw 0; }
-    template<class InputIt> list(InputIt, InputIt, const Allocator& = Allocator()) { throw 0; }
-    list(const list&) { throw 0; }
-    list(list&&) noexcept { throw 0; }
-    list(initializer_list<T>, const Allocator& = Allocator()) { throw 0; }
-    ~list() { throw 0; }
+    list() : _sentinel(nullptr), _size(0), _alloc() {}
+    explicit list(const Allocator& a) : _sentinel(nullptr), _size(0), _alloc(a) {}
+    explicit list(size_type n, const Allocator& a = Allocator())
+        : _sentinel(nullptr), _size(0), _alloc(a) {
+        for (size_type i = 0; i < n; ++i) push_back(T());
+    }
+    list(size_type n, const T& value, const Allocator& a = Allocator())
+        : _sentinel(nullptr), _size(0), _alloc(a) {
+        for (size_type i = 0; i < n; ++i) push_back(value);
+    }
+    list(const list& other)
+        : _sentinel(nullptr), _size(0),
+          _alloc(allocator_traits<Allocator>::
+                 select_on_container_copy_construction(other._alloc)) {
+        if (!other._sentinel) return;
+        Node* n = other._sentinel->next;
+        while (n != other._sentinel) {
+            push_back(n->val);
+            n = n->next;
+        }
+    }
+    list(list&& other) noexcept
+        : _sentinel(other._sentinel), _size(other._size), _alloc(other._alloc) {
+        other._sentinel = nullptr;
+        other._size = 0;
+    }
+    list(initializer_list<T> il, const Allocator& a = Allocator())
+        : _sentinel(nullptr), _size(0), _alloc(a) {
+        const T* src = il.begin();
+        size_type n = il.size();
+        for (size_type i = 0; i < n; ++i) push_back(src[i]);
+    }
+    ~list() {
+        if (_sentinel) {
+            Node* cur = _sentinel->next;
+            while (cur != _sentinel) {
+                Node* nx = cur->next;
+                delete cur;
+                cur = nx;
+            }
+            delete _sentinel;
+        }
+    }
 
-    list& operator=(const list&) { throw 0; }
-    list& operator=(list&&) noexcept { throw 0; }
-    list& operator=(initializer_list<T>) { throw 0; }
-    template<class InputIt> void assign(InputIt, InputIt) { throw 0; }
-    void assign(size_type, const T&) { throw 0; }
-    void assign(initializer_list<T>) { throw 0; }
-    allocator_type get_allocator() const noexcept { throw 0; }
+    list& operator=(const list& other) {
+        if (this == &other) return *this;
+        clear();
+        if (!other._sentinel) return *this;
+        Node* n = other._sentinel->next;
+        while (n != other._sentinel) {
+            push_back(n->val);
+            n = n->next;
+        }
+        return *this;
+    }
+    list& operator=(list&& other) noexcept {
+        if (this == &other) return *this;
+        // Tear down our state.
+        if (_sentinel) {
+            Node* cur = _sentinel->next;
+            while (cur != _sentinel) {
+                Node* nx = cur->next;
+                delete cur;
+                cur = nx;
+            }
+            delete _sentinel;
+        }
+        _sentinel = other._sentinel;
+        _size = other._size;
+        other._sentinel = nullptr;
+        other._size = 0;
+        return *this;
+    }
+    list& operator=(initializer_list<T> il) {
+        clear();
+        const T* src = il.begin();
+        size_type n = il.size();
+        for (size_type i = 0; i < n; ++i) push_back(src[i]);
+        return *this;
+    }
+    allocator_type get_allocator() const noexcept { return _alloc; }
 
     // https://en.cppreference.com/w/cpp/container/list/begin
-    iterator begin() noexcept { throw 0; }
-    const_iterator begin() const noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/end
-    iterator end() noexcept { throw 0; }
-    const_iterator end() const noexcept { throw 0; }
-    reverse_iterator rbegin() noexcept { throw 0; }
-    const_reverse_iterator rbegin() const noexcept { throw 0; }
-    reverse_iterator rend() noexcept { throw 0; }
-    const_reverse_iterator rend() const noexcept { throw 0; }
-    const_iterator cbegin() const noexcept { throw 0; }
-    const_iterator cend() const noexcept { throw 0; }
-    const_reverse_iterator crbegin() const noexcept { throw 0; }
-    const_reverse_iterator crend() const noexcept { throw 0; }
+    iterator begin() noexcept { _ensure_sentinel(); return iterator(_sentinel->next); }
+    const_iterator begin() const noexcept { return iterator(_sentinel ? _sentinel->next : nullptr); }
+    iterator end() noexcept { _ensure_sentinel(); return iterator(_sentinel); }
+    const_iterator end() const noexcept { return iterator(_sentinel); }
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    const_iterator cbegin() const noexcept { return begin(); }
+    const_iterator cend() const noexcept { return end(); }
+    const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+    const_reverse_iterator crend() const noexcept { return rend(); }
 
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    size_type max_size() const noexcept { throw 0; }
-    void resize(size_type) { throw 0; }
-    void resize(size_type, const T&) { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+    size_type size() const noexcept { return _size; }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(Node); }
+    void resize(size_type n) {
+        while (_size < n) push_back(T());
+        while (_size > n) pop_back();
+    }
+    void resize(size_type n, const T& v) {
+        while (_size < n) push_back(v);
+        while (_size > n) pop_back();
+    }
 
-    reference front() { throw 0; }
-    const_reference front() const { throw 0; }
-    reference back() { throw 0; }
-    const_reference back() const { throw 0; }
+    reference front() { return _sentinel->next->val; }
+    const_reference front() const { return _sentinel->next->val; }
+    reference back() { return _sentinel->prev->val; }
+    const_reference back() const { return _sentinel->prev->val; }
 
-    // https://en.cppreference.com/w/cpp/container/list/emplace_front
-    template<class... Args> reference emplace_front(Args&&...) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/emplace_back
-    template<class... Args> reference emplace_back(Args&&...) { throw 0; }
     // https://en.cppreference.com/w/cpp/container/list/push_front
-    void push_front(const T&) { throw 0; }
-    void push_front(T&&) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/pop_front
-    void pop_front() { throw 0; }
+    void push_front(const T& v) {
+        _ensure_sentinel();
+        Node* nn = new Node;
+        nn->val = v;
+        _insert_before(_sentinel->next, nn);
+    }
+    void push_front(T&& v) {
+        _ensure_sentinel();
+        Node* nn = new Node;
+        nn->val = static_cast<T&&>(v);
+        _insert_before(_sentinel->next, nn);
+    }
     // https://en.cppreference.com/w/cpp/container/list/push_back
-    void push_back(const T&) { throw 0; }
-    void push_back(T&&) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/pop_back
-    void pop_back() { throw 0; }
+    void push_back(const T& v) {
+        _ensure_sentinel();
+        Node* nn = new Node;
+        nn->val = v;
+        _insert_before(_sentinel, nn);
+    }
+    void push_back(T&& v) {
+        _ensure_sentinel();
+        Node* nn = new Node;
+        nn->val = static_cast<T&&>(v);
+        _insert_before(_sentinel, nn);
+    }
+    template<class... Args> reference emplace_front(Args&&... args) {
+        push_front(T(static_cast<Args&&>(args)...));
+        return front();
+    }
+    template<class... Args> reference emplace_back(Args&&... args) {
+        push_back(T(static_cast<Args&&>(args)...));
+        return back();
+    }
 
-    // https://en.cppreference.com/w/cpp/container/list/emplace
-    template<class... Args> iterator emplace(const_iterator, Args&&...) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/insert
-    iterator insert(const_iterator, const T&) { throw 0; }
-    iterator insert(const_iterator, T&&) { throw 0; }
-    iterator insert(const_iterator, size_type, const T&) { throw 0; }
-    template<class InputIt> iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
-    iterator insert(const_iterator, initializer_list<T>) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/erase
-    iterator erase(const_iterator) { throw 0; }
-    iterator erase(const_iterator, const_iterator) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/swap
-    void swap(list&) noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/clear
-    void clear() noexcept { throw 0; }
+    void pop_front() { _unlink_and_free(_sentinel->next); }
+    void pop_back() { _unlink_and_free(_sentinel->prev); }
 
-    // https://en.cppreference.com/w/cpp/container/list/splice
-    void splice(const_iterator, list&) { throw 0; }
-    void splice(const_iterator, list&&) { throw 0; }
-    void splice(const_iterator, list&, const_iterator) { throw 0; }
-    void splice(const_iterator, list&&, const_iterator) { throw 0; }
-    void splice(const_iterator, list&, const_iterator, const_iterator) { throw 0; }
-    void splice(const_iterator, list&&, const_iterator, const_iterator) { throw 0; }
+    iterator insert(const_iterator pos, const T& v) {
+        _ensure_sentinel();
+        Node* nn = new Node;
+        nn->val = v;
+        _insert_before(pos._node, nn);
+        return iterator(nn);
+    }
+    iterator insert(const_iterator pos, T&& v) {
+        _ensure_sentinel();
+        Node* nn = new Node;
+        nn->val = static_cast<T&&>(v);
+        _insert_before(pos._node, nn);
+        return iterator(nn);
+    }
+    iterator insert(const_iterator pos, size_type n, const T& v) {
+        if (n == 0) return iterator(pos._node);
+        iterator first = insert(pos, v);
+        for (size_type i = 1; i < n; ++i) insert(pos, v);
+        return first;
+    }
+    iterator erase(const_iterator pos) {
+        Node* nx = pos._node->next;
+        _unlink_and_free(pos._node);
+        return iterator(nx);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        Node* cur = first._node;
+        while (cur != last._node) {
+            Node* nx = cur->next;
+            _unlink_and_free(cur);
+            cur = nx;
+        }
+        return iterator(last._node);
+    }
+    void swap(list& other) noexcept {
+        Node* ts = _sentinel; _sentinel = other._sentinel; other._sentinel = ts;
+        size_t tn = _size; _size = other._size; other._size = tn;
+    }
+    void clear() noexcept {
+        if (!_sentinel) return;
+        Node* cur = _sentinel->next;
+        while (cur != _sentinel) {
+            Node* nx = cur->next;
+            delete cur;
+            cur = nx;
+        }
+        _sentinel->next = _sentinel;
+        _sentinel->prev = _sentinel;
+        _size = 0;
+    }
 
     // https://en.cppreference.com/w/cpp/container/list/remove
-    size_type remove(const T&) { throw 0; }
-    template<class Predicate> size_type remove_if(Predicate) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/unique
-    size_type unique() { throw 0; }
-    template<class BinaryPredicate> size_type unique(BinaryPredicate) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/merge
-    void merge(list&) { throw 0; }
-    void merge(list&&) { throw 0; }
-    template<class Compare> void merge(list&, Compare) { throw 0; }
-    template<class Compare> void merge(list&&, Compare) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/list/sort
-    void sort() { throw 0; }
-    template<class Compare> void sort(Compare) { throw 0; }
+    size_type remove(const T& v) {
+        size_type n = 0;
+        Node* cur = _sentinel ? _sentinel->next : nullptr;
+        while (cur && cur != _sentinel) {
+            Node* nx = cur->next;
+            if (cur->val == v) {
+                _unlink_and_free(cur);
+                ++n;
+            }
+            cur = nx;
+        }
+        return n;
+    }
+    template<class Predicate> size_type remove_if(Predicate pred) {
+        size_type n = 0;
+        Node* cur = _sentinel ? _sentinel->next : nullptr;
+        while (cur && cur != _sentinel) {
+            Node* nx = cur->next;
+            if (pred(cur->val)) {
+                _unlink_and_free(cur);
+                ++n;
+            }
+            cur = nx;
+        }
+        return n;
+    }
     // https://en.cppreference.com/w/cpp/container/list/reverse
-    void reverse() noexcept { throw 0; }
+    void reverse() noexcept {
+        if (!_sentinel || _size <= 1) return;
+        // Swap prev/next on every node including sentinel. Plain while
+        // (cpplet parser doesn't lower do-while).
+        Node* cur = _sentinel;
+        bool first = true;
+        while (first || cur != _sentinel) {
+            first = false;
+            Node* old_next = cur->next;
+            cur->next = cur->prev;
+            cur->prev = old_next;
+            cur = old_next;
+        }
+    }
+    // https://en.cppreference.com/w/cpp/container/list/unique
+    size_type unique() {
+        if (_size <= 1) return 0;
+        size_type removed = 0;
+        Node* cur = _sentinel->next->next;
+        while (cur != _sentinel) {
+            Node* nx = cur->next;
+            if (cur->val == cur->prev->val) {
+                _unlink_and_free(cur);
+                ++removed;
+            }
+            cur = nx;
+        }
+        return removed;
+    }
 };
 
 // https://en.cppreference.com/w/cpp/container/list/deduction_guides
@@ -136,15 +381,44 @@ template<class R, class Allocator = allocator<typename R::value_type>>
 list(from_range_t, R&&, Allocator = Allocator()) -> list<typename R::value_type, Allocator>;
 
 template<class T, class Allocator>
-bool operator==(const list<T, Allocator>&, const list<T, Allocator>&) { throw 0; }
+bool operator==(const list<T, Allocator>& a, const list<T, Allocator>& b) {
+    if (a.size() != b.size()) return false;
+    auto ait = a.begin();
+    auto bit = b.begin();
+    auto aend = a.end();
+    while (ait != aend) {
+        if (!(*ait == *bit)) return false;
+        ++ait;
+        ++bit;
+    }
+    return true;
+}
 template<class T, class Allocator>
-auto operator<=>(const list<T, Allocator>&, const list<T, Allocator>&) { throw 0; }
+auto operator<=>(const list<T, Allocator>& a, const list<T, Allocator>& b) {
+    auto ait = a.begin();
+    auto bit = b.begin();
+    auto aend = a.end();
+    auto bend = b.end();
+    while (ait != aend && bit != bend) {
+        if (*ait < *bit) return strong_ordering::less;
+        if (*bit < *ait) return strong_ordering::greater;
+        ++ait;
+        ++bit;
+    }
+    if (ait != aend) return strong_ordering::greater;
+    if (bit != bend) return strong_ordering::less;
+    return strong_ordering::equal;
+}
 template<class T, class Allocator>
 void swap(list<T, Allocator>& x, list<T, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 template<class T, class Allocator, class U>
-typename list<T, Allocator>::size_type erase(list<T, Allocator>&, const U&) { throw 0; }
+typename list<T, Allocator>::size_type erase(list<T, Allocator>& c, const U& value) {
+    return c.remove(value);
+}
 template<class T, class Allocator, class Predicate>
-typename list<T, Allocator>::size_type erase_if(list<T, Allocator>&, Predicate) { throw 0; }
+typename list<T, Allocator>::size_type erase_if(list<T, Allocator>& c, Predicate pred) {
+    return c.remove_if(pred);
+}
 
 namespace pmr { template<class T> using list = std::list<T, polymorphic_allocator<T>>; }
 
