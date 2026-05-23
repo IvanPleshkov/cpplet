@@ -472,6 +472,12 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     // namespace heads.
     if (nd.keyword_id == KeywordId::Inline) {
         body_scope->is_inline_namespace = true;
+        // Flip the parent's fast-path gate so its `find_direct`
+        // knows there's an inline child to fold; lets the common
+        // miss case bail O(1) instead of scanning all children.
+        if (Scope* parent = body_scope->parent) {
+            parent->has_inline_namespace_children = true;
+        }
     }
 
     // Recurse into the NamespaceBody contents.

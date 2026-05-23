@@ -1094,16 +1094,22 @@ int Compiler::dump_tree_ir() {
     // picks those up via the registry's unscanned-instance queue,
     // and a follow-up `resolve_overloads` settles any new call
     // sites that need the freshly-materialised class's methods.
-    t("instantiate_all#chain", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-    t("mark_dependent_names#chain", [&] {
-        mark_dependent_names_with_instances(st, *root, registry);
-    });
-    t("fold_intrinsics#chain", [&] {
-        semantics::fold_intrinsics(*root, st, input_path_,
-                                    &registry, &diagnostics_);
-    });
-    t("resolve_overloads#chain3", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-    t("resolve_auto_types#chain3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
+    // When this pass adds no new instances, the post-instantiate
+    // mark / fold / overload cascade has nothing to do — skip it
+    // (~250 ms savings on heavy std-header translation units).
+    int inst_created2 = 0;
+    t("instantiate_all#chain", [&] { inst_created2 = instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+    if (inst_created2 > 0) {
+        t("mark_dependent_names#chain", [&] {
+            mark_dependent_names_with_instances(st, *root, registry);
+        });
+        t("fold_intrinsics#chain", [&] {
+            semantics::fold_intrinsics(*root, st, input_path_,
+                                        &registry, &diagnostics_);
+        });
+        t("resolve_overloads#chain3", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
+        t("resolve_auto_types#chain3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
+    }
     t("resolve_coroutine_promise_types", [&] { resolve_coroutine_promise_types(st, *root, diagnostics_); });
     t("lower_coroutines", [&] { lower_coroutines(st, *root, diagnostics_); });
     t("resolve_auto_types#coro", [&] { resolve_auto_types_with_instances(st, *root, registry); });

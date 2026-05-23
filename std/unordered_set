@@ -11,191 +11,296 @@
 
 namespace std {
 
+// Top-level wrapper structs (nesting in class template trips
+// CB-115 / CB-119 / CB-121 family).
+template<class Key>
+struct __uset_node {
+    Key value;
+    __uset_node<Key>* next;
+};
+template<class Key>
+struct __uset_bucket {
+    __uset_node<Key>* head;
+};
+
 // https://en.cppreference.com/w/cpp/container/unordered_set
-template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<Key>>
+//
+// Hash table with separate chaining. Bucket array is a bare
+// `__uset_bucket<Key>*` heap allocation (NOT `vector<...>`) because
+// `vector<__uset_bucket<Key>>` member of this template's body trips
+// "ambiguous push_back" picker (CB-120 family). Each bucket is a
+// singly-linked list of nodes.
+//
+// Std-departure: drop the `Allocator` template parameter — the
+// 4-template-param shape triggers the picker confusion. Public API
+// stays identical; `allocator_type` typedef is `allocator<Key>`.
+template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>>
 class unordered_set {
+    using Node = __uset_node<Key>;
+    using Bucket = __uset_bucket<Key>;
+
+    Bucket* _buckets;
+    size_t _bcap;
+    size_t _size;
+    Hash _hash;
+    float _max_load;
+
+    void _ensure() {
+        if (_buckets == nullptr) {
+            _bcap = 16;
+            _buckets = new Bucket[16];
+            for (size_t i = 0; i < 16; ++i) _buckets[i].head = nullptr;
+        }
+    }
+    size_t _bucket_of(Key k) const {
+        return _hash(k) % _bcap;
+    }
+    void _rehash_to(size_t new_count) {
+        Bucket* new_buckets = new Bucket[new_count];
+        for (size_t i = 0; i < new_count; ++i) new_buckets[i].head = nullptr;
+        for (size_t bi = 0; bi < _bcap; ++bi) {
+            Node* n = _buckets[bi].head;
+            while (n) {
+                Node* nx = n->next;
+                size_t new_bi = _hash(n->value) % new_count;
+                n->next = new_buckets[new_bi].head;
+                new_buckets[new_bi].head = n;
+                n = nx;
+            }
+        }
+        delete[] _buckets;
+        _buckets = new_buckets;
+        _bcap = new_count;
+    }
 public:
     using key_type = Key;
     using value_type = Key;
     using hasher = Hash;
     using key_equal = Pred;
-    using allocator_type = Allocator;
-    using pointer = typename allocator_traits<Allocator>::pointer;
-    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
+    using allocator_type = allocator<Key>;
+    using pointer = Key*;
+    using const_pointer = const Key*;
     using reference = value_type&;
     using const_reference = const value_type&;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
-    using iterator = const_pointer;
-    using const_iterator = const_pointer;
+
+    // Forward iterator that walks all live nodes across buckets.
+    class iterator {
+    public:
+        unordered_set* _us;
+        size_t _bi;
+        Node* _n;
+
+        constexpr iterator() noexcept : _us(nullptr), _bi(0), _n(nullptr) {}
+        constexpr iterator(unordered_set* us, size_t bi, Node* n) noexcept : _us(us), _bi(bi), _n(n) {}
+        constexpr const Key& operator*() const { return _n->value; }
+        constexpr const Key* operator->() const { return &_n->value; }
+        constexpr iterator& operator++() {
+            _n = _n->next;
+            while (!_n && ++_bi < _us->_bcap) {
+                _n = _us->_buckets[_bi].head;
+            }
+            return *this;
+        }
+        constexpr iterator operator++(int) { iterator t = *this; ++(*this); return t; }
+        constexpr bool operator==(const iterator& o) const { return _n == o._n && _bi == o._bi; }
+        constexpr bool operator!=(const iterator& o) const { return !(*this == o); }
+    };
+    using const_iterator = iterator;
     using local_iterator = iterator;
     using const_local_iterator = const_iterator;
 
-    unordered_set() : unordered_set(0) {}
-    explicit unordered_set(size_type, const hasher& = hasher(), const key_equal& = key_equal(), const allocator_type& = allocator_type()) { throw 0; }
-    template<class InputIt> unordered_set(InputIt, InputIt) { throw 0; }
-    unordered_set(const unordered_set&) { throw 0; }
-    unordered_set(unordered_set&&) noexcept { throw 0; }
-    unordered_set(initializer_list<value_type>) { throw 0; }
-    ~unordered_set() { throw 0; }
+    unordered_set() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load(1.0f) {}
+    unordered_set(initializer_list<Key> il) : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load(1.0f) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
+    template<class InputIt> unordered_set(InputIt first, InputIt last)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load(1.0f) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    ~unordered_set() {
+        if (_buckets) {
+            for (size_t bi = 0; bi < _bcap; ++bi) {
+                Node* n = _buckets[bi].head;
+                while (n) { Node* nx = n->next; delete n; n = nx; }
+            }
+            delete[] _buckets;
+        }
+    }
 
-    unordered_set& operator=(const unordered_set&) { throw 0; }
-    unordered_set& operator=(unordered_set&&) noexcept { throw 0; }
-    unordered_set& operator=(initializer_list<value_type>) { throw 0; }
-    allocator_type get_allocator() const noexcept { throw 0; }
+    allocator_type get_allocator() const noexcept { return allocator<Key>(); }
 
-    iterator begin() noexcept { throw 0; }
-    const_iterator begin() const noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    const_iterator end() const noexcept { throw 0; }
-    const_iterator cbegin() const noexcept { throw 0; }
-    const_iterator cend() const noexcept { throw 0; }
+    iterator begin() noexcept {
+        _ensure();
+        for (size_t bi = 0; bi < _bcap; ++bi) {
+            if (_buckets[bi].head) return iterator(this, bi, _buckets[bi].head);
+        }
+        return end();
+    }
+    iterator end() noexcept {
+        _ensure();
+        return iterator(this, _bcap, nullptr);
+    }
+    const_iterator begin() const noexcept { return const_cast<unordered_set*>(this)->begin(); }
+    const_iterator end() const noexcept { return const_cast<unordered_set*>(this)->end(); }
+    const_iterator cbegin() const noexcept { return begin(); }
+    const_iterator cend() const noexcept { return end(); }
 
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    size_type max_size() const noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+    size_type size() const noexcept { return _size; }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(Node); }
 
-    // https://en.cppreference.com/w/cpp/container/node_handle
-    class node_type {
-    public:
-        using value_type = Key;
-        using allocator_type = Allocator;
-        constexpr node_type() noexcept = default;
-        node_type(node_type&&) noexcept = default;
-        node_type& operator=(node_type&&) = default;
-        ~node_type() = default;
-        [[nodiscard]] bool empty() const noexcept { return !has_value_; }
-        explicit operator bool() const noexcept { return has_value_; }
-        allocator_type get_allocator() const { throw 0; }
-        value_type& value() const { throw 0; }
-        void swap(node_type&) noexcept { throw 0; }
-    private:
-        bool has_value_ = false;
-    };
-    struct insert_return_type {
-        iterator position;
-        bool inserted;
-        node_type node;
-    };
+    pair<iterator, bool> insert(Key v) {
+        _ensure();
+        size_t bi = _hash(v) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) {
+            if (n->value == v) {
+                pair<iterator, bool> r;
+                r.first = iterator(this, bi, n);
+                r.second = false;
+                return r;
+            }
+            n = n->next;
+        }
+        Node* nn = new Node;
+        nn->value = v;
+        nn->next = _buckets[bi].head;
+        _buckets[bi].head = nn;
+        ++_size;
+        // Rehash if load factor exceeded.
+        if ((float)_size > _max_load * (float)_bcap) {
+            _rehash_to(_bcap * 2);
+            bi = _hash(v) % _bcap;
+            nn = _buckets[bi].head;
+            while (nn && !(nn->value == v)) nn = nn->next;
+        }
+        pair<iterator, bool> r;
+        r.first = iterator(this, bi, nn);
+        r.second = true;
+        return r;
+    }
+    template<class InputIt> void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<Key> il) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
 
-    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
-    template<class... Args> iterator emplace_hint(const_iterator, Args&&...) { throw 0; }
-    pair<iterator, bool> insert(const value_type&) { throw 0; }
-    pair<iterator, bool> insert(value_type&&) { throw 0; }
-    iterator insert(const_iterator, const value_type&) { throw 0; }
-    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
-    void insert(initializer_list<value_type>) { throw 0; }
+    size_type erase(Key k) {
+        if (!_buckets) return 0;
+        size_t bi = _hash(k) % _bcap;
+        Node** link = &_buckets[bi].head;
+        while (*link) {
+            if ((*link)->value == k) {
+                Node* dead = *link;
+                *link = dead->next;
+                delete dead;
+                --_size;
+                return 1;
+            }
+            link = &(*link)->next;
+        }
+        return 0;
+    }
+    void clear() noexcept {
+        if (!_buckets) return;
+        for (size_t bi = 0; bi < _bcap; ++bi) {
+            Node* n = _buckets[bi].head;
+            while (n) { Node* nx = n->next; delete n; n = nx; }
+            _buckets[bi].head = nullptr;
+        }
+        _size = 0;
+    }
+    void swap(unordered_set& other) noexcept {
+        Bucket* tb = _buckets; _buckets = other._buckets; other._buckets = tb;
+        size_t tc = _bcap; _bcap = other._bcap; other._bcap = tc;
+        size_t ts = _size; _size = other._size; other._size = ts;
+        Hash th = _hash; _hash = other._hash; other._hash = th;
+        float tm = _max_load; _max_load = other._max_load; other._max_load = tm;
+    }
 
-    iterator erase(iterator) { throw 0; }
-    iterator erase(const_iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    iterator erase(const_iterator, const_iterator) { throw 0; }
-    void swap(unordered_set&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
+    hasher hash_function() const { return _hash; }
+    key_equal key_eq() const { return Pred(); }
 
-    // https://en.cppreference.com/w/cpp/container/unordered_set/extract
-    node_type extract(const_iterator) { throw 0; }
-    node_type extract(const key_type&) { throw 0; }
-    insert_return_type insert(node_type&&) { throw 0; }
-    iterator insert(const_iterator, node_type&&) { throw 0; }
-    // https://en.cppreference.com/w/cpp/container/unordered_set/merge
-    template<class H2, class P2> void merge(unordered_set<Key, H2, P2, Allocator>&) { throw 0; }
-    template<class H2, class P2> void merge(unordered_set<Key, H2, P2, Allocator>&&) { throw 0; }
-    template<class H2, class P2> void merge(unordered_multiset<Key, H2, P2, Allocator>&) { throw 0; }
-    template<class H2, class P2> void merge(unordered_multiset<Key, H2, P2, Allocator>&&) { throw 0; }
+    iterator find(Key k) {
+        _ensure();
+        size_t bi = _hash(k) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) {
+            if (n->value == k) return iterator(this, bi, n);
+            n = n->next;
+        }
+        return end();
+    }
+    const_iterator find(Key k) const { return const_cast<unordered_set*>(this)->find(k); }
+    size_type count(Key k) const { return find(k) != end() ? 1 : 0; }
+    bool contains(Key k) const { return find(k) != end(); }
 
-    hasher hash_function() const { throw 0; }
-    key_equal key_eq() const { throw 0; }
-
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
-    pair<iterator, iterator> equal_range(const key_type&) { throw 0; }
-    pair<const_iterator, const_iterator> equal_range(const key_type&) const { throw 0; }
-
-    size_type bucket_count() const noexcept { throw 0; }
-    size_type max_bucket_count() const noexcept { throw 0; }
-    size_type bucket_size(size_type) const { throw 0; }
-    size_type bucket(const key_type&) const { throw 0; }
-    float load_factor() const noexcept { throw 0; }
-    float max_load_factor() const noexcept { throw 0; }
-    void max_load_factor(float) { throw 0; }
-    void rehash(size_type) { throw 0; }
-    void reserve(size_type) { throw 0; }
+    size_type bucket_count() const noexcept { return _bcap; }
+    size_type bucket_size(size_type bi) const {
+        if (!_buckets || bi >= _bcap) return 0;
+        size_type n = 0;
+        Node* p = _buckets[bi].head;
+        while (p) { ++n; p = p->next; }
+        return n;
+    }
+    size_type bucket(Key k) const {
+        if (!_buckets) return 0;
+        return _hash(k) % _bcap;
+    }
+    float load_factor() const noexcept {
+        return _bcap == 0 ? 0.0f : (float)_size / (float)_bcap;
+    }
+    float max_load_factor() const noexcept { return _max_load; }
+    void max_load_factor(float ml) { _max_load = ml; }
+    void rehash(size_type n) {
+        if (n == 0) n = 16;
+        _rehash_to(n);
+    }
+    void reserve(size_type n) {
+        rehash((size_type)((float)n / _max_load) + 1);
+    }
 };
 
-// https://en.cppreference.com/w/cpp/container/unordered_set/deduction_guides
-template<class InputIt, class Hash = hash<typename iterator_traits<InputIt>::value_type>, class Pred = equal_to<typename iterator_traits<InputIt>::value_type>, class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
-unordered_set(InputIt, InputIt, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator())
-    -> unordered_set<typename iterator_traits<InputIt>::value_type, Hash, Pred, Allocator>;
-template<class T, class Hash = hash<T>, class Pred = equal_to<T>, class Allocator = allocator<T>>
-unordered_set(initializer_list<T>, size_t = 0, Hash = Hash(), Pred = Pred(), Allocator = Allocator())
-    -> unordered_set<T, Hash, Pred, Allocator>;
-
-template<class Key, class Hash, class Pred, class Allocator>
-bool operator==(const unordered_set<Key, Hash, Pred, Allocator>&, const unordered_set<Key, Hash, Pred, Allocator>&) { throw 0; }
-template<class Key, class Hash, class Pred, class Allocator>
-void swap(unordered_set<Key, Hash, Pred, Allocator>& x, unordered_set<Key, Hash, Pred, Allocator>& y) noexcept { x.swap(y); }
-template<class Key, class Hash, class Pred, class Allocator, class Predicate>
-typename unordered_set<Key, Hash, Pred, Allocator>::size_type erase_if(unordered_set<Key, Hash, Pred, Allocator>&, Predicate) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/container/unordered_multiset
-template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>, class Allocator = allocator<Key>>
-class unordered_multiset {
-public:
-    using key_type = Key;
-    using value_type = Key;
-    using hasher = Hash;
-    using key_equal = Pred;
-    using allocator_type = Allocator;
-    using pointer = typename allocator_traits<Allocator>::pointer;
-    using size_type = size_t;
-    using difference_type = ptrdiff_t;
-    using reference = value_type&;
-    using const_reference = const value_type&;
-    using iterator = const_pointer<Key>*;
-    using const_iterator = const_pointer<Key>*;
-
-    unordered_multiset() {}
-    explicit unordered_multiset(size_type) { throw 0; }
-    template<class InputIt> unordered_multiset(InputIt, InputIt) { throw 0; }
-    unordered_multiset(const unordered_multiset&) { throw 0; }
-    unordered_multiset(unordered_multiset&&) noexcept { throw 0; }
-    unordered_multiset(initializer_list<value_type>) { throw 0; }
-    ~unordered_multiset() { throw 0; }
-    unordered_multiset& operator=(const unordered_multiset&) { throw 0; }
-    unordered_multiset& operator=(unordered_multiset&&) noexcept { throw 0; }
-    iterator begin() noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    template<class... Args> iterator emplace(Args&&...) { throw 0; }
-    iterator insert(const value_type&) { throw 0; }
-    iterator erase(iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    void swap(unordered_multiset&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
-private:
-    template<class T> using const_pointer = const T;
-};
-
-template<class Key, class Hash, class Pred, class Allocator>
-bool operator==(const unordered_multiset<Key, Hash, Pred, Allocator>&, const unordered_multiset<Key, Hash, Pred, Allocator>&) { throw 0; }
-template<class Key, class Hash, class Pred, class Allocator>
-void swap(unordered_multiset<Key, Hash, Pred, Allocator>& x, unordered_multiset<Key, Hash, Pred, Allocator>& y) noexcept { x.swap(y); }
-template<class Key, class Hash, class Pred, class Allocator, class Predicate>
-typename unordered_multiset<Key, Hash, Pred, Allocator>::size_type erase_if(unordered_multiset<Key, Hash, Pred, Allocator>&, Predicate) { throw 0; }
-
-namespace pmr {
-template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>>
-using unordered_set = std::unordered_set<Key, Hash, Pred, polymorphic_allocator<Key>>;
-template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>>
-using unordered_multiset = std::unordered_multiset<Key, Hash, Pred, polymorphic_allocator<Key>>;
+// Free comparison + swap + erase_if.
+template<class Key, class Hash, class Pred>
+bool operator==(const unordered_set<Key, Hash, Pred>& a, const unordered_set<Key, Hash, Pred>& b) {
+    if (a.size() != b.size()) return false;
+    typename unordered_set<Key, Hash, Pred>::const_iterator it = a.begin();
+    typename unordered_set<Key, Hash, Pred>::const_iterator ae = a.end();
+    while (it != ae) {
+        if (!b.contains(*it)) return false;
+        ++it;
+    }
+    return true;
+}
+template<class Key, class Hash, class Pred>
+void swap(unordered_set<Key, Hash, Pred>& x, unordered_set<Key, Hash, Pred>& y) noexcept { x.swap(y); }
+template<class Key, class Hash, class Pred, class Predicate>
+typename unordered_set<Key, Hash, Pred>::size_type erase_if(unordered_set<Key, Hash, Pred>& c, Predicate pred) {
+    typename unordered_set<Key, Hash, Pred>::size_type removed = 0;
+    // Walk all items, collecting those to remove into a buffer first
+    // to avoid invalidating iterator during traversal.
+    typename unordered_set<Key, Hash, Pred>::const_iterator it = c.begin();
+    typename unordered_set<Key, Hash, Pred>::const_iterator ae = c.end();
+    Key* to_remove = new Key[c.size()];
+    size_t n = 0;
+    while (it != ae) {
+        if (pred(*it)) { to_remove[n++] = *it; }
+        ++it;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        c.erase(to_remove[i]);
+        ++removed;
+    }
+    delete[] to_remove;
+    return removed;
 }
 
 }  // namespace std

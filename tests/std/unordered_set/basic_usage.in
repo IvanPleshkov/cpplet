@@ -1,0 +1,66 @@
+// `std::unordered_set<Key>` — hash table with separate chaining
+// (singly-linked list per bucket). Iteration order is bucket-defined,
+// not sorted.
+
+#include <unordered_set>
+
+int main() {
+    std::unordered_set<int> s;
+    if (!s.empty()) return 1;
+    if (s.size() != 0) return 2;
+
+    // Insert with duplicates — set keeps only unique
+    s.insert(3);
+    s.insert(1);
+    s.insert(4);
+    std::pair<std::unordered_set<int>::iterator, bool> p = s.insert(1);
+    if (p.second != false) return 3;  // duplicate => false
+    s.insert(5);
+    s.insert(9);
+    s.insert(2);
+    s.insert(6);
+    if (s.size() != 7) return 4;
+    if (s.empty()) return 5;
+
+    // contains / count / find
+    if (!s.contains(3)) return 6;
+    if (s.contains(99)) return 7;
+    if (s.count(1) != 1) return 8;
+    if (s.count(99) != 0) return 9;
+    if (s.find(4) == s.end()) return 10;
+    if (s.find(99) != s.end()) return 11;
+
+    // Iteration: all elements seen exactly once
+    int seen[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int count = 0;
+    std::unordered_set<int>::iterator it = s.begin();
+    while (it != s.end()) {
+        int v = *it;
+        if (v < 0 || v >= 10) return 12;
+        seen[v] = seen[v] + 1;
+        ++count;
+        ++it;
+    }
+    if (count != 7) return 13;
+    if (seen[1] != 1) return 14;
+    if (seen[2] != 1) return 15;
+    if (seen[3] != 1) return 16;
+    if (seen[4] != 1) return 17;
+    if (seen[5] != 1) return 18;
+    if (seen[6] != 1) return 19;
+    if (seen[9] != 1) return 20;
+
+    // erase by key
+    if (s.erase(3) != 1) return 21;
+    if (s.size() != 6) return 22;
+    if (s.contains(3)) return 23;
+
+    // erase non-existent returns 0
+    if (s.erase(99) != 0) return 24;
+
+    // clear
+    s.clear();
+    if (!s.empty()) return 25;
+
+    return 0;
+}

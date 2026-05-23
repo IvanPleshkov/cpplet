@@ -60,6 +60,16 @@ struct Scope {
     // sets this on the inline body scope; lookup folds an inline
     // child's `by_name` into its parent's direct-find result.
     bool is_inline_namespace = false;
+    // Fast-path gate for `find_direct`: the inline-namespace
+    // transparency loop scans `children` for inline subscopes. For
+    // a namespace like `std::` with hundreds of children that scan
+    // dominates the miss path. scope_builder flips this on any
+    // scope that hosts at least one inline-namespace child so
+    // `find_direct` can skip the iteration entirely when the flag
+    // is false (the common case). The walk inside `find_direct`
+    // is unchanged when the flag is true — preserves original
+    // child-order semantics.
+    bool has_inline_namespace_children = false;
     // Module attachment of this scope (typically inherited from parent).
     ModuleId module{};
 

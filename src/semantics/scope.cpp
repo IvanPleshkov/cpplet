@@ -8,6 +8,11 @@ const std::vector<Declaration*>* Scope::find_direct(std::string_view name) const
     // enclosing namespace as if declared there. Fold the child's
     // direct find result into ours. Recurses so chains of inline
     // namespaces (`inline ns A { inline ns B { … } }`) flatten too.
+    // Gate the scan on the per-scope flag so namespaces with no
+    // inline children (the vast majority — `std::`'s ~300+ children
+    // among them) bail in O(1) instead of walking the full child
+    // list on every lookup miss.
+    if (!has_inline_namespace_children) return nullptr;
     for (const Scope* c : children) {
         if (c && c->is_inline_namespace) {
             if (const auto* hit = c->find_direct(name)) {

@@ -1,0 +1,40 @@
+// Hash table grows past initial bucket count when load factor exceeds
+// max_load_factor. Verify all elements survive the rehash.
+
+#include <unordered_set>
+
+int main() {
+    std::unordered_set<int> s;
+
+    // Insert enough to force at least one rehash (default cap is 16,
+    // default max_load is 1.0).
+    for (int i = 0; i < 100; ++i) s.insert(i * 7);  // spread keys
+
+    if (s.size() != 100) return 1;
+
+    // All inserted elements still findable
+    for (int i = 0; i < 100; ++i) {
+        if (!s.contains(i * 7)) return 2;
+    }
+
+    // bucket_count must have grown
+    if (s.bucket_count() < 32) return 3;
+
+    // Manually rehash to larger size
+    size_t old_count = s.bucket_count();
+    s.rehash(old_count * 4);
+    if (s.bucket_count() < old_count * 4) return 4;
+
+    // Elements survive manual rehash
+    if (s.size() != 100) return 5;
+    for (int i = 0; i < 100; ++i) {
+        if (!s.contains(i * 7)) return 6;
+    }
+
+    // load_factor sanity: size/buckets
+    float lf = s.load_factor();
+    if (lf <= 0.0f) return 7;
+    if (lf > 1.0f) return 8;
+
+    return 0;
+}
