@@ -7,6 +7,12 @@ namespace {
 
 // `( … )` → `ParenGroup`. The contents are moved across as-is — other
 // rules (param-list, arg-list, paren-expr, cast-*) specialise it later.
+// Note: most ParenGroups are actually formed by the prefold pass in
+// `parser.cpp::close_frame`, not via this rule. This rule covers the
+// residual cases where the driver synthesizes a new `(` after that
+// pass (e.g. via rule-engine restructuring). CB-104's
+// function-declarator-vs-expression disambiguation lives in
+// `close_frame` where the parent's left context is visible.
 class ParenGroupRule : public Rule {
 public:
     std::string_view name() const override { return "paren-group"; }

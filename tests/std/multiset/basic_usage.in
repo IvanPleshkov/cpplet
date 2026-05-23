@@ -1,0 +1,66 @@
+// `std::multiset<Key>` — sorted-vector dup-allowed container. Sibling
+// to `std::set`; same impl strategy. Equal keys preserved in
+// insertion order. `count(k)` returns multiplicity; `erase(k)`
+// removes ALL occurrences and returns the count.
+
+#include <set>
+
+int main() {
+    std::multiset<int> s;
+    if (!s.empty()) return 1;
+    if (s.size() != 0) return 2;
+
+    // Insertion with dups
+    s.insert(3);
+    s.insert(1);
+    s.insert(4);
+    s.insert(1);  // dup
+    s.insert(5);
+    s.insert(9);
+    s.insert(2);
+    s.insert(6);
+    s.insert(1);  // dup again
+    if (s.size() != 9) return 3;
+
+    // count returns multiplicity
+    if (s.count(1) != 3) return 4;
+    if (s.count(2) != 1) return 5;
+    if (s.count(99) != 0) return 6;
+    if (!s.contains(1)) return 7;
+    if (s.contains(99)) return 8;
+
+    // Iteration sorted ascending, dups preserved
+    int expected[9] = {1, 1, 1, 2, 3, 4, 5, 6, 9};
+    std::multiset<int>::iterator it = s.begin();
+    for (int i = 0; i < 9; ++i) {
+        if (*it != expected[i]) return 9 + i;
+        ++it;
+    }
+
+    // lower_bound / upper_bound delimit equal range
+    std::multiset<int>::iterator lb = s.lower_bound(1);
+    std::multiset<int>::iterator ub = s.upper_bound(1);
+    int span = 0;
+    while (lb != ub) { ++span; ++lb; }
+    if (span != 3) return 20;
+
+    // erase(key) removes ALL occurrences
+    if (s.erase(1) != 3) return 21;
+    if (s.size() != 6) return 22;
+    if (s.contains(1)) return 23;
+
+    // erase missing returns 0
+    if (s.erase(99) != 0) return 24;
+
+    // erase(iterator) removes one element
+    std::multiset<int>::iterator it2 = s.find(3);
+    s.erase(it2);
+    if (s.size() != 5) return 25;
+    if (s.contains(3)) return 26;
+
+    // clear
+    s.clear();
+    if (!s.empty()) return 27;
+
+    return 0;
+}

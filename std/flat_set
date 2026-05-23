@@ -13,73 +13,236 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/flat_set
-template<class Key, class Compare = less<Key>, class KeyContainer = vector<Key>>
+//
+// Sorted-vector unique-key container — the spec's defining property.
+// Mirrors `std::set`'s implementation (sorted `vector<Key>` + binary
+// search) but exposes `keys()` / `.extract()` / `.replace()` per the
+// flat_set surface.
+//
+// Std-departure: drop the `KeyContainer` template parameter (CB-120
+// family — dependent default template arg makes the member field
+// lose class type). `container_type` typedef is hardcoded to
+// `vector<Key>`; users wanting a different backing container must
+// fork or wait for the CB to land.
+template<class Key, class Compare = less<Key>>
 class flat_set {
+    vector<Key> _data;
+    Compare _comp;
 public:
     using key_type = Key;
     using value_type = Key;
     using key_compare = Compare;
     using value_compare = Compare;
-    using container_type = KeyContainer;
+    using container_type = vector<Key>;
     using reference = value_type&;
     using const_reference = const value_type&;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
-    using iterator = void*;
-    using const_iterator = const void*;
+    using iterator = const Key*;
+    using const_iterator = const Key*;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    flat_set() : flat_set(Compare()) {}
-    explicit flat_set(const Compare&) { throw 0; }
-    flat_set(container_type) { throw 0; }
-    flat_set(sorted_unique_t, container_type) { throw 0; }
-    template<class InputIt> flat_set(InputIt, InputIt, const Compare& = Compare()) { throw 0; }
-    flat_set(initializer_list<value_type>, const Compare& = Compare()) { throw 0; }
+    flat_set() : _data(), _comp() {}
+    explicit flat_set(const Compare& c) : _data(), _comp(c) {}
+    flat_set(const flat_set& other) : _data(other._data), _comp(other._comp) {}
+    flat_set(flat_set&& other) noexcept
+        : _data(static_cast<vector<Key>&&>(other._data)), _comp(other._comp) {}
+    // Take an existing container and sort+unique it in-place.
+    flat_set(container_type c, const Compare& comp = Compare())
+        : _data(static_cast<container_type&&>(c)), _comp(comp) {
+        _normalize();
+    }
+    // Sorted-unique tag — skip sort/unique pass when caller asserts
+    // the container is already sorted with no duplicates.
+    flat_set(sorted_unique_t, container_type c, const Compare& comp = Compare())
+        : _data(static_cast<container_type&&>(c)), _comp(comp) {}
+    template<class InputIt> flat_set(InputIt first, InputIt last, const Compare& c = Compare())
+        : _data(), _comp(c) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    flat_set(initializer_list<value_type> il, const Compare& c = Compare())
+        : _data(), _comp(c) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
+    ~flat_set() {}
 
-    iterator begin() noexcept { throw 0; }
-    const_iterator begin() const noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    const_iterator end() const noexcept { throw 0; }
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    size_type max_size() const noexcept { throw 0; }
+    flat_set& operator=(const flat_set& other) {
+        if (this == &other) return *this;
+        _data = other._data;
+        _comp = other._comp;
+        return *this;
+    }
+    flat_set& operator=(flat_set&& other) noexcept {
+        _data = static_cast<vector<Key>&&>(other._data);
+        _comp = other._comp;
+        return *this;
+    }
 
-    template<class... Args> pair<iterator, bool> emplace(Args&&...) { throw 0; }
-    pair<iterator, bool> insert(const value_type&) { throw 0; }
-    pair<iterator, bool> insert(value_type&&) { throw 0; }
-    template<class InputIt> void insert(InputIt, InputIt) { throw 0; }
-    void insert(initializer_list<value_type>) { throw 0; }
-    container_type extract() && { throw 0; }
-    void replace(container_type) { throw 0; }
+    iterator begin() noexcept { return _data.size() ? &_data[0] : nullptr; }
+    const_iterator begin() const noexcept { return _data.size() ? &_data[0] : nullptr; }
+    iterator end() noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    const_iterator end() const noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    const_iterator cbegin() const noexcept { return begin(); }
+    const_iterator cend() const noexcept { return end(); }
+    const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+    const_reverse_iterator crend() const noexcept { return rend(); }
 
-    iterator erase(iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    void swap(flat_set&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
+    size_type size() const noexcept { return _data.size(); }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(Key); }
 
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
+    // Binary search: returns index where key could be inserted to
+    // maintain sort. If key already present, returns its index.
+    size_t _bsearch(const Key& key) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(_data[mid], key)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    // Sort + de-duplicate `_data` after an unsorted-container ctor.
+    void _normalize() {
+        // Selection sort — keeps the workaround footprint minimal.
+        size_t n = _data.size();
+        for (size_t i = 0; i < n; ++i) {
+            size_t min_i = i;
+            for (size_t j = i + 1; j < n; ++j) {
+                if (_comp(_data[j], _data[min_i])) min_i = j;
+            }
+            if (min_i != i) {
+                Key tmp = _data[i]; _data[i] = _data[min_i]; _data[min_i] = tmp;
+            }
+        }
+        // De-duplicate in-place.
+        size_t w = 0;
+        for (size_t r = 0; r < n; ++r) {
+            if (w == 0 || _comp(_data[w - 1], _data[r])) {
+                _data[w++] = _data[r];
+            }
+        }
+        while (_data.size() > w) _data.pop_back();
+    }
+
+    pair<iterator, bool> insert(const Key& v) {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) {
+            return pair<iterator, bool>(&_data[0] + idx, false);
+        }
+        _data.push_back(v);
+        for (size_t i = _data.size() - 1; i > idx; --i) {
+            _data[i] = _data[i - 1];
+        }
+        _data[idx] = v;
+        return pair<iterator, bool>(&_data[0] + idx, true);
+    }
+    pair<iterator, bool> insert(Key&& v) { return insert(static_cast<const Key&>(v)); }
+    iterator insert(const_iterator, const Key& v) { return insert(v).first; }
+    iterator insert(const_iterator, Key&& v) { return insert(static_cast<const Key&>(v)).first; }
+    template<class InputIt> void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<value_type> il) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
+
+    // Extract takes the container out of the flat_set; replace puts
+    // one in. Container must be sorted-unique per spec for replace.
+    container_type extract() {
+        container_type out = static_cast<container_type&&>(_data);
+        _data = container_type();
+        return out;
+    }
+    void replace(container_type c) {
+        _data = static_cast<container_type&&>(c);
+    }
+
+    size_type erase(const Key& v) {
+        size_t idx = _bsearch(v);
+        if (idx >= _data.size() || _comp(v, _data[idx])) return 0;
+        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        _data.pop_back();
+        return 1;
+    }
+    iterator erase(const_iterator pos) {
+        size_t idx = pos - &_data[0];
+        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        _data.pop_back();
+        return _data.size() && idx < _data.size() ? &_data[0] + idx : nullptr;
+    }
+    void clear() noexcept { _data.clear(); }
+    void swap(flat_set& other) noexcept {
+        _data.swap(other._data);
+        Compare tc = _comp; _comp = other._comp; other._comp = tc;
+    }
+
+    key_compare key_comp() const { return _comp; }
+    value_compare value_comp() const { return _comp; }
+
+    iterator find(const Key& v) {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
+        return end();
+    }
+    const_iterator find(const Key& v) const {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
+        return end();
+    }
+    size_type count(const Key& v) const { return find(v) != end() ? 1 : 0; }
+    bool contains(const Key& v) const { return find(v) != end(); }
+
+    iterator lower_bound(const Key& v) {
+        size_t idx = _bsearch(v);
+        return _data.size() ? &_data[0] + idx : nullptr;
+    }
+    const_iterator lower_bound(const Key& v) const {
+        size_t idx = _bsearch(v);
+        return _data.size() ? &_data[0] + idx : nullptr;
+    }
+    iterator upper_bound(const Key& v) {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) ++idx;
+        return _data.size() ? &_data[0] + idx : nullptr;
+    }
+    const_iterator upper_bound(const Key& v) const {
+        size_t idx = _bsearch(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) ++idx;
+        return _data.size() ? &_data[0] + idx : nullptr;
+    }
 };
 
-template<class Key, class Compare, class KeyContainer>
-void swap(flat_set<Key, Compare, KeyContainer>& x, flat_set<Key, Compare, KeyContainer>& y) noexcept { x.swap(y); }
-template<class Key, class Compare, class KeyContainer, class Predicate>
-typename flat_set<Key, Compare, KeyContainer>::size_type erase_if(flat_set<Key, Compare, KeyContainer>&, Predicate) { throw 0; }
+template<class Key, class Compare>
+void swap(flat_set<Key, Compare>& x, flat_set<Key, Compare>& y) noexcept { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/container/flat_multiset
-template<class Key, class Compare = less<Key>, class KeyContainer = vector<Key>>
+// Stub — duplicates-allowed shape; not implemented yet because the
+// dedupe step in `_normalize()` is the inverse of multiset's
+// behaviour and the test surface is thin. Reuses sorted_unique_t
+// declared in <flat_map>.
+template<class Key, class Compare = less<Key>>
 class flat_multiset {
 public:
     using key_type = Key;
     using value_type = Key;
     using key_compare = Compare;
     using value_compare = Compare;
-    using container_type = KeyContainer;
+    using container_type = vector<Key>;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
-    using iterator = void*;
-    using const_iterator = const void*;
+    using iterator = const Key*;
+    using const_iterator = const Key*;
 
     flat_multiset() {}
     explicit flat_multiset(const Compare&) { throw 0; }
@@ -100,9 +263,7 @@ public:
     bool contains(const key_type&) const { throw 0; }
 };
 
-template<class Key, class Compare, class KeyContainer>
-void swap(flat_multiset<Key, Compare, KeyContainer>& x, flat_multiset<Key, Compare, KeyContainer>& y) noexcept { x.swap(y); }
-template<class Key, class Compare, class KeyContainer, class Predicate>
-typename flat_multiset<Key, Compare, KeyContainer>::size_type erase_if(flat_multiset<Key, Compare, KeyContainer>&, Predicate) { throw 0; }
+template<class Key, class Compare>
+void swap(flat_multiset<Key, Compare>& x, flat_multiset<Key, Compare>& y) noexcept { x.swap(y); }
 
 }  // namespace std

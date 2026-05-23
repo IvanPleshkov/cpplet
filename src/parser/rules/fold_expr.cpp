@@ -33,6 +33,11 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (i != 0) return {};
+        // ParenGroup formation already disambiguated this group as
+        // a function-declarator param-list shape (preceding
+        // OperatorName / Type + Name). Don't fold — let param-list
+        // claim it. CB-104.
+        if (p.is_pack) return {};
         const auto& kids = p.children;
 
         auto at = [&](std::size_t idx) -> const Node* {

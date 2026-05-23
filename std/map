@@ -294,12 +294,20 @@ template<class Key, class T, class Compare, class Allocator, class Predicate>
 typename map<Key, T, Compare, Allocator>::size_type erase_if(map<Key, T, Compare, Allocator>&, Predicate) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/container/multimap
-template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<const Key, T>>>
+//
+// Sorted-vector duplicates-allowed companion to `std::map`. Same
+// std-departures (`value_type = pair<Key, T>` rather than
+// `pair<const Key, T>`; `Allocator = allocator<pair<Key, T>>` to
+// avoid CB-120 const-key trap). Equal keys are stored contiguously
+// in insertion order.
+template<class Key, class T, class Compare = less<Key>, class Allocator = allocator<pair<Key, T>>>
 class multimap {
+    vector<pair<Key, T>> _data;
+    Compare _comp;
 public:
     using key_type = Key;
     using mapped_type = T;
-    using value_type = pair<const Key, T>;
+    using value_type = pair<Key, T>;
     using key_compare = Compare;
     using allocator_type = Allocator;
     using size_type = size_t;
@@ -313,33 +321,121 @@ public:
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    multimap() : multimap(Compare()) {}
-    explicit multimap(const Compare&, const Allocator& = Allocator()) { throw 0; }
-    template<class InputIt> multimap(InputIt, InputIt, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
-    multimap(const multimap&) { throw 0; }
-    multimap(multimap&&) noexcept { throw 0; }
-    multimap(initializer_list<value_type>, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
-    ~multimap() { throw 0; }
+    multimap() : _data(), _comp() {}
+    explicit multimap(const Compare& c, const Allocator& = Allocator()) : _data(), _comp(c) {}
+    multimap(const multimap& other) : _data(other._data), _comp(other._comp) {}
+    multimap(multimap&& other) noexcept
+        : _data(static_cast<vector<pair<Key, T>>&&>(other._data)), _comp(other._comp) {}
+    ~multimap() {}
 
-    multimap& operator=(const multimap&) { throw 0; }
-    multimap& operator=(multimap&&) noexcept { throw 0; }
+    multimap& operator=(const multimap& other) {
+        if (this == &other) return *this;
+        _data = other._data;
+        _comp = other._comp;
+        return *this;
+    }
+    multimap& operator=(multimap&& other) noexcept {
+        _data = static_cast<vector<pair<Key, T>>&&>(other._data);
+        _comp = other._comp;
+        return *this;
+    }
+    allocator_type get_allocator() const noexcept { return Allocator(); }
 
-    iterator begin() noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
+    iterator begin() noexcept { return _data.size() ? reinterpret_cast<iterator>(&_data[0]) : nullptr; }
+    const_iterator begin() const noexcept { return _data.size() ? reinterpret_cast<const_iterator>(&_data[0]) : nullptr; }
+    iterator end() noexcept { return _data.size() ? reinterpret_cast<iterator>(&_data[0] + _data.size()) : nullptr; }
+    const_iterator end() const noexcept { return _data.size() ? reinterpret_cast<const_iterator>(&_data[0] + _data.size()) : nullptr; }
+    const_iterator cbegin() const noexcept { return begin(); }
+    const_iterator cend() const noexcept { return end(); }
 
-    template<class... Args> iterator emplace(Args&&...) { throw 0; }
-    iterator insert(const value_type&) { throw 0; }
-    iterator erase(iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    void swap(multimap&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
+    size_type size() const noexcept { return _data.size(); }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(pair<Key, T>); }
 
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
+    size_t _lower_bound_idx(const Key& k) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(_data[mid].first, k)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+    size_t _upper_bound_idx(const Key& k) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(k, _data[mid].first)) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
+    }
+
+    // Insert at upper_bound so equal keys retain insertion order.
+    iterator insert(const value_type& kv) {
+        size_t idx = _upper_bound_idx(kv.first);
+        _data.push_back(kv);
+        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
+        _data[idx] = kv;
+        return reinterpret_cast<iterator>(&_data[0] + idx);
+    }
+
+    // erase(key) removes ALL occurrences and returns the count.
+    size_type erase(const Key& k) {
+        size_t lo = _lower_bound_idx(k);
+        size_t hi = _upper_bound_idx(k);
+        if (lo >= hi) return 0;
+        size_type removed = hi - lo;
+        for (size_t i = lo; i + removed < _data.size(); ++i) {
+            _data[i] = _data[i + removed];
+        }
+        for (size_t r = 0; r < removed; ++r) _data.pop_back();
+        return removed;
+    }
+    iterator erase(const_iterator pos) {
+        size_t idx = reinterpret_cast<const pair<Key, T>*>(pos) - &_data[0];
+        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        _data.pop_back();
+        return _data.size() && idx < _data.size() ? reinterpret_cast<iterator>(&_data[0] + idx) : nullptr;
+    }
+    void clear() noexcept { _data.clear(); }
+    void swap(multimap& other) noexcept {
+        _data.swap(other._data);
+        Compare tc = _comp; _comp = other._comp; other._comp = tc;
+    }
+
+    key_compare key_comp() const { return _comp; }
+
+    iterator find(const Key& k) {
+        size_t idx = _lower_bound_idx(k);
+        if (idx < _data.size() && !_comp(k, _data[idx].first)) {
+            return reinterpret_cast<iterator>(&_data[0] + idx);
+        }
+        return end();
+    }
+    const_iterator find(const Key& k) const {
+        size_t idx = _lower_bound_idx(k);
+        if (idx < _data.size() && !_comp(k, _data[idx].first)) {
+            return reinterpret_cast<const_iterator>(&_data[0] + idx);
+        }
+        return end();
+    }
+    size_type count(const Key& k) const {
+        return _upper_bound_idx(k) - _lower_bound_idx(k);
+    }
+    bool contains(const Key& k) const { return find(k) != end(); }
+    iterator lower_bound(const Key& k) {
+        return _data.size() ? reinterpret_cast<iterator>(&_data[0] + _lower_bound_idx(k)) : nullptr;
+    }
+    const_iterator lower_bound(const Key& k) const {
+        return _data.size() ? reinterpret_cast<const_iterator>(&_data[0] + _lower_bound_idx(k)) : nullptr;
+    }
+    iterator upper_bound(const Key& k) {
+        return _data.size() ? reinterpret_cast<iterator>(&_data[0] + _upper_bound_idx(k)) : nullptr;
+    }
+    const_iterator upper_bound(const Key& k) const {
+        return _data.size() ? reinterpret_cast<const_iterator>(&_data[0] + _upper_bound_idx(k)) : nullptr;
+    }
 };
 
 // https://en.cppreference.com/w/cpp/container/multimap/deduction_guides

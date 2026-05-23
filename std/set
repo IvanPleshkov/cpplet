@@ -250,8 +250,15 @@ typename set<Key, Compare, Allocator>::size_type erase_if(set<Key, Compare, Allo
 }
 
 // https://en.cppreference.com/w/cpp/container/multiset
+//
+// Sorted-vector duplicates-allowed companion to `std::set`. Same
+// strategy: `vector<Key>` kept sorted, O(log n) `find`/`count`,
+// O(n) `insert`/`erase` due to shifting. Equal keys are stored
+// contiguously in insertion order.
 template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 class multiset {
+    vector<Key> _data;
+    Compare _comp;
 public:
     using key_type = Key;
     using value_type = Key;
@@ -264,38 +271,140 @@ public:
     using const_reference = const value_type&;
     using pointer = typename allocator_traits<Allocator>::pointer;
     using const_pointer = typename allocator_traits<Allocator>::const_pointer;
-    using iterator = const_pointer;
-    using const_iterator = const_pointer;
+    using iterator = const Key*;
+    using const_iterator = const Key*;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    multiset() : multiset(Compare()) {}
-    explicit multiset(const Compare&, const Allocator& = Allocator()) { throw 0; }
-    template<class InputIt> multiset(InputIt, InputIt, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
-    multiset(const multiset&) { throw 0; }
-    multiset(multiset&&) noexcept { throw 0; }
-    multiset(initializer_list<value_type>, const Compare& = Compare(), const Allocator& = Allocator()) { throw 0; }
-    ~multiset() { throw 0; }
+    multiset() : _data(), _comp() {}
+    explicit multiset(const Compare& c, const Allocator& = Allocator()) : _data(), _comp(c) {}
+    multiset(const multiset& other) : _data(other._data), _comp(other._comp) {}
+    multiset(multiset&& other) noexcept
+        : _data(static_cast<vector<Key>&&>(other._data)), _comp(other._comp) {}
+    multiset(initializer_list<value_type> il, const Compare& c = Compare(), const Allocator& = Allocator())
+        : _data(), _comp(c) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
+    ~multiset() {}
 
-    multiset& operator=(const multiset&) { throw 0; }
-    multiset& operator=(multiset&&) noexcept { throw 0; }
+    multiset& operator=(const multiset& other) {
+        if (this == &other) return *this;
+        _data = other._data;
+        _comp = other._comp;
+        return *this;
+    }
+    multiset& operator=(multiset&& other) noexcept {
+        _data = static_cast<vector<Key>&&>(other._data);
+        _comp = other._comp;
+        return *this;
+    }
+    allocator_type get_allocator() const noexcept { return Allocator(); }
 
-    iterator begin() noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
+    iterator begin() noexcept { return _data.size() ? &_data[0] : nullptr; }
+    const_iterator begin() const noexcept { return _data.size() ? &_data[0] : nullptr; }
+    iterator end() noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    const_iterator end() const noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    const_iterator cbegin() const noexcept { return begin(); }
+    const_iterator cend() const noexcept { return end(); }
 
-    template<class... Args> iterator emplace(Args&&...) { throw 0; }
-    iterator insert(const value_type&) { throw 0; }
-    iterator erase(iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    void swap(multiset&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
+    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
+    size_type size() const noexcept { return _data.size(); }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(Key); }
 
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
+    // Lower-bound binary search.
+    size_t _lower_bound_idx(const Key& key) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(_data[mid], key)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+    size_t _upper_bound_idx(const Key& key) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(key, _data[mid])) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
+    }
+
+    // Insert at upper_bound so equal keys retain insertion order.
+    iterator insert(const Key& v) {
+        size_t idx = _upper_bound_idx(v);
+        _data.push_back(v);
+        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
+        _data[idx] = v;
+        return &_data[0] + idx;
+    }
+    iterator insert(Key&& v) { return insert(static_cast<const Key&>(v)); }
+    template<class InputIt> void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<value_type> il) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
+
+    // erase(key) removes ALL occurrences and returns the count.
+    size_type erase(const Key& v) {
+        size_t lo = _lower_bound_idx(v);
+        size_t hi = _upper_bound_idx(v);
+        if (lo >= hi) return 0;
+        size_type removed = hi - lo;
+        for (size_t i = lo; i + removed < _data.size(); ++i) {
+            _data[i] = _data[i + removed];
+        }
+        for (size_t k = 0; k < removed; ++k) _data.pop_back();
+        return removed;
+    }
+    iterator erase(const_iterator pos) {
+        size_t idx = pos - &_data[0];
+        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        _data.pop_back();
+        return _data.size() && idx < _data.size() ? &_data[0] + idx : nullptr;
+    }
+    void clear() noexcept { _data.clear(); }
+    void swap(multiset& other) noexcept {
+        _data.swap(other._data);
+        Compare tc = _comp; _comp = other._comp; other._comp = tc;
+    }
+
+    key_compare key_comp() const { return _comp; }
+    value_compare value_comp() const { return _comp; }
+
+    iterator find(const Key& v) {
+        size_t idx = _lower_bound_idx(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
+        return end();
+    }
+    const_iterator find(const Key& v) const {
+        size_t idx = _lower_bound_idx(v);
+        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
+        return end();
+    }
+    // Multiset count returns the actual number of occurrences.
+    size_type count(const Key& v) const {
+        return _upper_bound_idx(v) - _lower_bound_idx(v);
+    }
+    bool contains(const Key& v) const { return find(v) != end(); }
+    iterator lower_bound(const Key& v) {
+        return _data.size() ? &_data[0] + _lower_bound_idx(v) : nullptr;
+    }
+    const_iterator lower_bound(const Key& v) const {
+        return _data.size() ? &_data[0] + _lower_bound_idx(v) : nullptr;
+    }
+    iterator upper_bound(const Key& v) {
+        return _data.size() ? &_data[0] + _upper_bound_idx(v) : nullptr;
+    }
+    const_iterator upper_bound(const Key& v) const {
+        return _data.size() ? &_data[0] + _upper_bound_idx(v) : nullptr;
+    }
 };
 
 // https://en.cppreference.com/w/cpp/container/multiset/deduction_guides

@@ -1,0 +1,87 @@
+// `std::flat_map<K, V>` (C++23) — sorted-vector (key, value)
+// container. cpplet impl mirrors `std::map`'s sorted-vector strategy.
+//
+// std-departures:
+//   - `KeyContainer` / `MappedContainer` template params dropped
+//     (CB-120). Single `vector<pair<Key, T>>` backing.
+//   - `.keys()` / `.values()` not implemented (split-container API).
+//   - Container-taking ctors / `extract()` / `replace()` removed —
+//     picker dispatch on those shapes faults (CB-103 family).
+
+#include <flat_map>
+
+int main() {
+    std::flat_map<int, int> m;
+    if (!m.empty()) return 1;
+    if (m.size() != 0) return 2;
+
+    // operator[] insert + write
+    m[3] = 30;
+    m[1] = 10;
+    m[4] = 40;
+    m[1] = 100;  // overwrite
+    m[5] = 50;
+    m[9] = 90;
+    m[2] = 20;
+    m[6] = 60;
+    if (m.size() != 7) return 3;
+
+    // at / contains / count
+    if (m.at(1) != 100) return 4;
+    if (m.at(2) != 20) return 5;
+    if (!m.contains(9)) return 6;
+    if (m.contains(99)) return 7;
+    if (m.count(3) != 1) return 8;
+    if (m.count(99) != 0) return 9;
+
+    // find
+    if (m.find(4) == m.end()) return 10;
+    if (m.find(99) != m.end()) return 11;
+
+    // Iteration ascending by key
+    int expected_k[7] = {1, 2, 3, 4, 5, 6, 9};
+    int expected_v[7] = {100, 20, 30, 40, 50, 60, 90};
+    std::flat_map<int, int>::iterator it = m.begin();
+    for (int i = 0; i < 7; ++i) {
+        if (it->first != expected_k[i]) return 12 + 2 * i;
+        if (it->second != expected_v[i]) return 13 + 2 * i;
+        ++it;
+    }
+
+    // erase
+    if (m.erase(3) != 1) return 30;
+    if (m.size() != 6) return 31;
+    if (m.contains(3)) return 32;
+    if (m.erase(99) != 0) return 33;
+
+    // lower_bound / upper_bound
+    // m = {1:100, 2:20, 4:40, 5:50, 6:60, 9:90}
+    std::flat_map<int, int>::iterator lb = m.lower_bound(4);
+    if (lb->first != 4) return 34;
+    std::flat_map<int, int>::iterator ub = m.upper_bound(4);
+    if (ub->first != 5) return 35;
+    std::flat_map<int, int>::iterator lb2 = m.lower_bound(3);  // not present, points at 4
+    if (lb2->first != 4) return 36;
+
+    // insert via pair
+    std::pair<int, int> kv;
+    kv.first = 7;
+    kv.second = 70;
+    m.insert(kv);
+    if (m.at(7) != 70) return 37;
+    if (m.size() != 7) return 38;
+
+    // insert_or_assign — overwrite + insert
+    m.insert_or_assign(7, 700);
+    if (m.at(7) != 700) return 39;
+    if (m.size() != 7) return 40;
+    m.insert_or_assign(8, 80);
+    if (m.at(8) != 80) return 41;
+    if (m.size() != 8) return 42;
+
+    // clear
+    m.clear();
+    if (!m.empty()) return 43;
+
+    return 0;
+}

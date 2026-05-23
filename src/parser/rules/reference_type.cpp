@@ -49,8 +49,17 @@ public:
         if (name && is_punct(name, PunctuatorId::Ellipsis)
             && p.kind == NodeKind::ParenGroup) {
             const Node* after_ellipsis = peek(p, i, 3);
-            if (after_ellipsis
-                && after_ellipsis->kind == NodeKind::NameRef) {
+            const bool named_pack = after_ellipsis
+                && after_ellipsis->kind == NodeKind::NameRef;
+            // Unnamed pack `(T&&...)` is unambiguous only when the
+            // enclosing ParenGroup was tagged as a function-
+            // declarator context by the prefold left-context check
+            // (`close_frame` sets `is_pack` on the ParenGroup).
+            // Without the tag, `(args && ...)` in expression
+            // position is a logical-AND fold and reference-type
+            // must NOT claim it. CB-104.
+            const bool unnamed_pack = !after_ellipsis && p.is_pack;
+            if (named_pack || unnamed_pack) {
                 auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
                 rep->punct_id = amp->punct_id;
                 rep->children.push_back(std::move(p.children[i]));

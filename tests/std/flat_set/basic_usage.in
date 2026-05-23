@@ -1,0 +1,84 @@
+// `std::flat_set<Key>` (C++23) — sorted-vector unique-key container.
+// cpplet impl is the same sorted-vector strategy as `std::set` (the
+// flat_set spec defines this layout; std::set is permitted to use a
+// tree but cpplet uses a vector for both). flat_set adds `.extract()`
+// and `.replace()` for container handover.
+//
+// std-departure: `KeyContainer` template parameter dropped
+// (CB-120). `container_type` typedef hardcoded to `vector<Key>`.
+
+#include <flat_set>
+#include <vector>
+
+int main() {
+    std::flat_set<int> s;
+    if (!s.empty()) return 1;
+    if (s.size() != 0) return 2;
+
+    s.insert(3);
+    s.insert(1);
+    s.insert(4);
+    s.insert(1);  // duplicate ignored
+    s.insert(5);
+    s.insert(9);
+    s.insert(2);
+    s.insert(6);
+    if (s.size() != 7) return 3;
+
+    // contains / count
+    if (!s.contains(3)) return 4;
+    if (s.contains(99)) return 5;
+    if (s.count(1) != 1) return 6;
+    if (s.count(99) != 0) return 7;
+
+    // Iteration is sorted ascending
+    int expected[7] = {1, 2, 3, 4, 5, 6, 9};
+    std::flat_set<int>::iterator it = s.begin();
+    for (int i = 0; i < 7; ++i) {
+        if (*it != expected[i]) return 8 + i;
+        ++it;
+    }
+
+    // erase by key
+    if (s.erase(3) != 1) return 20;
+    if (s.size() != 6) return 21;
+    if (s.contains(3)) return 22;
+
+    // erase missing
+    if (s.erase(99) != 0) return 23;
+
+    // lower_bound / upper_bound
+    // After erase(3), s = {1, 2, 4, 5, 6, 9}
+    std::flat_set<int>::iterator lb = s.lower_bound(4);
+    if (*lb != 4) return 24;
+    std::flat_set<int>::iterator ub = s.upper_bound(4);
+    if (*ub != 5) return 25;
+    std::flat_set<int>::iterator lb2 = s.lower_bound(3);  // not present
+    if (*lb2 != 4) return 26;
+
+    // clear
+    s.clear();
+    if (!s.empty()) return 27;
+
+    // Construct from unsorted container
+    std::vector<int> v;
+    v.push_back(5);
+    v.push_back(2);
+    v.push_back(8);
+    v.push_back(2);  // dup
+    v.push_back(1);
+    std::flat_set<int> s2(v);
+    if (s2.size() != 4) return 28;  // {1, 2, 5, 8}
+    std::flat_set<int>::iterator it2 = s2.begin();
+    if (*it2 != 1) return 29;
+    ++it2; if (*it2 != 2) return 30;
+    ++it2; if (*it2 != 5) return 31;
+    ++it2; if (*it2 != 8) return 32;
+
+    // extract takes the container out
+    std::vector<int> taken = s2.extract();
+    if (taken.size() != 4) return 33;
+    if (s2.size() != 0) return 34;
+
+    return 0;
+}

@@ -186,8 +186,30 @@ public:
         // (`(int, int)`) and any named param keep the param-list
         // interpretation.
         if (slots.size() == 1 && slots[0].name == kNoName
-            && p.children[slots[0].type]->kind != NodeKind::ParamDecl) {
+            && p.children[slots[0].type]->kind != NodeKind::ParamDecl
+            && !p.is_pack) {
+            // The cast/parenthesised-type ambiguity (`(int)x`) only
+            // bites when the surrounding context could be either an
+            // expression or a declarator. ParenGroup formation
+            // marked `is_pack` when it identified an unambiguous
+            // function-declarator left-context — in that case the
+            // single-unnamed-param interpretation is correct and
+            // must not be refused. CB-104.
             return {};
+        }
+        // Mirror CB-104's PackExpansion-as-type-slot rescue: when
+        // the type slot is `PackExpansion(Type)`, mark the
+        // ParamDecl as a pack so downstream lowering treats the
+        // bound type as the pack pattern. We unwrap the
+        // PackExpansion below at ParamDecl construction so the
+        // shape matches the named-pack form.
+        for (ParamSlot& s : slots) {
+            if (s.is_pack) continue;
+            const Node* slot_t = p.children[s.type].get();
+            if (slot_t
+                && slot_t->kind == NodeKind::PackExpansion) {
+                s.is_pack = true;
+            }
         }
         // Optional trailing variadic `, ...` — after the last named
         // param's comma, the next sibling is the Ellipsis punct.
@@ -232,7 +254,19 @@ public:
             auto pd = fresh(NodeKind::ParamDecl, start_n, end_n);
             pd->is_pack = s.is_pack;
             if (s.is_this) pd->keyword_id = KeywordId::This;
-            pd->children.push_back(std::move(p.children[s.type]));
+            // Unwrap a PackExpansion type wrapper for pack ParamDecls
+            // so the named-pack and unnamed-pack forms produce the
+            // same ParamDecl shape (type = pattern, no PackExpansion
+            // wrapper). CB-104.
+            auto type_node = std::move(p.children[s.type]);
+            if (s.is_pack
+                && type_node
+                && type_node->kind == NodeKind::PackExpansion
+                && !type_node->children.empty()
+                && type_node->children[0]) {
+                type_node = std::move(type_node->children[0]);
+            }
+            pd->children.push_back(std::move(type_node));
             if (s.name != kNoName) {
                 pd->children.push_back(std::move(p.children[s.name]));
             }

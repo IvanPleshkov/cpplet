@@ -127,6 +127,55 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
     auto group = rules::fresh(kind, *top.opener, closer);
     if (kind == NodeKind::ClassBody) group->keyword_id = class_kw;
     for (auto& c : top.children) group->children.push_back(std::move(c));
+    // Left-context disambiguation for ParenGroup: when the `(` was
+    // immediately preceded by a function-declarator shape
+    // (`OperatorName`, `Type Name`, or `operator (...)` empty paren
+    // pair), mark the resulting ParenGroup with `is_pack` so
+    // downstream rules (fold-expr / param-list / etc.) treat it as
+    // a function param-list context. Without this hint, the
+    // ParenGroup is indistinguishable from an expression-paren and
+    // ambiguous shapes like `(A&&...)` (unnamed rvalue-ref pack)
+    // get claimed by `fold-expr` as a logical-AND fold. CB-104.
+    if (kind == NodeKind::ParenGroup) {
+        const auto& sibs = stack.back().children;
+        const Node* prev = nullptr;
+        for (std::size_t k = sibs.size(); k-- > 0;) {
+            if (sibs[k]) { prev = sibs[k].get(); break; }
+        }
+        bool decl_context = false;
+        if (prev) {
+            // Pre-formation: at prefold time the children list is
+            // still raw tokens / pre-folded groups. Spot the
+            // function-declarator shapes the parser canonicalises
+            // later. `operator()(params)` becomes
+            // `[TokenKw operator, ParenGroup_empty, ParenGroup_params]`
+            // — the empty pair was closed by an earlier
+            // close_frame call, so when we now close the params
+            // ParenGroup the immediate left sibling is the
+            // empty ParenGroup and the one before is the
+            // `operator` keyword. Without this hint, the
+            // resulting ParenGroup is indistinguishable from
+            // `(args && ...)` in expression context and
+            // fold-expr's logical-AND fold claims the group.
+            if (prev->kind == NodeKind::ParenGroup
+                && prev->children.empty()) {
+                const Node* pre_prev = nullptr;
+                if (sibs.size() >= 2) {
+                    for (std::size_t k = sibs.size() - 1; k-- > 0;) {
+                        if (sibs[k]) {
+                            pre_prev = sibs[k].get(); break;
+                        }
+                    }
+                }
+                if (pre_prev
+                    && pre_prev->kind == NodeKind::TokenKw
+                    && pre_prev->keyword_id == KeywordId::Operator) {
+                    decl_context = true;
+                }
+            }
+        }
+        if (decl_context) group->is_pack = true;
+    }
     stack.back().children.push_back(std::move(group));
 }
 
