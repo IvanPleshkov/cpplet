@@ -1,0 +1,28 @@
+// `std::inplace_vector::insert(pos, init_list)` and `operator<=>`.
+
+#include <inplace_vector>
+#include <initializer_list>
+#include <compare>
+
+int main() {
+    std::inplace_vector<int, 8> v = {10, 50};
+    std::initializer_list<int> il = {20, 30, 40};
+    v.insert(v.begin() + 1, il);
+    if (v.size() != 5) return 1;
+    int expected[5] = {10, 20, 30, 40, 50};
+    for (int i = 0; i < 5; ++i) if (v[i] != expected[i]) return 2;
+
+    // <=> lexicographic.
+    std::inplace_vector<int, 4> a = {1, 2, 3};
+    std::inplace_vector<int, 4> b = {1, 2, 4};
+    std::inplace_vector<int, 4> c = {1, 2, 3};
+    if ((a <=> b) >= 0) return 3;
+    if ((b <=> a) <= 0) return 4;
+    if ((a <=> c) != 0) return 5;
+
+    // Different lengths.
+    std::inplace_vector<int, 4> shorter = {1, 2};
+    if ((shorter <=> a) >= 0) return 6;
+
+    return 0;
+}

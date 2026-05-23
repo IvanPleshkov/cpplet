@@ -15,9 +15,47 @@ bool is_type_decl(const Declaration& d) {
 // instance Declaration when chasing a using-alias.
 bool spell_type_canonical(const Node& n, std::string& out) {
     switch (n.kind) {
-        case NodeKind::NameRef:
-            out.append(n.text.data(), n.text.size());
+        case NodeKind::NameRef: {
+            // Peel through `using` / `typedef` aliases when the
+            // target is a primitive BuiltinType, mirroring the
+            // instantiator's `spell` helper so the canonical key
+            // produced here matches the registered instance
+            // name. Without this, `basic_string<value_type>`
+            // (where `value_type` is `using value_type = char;`)
+            // gets looked up as `basic_string<value_type>` but
+            // the materialised instance is keyed
+            // `basic_string<char, …>` — the mismatch lets the
+            // instance leak into `lower_type`'s on-demand
+            // materialisation loop. Narrowed to BuiltinType
+            // targets so the spelling of more complex chains
+            // (e.g. `using seconds = duration<int64_t>;`) stays
+            // unchanged. Bounded depth-4 mirrors lower_type's
+            // alias-chase loop.
+            int peel = 0;
+            const Node* cur = &n;
+            while (peel < 4 && cur && cur->kind == NodeKind::NameRef
+                   && cur->resolved_decl
+                   && cur->resolved_decl->ast_node) {
+                const Node& ad = *cur->resolved_decl->ast_node;
+                const Node* tgt = nullptr;
+                if (ad.kind == NodeKind::UsingAliasDecl
+                    && ad.children.size() >= 2) {
+                    tgt = ad.children[1].get();
+                } else if (ad.kind == NodeKind::TypedefDecl
+                           && ad.children.size() >= 2) {
+                    tgt = ad.children[0].get();
+                }
+                if (!tgt) break;
+                if (tgt->kind == NodeKind::BuiltinType) {
+                    return spell_type_canonical(*tgt, out);
+                }
+                if (tgt->kind != NodeKind::NameRef) break;
+                cur = tgt;
+                ++peel;
+            }
+            out.append(cur->text.data(), cur->text.size());
             return true;
+        }
         case NodeKind::QualifiedName:
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 if (!n.children[i]

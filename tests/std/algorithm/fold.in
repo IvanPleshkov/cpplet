@@ -1,0 +1,41 @@
+// `std::fold_left` / `fold_right` / `fold_left_first` / `fold_right_last`
+// — C++23 folds.
+
+#include <algorithm>
+
+int main() {
+    int a[5] = {1, 2, 3, 4, 5};
+
+    // fold_left: ((((0+1)+2)+3)+4)+5 = 15
+    auto add = [](int x, int y) { return x + y; };
+    int s = std::fold_left(a, a + 5, 0, add);
+    if (s != 15) return 1;
+
+    // fold_left with non-zero init.
+    int s2 = std::fold_left(a, a + 5, 100, add);
+    if (s2 != 115) return 2;
+
+    // fold_right: 1+(2+(3+(4+(5+0)))) = 15 (associative under +).
+    int s3 = std::fold_right(a, a + 5, 0, add);
+    if (s3 != 15) return 3;
+
+    // fold_left non-commutative: subtraction shows direction.
+    // fold_left: ((((0-1)-2)-3)-4)-5 = -15
+    auto sub = [](int x, int y) { return x - y; };
+    int sl = std::fold_left(a, a + 5, 0, sub);
+    if (sl != -15) return 4;
+
+    // fold_right: 1-(2-(3-(4-(5-0)))) = 1-(2-(3-(4-5))) = 1-(2-(3-(-1))) = 1-(2-4) = 1-(-2) = 3
+    int sr = std::fold_right(a, a + 5, 0, sub);
+    if (sr != 3) return 5;
+
+    // fold_left_first: first elem as seed → (((1+2)+3)+4)+5 = 15
+    int sf = std::fold_left_first(a, a + 5, add);
+    if (sf != 15) return 6;
+
+    // fold_right_last.
+    int srf = std::fold_right_last(a, a + 5, add);
+    if (srf != 15) return 7;
+
+    return 0;
+}

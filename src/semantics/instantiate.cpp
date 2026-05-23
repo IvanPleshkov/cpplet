@@ -46,9 +46,53 @@ void spell(const Node& n, std::string& out) {
             emit(keyword_spelling(n.keyword_id));
             return;
         }
-        case NodeKind::NameRef:
-            out.append(n.text.data(), n.text.size());
+        case NodeKind::NameRef: {
+            // Peel through `using` / `typedef` aliases when the
+            // target is a primitive BuiltinType. Without this,
+            // `using value_type = char; basic_string<value_type>`
+            // gets queued for materialisation with the literal
+            // NameRef `value_type` as its arg, registers as
+            // `basic_string<value_type, …>`, and `lower_type`'s
+            // class-instance lookup chases the alias on every
+            // probe — the body keeps referencing
+            // `basic_string<value_type>` so materialisation
+            // re-queues itself, exploding wall-clock time on
+            // `<filesystem>` translation units that open with
+            // this alias-of-template-arg pattern.
+            //
+            // Narrowed to BuiltinType targets: peeling through
+            // aliases whose body is a TemplateId / QualifiedName
+            // would change the canonical spelling of more
+            // complex chains (`using seconds = duration<int64_t>;`)
+            // where the existing pipeline keys instances under
+            // the alias name. Bounded depth-4 mirrors
+            // lower_type's alias-chase loop.
+            int peel = 0;
+            const Node* cur = &n;
+            while (peel < 4 && cur && cur->kind == NodeKind::NameRef
+                   && cur->resolved_decl
+                   && cur->resolved_decl->ast_node) {
+                const Node& ad = *cur->resolved_decl->ast_node;
+                const Node* tgt = nullptr;
+                if (ad.kind == NodeKind::UsingAliasDecl
+                    && ad.children.size() >= 2) {
+                    tgt = ad.children[1].get();
+                } else if (ad.kind == NodeKind::TypedefDecl
+                           && ad.children.size() >= 2) {
+                    tgt = ad.children[0].get();
+                }
+                if (!tgt) break;
+                if (tgt->kind == NodeKind::BuiltinType) {
+                    spell(*tgt, out);
+                    return;
+                }
+                if (tgt->kind != NodeKind::NameRef) break;
+                cur = tgt;
+                ++peel;
+            }
+            out.append(cur->text.data(), cur->text.size());
             return;
+        }
         case NodeKind::QualifiedName:
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 if (i) out += "::";

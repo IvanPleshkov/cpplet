@@ -276,7 +276,9 @@ template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class UnaryOp> Fwd
 template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class UnaryOp, class T> FwdIt2 transform_inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp, UnaryOp, T) { throw 0; }
 
 namespace ranges {
-inline constexpr auto iota = [](auto&&...) { throw 0; };
+inline constexpr auto iota = [](auto first, auto last, auto value) {
+    while (first != last) { *first = value; ++first; ++value; }
+};
 }
 
 #ifdef CPPLET26

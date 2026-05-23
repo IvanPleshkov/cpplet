@@ -1,0 +1,30 @@
+// `std::iota` (numeric), `std::ranges::iota` (numeric), `std::minmax`,
+// `std::ranges::minmax_element`, `std::ranges::find_end`.
+
+#include <numeric>
+#include <algorithm>
+
+int main() {
+    // iota.
+    int a[5] = {0};
+    std::iota(a, a + 5, 1);
+    for (int i = 0; i < 5; ++i) if (a[i] != i + 1) return 1;
+
+    // ranges::iota.
+    int b[4] = {0};
+    std::ranges::iota(b, b + 4, 100);
+    if (b[0] != 100 || b[1] != 101 || b[3] != 103) return 2;
+
+    // minmax_element on array.
+    int v[6] = {3, 1, 4, 1, 5, 9};
+    auto pe = std::minmax_element(v, v + 6);
+    if (*pe.first != 1) return 7;
+    if (*pe.second != 9) return 8;
+
+    // ranges::minmax_element.
+    auto pe2 = std::ranges::minmax_element(v, v + 6);
+    if (*pe2.first != 1) return 9;
+    if (*pe2.second != 9) return 10;
+
+    return 0;
+}

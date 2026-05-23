@@ -1812,19 +1812,94 @@ template<class ExPo, class FwdIt1, class FwdIt2> pair<FwdIt1, FwdIt2> mismatch(E
 template<class ExPo, class FwdIt1, class FwdIt2> FwdIt1 search(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2) { throw 0; }
 template<class ExPo, class FwdIt1, class FwdIt2, class FwdIt3> FwdIt3 merge(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2, FwdIt3) { throw 0; }
 
-template<class InputIt> constexpr bool contains(InputIt, InputIt, const auto&) { throw 0; }
-template<class InputIt> constexpr bool contains_subrange(InputIt, InputIt, InputIt, InputIt) { throw 0; }
+template<class InputIt, class T>
+constexpr bool contains(InputIt first, InputIt last, const T& v) {
+    return find(first, last, v) != last;
+}
+template<class InputIt1, class InputIt2>
+constexpr bool contains_subrange(InputIt1 f1, InputIt1 l1, InputIt2 f2, InputIt2 l2) {
+    if (f2 == l2) return true;
+    return search(f1, l1, f2, l2) != l1;
+}
 
-template<class InputIt, class T> constexpr InputIt find_last(InputIt, InputIt, const T&) { throw 0; }
-template<class InputIt, class T> constexpr InputIt find_last_if(InputIt, InputIt, const T&) { throw 0; }
+// `find_last`: scan to end, remember last hit.
+template<class InputIt, class T>
+constexpr InputIt find_last(InputIt first, InputIt last, const T& v) {
+    InputIt result = last;
+    for (auto it = first; it != last; ++it) {
+        if (*it == v) result = it;
+    }
+    return result;
+}
+template<class InputIt, class Pred>
+constexpr InputIt find_last_if(InputIt first, InputIt last, Pred pred) {
+    InputIt result = last;
+    for (auto it = first; it != last; ++it) {
+        if (pred(*it)) result = it;
+    }
+    return result;
+}
+template<class InputIt, class Pred>
+constexpr InputIt find_last_if_not(InputIt first, InputIt last, Pred pred) {
+    InputIt result = last;
+    for (auto it = first; it != last; ++it) {
+        if (!pred(*it)) result = it;
+    }
+    return result;
+}
 
-template<class InputIt1, class InputIt2> constexpr bool starts_with(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
-template<class InputIt1, class InputIt2> constexpr bool ends_with(InputIt1, InputIt1, InputIt2, InputIt2) { throw 0; }
+template<class InputIt1, class InputIt2>
+constexpr bool starts_with(InputIt1 f1, InputIt1 l1, InputIt2 f2, InputIt2 l2) {
+    while (f2 != l2) {
+        if (f1 == l1) return false;
+        if (!(*f1 == *f2)) return false;
+        ++f1; ++f2;
+    }
+    return true;
+}
+template<class InputIt1, class InputIt2>
+constexpr bool ends_with(InputIt1 f1, InputIt1 l1, InputIt2 f2, InputIt2 l2) {
+    auto n1 = l1 - f1;
+    auto n2 = l2 - f2;
+    if (n2 > n1) return false;
+    return equal(l1 - n2, l1, f2, l2);
+}
 
-template<class InputIt, class T> constexpr T fold_left(InputIt, InputIt, T, auto) { throw 0; }
-template<class InputIt, class T> constexpr T fold_right(InputIt, InputIt, T, auto) { throw 0; }
-template<class InputIt> constexpr auto fold_left_first(InputIt, InputIt, auto) { throw 0; }
-template<class InputIt> constexpr auto fold_right_last(InputIt, InputIt, auto) { throw 0; }
+// Left-fold: ((init op a0) op a1) op a2 ...
+template<class InputIt, class T, class F>
+constexpr T fold_left(InputIt first, InputIt last, T init, F f) {
+    T acc = init;
+    while (first != last) { acc = f(acc, *first); ++first; }
+    return acc;
+}
+// Right-fold: a0 op (a1 op (a2 op init))
+template<class InputIt, class T, class F>
+constexpr T fold_right(InputIt first, InputIt last, T init, F f) {
+    auto n = last - first;
+    T acc = init;
+    for (auto i = n; i > 0; --i) { acc = f(*(first + (i - 1)), acc); }
+    return acc;
+}
+// Left-fold using the first element as the init; returns optional-like
+// — we don't have optional here yet; return T directly (UB on empty).
+// Per [alg.fold]/4 this returns optional<U>. Implementing the empty
+// case via throw 0 until we route through <optional>.
+template<class InputIt, class F>
+constexpr auto fold_left_first(InputIt first, InputIt last, F f) {
+    if (first == last) throw 0;
+    auto acc = *first;
+    ++first;
+    while (first != last) { acc = f(acc, *first); ++first; }
+    return acc;
+}
+template<class InputIt, class F>
+constexpr auto fold_right_last(InputIt first, InputIt last, F f) {
+    if (first == last) throw 0;
+    auto n = last - first;
+    auto acc = *(first + (n - 1));
+    for (auto i = n - 1; i > 0; --i) { acc = f(*(first + (i - 1)), acc); }
+    return acc;
+}
 
 namespace ranges {
 // Niebloid CPOs. Bodies delegate to the iterator-pair `std::*` forms
@@ -1851,11 +1926,36 @@ struct __find_if_not_fn {
         return std::find_if_not(first, last, pred);
     }
 };
-struct __find_last_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __find_last_if_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __find_last_if_not_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __find_end_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __find_first_of_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __find_last_fn {
+    template<class It, class S, class T>
+    constexpr It operator()(It first, S last, const T& v) const {
+        return std::find_last(first, last, v);
+    }
+};
+struct __find_last_if_fn {
+    template<class It, class S, class Pred>
+    constexpr It operator()(It first, S last, Pred pred) const {
+        return std::find_last_if(first, last, pred);
+    }
+};
+struct __find_last_if_not_fn {
+    template<class It, class S, class Pred>
+    constexpr It operator()(It first, S last, Pred pred) const {
+        return std::find_last_if_not(first, last, pred);
+    }
+};
+struct __find_end_fn {
+    template<class It1, class S1, class It2, class S2>
+    constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
+        return std::find_end(f1, l1, f2, l2);
+    }
+};
+struct __find_first_of_fn {
+    template<class It1, class S1, class It2, class S2>
+    constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
+        return std::find_first_of(f1, l1, f2, l2);
+    }
+};
 struct __adjacent_find_fn {
     template<class It, class S>
     constexpr It operator()(It first, S last) const {
@@ -1994,7 +2094,12 @@ struct __max_fn {
         return std::max(a, b);
     }
 };
-struct __minmax_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __minmax_fn {
+    template<class T>
+    constexpr pair<const T&, const T&> operator()(const T& a, const T& b) const {
+        return a < b ? pair<const T&, const T&>(a, b) : pair<const T&, const T&>(b, a);
+    }
+};
 struct __min_element_fn {
     template<class It, class S>
     constexpr It operator()(It first, S last) const {
@@ -2007,7 +2112,12 @@ struct __max_element_fn {
         return std::max_element(first, last);
     }
 };
-struct __minmax_element_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __minmax_element_fn {
+    template<class It, class S>
+    constexpr auto operator()(It first, S last) const {
+        return std::minmax_element(first, last);
+    }
+};
 struct __clamp_fn {
     template<class T>
     constexpr const T& operator()(const T& v, const T& lo, const T& hi) const {
@@ -2038,8 +2148,18 @@ struct __none_of_fn {
         return std::none_of(first, last, pred);
     }
 };
-struct __contains_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __contains_subrange_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __contains_fn {
+    template<class It, class S, class T>
+    constexpr bool operator()(It first, S last, const T& v) const {
+        return std::contains(first, last, v);
+    }
+};
+struct __contains_subrange_fn {
+    template<class It1, class S1, class It2, class S2>
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
+        return std::contains_subrange(f1, l1, f2, l2);
+    }
+};
 struct __transform_fn {
     template<class It, class S, class Out, class F>
     constexpr Out operator()(It first, S last, Out out, F f) const {
@@ -2142,7 +2262,12 @@ struct __upper_bound_fn {
         return std::upper_bound(first, last, v);
     }
 };
-struct __equal_range_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __equal_range_fn {
+    template<class It, class S, class T>
+    constexpr auto operator()(It first, S last, const T& v) const {
+        return std::equal_range(first, last, v);
+    }
+};
 struct __binary_search_fn {
     template<class It, class S, class T>
     constexpr bool operator()(It first, S last, const T& v) const {
@@ -2203,8 +2328,18 @@ struct __search_n_fn {
         return std::search_n(first, last, n, v);
     }
 };
-struct __starts_with_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __ends_with_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __starts_with_fn {
+    template<class It1, class S1, class It2, class S2>
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
+        return std::starts_with(f1, l1, f2, l2);
+    }
+};
+struct __ends_with_fn {
+    template<class It1, class S1, class It2, class S2>
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
+        return std::ends_with(f1, l1, f2, l2);
+    }
+};
 struct __partition_fn {
     template<class It, class S, class Pred>
     constexpr It operator()(It first, S last, Pred pred) const {
@@ -2223,7 +2358,12 @@ struct __is_partitioned_fn {
         return std::is_partitioned(first, last, pred);
     }
 };
-struct __partition_copy_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __partition_copy_fn {
+    template<class It, class S, class O1, class O2, class Pred>
+    constexpr auto operator()(It first, S last, O1 d_true, O2 d_false, Pred pred) const {
+        return std::partition_copy(first, last, d_true, d_false, pred);
+    }
+};
 struct __partition_point_fn {
     template<class It, class S, class Pred>
     constexpr It operator()(It first, S last, Pred pred) const {
@@ -2302,18 +2442,48 @@ struct __sample_fn {
         return std::sample(first, last, out, n, g);
     }
 };
-struct __shift_left_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __shift_right_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __shift_left_fn {
+    template<class It, class S, class D>
+    constexpr It operator()(It first, S last, D n) const {
+        return std::shift_left(first, last, n);
+    }
+};
+struct __shift_right_fn {
+    template<class It, class S, class D>
+    constexpr It operator()(It first, S last, D n) const {
+        return std::shift_right(first, last, n);
+    }
+};
 struct __lexicographical_compare_fn {
     template<class It1, class S1, class It2, class S2>
     constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
         return std::lexicographical_compare(f1, l1, f2, l2);
     }
 };
-struct __fold_left_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __fold_right_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __fold_left_first_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __fold_right_last_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __fold_left_fn {
+    template<class It, class S, class T, class F>
+    constexpr auto operator()(It first, S last, T init, F f) const {
+        return std::fold_left(first, last, init, f);
+    }
+};
+struct __fold_right_fn {
+    template<class It, class S, class T, class F>
+    constexpr auto operator()(It first, S last, T init, F f) const {
+        return std::fold_right(first, last, init, f);
+    }
+};
+struct __fold_left_first_fn {
+    template<class It, class S, class F>
+    constexpr auto operator()(It first, S last, F f) const {
+        return std::fold_left_first(first, last, f);
+    }
+};
+struct __fold_right_last_fn {
+    template<class It, class S, class F>
+    constexpr auto operator()(It first, S last, F f) const {
+        return std::fold_right_last(first, last, f);
+    }
+};
 struct __fold_left_with_iter_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
 struct __fold_left_first_with_iter_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
 
@@ -2417,14 +2587,24 @@ inline constexpr __fold_left_with_iter_fn fold_left_with_iter{};
 inline constexpr __fold_left_first_with_iter_fn fold_left_first_with_iter{};
 
 // additional missing niebloids
-struct __iota_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __iota_fn {
+    template<class It, class S, class T>
+    constexpr void operator()(It first, S last, T value) const {
+        while (first != last) { *first = value; ++first; ++value; }
+    }
+};
 struct __swap_ranges_fn {
     template<class It1, class S1, class It2, class S2>
     constexpr It2 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
         return std::swap_ranges(f1, l1, f2);
     }
 };
-struct __lexicographical_compare_three_way_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+struct __lexicographical_compare_three_way_fn {
+    template<class It1, class S1, class It2, class S2>
+    constexpr int operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
+        return std::lexicographical_compare_three_way(f1, l1, f2, l2);
+    }
+};
 struct __partial_sort_copy_fn {
     template<class It1, class S1, class It2, class S2>
     constexpr It2 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {

@@ -1,0 +1,31 @@
+// `std::starts_with` / `std::ends_with` — C++23 sequence prefix /
+// suffix tests.
+
+#include <algorithm>
+
+int main() {
+    int s[6] = {1, 2, 3, 4, 5, 6};
+
+    // starts_with.
+    int p1[3] = {1, 2, 3};
+    if (!std::starts_with(s, s + 6, p1, p1 + 3)) return 1;
+    int p2[2] = {2, 3};
+    if (std::starts_with(s, s + 6, p2, p2 + 2)) return 2;
+    // Empty prefix is always a prefix.
+    int empty[1] = {0};
+    if (!std::starts_with(s, s + 6, empty, empty)) return 3;
+    // Prefix longer than sequence.
+    int big[7] = {1, 2, 3, 4, 5, 6, 7};
+    if (std::starts_with(s, s + 6, big, big + 7)) return 4;
+
+    // ends_with.
+    int suf1[3] = {4, 5, 6};
+    if (!std::ends_with(s, s + 6, suf1, suf1 + 3)) return 5;
+    int suf2[2] = {5, 6};
+    if (!std::ends_with(s, s + 6, suf2, suf2 + 2)) return 6;
+    int wrong[2] = {3, 5};
+    if (std::ends_with(s, s + 6, wrong, wrong + 2)) return 7;
+    if (!std::ends_with(s, s + 6, empty, empty)) return 8;
+
+    return 0;
+}

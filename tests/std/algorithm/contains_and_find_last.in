@@ -1,0 +1,42 @@
+// `std::contains`, `std::contains_subrange`, `std::find_last`,
+// `std::find_last_if`, `std::find_last_if_not` (C++23 free fns).
+
+#include <algorithm>
+
+int main() {
+    int arr[6] = {1, 2, 3, 2, 4, 2};
+
+    // contains: linear membership.
+    if (!std::contains(arr, arr + 6, 3)) return 1;
+    if (!std::contains(arr, arr + 6, 2)) return 2;
+    if (std::contains(arr, arr + 6, 99)) return 3;
+
+    // contains_subrange: substring-search.
+    int sub[2] = {3, 2};
+    if (!std::contains_subrange(arr, arr + 6, sub, sub + 2)) return 4;
+    int nope[2] = {99, 99};
+    if (std::contains_subrange(arr, arr + 6, nope, nope + 2)) return 5;
+    // Empty subrange is always contained.
+    int empty[1] = {0};
+    if (!std::contains_subrange(arr, arr + 6, empty, empty)) return 6;
+
+    // find_last: last hit.
+    int* lp = std::find_last(arr, arr + 6, 2);
+    if (lp - arr != 5) return 7;
+    int* lpm = std::find_last(arr, arr + 6, 99);
+    if (lpm != arr + 6) return 8;
+
+    // find_last_if.
+    auto big = [](int x) { return x >= 3; };
+    int* lf = std::find_last_if(arr, arr + 6, big);
+    if (lf - arr != 4) return 9;
+    if (*lf != 4) return 10;
+
+    // find_last_if_not.
+    auto eq2 = [](int x) { return x == 2; };
+    int* lfn = std::find_last_if_not(arr, arr + 6, eq2);
+    if (lfn - arr != 4) return 11;
+    if (*lfn != 4) return 12;
+
+    return 0;
+}

@@ -1311,9 +1311,38 @@ bool Lowerer::spell_arg(const Node& a, std::string& out) {
         case NodeKind::BoolLit:
             out += (a.int_value != 0) ? "true" : "false";
             return true;
-        case NodeKind::NameRef:
-            out.append(a.text.data(), a.text.size());
+        case NodeKind::NameRef: {
+            // Peel through `using` / `typedef` aliases when the
+            // target is a primitive BuiltinType so the canonical
+            // key produced here matches the spelling used by the
+            // instantiator's registration path (which also peels).
+            // See instantiate.cpp::spell for the rationale.
+            // Bounded depth-4 mirrors the alias-chase loop above.
+            int peel = 0;
+            const Node* cur = &a;
+            while (peel < 4 && cur && cur->kind == NodeKind::NameRef
+                   && cur->resolved_decl
+                   && cur->resolved_decl->ast_node) {
+                const Node& ad = *cur->resolved_decl->ast_node;
+                const Node* tgt = nullptr;
+                if (ad.kind == NodeKind::UsingAliasDecl
+                    && ad.children.size() >= 2) {
+                    tgt = ad.children[1].get();
+                } else if (ad.kind == NodeKind::TypedefDecl
+                           && ad.children.size() >= 2) {
+                    tgt = ad.children[0].get();
+                }
+                if (!tgt) break;
+                if (tgt->kind == NodeKind::BuiltinType) {
+                    return spell_arg(*tgt, out);
+                }
+                if (tgt->kind != NodeKind::NameRef) break;
+                cur = tgt;
+                ++peel;
+            }
+            out.append(cur->text.data(), cur->text.size());
             return true;
+        }
         case NodeKind::QualifiedName: {
             for (std::size_t i = 0; i < a.children.size(); ++i) {
                 if (i > 0) out.append("::");

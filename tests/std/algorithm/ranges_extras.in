@@ -1,0 +1,71 @@
+// `std::ranges::contains` / `find_last*` / `starts_with` / `ends_with`
+// / `find_end` / `find_first_of` / `minmax_element` / `equal_range` /
+// `shift_left` / `shift_right` / `fold_left` / `fold_right`.
+
+#include <algorithm>
+
+int main() {
+    int a[10] = {1, 2, 3, 4, 5, 1, 2, 3, 4, 5};
+
+    // contains
+    if (!std::ranges::contains(a, a + 10, 3)) return 1;
+    if (std::ranges::contains(a, a + 10, 99)) return 2;
+
+    // find_last
+    int* lp = std::ranges::find_last(a, a + 10, 3);
+    if (lp - a != 7) return 3;
+
+    // find_last_if
+    auto big = [](int x) { return x > 3; };
+    int* lf = std::ranges::find_last_if(a, a + 10, big);
+    if (lf - a != 9) return 4;
+
+    // starts_with / ends_with
+    int pre[2] = {1, 2};
+    if (!std::ranges::starts_with(a, a + 10, pre, pre + 2)) return 5;
+    int suf[2] = {4, 5};
+    if (!std::ranges::ends_with(a, a + 10, suf, suf + 2)) return 6;
+
+    // find_end: last occurrence of needle
+    int needle[2] = {2, 3};
+    int* fe = std::ranges::find_end(a, a + 10, needle, needle + 2);
+    if (fe - a != 6) return 7;
+
+    // find_first_of
+    int set[3] = {3, 99, 1};
+    int* ff = std::ranges::find_first_of(a, a + 10, set, set + 3);
+    if (ff - a != 0) return 8;
+
+    // minmax_element
+    auto mm = std::ranges::minmax_element(a, a + 10);
+    if (*mm.first != 1) return 9;
+    if (*mm.second != 5) return 10;
+
+    // contains_subrange
+    int sub[3] = {3, 4, 5};
+    if (!std::ranges::contains_subrange(a, a + 10, sub, sub + 3)) return 11;
+
+    // equal_range
+    int s[6] = {1, 2, 2, 2, 3, 4};
+    auto er = std::ranges::equal_range(s, s + 6, 2);
+    if (er.first - s != 1) return 12;
+    if (er.second - s != 4) return 13;
+
+    // shift_left
+    int sl[5] = {1, 2, 3, 4, 5};
+    auto end1 = std::ranges::shift_left(sl, sl + 5, 2);
+    if (sl[0] != 3 || sl[1] != 4 || sl[2] != 5) return 14;
+    if (end1 - sl != 3) return 15;
+
+    // shift_right
+    int sr[5] = {1, 2, 3, 4, 5};
+    std::ranges::shift_right(sr, sr + 5, 2);
+    if (sr[2] != 1 || sr[3] != 2 || sr[4] != 3) return 16;
+
+    // fold_left
+    auto add = [](int x, int y) { return x + y; };
+    int sum = std::ranges::fold_left(a, a + 10, 0, add);
+    if (sum != 30) return 17;
+
+    return 0;
+}

@@ -1,0 +1,45 @@
+// Regression: a `using` alias to a `BuiltinType` used as a template
+// argument must canonicalise to the underlying builtin, not to the
+// alias name. The exact shape `<filesystem>` opens with:
+//
+//   class path {
+//       using value_type = char;
+//       using string_type = basic_string<value_type>;
+//   };
+//
+// Before the fix, `basic_string<value_type>` registered as a
+// distinct instance `basic_string<value_type, char_traits<value_type>,
+// allocator<value_type>>` because the canonical-name spelling
+// emitted the literal NameRef text `value_type` instead of peeling
+// to `char`. No real ir::Class matched that key, so `lower_type`'s
+// on-demand materialiser re-queued the bogus instance from inside
+// its own substituted body — wall-clock time blew up (>60 s) on
+// `<filesystem>` / `<iostream>+<filesystem>` translation units
+// across 152 of the cppreference timeout samples.
+//
+// The fix peels NameRef → BuiltinType through using-alias /
+// typedef chains in the three canonical-spelling sites that feed
+// the registry, the lookup, and the IR's class-instance match
+// (`instantiate.cpp::spell`, `lookup.cpp::spell_type_canonical`,
+// `lower_type.cpp::spell_arg`). Narrowed to BuiltinType targets so
+// alias chains whose body is a TemplateId or QualifiedName
+// (`using seconds = duration<int64_t>;` — the chrono pipeline
+// keys instances under the alias name) stay unchanged.
+
+#include <string>
+
+using value_type = char;
+using string_type = std::basic_string<value_type>;
+
+// The test is about COMPILE-TIME behaviour: the canonical key for
+// `basic_string<value_type>` must collapse to `basic_string<char,
+// …>` so lowering finds the registered instance instead of
+// re-materialising on every probe. We sanity-check the COMPILE
+// finishing (no hang) by checking `sizeof(string_type)` — that
+// alone requires the class to be lowered, with no method-body
+// interpretation (cpplet's `<string>` stubs most members with
+// `throw 0`, including the destructor, so we deliberately avoid
+// constructing a variable).
+int main() {
+    return sizeof(string_type) > 0 ? 0 : 1;
+}

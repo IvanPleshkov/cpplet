@@ -259,7 +259,17 @@ public:
         return storage_ + idx;
     }
     template<class InputIt> constexpr iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
-    constexpr iterator insert(const_iterator, initializer_list<T>) { throw 0; }
+    constexpr iterator insert(const_iterator pos, initializer_list<T> il) {
+        size_type idx = pos - storage_;
+        size_type n = il.size();
+        if (n == 0) return storage_ + idx;
+        if (size_ + n > N) throw bad_alloc();
+        for (size_type i = size_; i > idx; --i) storage_[i + n - 1] = storage_[i - 1];
+        const T* src = il.begin();
+        for (size_type i = 0; i < n; ++i) storage_[idx + i] = src[i];
+        size_ += n;
+        return storage_ + idx;
+    }
     template<class R> constexpr iterator insert_range(const_iterator, R&&) { throw 0; }
     constexpr iterator erase(const_iterator pos) {
         size_type idx = pos - storage_;
@@ -297,7 +307,16 @@ public:
         }
         return true;
     }
-    friend constexpr auto operator<=>(const inplace_vector&, const inplace_vector&) { throw 0; }
+    friend constexpr auto operator<=>(const inplace_vector& a, const inplace_vector& b) {
+        size_type n = a.size_ < b.size_ ? a.size_ : b.size_;
+        for (size_type i = 0; i < n; ++i) {
+            if (a.storage_[i] < b.storage_[i]) return strong_ordering::less;
+            if (b.storage_[i] < a.storage_[i]) return strong_ordering::greater;
+        }
+        if (a.size_ < b.size_) return strong_ordering::less;
+        if (b.size_ < a.size_) return strong_ordering::greater;
+        return strong_ordering::equal;
+    }
 
 private:
     T storage_[N];
