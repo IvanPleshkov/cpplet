@@ -1,0 +1,48 @@
+// `std::weak_ptr<T>` — non-owning observer of a shared_ptr's
+// managed object. cpplet V1 impl: shares the `__sp_ctrl` block
+// of the owning shared_ptr, holds a weak refcount. `lock()`
+// promotes to shared_ptr if the object is still alive.
+//
+// Same copy-init blocked-cases apply as shared_ptr — use
+// `assign-from-rvalue` rather than `auto p = w.lock()`.
+
+#include <memory>
+
+int main() {
+    // Empty weak_ptr
+    std::weak_ptr<int> empty;
+    if (!empty.expired()) return 1;
+    if (empty.use_count() != 0) return 2;
+
+    // Construct shared_ptr, observe via weak_ptr
+    std::shared_ptr<int> p(new int(42));
+    std::weak_ptr<int> w(p);
+    if (w.use_count() != 1) return 3;
+    if (w.expired()) return 4;
+
+    // lock returns a fresh shared_ptr if not expired
+    std::shared_ptr<int> q;
+    q = w.lock();
+    if (q.use_count() != 2) return 5;
+    if (p.use_count() != 2) return 6;
+    if (*q != 42) return 7;
+
+    // Reset all strong refs — weak_ptr expires
+    q.reset();
+    p.reset();
+    if (!w.expired()) return 8;
+    if (w.use_count() != 0) return 9;
+
+    // lock on expired returns empty shared_ptr
+    std::shared_ptr<int> r;
+    r = w.lock();
+    if (r.use_count() != 0) return 10;
+    if (!(!r)) return 11;
+
+    // weak_ptr survives the shared_ptr destruction (weak still has
+    // ref to the ctrl block until weak count drops to 0).
+    w.reset();
+    if (!w.expired()) return 12;
+
+    return 0;
+}

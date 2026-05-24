@@ -1,0 +1,41 @@
+// `std::vector<T>::emplace(pos, args...)` constructs an element
+// in-place at the given iterator position. CB-106 fix (variadic
+// template member with pointer first arg) lets this resolve.
+//
+// Note: passing `v.begin() + N` inline to emplace currently trips
+// picker through the iterator alias chain; users should bind the
+// iterator to a named `T*` first.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1);
+    v.push_back(3);
+    v.push_back(4);
+    if (v.size() != 3) return 1;
+
+    // Insert via emplace using named iterator
+    int* it = v.begin();
+    v.emplace(it + 1, 2);
+    if (v.size() != 4) return 2;
+    if (v[0] != 1) return 3;
+    if (v[1] != 2) return 4;
+    if (v[2] != 3) return 5;
+    if (v[3] != 4) return 6;
+
+    // emplace at begin
+    int* it2 = v.begin();
+    v.emplace(it2, 0);
+    if (v.size() != 5) return 7;
+    if (v[0] != 0) return 8;
+    if (v[1] != 1) return 9;
+
+    // emplace at end (= push_back equivalent)
+    int* it3 = v.begin() + v.size();
+    v.emplace(it3, 5);
+    if (v.size() != 6) return 10;
+    if (v[5] != 5) return 11;
+
+    return 0;
+}

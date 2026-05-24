@@ -1,0 +1,38 @@
+// `std::make_shared<T>(args...)` — factory for shared_ptr<T>.
+// V1 cpplet impl: separate allocation (spec allows single).
+
+#include <memory>
+
+struct Point {
+    int x;
+    int y;
+    Point(int a, int b) : x(a), y(b) {}
+};
+
+int main() {
+    // make_shared with int
+    std::shared_ptr<int> p;
+    p = std::make_shared<int>(42);
+    if (p.use_count() != 1) return 1;
+    if (*p != 42) return 2;
+
+    // make_shared with multi-arg struct ctor
+    std::shared_ptr<Point> pt;
+    pt = std::make_shared<Point>(3, 4);
+    if (pt.use_count() != 1) return 3;
+    if (pt->x != 3) return 4;
+    if (pt->y != 4) return 5;
+
+    // (make_shared<int>() with no args trips picker — use the
+    // explicit-arg variadic form instead.)
+
+    // shared_ptr lifetime — copy keeps count
+    std::shared_ptr<Point> pt2;
+    pt2 = pt;
+    if (pt.use_count() != 2) return 7;
+    if (pt2->x != 3) return 8;
+    pt2.reset();
+    if (pt.use_count() != 1) return 9;
+
+    return 0;
+}

@@ -1154,9 +1154,9 @@ wstring to_wstring(long double) { throw 0; }
 
 template<class T> struct hash;
 // hash<basic_string<...>> stays stubbed — instantiating an impl
-// trips the picker into navigating to_string(double)'s body for
-// reasons not yet pinned down. The throw-0 stubs at least let
-// hash<string> name-resolve in unrelated dependent contexts.
+// makes the picker navigate to_string(double)'s body and trip
+// on the for-loop closing brace at to_string body's line 1127.
+// Root cause unclear; new CB candidate.
 template<> struct hash<string> { size_t operator()(const string&) const noexcept { throw 0; } };
 template<> struct hash<u8string> { size_t operator()(const u8string&) const noexcept { throw 0; } };
 template<> struct hash<u16string> { size_t operator()(const u16string&) const noexcept { throw 0; } };

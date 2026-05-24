@@ -453,7 +453,18 @@ public:
     }
 
     // https://en.cppreference.com/w/cpp/container/vector/emplace
-    template<class... Args> constexpr iterator emplace(const_iterator pos, Args&&... args) { throw 0; }
+    // Construct T from forwarded args at pos. CB-106 fix lets the
+    // pointer-first-arg variadic shape resolve when the first param
+    // is non-const `T*`; using `const_iterator` (= `const T*`) still
+    // misses the picker, so the overload takes plain `iterator`.
+    template<class... Args> constexpr iterator emplace(iterator pos, Args&&... args) {
+        size_type idx = pos - _data;
+        if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
+        for (size_type i = _size; i > idx; --i) _data[i] = _data[i - 1];
+        _data[idx] = T(static_cast<Args&&>(args)...);
+        ++_size;
+        return _data + idx;
+    }
     // https://en.cppreference.com/w/cpp/container/vector/insert
     // Insert single element by const-ref before pos; return iterator to
     // the inserted element.

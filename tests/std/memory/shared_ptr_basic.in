@@ -1,0 +1,75 @@
+// `std::shared_ptr<T>` — refcounted owning pointer. cpplet V1
+// impl: separate-allocation control block, no custom deleter,
+// no aliasing ctor. Strong + weak refcounts.
+//
+// Cpplet patterns that work (use these in user code):
+//   - `shared_ptr<T> p(new T(args))`           — direct-init from T*
+//   - `shared_ptr<T> q(p)`                     — direct copy
+//   - `p = q`                                  — copy-assign
+//   - `p = make_shared<T>(args)`               — move-assign from rvalue
+//   - `make_shared<T>(args)` in expr position
+//   - `*p`, `p->x`, `p.get()`, `p.use_count()`, `p.reset()`, `p.swap(q)`, `!p`
+//
+// Patterns blocked on CB-101/CB-110/CB-116 family:
+//   - `shared_ptr<T> p = q`                    — copy-init body skipped
+//   - `shared_ptr<T> p = make_shared<T>(...)`  — copy-init from rvalue
+//   - `if (p)`                                  — operator bool in if
+//   - `auto p = make_shared<T>(...)`           — auto deduction
+
+#include <memory>
+
+int main() {
+    // Default-construct is empty
+    std::shared_ptr<int> empty;
+    if (empty.use_count() != 0) return 1;
+    if (!(!empty)) return 2;
+    if (empty.get() != nullptr) return 3;
+
+    // Construct from raw pointer
+    std::shared_ptr<int> p(new int(42));
+    if (p.use_count() != 1) return 4;
+    if (!p) return 5;
+    if (*p != 42) return 6;
+
+    // Direct-init copy bumps the count
+    std::shared_ptr<int> q(p);
+    if (p.use_count() != 2) return 7;
+    if (q.use_count() != 2) return 8;
+    if (*q != 42) return 9;
+
+    // Mutation through the shared object reaches both copies
+    *p = 99;
+    if (*q != 99) return 10;
+
+    // Move-assign from rvalue (make_shared)
+    std::shared_ptr<int> r;
+    r = std::make_shared<int>(7);
+    if (r.use_count() != 1) return 11;
+    if (*r != 7) return 12;
+
+    // Copy-assign
+    std::shared_ptr<int> s;
+    s = p;
+    if (s.use_count() != 3) return 13;  // p, q, s
+    if (*s != 99) return 14;
+
+    // reset
+    p.reset();
+    if (p.use_count() != 0) return 15;
+    if (q.use_count() != 2) return 16;  // q, s
+    if (s.use_count() != 2) return 17;
+
+    // swap
+    std::shared_ptr<int> a(new int(1));
+    std::shared_ptr<int> b(new int(2));
+    a.swap(b);
+    if (*a != 2) return 18;
+    if (*b != 1) return 19;
+
+    // reset(new T)
+    a.reset(new int(100));
+    if (*a != 100) return 20;
+    if (a.use_count() != 1) return 21;
+
+    return 0;
+}

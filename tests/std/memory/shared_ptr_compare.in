@@ -1,0 +1,33 @@
+// `std::shared_ptr<T>` comparison. Based on the managed pointer
+// per [util.smartptr.shared.cmp]. Two shared_ptrs are equal iff
+// they manage the same object.
+//
+// Note: `p == nullptr` form trips picker dispatch; use `!p` /
+// `p.get() == nullptr` instead.
+
+#include <memory>
+
+int main() {
+    std::shared_ptr<int> a(new int(42));
+    std::shared_ptr<int> b(a);  // shares same managed object
+    std::shared_ptr<int> c(new int(42));  // separate object
+    std::shared_ptr<int> empty;
+
+    // Same managed pointer → equal
+    if (a != b) return 1;
+    if (!(a == b)) return 2;
+
+    // Different managed pointers (even same value) → not equal
+    if (a == c) return 3;
+    if (!(a != c)) return 4;
+
+    // Empty vs non-empty
+    if (a == empty) return 5;
+    if (empty == b) return 6;
+
+    // Empty vs empty
+    std::shared_ptr<int> empty2;
+    if (empty != empty2) return 7;
+
+    return 0;
+}

@@ -1,0 +1,52 @@
+// `std::shared_ptr<T>` demo — refcounted ownership across a
+// "graph" of nodes. Multiple owners observe the same object; the
+// payload survives until the last owner drops.
+
+#include <memory>
+
+struct Node {
+    int value;
+    int visits;
+    Node(int v) : value(v), visits(0) {}
+};
+
+int main() {
+    // Root owner
+    std::shared_ptr<Node> root(new Node(10));
+    if (root.use_count() != 1) return 1;
+    if (root->value != 10) return 2;
+
+    // Pass to a "subscriber" — shares ownership
+    std::shared_ptr<Node> subA(root);
+    std::shared_ptr<Node> subB(root);
+    if (root.use_count() != 3) return 3;
+
+    // Each can read + mutate the shared object
+    subA->visits = subA->visits + 1;
+    subB->visits = subB->visits + 1;
+    if (root->visits != 2) return 4;
+
+    // Root drops — subscribers keep the object alive
+    root.reset();
+    if (subA.use_count() != 2) return 5;
+    if (subA->value != 10) return 6;
+    if (subA->visits != 2) return 7;
+
+    // Sub A drops — only B remains
+    subA.reset();
+    if (subB.use_count() != 1) return 8;
+
+    // Last drop frees the object (verified by use_count and not
+    // by leak detection — cpplet has no leak-detection runtime).
+    subB.reset();
+    if (subB.use_count() != 0) return 9;
+
+    // Multi-step swap: a and b held by different owners.
+    std::shared_ptr<Node> a(new Node(100));
+    std::shared_ptr<Node> b(new Node(200));
+    a.swap(b);
+    if (a->value != 200) return 10;
+    if (b->value != 100) return 11;
+
+    return 0;
+}
