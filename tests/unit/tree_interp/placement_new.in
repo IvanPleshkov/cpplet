@@ -1,0 +1,46 @@
+// Placement-new in both forms: `::new (place) T(args)` and the
+// unqualified `new (place) T(args)`. CB-128.
+//
+// Scalar case: parser flags the NewExpr with the placement marker;
+// the lowerer emits `ExprBlock(Assign(*place, init), place_ptr)` so
+// reading through the returned pointer sees the stored value.
+//
+// Class case: lowered to `New(int_value=4, callee=ctor,
+// children=[place_ptr, args...])`. eval_new reinits the pointed-to
+// slot to a default struct Value (the user's storage cell was a
+// byte from the char buffer) and runs the user-declared ctor with
+// `this` aimed at that slot, so member-init `v(x)` finds the field.
+//
+// The buffers below are intentionally over-aligned `char[N]` so the
+// surface mimics the canonical placement-new idiom even though the
+// tree-interp's tagged-value model ignores alignment.
+
+struct Cell {
+    int v;
+    int w;
+    Cell(int a, int b) : v(a), w(b) {}
+};
+
+int scalar() {
+    char buf[8];
+    int* p = ::new ((void*)buf) int(42);
+    if (*p != 42) return 1;
+
+    int* q = new (buf) int(7);  // unqualified form
+    if (*q != 7) return 2;
+    return 0;
+}
+
+int klass() {
+    char buf[16];
+    Cell* c = ::new ((void*)buf) Cell(3, 4);
+    if (c->v != 3) return 10;
+    if (c->w != 4) return 11;
+    return 0;
+}
+
+int main() {
+    int r = scalar();
+    if (r != 0) return r;
+    return klass();
+}

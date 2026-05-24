@@ -1,0 +1,16 @@
+// `std::forward_like<T>(x)` — covers the cpplet-departed shape: the
+// result preserves U's category but doesn't transfer T's cv/ref.
+
+#include <utility>
+
+int main() {
+    int x = 42;
+
+    // forward_like<int&>(x) — value-preserving forward.
+    int& r = std::forward_like<int&>(x);
+    if (r != 42) return 1;
+    r = 99;
+    if (x != 99) return 2;
+
+    return 0;
+}

@@ -1,0 +1,81 @@
+// `std::byte` bitwise operators. Per [cstd.byte.ops]; `to_integer<I>`
+// itself is filed under CB-131 (namespace-scope template fn + enum-
+// class arg + explicit template arg doesn't resolve in picker) — the
+// test here uses `static_cast<int>(b)` to extract the byte value
+// instead, which is exactly what `to_integer` is spec'd to be.
+
+#include <cstddef>
+
+int main() {
+    std::byte a{0xF0};
+    std::byte b{0x0F};
+
+    // OR
+    std::byte c = a | b;
+    int ci = static_cast<int>(c);
+    if (ci != 0xFF) return 1;
+
+    // AND
+    std::byte mask33{0x33};
+    std::byte d = a & mask33;
+    int di = static_cast<int>(d);
+    if (di != 0x30) return 2;
+
+    // XOR
+    std::byte all1{0xFF};
+    std::byte e = a ^ all1;
+    int ei = static_cast<int>(e);
+    if (ei != 0x0F) return 3;
+
+    // NOT (low 8 bits)
+    std::byte f = ~b;
+    int fi = static_cast<int>(f);
+    int fmask = fi & 0xFF;
+    if (fmask != 0xF0) return 4;
+
+    // << (with IntType shift)
+    std::byte one{0x01};
+    std::byte g = one << 4;
+    int gi = static_cast<int>(g);
+    if (gi != 0x10) return 5;
+
+    // >> (with IntType shift)
+    std::byte hi{0x80};
+    std::byte h = hi >> 3;
+    int hii = static_cast<int>(h);
+    if (hii != 0x10) return 6;
+
+    // |=
+    std::byte x{0x01};
+    std::byte two{0x02};
+    x |= two;
+    int xi = static_cast<int>(x);
+    if (xi != 0x03) return 7;
+
+    // &=
+    std::byte y{0x0F};
+    std::byte three{0x03};
+    y &= three;
+    int yi = static_cast<int>(y);
+    if (yi != 0x03) return 8;
+
+    // ^=
+    std::byte z{0xAA};
+    z ^= all1;
+    int zi = static_cast<int>(z);
+    if (zi != 0x55) return 9;
+
+    // <<=
+    std::byte u{0x03};
+    u <<= 2;
+    int ui = static_cast<int>(u);
+    if (ui != 0x0C) return 10;
+
+    // >>=
+    std::byte v{0x40};
+    v >>= 4;
+    int vi = static_cast<int>(v);
+    if (vi != 0x04) return 11;
+
+    return 0;
+}

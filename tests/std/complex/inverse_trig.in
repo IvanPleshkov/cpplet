@@ -1,0 +1,61 @@
+// `std::complex<T>` inverse trig + inverse hyperbolic via the
+// principal-branch closed forms. Tolerances are loose because the
+// formulas chain through sqrt/log; relative drift accumulates.
+
+#include <complex>
+
+int main() {
+    // asinh(0) = 0
+    std::complex<double> zero(0.0, 0.0);
+    std::complex<double> ah0 = std::asinh(zero);
+    if (ah0.real() < -0.001 || ah0.real() > 0.001) return 1;
+    if (ah0.imag() < -0.001 || ah0.imag() > 0.001) return 2;
+
+    // asinh(1) = log(1 + sqrt(2)) ≈ 0.88137
+    std::complex<double> one(1.0, 0.0);
+    std::complex<double> ah1 = std::asinh(one);
+    if (ah1.real() < 0.87 || ah1.real() > 0.89) return 3;
+    if (ah1.imag() < -0.001 || ah1.imag() > 0.001) return 4;
+
+    // acosh(1) = 0
+    std::complex<double> ac1 = std::acosh(one);
+    if (ac1.real() < -0.01 || ac1.real() > 0.01) return 5;
+
+    // atanh(0) = 0
+    std::complex<double> at0 = std::atanh(zero);
+    if (at0.real() < -0.001 || at0.real() > 0.001) return 6;
+
+    // atanh(0.5) = 0.5 * log(3) ≈ 0.5493
+    std::complex<double> half(0.5, 0.0);
+    std::complex<double> at_half = std::atanh(half);
+    if (at_half.real() < 0.54 || at_half.real() > 0.56) return 7;
+
+    // asin(0) = 0
+    std::complex<double> as0 = std::asin(zero);
+    if (as0.real() < -0.001 || as0.real() > 0.001) return 8;
+    if (as0.imag() < -0.001 || as0.imag() > 0.001) return 9;
+
+    // asin(1) = π/2 ≈ 1.5708
+    std::complex<double> as1 = std::asin(one);
+    if (as1.real() < 1.55 || as1.real() > 1.59) return 10;
+    if (as1.imag() < -0.01 || as1.imag() > 0.01) return 11;
+
+    // acos(1) = 0
+    std::complex<double> ac_one = std::acos(one);
+    if (ac_one.real() < -0.01 || ac_one.real() > 0.01) return 12;
+    if (ac_one.imag() < -0.01 || ac_one.imag() > 0.01) return 13;
+
+    // acos(0) = π/2 ≈ 1.5708
+    std::complex<double> ac0 = std::acos(zero);
+    if (ac0.real() < 1.55 || ac0.real() > 1.59) return 14;
+
+    // atan(0) = 0
+    std::complex<double> at0_2 = std::atan(zero);
+    if (at0_2.real() < -0.001 || at0_2.real() > 0.001) return 15;
+
+    // atan(1) = π/4 ≈ 0.7854
+    std::complex<double> at1 = std::atan(one);
+    if (at1.real() < 0.78 || at1.real() > 0.80) return 16;
+
+    return 0;
+}

@@ -495,18 +495,23 @@ inline bool isnormal(long double v) { return v != (long double)0; }
 inline bool signbit(float v) { return v < 0.0f; }
 inline bool signbit(double v) { return v < 0.0; }
 inline bool signbit(long double v) { return v < (long double)0; }
-bool isgreater(float, float) { throw 0; }
-bool isgreater(double, double) { throw 0; }
-bool isgreaterequal(float, float) { throw 0; }
-bool isgreaterequal(double, double) { throw 0; }
-bool isless(float, float) { throw 0; }
-bool isless(double, double) { throw 0; }
-bool islessequal(float, float) { throw 0; }
-bool islessequal(double, double) { throw 0; }
-bool islessgreater(float, float) { throw 0; }
-bool islessgreater(double, double) { throw 0; }
-bool isunordered(float, float) { throw 0; }
-bool isunordered(double, double) { throw 0; }
+// Per [c.math]: these are spec'd to avoid spurious FE_INVALID when
+// either arg is NaN. cpplet's runtime never produces NaN, so the
+// builtin operators behave identically.
+inline bool isgreater(float a, float b) { return a > b; }
+inline bool isgreater(double a, double b) { return a > b; }
+inline bool isgreaterequal(float a, float b) { return a >= b; }
+inline bool isgreaterequal(double a, double b) { return a >= b; }
+inline bool isless(float a, float b) { return a < b; }
+inline bool isless(double a, double b) { return a < b; }
+inline bool islessequal(float a, float b) { return a <= b; }
+inline bool islessequal(double a, double b) { return a <= b; }
+inline bool islessgreater(float a, float b) { return a < b || a > b; }
+inline bool islessgreater(double a, double b) { return a < b || a > b; }
+// isunordered(a, b) is true iff at least one is NaN. cpplet has no
+// NaNs, so always false.
+inline bool isunordered(float, float) { return false; }
+inline bool isunordered(double, double) { return false; }
 
 double assoc_laguerre(unsigned, unsigned, double) { throw 0; }
 double assoc_legendre(unsigned, unsigned, double) { throw 0; }

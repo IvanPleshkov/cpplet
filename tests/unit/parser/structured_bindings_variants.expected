@@ -40,8 +40,17 @@
                 (NameRef shift)))
             (Block
               (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+                (BinaryOp =
+                  (NameRef b)
+                  (NamedCast static_cast
+                    (NameRef byte)
+                    (BinaryOp <<
+                      (NamedCast static_cast
+                        (BuiltinType unsigned int)
+                        (NameRef b))
+                      (NameRef shift)))))
+              (ReturnStmt
+                (NameRef b))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -59,9 +68,14 @@
                 (NameRef IntType)
                 (NameRef shift)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+              (ReturnStmt
+                (NamedCast static_cast
+                  (NameRef byte)
+                  (BinaryOp <<
+                    (NamedCast static_cast
+                      (BuiltinType unsigned int)
+                      (NameRef b))
+                    (NameRef shift))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -82,8 +96,17 @@
                 (NameRef shift)))
             (Block
               (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+                (BinaryOp =
+                  (NameRef b)
+                  (NamedCast static_cast
+                    (NameRef byte)
+                    (BinaryOp >>
+                      (NamedCast static_cast
+                        (BuiltinType unsigned int)
+                        (NameRef b))
+                      (NameRef shift)))))
+              (ReturnStmt
+                (NameRef b))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -101,9 +124,14 @@
                 (NameRef IntType)
                 (NameRef shift)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+              (ReturnStmt
+                (NamedCast static_cast
+                  (NameRef byte)
+                  (BinaryOp >>
+                    (NamedCast static_cast
+                      (BuiltinType unsigned int)
+                      (NameRef b))
+                    (NameRef shift))))))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef
@@ -120,8 +148,19 @@
               (NameRef r)))
           (Block
             (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))))
+              (BinaryOp =
+                (NameRef l)
+                (NamedCast static_cast
+                  (NameRef byte)
+                  (BinaryOp |
+                    (NamedCast static_cast
+                      (BuiltinType unsigned int)
+                      (NameRef l))
+                    (NamedCast static_cast
+                      (BuiltinType unsigned int)
+                      (NameRef r))))))
+            (ReturnStmt
+              (NameRef l)))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef
@@ -135,9 +174,16 @@
               (NameRef byte)
               (NameRef r)))
           (Block
-            (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))))
+            (ReturnStmt
+              (NamedCast static_cast
+                (NameRef byte)
+                (BinaryOp |
+                  (NamedCast static_cast
+                    (BuiltinType unsigned int)
+                    (NameRef l))
+                  (NamedCast static_cast
+                    (BuiltinType unsigned int)
+                    (NameRef r))))))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef
@@ -154,8 +200,19 @@
               (NameRef r)))
           (Block
             (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))))
+              (BinaryOp =
+                (NameRef l)
+                (NamedCast static_cast
+                  (NameRef byte)
+                  (BinaryOp &
+                    (NamedCast static_cast
+                      (BuiltinType unsigned int)
+                      (NameRef l))
+                    (NamedCast static_cast
+                      (BuiltinType unsigned int)
+                      (NameRef r))))))
+            (ReturnStmt
+              (NameRef l)))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef
@@ -169,9 +226,16 @@
               (NameRef byte)
               (NameRef r)))
           (Block
-            (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))))
+            (ReturnStmt
+              (NamedCast static_cast
+                (NameRef byte)
+                (BinaryOp &
+                  (NamedCast static_cast
+                    (BuiltinType unsigned int)
+                    (NameRef l))
+                  (NamedCast static_cast
+                    (BuiltinType unsigned int)
+                    (NameRef r))))))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef
@@ -188,8 +252,19 @@
               (NameRef r)))
           (Block
             (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))))
+              (BinaryOp =
+                (NameRef l)
+                (NamedCast static_cast
+                  (NameRef byte)
+                  (BinaryOp ^
+                    (NamedCast static_cast
+                      (BuiltinType unsigned int)
+                      (NameRef l))
+                    (NamedCast static_cast
+                      (BuiltinType unsigned int)
+                      (NameRef r))))))
+            (ReturnStmt
+              (NameRef l)))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef
@@ -203,9 +278,16 @@
               (NameRef byte)
               (NameRef r)))
           (Block
-            (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))))
+            (ReturnStmt
+              (NamedCast static_cast
+                (NameRef byte)
+                (BinaryOp ^
+                  (NamedCast static_cast
+                    (BuiltinType unsigned int)
+                    (NameRef l))
+                  (NamedCast static_cast
+                    (BuiltinType unsigned int)
+                    (NameRef r))))))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef
@@ -216,9 +298,13 @@
               (NameRef byte)
               (NameRef b)))
           (Block
-            (ExprStmt
-              (ThrowExpr
-                (IntegerLit 0))))))
+            (ReturnStmt
+              (NamedCast static_cast
+                (NameRef byte)
+                (UnaryOp ~
+                  (NamedCast static_cast
+                    (BuiltinType unsigned int)
+                    (NameRef b))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -233,9 +319,10 @@
                 (NameRef byte)
                 (NameRef b)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))))
+              (ReturnStmt
+                (NamedCast static_cast
+                  (NameRef IntType)
+                  (NameRef b)))))))))
   (NamespaceDecl
     (NameRef std)
     (NamespaceBody
@@ -10364,9 +10451,6 @@
               (NameRef value)))))
       (TemplateDecl
         (TemplateParamList
-          (TemplateNonTypeParam
-            (BuiltinType bool)
-            (NameRef C))
           (TemplateTypeParam class
             (NameRef T))
           (TemplateTypeParam class
@@ -10383,9 +10467,11 @@
                   (NameRef U))
                 (NameRef x)))
             (Block
-              (ExprStmt
-                (ThrowExpr
-                  (IntegerLit 0)))))))
+              (ReturnStmt
+                (NamedCast static_cast
+                  (ReferenceType
+                    (NameRef U))
+                  (NameRef x)))))))
       (DeclModifierList
         (TokenKw constexpr)
         (FuncDef

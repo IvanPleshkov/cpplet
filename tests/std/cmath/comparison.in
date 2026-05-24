@@ -1,0 +1,41 @@
+// `std::isgreater` / `isless` / `islessgreater` / `isunordered`
+// per [c.math]. cpplet has no NaNs so these reduce to plain ops.
+
+#include <cmath>
+
+int main() {
+    double a = 3.0;
+    double b = 2.0;
+    double c = 3.0;
+
+    if (!std::isgreater(a, b)) return 1;
+    if (std::isgreater(b, a)) return 2;
+    if (std::isgreater(a, c)) return 3;
+
+    if (!std::isgreaterequal(a, b)) return 4;
+    if (!std::isgreaterequal(a, c)) return 5;
+    if (std::isgreaterequal(b, a)) return 6;
+
+    if (!std::isless(b, a)) return 7;
+    if (std::isless(a, b)) return 8;
+    if (std::isless(a, c)) return 9;
+
+    if (!std::islessequal(b, a)) return 10;
+    if (!std::islessequal(a, c)) return 11;
+    if (std::islessequal(a, b)) return 12;
+
+    if (!std::islessgreater(a, b)) return 13;
+    if (std::islessgreater(a, c)) return 14;
+
+    // No NaN — always false.
+    if (std::isunordered(a, b)) return 15;
+    if (std::isunordered(a, c)) return 16;
+
+    // float overloads
+    float f1 = 1.5f;
+    float f2 = 0.5f;
+    if (!std::isgreater(f1, f2)) return 17;
+    if (!std::isless(f2, f1)) return 18;
+
+    return 0;
+}

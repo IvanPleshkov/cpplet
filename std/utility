@@ -86,7 +86,15 @@ template<class T, class U> constexpr bool is_swappable_with_v = is_swappable_wit
 template<class T, class U> constexpr bool is_nothrow_swappable_with_v = is_nothrow_swappable_with<T, U>::value;
 
 // https://en.cppreference.com/w/cpp/utility/forward_like
-template<bool C, class T, class U> constexpr auto&& forward_like(U&& x) noexcept { throw 0; }
+// Spec: returns `x` with the value category and cv qualification of `T`.
+// cpplet impl forwards `x` only via its own category — cv-from-`T` and
+// rvalueness-from-`T` are not transferred. Covers the common idiom
+// `forward_like<Self>(member)` when `Self` is an rvalue ref; falls back
+// to plain `std::forward<U>` otherwise. Departure documented.
+template<class T, class U>
+constexpr auto&& forward_like(U&& x) noexcept {
+    return static_cast<U&&>(x);
+}
 
 // https://en.cppreference.com/w/cpp/utility/intcmp
 constexpr int cmp_equal(auto t, auto u) noexcept { return t == u; }

@@ -245,11 +245,7 @@ public:
     void push_back(const T& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        // Assign through a named reference — picker can't dispatch
-        // operator= reliably when the lhs is `nn->val` (pointer-
-        // indirect member access on class-template T).
-        T& slot = nn->val;
-        slot = v;
+        nn->val = v;
         _insert_before(_sentinel, nn);
     }
     void push_back(T&& v) {

@@ -324,14 +324,80 @@ template<class T> complex<T> cosh(const complex<T>& z) {
 }
 template<class T> complex<T> tanh(const complex<T>& z) { return sinh(z) / cosh(z); }
 
-// Inverse trig/hyperbolic stay stubbed — multi-valued and complex
-// branch-cut handling isn't worth the test surface.
-template<class T> complex<T> asin(const complex<T>&) { throw 0; }
-template<class T> complex<T> acos(const complex<T>&) { throw 0; }
-template<class T> complex<T> atan(const complex<T>&) { throw 0; }
-template<class T> complex<T> asinh(const complex<T>&) { throw 0; }
-template<class T> complex<T> acosh(const complex<T>&) { throw 0; }
-template<class T> complex<T> atanh(const complex<T>&) { throw 0; }
+// Inverse hyperbolic via the principal-branch closed forms.
+// Branch-cut placement matches the [complex.transcendentals] defaults.
+//
+// asinh(z) = log(z + sqrt(z² + 1))
+template<class T> complex<T> asinh(const complex<T>& z) {
+    complex<T> one(static_cast<T>(1), static_cast<T>(0));
+    complex<T> zsq = z * z;
+    complex<T> inside = zsq + one;
+    complex<T> root = sqrt(inside);
+    complex<T> sum = z + root;
+    return log(sum);
+}
+// acosh(z) = log(z + sqrt(z² - 1))
+template<class T> complex<T> acosh(const complex<T>& z) {
+    complex<T> one(static_cast<T>(1), static_cast<T>(0));
+    complex<T> zsq = z * z;
+    complex<T> inside = zsq - one;
+    complex<T> root = sqrt(inside);
+    complex<T> sum = z + root;
+    return log(sum);
+}
+// atanh(z) = 0.5 · log((1+z)/(1-z))
+template<class T> complex<T> atanh(const complex<T>& z) {
+    complex<T> one(static_cast<T>(1), static_cast<T>(0));
+    complex<T> num = one + z;
+    complex<T> den = one - z;
+    complex<T> ratio = num / den;
+    complex<T> ln = log(ratio);
+    T half_t = static_cast<T>(0.5);
+    complex<T> half(half_t, static_cast<T>(0));
+    return ln * half;
+}
+
+// Inverse trig via the i-shifted forms.
+//
+// asin(z) = -i · log(i·z + sqrt(1 - z²))
+template<class T> complex<T> asin(const complex<T>& z) {
+    complex<T> one(static_cast<T>(1), static_cast<T>(0));
+    complex<T> i(static_cast<T>(0), static_cast<T>(1));
+    complex<T> zsq = z * z;
+    complex<T> inside = one - zsq;
+    complex<T> root = sqrt(inside);
+    complex<T> iz = i * z;
+    complex<T> sum = iz + root;
+    complex<T> ln = log(sum);
+    complex<T> negi(static_cast<T>(0), static_cast<T>(-1));
+    return negi * ln;
+}
+// acos(z) = -i · log(z + i·sqrt(1 - z²))
+template<class T> complex<T> acos(const complex<T>& z) {
+    complex<T> one(static_cast<T>(1), static_cast<T>(0));
+    complex<T> i(static_cast<T>(0), static_cast<T>(1));
+    complex<T> zsq = z * z;
+    complex<T> inside = one - zsq;
+    complex<T> root = sqrt(inside);
+    complex<T> iroot = i * root;
+    complex<T> sum = z + iroot;
+    complex<T> ln = log(sum);
+    complex<T> negi(static_cast<T>(0), static_cast<T>(-1));
+    return negi * ln;
+}
+// atan(z) = (i/2) · log((1 - i·z) / (1 + i·z))
+template<class T> complex<T> atan(const complex<T>& z) {
+    complex<T> one(static_cast<T>(1), static_cast<T>(0));
+    complex<T> i(static_cast<T>(0), static_cast<T>(1));
+    complex<T> iz = i * z;
+    complex<T> num = one - iz;
+    complex<T> den = one + iz;
+    complex<T> ratio = num / den;
+    complex<T> ln = log(ratio);
+    T half_t = static_cast<T>(0.5);
+    complex<T> halfi(static_cast<T>(0), half_t);
+    return halfi * ln;
+}
 
 template<class CharT, class Traits, class T>
 basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, complex<T>&);

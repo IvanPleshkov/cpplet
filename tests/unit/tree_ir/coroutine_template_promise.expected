@@ -121,51 +121,92 @@
     (Param r ?)
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (BinaryOp BitOr
+              (LValueToRValue
+                (VarRef l))
+              (LValueToRValue
+                (VarRef r)))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
   (Function operator| constexpr
     (Param l ?)
     (Param r ?)
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (Return
+          (BinaryOp BitOr
+            (LValueToRValue
+              (VarRef l))
+            (LValueToRValue
+              (VarRef r)))))))
   (Function operator&= constexpr
     (Returns (Reference ?))
     (Param l (Reference ?))
     (Param r ?)
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (BinaryOp BitAnd
+              (LValueToRValue
+                (VarRef l))
+              (LValueToRValue
+                (VarRef r)))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
   (Function operator& constexpr
     (Param l ?)
     (Param r ?)
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (Return
+          (BinaryOp BitAnd
+            (LValueToRValue
+              (VarRef l))
+            (LValueToRValue
+              (VarRef r)))))))
   (Function operator^= constexpr
     (Returns (Reference ?))
     (Param l (Reference ?))
     (Param r ?)
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (BinaryOp BitXor
+              (LValueToRValue
+                (VarRef l))
+              (LValueToRValue
+                (VarRef r)))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
   (Function operator^ constexpr
     (Param l ?)
     (Param r ?)
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (Return
+          (BinaryOp BitXor
+            (LValueToRValue
+              (VarRef l))
+            (LValueToRValue
+              (VarRef r)))))))
   (Function operator~ constexpr
     (Param b ?)
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (Return
+          (UnaryOp BitNot
+            (LValueToRValue
+              (VarRef b)))))))
   (Function partial_ordering::partial_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct partial_ordering)))
