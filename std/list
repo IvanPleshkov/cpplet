@@ -230,34 +230,26 @@ public:
     void push_front(const T& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        T& slot = nn->val;
-        slot = v;
+        nn->val = v;
         _insert_before(_sentinel->next, nn);
     }
     void push_front(T&& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        T& slot = nn->val;
-        slot = static_cast<T&&>(v);
+        nn->val = static_cast<T&&>(v);
         _insert_before(_sentinel->next, nn);
     }
     // https://en.cppreference.com/w/cpp/container/list/push_back
     void push_back(const T& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        // Named-ref dispatch: `nn->val = v` silently no-ops when T
-        // is a class template (CB-125). Placement-new into `&nn->val`
-        // also blocked for class-template T (CB-137 — copy ctor of
-        // template specialisation not visible).
-        T& slot = nn->val;
-        slot = v;
+        nn->val = v;
         _insert_before(_sentinel, nn);
     }
     void push_back(T&& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        T& slot = nn->val;
-        slot = static_cast<T&&>(v);
+        nn->val = static_cast<T&&>(v);
         _insert_before(_sentinel, nn);
     }
     template<class... Args> reference emplace_front(Args&&... args) {
@@ -275,16 +267,14 @@ public:
     iterator insert(const_iterator pos, const T& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        T& slot = nn->val;
-        slot = v;
+        nn->val = v;
         _insert_before(pos._node, nn);
         return iterator(nn);
     }
     iterator insert(const_iterator pos, T&& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        T& slot = nn->val;
-        slot = static_cast<T&&>(v);
+        nn->val = static_cast<T&&>(v);
         _insert_before(pos._node, nn);
         return iterator(nn);
     }

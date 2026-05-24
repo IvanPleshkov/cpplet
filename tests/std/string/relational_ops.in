@@ -1,0 +1,53 @@
+// CB-109 follow-up: free relational operators (`!=`, `<`, `>`,
+// `<=`, `>=`) for `basic_string` no longer bleed into unrelated
+// class-template comparisons. Previously the picker matched
+// `basic_string<…>::operator!=` for `array<int, N> != array<int, N>`,
+// so std/string left these operators dropped and users had to
+// route through `.compare()`.
+//
+// This test mixes basic_string comparisons with array / vector /
+// list comparisons in the same program — if the picker were
+// still confusing the two, the array / vector / list `!=` would
+// silently dispatch to the string operator and yield wrong
+// answers.
+
+#include <string>
+#include <array>
+#include <vector>
+#include <list>
+
+int main() {
+    std::string a("abc");
+    std::string b("abc");
+    std::string c("abd");
+
+    if (a != b) return 1;
+    if (!(a != c)) return 2;
+    if (!(a < c)) return 3;
+    if (a > c) return 4;
+    if (!(a <= b)) return 5;
+    if (!(a >= b)) return 6;
+
+    // Array comparisons must NOT route through basic_string's !=.
+    std::array<int, 3> ai = {1, 2, 3};
+    std::array<int, 3> bi = {1, 2, 3};
+    std::array<int, 3> ci = {1, 2, 4};
+    if (ai != bi) return 10;
+    if (!(ai != ci)) return 11;
+
+    // Vector likewise.
+    std::vector<int> av; av.push_back(1); av.push_back(2);
+    std::vector<int> bv; bv.push_back(1); bv.push_back(2);
+    std::vector<int> cv; cv.push_back(1); cv.push_back(3);
+    if (av != bv) return 20;
+    if (!(av != cv)) return 21;
+
+    // List likewise.
+    std::list<int> al; al.push_back(1); al.push_back(2);
+    std::list<int> bl; bl.push_back(1); bl.push_back(2);
+    std::list<int> cl; cl.push_back(1); cl.push_back(3);
+    if (al != bl) return 30;
+    if (!(al != cl)) return 31;
+
+    return 0;
+}

@@ -219,11 +219,7 @@ public:
         }
         Node* nn = new Node;
         nn->key = k;
-        // Assign through named ref — picker doesn't dispatch
-        // operator= reliably when lhs is `nn->value` (pointer-
-        // indirect member access on a class-template T).
-        T& slot = nn->value;
-        slot = v;
+        nn->value = v;
         nn->bnext = _buckets[bi].head;
         _buckets[bi].head = nn;
         _chain_push_back(nn);
@@ -249,8 +245,7 @@ public:
         Node* n = _buckets[bi].head;
         while (n) {
             if (n->key == k) {
-                T& slot = n->value;
-                slot = v;
+                n->value = v;
                 pair<iterator, bool> r;
                 r.first = n;
                 r.second = false;
@@ -444,8 +439,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node* nn = new Node;
         nn->key = k;
-        T& slot = nn->value;
-        slot = v;
+        nn->value = v;
         nn->bnext = _buckets[bi].head;
         _buckets[bi].head = nn;
         _chain_push_back(nn);

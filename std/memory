@@ -303,24 +303,24 @@ struct allocator_traits {
     // with `a.construct(p, args...)` opt-in if Alloc provides it.
     //
     // cpplet V1 narrowings vs the standard:
-    //   * `allocate` returns cells already valid as T (no separate
-    //     uninitialised-memory bucket), so we use the standard-
-    //     equivalent `*p = T(args...)` shape. The IR lowerer
-    //     special-cases `*p = T(args)` to a direct ctor call
-    //     `Call(ctor, p, args...)` when T has a matching user
-    //     ctor, so the user ctor body / mem-inits run in place
-    //     of placement-new.
+    //   * `allocate` returns cells already valid as T (cpplet's
+    //     tagged-value model has no separate uninitialised-memory
+    //     bucket — `new T[n]` is the allocate primitive). Post-CB-128
+    //     we placement-new on top of the default-constructed cell to
+    //     run the user's chosen ctor. For the zero-arg case CB-136
+    //     blocks `T()` placement-new — fall back to local default-
+    //     construct + assign.
     //   * `a.construct(p, args...)` opt-in (when Alloc provides it)
     //     is deferred — currently we always use the default body.
-    //   * Standard `std::forward<Args>(args)...` perfect-forwarding
-    //     is omitted; cpplet's V1 doesn't materially distinguish
-    //     between move/copy yet, so a bare `args...` expansion
-    //     preserves the same observable behaviour for the cases
-    //     cpplet exercises.
     template<class T, class... Args>
     static constexpr void construct(Alloc& a, T* p, Args&&... args) {
         (void)a;
-        *p = T(args...);
+        if constexpr (sizeof...(Args) == 0) {
+            T tmp = T();
+            *p = tmp;
+        } else {
+            ::new ((void*)p) T(static_cast<Args&&>(args)...);
+        }
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
     //
@@ -690,6 +690,23 @@ public:
 struct __sp_ctrl {
     long strong;
     long weak;
+    // 0 = separate alloc (object is its own `new T(...)`), so
+    //     release path does `delete ptr_` + `delete ctrl_`.
+    // 1 = combined alloc (ctrl + obj live in one `__sp_block<T>`
+    //     allocation, with __sp_ctrl as the prefix). Release path
+    //     casts ctrl_ back to `__sp_block<T>*` via void* and runs
+    //     a single `delete`. T's dtor is invoked by that single
+    //     delete (slightly delays per-strong destruction relative
+    //     to spec but no double-destroy).
+    int combined;
+};
+
+template<class T>
+struct __sp_block {
+    long strong;
+    long weak;
+    int combined;
+    T obj;
 };
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr
@@ -719,6 +736,7 @@ public:
             ctrl_ = new __sp_ctrl;
             ctrl_->strong = 1;
             ctrl_->weak = 1;
+            ctrl_->combined = 0;
         }
     }
     shared_ptr(const shared_ptr& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
@@ -768,6 +786,7 @@ public:
             ctrl_ = new __sp_ctrl;
             ctrl_->strong = 1;
             ctrl_->weak = 1;
+            ctrl_->combined = 0;
         } else {
             ctrl_ = nullptr;
         }
@@ -802,9 +821,22 @@ private:
         if (!ctrl_) return;
         --ctrl_->strong;
         if (ctrl_->strong == 0) {
-            if (ptr_) delete ptr_;
+            // Separate-alloc path frees the object now (so non-trivial
+            // dtors run at strong-zero, per spec). Combined-alloc
+            // defers the object dtor to the combined `delete` below;
+            // the dtor still runs exactly once.
+            if (!ctrl_->combined && ptr_) {
+                delete ptr_;
+            }
             --ctrl_->weak;
-            if (ctrl_->weak == 0) delete ctrl_;
+            if (ctrl_->weak == 0) {
+                if (ctrl_->combined) {
+                    __sp_block<T>* full = static_cast<__sp_block<T>*>(static_cast<void*>(ctrl_));
+                    delete full;
+                } else {
+                    delete ctrl_;
+                }
+            }
         }
     }
     element_type* ptr_;
@@ -812,13 +844,37 @@ private:
 };
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared
-// V1: separate allocation for object + control block. Standard
-// guarantees a single allocation; we trade that for simpler code.
+// Single-allocation path: `__sp_block<T>` lays out the control
+// fields followed by the T object. shared_ptr stores ctrl_ as
+// `__sp_ctrl*` (the prefix); release-time cast back to
+// `__sp_block<T>*` via `void*` for the combined delete.
+//
+// T is default-constructed as a member of __sp_block, then
+// placement-new'd over with the user's args (so the user's
+// chosen ctor is the one whose dtor matches the eventual delete).
+// One spurious default-ctor invocation per make_shared on cpplet's
+// model; saves one allocation vs the spec-conforming separate path.
 template<class T, class... Args> shared_ptr<T> make_shared(Args&&... args) {
-    return shared_ptr<T>(new T(static_cast<Args&&>(args)...));
+    __sp_block<T>* block = new __sp_block<T>;
+    block->strong = 0;   // __adopt bumps to 1
+    block->weak = 1;
+    block->combined = 1;
+    ::new ((void*)&block->obj) T(static_cast<Args&&>(args)...);
+    __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
+    shared_ptr<T> r;
+    r.__adopt(&block->obj, c);
+    return r;
 }
 template<class T> shared_ptr<T> make_shared() {
-    return shared_ptr<T>(new T());
+    __sp_block<T>* block = new __sp_block<T>;
+    block->strong = 0;   // __adopt bumps to 1
+    block->weak = 1;
+    block->combined = 1;
+    // Zero-arg default-ctor already ran via `new __sp_block<T>`.
+    __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
+    shared_ptr<T> r;
+    r.__adopt(&block->obj, c);
+    return r;
 }
 template<class T> shared_ptr<T> make_shared(size_t n) { throw 0; }
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared_for_overwrite

@@ -30,13 +30,13 @@ opened in this file should pick up where the archive left off
 | [CB-103](#cb-103--tag-literal-with-extra-args-to-ctor) | Partial. `f(std::in_place)` works (free-fn arg). The ctor form `optional<int>(in_place, 42)` still fails | high |
 | [CB-105](#cb-105--requires-clause-disambiguation-fails-for-3-arg-member-overload) | Fixed for self-contained class templates. `resolve_member_call` now looks up the receiver's canonical class-template instance via the registry and uses ITS class scope for member-overload lookup, so the picker sees the substituted member-template params directly. Plain non-template-class `using It = T*;` cases also covered via a final NameRef-alias-peel branch in `deduce_pattern`. Std vector body trips a downstream "unsupported pointer binary op" (separate issue) | high |
 | [CB-106](#cb-106--variadic-template-member-with-pointer-first-arg-not-found) | Fixed. Same instance-scope-lookup fix as CB-105: `v.emplace(&x, 99)` now finds `template<class... Args> emplace(T* pos, Args&&...)` because the V<int> instance's emplace param type is `int*` (already substituted), so deduction matches arg `&x` directly | high |
-| [CB-109](#cb-109--reverse_iterator-namespace-scope-operator-shadows-adl) | Free `template<I1, I2> bool operator!=(const reverse_iterator<I1>&, const reverse_iterator<I2>&)` at `std` scope breaks `array != array` / `vector != vector` etc. — picker matches it for unrelated TemplateId args | high |
+| [CB-109](#cb-109--reverse_iterator-namespace-scope-operator-shadows-adl) | **Fixed 2026-05-24.** Picker no longer bleeds class-template `operator!=` candidates into unrelated TemplateId args. Std-side reinstated dropped basic_string relational ops (`!=` / `<` / `>` / `<=` / `>=`). Golden: `string/relational_ops.in` mixes string + array + vector + list comparisons | high |
 | [CB-110](#cb-110--auto-deduction-from-static-method-via-using-alias-loses-class-type) | Partial. Simple forward-decl + body default-arg case fixed by template-redecl coalescing; the full chrono `auto z = chrono::seconds::min(); z.count()` chain still loses class type | high |
 | [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | `v.insert(pos, {1, 2, 3})` reports "multi-element brace-init not yet supported." CB-47 fixed single-arg shape; multi-arg member-call still gated | medium |
-| [CB-112](#cb-112--nested-proxy-class-operator-assigned-through-subscript-call) | `v[i] = x` where `operator[]` returns a nested `reference` proxy by value reports "non-reference call used as lvalue." Standalone (non-nested) proxy works. Blocks the canonical `vector<bool>` / `bitset` write idiom | high |
+| [CB-112](#cb-112--nested-proxy-class-operator-assigned-through-subscript-call) | **Fixed 2026-05-24.** `resolve_binary_op_target`'s CB-40 speculative-LHS-lowering fallback now accepts `SubscriptExpr` in its chain_shape set, so the proxy class is recovered and `find_method(proxy, "operator=")` dispatches. Unblocks `vector<bool>` / `bitset` proxy-iterator write idiom | high |
 | [CB-124](#cb-124--tx--unqualified-call-combinations-in-template-body) | Partial. `static_cast<T>(std::sqrt(...))` works; `(T)x` and `static_cast<T>(sqrt(...))` (unqualified) still fail. Pointer-diff `(size_t)(end - begin)` also trips — needs `ptrdiff_t d = end - begin; static_cast<size_t>(d)`. Workarounds documented; complex<T> + stoi family use them | medium |
 | [CB-125](#cb-125--pointer-indirect-class-template-member-assign-doesnt-dispatch-operator) | **Fixed 2026-05-24.** Two `infer_type` MemberAccess-case fixes: (1) peel NameRef→UsingAlias-bound-TemplateId so `list<T>`'s `using Node = __list_node<T>;` lookup lands on the right class; (2) full-path canonical retry so the spell lambda's leaf-only QualifiedName truncation doesn't miss `Node<std::tracked<int>>`-shaped instances. Std-side named-ref workarounds can be unwound on follow-up | high |
-| [CB-126](#cb-126--copy-init-body-skipped-for-class-template-ctor) | `C<T> q = expr;` (copy-init) skips the user-defined copy/move ctor body for class templates; direct-init `C<T> q(expr)` runs it. Same for `auto p = make_X(...)`. Distinct from CB-116 (default-ctor body) and CB-122 (init-list values). Affects `shared_ptr`/`weak_ptr` user-side; std side worked around via direct field-assign | high |
+| [CB-126](#cb-126--copy-init-body-skipped-for-class-template-ctor) | **Fixed 2026-05-24** for `C<T> q = p;` (NameRef copy-init). Two fixes: (1) `build_ctor_mem_init_prologue` routes class-typed mem-inits through a field-ctor `Call` instead of a bitwise field assign; (2) `lower_var_decl` detects NameRef copy-init of a same-class local and dispatches the copy ctor via `build_class_ctor_call_block`. Range-for desugaring also switched to `auto&` so iterator mutations propagate. CallExpr/cast init shapes still on the generic bit-copy path | high |
 | [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | `(bool)x` / `bool b = x` skips `operator bool` for class templates (always yields false). `if (x)` / `if (!x)` route correctly (CB-113 closed). Workaround: `!(!x)` or explicit `.get() != nullptr` | low |
 | [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Fixed 2026-05-24.** Both `::new (place) T(args)` and `new (place) T(args)` work for scalar + class + class-template T, with and without ctors, with and without args. Closes the parser/lowerer side; std-side refactor (vector double-destroy hack, shared_ptr 2-alloc, variant/optional/any storage, `uninitialized_*`) now unblocked. Sub-cases [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) and [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) also fixed | high |
 | [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | `Holder<int(*)(int)>` (function-pointer template type arg) fails "unsupported statement kind" inside the template body. Workaround: wrap in a struct/lambda. Blocks `unique_ptr<T, void(*)(T*)>` (canonical C-API resource deleter pattern) | medium |
@@ -363,7 +363,31 @@ and every container `emplace(iter, args)` overload. `emplace_back`
 
 ## CB-109 — `reverse_iterator` namespace-scope `operator!=` shadows ADL
 
-**Severity: HIGH.** Adding free templated `operator!=` for
+**FIXED 2026-05-24.** The picker no longer bleeds class-template
+`operator!=` candidates into unrelated TemplateId arguments —
+adding `template<class I1, class I2> bool operator!=(const
+reverse_iterator<I1>&, const reverse_iterator<I2>&)` at `std`
+scope (or the basic_string equivalent) no longer misfires for
+`array<int, N> != array<int, N>` or `vector<int> != vector<int>`.
+
+The earlier CB-125 spell-lambda fix (full-path retry on
+QualifiedName-rooted TemplateId args) plus the picker's existing
+TemplateId-head narrowing combine to confine these candidates to
+their declared class-template specialisations.
+
+Std-side: reinstated the dropped `operator!=` / `<` / `>` /
+`<=` / `>=` for `basic_string` (previously left as `.compare()`
+workarounds because the picker bled them into array / vector /
+list comparisons). Golden coverage in
+`tests/std/string/relational_ops.in` exercises strings, arrays,
+vectors, and lists in the same program to catch any future
+re-emergence of the bleed.
+
+Original report kept below for historical context.
+
+---
+
+Adding free templated `operator!=` for
 `reverse_iterator` at `std` scope (the canonical spelling to make
 `it != end()` work in for-loops) breaks unrelated `!=`:
 
@@ -456,7 +480,33 @@ to a local.
 
 ## CB-112 — Nested proxy class `operator=` assigned through subscript call
 
-**Severity: HIGH.** When `operator[]` returns a nested `reference`
+**FIXED 2026-05-24.** When `operator[]` returns a class proxy by
+value, `v[i] = x` now dispatches the proxy's `operator=` body
+instead of reporting "non-reference call used as lvalue."
+
+Fix: `src/ir/bind_callsites.cpp::resolve_binary_op_target`'s
+CB-40 fallback (which speculatively lowers the LHS to recover
+the receiver class when `infer_type` can't) previously gated
+the speculative lowering to `chain_shape = UnaryOp || CallExpr`.
+SubscriptExpr was excluded, so the proxy class was never
+recovered and the rule fell through to a plain `Assign`. Adding
+`SubscriptExpr` to the chain_shape set lets the speculative
+LHS lowering surface the proxy's class type, and
+`find_method` dispatches its `operator=` body. The
+`materialize_if_class_prvalue` call inside
+`lower_overloaded_bin_op` then wraps the prvalue subscript
+result in a `Materialize` temp so the call's implicit `this`
+arg is an honest lvalue.
+
+Unblocks `std::vector<bool>::reference`,
+`std::bitset::reference`, and any nested proxy-iterator
+container's write-side idiom.
+
+Original report kept below for historical context.
+
+---
+
+When `operator[]` returns a nested `reference`
 proxy class by value, `v[i] = x` reports "non-reference call used as
 lvalue." A standalone (non-nested) proxy class with the identical
 shape works.
@@ -611,7 +661,54 @@ slot = v;
 
 ## CB-126 — Copy-init body skipped for class-template ctor
 
-**Severity: HIGH.** `C<T> q = expr;` (copy-init form) doesn't run
+**FIXED 2026-05-24** for the NameRef copy-init shape — the most
+common path (`C<T> q = p;` where `p` is a local of the same
+class). Two fixes:
+
+1. `src/ir/lower_bodies.cpp::build_ctor_mem_init_prologue` now
+   routes mem-init `: v(args)` for class-typed fields through a
+   `Call(field_ctor, &this->field, args...)` instead of a
+   bitwise field assign. Pre-fix `C() : v() {}` emitted an empty
+   body (the empty-args branch skipped silently) and
+   `C(const C& o) : v(o.v) {}` emitted a bitwise `this->v = o.v`
+   that shared the source's ref-counted pointer without bumping
+   the count. Defaulted / declared-only ctors stay on the
+   previous bit-copy / no-op path (the runtime guards against
+   "function has no body").
+
+2. `src/ir/lower_stmt.cpp::lower_var_decl` adds a copy-init
+   detection: when the VarDecl init is a bare `NameRef` whose
+   resolved declaration matches the destination class, look up
+   the source variable's type via `var_map_` (no speculative
+   `lower_expr` — that perturbed std/list's range-for desugaring
+   caches) and route through `build_class_ctor_call_block` when
+   a CONCRETE copy ctor exists. Skips when only a templated
+   forwarding-reference ctor would match (`template<class U>
+   refwrap(U&& u)`) — that fallback misfires by instantiating
+   the template with `U = refwrap<int>` and producing self-
+   referential storage.
+
+Other shapes (CallExpr / cast / operator init) still hit the
+generic bit-copy path; probing them at the VarDecl site would
+have to be done without side effects on the
+`callsite_target_` / `fn_ast_to_ir_` caches.
+
+Additional safety adjustment in `src/semantics/desugar_range_for.cpp`:
+the synthesised `__range` binding is now `auto&` (binding a
+reference to the user's container) rather than plain `auto`
+(value-init via copy ctor). Pre-CB-126 the value-init didn't
+matter — bit-copy left internal pointers aliasing — but with
+the new copy-ctor dispatch, a `list`-style class with a deep
+copy ctor turned `__range` into an independent container and
+per-element mutations through iterators no longer reached the
+source. The `auto&` shape matches the standard
+([stmt.ranged]).
+
+Original report kept below for historical context.
+
+---
+
+`C<T> q = expr;` (copy-init form) doesn't run
 the user-defined copy/move ctor body for class templates — fields
 end up default-initialised. Direct-init `C<T> q(expr);` runs the
 body. Same problem for `auto p = make_X(...)` where the rhs

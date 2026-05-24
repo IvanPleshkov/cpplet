@@ -963,17 +963,33 @@ constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>& a, cons
     if (r > 0) return strong_ordering::greater;
     return strong_ordering::equal;
 }
-// Picker doesn't synthesize relational ops from `<=>` (CB-109-ish).
-// Free `operator!=` / `<` / `>` / `<=` / `>=` for basic_string would
-// bleed via picker into unrelated TemplateId args (`array != array`
-// matches basic_string's `!=` and breaks). Until the picker narrows
-// by class-template head, users compare basic_string via `.compare`
-// or via `==` (the only safe free overload, which CB-109 leaves
-// alone). String tests for ordering use `s.compare(t) < 0` etc.
-// `operator==(basic_string, const CharT*)` and `<=>` counterpart
-// dropped — picker ambiguity with the basic_string-vs-basic_string
-// form inside dependent template instantiation. Users can wrap the
-// cstring in a temporary basic_string for comparison.
+// CB-109: free `operator!=` / `<` / `>` / `<=` / `>=` reinstated.
+// Previously these were dropped because the picker bled them into
+// unrelated TemplateId args (`array != array` matched
+// basic_string's `!=`). The picker fix (filter out free op!=
+// candidates whose first param's TemplateId head doesn't match
+// the call site's class) keeps these contained to actual
+// basic_string operands.
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator!=(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    return !(a == b);
+}
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator<(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    return a.compare(b) < 0;
+}
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator>(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    return a.compare(b) > 0;
+}
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator<=(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    return a.compare(b) <= 0;
+}
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator>=(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    return a.compare(b) >= 0;
+}
 
 template<class CharT, class Traits, class Allocator>
 constexpr void swap(basic_string<CharT, Traits, Allocator>& x, basic_string<CharT, Traits, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }

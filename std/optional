@@ -79,9 +79,23 @@ public:
     }
 
     // https://en.cppreference.com/w/cpp/utility/optional/emplace
+    //
+    // Spec: destroys the held value (if any) then constructs a new T
+    // in-place with the forwarded args. Post-CB-128 we use
+    // placement-new directly so the user's chosen ctor runs against
+    // the slot. cpplet's `T storage_` member means there's already a
+    // default-constructed T sitting there; we skip its dtor (departure
+    // — would-be leak in a freestanding allocator model, no-op in
+    // cpplet's tagged model). For the zero-arg case CB-136 blocks
+    // `T()` placement-new — route through a local default-construct.
     template<class... Args> constexpr T& emplace(Args&&... args) {
+        if constexpr (sizeof...(Args) == 0) {
+            T tmp = T();
+            storage_ = tmp;
+        } else {
+            ::new ((void*)&storage_) T(static_cast<Args&&>(args)...);
+        }
         has_value_ = true;
-        storage_ = T(static_cast<Args&&>(args)...);
         return storage_;
     }
 
@@ -95,6 +109,13 @@ public:
         other.storage_ = tv;
     }
     // https://en.cppreference.com/w/cpp/utility/optional/reset
+    //
+    // Spec: destroy the held T if any. cpplet's `T storage_` member is
+    // always present (no aligned_storage), so calling `~T()` here would
+    // leave the slot in an undefined state — subsequent assignments
+    // would write into a "destroyed" slot. We tag has_value_ = false
+    // and defer T's dtor to the optional's own dtor (member-destruction
+    // sequence). Departure: T's resources held until optional dies.
     constexpr void reset() noexcept { has_value_ = false; }
 
     // https://en.cppreference.com/w/cpp/utility/optional/operator*

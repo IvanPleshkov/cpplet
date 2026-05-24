@@ -391,7 +391,17 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 const Node& lhs_ast = *n.children[0];
                 const bool chain_shape =
                     lhs_ast.kind == NodeKind::UnaryOp
-                    || lhs_ast.kind == NodeKind::CallExpr;
+                    || lhs_ast.kind == NodeKind::CallExpr
+                    // CB-112: nested proxy `operator=` via subscript.
+                    // `v[i] = x` where `operator[]` returns a class
+                    // proxy by value lands here with LHS as a
+                    // `SubscriptExpr` whose IR lowering produces a
+                    // `Call(operator[], …)` with a Struct return type.
+                    // The original chain_shape gate excluded
+                    // SubscriptExpr; including it lets the speculative
+                    // LHS lowering recover the proxy's class so
+                    // find_method can dispatch its `operator=` body.
+                    || lhs_ast.kind == NodeKind::SubscriptExpr;
                 if (chain_shape) {
                     IrNodePtr probe_lhs = lower_expr(lhs_ast);
                     if (probe_lhs && probe_lhs->type) {

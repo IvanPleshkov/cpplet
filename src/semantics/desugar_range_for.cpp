@@ -65,6 +65,26 @@ NodePtr make_auto_type(const Node& src) {
     return n;
 }
 
+// `auto&` — the range-for `__range` binding should be a
+// reference per [stmt.ranged] so modifications to elements
+// through iterators flow through to the user's container.
+// Pre-CB-126, this didn't matter because `auto __range = m;`
+// did a bit-copy that left internal pointers aliasing the
+// source; after CB-126, the lowerer actually dispatches the
+// user's copy ctor (which for `list` deep-copies the nodes),
+// so `__range` ends up independent from `m` and per-element
+// mutations are silently lost. Switching `__range`'s
+// declaration to `auto&` makes the desugaring bind a
+// reference instead, matching the standard's semantics.
+NodePtr make_auto_ref_type(const Node& src) {
+    auto inner = make_node(NodeKind::BuiltinType, src);
+    inner->keyword_id = KeywordId::Auto;
+    auto ref = make_node(NodeKind::ReferenceType, src);
+    ref->punct_id = PunctuatorId::Amp;
+    ref->children.push_back(std::move(inner));
+    return ref;
+}
+
 // Build `(begin_name != end_name)` as a BinaryOp.
 NodePtr make_neq(std::string_view a, std::string_view b, const Node& src) {
     auto n = make_node(NodeKind::BinaryOp, src);
@@ -106,8 +126,8 @@ NodePtr desugar(SymbolTable& st, Node& rf) {
 
     auto out = make_block(rf);
 
-    // auto __range_K = <range_expr>;
-    out->children.push_back(make_var_decl(make_auto_type(rf),
+    // auto& __range_K = <range_expr>;
+    out->children.push_back(make_var_decl(make_auto_ref_type(rf),
                                             range_name,
                                             std::move(range_expr), rf));
 

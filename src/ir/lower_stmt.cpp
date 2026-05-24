@@ -906,6 +906,66 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             return block;
         }
     }
+    // CB-126 — copy-init form `C<T> q = expr;` where `expr` is a
+    // bare NameRef to a same-class local. The init slot here is a
+    // bare NameRef (not wrapped in InitList / ParenGroup /
+    // ParenExpr — those shapes were handled above). The previous
+    // fallback lowered `q` as a default-init slot with the init
+    // rvalue bit-copied in, skipping the user-defined copy/move
+    // ctor body and forcing every `shared_ptr<T> q = p;` site to
+    // fail at runtime.
+    //
+    // Narrowing rationale:
+    //   - NameRef only: copy-init from a non-NameRef (CallExpr,
+    //     cast, operator chain, etc.) lowers through the generic
+    //     path. Probing the type with `lower_expr` perturbs the
+    //     binding-pass / template-instantiation caches and broke
+    //     std/list's range-for desugaring; reading the source
+    //     variable's IR type via `var_map_[resolved_decl]` avoids
+    //     the side effect entirely.
+    //   - Concrete ctor required: skips when `pick_constructor`
+    //     can only fall back to `try_instantiate_ctor_template`
+    //     (which misfires on templated forwarding-reference
+    //     ctors like `reference_wrapper(U&&)`).
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::NameRef) {
+        TypePtr probe_t;
+        if (const Declaration* d = n.children[2]->resolved_decl) {
+            if (auto it = var_map_.find(d); it != var_map_.end()) {
+                probe_t = it->second->type;
+            }
+        }
+        if (probe_t && probe_t->kind == TypeKind::Reference) {
+            probe_t = probe_t->pointee;
+        }
+        if (probe_t
+            && probe_t->kind == TypeKind::Struct
+            && probe_t->class_def == v_ptr->type->class_def) {
+            Class* cls = v_ptr->type->class_def;
+            TypePtr arg_ref_t = module_->types.reference_to(probe_t);
+            std::vector<TypePtr> probe_args{arg_ref_t};
+            Function* ctor = pick_constructor(cls, probe_args);
+            if (ctor && ctor->ast_back) {
+                Node args_holder;
+                args_holder.kind = NodeKind::ArgList;
+                args_holder.start_loc = n.start_loc;
+                args_holder.end_loc = n.end_loc;
+                args_holder.children.push_back(
+                    deep_copy(*n.children[2]));
+                if (auto block = build_class_ctor_call_block(
+                        n, v_ptr, args_holder)) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
+            }
+        }
+    }
     auto out = make_node(IrKind::VarDecl, n);
     out->var_ref = v_ptr;
     if (n.children.size() >= 3 && n.children[2]) {

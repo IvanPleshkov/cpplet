@@ -155,14 +155,143 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
         }
         if (field_idx == UINT32_MAX) continue;
-        // ArgList → first expression. C++ allows multiple args
-        // for class-typed fields invoking a ctor (`: p(a, b)`);
-        // V1 only handles a single expression. Multi-arg mem-
-        // inits to class-typed fields land as a placeholder via
-        // the empty-children fall-through.
-        if (args_n.kind != NodeKind::ArgList
-            || args_n.children.empty()
-            || !args_n.children[0]) continue;
+        if (args_n.kind != NodeKind::ArgList) continue;
+        // CB-126: when the field is class-typed and the mem-init
+        // names a ctor argument list, route through the field's
+        // ctor instead of bit-copying with a plain Assign.
+        //   - `: v()` (empty args) — call the field class's
+        //     default ctor.
+        //   - `: v(o.v)` (single arg of the same class) — call
+        //     the field class's copy/move ctor.
+        //   - `: v(a, b)` (multi-arg) — call the matching
+        //     user-declared ctor.
+        // Without this, `C() : v() {}` produced an empty body
+        // (the empty-args branch skipped entirely) and
+        // `C(const C& o) : v(o.v) {}` produced a bitwise field
+        // assign (sharing the source's ref-counted ptr without
+        // bumping the count). Both leave class-template fields
+        // with default-initialised payload.
+        Class* field_cls = (field_type
+                              && field_type->kind == TypeKind::Struct)
+                                ? field_type->class_def : nullptr;
+        if (field_cls) {
+            std::vector<IrNodePtr> arg_irs;
+            std::vector<TypePtr>   arg_types;
+            bool args_ok = true;
+            for (const auto& ac : args_n.children) {
+                if (!ac) continue;
+                IrNodePtr ir = lower_expr(*ac);
+                if (!ir) { args_ok = false; break; }
+                arg_types.push_back(ir->type);
+                arg_irs.push_back(std::move(ir));
+            }
+            Function* fctor = args_ok
+                ? pick_constructor(field_cls, arg_types) : nullptr;
+            // Skip defaulted / declared-only ctors — they carry no
+            // user-written body, and the runtime's "function has no
+            // body" guard would fail the call. The previous mem-init
+            // lowering (bitwise field Assign for the 1-arg case;
+            // nothing for the 0-arg case) is the right shape for
+            // these: defaulted copy = bitwise copy, defaulted
+            // default = leave the field at its default-init payload.
+            if (fctor && fctor->ast_back) {
+                const Node& cb = *fctor->ast_back;
+                if (cb.kind == NodeKind::CtorDecl || cb.is_defaulted) {
+                    fctor = nullptr;
+                }
+            }
+            // Build `&this->field` as the implicit `this` arg
+            // for the ctor call.
+            auto build_field_addr = [&]() -> IrNodePtr {
+                auto this_ref = make_node(IrKind::VarRef, *c);
+                this_ref->var_ref = this_param;
+                this_ref->type = this_param->type;
+                auto deref = make_node(IrKind::UnaryOp, *c);
+                deref->un_op = UnOp::Deref;
+                deref->type = module_->types.struct_of(cls);
+                deref->children.push_back(std::move(this_ref));
+                auto fa = make_node(IrKind::FieldAccess, *c);
+                fa->class_ref = cls;
+                fa->field_index = field_idx;
+                fa->type = field_type;
+                fa->children.push_back(std::move(deref));
+                auto addr = make_node(IrKind::UnaryOp, *c);
+                addr->un_op = UnOp::AddrOf;
+                addr->type = module_->types.pointer_to(field_type);
+                addr->children.push_back(std::move(fa));
+                return addr;
+            };
+            if (fctor && fctor->body) {
+                auto call = make_node(IrKind::Call, *c);
+                call->callee = fctor;
+                call->type = module_->types.void_t();
+                call->children.push_back(build_field_addr());
+                for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+                    TypePtr ref_type = nullptr;
+                    const std::size_t pidx = i + 1;
+                    if (pidx < fctor->params.size()) {
+                        const Variable* pv = fctor->params[pidx].get();
+                        if (pv && pv->type
+                            && pv->type->kind == TypeKind::Reference) {
+                            ref_type = pv->type;
+                        }
+                    }
+                    if (ref_type) {
+                        call->children.push_back(
+                            bind_ref(std::move(arg_irs[i]),
+                                      ref_type, *c));
+                    } else {
+                        call->children.push_back(
+                            to_rvalue(std::move(arg_irs[i])));
+                    }
+                }
+                auto stmt = make_node(IrKind::ExprStmt, *c);
+                stmt->children.push_back(std::move(call));
+                block->children.push_back(std::move(stmt));
+                continue;
+            }
+            // No matching ctor (aggregate / trivially-copyable /
+            // class-template instance whose copy ctor isn't
+            // materialised). Fall back to a bitwise field
+            // Assign when exactly one arg of the same class type
+            // is present — the tagged-value Assign replaces the
+            // field's payload wholesale (mirrors CB-137's
+            // placement-new implicit-copy fallback). Empty-args
+            // (default-init) just defaults to the existing
+            // field's zero-fill payload, so skip the emit.
+            if (arg_irs.size() == 1) {
+                TypePtr at = arg_types[0];
+                if (at && at->kind == TypeKind::Reference) at = at->pointee;
+                if (at && at->kind == TypeKind::Struct
+                    && at->class_def == field_cls) {
+                    auto rhs = to_rvalue(std::move(arg_irs[0]));
+                    auto this_ref = make_node(IrKind::VarRef, *c);
+                    this_ref->var_ref = this_param;
+                    this_ref->type = this_param->type;
+                    auto deref = make_node(IrKind::UnaryOp, *c);
+                    deref->un_op = UnOp::Deref;
+                    deref->type = module_->types.struct_of(cls);
+                    deref->children.push_back(std::move(this_ref));
+                    auto fa = make_node(IrKind::FieldAccess, *c);
+                    fa->class_ref = cls;
+                    fa->field_index = field_idx;
+                    fa->type = field_type;
+                    fa->children.push_back(std::move(deref));
+                    auto assign = make_node(IrKind::Assign, *c);
+                    assign->type = field_type;
+                    assign->children.push_back(std::move(fa));
+                    assign->children.push_back(std::move(rhs));
+                    auto stmt = make_node(IrKind::ExprStmt, *c);
+                    stmt->children.push_back(std::move(assign));
+                    block->children.push_back(std::move(stmt));
+                }
+            }
+            continue;
+        }
+        // Scalar / pointer field — keep the existing single-arg
+        // bitwise-assign lowering. Multi-arg mem-init to a
+        // scalar field is ill-formed and falls through silently.
+        if (args_n.children.empty() || !args_n.children[0]) continue;
         const Node& init_expr = *args_n.children[0];
         auto rhs = to_rvalue(lower_expr(init_expr));
         if (!rhs) continue;
