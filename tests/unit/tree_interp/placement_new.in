@@ -1,11 +1,9 @@
-// Placement-new (unqualified form): `new (place) T(args)`.
-// CB-128 partial. Parser flags the NewExpr with `is_pack +
-// int_value == 4` and prepends the placement-pointer expression as
-// the first child.
+// Placement-new in both forms: `::new (place) T(args)` and the
+// unqualified `new (place) T(args)`. CB-128.
 //
-// Scalar case: lowerer emits `ExprBlock(Assign(*place, init),
-// place_ptr)` so reading through the returned pointer sees the
-// stored value.
+// Scalar case: parser flags the NewExpr with the placement marker;
+// the lowerer emits `ExprBlock(Assign(*place, init), place_ptr)` so
+// reading through the returned pointer sees the stored value.
 //
 // Class case: lowered to `New(int_value=4, callee=ctor,
 // children=[place_ptr, args...])`. eval_new reinits the pointed-to
@@ -13,10 +11,11 @@
 // byte from the char buffer) and runs the user-declared ctor with
 // `this` aimed at that slot, so member-init `v(x)` finds the field.
 //
-// `::new` prefix is not yet supported — accepting TokenPunct as the
-// rule's first-kind broke the driver's kw_mask narrowing on
-// TokenPunct positions and corrupted parsing of `_sentinel = new
-// Node;` shapes. Roadmap.
+// The `::` prefix is folded away by `GlobalNewPrefixRule` before
+// `NewExprRule` sees the keyword — `::new` and `new` are
+// semantically identical (the qualifier only changes lookup,
+// which cpplet's allocator path doesn't model), so reusing the
+// same downstream lowering is correct.
 //
 // The buffers below are intentionally over-aligned `char[N]` so the
 // surface mimics the canonical placement-new idiom even though the
@@ -30,19 +29,24 @@ struct Cell {
 
 int scalar() {
     char buf[8];
-    int* p = new (buf) int(42);
+    int* p = ::new ((void*)buf) int(42);
     if (*p != 42) return 1;
 
-    int* q = new (buf) int(7);
+    int* q = new (buf) int(7);  // unqualified form
     if (*q != 7) return 2;
     return 0;
 }
 
 int klass() {
     char buf[16];
-    Cell* c = new (buf) Cell(3, 4);
+    Cell* c = ::new ((void*)buf) Cell(3, 4);
     if (c->v != 3) return 10;
     if (c->w != 4) return 11;
+
+    char buf2[16];
+    Cell* c2 = new (buf2) Cell(5, 6);  // unqualified form
+    if (c2->v != 5) return 20;
+    if (c2->w != 6) return 21;
     return 0;
 }
 

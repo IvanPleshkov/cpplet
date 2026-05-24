@@ -842,6 +842,24 @@ NodePtr infer_type(const Node& expr,
                 base = base->children[0].get();
             }
             if (!base) return nullptr;
+            // CB-125: peel using-alias chain when the base is a
+            // NameRef bound to a UsingAliasDecl whose target is a
+            // TemplateId. This handles the `using Node =
+            // __list_node<T>;` shape inside `list<T>` — without
+            // the peel, the lookup lands on the alias decl
+            // (whose `introduced_scope` doesn't contain the
+            // forwarded class's fields), `infer_type` returns
+            // null, and the picker drops the `operator=` dispatch
+            // on `nn->val = v`. Restricted to NameRef bases with
+            // TemplateId targets so we don't disturb other alias
+            // paths.
+            if (base->kind == NodeKind::NameRef) {
+                if (const Node* peeled = unwrap_alias(base);
+                        peeled && peeled != base
+                        && peeled->kind == NodeKind::TemplateId) {
+                    base = peeled;
+                }
+            }
             // CB-67 — `a.rbegin()` where `a`'s type is a TemplateId
             // (`array<int, 4>`). The base lookup needs to land on
             // the class-instance Declaration so the inner class
@@ -967,6 +985,91 @@ NodePtr infer_type(const Node& expr,
                 if (ok) {
                     qpath.push_back(st.intern(tid_canonical));
                     res = try_lookup(std::move(qpath));
+                }
+            }
+            // CB-125 second-attempt: the spell lambda above truncates
+            // a QualifiedName arg to its leaf
+            // (`Node<std::tracked<int>>` → `Node<tracked<int>>`),
+            // missing instances the instantiator registered under
+            // their full-path canonical name. When the leaf-only
+            // key misses OR resolves only to the primary template,
+            // retry with a full-path spelling. Only adopt the
+            // second result when it yields a concrete (non-
+            // primary) Type — preserves existing test paths that
+            // rely on the leaf form.
+            bool only_primary = false;
+            if (res.found_any() && !res.is_ambiguous) {
+                bool any_concrete = false;
+                for (const Declaration* d : res.candidates) {
+                    if (d && d->kind == DeclKind::Type) {
+                        if (!d->is_template) any_concrete = true;
+                    }
+                }
+                if (!any_concrete) only_primary = true;
+            }
+            if ((!res.found_any() || res.is_ambiguous || only_primary)
+                && base->kind == NodeKind::TemplateId) {
+                std::string full;
+                std::function<bool(const Node&)> spell_full;
+                spell_full = [&](const Node& n) -> bool {
+                    switch (n.kind) {
+                        case NodeKind::NameRef:
+                            full.append(n.text.data(), n.text.size());
+                            return true;
+                        case NodeKind::QualifiedName:
+                            for (std::size_t i = 0;
+                                 i < n.children.size(); ++i) {
+                                if (!n.children[i]) return false;
+                                if (!spell_full(*n.children[i])) return false;
+                                if (i + 1 < n.children.size()) full += "::";
+                            }
+                            return true;
+                        case NodeKind::IntegerLit:
+                            full += std::to_string(n.int_value);
+                            return true;
+                        case NodeKind::BuiltinType:
+                            switch (n.keyword_id) {
+                                case KeywordId::Void:   full += "void"; return true;
+                                case KeywordId::Bool:   full += "bool"; return true;
+                                case KeywordId::Int:    full += "int"; return true;
+                                case KeywordId::Char:   full += "char"; return true;
+                                case KeywordId::Float:  full += "float"; return true;
+                                case KeywordId::Double: full += "double"; return true;
+                                case KeywordId::Long:   full += "long"; return true;
+                                case KeywordId::Short:  full += "short"; return true;
+                                default: return false;
+                            }
+                        case NodeKind::TemplateId: {
+                            if (n.children.size() < 2) return false;
+                            if (!spell_full(*n.children[0])) return false;
+                            full += '<';
+                            const Node& args = *n.children[1];
+                            if (args.kind != NodeKind::TemplateArgList) return false;
+                            for (std::size_t i = 0;
+                                 i < args.children.size(); ++i) {
+                                if (i) full += ", ";
+                                if (!args.children[i]) return false;
+                                if (!spell_full(*args.children[i])) return false;
+                            }
+                            full += '>';
+                            return true;
+                        }
+                        default:
+                            return false;
+                    }
+                };
+                if (spell_full(*base) && full != tid_canonical) {
+                    LookupResult full_res = try_lookup({st.intern(full)});
+                    bool got_concrete = false;
+                    if (full_res.found_any() && !full_res.is_ambiguous) {
+                        for (const Declaration* d : full_res.candidates) {
+                            if (d && d->kind == DeclKind::Type && !d->is_template) {
+                                got_concrete = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (got_concrete) res = std::move(full_res);
                 }
             }
             if (!res.found_any() || res.is_ambiguous) return nullptr;

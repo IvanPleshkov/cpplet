@@ -60,6 +60,7 @@ RulePtr make_array_pointer_param_rule();
 RulePtr make_func_type_template_arg_rule();
 RulePtr make_multi_decl_rule();
 RulePtr make_new_expr_rule();
+RulePtr make_global_new_prefix_rule();
 RulePtr make_delete_expr_rule();
 RulePtr make_comma_expr_rule();
 RulePtr make_static_assert_decl_rule();

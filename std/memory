@@ -399,16 +399,20 @@ constexpr T* uninitialized_construct_using_allocator(T* p, const Alloc& alloc, A
 template<class T> constexpr void destroy_at(T* p) { p->~T(); }
 // https://en.cppreference.com/w/cpp/memory/construct_at
 //
-// Standard impl is `::new (p) T(args...)` (placement-new). cpplet's
-// tree-interp allocator returns slots already valid as T, so we
-// assign the canonical perfect-forwarded T into the slot.
+// Standard impl: placement-new `::new (p) T(args...)`. Post-CB-128
+// this works for any non-empty pack. The zero-arg form
+// (`::new (p) T()` / `T{}`) trips a "no matching ctor" / "unsupported
+// expression kind" — filed as CB-136 — so we route through a local
+// default-construct when the pack is empty. The branch is folded at
+// substitution time by `sizeof...(Args)`.
 template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args) {
-    // Route the constructed T through a local before the
-    // store-through-pointer. The inline form `*p = T(pack...)`
-    // mis-handles in-line T() for class T (CB-92 residual).
-    T tmp = T(static_cast<Args&&>(args)...);
-    *p = tmp;
-    return p;
+    if constexpr (sizeof...(Args) == 0) {
+        T tmp = T();
+        *p = tmp;
+        return p;
+    } else {
+        return ::new ((void*)p) T(static_cast<Args&&>(args)...);
+    }
 }
 // https://en.cppreference.com/w/cpp/memory/destroy
 template<class InputIt> constexpr void destroy(InputIt first, InputIt last) {

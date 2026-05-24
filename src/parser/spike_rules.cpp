@@ -204,7 +204,9 @@ std::vector<RulePtr> all_rules() {
     // per the standard.
     rules.push_back(make_co_await_rule());
     // `new Type[…]` / `delete expr` — both at unary precedence. Run
-    // alongside the unary cluster.
+    // alongside the unary cluster. `::new` folds the leading
+    // `::` away first so the main rule sees a bare `new` keyword.
+    rules.push_back(make_global_new_prefix_rule());
     rules.push_back(make_new_expr_rule());
     rules.push_back(make_delete_expr_rule());
     // `sizeof` is registered at higher priority above (ahead of

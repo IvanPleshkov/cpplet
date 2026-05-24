@@ -243,6 +243,35 @@ public:
     }
 };
 
+// `::new` global-scope prefix — collapse `::` + `new` into a bare
+// `new` TokenKw so the normal `NewExprRule` handles the rest
+// without needing to widen its first-kind set. Same idea as how
+// `::name` prefixes go through qualified-name folding for ordinary
+// names. Per the standard `::new` and `new` are semantically
+// identical (both bypass class-member operator new and call ::new
+// directly); the qualifier only changes lookup, which cpplet
+// doesn't model at this layer. CB-128.
+class GlobalNewPrefixRule : public Rule {
+public:
+    std::string_view name() const override { return "global-new-prefix"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override {
+        return pid == PunctuatorId::ScopeResolution;
+    }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    std::size_t lookforward() const override { return 2; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* dc = peek(p, i);
+        if (!dc || dc->kind != NodeKind::TokenPunct
+            || dc->punct_id != PunctuatorId::ScopeResolution) return {};
+        const Node* nw = peek(p, i, 1);
+        if (!is_kw(nw, KeywordId::New)) return {};
+        auto rep = fresh(NodeKind::TokenKw, *dc, *nw);
+        rep->keyword_id = KeywordId::New;
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+    }
+};
+
 // `delete expr` / `delete[] expr`. Sets `is_pack` (re-used as an
 // array-form marker) when the bracketed form is used.
 class DeleteExprRule : public Rule {
@@ -280,4 +309,5 @@ public:
 }  // namespace
 
 RulePtr make_new_expr_rule() { return std::make_unique<NewExprRule>(); }
+RulePtr make_global_new_prefix_rule() { return std::make_unique<GlobalNewPrefixRule>(); }
 RulePtr make_delete_expr_rule() { return std::make_unique<DeleteExprRule>(); }

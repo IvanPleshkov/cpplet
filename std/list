@@ -245,7 +245,12 @@ public:
     void push_back(const T& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        nn->val = v;
+        // Named-ref dispatch: `nn->val = v` silently no-ops when T
+        // is a class template (CB-125). Placement-new into `&nn->val`
+        // also blocked for class-template T (CB-137 — copy ctor of
+        // template specialisation not visible).
+        T& slot = nn->val;
+        slot = v;
         _insert_before(_sentinel, nn);
     }
     void push_back(T&& v) {
