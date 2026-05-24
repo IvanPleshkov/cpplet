@@ -284,19 +284,26 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             return nullptr;
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
-            // `Cls<args>::member` — QualifiedName whose first
-            // component is a TemplateId. Resolve the head via
-            // canonical-name lookup against the instance
-            // registry, then look up `member` in the instance's
-            // class scope. Member is typically a using-alias
-            // whose target lower_type recursively resolves.
+            // `Cls<args>::member` — QualifiedName whose second-
+            // to-last component is a TemplateId followed by a
+            // NameRef leaf. Resolve the head via canonical-name
+            // lookup against the instance registry, then look up
+            // `member` in the instance's class scope. Member is
+            // typically a using-alias whose target lower_type
+            // recursively resolves. The TemplateId can be at the
+            // front (`Cls<args>::leaf`) or after namespace
+            // qualifiers (`std::iterator_traits<int*>::value_type`);
+            // the resolution of the TemplateId itself is by
+            // canonical name and ignores the namespace prefix.
             if (t.kind == NodeKind::QualifiedName
                 && t.children.size() >= 2
-                && t.children[0]
-                && t.children[0]->kind == NodeKind::TemplateId
+                && t.children[t.children.size() - 2]
+                && t.children[t.children.size() - 2]->kind == NodeKind::TemplateId
                 && t.children.back()
                 && t.children.back()->kind == NodeKind::NameRef) {
-                TypePtr inner_t = lower_type(*t.children[0]);
+                const Node& head_tid =
+                    *t.children[t.children.size() - 2];
+                TypePtr inner_t = lower_type(head_tid);
                 if (inner_t
                     && inner_t->kind == TypeKind::Struct
                     && inner_t->class_def
@@ -328,20 +335,157 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         }
                     }
                 }
-                // Primary-template fallback: the class instance
-                // wasn't materialised in `module_->classes`, so
-                // there's no inst_scope to look the member up in.
-                // Reach into the primary class template, find the
-                // member-alias by leaf name, and substitute its
-                // target with the TemplateId's args bound to the
-                // primary's params. Required when the member-alias
-                // is consumed only as a "trait" through a nested
-                // `using` chain (`using R = typename
-                // CTBase<M, N>::type;`) — nothing else asks for
-                // CTBase<int, int> directly, so it never enters the
-                // class registry. CB-29.
+                // Primary-template / partial-spec fallback. Two
+                // shapes land here when the inst_scope lookup above
+                // missed:
+                //   (a) `inner_t` is null — no class instance in
+                //       `module_->classes`. CB-29's `CTBase<M, N>::
+                //       type` trait shape.
+                //   (b) `inner_t` is non-null but the leaf isn't in
+                //       the instance's class scope — the instance
+                //       was materialised from the primary's body
+                //       (which lacks the member-alias the partial
+                //       spec defines). Common when the primary is
+                //       empty (`iterator_traits {}`) and a partial
+                //       spec carries the actual `using value_type =
+                //       …;` declaration. CB-97.
+                // The fallback runs `select_specialization` over
+                // the primary's partial specs (registered by
+                // scope_builder once the defaulted-param arity gate
+                // accepts the spec) and walks the matched spec's
+                // body for the leaf. When no partial matches it
+                // falls through to the legacy primary-body walk so
+                // CB-29's trait-via-primary shape stays working.
+                {
+                    const Node& tid = head_tid;
+                    // The TemplateId head's first child can be a
+                    // bare NameRef (`CTBase<int, int>`) or a
+                    // QualifiedName with namespace prefix
+                    // (`std::iterator_traits<int*>`). Both carry
+                    // `resolved_decl` pinned to the primary.
+                    const Node* head_name = nullptr;
+                    if (tid.children.size() >= 2 && tid.children[0]) {
+                        if (tid.children[0]->kind == NodeKind::NameRef
+                            && tid.children[0]->resolved_decl) {
+                            head_name = tid.children[0].get();
+                        } else if (tid.children[0]->kind
+                                        == NodeKind::QualifiedName
+                                    && !tid.children[0]->children.empty()
+                                    && tid.children[0]->resolved_decl) {
+                            head_name = tid.children[0].get();
+                        }
+                    }
+                    if (head_name) {
+                        const Declaration* primary =
+                            head_name->resolved_decl;
+                        // If `resolved_decl` already points at a
+                        // partial spec (the resolver can pin
+                        // either), climb to the primary.
+                        if (primary && primary->specialization_of) {
+                            primary = primary->specialization_of;
+                        }
+                        // Partial-spec picker: when the primary
+                        // owns user-written partial specs (the
+                        // SymbolTable populates this map once the
+                        // scope_builder arity gate accepts the
+                        // spec — CB-97), pick the most-specialised
+                        // matching spec, walk its body for the
+                        // member-alias leaf, and substitute its
+                        // target with the picker's bindings.
+                        if (primary
+                            && !st_.specializations_of(primary).empty()
+                            && tid.children.size() >= 2
+                            && tid.children[1]
+                            && tid.children[1]->kind
+                                    == NodeKind::TemplateArgList) {
+                            std::vector<const Node*> requested_args;
+                            for (const auto& c : tid.children[1]->children) {
+                                requested_args.push_back(c.get());
+                            }
+                            SpecMatch sm = select_specialization(
+                                st_, *primary, requested_args);
+                            // Partial specs with fewer args than
+                            // the request can still match when the
+                            // trailing primary params have defaults
+                            // (the spec implicitly inherits them).
+                            // `select_specialization` requires
+                            // literal arity match, so retry with
+                            // truncated requested_args. CB-97:
+                            // `iterator_traits<int*>::value_type`
+                            // canonicalises to args `<int*, void>`
+                            // by the time it reaches us, but the
+                            // pointer partial spec `<T*>` has 1
+                            // spec arg.
+                            if (!sm.spec && requested_args.size() > 1) {
+                                std::size_t min_arity = SIZE_MAX;
+                                for (Declaration* sp
+                                        : st_.specializations_of(primary)) {
+                                    if (!sp || !sp->specialization_args) continue;
+                                    const std::size_t sz =
+                                        sp->specialization_args->children.size();
+                                    if (sz > 0 && sz < min_arity) {
+                                        min_arity = sz;
+                                    }
+                                }
+                                if (min_arity != SIZE_MAX
+                                    && min_arity < requested_args.size()) {
+                                    std::vector<const Node*> trunc(
+                                        requested_args.begin(),
+                                        requested_args.begin() + min_arity);
+                                    sm = select_specialization(
+                                        st_, *primary, trunc);
+                                }
+                            }
+                            if (sm.spec && sm.spec->ast_node
+                                && sm.spec->ast_node->kind
+                                        == NodeKind::ClassDecl) {
+                                const std::string_view leaf =
+                                    t.children.back()->text;
+                                const Node* sbody = nullptr;
+                                for (const auto& c
+                                        : sm.spec->ast_node->children) {
+                                    if (c && c->kind == NodeKind::ClassBody) {
+                                        sbody = c.get();
+                                        break;
+                                    }
+                                }
+                                if (sbody) {
+                                    for (const auto& m : sbody->children) {
+                                        if (!m) continue;
+                                        const Node* target = nullptr;
+                                        if (m->kind == NodeKind::UsingAliasDecl
+                                            && m->children.size() >= 2
+                                            && m->children[0]
+                                            && m->children[0]->kind
+                                                    == NodeKind::NameRef
+                                            && m->children[0]->text == leaf) {
+                                            target = m->children[1].get();
+                                        } else if (m->kind == NodeKind::TypedefDecl
+                                                   && m->children.size() >= 2
+                                                   && m->children[1]
+                                                   && m->children[1]->kind
+                                                            == NodeKind::NameRef
+                                                   && m->children[1]->text == leaf) {
+                                            target = m->children[0].get();
+                                        }
+                                        if (!target) continue;
+                                        SubstitutionResult sr =
+                                            substitute(*target,
+                                                        sm.spec_mapping);
+                                        if (sr.ok && sr.tree) {
+                                            if (TypePtr peeled = lower_type(*sr.tree)) {
+                                                return peeled;
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!inner_t) {
-                    const Node& tid = *t.children[0];
+                    const Node& tid = head_tid;
                     if (tid.children.size() >= 2
                         && tid.children[0]
                         && tid.children[0]->kind == NodeKind::NameRef) {

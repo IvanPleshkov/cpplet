@@ -1294,6 +1294,31 @@ void Lowerer::lower_member_initializers() {
                 && ast->children.size() >= 2) {
                 ir = lower_class_construct(*ast, field_cls, field_t);
             }
+            // CB-122: array-typed field with multi-element InitList
+            // default — `struct S { int arr[3] = {10, 20, 30}; };`.
+            // Build an `IrKind::Construct` whose `class_ref` is null
+            // and `type` is the array type; the interpreter's
+            // Construct case materialises the ValueList directly
+            // (mirrors the namespace-scope `constexpr int arr[3] =
+            // {1, 2, 3};` shape). Without this the field's
+            // default-init lowering falls through to
+            // `lower_expr(InitList)` which trips the multi-element
+            // brace-init placeholder.
+            if (!ir
+                && field_t
+                && field_t->kind == TypeKind::Array
+                && ast->kind == NodeKind::InitList) {
+                auto arr = make_node(IrKind::Construct, *ast);
+                arr->type = field_t;
+                arr->class_ref = nullptr;
+                for (const auto& elem : ast->children) {
+                    if (!elem) continue;
+                    auto elem_ir = to_rvalue(lower_expr(*elem));
+                    if (!elem_ir) { arr.reset(); break; }
+                    arr->children.push_back(std::move(elem_ir));
+                }
+                if (arr) ir = std::move(arr);
+            }
             if (!ir) {
                 ir = to_rvalue(lower_expr(*ast));
             }

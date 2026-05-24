@@ -1222,15 +1222,56 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     if (cand_params.kind != NodeKind::TemplateParamList) continue;
                     // Variadic primary: accept any spec arg count
                     // (matching is handled by select_specialization at
-                    // instantiation time). Non-variadic primaries must
-                    // match the spec's arg count exactly.
+                    // instantiation time). Non-variadic primaries
+                    // accept spec_arg_count in [required, total] —
+                    // i.e. the spec may omit trailing primary params
+                    // that carry defaults. Without the lower-bound
+                    // tolerance the `iterator_traits<T*>` partial
+                    // (1 spec arg) couldn't match the
+                    // `template<class Iter, class = void>` primary
+                    // (2 params, second defaulted), and the spec
+                    // got registered with `primary=null`. CB-97.
                     bool primary_is_variadic = false;
                     for (const auto& p : cand_params.children) {
                         if (p->is_pack) { primary_is_variadic = true; break; }
                     }
-                    if (!primary_is_variadic
-                        && cand_params.children.size() != spec_arg_count) {
-                        continue;
+                    if (!primary_is_variadic) {
+                        auto param_has_default =
+                            [](const Node& p) -> bool {
+                            if (p.kind == NodeKind::TemplateTypeParam) {
+                                if (p.children.empty()) return false;
+                                // Unnamed default form
+                                // `template<class = void>` — the
+                                // sole child is the default-type
+                                // itself, no NameRef name slot.
+                                if (p.children[0]->kind
+                                        != NodeKind::NameRef) {
+                                    return true;
+                                }
+                                // Named-with-default form
+                                // `template<class T = int>` — name
+                                // is children[0], default is
+                                // children[1].
+                                return p.children.size() >= 2;
+                            }
+                            if (p.kind == NodeKind::TemplateNonTypeParam) {
+                                // Children = (Type, NameRef name,
+                                // default_expr?).
+                                if (p.children.size() < 2) return false;
+                                return p.children.size() >= 3;
+                            }
+                            return false;
+                        };
+                        std::size_t required = 0;
+                        for (const auto& p : cand_params.children) {
+                            if (!p) continue;
+                            if (!param_has_default(*p)) ++required;
+                        }
+                        const std::size_t total = cand_params.children.size();
+                        if (spec_arg_count < required
+                            || spec_arg_count > total) {
+                            continue;
+                        }
                     }
                     primary = cand;
                     break;

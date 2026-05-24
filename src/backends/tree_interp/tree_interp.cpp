@@ -1464,6 +1464,18 @@ Value Interpreter::rvalue(const IrNode& n) {
                 if (is_own) {
                     if (own_pos < n.children.size() && n.children[own_pos]) {
                         fields.push_back(rvalue(*n.children[own_pos]));
+                    } else if (i < cls->field_init_ir.size()
+                                && cls->field_init_ir[i]) {
+                        // CB-122: aggregate-init via `T()` with
+                        // missing trailing args still applies each
+                        // field's default member initializer
+                        // (`struct S { int v = 7; }; S s = S();` →
+                        // `s.v == 7`). The plain `default_value`
+                        // path zero-fills; mirror
+                        // `default_value(class)`'s field-init
+                        // evaluation instead.
+                        fields.push_back(eval_field_init(
+                            this, *cls->field_init_ir[i]));
                     } else {
                         fields.push_back(default_value(cls->fields[i].type, this));
                     }

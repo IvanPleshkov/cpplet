@@ -19,6 +19,7 @@
 #include "semantics/lookup.h"
 #include "semantics/resolver.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
