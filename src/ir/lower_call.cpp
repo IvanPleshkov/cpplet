@@ -76,10 +76,26 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 && place_init->children.size() == 1) {
                 args_holder = place_init->children[0].get();
             }
+            // CB-136: `T()` / `T{}` lowers the init as an empty
+            // ParenGroup / Block / ArgList. Spot the empty-init
+            // shapes so we route to the no-ctor default-init path
+            // below (`pick_constructor` would otherwise reject a
+            // 0-arg call against a class without an explicit
+            // default ctor — implicit defaults aren't materialised
+            // as Function decls).
+            const bool empty_init = args_holder
+                && (args_holder->kind == NodeKind::ParenGroup
+                     || args_holder->kind == NodeKind::Block
+                     || args_holder->kind == NodeKind::InitList
+                     || (args_holder->kind == NodeKind::ArgList
+                          && args_holder->children.empty())
+                     || (args_holder->kind == NodeKind::ParenExpr
+                          && args_holder->children.empty()));
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
             bool ok = true;
-            if (args_holder && args_holder->kind == NodeKind::ArgList) {
+            if (!empty_init && args_holder
+                && args_holder->kind == NodeKind::ArgList) {
                 for (const auto& c : args_holder->children) {
                     if (!c) continue;
                     IrNodePtr ir = lower_expr(*c);
@@ -87,7 +103,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     arg_types.push_back(ir->type);
                     arg_irs.push_back(std::move(ir));
                 }
-            } else if (args_holder) {
+            } else if (!empty_init && args_holder) {
                 IrNodePtr ir = lower_expr(*args_holder);
                 if (!ir) ok = false;
                 else {
@@ -97,6 +113,64 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             Function* ctor = ok
                 ? pick_constructor(cls, arg_types) : nullptr;
+            // CB-136 / CB-137 implicit-default + implicit-copy
+            // fallback: `struct X { int v; };` has no user-declared
+            // ctors, so `pick_constructor` returns null for both
+            // `::new (p) X()` (0-arg default) and `::new (p) X(other)`
+            // (single-arg copy). Same for class-template instances
+            // like `Wrap<int>` whose synthesised ctors aren't
+            // materialised as Function decls. Handle these:
+            // - 0-arg → emit `New(int_value=4, callee=nullptr,
+            //   children=[place])` so eval_new just reinits the
+            //   slot to a default struct Value, no ctor call.
+            // - 1-arg of the same struct type → emit
+            //   `ExprBlock(Assign(*place, arg), place_ptr)`; the
+            //   Assign replaces the slot payload wholesale with the
+            //   arg's struct ValueList (implicit copy semantics).
+            if (ok && !ctor && empty_init) {
+                auto out = make_node(IrKind::New, n);
+                out->type = ptr_t;
+                out->class_ref = cls;
+                out->callee = nullptr;
+                out->int_value = 4;  // placement-class marker
+                out->children.push_back(std::move(place_ir));
+                return out;
+            }
+            if (ok && !ctor && arg_irs.size() == 1) {
+                TypePtr arg_t = arg_types[0];
+                if (arg_t && arg_t->kind == TypeKind::Reference) {
+                    arg_t = arg_t->pointee;
+                }
+                if (arg_t && arg_t->kind == TypeKind::Struct
+                    && arg_t->class_def == cls) {
+                    auto init_rv = to_rvalue(std::move(arg_irs[0]));
+                    auto deref = make_node(IrKind::UnaryOp, n);
+                    deref->un_op = UnOp::Deref;
+                    deref->type = pointee;
+                    deref->children.push_back(std::move(place_ir));
+                    auto assign = make_node(IrKind::Assign, n);
+                    assign->type = pointee;
+                    assign->children.push_back(std::move(deref));
+                    assign->children.push_back(std::move(init_rv));
+                    IrNodePtr place_ret =
+                        to_rvalue(lower_expr(place_n));
+                    if (place_ret && place_ret->type
+                        && place_ret->type->kind == TypeKind::Pointer
+                        && place_ret->type != ptr_t) {
+                        auto cv = make_node(IrKind::Convert, place_n);
+                        cv->type = ptr_t;
+                        cv->children.push_back(std::move(place_ret));
+                        place_ret = std::move(cv);
+                    }
+                    auto wrap = make_node(IrKind::ExprStmt, n);
+                    wrap->children.push_back(std::move(assign));
+                    auto eb = make_node(IrKind::ExprBlock, n);
+                    eb->type = ptr_t;
+                    eb->children.push_back(std::move(wrap));
+                    eb->children.push_back(std::move(place_ret));
+                    return eb;
+                }
+            }
             if (ok && ctor) {
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
@@ -143,6 +217,68 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // return the cast pointer — leaves the storage
         // indeterminate, matching `::new (p) int` semantics.
         if (place_init) {
+            // CB-136: zero-arg `int()` / `int{}` lowers as an
+            // empty ParenGroup / Block / ArgList. The C++ value-
+            // init rule zero-inits the slot for scalars and
+            // pointers, so synthesise an `Assign(*place, 0)` and
+            // return the placement pointer. Builds the same
+            // shape as the non-empty scalar branch below — just
+            // with a synthesised zero rvalue instead of a
+            // lowered init expression.
+            const bool empty_init =
+                (place_init->kind == NodeKind::ParenGroup)
+                || (place_init->kind == NodeKind::Block)
+                || (place_init->kind == NodeKind::InitList
+                     && place_init->children.empty())
+                || (place_init->kind == NodeKind::ArgList
+                     && place_init->children.empty())
+                || (place_init->kind == NodeKind::ParenExpr
+                     && place_init->children.empty());
+            if (empty_init) {
+                IrNodePtr zero;
+                if (pointee->kind == TypeKind::Int) {
+                    zero = make_node(IrKind::IntConst, n);
+                    zero->int_value = 0;
+                    zero->type = pointee;
+                } else if (pointee->kind == TypeKind::Bool) {
+                    zero = make_node(IrKind::BoolConst, n);
+                    zero->bool_value = false;
+                    zero->type = pointee;
+                } else if (pointee->kind == TypeKind::Float) {
+                    zero = make_node(IrKind::FloatConst, n);
+                    zero->float_value = 0.0;
+                    zero->type = pointee;
+                } else if (pointee->kind == TypeKind::Pointer) {
+                    zero = make_node(IrKind::IntConst, n);
+                    zero->int_value = 0;
+                    zero->type = pointee;
+                }
+                if (!zero) return place_ir;
+                auto deref = make_node(IrKind::UnaryOp, n);
+                deref->un_op = UnOp::Deref;
+                deref->type = pointee;
+                deref->children.push_back(std::move(place_ir));
+                auto assign = make_node(IrKind::Assign, n);
+                assign->type = pointee;
+                assign->children.push_back(std::move(deref));
+                assign->children.push_back(std::move(zero));
+                IrNodePtr place_ret = to_rvalue(lower_expr(place_n));
+                if (place_ret && place_ret->type
+                    && place_ret->type->kind == TypeKind::Pointer
+                    && place_ret->type != ptr_t) {
+                    auto cv = make_node(IrKind::Convert, place_n);
+                    cv->type = ptr_t;
+                    cv->children.push_back(std::move(place_ret));
+                    place_ret = std::move(cv);
+                }
+                auto wrap = make_node(IrKind::ExprStmt, n);
+                wrap->children.push_back(std::move(assign));
+                auto eb = make_node(IrKind::ExprBlock, n);
+                eb->type = ptr_t;
+                eb->children.push_back(std::move(wrap));
+                eb->children.push_back(std::move(place_ret));
+                return eb;
+            }
             const Node* init_expr = place_init;
             if (place_init->kind == NodeKind::ParenExpr
                 && !place_init->children.empty()

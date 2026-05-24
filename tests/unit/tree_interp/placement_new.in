@@ -1,31 +1,50 @@
-// Placement-new in both forms: `::new (place) T(args)` and the
-// unqualified `new (place) T(args)`. CB-128.
+// Placement-new across the supported shapes. Covers:
+//   CB-128 — `::new (place) T(args)` and `new (place) T(args)`
+//   CB-136 — zero-arg `T()` / `T{}` (value-init for scalars,
+//            default-init for class types with no user ctor)
+//   CB-137 — class-template TemplateId at the new-type position
+//            (`Wrap<int>(w)` etc.) and the picker fallback when
+//            no synthesised ctor is materialised
 //
-// Scalar case: parser flags the NewExpr with the placement marker;
-// the lowerer emits `ExprBlock(Assign(*place, init), place_ptr)` so
-// reading through the returned pointer sees the stored value.
+// Implementation notes:
+//   Parser flags the NewExpr with `is_pack=true, int_value=4` and
+//   prepends the placement-pointer expression as the first child.
+//   `GlobalNewPrefixRule` folds the optional `::` before
+//   `NewExprRule` runs so `NewExprRule` keeps its narrow TokenKw-
+//   only first-kind dispatch (avoids the kw_mask narrowing trap
+//   that broke `_sentinel = new Node;` when first-kind was
+//   widened).
 //
-// Class case: lowered to `New(int_value=4, callee=ctor,
-// children=[place_ptr, args...])`. eval_new reinits the pointed-to
-// slot to a default struct Value (the user's storage cell was a
-// byte from the char buffer) and runs the user-declared ctor with
-// `this` aimed at that slot, so member-init `v(x)` finds the field.
-//
-// The `::` prefix is folded away by `GlobalNewPrefixRule` before
-// `NewExprRule` sees the keyword — `::new` and `new` are
-// semantically identical (the qualifier only changes lookup,
-// which cpplet's allocator path doesn't model), so reusing the
-// same downstream lowering is correct.
-//
-// The buffers below are intentionally over-aligned `char[N]` so the
-// surface mimics the canonical placement-new idiom even though the
-// tree-interp's tagged-value model ignores alignment.
+//   Lowerer (`src/ir/lower_call.cpp::lower_new_expr`):
+//     - Scalar with init: `ExprBlock(Assign(*place, init), place_ptr)`.
+//     - Scalar empty-init: `ExprBlock(Assign(*place, 0), place_ptr)`
+//       (value-init zero per the standard).
+//     - Class with matching ctor: `New(int_value=4, callee=ctor,
+//       children=[place_ptr, args...])` so eval_new reinits the
+//       slot's payload to a default struct Value and then runs
+//       the ctor body with `this` aimed at that slot.
+//     - Class no matching ctor (implicit default / implicit copy):
+//       `New(int_value=4, callee=nullptr, [place])` for 0-arg
+//       default-init, or `ExprBlock(Assign(*place, arg), place_ptr)`
+//       for the same-class single-arg copy shape. The tagged-value
+//       Assign replaces the cell's payload wholesale, morphing a
+//       `char` cell into a struct ValueList.
 
 struct Cell {
     int v;
     int w;
     Cell(int a, int b) : v(a), w(b) {}
 };
+
+// No user-declared ctors — exercises the implicit-default /
+// implicit-copy fallback.
+struct Plain {
+    int v;
+    int w;
+};
+
+template<class T>
+struct Wrap { T v; };
 
 int scalar() {
     char buf[8];
@@ -34,6 +53,13 @@ int scalar() {
 
     int* q = new (buf) int(7);  // unqualified form
     if (*q != 7) return 2;
+
+    // CB-136: zero-arg `T()` / `T{}` value-inits the slot.
+    int* z = new (buf) int();
+    if (*z != 0) return 3;
+    int* z2 = new (buf) int{};
+    if (*z2 != 0) return 4;
+
     return 0;
 }
 
@@ -50,8 +76,53 @@ int klass() {
     return 0;
 }
 
+int klass_no_ctor() {
+    char buf[16];
+    // CB-136: 0-arg, no user-declared ctor → default-init the
+    // slot (synthesised by eval_new from the struct type).
+    Plain* p = ::new ((void*)buf) Plain();
+    if (p->v != 0) return 30;
+    if (p->w != 0) return 31;
+
+    // CB-137: 1-arg copy with no user-declared ctor → implicit
+    // copy via Assign of the source struct into the slot.
+    Plain src;
+    src.v = 17;
+    src.w = 23;
+    char buf2[16];
+    Plain* q = ::new ((void*)buf2) Plain(src);
+    if (q->v != 17) return 32;
+    if (q->w != 23) return 33;
+    return 0;
+}
+
+int class_template() {
+    // CB-137: TemplateId as the new-type. The parser accepts a
+    // TemplateId callee head in the CB-68-style `CallExpr` shape;
+    // the lowerer falls into the implicit-copy branch because
+    // `Wrap<int>` has no materialised ctor.
+    Wrap<int> w;
+    w.v = 99;
+
+    char buf[16];
+    Wrap<int>* p = ::new ((void*)buf) Wrap<int>(w);
+    if (p->v != 99) return 40;
+
+    char buf2[16];
+    Wrap<int>* q = new (buf2) Wrap<int>(w);
+    if (q->v != 99) return 41;
+
+    // Alias-form variant.
+    using W = Wrap<int>;
+    char buf3[16];
+    W* r = ::new ((void*)buf3) W(w);
+    if (r->v != 99) return 42;
+    return 0;
+}
+
 int main() {
-    int r = scalar();
-    if (r != 0) return r;
-    return klass();
+    int s = scalar();    if (s != 0) return s;
+    int k = klass();     if (k != 0) return k;
+    int n = klass_no_ctor(); if (n != 0) return n;
+    return class_template();
 }

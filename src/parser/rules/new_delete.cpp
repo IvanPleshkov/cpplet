@@ -153,9 +153,17 @@ public:
             return nullptr;
         };
         if (const Node* call_n = call_for_new(ty)) {
-            if (call_n->children.size() == 2
+            // Accept either a NameRef head (`new T(args)` with T a
+            // bare name / dependent template param — CB-68 original
+            // shape) or a TemplateId head (`new Wrap<int>(w)` with a
+            // class-template specialisation — CB-137).
+            const bool head_is_type =
+                call_n->children.size() == 2
                 && call_n->children[0]
-                && call_n->children[0]->kind == NodeKind::NameRef
+                && (call_n->children[0]->kind == NodeKind::NameRef
+                     || call_n->children[0]->kind == NodeKind::TemplateId
+                     || call_n->children[0]->kind == NodeKind::QualifiedName);
+            if (head_is_type
                 && call_n->children[1]
                 && call_n->children[1]->kind == NodeKind::ArgList) {
                 auto& slot = p.children[index_alive_offset(p, i, base_offset)];

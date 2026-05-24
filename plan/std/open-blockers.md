@@ -38,7 +38,7 @@ opened in this file should pick up where the archive left off
 | [CB-125](#cb-125--pointer-indirect-class-template-member-assign-doesnt-dispatch-operator) | **Fixed 2026-05-24.** Two `infer_type` MemberAccess-case fixes: (1) peel NameRef→UsingAlias-bound-TemplateId so `list<T>`'s `using Node = __list_node<T>;` lookup lands on the right class; (2) full-path canonical retry so the spell lambda's leaf-only QualifiedName truncation doesn't miss `Node<std::tracked<int>>`-shaped instances. Std-side named-ref workarounds can be unwound on follow-up | high |
 | [CB-126](#cb-126--copy-init-body-skipped-for-class-template-ctor) | `C<T> q = expr;` (copy-init) skips the user-defined copy/move ctor body for class templates; direct-init `C<T> q(expr)` runs it. Same for `auto p = make_X(...)`. Distinct from CB-116 (default-ctor body) and CB-122 (init-list values). Affects `shared_ptr`/`weak_ptr` user-side; std side worked around via direct field-assign | high |
 | [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | `(bool)x` / `bool b = x` skips `operator bool` for class templates (always yields false). `if (x)` / `if (!x)` route correctly (CB-113 closed). Workaround: `!(!x)` or explicit `.get() != nullptr` | low |
-| [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Fixed 2026-05-24** for the basic form. Both `::new (place) T(args)` and `new (place) T(args)` work for **non-template** scalar + class T. Two sub-cases still open: [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) (zero-arg `T()` / `T{}` form), [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) (class-template TemplateId as new-type — gates the std refactor for `list<shared_ptr>`/`make_shared`/`variant`/etc.) | high |
+| [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Fixed 2026-05-24.** Both `::new (place) T(args)` and `new (place) T(args)` work for scalar + class + class-template T, with and without ctors, with and without args. Closes the parser/lowerer side; std-side refactor (vector double-destroy hack, shared_ptr 2-alloc, variant/optional/any storage, `uninitialized_*`) now unblocked. Sub-cases [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) and [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) also fixed | high |
 | [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | `Holder<int(*)(int)>` (function-pointer template type arg) fails "unsupported statement kind" inside the template body. Workaround: wrap in a struct/lambda. Blocks `unique_ptr<T, void(*)(T*)>` (canonical C-API resource deleter pattern) | medium |
 | [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | Member ops on a partial specialization (`unique_ptr<T[], Deleter>`) — subscript, `.get()` etc. — fail "subscript: base has no type" / "member-call on non-class type." Primary template's members work; partial spec's don't dispatch. Blocks `unique_ptr<T[]>` array form | medium |
 | [CB-131](#cb-131--namespace-scope-function-template-with-enum-class-first-arg--explicit-template-arg-doesnt-resolve) | `ns::f<int>(byte_val)` / `f<int>(byte_val)` (ADL) where `f` is a namespace-scope function template with an enum-class-typed first parameter doesn't resolve — "call target unresolved." Same template at global scope works. Blocks `std::to_integer<I>(b)` | medium |
@@ -46,8 +46,8 @@ opened in this file should pick up where the archive left off
 | [CB-133](#cb-133--chained-static_cast--bitop--comparison-in-if-condition) | `if ((static_cast<int>(f) & 0xFF) != 0xF0)` reports "unsupported statement kind." Extract the chain into named locals one step at a time and it works. Hits `<cstddef>::byte` masking and similar wrappable-cast patterns | low |
 | [CB-134](#cb-134--from_chars-with-trailing-enum-class-arg-doesnt-dispatch) | `from_chars(const char*, const char*, double&, chars_format)` — the 4-arg float-parse shape with trailing enum-class arg doesn't dispatch ("call target unresolved"), regardless of whether the chars_format is a default or explicit arg. The 3-arg form (no chars_format) works. Same shape applies to `to_chars(..., chars_format)` for floats. Blocks the canonical fmt-aware float parse | medium |
 | [CB-135](#cb-135--member-access-via-this--unqualified-on-class-template-in-nested-template-operator) | `this->first_` / unqualified `first_` inside a nested template `operator()` body on a class template ("member-access on non-class type" / "ambiguous or unresolved name"). Works at the outer class scope but breaks once the operator is itself a member template. Forces searcher / iterator-adapter free `search()` to peek at pattern bounds through plain accessor methods instead of running the loop inside `operator()` | medium |
-| [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) | `::new (p) T()` / `::new (p) T{}` (zero-arg placement-new) reports "no matching ctor" for class T or "unsupported expression kind" for builtin T. The non-empty-pack form works. Forces `construct_at` to branch on `sizeof...(Args) == 0` and route through a local default-construct. Blocks every container/allocator path that wants to placement-new-default a slot | medium |
-| [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) | `::new ((void*)p) Wrap<int>(w)` fails "unsupported statement kind". With a `using W = Wrap<int>;` alias the same call reports "placement-new: no matching ctor" — picker can't see the (compiler-generated) copy ctor of the template specialisation. Same failure inside a template body where `T` is bound to a class template at the call site. Blocks the entire CB-128 refactor for `list<shared_ptr<...>>` / `vector<string>` / `variant<T0,T1>` / `make_shared<T>` / every container internal where `T` is a class template | high |
+| [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) | **Fixed 2026-05-24.** Empty `T()` / `T{}` shapes (ParenGroup / Block / empty ArgList / empty ParenExpr) detected in the placement lowerer and routed to value-init: scalars get `Assign(*place, 0)`, classes with no materialised ctor get `New(int_value=4, callee=nullptr)` to default-construct the slot. Golden coverage in `placement_new.in` | medium |
+| [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) | **Fixed 2026-05-24.** Parser CB-68 branch accepts a TemplateId / QualifiedName head on the folded `CallExpr(Wrap<int>, ArgList(w))` shape. Lowerer falls back to an implicit-copy `ExprBlock(Assign(*place, arg), place_ptr)` when `pick_constructor` returns null but the single arg's type matches the destination class — the tagged-value Assign replaces the cell's payload wholesale. Same path covers the `using W = Wrap<int>;` alias variant | high |
 
 ---
 
@@ -1094,7 +1094,39 @@ a non-template member fn that the operator-template forwards to
 
 ## CB-136 — Placement-new zero-arg form doesn't default-init
 
-**Severity: MEDIUM.** Post-CB-128, `::new (p) T(arg1, arg2, ...)`
+**FIXED 2026-05-24.** Empty-init shapes (`T()`, `T{}`, `T(no args)`)
+now lower correctly for both scalars and class types.
+
+Implementation (`src/ir/lower_call.cpp::lower_new_expr`, placement
+branch):
+- The init slot for `T()` / `T{}` arrives as an empty
+  `ParenGroup` / `Block` / `ArgList` / `ParenExpr`. The lowerer
+  detects all four shapes via an `empty_init` flag and routes
+  them to a value-init path instead of trying to lower an init
+  expression.
+- Scalar / pointer pointee: emit
+  `ExprBlock(Assign(*place, 0), place_ptr)` — synthesised zero
+  rvalue typed to the pointee (`IntConst 0` for ints / pointers,
+  `BoolConst false`, `FloatConst 0.0`). Matches the standard's
+  value-init = zero-init for scalars.
+- Class pointee with no matching ctor (the implicit-default case
+  — `struct X { int v; };` carries no Function decl for the
+  synthesised default ctor): emit
+  `New(int_value=4, callee=nullptr, [place])`. eval_new sees the
+  null callee and just reinits the slot to a default struct
+  Value, no body call.
+
+Std-side workaround in `construct_at`'s zero-arg branch can be
+unwound on a follow-up; the direct `::new (p) T()` form now works.
+
+Golden: `tests/unit/tree_interp/placement_new.in` (covers
+`int()`, `int{}`, `Plain()`, `Wrap<int>()`).
+
+Original report kept below for historical context.
+
+---
+
+Post-CB-128, `::new (p) T(arg1, arg2, ...)`
 (any non-empty pack) works correctly for both scalar and class T.
 The zero-arg / default-init forms still fail:
 
@@ -1136,7 +1168,45 @@ T tmp = T();
 
 ## CB-137 — Placement-new on class-template TemplateId doesn't find ctors
 
-**Severity: HIGH.** Post-CB-128 placement-new works for non-template
+**FIXED 2026-05-24.** Both shapes now work — TemplateId at the
+new-type position AND the picker-side fallback when no ctor is
+materialised:
+
+1. **Parser (`src/parser/rules/new_delete.cpp`, CB-68-style
+   branch)**: extended `call_for_new`'s head-kind check to accept
+   `TemplateId` and `QualifiedName` in addition to `NameRef`. The
+   CallExpr that the parser folded `Wrap<int>(w)` into used to be
+   rejected because its head was a TemplateId — now it lifts the
+   shape into a NewExpr (type = TemplateId, args = ArgList).
+
+2. **Lowerer
+   (`src/ir/lower_call.cpp::lower_new_expr`, placement branch)**:
+   when `pick_constructor` returns null but `arg_irs.size() == 1`
+   and the arg's type matches the destination class, emit
+   `ExprBlock(Assign(*place, arg), place_ptr)` — the implicit-
+   copy fallback. The tagged-value `Assign` replaces the cell's
+   payload wholesale with the arg's struct ValueList, morphing
+   the `char` cell into a struct. This covers
+   `Wrap<int>(w)` (TemplateId new-type) and the
+   `using W = Wrap<int>;  W(w)` alias variant uniformly — both
+   end up with a `Wrap<int>` Class on the lowerer side whose
+   methods list lacks a synthesised copy ctor.
+
+Std-side: CB-128 + CB-125 + CB-136 + CB-137 together unblock the
+container-internals refactor. `list` / `vector` / `make_shared` /
+`variant` / `optional` / `any` can route through
+`::new (place) T(args)` for class-template T without the
+named-ref / 2-alloc / all-alternatives-resident workarounds.
+
+Golden: `tests/unit/tree_interp/placement_new.in`'s
+`class_template()` exercises all three TemplateId / alias /
+unqualified shapes.
+
+Original report kept below for historical context.
+
+---
+
+Post-CB-128 placement-new works for non-template
 class types (`X`, `Cell`, `Item`). Once the new-type is a class-
 template specialisation (`Wrap<int>`, `shared_ptr<int>`, `string`,
 etc.) it fails:
