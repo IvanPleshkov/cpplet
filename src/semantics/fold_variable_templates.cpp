@@ -465,21 +465,45 @@ std::string_view template_id_name(const Node& tid) {
 // TemplateParamList with the TemplateId's TemplateArgList. Mirrors
 // `build_mapping` in instantiate.cpp but specialised for the inline-
 // substitution case: no pack support, type-params only.
-bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out) {
+bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
+                    SubstitutionPackMap* out_packs = nullptr) {
     if (tdecl.children.size() < 2) return false;
     if (tid.children.size() < 2) return false;
     const Node& params = *tdecl.children[0];
     const Node& args = *tid.children[1];
     if (params.kind != NodeKind::TemplateParamList) return false;
     if (args.kind != NodeKind::TemplateArgList) return false;
+    // A trailing template parameter pack (`template<class T, class...
+    // Args>`) absorbs any tail args; the fold path only inlines the
+    // head fixed-position params, the substituted body never
+    // references the pack name in fold-eligible value expressions
+    // (the predicate `any_dependent_name_ref` keeps body expressions
+    // that read pack names off the fold list). Count fixed (non-pack)
+    // params so an arg-count overshoot on a pack-tailed template is
+    // accepted, while an overshoot on a non-variadic template still
+    // fails. CB-204 (P1/tree-interp-placeholder: variable templates
+    // with a parameter pack don't fold for the single-fixed-arg case
+    // like `std::is_constructible_v<T>`).
+    std::size_t fixed_params = params.children.size();
+    bool has_pack = false;
+    const Node* pack_param = nullptr;
+    if (fixed_params > 0
+        && params.children.back()
+        && params.children.back()->is_pack) {
+        has_pack = true;
+        pack_param = params.children.back().get();
+        --fixed_params;
+    }
     // Allow fewer args than params iff each missing trailing param
     // carries a default. Per [temp.param]/14: a template parameter
     // with a default can be left off at use sites, in which case the
     // default supplies the value. Used by traits like
     // `template<class T, unsigned N = 0> struct extent` so the
     // single-arg form `extent<int>` resolves with `N` bound to `0`.
-    if (args.children.size() > params.children.size()) return false;
-    for (std::size_t i = 0; i < params.children.size(); ++i) {
+    if (!has_pack && args.children.size() > params.children.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < fixed_params; ++i) {
         const Node& p = *params.children[i];
         const Node* name_node = nullptr;
         const Node* default_node = nullptr;
@@ -500,6 +524,29 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out) {
         } else {
             if (!default_node) return false;
             out[name_node->text] = default_node;
+        }
+    }
+    // Pack mapping: collect any tail args (positions [fixed_params,
+    // args.size())) into the pack's name slot. The mapping carries
+    // pointers into `args` (no copy), matching the convention used
+    // by the rest of substitute. Empty pack (zero tail args) is the
+    // common case for traits like `is_constructible_v<T>` instantiated
+    // with the single fixed param. CB-204.
+    if (has_pack && out_packs && pack_param) {
+        const Node* pack_name_node = nullptr;
+        if (pack_param->kind == NodeKind::TemplateTypeParam
+            && !pack_param->children.empty()) {
+            pack_name_node = pack_param->children[0].get();
+        } else if (pack_param->kind == NodeKind::TemplateNonTypeParam
+                    && pack_param->children.size() >= 2) {
+            pack_name_node = pack_param->children[1].get();
+        }
+        if (pack_name_node && pack_name_node->kind == NodeKind::NameRef) {
+            std::vector<const Node*>& pack_slot =
+                (*out_packs)[pack_name_node->text];
+            for (std::size_t k = fixed_params; k < args.children.size(); ++k) {
+                if (args.children[k]) pack_slot.push_back(args.children[k].get());
+            }
         }
     }
     return true;
@@ -659,16 +706,30 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     }
     if (!expr) return nullptr;
     SubstitutionMap mapping;
+    SubstitutionPackMap pack_map;
     if (used_spec) {
         // Spec already deduced its own parameter bindings — use those
-        // directly. Pack mapping is ignored here: the value-alias
-        // bodies we recognise (`bool_constant<…>` / `integral_constant<…,V>`)
-        // never reference a parameter pack in the value expression.
+        // directly. Pack mapping populated from the request's tail
+        // args so a value-expr like
+        // `__is_constructible(T, Args...)` (e.g. is_constructible_v's
+        // body when reached through this fold) expands the
+        // pack to its concrete (possibly empty) element list during
+        // substitute. Without it the substituted body retains
+        // `PackExpansion(NameRef Args dependent)` and downstream
+        // tree-interp fails on the unbound pack reference.
+        // CB-204 (P1/tree-interp-placeholder).
         mapping = std::move(spec_match.spec_mapping);
+        // The spec-deduce path doesn't surface a pack_map; rebuild
+        // from the primary template using the request head to pick
+        // up tail-arg → pack bindings.
+        SubstitutionMap throwaway;
+        build_mapping(*primary_tdecl, head, throwaway, &pack_map);
     } else {
-        if (!build_mapping(*primary_tdecl, head, mapping)) return nullptr;
+        if (!build_mapping(*primary_tdecl, head, mapping, &pack_map)) {
+            return nullptr;
+        }
     }
-    SubstitutionResult sub = substitute(*expr, mapping);
+    SubstitutionResult sub = substitute(*expr, mapping, pack_map);
     if (!sub.ok || !sub.tree) return nullptr;
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
@@ -802,12 +863,12 @@ NodePtr try_inline_class_member(
     // build_mapping which already fills defaults and supports the
     // partial-spec mapping when one was chosen.
     SubstitutionMap mapping;
+    SubstitutionPackMap pack_map;
     if (body_tdecl != primary_tdecl && !spec_match.spec_mapping.empty()) {
         mapping = std::move(spec_match.spec_mapping);
-    } else if (!build_mapping(*primary_tdecl, head, mapping)) {
+    } else if (!build_mapping(*primary_tdecl, head, mapping, &pack_map)) {
         return nullptr;
     }
-    SubstitutionPackMap pack_map;
     SubstitutionResult sub = substitute(*init, mapping, pack_map);
     if (!sub.ok || !sub.tree) return nullptr;
     // In-class type aliases: `struct radd { using type = rat<…>;
@@ -1173,10 +1234,11 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
             }
         }
     }
-    if (!build_mapping(*tdecl, tid, mapping)) {
+    SubstitutionPackMap pack_map_target;
+    if (!build_mapping(*tdecl, tid, mapping, &pack_map_target)) {
         return nullptr;
     }
-    SubstitutionResult sub = substitute(*target, mapping);
+    SubstitutionResult sub = substitute(*target, mapping, pack_map_target);
     if (!sub.ok || !sub.tree) {
         return nullptr;
     }
@@ -1326,8 +1388,11 @@ void rewrite(Node& n, const TargetMaps& maps) {
                         const Node* init = var_decl_init(*vd);
                         if (init) {
                             SubstitutionMap mapping;
-                            if (build_mapping(*it->second, *child, mapping)) {
-                                SubstitutionResult sub = substitute(*init, mapping);
+                            SubstitutionPackMap pack_map;
+                            if (build_mapping(*it->second, *child, mapping,
+                                               &pack_map)) {
+                                SubstitutionResult sub =
+                                    substitute(*init, mapping, pack_map);
                                 if (sub.ok && sub.tree) {
                                     sub.tree->start_loc = child->start_loc;
                                     sub.tree->end_loc = child->end_loc;
