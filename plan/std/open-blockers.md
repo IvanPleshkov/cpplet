@@ -22,22 +22,22 @@ opened in this file should pick up where the archive left off
 | [CB-29](#cb-29--alias-template-id-as-functional-cast-rx) | Partial. Simple alias-template-id functional cast `ct_t<int,int>(m)` lowers now (lower_call/lower_type fix). Full `std::common_type_t<M,N>(m)` chain through `decltype` still fails | medium |
 | [CB-56](#cb-56--stdsize--stdempty-raw-array-overload-not-preferred) | Fixed. `conversion_rank` learns Array-vs-Array cv-element adjust; partial-ordering treats `Array(const T, N)` as cv-qualified array per [basic.type.qualifier]/2 so `const C&` absorbs `const T(&)[N]`. `std::size(int[5])` picks raw-array overload | high |
 | [CB-60](#cb-60--stdto_underlying-static_cast__underlying_typet-template-body) | `std::to_underlying(e)` body uses `static_cast<__underlying_type(T)>` inside a function template — "call target unresolved" | low |
-| [CB-67](#cb-67--reverse_iteratoriter-ctor-doesnt-bind-current) | Partial. `auto rb = a.rbegin(); *rb` works on simple shapes; CB-109's `!=` issue blocks the canonical loop form | medium |
+| [CB-67](#cb-67--reverse_iteratoriter-ctor-doesnt-bind-current) | **Fixed 2026-05-24.** `operand_is_class_typed` now peels NameRef→UsingAliasDecl pins when the alias target is a TemplateId, so `auto rb = a.rbegin(); rb != re` routes through the class-template `!=` operator. Canonical reverse-iterator loop form (`!=` / `*` / `++`) works | medium |
 | [CB-72](#cb-72--reference_wrapper-templated-forwarding-ref-ctor-yields-null) | Partial. `std::reference_wrapper<int>(x)` works; `reference_wrapper<const int>` and cref-of-cref recursion still fail | medium |
 | [CB-74](#cb-74--prioritystdless-default-via-typename-cvalue_type-doesnt-parse) | `std::priority_queue<T>` instantiation. Two-default template-arg parse lands; `typename Container::value_type` inside `less<>` still chicken-and-egg | medium |
 | [CB-93](#cb-93--static_castsize_type-1-via-decltypealias-chain-doesnt-wrap) | Partial. Direct `static_cast<unsigned long>(-1)` works; the chain through `size_type = std::size_t = decltype(sizeof(0))` inside a template body doesn't fold to all-ones | medium |
 | [CB-97](#cb-97--using-talias-from-iterator_traitsitvalue_type-doesnt-fold) | `using T = typename iterator_traits<It>::value_type; T()` reports "call target unresolved" | medium |
-| [CB-103](#cb-103--tag-literal-with-extra-args-to-ctor) | Partial. `f(std::in_place)` works (free-fn arg). The ctor form `optional<int>(in_place, 42)` still fails | high |
+| [CB-103](#cb-103--tag-literal-with-extra-args-to-ctor) | **Fixed 2026-05-24** for `optional<T>(in_place, value)`. Two fixes: (1) std/optional grew `optional(in_place_t)` / `template<class U> optional(in_place_t tag, U&& u)` ctors; (2) `try_instantiate_ctor_template` relaxed its DeclModifierList-wrapped ctor template gate so multi-arg ctor templates whose FIRST param is concrete (a tag type like `in_place_t`) are accepted. The span(It, size_type) vs span(It, End) tiebreak stays narrow. Same shape applies to other tag-routed ctors (expected, variant, any) when those land | high |
 | [CB-105](#cb-105--requires-clause-disambiguation-fails-for-3-arg-member-overload) | Fixed for self-contained class templates. `resolve_member_call` now looks up the receiver's canonical class-template instance via the registry and uses ITS class scope for member-overload lookup, so the picker sees the substituted member-template params directly. Plain non-template-class `using It = T*;` cases also covered via a final NameRef-alias-peel branch in `deduce_pattern`. Std vector body trips a downstream "unsupported pointer binary op" (separate issue) | high |
 | [CB-106](#cb-106--variadic-template-member-with-pointer-first-arg-not-found) | Fixed. Same instance-scope-lookup fix as CB-105: `v.emplace(&x, 99)` now finds `template<class... Args> emplace(T* pos, Args&&...)` because the V<int> instance's emplace param type is `int*` (already substituted), so deduction matches arg `&x` directly | high |
 | [CB-109](#cb-109--reverse_iterator-namespace-scope-operator-shadows-adl) | **Fixed 2026-05-24.** Picker no longer bleeds class-template `operator!=` candidates into unrelated TemplateId args. Std-side reinstated dropped basic_string relational ops (`!=` / `<` / `>` / `<=` / `>=`). Golden: `string/relational_ops.in` mixes string + array + vector + list comparisons | high |
 | [CB-110](#cb-110--auto-deduction-from-static-method-via-using-alias-loses-class-type) | Partial. Simple forward-decl + body default-arg case fixed by template-redecl coalescing; the full chrono `auto z = chrono::seconds::min(); z.count()` chain still loses class type | high |
-| [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | `v.insert(pos, {1, 2, 3})` reports "multi-element brace-init not yet supported." CB-47 fixed single-arg shape; multi-arg member-call still gated | medium |
+| [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | **Fixed 2026-05-24.** `lower_call_expr`'s member-overload ambig tiebreak now scores InitList args against `initializer_list<E>`-typed params with a +100 bias, so `v.insert(pos, {1, 2, 3})` picks the IL overload (vs `insert(pos, T&&)`) and `lower_call_args`'s IL-arg block fires. CB-47 covered the single-arg shape; this closes the multi-arg member-call case | medium |
 | [CB-112](#cb-112--nested-proxy-class-operator-assigned-through-subscript-call) | **Fixed 2026-05-24.** `resolve_binary_op_target`'s CB-40 speculative-LHS-lowering fallback now accepts `SubscriptExpr` in its chain_shape set, so the proxy class is recovered and `find_method(proxy, "operator=")` dispatches. Unblocks `vector<bool>` / `bitset` proxy-iterator write idiom | high |
 | [CB-124](#cb-124--tx--unqualified-call-combinations-in-template-body) | Partial. `static_cast<T>(std::sqrt(...))` works; `(T)x` and `static_cast<T>(sqrt(...))` (unqualified) still fail. Pointer-diff `(size_t)(end - begin)` also trips — needs `ptrdiff_t d = end - begin; static_cast<size_t>(d)`. Workarounds documented; complex<T> + stoi family use them | medium |
 | [CB-125](#cb-125--pointer-indirect-class-template-member-assign-doesnt-dispatch-operator) | **Fixed 2026-05-24.** Two `infer_type` MemberAccess-case fixes: (1) peel NameRef→UsingAlias-bound-TemplateId so `list<T>`'s `using Node = __list_node<T>;` lookup lands on the right class; (2) full-path canonical retry so the spell lambda's leaf-only QualifiedName truncation doesn't miss `Node<std::tracked<int>>`-shaped instances. Std-side named-ref workarounds can be unwound on follow-up | high |
 | [CB-126](#cb-126--copy-init-body-skipped-for-class-template-ctor) | **Fixed 2026-05-24** for `C<T> q = p;` (NameRef copy-init). Two fixes: (1) `build_ctor_mem_init_prologue` routes class-typed mem-inits through a field-ctor `Call` instead of a bitwise field assign; (2) `lower_var_decl` detects NameRef copy-init of a same-class local and dispatches the copy ctor via `build_class_ctor_call_block`. Range-for desugaring also switched to `auto&` so iterator mutations propagate. CallExpr/cast init shapes still on the generic bit-copy path | high |
-| [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | `(bool)x` / `bool b = x` skips `operator bool` for class templates (always yields false). `if (x)` / `if (!x)` route correctly (CB-113 closed). Workaround: `!(!x)` or explicit `.get() != nullptr` | low |
+| [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | **Fixed 2026-05-24.** CastExpr / NamedCast lowering for `(bool)x` / `static_cast<bool>(x)` (also `(int)x` / `(float)x`) now scans the class's methods for `operator <target>` and dispatches through it. Mirrors `lower_var_decl`'s existing class-to-primitive path | low |
 | [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Fixed 2026-05-24.** Both `::new (place) T(args)` and `new (place) T(args)` work for scalar + class + class-template T, with and without ctors, with and without args. Closes the parser/lowerer side; std-side refactor (vector double-destroy hack, shared_ptr 2-alloc, variant/optional/any storage, `uninitialized_*`) now unblocked. Sub-cases [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) and [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) also fixed | high |
 | [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | `Holder<int(*)(int)>` (function-pointer template type arg) fails "unsupported statement kind" inside the template body. Workaround: wrap in a struct/lambda. Blocks `unique_ptr<T, void(*)(T*)>` (canonical C-API resource deleter pattern) | medium |
 | [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | Member ops on a partial specialization (`unique_ptr<T[], Deleter>`) — subscript, `.get()` etc. — fail "subscript: base has no type" / "member-call on non-class type." Primary template's members work; partial spec's don't dispatch. Blocks `unique_ptr<T[]>` array form | medium |
@@ -48,6 +48,7 @@ opened in this file should pick up where the archive left off
 | [CB-135](#cb-135--member-access-via-this--unqualified-on-class-template-in-nested-template-operator) | `this->first_` / unqualified `first_` inside a nested template `operator()` body on a class template ("member-access on non-class type" / "ambiguous or unresolved name"). Works at the outer class scope but breaks once the operator is itself a member template. Forces searcher / iterator-adapter free `search()` to peek at pattern bounds through plain accessor methods instead of running the loop inside `operator()` | medium |
 | [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) | **Fixed 2026-05-24.** Empty `T()` / `T{}` shapes (ParenGroup / Block / empty ArgList / empty ParenExpr) detected in the placement lowerer and routed to value-init: scalars get `Assign(*place, 0)`, classes with no materialised ctor get `New(int_value=4, callee=nullptr)` to default-construct the slot. Golden coverage in `placement_new.in` | medium |
 | [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) | **Fixed 2026-05-24.** Parser CB-68 branch accepts a TemplateId / QualifiedName head on the folded `CallExpr(Wrap<int>, ArgList(w))` shape. Lowerer falls back to an implicit-copy `ExprBlock(Assign(*place, arg), place_ptr)` when `pick_constructor` returns null but the single arg's type matches the destination class — the tagged-value Assign replaces the cell's payload wholesale. Same path covers the `using W = Wrap<int>;` alias variant | high |
+| [CB-138](#cb-138--explicit-template-arg-on-member-template-fn-doesnt-dispatch) | `obj.fn<I>(args)` / `obj.template fn<I>(args)` where `fn` is a member template (typically with the first arg being a non-deducible NTTP or class) reports "unsupported statement kind". Blocks `variant::emplace<I>` / `variant::emplace<T>`, `tuple::get<I>(t)` member form, and most member-template `cast<T>()` patterns. Per-arm non-templated wrappers work as a workaround | medium |
 
 ---
 
@@ -1359,3 +1360,43 @@ Keep the existing departures:
 - 2-allocation `make_shared` (object + ctrl block separately)
 - All-alternatives-resident `variant`
 - Direct-storage `optional` / `any`
+
+---
+
+## CB-138 — Explicit template arg on member template fn doesn't dispatch
+
+**Severity: MEDIUM.** `obj.fn<I>(args)` where `fn` is a member
+template (typically with first arg being a non-deducible NTTP or
+class) reports "unsupported statement kind." Same with the
+`obj.template fn<I>(args)` disambiguation syntax. Non-templated
+member wrappers work; non-member templates with explicit args
+also work; only the member-template + explicit-template-arg
+combo on the call site is blocked.
+
+```cpp
+struct X {
+    template<int I, class T> int emplace(T v) { return I + v; }
+};
+int main() {
+    X x;
+    return x.emplace<5>(7);             // ❌ "unsupported statement kind"
+    // also: x.template emplace<5>(7);  // ❌ same
+}
+```
+
+### Std-side surface
+
+- `std::variant::emplace<I>(args...)` / `emplace<T>(args...)` —
+  the canonical spec API. cpplet ships per-arm `emplace0` /
+  `emplace1` workarounds.
+- `std::tuple` `get<I>(t)` member form (the namespace-scope free
+  `std::get<I>(t)` works).
+- `std::any::emplace<T>(args...)` (also gated on the bigger
+  fn-ptr-in-struct blocker).
+
+### Workaround
+
+Per-arm non-templated wrappers (`emplace0`, `emplace1`, ...) that
+each placement-new the corresponding alternative. Or expose the
+operation as a free function that takes the explicit-template arg
+in a position the picker can resolve.

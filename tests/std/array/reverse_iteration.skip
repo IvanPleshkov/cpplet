@@ -1,1 +1,0 @@
-CB-67 — `auto rb = a.rbegin()` doesn't deduce from class-scope alias chain (rbegin returns `reverse_iterator` = `std::reverse_iterator<iterator>`). Bare-pointer ctor of reverse_iterator works direct. See plan/std/compiler-blockers.md#cb-67.

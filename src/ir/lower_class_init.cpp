@@ -905,9 +905,49 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                 for (const auto& mc : tc->children) {
                     if (mc && (mc->kind == NodeKind::CtorDef
                                 || mc->kind == NodeKind::CtorDecl)) {
+                        // CB-72 shape: single-user-param ctor
+                        // template. Always allow.
                         if (call_arity == 1
                             && inner_arity(mc.get()) == 1) {
                             wrapped = mc.get();
+                        }
+                        // CB-103 shape: multi-arg ctor template
+                        // whose FIRST param is a concrete
+                        // (non-template) type — typically a tag
+                        // type like `in_place_t`. This gives the
+                        // picker a strong arg[0] signal so we
+                        // don't fight `span<T>(It, size_type)`
+                        // vs `span<T>(It, End)` (both deduce-
+                        // successful with bare-T first params).
+                        else if (call_arity >= 2
+                                 && inner_arity(mc.get()) == call_arity
+                                 && mc->children.size() >= 2
+                                 && mc->children[1]
+                                 && mc->children[1]->kind
+                                         == NodeKind::ParamList) {
+                            const Node& pl = *mc->children[1];
+                            const Node* first_pd = nullptr;
+                            for (const auto& c : pl.children) {
+                                if (c && c->kind == NodeKind::ParamDecl) {
+                                    first_pd = c.get();
+                                    break;
+                                }
+                            }
+                            if (first_pd
+                                && !first_pd->children.empty()
+                                && first_pd->children[0]) {
+                                const Node* pty = first_pd->children[0].get();
+                                // Concrete iff: bare NameRef whose
+                                // resolved_decl is NOT a template
+                                // type param. TemplateTypeParam ast
+                                // nodes wear `DeclKind::TemplateParam`.
+                                if (pty->kind == NodeKind::NameRef
+                                    && pty->resolved_decl
+                                    && pty->resolved_decl->kind
+                                            != DeclKind::TemplateParam) {
+                                    wrapped = mc.get();
+                                }
+                            }
                         }
                         break;
                     }

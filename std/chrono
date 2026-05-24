@@ -561,6 +561,18 @@ public:
     friend constexpr bool operator==(const weekday_last&, const weekday_last&) noexcept = default;
 };
 
+// Days-in-month helper (excludes leap-year sensitivity). For Feb
+// callers must check leap separately (use `__days_in_month_yr`).
+constexpr unsigned __days_in_month_nonleap(unsigned m) noexcept {
+    if (m == 2) return 28;
+    if (m == 4 || m == 6 || m == 9 || m == 11) return 30;
+    return 31;
+}
+constexpr unsigned __days_in_month_yr(const chrono::year& y, unsigned m) noexcept {
+    if (m == 2) return y.is_leap() ? 29 : 28;
+    return __days_in_month_nonleap(m);
+}
+
 // https://en.cppreference.com/w/cpp/chrono/month_day
 class month_day {
     chrono::month m_;
@@ -570,7 +582,16 @@ public:
     constexpr month_day(const chrono::month& m, const chrono::day& d) noexcept : m_(m), d_(d) {}
     constexpr chrono::month month() const noexcept { return m_; }
     constexpr chrono::day day() const noexcept { return d_; }
-    constexpr bool ok() const noexcept { throw 0; }
+    // Per [time.cal.md.members]/4: m.ok() AND d in [1, max_days(m)],
+    // where Feb takes 29 (max across leap & non-leap years).
+    constexpr bool ok() const noexcept {
+        if (!m_.ok()) return false;
+        unsigned dv = (unsigned)d_;
+        if (dv < 1) return false;
+        unsigned mv = (unsigned)m_;
+        unsigned max_d = (mv == 2) ? 29 : __days_in_month_nonleap(mv);
+        return dv <= max_d;
+    }
     friend constexpr bool operator==(const month_day&, const month_day&) noexcept = default;
 };
 
@@ -617,10 +638,29 @@ public:
     constexpr year_month(const chrono::year& y, const chrono::month& m) noexcept : y_(y), m_(m) {}
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return m_; }
-    constexpr year_month& operator+=(const months&) noexcept { throw 0; }
-    constexpr year_month& operator-=(const months&) noexcept { throw 0; }
-    constexpr year_month& operator+=(const years&) noexcept { throw 0; }
-    constexpr year_month& operator-=(const years&) noexcept { throw 0; }
+    constexpr year_month& operator+=(const months& dm) noexcept {
+        // Spec: add dm; carry into the year when month leaves [1, 12].
+        // Compute (month + dm) in 0-indexed mod-12 arithmetic to handle
+        // both positive and negative dm.
+        long mt = (long)(unsigned)m_ - 1 + dm.count();
+        long ydelta = mt / 12;
+        long mr = mt % 12;
+        if (mr < 0) { mr += 12; --ydelta; }
+        y_ += years(ydelta);
+        m_ = chrono::month((unsigned)(mr + 1));
+        return *this;
+    }
+    constexpr year_month& operator-=(const months& dm) noexcept {
+        return *this += months(-dm.count());
+    }
+    constexpr year_month& operator+=(const years& dy) noexcept {
+        y_ += dy;
+        return *this;
+    }
+    constexpr year_month& operator-=(const years& dy) noexcept {
+        y_ -= dy;
+        return *this;
+    }
     constexpr bool ok() const noexcept { return y_.ok() && m_.ok(); }
     friend constexpr bool operator==(const year_month&, const year_month&) noexcept = default;
 };
@@ -640,7 +680,14 @@ public:
     constexpr chrono::day day() const noexcept { return d_; }
     constexpr operator sys_days() const noexcept { throw 0; }
     constexpr explicit operator local_days<days>() const noexcept { throw 0; }
-    constexpr bool ok() const noexcept { throw 0; }
+    // Per [time.cal.ymd.members]/4: y.ok() AND m.ok() AND
+    // d in [1, days_in_month(y, m)] — Feb-29 in leap years.
+    constexpr bool ok() const noexcept {
+        if (!y_.ok() || !m_.ok()) return false;
+        unsigned dv = (unsigned)d_;
+        if (dv < 1) return false;
+        return dv <= __days_in_month_yr(y_, (unsigned)m_);
+    }
     friend constexpr bool operator==(const year_month_day&, const year_month_day&) noexcept = default;
 };
 
@@ -650,14 +697,32 @@ class year_month_day_last {
     chrono::month_day_last mdl_;
 public:
     constexpr year_month_day_last(const chrono::year& y, const chrono::month_day_last& mdl) noexcept : y_(y), mdl_(mdl) {}
-    constexpr year_month_day_last& operator+=(const months&) noexcept { throw 0; }
-    constexpr year_month_day_last& operator-=(const months&) noexcept { throw 0; }
-    constexpr year_month_day_last& operator+=(const years&) noexcept { throw 0; }
-    constexpr year_month_day_last& operator-=(const years&) noexcept { throw 0; }
+    constexpr year_month_day_last& operator+=(const months& dm) noexcept {
+        // Update y_ + extract new month from year_month arithmetic.
+        year_month ym(y_, mdl_.month());
+        ym += dm;
+        y_ = ym.year();
+        mdl_ = month_day_last(ym.month());
+        return *this;
+    }
+    constexpr year_month_day_last& operator-=(const months& dm) noexcept {
+        return *this += months(-dm.count());
+    }
+    constexpr year_month_day_last& operator+=(const years& dy) noexcept {
+        y_ += dy;
+        return *this;
+    }
+    constexpr year_month_day_last& operator-=(const years& dy) noexcept {
+        y_ -= dy;
+        return *this;
+    }
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return mdl_.month(); }
     constexpr chrono::month_day_last month_day_last() const noexcept { return mdl_; }
-    constexpr chrono::day day() const noexcept { throw 0; }
+    // The last day of this month in this year.
+    constexpr chrono::day day() const noexcept {
+        return chrono::day(__days_in_month_yr(y_, (unsigned)mdl_.month()));
+    }
     constexpr operator sys_days() const noexcept { throw 0; }
     constexpr explicit operator local_days<days>() const noexcept { throw 0; }
     constexpr bool ok() const noexcept { return y_.ok() && mdl_.ok(); }
@@ -974,8 +1039,24 @@ basic_istream<CharT, Traits>& from_stream(basic_istream<CharT, Traits>&, const C
 // https://en.cppreference.com/w/cpp/chrono/hh_mm_ss/is_am_is_pm
 constexpr bool is_am(const hours& h) noexcept { return h >= hours{0} && h <= hours{11}; }
 constexpr bool is_pm(const hours& h) noexcept { return h >= hours{12} && h <= hours{23}; }
-constexpr hours make12(const hours&) noexcept { throw 0; }
-constexpr hours make24(const hours&, bool) noexcept { throw 0; }
+// 12-hour clock conversions per [time.12]: `make12` projects 24h
+// `h` into [1, 12], `make24` reconstructs 24h from 12h `h` + is_pm.
+constexpr hours make12(const hours& h) noexcept {
+    auto v = h.count();
+    if (v == 0) return hours(12);
+    if (v <= 12) return hours(v);
+    if (v == 24) return hours(12);
+    return hours(v - 12);
+}
+constexpr hours make24(const hours& h, bool is_pm) noexcept {
+    auto v = h.count();
+    if (!is_pm) {
+        // AM: 12 → 0, others as-is.
+        return v == 12 ? hours(0) : hours(v);
+    }
+    // PM: 12 stays 12, others +12.
+    return v == 12 ? hours(12) : hours(v + 12);
+}
 
 inline namespace literals {
 inline namespace chrono_literals {
@@ -1099,19 +1180,69 @@ template<class Rep, class Period> struct hash<chrono::duration<Rep, Period>> {
 template<class Clock, class Duration> struct hash<chrono::time_point<Clock, Duration>> {
     size_t operator()(const chrono::time_point<Clock, Duration>&) const noexcept { throw 0; }
 };
-template<> struct hash<chrono::day> { size_t operator()(const chrono::day&) const noexcept { throw 0; } };
-template<> struct hash<chrono::month> { size_t operator()(const chrono::month&) const noexcept { throw 0; } };
-template<> struct hash<chrono::year> { size_t operator()(const chrono::year&) const noexcept { throw 0; } };
-template<> struct hash<chrono::weekday> { size_t operator()(const chrono::weekday&) const noexcept { throw 0; } };
-template<> struct hash<chrono::weekday_indexed> { size_t operator()(const chrono::weekday_indexed&) const noexcept { throw 0; } };
-template<> struct hash<chrono::weekday_last> { size_t operator()(const chrono::weekday_last&) const noexcept { throw 0; } };
-template<> struct hash<chrono::month_day> { size_t operator()(const chrono::month_day&) const noexcept { throw 0; } };
-template<> struct hash<chrono::month_day_last> { size_t operator()(const chrono::month_day_last&) const noexcept { throw 0; } };
-template<> struct hash<chrono::month_weekday> { size_t operator()(const chrono::month_weekday&) const noexcept { throw 0; } };
-template<> struct hash<chrono::month_weekday_last> { size_t operator()(const chrono::month_weekday_last&) const noexcept { throw 0; } };
-template<> struct hash<chrono::year_month> { size_t operator()(const chrono::year_month&) const noexcept { throw 0; } };
-template<> struct hash<chrono::year_month_day> { size_t operator()(const chrono::year_month_day&) const noexcept { throw 0; } };
-template<> struct hash<chrono::year_month_day_last> { size_t operator()(const chrono::year_month_day_last&) const noexcept { throw 0; } };
-template<> struct hash<chrono::year_month_weekday> { size_t operator()(const chrono::year_month_weekday&) const noexcept { throw 0; } };
-template<> struct hash<chrono::year_month_weekday_last> { size_t operator()(const chrono::year_month_weekday_last&) const noexcept { throw 0; } };
+// Calendar hashes: hash the underlying numeric field(s). Not
+// cryptographic — just a stable size_t derived from the value.
+template<> struct hash<chrono::day> {
+    size_t operator()(const chrono::day& d) const noexcept { return (size_t)(unsigned)d; }
+};
+template<> struct hash<chrono::month> {
+    size_t operator()(const chrono::month& m) const noexcept { return (size_t)(unsigned)m; }
+};
+template<> struct hash<chrono::year> {
+    size_t operator()(const chrono::year& y) const noexcept { return (size_t)(int)y; }
+};
+template<> struct hash<chrono::weekday> {
+    size_t operator()(const chrono::weekday& w) const noexcept { return (size_t)w.c_encoding(); }
+};
+template<> struct hash<chrono::weekday_indexed> {
+    size_t operator()(const chrono::weekday_indexed& wi) const noexcept {
+        return ((size_t)wi.weekday().c_encoding() << 8) | (size_t)wi.index();
+    }
+};
+template<> struct hash<chrono::weekday_last> {
+    size_t operator()(const chrono::weekday_last& wl) const noexcept { return (size_t)wl.weekday().c_encoding(); }
+};
+template<> struct hash<chrono::month_day> {
+    size_t operator()(const chrono::month_day& md) const noexcept {
+        return ((size_t)(unsigned)md.month() << 8) | (size_t)(unsigned)md.day();
+    }
+};
+template<> struct hash<chrono::month_day_last> {
+    size_t operator()(const chrono::month_day_last& mdl) const noexcept { return (size_t)(unsigned)mdl.month(); }
+};
+template<> struct hash<chrono::month_weekday> {
+    size_t operator()(const chrono::month_weekday& mw) const noexcept {
+        return ((size_t)(unsigned)mw.month() << 16) | ((size_t)mw.weekday_indexed().weekday().c_encoding() << 8) | (size_t)mw.weekday_indexed().index();
+    }
+};
+template<> struct hash<chrono::month_weekday_last> {
+    size_t operator()(const chrono::month_weekday_last& mwl) const noexcept {
+        return ((size_t)(unsigned)mwl.month() << 8) | (size_t)mwl.weekday_last().weekday().c_encoding();
+    }
+};
+template<> struct hash<chrono::year_month> {
+    size_t operator()(const chrono::year_month& ym) const noexcept {
+        return ((size_t)(int)ym.year() << 16) | (size_t)(unsigned)ym.month();
+    }
+};
+template<> struct hash<chrono::year_month_day> {
+    size_t operator()(const chrono::year_month_day& ymd) const noexcept {
+        return ((size_t)(int)ymd.year() << 16) | ((size_t)(unsigned)ymd.month() << 8) | (size_t)(unsigned)ymd.day();
+    }
+};
+template<> struct hash<chrono::year_month_day_last> {
+    size_t operator()(const chrono::year_month_day_last& ymdl) const noexcept {
+        return ((size_t)(int)ymdl.year() << 8) | (size_t)(unsigned)ymdl.month();
+    }
+};
+template<> struct hash<chrono::year_month_weekday> {
+    size_t operator()(const chrono::year_month_weekday& ymw) const noexcept {
+        return ((size_t)(int)ymw.year() << 16) | ((size_t)(unsigned)ymw.month() << 8) | (size_t)ymw.weekday().c_encoding();
+    }
+};
+template<> struct hash<chrono::year_month_weekday_last> {
+    size_t operator()(const chrono::year_month_weekday_last& ymwl) const noexcept {
+        return ((size_t)(int)ymwl.year() << 16) | ((size_t)(unsigned)ymwl.month() << 8) | (size_t)ymwl.weekday().c_encoding();
+    }
+};
 }

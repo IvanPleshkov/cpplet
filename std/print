@@ -8,7 +8,11 @@
 
 namespace std {
 
-// https://en.cppreference.com/w/cpp/io/print
+// cpplet V1: print/println would compose `format` + `fputs/putc`,
+// but cpplet's runtime stdio (`fputs`, `putc`, `stdout` etc.) is all
+// `throw 0` stubs — there's no working output channel from tree-
+// interp programs. Until the runtime grows real I/O, print/println
+// stay stubbed.
 template<class... Args>
 void print(format_string<Args...> fmt, Args&&... args) { throw 0; }
 template<class... Args>

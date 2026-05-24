@@ -1715,6 +1715,35 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     if (param_is_rref && arg_is_lvalue) {
                         reject = true; break;
                     }
+                    // CB-111: InitList arg with an
+                    // `initializer_list<E>` param wins decisively
+                    // over generic `const T&` / `T&&` overloads.
+                    // The arg's type can't be pre-lowered (`{1,
+                    // 2, 3}` lower_expr returns the multi-element
+                    // placeholder), so the structural-match scoring
+                    // below is zero for ALL candidates on this
+                    // slot. Without an explicit bias the tiebreak
+                    // ambig'd `vector::insert(pos, {…})` between
+                    // `(pos, T&&)` and `(pos, il)`, the picker
+                    // returned the wrong overload, and
+                    // `lower_call_args`'s IL detection (which
+                    // requires the param to be initializer_list)
+                    // never fired.
+                    if (a->kind == NodeKind::InitList && pv && pv->type) {
+                        const Type* pty = pv->type;
+                        if (pty->kind == TypeKind::Reference
+                            && pty->pointee) {
+                            pty = pty->pointee;
+                        }
+                        if (pty && pty->kind == TypeKind::Struct
+                            && pty->class_def
+                            && pty->class_def->name.size() >= 17
+                            && pty->class_def->name.substr(0, 17)
+                                    == "initializer_list<") {
+                            sum += 100;
+                            continue;
+                        }
+                    }
                     // Prefer matching value-category.
                     if (!param_is_rref && arg_is_lvalue) sum += 10;
                     else if (param_is_rref && !arg_is_lvalue) sum += 10;

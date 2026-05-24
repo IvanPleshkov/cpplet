@@ -258,6 +258,9 @@ public:
         size_ += n;
         return storage_ + idx;
     }
+    // InputIt insert: picker can't disambiguate against the count
+    // overload above (CB-105 family — requires clause not honored
+    // when overloaded against non-templated count form). Parked.
     template<class InputIt> constexpr iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
     constexpr iterator insert(const_iterator pos, initializer_list<T> il) {
         size_type idx = pos - storage_;

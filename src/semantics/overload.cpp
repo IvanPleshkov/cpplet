@@ -3048,6 +3048,29 @@ bool operand_is_class_typed(const Node& expr, SymbolTable& st,
     // (it's almost always a class template instance — the picker
     // can still filter mismatched candidates later).
     if (probe->kind == NodeKind::TemplateId) return true;
+    // CB-67: a class-scope `using` alias (`using reverse_iterator =
+    // std::reverse_iterator<iterator>;` inside `array<T, N>`) gets
+    // returned from `auto rb = a.rbegin();` as a bare NameRef whose
+    // text is the alias name. The name isn't visible at the
+    // outer call site, so ordinary lookup misses; but the deep-
+    // copied NameRef still carries the alias's `resolved_decl`
+    // pin pointing at the `UsingAliasDecl`. When that alias's
+    // target is itself a class-template (TemplateId), honor the
+    // pin without going through ordinary lookup. Narrow to this
+    // exact shape — broader peeling (e.g. recognising any
+    // resolved Type Decl as class-typed) widens the predicate
+    // and trips the resolver on `optional<int> <=> std::nullopt`.
+    if (probe->kind == NodeKind::NameRef
+        && probe->resolved_decl
+        && probe->resolved_decl->ast_node
+        && probe->resolved_decl->ast_node->kind
+                == NodeKind::UsingAliasDecl) {
+        const Node& ad = *probe->resolved_decl->ast_node;
+        if (ad.children.size() >= 2 && ad.children[1]
+            && ad.children[1]->kind == NodeKind::TemplateId) {
+            return true;
+        }
+    }
     std::vector<std::string_view> path;
     if (probe->kind == NodeKind::NameRef) {
         path.push_back(probe->text);

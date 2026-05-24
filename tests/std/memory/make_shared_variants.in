@@ -1,0 +1,58 @@
+// `std::make_shared_for_overwrite` + `std::allocate_shared` +
+// `std::allocate_shared_for_overwrite`. cpplet's V1 ignores the
+// allocator argument (tree-interp has only the default heap), so
+// allocate_shared is observable-identical to make_shared.
+
+#include <memory>
+
+struct Point {
+    int x;
+    int y;
+    Point() : x(0), y(0) {}
+    Point(int a, int b) : x(a), y(b) {}
+};
+
+int main() {
+    // make_shared_for_overwrite<int>() — value-init unobservable
+    // in cpplet (zero-valued tagged); just check refcount semantics.
+    std::shared_ptr<int> p;
+    p = std::make_shared_for_overwrite<int>();
+    if (p.use_count() != 1) return 1;
+
+    // make_shared_for_overwrite<Point>()
+    std::shared_ptr<Point> pt;
+    pt = std::make_shared_for_overwrite<Point>();
+    if (pt.use_count() != 1) return 2;
+    if (pt->x != 0) return 3;
+    if (pt->y != 0) return 4;
+
+    // allocate_shared<int>(alloc, 42)
+    std::allocator<int> ai;
+    std::shared_ptr<int> q;
+    q = std::allocate_shared<int>(ai, 42);
+    if (q.use_count() != 1) return 5;
+    if (*q != 42) return 6;
+
+    // allocate_shared<Point>(alloc, 3, 4)
+    std::allocator<Point> ap;
+    std::shared_ptr<Point> pt2;
+    pt2 = std::allocate_shared<Point>(ap, 3, 4);
+    if (pt2.use_count() != 1) return 7;
+    if (pt2->x != 3) return 8;
+    if (pt2->y != 4) return 9;
+
+    // allocate_shared_for_overwrite<int>(alloc)
+    std::shared_ptr<int> r;
+    r = std::allocate_shared_for_overwrite<int>(ai);
+    if (r.use_count() != 1) return 10;
+
+    // Shared lifetime — copy keeps count
+    std::shared_ptr<Point> pt3;
+    pt3 = pt2;
+    if (pt2.use_count() != 2) return 11;
+    if (pt3->x != 3) return 12;
+    pt3.reset();
+    if (pt2.use_count() != 1) return 13;
+
+    return 0;
+}

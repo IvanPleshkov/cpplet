@@ -237,6 +237,53 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 cv->children.push_back(std::move(inner));
                 return cv;
             }
+            // CB-127: `(bool)x` / `static_cast<bool>(x)` and the
+            // same for `(int)x` / `(float)x` when `x` is class-
+            // typed. Look up the class's `operator <target>`
+            // conversion function and dispatch through it.
+            // Without this the cast was a no-op type-restamp and
+            // the destination scalar slot stored the struct's
+            // raw payload (a ValueList) — which `to_int` /
+            // `to_bool` flatten to 0, so `(bool)p` for a smart-
+            // pointer's `operator bool()` always yielded `false`.
+            // Mirrors `lower_var_decl`'s class-to-primitive path.
+            if (inner->type
+                && inner->type->kind == TypeKind::Struct
+                && inner->type->class_def
+                && (target_type->kind == TypeKind::Int
+                     || target_type->kind == TypeKind::Bool
+                     || target_type->kind == TypeKind::Float)) {
+                Class* cls = inner->type->class_def;
+                Function* op_fn = nullptr;
+                for (Function* m : cls->methods) {
+                    if (!m || m->owning_class != cls) continue;
+                    if (m->name.size() < 9) continue;
+                    if (m->name.substr(0, 9) != "operator ") continue;
+                    if (m->name == "operator()"
+                        || m->name == "operator=") continue;
+                    if (!m->return_type) continue;
+                    if (m->return_type->kind != target_type->kind) continue;
+                    if (m->return_type->kind == TypeKind::Int
+                        && m->return_type->int_.bits
+                              != target_type->int_.bits) continue;
+                    op_fn = m;
+                    break;
+                }
+                if (op_fn) {
+                    IrNodePtr recv = materialize_if_class_prvalue(
+                        std::move(inner), n);
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->type = module_->types.pointer_to(
+                        module_->types.struct_of(cls));
+                    this_addr->children.push_back(std::move(recv));
+                    auto call = make_node(IrKind::Call, n);
+                    call->callee = op_fn;
+                    call->type = op_fn->return_type;
+                    call->children.push_back(std::move(this_addr));
+                    return call;
+                }
+            }
             inner->type = target_type;
             return inner;
         }

@@ -208,14 +208,115 @@ template<class... Args> using wformat_string = basic_format_string<wchar_t, type
 
 template<class CharT, class... Args>
 struct basic_format_string {
-    template<class T> consteval basic_format_string(const T& s) : str(s) {}
+    // Spec uses `consteval` ctor for compile-time format-string check.
+    // cpplet drops the constexpr/consteval — runtime check is on the
+    // V1 format body, so cpplet's format-string is unchecked.
+    basic_format_string(const CharT* s) : str(s) {}
+    basic_format_string(basic_string_view<CharT> s) : str(s) {}
     constexpr basic_string_view<CharT> get() const noexcept { return str; }
     basic_string_view<CharT> str;
 };
 
-// https://en.cppreference.com/w/cpp/utility/format/format
-template<class... Args>
-string format(format_string<Args...> fmt, Args&&... args) { throw 0; }
+// cpplet V1 minimal format: handles `{}` placeholders only — no
+// format spec (no `:.3f`, no width, no fill). Each arg converted
+// via __fmt_to_str. Departure from spec — the formatter<T, CharT>
+// machinery is bypassed entirely (still stubbed). For user-defined
+// types, no overload of __fmt_to_str exists → compile error.
+inline string __fmt_to_str(int v) { return to_string(v); }
+inline string __fmt_to_str(unsigned int v) { return to_string(v); }
+inline string __fmt_to_str(long v) { return to_string(v); }
+inline string __fmt_to_str(unsigned long v) { return to_string(v); }
+inline string __fmt_to_str(long long v) { return to_string(v); }
+inline string __fmt_to_str(unsigned long long v) { return to_string(v); }
+inline string __fmt_to_str(float v) { return to_string((double)v); }
+inline string __fmt_to_str(double v) { return to_string(v); }
+inline string __fmt_to_str(long double v) { return to_string((double)v); }
+inline string __fmt_to_str(bool v) {
+    string s;
+    if (v) { s.push_back('t'); s.push_back('r'); s.push_back('u'); s.push_back('e'); }
+    else   { s.push_back('f'); s.push_back('a'); s.push_back('l'); s.push_back('s'); s.push_back('e'); }
+    return s;
+}
+inline string __fmt_to_str(char c) {
+    string s;
+    s.push_back(c);
+    return s;
+}
+inline string __fmt_to_str(const char* p) {
+    string s(p);
+    return s;
+}
+inline string __fmt_to_str(const string& v) { return v; }
+inline string __fmt_to_str(string_view sv) {
+    string s;
+    for (size_t i = 0; i < sv.size(); ++i) s.push_back(sv[i]);
+    return s;
+}
+
+// Replace the first `{}` in `result` with `replacement`.
+inline void __fmt_replace_one(string& result, const string& replacement) {
+    size_t n = result.size();
+    size_t i = 0;
+    while (i + 1 < n) {
+        if (result[i] == '{' && result[i+1] == '}') {
+            string before;
+            for (size_t j = 0; j < i; ++j) before.push_back(result[j]);
+            string after;
+            for (size_t j = i + 2; j < n; ++j) after.push_back(result[j]);
+            string out;
+            out += before;
+            out += replacement;
+            out += after;
+            result = out;
+            return;
+        }
+        ++i;
+    }
+}
+
+// cpplet V1 format: only zero / one / two / three / four arg
+// overloads — the picker can't dispatch recursive-variadic helpers
+// through `apply(s, rest...)` from inside a function template, so
+// we ship a hand-unrolled set of fixed-arity overloads. The spec
+// signature uses `format_string<Args...>` for compile-time check;
+// cpplet's V1 takes `const char*` directly (no static check, but
+// same call shape `format("v={}", v)`).
+inline string format(const char* fmt) {
+    string s(fmt);
+    return s;
+}
+template<class A1>
+string format(const char* fmt, const A1& a1) {
+    string result(fmt);
+    __fmt_replace_one(result, __fmt_to_str(a1));
+    return result;
+}
+template<class A1, class A2>
+string format(const char* fmt, const A1& a1, const A2& a2) {
+    string result(fmt);
+    __fmt_replace_one(result, __fmt_to_str(a1));
+    __fmt_replace_one(result, __fmt_to_str(a2));
+    return result;
+}
+template<class A1, class A2, class A3>
+string format(const char* fmt, const A1& a1, const A2& a2, const A3& a3) {
+    string result(fmt);
+    __fmt_replace_one(result, __fmt_to_str(a1));
+    __fmt_replace_one(result, __fmt_to_str(a2));
+    __fmt_replace_one(result, __fmt_to_str(a3));
+    return result;
+}
+template<class A1, class A2, class A3, class A4>
+string format(const char* fmt, const A1& a1, const A2& a2, const A3& a3, const A4& a4) {
+    string result(fmt);
+    __fmt_replace_one(result, __fmt_to_str(a1));
+    __fmt_replace_one(result, __fmt_to_str(a2));
+    __fmt_replace_one(result, __fmt_to_str(a3));
+    __fmt_replace_one(result, __fmt_to_str(a4));
+    return result;
+}
+// wformat (wchar_t) and locale-aware format stay stubbed —
+// cpplet has no wchar_t conversion machinery and no locale.
 template<class... Args>
 wstring format(wformat_string<Args...> fmt, Args&&... args) { throw 0; }
 template<class... Args>

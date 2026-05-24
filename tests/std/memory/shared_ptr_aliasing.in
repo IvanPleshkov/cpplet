@@ -1,0 +1,52 @@
+// `std::shared_ptr` aliasing ctor + Y* converting ctor +
+// `static_pointer_cast` / `const_pointer_cast` /
+// `reinterpret_pointer_cast`. cpplet's aliased shared_ptr requires
+// the original (non-aliased) owner to outlive the aliased copies —
+// the ctrl block doesn't carry polymorphic deletion info.
+
+#include <memory>
+
+struct Owner {
+    int data;
+    int extra;
+    Owner() : data(0), extra(0) {}
+};
+
+int main() {
+    // Aliasing ctor: shared_ptr<int> sharing Owner's ctrl, pointing
+    // at &owner->data.
+    std::shared_ptr<Owner> so(new Owner);
+    so->data = 42;
+    if (so.use_count() != 1) return 1;
+
+    int* pd = &so->data;
+    std::shared_ptr<int> sd(so, pd);
+    if (sd.use_count() != 2) return 2;
+    if (so.use_count() != 2) return 3;
+    if (*sd != 42) return 4;
+
+    // Modify via sd, observe via so
+    *sd = 99;
+    if (so->data != 99) return 5;
+
+    sd.reset();
+    if (so.use_count() != 1) return 6;
+    if (so->data != 99) return 7;
+
+    // static_pointer_cast (T = same as U for V1). Use direct-init
+    // from temp; copy-init would trip CB-126 (class-template ctor
+    // body skipped) and leave spi2 empty.
+    std::shared_ptr<int> spi(new int(5));
+    std::shared_ptr<int> spi2(std::static_pointer_cast<int>(spi));
+    if (spi.use_count() != 2) return 8;
+    if (*spi2 != 5) return 9;
+
+    // const_pointer_cast: drop const
+    std::shared_ptr<int> spi3(new int(7));
+    std::shared_ptr<int> spi4(std::const_pointer_cast<int>(spi3));
+    if (spi3.use_count() != 2) return 10;
+    if (*spi4 != 7) return 11;
+
+    // Original outlives aliased — no leak
+    return 0;
+}

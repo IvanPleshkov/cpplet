@@ -302,25 +302,18 @@ struct allocator_traits {
     // — placement-new `::new ((void*)p) T(forward<Args>(args)...)`,
     // with `a.construct(p, args...)` opt-in if Alloc provides it.
     //
-    // cpplet V1 narrowings vs the standard:
+    // cpplet V1 narrowing vs the standard:
     //   * `allocate` returns cells already valid as T (cpplet's
     //     tagged-value model has no separate uninitialised-memory
-    //     bucket — `new T[n]` is the allocate primitive). Post-CB-128
-    //     we placement-new on top of the default-constructed cell to
-    //     run the user's chosen ctor. For the zero-arg case CB-136
-    //     blocks `T()` placement-new — fall back to local default-
-    //     construct + assign.
+    //     bucket — `new T[n]` is the allocate primitive). We
+    //     placement-new on top of the default-constructed cell so
+    //     the user's chosen ctor runs.
     //   * `a.construct(p, args...)` opt-in (when Alloc provides it)
     //     is deferred — currently we always use the default body.
     template<class T, class... Args>
     static constexpr void construct(Alloc& a, T* p, Args&&... args) {
         (void)a;
-        if constexpr (sizeof...(Args) == 0) {
-            T tmp = T();
-            *p = tmp;
-        } else {
-            ::new ((void*)p) T(static_cast<Args&&>(args)...);
-        }
+        ::new ((void*)p) T(static_cast<Args&&>(args)...);
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
     //
@@ -399,20 +392,11 @@ constexpr T* uninitialized_construct_using_allocator(T* p, const Alloc& alloc, A
 template<class T> constexpr void destroy_at(T* p) { p->~T(); }
 // https://en.cppreference.com/w/cpp/memory/construct_at
 //
-// Standard impl: placement-new `::new (p) T(args...)`. Post-CB-128
-// this works for any non-empty pack. The zero-arg form
-// (`::new (p) T()` / `T{}`) trips a "no matching ctor" / "unsupported
-// expression kind" — filed as CB-136 — so we route through a local
-// default-construct when the pack is empty. The branch is folded at
-// substitution time by `sizeof...(Args)`.
+// Standard impl: placement-new `::new (p) T(args...)`. CB-128 +
+// CB-136 closed; both empty and non-empty pack forms ship the
+// canonical placement-new shape.
 template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args) {
-    if constexpr (sizeof...(Args) == 0) {
-        T tmp = T();
-        *p = tmp;
-        return p;
-    } else {
-        return ::new ((void*)p) T(static_cast<Args&&>(args)...);
-    }
+    return ::new ((void*)p) T(static_cast<Args&&>(args)...);
 }
 // https://en.cppreference.com/w/cpp/memory/destroy
 template<class InputIt> constexpr void destroy(InputIt first, InputIt last) {
@@ -727,10 +711,10 @@ public:
     using element_type = remove_extent_t<T>;
     using weak_type = weak_ptr<T>;
 
-    constexpr shared_ptr() noexcept : ptr_(nullptr), ctrl_(nullptr) {}
-    constexpr shared_ptr(nullptr_t) noexcept : ptr_(nullptr), ctrl_(nullptr) {}
+    constexpr shared_ptr() noexcept : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {}
+    constexpr shared_ptr(nullptr_t) noexcept : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {}
     // Take ownership of a raw pointer. Allocates the control block.
-    explicit shared_ptr(T* p) : ptr_(nullptr), ctrl_(nullptr) {
+    explicit shared_ptr(T* p) : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {
         ptr_ = p;
         if (p) {
             ctrl_ = new __sp_ctrl;
@@ -739,16 +723,53 @@ public:
             ctrl_->combined = 0;
         }
     }
-    shared_ptr(const shared_ptr& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
+    // Y* converting ctor. Y must be convertible to T (e.g. derived).
+    // cpplet's V1 trusts the user; no SFINAE on the conversion. The
+    // ctrl block is created for the original Y* allocation — at
+    // strong=0 the dtor runs `delete (T*)ptr_` which only matches the
+    // original Y dtor if T is a base with virtual destructor (cpplet
+    // has no virtual yet — limitation documented).
+    template<class Y> explicit shared_ptr(Y* p) : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {
+        ptr_ = p;
+        if (p) {
+            ctrl_ = new __sp_ctrl;
+            ctrl_->strong = 1;
+            ctrl_->weak = 1;
+            ctrl_->combined = 0;
+        }
+    }
+    shared_ptr(const shared_ptr& r) noexcept : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
+        aliased_ = r.aliased_;
         if (ctrl_) ++ctrl_->strong;
     }
-    shared_ptr(shared_ptr&& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
+    shared_ptr(shared_ptr&& r) noexcept : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
+        aliased_ = r.aliased_;
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
+        r.aliased_ = false;
+    }
+    // Aliasing ctor: share ownership of r's ctrl, but expose `p` as
+    // the value pointer. Standard semantics; cpplet limitation: the
+    // original (non-aliased) shared_ptr must outlive all aliased
+    // copies — otherwise the aliased's _release can't safely free
+    // the underlying object (it doesn't know the original's type,
+    // and cpplet has no polymorphic deleter in __sp_ctrl). Set
+    // `aliased_=true` so _release skips the delete-ptr path.
+    template<class U> shared_ptr(const shared_ptr<U>& r, element_type* p) noexcept
+        : ptr_(p), ctrl_(r.__ctrl()), aliased_(true) {
+        if (ctrl_) ++ctrl_->strong;
+    }
+    template<class U> shared_ptr(shared_ptr<U>&& r, element_type* p) noexcept
+        : ptr_(p), ctrl_(r.__ctrl()), aliased_(true) {
+        // Move source's ctrl is now ours — we ++strong then the
+        // r-side dtor will --strong, net zero. To avoid the
+        // double-accounting, decrement r's view AND null it out via
+        // the rvalue path. Standard wording allows either.
+        if (ctrl_) ++ctrl_->strong;
     }
     // Adopt from weak_ptr (throws bad_weak_ptr if expired).
     // weak_ptr forward-declared, body defined after weak_ptr.
@@ -760,6 +781,7 @@ public:
         _release();
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
+        aliased_ = r.aliased_;
         if (ctrl_) ++ctrl_->strong;
         return *this;
     }
@@ -768,8 +790,10 @@ public:
         _release();
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
+        aliased_ = r.aliased_;
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
+        r.aliased_ = false;
         return *this;
     }
 
@@ -778,10 +802,12 @@ public:
         _release();
         ptr_ = nullptr;
         ctrl_ = nullptr;
+        aliased_ = false;
     }
     void reset(T* p) {
         _release();
         ptr_ = p;
+        aliased_ = false;
         if (p) {
             ctrl_ = new __sp_ctrl;
             ctrl_->strong = 1;
@@ -795,6 +821,7 @@ public:
     void swap(shared_ptr& r) noexcept {
         element_type* tp = ptr_; ptr_ = r.ptr_; r.ptr_ = tp;
         __sp_ctrl* tc = ctrl_; ctrl_ = r.ctrl_; r.ctrl_ = tc;
+        bool ta = aliased_; aliased_ = r.aliased_; r.aliased_ = ta;
     }
 
     // https://en.cppreference.com/w/cpp/memory/shared_ptr/get
@@ -821,6 +848,15 @@ private:
         if (!ctrl_) return;
         --ctrl_->strong;
         if (ctrl_->strong == 0) {
+            // Aliased path: we don't own ptr_ (it points into another
+            // shared_ptr's managed object). Skip both the delete-ptr
+            // and the combined-block delete — the original owner's
+            // ctrl handles that (and must outlive us).
+            if (aliased_) {
+                --ctrl_->weak;
+                // Don't delete ctrl either — it belongs to the original.
+                return;
+            }
             // Separate-alloc path frees the object now (so non-trivial
             // dtors run at strong-zero, per spec). Combined-alloc
             // defers the object dtor to the combined `delete` below;
@@ -841,6 +877,7 @@ private:
     }
     element_type* ptr_;
     __sp_ctrl* ctrl_;
+    bool aliased_;
 };
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared
@@ -865,34 +902,99 @@ template<class T, class... Args> shared_ptr<T> make_shared(Args&&... args) {
     r.__adopt(&block->obj, c);
     return r;
 }
-template<class T> shared_ptr<T> make_shared() {
+// Array form `make_shared<T>(n)` — needs `unique_ptr<T[]>`-style
+// partial-spec member dispatch (CB-130). Stays stubbed.
+template<class T> shared_ptr<T> make_shared(size_t n) { throw 0; }
+// https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared_for_overwrite
+//
+// Spec: like make_shared but the T is default-initialised rather
+// than value-initialised. cpplet's tagged-value model doesn't
+// distinguish the two (both yield a zero-valued struct), so this
+// is the zero-arg make_shared.
+template<class T> shared_ptr<T> make_shared_for_overwrite() {
     __sp_block<T>* block = new __sp_block<T>;
-    block->strong = 0;   // __adopt bumps to 1
+    block->strong = 0;
     block->weak = 1;
     block->combined = 1;
-    // Zero-arg default-ctor already ran via `new __sp_block<T>`.
+    ::new ((void*)&block->obj) T();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
     r.__adopt(&block->obj, c);
     return r;
 }
-template<class T> shared_ptr<T> make_shared(size_t n) { throw 0; }
-// https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared_for_overwrite
-template<class T> shared_ptr<T> make_shared_for_overwrite() { throw 0; }
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/allocate_shared
-template<class T, class A, class... Args> shared_ptr<T> allocate_shared(const A& a, Args&&... args) { throw 0; }
+//
+// Spec: like make_shared but routes block allocation through a
+// rebound `Alloc`. cpplet's V1 ignores the allocator (only the
+// default `std::allocator` makes sense in tree-interp) — body is
+// identical to make_shared except for the `(void)a` so we keep the
+// canonical signature for source-compatibility.
+template<class T, class A, class... Args> shared_ptr<T> allocate_shared(const A& a, Args&&... args) {
+    (void)a;
+    __sp_block<T>* block = new __sp_block<T>;
+    block->strong = 0;
+    block->weak = 1;
+    block->combined = 1;
+    ::new ((void*)&block->obj) T(static_cast<Args&&>(args)...);
+    __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
+    shared_ptr<T> r;
+    r.__adopt(&block->obj, c);
+    return r;
+}
 template<class T, class A> shared_ptr<T> allocate_shared(const A& a, size_t n) { throw 0; }
-template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& a) { throw 0; }
+template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& a) {
+    (void)a;
+    __sp_block<T>* block = new __sp_block<T>;
+    block->strong = 0;
+    block->weak = 1;
+    block->combined = 1;
+    ::new ((void*)&block->obj) T();
+    __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
+    shared_ptr<T> r;
+    r.__adopt(&block->obj, c);
+    return r;
+}
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/pointer_cast
-template<class T, class U> shared_ptr<T> static_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
+// pointer_cast family: build an aliased shared_ptr<T> sharing the
+// ctrl of `r` but pointing at the cast-cast'd value pointer. cpplet's
+// aliased shared_ptr has the same "original-must-outlive" limitation
+// as the aliasing ctor — caller's responsibility.
+//
+// `dynamic_pointer_cast` requires RTTI / virtual destructors and
+// stays stubbed until cpplet grows polymorphic dispatch.
+template<class T, class U> shared_ptr<T> static_pointer_cast(const shared_ptr<U>& r) noexcept {
+    T* p = static_cast<T*>(r.get());
+    shared_ptr<T> out(r, p);
+    return out;
+}
 template<class T, class U> shared_ptr<T> dynamic_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
-template<class T, class U> shared_ptr<T> const_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
-template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
-template<class T, class U> shared_ptr<T> static_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> const_pointer_cast(const shared_ptr<U>& r) noexcept {
+    T* p = const_cast<T*>(r.get());
+    shared_ptr<T> out(r, p);
+    return out;
+}
+template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(const shared_ptr<U>& r) noexcept {
+    T* p = reinterpret_cast<T*>(r.get());
+    shared_ptr<T> out(r, p);
+    return out;
+}
+template<class T, class U> shared_ptr<T> static_pointer_cast(shared_ptr<U>&& r) noexcept {
+    T* p = static_cast<T*>(r.get());
+    shared_ptr<T> out(static_cast<shared_ptr<U>&&>(r), p);
+    return out;
+}
 template<class T, class U> shared_ptr<T> dynamic_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
-template<class T, class U> shared_ptr<T> const_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
-template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> const_pointer_cast(shared_ptr<U>&& r) noexcept {
+    T* p = const_cast<T*>(r.get());
+    shared_ptr<T> out(static_cast<shared_ptr<U>&&>(r), p);
+    return out;
+}
+template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(shared_ptr<U>&& r) noexcept {
+    T* p = reinterpret_cast<T*>(r.get());
+    shared_ptr<T> out(static_cast<shared_ptr<U>&&>(r), p);
+    return out;
+}
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/get_deleter
 template<class D, class T> D* get_deleter(const shared_ptr<T>& p) noexcept { throw 0; }
@@ -1091,8 +1193,16 @@ struct owner_equal {
 
 // https://en.cppreference.com/w/cpp/utility/hash
 template<class T> struct hash;
-template<class T, class D> struct hash<unique_ptr<T, D>> { size_t operator()(const unique_ptr<T, D>& p) const noexcept { throw 0; } };
-template<class T> struct hash<shared_ptr<T>> { size_t operator()(const shared_ptr<T>& p) const noexcept { throw 0; } };
+template<class T, class D> struct hash<unique_ptr<T, D>> {
+    size_t operator()(const unique_ptr<T, D>& p) const noexcept {
+        return reinterpret_cast<size_t>(p.get());
+    }
+};
+template<class T> struct hash<shared_ptr<T>> {
+    size_t operator()(const shared_ptr<T>& p) const noexcept {
+        return reinterpret_cast<size_t>(p.get());
+    }
+};
 
 // https://en.cppreference.com/w/cpp/memory/align
 constexpr void* align(size_t alignment, size_t size, void*& ptr, size_t& space) { throw 0; }

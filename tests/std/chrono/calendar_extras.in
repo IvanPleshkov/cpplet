@@ -1,0 +1,28 @@
+// `std::chrono::make12` / `make24` and `year_month_day_last::day`.
+//
+// Other calendar additions (`month_day::ok`, `year_month_day::ok`,
+// `year_month::operator+=`) are implemented per spec but unreachable
+// here because cpplet's picker can't bind ref-typed ctor params
+// (CB-122 family) — the named-local args end up not actually
+// transferring into the new object's fields. Re-enable when CB-122
+// is closed for these classes.
+
+#include <chrono>
+
+int main() {
+    // make12
+    if (std::chrono::make12(std::chrono::hours{0}).count() != 12) return 1;
+    if (std::chrono::make12(std::chrono::hours{1}).count() != 1) return 2;
+    if (std::chrono::make12(std::chrono::hours{12}).count() != 12) return 3;
+    if (std::chrono::make12(std::chrono::hours{13}).count() != 1) return 4;
+    if (std::chrono::make12(std::chrono::hours{23}).count() != 11) return 5;
+
+    // make24
+    if (std::chrono::make24(std::chrono::hours{12}, false).count() != 0) return 6;
+    if (std::chrono::make24(std::chrono::hours{1}, false).count() != 1) return 7;
+    if (std::chrono::make24(std::chrono::hours{1}, true).count() != 13) return 8;
+    if (std::chrono::make24(std::chrono::hours{12}, true).count() != 12) return 9;
+    if (std::chrono::make24(std::chrono::hours{11}, true).count() != 23) return 10;
+
+    return 0;
+}

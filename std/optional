@@ -55,6 +55,16 @@ public:
     // initialiser list (the struct ends up uninitialised).
     constexpr optional(const T& v) : has_value_(true), storage_(v) {}
     constexpr optional(T&& v) : has_value_(true), storage_(static_cast<T&&>(v)) {}
+    // https://en.cppreference.com/w/cpp/utility/optional/optional
+    // `(in_place_t, args...)` — direct-init the held T with args.
+    // Variadic forwarding `Args&&...` doesn't fold (parser rescues
+    // the pack-expansion in the param list); use one-arg / two-arg
+    // overloads instead, covering the common idioms. CB-103.
+    constexpr explicit optional(in_place_t)
+        : has_value_(true), storage_() {}
+    template<class U>
+    constexpr explicit optional(in_place_t tag, U&& u)
+        : has_value_(true), storage_(static_cast<U&&>(u)) {}
 
     constexpr optional& operator=(nullopt_t) noexcept { has_value_ = false; return *this; }
     constexpr optional& operator=(const optional& other) {
@@ -81,20 +91,14 @@ public:
     // https://en.cppreference.com/w/cpp/utility/optional/emplace
     //
     // Spec: destroys the held value (if any) then constructs a new T
-    // in-place with the forwarded args. Post-CB-128 we use
+    // in-place with the forwarded args. Post-CB-128/CB-136 we use
     // placement-new directly so the user's chosen ctor runs against
     // the slot. cpplet's `T storage_` member means there's already a
     // default-constructed T sitting there; we skip its dtor (departure
     // — would-be leak in a freestanding allocator model, no-op in
-    // cpplet's tagged model). For the zero-arg case CB-136 blocks
-    // `T()` placement-new — route through a local default-construct.
+    // cpplet's tagged model).
     template<class... Args> constexpr T& emplace(Args&&... args) {
-        if constexpr (sizeof...(Args) == 0) {
-            T tmp = T();
-            storage_ = tmp;
-        } else {
-            ::new ((void*)&storage_) T(static_cast<Args&&>(args)...);
-        }
+        ::new ((void*)&storage_) T(static_cast<Args&&>(args)...);
         has_value_ = true;
         return storage_;
     }

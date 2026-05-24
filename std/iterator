@@ -332,6 +332,10 @@ public:
 
 template<class Iter1, class Iter2>
 constexpr bool operator==(const reverse_iterator<Iter1>& x, const reverse_iterator<Iter2>& y) { return x.base() == y.base(); }
+// Post-CB-109 fix, free `operator!=` no longer bleeds into unrelated
+// TemplateId args, so the canonical loop `it != rend()` resolves.
+template<class Iter1, class Iter2>
+constexpr bool operator!=(const reverse_iterator<Iter1>& x, const reverse_iterator<Iter2>& y) { return !(x == y); }
 template<class Iter1, class Iter2>
 constexpr auto operator<=>(const reverse_iterator<Iter1>& x, const reverse_iterator<Iter2>& y) { throw 0; }
 // https://en.cppreference.com/w/cpp/iterator/make_reverse_iterator
