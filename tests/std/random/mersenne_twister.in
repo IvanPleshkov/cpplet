@@ -1,0 +1,39 @@
+// `std::mt19937` / `std::mt19937_64` Mersenne-Twister engine —
+// deterministic output sequence.
+
+#include <random>
+
+int main() {
+    // mt19937 with default seed (5489): well-known reference values.
+    std::mt19937 g(5489u);
+    if (g() != 3499211612u) return 1;
+    if (g() != 581869302u) return 2;
+    if (g() != 3890346734u) return 3;
+
+    // Same seed → same sequence
+    std::mt19937 g2(5489u);
+    if (g2() != 3499211612u) return 4;
+
+    // Different seed → different first value
+    std::mt19937 g3(42u);
+    unsigned v = g3();
+    if (v == 3499211612u) return 5;
+
+    // discard(n) advances state without returning
+    std::mt19937 a(5489u);
+    std::mt19937 b(5489u);
+    a(); a(); a();
+    b.discard(3);
+    if (a() != b()) return 6;
+
+    // seed() resets to default_seed (5489)
+    std::mt19937 r(99u);
+    r.seed();
+    if (r() != 3499211612u) return 7;
+
+    // min/max
+    if (std::mt19937::min() != 0u) return 8;
+    if (std::mt19937::max() != 4294967295u) return 9;
+
+    return 0;
+}

@@ -254,6 +254,20 @@ public:
                 || is_kw(before, KeywordId::Virtual)) {
                 unambig_leading = true;
             }
+            // CB-138: member-access context (`obj.fn<5>(...)` /
+            // `obj->fn<5>(...)`). When the NameRef sits right
+            // after `.` or `->`, [temp.names]/3 says `<` always
+            // opens a template-arg-list — there's no
+            // member-name-as-value reading that could continue a
+            // comparison chain through `<`. Emit a bare TemplateId
+            // so the surrounding `[Expr, ., TemplateId, ParenGroup]`
+            // chain folds through MemberAccess + func-call. The
+            // companion change in member_access.cpp accepts
+            // TemplateId as the member slot.
+            if (is_punct(before, PunctuatorId::Dot)
+                || is_punct(before, PunctuatorId::Arrow)) {
+                unambig_leading = true;
+            }
             // Inside an unfolded outer template-arg list: walk back
             // to find an unmatched `<` whose left neighbour is a
             // NameRef / QualifiedName / SpliceExpr. A `<` in that

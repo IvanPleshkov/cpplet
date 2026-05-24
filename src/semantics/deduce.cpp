@@ -1719,6 +1719,37 @@ bool deduce_pattern(const Node& pattern,
                                    under_reference);
         }
     }
+    // CB-131: pattern and arg are non-template name references —
+    // accept the match when both resolve to the same Declaration.
+    // Lets a namespace-scope template parameter typed `byte`
+    // (`namespace ns { template<class I> I to_integer(byte b); }`)
+    // accept a call-site arg of type `ns::byte`: the param-type's
+    // NameRef carries the EnumDecl pin, the arg's inferred type
+    // is a QualifiedName whose leaf carries the same pin. Without
+    // this check the picker falls through to literal-kind
+    // `types_equal` and rejects every same-name-different-spelling
+    // pair (NameRef vs QualifiedName).
+    auto leaf_decl = [](const Node& n) -> const Declaration* {
+        if (n.kind == NodeKind::NameRef) return n.resolved_decl;
+        if (n.kind == NodeKind::QualifiedName) {
+            if (n.resolved_decl) return n.resolved_decl;
+            if (!n.children.empty() && n.children.back()) {
+                return n.children.back()->resolved_decl;
+            }
+        }
+        return nullptr;
+    };
+    if ((pattern.kind == NodeKind::NameRef
+          || pattern.kind == NodeKind::QualifiedName)
+        && (arg.kind == NodeKind::NameRef
+             || arg.kind == NodeKind::QualifiedName)) {
+        const Declaration* pd = leaf_decl(pattern);
+        const Declaration* ad = leaf_decl(arg);
+        if (pd && ad) {
+            if (pd == ad) return true;
+            if (pd->ast_node && pd->ast_node == ad->ast_node) return true;
+        }
+    }
     // Pattern is a non-template type — match must be structural.
     return types_equal(pattern, arg);
 }

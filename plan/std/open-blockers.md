@@ -41,14 +41,15 @@ opened in this file should pick up where the archive left off
 | [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Fixed 2026-05-24.** Both `::new (place) T(args)` and `new (place) T(args)` work for scalar + class + class-template T, with and without ctors, with and without args. Closes the parser/lowerer side; std-side refactor (vector double-destroy hack, shared_ptr 2-alloc, variant/optional/any storage, `uninitialized_*`) now unblocked. Sub-cases [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) and [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) also fixed | high |
 | [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | `Holder<int(*)(int)>` (function-pointer template type arg) fails "unsupported statement kind" inside the template body. Workaround: wrap in a struct/lambda. Blocks `unique_ptr<T, void(*)(T*)>` (canonical C-API resource deleter pattern) | medium |
 | [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | Member ops on a partial specialization (`unique_ptr<T[], Deleter>`) — subscript, `.get()` etc. — fail "subscript: base has no type" / "member-call on non-class type." Primary template's members work; partial spec's don't dispatch. Blocks `unique_ptr<T[]>` array form | medium |
-| [CB-131](#cb-131--namespace-scope-function-template-with-enum-class-first-arg--explicit-template-arg-doesnt-resolve) | `ns::f<int>(byte_val)` / `f<int>(byte_val)` (ADL) where `f` is a namespace-scope function template with an enum-class-typed first parameter doesn't resolve — "call target unresolved." Same template at global scope works. Blocks `std::to_integer<I>(b)` | medium |
+| [CB-131](#cb-131--namespace-scope-function-template-with-enum-class-first-arg--explicit-template-arg-doesnt-resolve) | **Fixed 2026-05-24.** `deduce_pattern`'s NameRef / QualifiedName fallback now accepts a match when both sides resolve to the same `Declaration` — so a fn-param-type `byte` (NameRef pinned to `ns::byte` EnumDecl) matches an arg of type `QualifiedName(ns, byte)` (leaf also pinned to the same EnumDecl). Previously fell through to literal `types_equal` which rejected on kind mismatch. Unblocks `std::to_integer<I>(b)` and other namespace-scope fn templates with same-namespace enum-class param types | medium |
 | [CB-132](#cb-132--brace-init-temporary-as-binary-op-operand-for-enum-class) | `a & std::byte{0x33}` (rvalue brace-init temp as RHS of an enum-class binary operator) reports "call target unresolved." Bind the temp to a named local first and the same op resolves. Affects every `<cstddef>::byte` chained-mask idiom | low |
 | [CB-133](#cb-133--chained-static_cast--bitop--comparison-in-if-condition) | `if ((static_cast<int>(f) & 0xFF) != 0xF0)` reports "unsupported statement kind." Extract the chain into named locals one step at a time and it works. Hits `<cstddef>::byte` masking and similar wrappable-cast patterns | low |
 | [CB-134](#cb-134--from_chars-with-trailing-enum-class-arg-doesnt-dispatch) | `from_chars(const char*, const char*, double&, chars_format)` — the 4-arg float-parse shape with trailing enum-class arg doesn't dispatch ("call target unresolved"), regardless of whether the chars_format is a default or explicit arg. The 3-arg form (no chars_format) works. Same shape applies to `to_chars(..., chars_format)` for floats. Blocks the canonical fmt-aware float parse | medium |
 | [CB-135](#cb-135--member-access-via-this--unqualified-on-class-template-in-nested-template-operator) | `this->first_` / unqualified `first_` inside a nested template `operator()` body on a class template ("member-access on non-class type" / "ambiguous or unresolved name"). Works at the outer class scope but breaks once the operator is itself a member template. Forces searcher / iterator-adapter free `search()` to peek at pattern bounds through plain accessor methods instead of running the loop inside `operator()` | medium |
 | [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) | **Fixed 2026-05-24.** Empty `T()` / `T{}` shapes (ParenGroup / Block / empty ArgList / empty ParenExpr) detected in the placement lowerer and routed to value-init: scalars get `Assign(*place, 0)`, classes with no materialised ctor get `New(int_value=4, callee=nullptr)` to default-construct the slot. Golden coverage in `placement_new.in` | medium |
 | [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) | **Fixed 2026-05-24.** Parser CB-68 branch accepts a TemplateId / QualifiedName head on the folded `CallExpr(Wrap<int>, ArgList(w))` shape. Lowerer falls back to an implicit-copy `ExprBlock(Assign(*place, arg), place_ptr)` when `pick_constructor` returns null but the single arg's type matches the destination class — the tagged-value Assign replaces the cell's payload wholesale. Same path covers the `using W = Wrap<int>;` alias variant | high |
-| [CB-138](#cb-138--explicit-template-arg-on-member-template-fn-doesnt-dispatch) | `obj.fn<I>(args)` / `obj.template fn<I>(args)` where `fn` is a member template (typically with the first arg being a non-deducible NTTP or class) reports "unsupported statement kind". Blocks `variant::emplace<I>` / `variant::emplace<T>`, `tuple::get<I>(t)` member form, and most member-template `cast<T>()` patterns. Per-arm non-templated wrappers work as a workaround | medium |
+| [CB-138](#cb-138--explicit-template-arg-on-member-template-fn-doesnt-dispatch) | **Fixed 2026-05-24.** Parser: `template-id-typed` treats `.` / `->` as unambig-leading context (member-access guarantees `<` opens a template-id), and `member-access` accepts TemplateId as the member slot when followed by `ParenGroup` / `ParenExpr` (gates out deduction-guide trailing return shape). Resolver: `resolve_member_call` extracts head NameRef + explicit template args from a TemplateId-method, pins the result on both the outer TemplateId and inner NameRef. IR: `lower_call_expr`'s MemberAccess path descends into the TemplateId head for the lookup-name probe (skips destructor calls to preserve class-template-instance dtor naming). Unblocks `variant::emplace<I>` / `variant::emplace<T>`, `tuple::get<I>(t)` member form | medium |
+| [CB-139](#cb-139--calling-operator-on-a-class-template-arg-inside-a-template-fn-body) | Inside a template fn body, calling `g()` where `g` is a template-class-typed parameter (e.g. `URBG = mt19937`) reports "call target unresolved" / "call callee shape not yet lowered". Non-class-template engine types work. Blocks the entire `<random>` distribution surface (every `operator()(URBG&)` body) and `generate_canonical` | high |
 
 ---
 
@@ -1400,3 +1401,47 @@ Per-arm non-templated wrappers (`emplace0`, `emplace1`, ...) that
 each placement-new the corresponding alternative. Or expose the
 operation as a free function that takes the explicit-template arg
 in a position the picker can resolve.
+
+---
+
+## CB-139 — Calling `operator()` on a class-template arg inside a template fn body
+
+**Severity: HIGH.** Inside a template function body, calling `g()`
+where `g`'s type is a template-class specialisation passed through
+the template parameter fails ("call target unresolved" / "call
+callee shape not yet lowered"). Non-template-class engine types
+(plain `struct E { unsigned operator()(); }`) work; once the engine
+is a class template (e.g. `mt19937 = mersenne_twister_engine<...>`)
+the call doesn't lower.
+
+```cpp
+template<class T> struct W { unsigned operator()() { return 42; } };
+template<class URBG> unsigned f(URBG& g) { return g(); }
+int main() {
+    W<int> w;
+    return f(w);   // ❌ "call target unresolved"
+}
+```
+
+```cpp
+// Also fails:
+template<class URBG> double gen(URBG& g) {
+    auto v = g();   // ❌ for v = mt19937()
+    return 0.0;
+}
+```
+
+### Std-side surface
+
+- **`<random>` distributions**: every `operator()(URBG&)` body calls
+  `g()` to draw raw bits. Blocked for all distributions since the
+  spec engines (`mt19937`, `minstd_rand`, `default_random_engine`)
+  are class templates.
+- **`<random>::generate_canonical`** — same blocker.
+- Any other template fn that takes a template-class engine /
+  callable and invokes its `operator()` from a template body.
+
+### Workaround
+
+None standard-conformant. Distributions in cpplet stay `throw 0`
+until this closes.

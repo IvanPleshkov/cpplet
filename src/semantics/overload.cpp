@@ -2729,11 +2729,29 @@ void resolve_member_call(SymbolTable& st,
     if (member_access.children.size() != 2) return;
     Node& method = *member_access.children[1];
     const bool is_dtor_call = member_access.is_destructor_name;
+    // CB-138: the member slot can be a TemplateId
+    // (`obj.fn<I>(args)` — explicit template args). Treat it
+    // like a NameRef for the lookup-name extraction below, then
+    // pass the TemplateArgList through to `pick_best` so it
+    // pre-binds the explicit template params during deduction.
+    Node* method_name_node = &method;
+    const Node* member_explicit_targs = nullptr;
+    if (!is_dtor_call && method.kind == NodeKind::TemplateId
+        && method.children.size() >= 1
+        && method.children[0]
+        && method.children[0]->kind == NodeKind::NameRef) {
+        method_name_node = method.children[0].get();
+        if (method.children.size() >= 2 && method.children[1]
+            && method.children[1]->kind
+                    == NodeKind::TemplateArgList) {
+            member_explicit_targs = method.children[1].get();
+        }
+    }
     // For a regular member call the method slot must be a name;
     // a pseudo-destructor call `p->~T()` may carry a substituted
     // type-shape (BuiltinType for `T = int`, etc.) — we still
     // resolve through the receiver type.
-    if (!is_dtor_call && method.kind != NodeKind::NameRef) return;
+    if (!is_dtor_call && method_name_node->kind != NodeKind::NameRef) return;
 
     NodePtr recv_type = infer_type(*member_access.children[0], st, scope);
     if (!recv_type) return;
@@ -2855,7 +2873,7 @@ void resolve_member_call(SymbolTable& st,
     // method NameRef's text.
     std::string_view lookup_name = is_dtor_call
         ? class_path.back()
-        : method.text;
+        : method_name_node->text;
     const auto* hit = class_scope->find_direct(lookup_name);
     if (!hit || hit->empty()) return;
     std::vector<const Declaration*> member_fns;
@@ -2902,7 +2920,8 @@ void resolve_member_call(SymbolTable& st,
     // and threads `owning_class` through so the method's body sees
     // `this` in lower_call_expr.
     if (member_fns.empty()) return;
-    PickResult pick = pick_best(member_fns, args_v, st, scope);
+    PickResult pick = pick_best(member_fns, args_v, st, scope,
+                                 member_explicit_targs);
     // Member-template-of-class-template path: if the receiver is a
     // class-template instance (`v.eb(3, 4)` where `v: V<int>`) and
     // the picker landed on the inner method template, find the
@@ -2970,7 +2989,15 @@ void resolve_member_call(SymbolTable& st,
                                        st, registry, diagnostics)
         : materialise_pick(pick, st, registry, diagnostics);
     if (picked) {
+        // For the CB-138 TemplateId-method shape, pin on both the
+        // outer TemplateId (so binding-pass picks it up via
+        // `member_access.children[1]->resolved_decl`) and the inner
+        // NameRef (so lookup paths that drill into the TemplateId
+        // head see the same target).
         method.resolved_decl = picked;
+        if (method_name_node != &method) {
+            method_name_node->resolved_decl = picked;
+        }
     }
 }
 

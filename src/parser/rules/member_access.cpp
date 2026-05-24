@@ -44,7 +44,27 @@ public:
                 member_off = 3;
             }
         }
-        if (!member || member->kind != NodeKind::NameRef) return {};
+        // CB-138: also accept a TemplateId in the member slot
+        // (`obj.fn<I>(args)` / `obj->fn<I>(args)`). The TemplateId
+        // already pinned its head name and template-arg list
+        // during its own fold, and the downstream resolver /
+        // lowerer recognise `MemberAccess(recv, TemplateId)` via
+        // the TemplateId's head NameRef. Gate on the next-slot
+        // being a `ParenGroup` / `ParenExpr` so we don't eat a
+        // deduction-guide trailing return type (`pair(T1, T2) ->
+        // pair<T1, T2>;` — `->` followed by a TemplateId, then
+        // `;` rather than parens, is the trailing-return shape).
+        if (!member) return {};
+        if (member->kind != NodeKind::NameRef
+            && member->kind != NodeKind::TemplateId) return {};
+        if (member->kind == NodeKind::TemplateId) {
+            const Node* after_member = peek(p, i, member_off + 1);
+            if (!after_member
+                || (after_member->kind != NodeKind::ParenGroup
+                     && after_member->kind != NodeKind::ParenExpr)) {
+                return {};
+            }
+        }
         // Guard against eating a function-call argument tail.
         // For chains like `a.foo(5).bar()`, after `(5)` has folded to
         // a `ParenExpr`, we get `[…, MemberAccess(a, foo), ParenExpr(5),

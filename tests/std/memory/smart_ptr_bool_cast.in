@@ -1,0 +1,37 @@
+// `static_cast<bool>(smart_ptr)` — explicit conversion to bool on
+// `shared_ptr` / `unique_ptr` / `weak_ptr` (the latter via lock()).
+// Pre-CB-127 the static_cast didn't dispatch the user-defined
+// `explicit operator bool()`.
+
+#include <memory>
+
+int main() {
+    // shared_ptr: non-empty
+    std::shared_ptr<int> p(new int(42));
+    bool bp = static_cast<bool>(p);
+    if (!bp) return 1;
+
+    // shared_ptr: empty
+    std::shared_ptr<int> e;
+    bool be = static_cast<bool>(e);
+    if (be) return 2;
+
+    // unique_ptr
+    std::unique_ptr<int> u(new int(7));
+    bool bu = static_cast<bool>(u);
+    if (!bu) return 3;
+
+    std::unique_ptr<int> ue;
+    bool bue = static_cast<bool>(ue);
+    if (bue) return 4;
+
+    // Use as condition variable (already worked via implicit if-test)
+    if (!p) return 5;
+    if (e) return 6;
+
+    // Combined: cast bool then use
+    bool flag = static_cast<bool>(p);
+    if (flag != true) return 7;
+
+    return 0;
+}

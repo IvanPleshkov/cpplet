@@ -1,0 +1,44 @@
+// `static_cast<int>(year)` / `static_cast<unsigned>(month/day/weekday)` —
+// explicit conversion operators on the calendar value types.
+// Pre-CB-127 these silent-no-op'd; now dispatch correctly.
+
+#include <chrono>
+
+int main() {
+    std::chrono::year y{2024};
+    int yi = static_cast<int>(y);
+    if (yi != 2024) return 1;
+
+    std::chrono::year y_neg{-12};
+    int yn = static_cast<int>(y_neg);
+    if (yn != -12) return 2;
+
+    // is_leap / static_cast combined
+    if (!y.is_leap()) return 3;
+    std::chrono::year y_2023{2023};
+    if (y_2023.is_leap()) return 4;
+
+    // year::min() / max()
+    if (static_cast<int>(std::chrono::year::min()) != -32767) return 5;
+    if (static_cast<int>(std::chrono::year::max()) != 32767) return 6;
+
+    // month
+    std::chrono::month m{7};
+    unsigned mv = static_cast<unsigned>(m);
+    if (mv != 7) return 7;
+
+    // day
+    std::chrono::day d{15};
+    unsigned dv = static_cast<unsigned>(d);
+    if (dv != 15) return 8;
+
+    // weekday: c_encoding / iso_encoding
+    std::chrono::weekday wsun{0};
+    if (wsun.c_encoding() != 0) return 9;
+    if (wsun.iso_encoding() != 7) return 10;
+    std::chrono::weekday wmon{1};
+    if (wmon.c_encoding() != 1) return 11;
+    if (wmon.iso_encoding() != 1) return 12;
+
+    return 0;
+}

@@ -1448,8 +1448,29 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             return placeholder(n, "member-call callee missing parts");
         }
         const Node& obj_ast = *callee.children[0];
-        const Node& method_ast = *callee.children[1];
         const bool is_dtor_call = callee.is_destructor_name;
+        // CB-138: when the parser folds `obj.fn<I>(args)` it
+        // produces `MemberAccess(obj, TemplateId(fn, <I>))` —
+        // descend into the TemplateId head so the rest of this
+        // path (which inspects `method_ast.text` /
+        // `method_ast.resolved_decl`) sees the NameRef directly.
+        // The resolver pins `resolved_decl` on both nodes. Skip
+        // the descent for destructor calls: `p->~T()` after
+        // substitution lands here as
+        // `MemberAccess(~, TemplateId(NameRef pair, args))` and
+        // the dtor-lookup path keys on the full
+        // class-template-instance name (`~pair<int, int>`), not
+        // the primary's bare name.
+        const Node* method_ast_ptr = callee.children[1].get();
+        if (!is_dtor_call
+            && method_ast_ptr
+            && method_ast_ptr->kind == NodeKind::TemplateId
+            && !method_ast_ptr->children.empty()
+            && method_ast_ptr->children[0]
+            && method_ast_ptr->children[0]->kind == NodeKind::NameRef) {
+            method_ast_ptr = method_ast_ptr->children[0].get();
+        }
+        const Node& method_ast = *method_ast_ptr;
         // Pseudo-destructor call on a non-class receiver
         // (`p->~int()` after `T = int` substitution) — no
         // class scope exists, no dtor to invoke, the call is a

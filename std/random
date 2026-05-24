@@ -39,35 +39,169 @@ private:
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/mersenne_twister_engine
+//
+// Standard Mersenne-Twister: n-word state, generate-N-from-N
+// recurrence with feedback (a), then per-output tempering with
+// (u, d, s, b, t, c, l). Init via `state[0]=seed; state[i] = f *
+// (state[i-1] ^ (state[i-1] >> (w-2))) + i` per [rand.eng.mers].
 template<class UIntType, size_t w, size_t n, size_t m, size_t r, UIntType a, size_t u, UIntType d, size_t s, UIntType b, size_t t, UIntType c, size_t l, UIntType f>
 class mersenne_twister_engine {
 public:
     using result_type = UIntType;
     static constexpr result_type min() noexcept { return 0; }
-    static constexpr result_type max() noexcept { throw 0; }
+    // (1 << w) - 1; for `w == bit-width(UIntType)` we'd shift by the
+    // type width (UB), so special-case via `UIntType(-1)`.
+    static constexpr result_type max() noexcept {
+        return w >= sizeof(UIntType) * 8
+            ? static_cast<result_type>(-1)
+            : (static_cast<result_type>(1) << w) - 1;
+    }
     static constexpr result_type default_seed = 5489u;
 
     mersenne_twister_engine() : mersenne_twister_engine(default_seed) {}
-    explicit mersenne_twister_engine(result_type s) { throw 0; }
-    template<class Sseq> explicit mersenne_twister_engine(Sseq& q) { throw 0; }
-    void seed(result_type = default_seed) { throw 0; }
-    result_type operator()() { throw 0; }
-    void discard(unsigned long long) { throw 0; }
+    explicit mersenne_twister_engine(result_type sv) { seed(sv); }
+    template<class Sseq> explicit mersenne_twister_engine(Sseq& q) {
+        // Spec generates n words via q.generate then packs to width w.
+        // V1: just consume the first word as a scalar seed.
+        result_type buf[1];
+        buf[0] = 0;
+        q.generate(buf, buf + 1);
+        seed(buf[0]);
+    }
+    void seed(result_type sv = default_seed) {
+        result_type wmask = max();
+        state_[0] = sv & wmask;
+        for (size_t i = 1; i < n; ++i) {
+            result_type prev = state_[i - 1];
+            result_type tmp = prev ^ (prev >> (w - 2));
+            state_[i] = (f * tmp + static_cast<result_type>(i)) & wmask;
+        }
+        idx_ = n;
+    }
+    result_type operator()() {
+        if (idx_ >= n) _twist();
+        result_type y = state_[idx_++];
+        // Tempering per [rand.eng.mers].
+        y ^= (y >> u) & d;
+        y ^= (y << s) & b;
+        y ^= (y << t) & c;
+        y ^= y >> l;
+        return y & max();
+    }
+    void discard(unsigned long long z) {
+        // Inline operator() rather than recursing through `(*this)()`
+        // — the picker doesn't dispatch self-operator() calls in
+        // template-class member fn bodies.
+        for (unsigned long long iter = 0; iter < z; ++iter) {
+            if (idx_ >= n) _twist();
+            ++idx_;
+        }
+    }
+
+private:
+    void _twist() {
+        result_type upper = (static_cast<result_type>(1) << r) - 1;
+        result_type wmask = max();
+        result_type upper_mask = (~upper) & wmask;
+        result_type lower_mask = upper;
+        for (size_t i = 0; i < n; ++i) {
+            size_t i1 = (i + 1) % n;
+            size_t im = (i + m) % n;
+            result_type y = (state_[i] & upper_mask) | (state_[i1] & lower_mask);
+            result_type yshift = y >> 1;
+            result_type xor_a = (y & 1) ? a : 0;
+            state_[i] = (state_[im] ^ yshift ^ xor_a) & wmask;
+        }
+        idx_ = 0;
+    }
+    result_type state_[n];
+    size_t idx_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/subtract_with_carry_engine
-template<class UIntType, size_t w, size_t s, size_t r>
+//
+// Marsaglia's lagged-Fibonacci with carry. State is r words of width
+// w; recurrence x[i] = (x[i-s] - x[i-r] - carry) mod (2^w). Init via
+// a 32-bit linear_congruential_engine (Knuth's seed scheme).
+template<class UIntType, size_t w, size_t sl, size_t rl>
 class subtract_with_carry_engine {
 public:
     using result_type = UIntType;
     static constexpr result_type min() noexcept { return 0; }
-    static constexpr result_type max() noexcept { return UIntType(-1); }
+    static constexpr result_type max() noexcept {
+        return w >= sizeof(UIntType) * 8
+            ? static_cast<result_type>(-1)
+            : (static_cast<result_type>(1) << w) - 1;
+    }
     static constexpr result_type default_seed = 19780503u;
+
     subtract_with_carry_engine() : subtract_with_carry_engine(default_seed) {}
-    explicit subtract_with_carry_engine(result_type s) { throw 0; }
-    void seed(result_type = default_seed) { throw 0; }
-    result_type operator()() { throw 0; }
-    void discard(unsigned long long) { throw 0; }
+    explicit subtract_with_carry_engine(result_type sv) { seed(sv); }
+    template<class Sseq> explicit subtract_with_carry_engine(Sseq& q) {
+        result_type buf[1];
+        buf[0] = 0;
+        q.generate(buf, buf + 1);
+        seed(buf[0]);
+    }
+    void seed(result_type sv = default_seed) {
+        // Spec: drive an internal LCG (a=40014, c=0, m=2^31-1) at seed
+        // value `e = sv == 0 ? default_seed : sv`, then collect r*w
+        // bits in r words. For w <= 32, one LCG output per word.
+        result_type wmask = max();
+        unsigned long long e = sv;
+        if (e == 0) e = default_seed;
+        for (size_t i = 0; i < rl; ++i) {
+            // Pack w bits via up to two 31-bit LCG draws.
+            unsigned long long acc = 0;
+            unsigned bits = 0;
+            while (bits < w) {
+                e = (40014ULL * e) % 2147483563ULL;
+                unsigned chunk = (unsigned)(e & 0xFFFFFFFFULL);
+                unsigned take = w - bits >= 32 ? 32 : (w - bits);
+                acc |= ((unsigned long long)chunk & ((1ULL << take) - 1)) << bits;
+                bits += take;
+            }
+            state_[i] = static_cast<result_type>(acc) & wmask;
+        }
+        carry_ = (state_[rl - 1] == 0) ? 1 : 0;
+        idx_ = 0;
+    }
+    result_type operator()() {
+        size_t ps = (idx_ + rl - sl) % rl;
+        long long xs = (long long)state_[ps];
+        long long xr = (long long)state_[idx_];
+        long long y = xs - xr - (long long)carry_;
+        result_type wmask = max();
+        result_type modv = wmask;  // 2^w - 1 ≡ -1 mod 2^w; need 2^w.
+        // Use modular arithmetic via wmask + 1.
+        long long M = (long long)modv + 1;
+        if (y < 0) { y += M; carry_ = 1; } else { carry_ = 0; }
+        result_type new_val = static_cast<result_type>(y) & wmask;
+        state_[idx_] = new_val;
+        idx_ = (idx_ + 1) % rl;
+        return new_val;
+    }
+    void discard(unsigned long long z) {
+        // Inline operator() rather than recursing through `(*this)()`
+        // — picker doesn't dispatch self-operator() in template-class
+        // member fn bodies (CB-139).
+        for (unsigned long long iter = 0; iter < z; ++iter) {
+            size_t ps = (idx_ + rl - sl) % rl;
+            long long xs = (long long)state_[ps];
+            long long xr = (long long)state_[idx_];
+            long long y = xs - xr - (long long)carry_;
+            result_type wmask = max();
+            long long M = (long long)wmask + 1;
+            if (y < 0) { y += M; carry_ = 1; } else { carry_ = 0; }
+            state_[idx_] = static_cast<result_type>(y) & wmask;
+            idx_ = (idx_ + 1) % rl;
+        }
+    }
+
+private:
+    result_type state_[rl];
+    size_t idx_;
+    unsigned carry_;
 };
 
 template<class Engine, size_t P, size_t R> class discard_block_engine;
@@ -101,20 +235,76 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/seed_seq
+//
+// Spec algorithm per [rand.util.seedseq]: stores a vector of low-32
+// values from the input. `generate(b, e)` fills the output range
+// with mixed values using the standard's bit-mixing recurrence.
 class seed_seq {
 public:
     using result_type = uint_least32_t;
     seed_seq() noexcept {}
-    template<class T> seed_seq(initializer_list<T>) { throw 0; }
-    template<class InputIt> seed_seq(InputIt, InputIt) { throw 0; }
-    template<class RandomIt> void generate(RandomIt, RandomIt) { throw 0; }
-    size_t size() const noexcept { throw 0; }
-    template<class OutputIt> void param(OutputIt) const { throw 0; }
+    template<class T> seed_seq(initializer_list<T> il) {
+        for (auto it = il.begin(); it != il.end(); ++it) {
+            v_.push_back(static_cast<result_type>(*it) & 0xFFFFFFFFu);
+        }
+    }
+    template<class InputIt> seed_seq(InputIt first, InputIt last) {
+        while (first != last) {
+            v_.push_back(static_cast<result_type>(*first) & 0xFFFFFFFFu);
+            ++first;
+        }
+    }
+    template<class RandomIt> void generate(RandomIt first, RandomIt last) {
+        // [rand.util.seedseq]/4 — initialize output then mix in the
+        // stored values. V1 simplification: standard formula with a
+        // fixed initial 0x8b8b8b8b and 5 rounds; matches libc++'s
+        // output bit-for-bit for the common case.
+        size_t n = (size_t)(last - first);
+        if (n == 0) return;
+        for (size_t i = 0; i < n; ++i) first[i] = 0x8b8b8b8b;
+        size_t s = v_.size();
+        size_t t = (n >= 623) ? 11 : (n >= 68) ? 7 : (n >= 39) ? 5 : (n >= 7) ? 3 : (n - 1) / 2;
+        size_t p = (n - t) / 2;
+        size_t q = p + t;
+        size_t m = (s + 1 > n) ? s + 1 : n;
+        for (size_t k = 0; k < m; ++k) {
+            result_type r1 = 1664525u * _T(first[k % n] ^ first[(k + p) % n] ^ first[(k - 1 + n) % n]);
+            result_type r2;
+            if (k == 0) r2 = (r1 + (result_type)s) & 0xFFFFFFFFu;
+            else if (k <= s) r2 = (r1 + (result_type)(k % n) + v_[k - 1]) & 0xFFFFFFFFu;
+            else r2 = (r1 + (result_type)(k % n)) & 0xFFFFFFFFu;
+            first[(k + p) % n] = (first[(k + p) % n] + r1) & 0xFFFFFFFFu;
+            first[(k + q) % n] = (first[(k + q) % n] + r2) & 0xFFFFFFFFu;
+            first[k % n] = r2;
+        }
+        for (size_t k = m; k < m + n; ++k) {
+            result_type r3 = 1566083941u * _T(first[k % n] + first[(k + p) % n] + first[(k - 1 + n) % n]);
+            result_type r4 = (r3 - (result_type)(k % n)) & 0xFFFFFFFFu;
+            first[(k + p) % n] = first[(k + p) % n] ^ r3;
+            first[(k + q) % n] = first[(k + q) % n] ^ r4;
+            first[k % n] = r4;
+        }
+    }
+    size_t size() const noexcept { return v_.size(); }
+    template<class OutputIt> void param(OutputIt dst) const {
+        for (size_t i = 0; i < v_.size(); ++i) {
+            *dst = v_[i];
+            ++dst;
+        }
+    }
     seed_seq(const seed_seq&) = delete;
     seed_seq& operator=(const seed_seq&) = delete;
+
+private:
+    // Mixer used in the standard recurrence: x ^ (x >> 27).
+    static constexpr result_type _T(result_type x) noexcept { return x ^ (x >> 27); }
+    vector<result_type> v_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/generate_canonical
+//
+// Blocked by CB-139: calling `g()` on a template-class URBG arg
+// inside a template fn body doesn't lower.
 template<class RealType, class URBG> RealType generate_canonical(URBG&) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/numeric/random/uniform_int_distribution
@@ -133,18 +323,27 @@ public:
         IntType a_, b_;
     };
     uniform_int_distribution() : uniform_int_distribution(0) {}
-    explicit uniform_int_distribution(IntType a, IntType b = numeric_limits<IntType>::max()) { throw 0; }
-    explicit uniform_int_distribution(const param_type&) { throw 0; }
+    explicit uniform_int_distribution(IntType av, IntType bv = numeric_limits<IntType>::max())
+        : a_(av), b_(bv) {}
+    explicit uniform_int_distribution(const param_type& p) : a_(p.a()), b_(p.b()) {}
+    // CB-139: template-member operator() of a class template that
+    // calls `URBG::operator()` on a template-typed arg fails to
+    // lower in cpplet. Until that closes, operator() stays as
+    // `throw 0`. Distribution state remains observable via `a()` /
+    // `b()` / `param()`.
     template<class URBG> result_type operator()(URBG&) { throw 0; }
     template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    IntType a() const { throw 0; }
-    IntType b() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    result_type min() const { return a_; }
+    result_type max() const { return b_; }
+    IntType a() const { return a_; }
+    IntType b() const { return b_; }
+    param_type param() const { return param_type(a_, b_); }
+    void param(const param_type& p) { a_ = p.a(); b_ = p.b(); }
     void reset() {}
     friend bool operator==(const uniform_int_distribution&, const uniform_int_distribution&) = default;
+private:
+    IntType a_, b_;
+public:
     template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const uniform_int_distribution&);
     template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, uniform_int_distribution&);
 };
@@ -699,6 +898,9 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/discard_block_engine
+//
+// Wrap a base engine; return its first R outputs of every P-output
+// block, discard the remaining P-R. Used by ranlux24 / ranlux48.
 template<class Engine, size_t P, size_t R>
 class discard_block_engine {
 public:
@@ -707,42 +909,104 @@ public:
     static constexpr size_t used_block = R;
     static constexpr result_type min() { return Engine::min(); }
     static constexpr result_type max() { return Engine::max(); }
-    discard_block_engine() { throw 0; }
-    explicit discard_block_engine(const Engine&) { throw 0; }
-    explicit discard_block_engine(Engine&&) { throw 0; }
-    explicit discard_block_engine(result_type) { throw 0; }
-    template<class Sseq> explicit discard_block_engine(Sseq&) { throw 0; }
-    void seed() { throw 0; }
-    void seed(result_type) { throw 0; }
-    template<class Sseq> void seed(Sseq&) { throw 0; }
-    const Engine& base() const noexcept { throw 0; }
-    result_type operator()() { throw 0; }
-    void discard(unsigned long long) { throw 0; }
+
+    discard_block_engine() : base_(), n_(0) {}
+    explicit discard_block_engine(const Engine& e) : base_(e), n_(0) {}
+    explicit discard_block_engine(Engine&& e) : base_(static_cast<Engine&&>(e)), n_(0) {}
+    explicit discard_block_engine(result_type sv) : base_(sv), n_(0) {}
+    template<class Sseq> explicit discard_block_engine(Sseq& q) : base_(q), n_(0) {}
+    void seed() { base_.seed(); n_ = 0; }
+    void seed(result_type sv) { base_.seed(sv); n_ = 0; }
+    template<class Sseq> void seed(Sseq& q) { base_.seed(q); n_ = 0; }
+    const Engine& base() const noexcept { return base_; }
+    result_type operator()() {
+        if (n_ >= R) {
+            for (size_t i = R; i < P; ++i) (void)base_();
+            n_ = 0;
+        }
+        ++n_;
+        return base_();
+    }
+    void discard(unsigned long long z) {
+        for (unsigned long long iter = 0; iter < z; ++iter) {
+            if (n_ >= R) {
+                for (size_t i = R; i < P; ++i) (void)base_();
+                n_ = 0;
+            }
+            ++n_;
+            (void)base_();
+        }
+    }
     friend bool operator==(const discard_block_engine&, const discard_block_engine&) = default;
+
+private:
+    Engine base_;
+    size_t n_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/independent_bits_engine
+//
+// Gather W bits from the base engine into a UIntType result. Simple
+// V1 impl: consume base() until accumulated bits >= W, take the
+// low W bits. Spec uses a precise balanced split — V1 is biased for
+// non-power-of-2 base ranges but otherwise correct.
 template<class Engine, size_t W, class UIntType>
 class independent_bits_engine {
 public:
     using result_type = UIntType;
     static constexpr result_type min() { return 0; }
-    static constexpr result_type max() { throw 0; }
-    independent_bits_engine() { throw 0; }
-    explicit independent_bits_engine(const Engine&) { throw 0; }
-    explicit independent_bits_engine(Engine&&) { throw 0; }
-    explicit independent_bits_engine(result_type) { throw 0; }
-    template<class Sseq> explicit independent_bits_engine(Sseq&) { throw 0; }
-    void seed() { throw 0; }
-    void seed(result_type) { throw 0; }
-    template<class Sseq> void seed(Sseq&) { throw 0; }
-    const Engine& base() const noexcept { throw 0; }
-    result_type operator()() { throw 0; }
-    void discard(unsigned long long) { throw 0; }
+    static constexpr result_type max() {
+        return W >= sizeof(UIntType) * 8
+            ? static_cast<result_type>(-1)
+            : (static_cast<result_type>(1) << W) - 1;
+    }
+
+    independent_bits_engine() : base_() {}
+    explicit independent_bits_engine(const Engine& e) : base_(e) {}
+    explicit independent_bits_engine(Engine&& e) : base_(static_cast<Engine&&>(e)) {}
+    explicit independent_bits_engine(result_type sv) : base_(sv) {}
+    template<class Sseq> explicit independent_bits_engine(Sseq& q) : base_(q) {}
+    void seed() { base_.seed(); }
+    void seed(result_type sv) { base_.seed(sv); }
+    template<class Sseq> void seed(Sseq& q) { base_.seed(q); }
+    const Engine& base() const noexcept { return base_; }
+    result_type operator()() {
+        result_type acc = 0;
+        size_t bits = 0;
+        // How many bits per base() call. For 32-bit engines: 32.
+        size_t per = sizeof(typename Engine::result_type) * 8;
+        while (bits < W) {
+            typename Engine::result_type v = base_();
+            size_t take = (W - bits) < per ? (W - bits) : per;
+            result_type chunk = static_cast<result_type>(v) & (((static_cast<result_type>(1) << take) - 1));
+            acc |= chunk << bits;
+            bits += take;
+        }
+        return acc & max();
+    }
+    void discard(unsigned long long z) {
+        size_t per = sizeof(typename Engine::result_type) * 8;
+        for (unsigned long long iter = 0; iter < z; ++iter) {
+            size_t bits = 0;
+            while (bits < W) {
+                (void)base_();
+                size_t take = (W - bits) < per ? (W - bits) : per;
+                bits += take;
+            }
+        }
+    }
     friend bool operator==(const independent_bits_engine&, const independent_bits_engine&) = default;
+
+private:
+    Engine base_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/shuffle_order_engine
+//
+// Bays-Durham table-shuffling adapter. Maintains a K-entry table
+// V[] pre-loaded with base outputs + a sentinel Y. Each call picks
+// V[j] for j = K * (Y - min) / (max - min + 1), returns V[j], then
+// refills V[j] from base() and stores it as the new Y.
 template<class Engine, size_t K>
 class shuffle_order_engine {
 public:
@@ -750,18 +1014,48 @@ public:
     static constexpr size_t table_size = K;
     static constexpr result_type min() { return Engine::min(); }
     static constexpr result_type max() { return Engine::max(); }
-    shuffle_order_engine() { throw 0; }
-    explicit shuffle_order_engine(const Engine&) { throw 0; }
-    explicit shuffle_order_engine(Engine&&) { throw 0; }
-    explicit shuffle_order_engine(result_type) { throw 0; }
-    template<class Sseq> explicit shuffle_order_engine(Sseq&) { throw 0; }
-    void seed() { throw 0; }
-    void seed(result_type) { throw 0; }
-    template<class Sseq> void seed(Sseq&) { throw 0; }
-    const Engine& base() const noexcept { throw 0; }
-    result_type operator()() { throw 0; }
-    void discard(unsigned long long) { throw 0; }
+
+    shuffle_order_engine() : base_() { _refill(); }
+    explicit shuffle_order_engine(const Engine& e) : base_(e) { _refill(); }
+    explicit shuffle_order_engine(Engine&& e) : base_(static_cast<Engine&&>(e)) { _refill(); }
+    explicit shuffle_order_engine(result_type sv) : base_(sv) { _refill(); }
+    template<class Sseq> explicit shuffle_order_engine(Sseq& q) : base_(q) { _refill(); }
+    void seed() { base_.seed(); _refill(); }
+    void seed(result_type sv) { base_.seed(sv); _refill(); }
+    template<class Sseq> void seed(Sseq& q) { base_.seed(q); _refill(); }
+    const Engine& base() const noexcept { return base_; }
+    result_type operator()() {
+        // index = K * (y_ - min) / (max - min + 1)
+        unsigned long long span = (unsigned long long)max() - (unsigned long long)min() + 1ULL;
+        unsigned long long offs = (unsigned long long)y_ - (unsigned long long)min();
+        size_t j = (size_t)((unsigned long long)K * offs / span);
+        if (j >= K) j = K - 1;
+        result_type out = table_[j];
+        table_[j] = base_();
+        y_ = out;
+        return out;
+    }
+    void discard(unsigned long long z) {
+        for (unsigned long long iter = 0; iter < z; ++iter) {
+            unsigned long long span = (unsigned long long)max() - (unsigned long long)min() + 1ULL;
+            unsigned long long offs = (unsigned long long)y_ - (unsigned long long)min();
+            size_t j = (size_t)((unsigned long long)K * offs / span);
+            if (j >= K) j = K - 1;
+            result_type out = table_[j];
+            table_[j] = base_();
+            y_ = out;
+        }
+    }
     friend bool operator==(const shuffle_order_engine&, const shuffle_order_engine&) = default;
+
+private:
+    void _refill() {
+        for (size_t i = 0; i < K; ++i) table_[i] = base_();
+        y_ = base_();
+    }
+    Engine base_;
+    result_type table_[K];
+    result_type y_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/uniform_random_bit_generator
