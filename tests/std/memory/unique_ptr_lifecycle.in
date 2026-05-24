@@ -1,0 +1,76 @@
+// `std::unique_ptr<T>` deeper lifecycle tests — move semantics,
+// release, reset variants, swap. Builds on unique_ptr_basic.in.
+
+#include <memory>
+
+struct Resource {
+    int value;
+    Resource() : value(0) {}
+    Resource(int v) { value = v; }
+};
+
+int main() {
+    // Direct-init from T*
+    std::unique_ptr<Resource> a(new Resource(10));
+    if (!a) return 1;
+    if (a->value != 10) return 2;
+
+    // release transfers ownership out
+    Resource* raw = a.release();
+    if (a) return 3;
+    if (a.get() != nullptr) return 4;
+    if (raw == nullptr) return 5;
+    if (raw->value != 10) return 6;
+
+    // re-adopt via reset
+    a.reset(raw);
+    if (!a) return 7;
+    if (a->value != 10) return 8;
+
+    // reset(new T) drops old, takes new
+    a.reset(new Resource(99));
+    if (a->value != 99) return 9;
+
+    // reset() drops to empty
+    a.reset();
+    if (a) return 10;
+    if (a.get() != nullptr) return 11;
+
+    // Move-construct from rvalue (direct-init)
+    std::unique_ptr<Resource> b(new Resource(20));
+    std::unique_ptr<Resource> c(static_cast<std::unique_ptr<Resource>&&>(b));
+    if (b) return 12;
+    if (!c) return 13;
+    if (c->value != 20) return 14;
+
+    // Move-assign
+    std::unique_ptr<Resource> d;
+    d = static_cast<std::unique_ptr<Resource>&&>(c);
+    if (c) return 15;
+    if (!d) return 16;
+    if (d->value != 20) return 17;
+
+    // Move-assign from rvalue make_unique trips picker via the
+    // returned-by-value path; bind through a named temp first.
+    std::unique_ptr<Resource> mk_tmp(new Resource(30));
+    d = static_cast<std::unique_ptr<Resource>&&>(mk_tmp);
+    if (d->value != 30) return 18;
+
+    // swap
+    std::unique_ptr<Resource> x(new Resource(100));
+    std::unique_ptr<Resource> y(new Resource(200));
+    x.swap(y);
+    if (x->value != 200) return 19;
+    if (y->value != 100) return 20;
+
+    // Mutate through deref (via field, not via temp)
+    x->value = 300;
+    if (x->value != 300) return 21;
+
+    // nullptr assignment via reset() (`x = nullptr` direct trips
+    // picker — falls to a stub op= overload).
+    x.reset();
+    if (x) return 22;
+
+    return 0;
+}

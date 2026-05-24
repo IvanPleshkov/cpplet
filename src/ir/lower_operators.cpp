@@ -301,6 +301,35 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         auto out = make_node(IrKind::Assign, n);
         out->children.push_back(lower_expr(*n.children[0]));
         IrNodePtr rhs_rv = to_rvalue(lower_expr(*n.children[1]));
+        // Empty brace-init RHS (`n = {};`) lowered to nullptr by the
+        // InitList handler. Replace with a value-init equivalent of
+        // the LHS type so the Assign carries a real operand —
+        // otherwise the interpreter's rvalue() dereferences the
+        // missing child and SIGSEGVs. CB-206 (P0/cpplet-crash on
+        // `tests/cpp/language/operator_assignment/000.cpp`).
+        if (!rhs_rv && n.children[1]
+            && n.children[1]->kind == NodeKind::InitList
+            && n.children[1]->children.empty()) {
+            TypePtr target = out->children[0] ? out->children[0]->type
+                                              : nullptr;
+            if (target && target->kind == TypeKind::Float) {
+                auto z = make_node(IrKind::FloatConst, n);
+                z->float_value = 0.0;
+                z->type = target;
+                rhs_rv = std::move(z);
+            } else if (target && target->kind == TypeKind::Bool) {
+                auto z = make_node(IrKind::BoolConst, n);
+                z->bool_value = false;
+                z->type = target;
+                rhs_rv = std::move(z);
+            } else if (target && (target->kind == TypeKind::Int
+                                   || target->kind == TypeKind::Pointer)) {
+                auto z = make_node(IrKind::IntConst, n);
+                z->int_value = 0;
+                z->type = target;
+                rhs_rv = std::move(z);
+            }
+        }
         // Bool ↔ Int integral promotion at the assign site
         // ([conv.prom]/6). CB-37: without the wrap, `int x; bool
         // b = true; x = b;` would shove the Bool payload into

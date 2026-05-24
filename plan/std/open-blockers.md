@@ -39,6 +39,8 @@ opened in this file should pick up where the archive left off
 | [CB-126](#cb-126--copy-init-body-skipped-for-class-template-ctor) | `C<T> q = expr;` (copy-init) skips the user-defined copy/move ctor body for class templates; direct-init `C<T> q(expr)` runs it. Same for `auto p = make_X(...)`. Distinct from CB-116 (default-ctor body) and CB-122 (init-list values). Affects `shared_ptr`/`weak_ptr` user-side; std side worked around via direct field-assign | high |
 | [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | `(bool)x` / `bool b = x` skips `operator bool` for class templates (always yields false). `if (x)` / `if (!x)` route correctly (CB-113 closed). Workaround: `!(!x)` or explicit `.get() != nullptr` | low |
 | [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | `::new ((void*)p) T(args...)` placement-new fails "unsupported statement kind." Explicit dtor `p->~T()` and plain `new T` both work. **Foundational** — without it cpplet can't have standard allocator semantics, forces vector double-destroy hack, forces shared_ptr 2-alloc make_shared, blocks discriminated-union storage in variant/optional/any, blocks `uninitialized_copy` family | high |
+| [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | `Holder<int(*)(int)>` (function-pointer template type arg) fails "unsupported statement kind" inside the template body. Workaround: wrap in a struct/lambda. Blocks `unique_ptr<T, void(*)(T*)>` (canonical C-API resource deleter pattern) | medium |
+| [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | Member ops on a partial specialization (`unique_ptr<T[], Deleter>`) — subscript, `.get()` etc. — fail "subscript: base has no type" / "member-call on non-class type." Primary template's members work; partial spec's don't dispatch. Blocks `unique_ptr<T[]>` array form | medium |
 
 ---
 
@@ -594,6 +596,17 @@ copy/move ctor bodies under copy-init form.
 - Vector / list / etc. internally used to suffer from the
   `*p = T(args...)` path in `allocator_traits::construct` (the
   temp wouldn't carry state). Rewritten to direct field-assign.
+- Related sub-case: `p = make_unique<T>(…)` (assign from rvalue
+  returned by template factory) trips the picker into reporting
+  `"function 'operator=' has no body"` — it dispatches to a
+  partial-spec / deleted op= instead of the same-type move-assign.
+  Same root cause: copy-init / copy-from-rvalue dispatch loses
+  the class-template specialization. Workaround: bind the rvalue
+  to a named temp and `static_cast<T&&>` move-assign through it.
+- `p = nullptr` for class-template smart pointers — same picker
+  failure mode ("operator= has no body"); dispatch picks up the
+  `= delete` or a stub-body sibling instead of
+  `operator=(nullptr_t)`. Workaround: `p.reset();`.
 
 ### Workaround
 
@@ -709,3 +722,82 @@ Closing CB-128 would unlock:
 
 This is foundational — most of the remaining std/ workarounds in
 container-internals trace back to placement-new being missing.
+
+---
+
+## CB-129 — Function-pointer / function-type as template type argument fails
+
+**Severity: MEDIUM.** Instantiating a class template with a function-
+pointer type (e.g. `Holder<int(*)(int)>`) fails "unsupported statement
+kind" inside the template body — the picker can't resolve member
+operations through the function-pointer template parameter type.
+Holding a callable in a member field works for object-types and
+lambda-types; function-pointer types don't lower.
+
+```cpp
+template<class F>
+struct Holder {
+    F f;
+    Holder(F func) { f = func; }
+};
+int dbl(int x) { return x * 2; }
+int main() {
+    Holder<int(*)(int)> h(dbl);              // ❌ "unsupported statement kind"
+    return h.f(21);
+}
+```
+
+### Std-side surface
+
+- `std::unique_ptr<T, void(*)(T*)>` — function-pointer deleter (a
+  very common pattern for C-API resource cleanup like
+  `unique_ptr<FILE, decltype(&fclose)>`).
+- `std::function<R(Args...)>` — would need to wrap function-
+  pointers (already stubbed; this is one of several blockers).
+
+### Workaround
+
+Wrap the function pointer in a struct/lambda type:
+
+```cpp
+struct DblDeleter { void operator()(int* p) const { ::dbl_my(p); } };
+std::unique_ptr<int, DblDeleter> p(new int(42));
+```
+
+(But note CB-122-family limits how stateful the struct can be —
+default-ctor body skipped, init-list values lost for non-zero
+defaults.)
+
+---
+
+## CB-130 — Partial template specialization member ops not dispatched
+
+**Severity: MEDIUM.** Member operators on a partial specialization
+(`unique_ptr<T[], Deleter>`) don't dispatch through the picker.
+The primary template's member operators work; the partial-spec's
+don't. Subscript fails with "subscript: base has no type" and
+`.get()` fails with "member-call on non-class type."
+
+```cpp
+std::unique_ptr<int[]> p(new int[3]);
+p[0] = 10;        // ❌ "subscript: base has no type"
+int* raw = p.get();  // ❌ "member-call on non-class type"
+```
+
+Empty default-init `std::unique_ptr<int[]> p;` parses and the
+`operator bool()` works (returns false); the partial-spec's other
+members don't.
+
+Related to CB-115 family (partial-spec disambig) but distinct:
+CB-115 was about constructor disambiguation, this is about
+operator dispatch through partial-spec member lookup.
+
+### Std-side surface
+
+- `std::unique_ptr<T[]>` — array form. Blocks the canonical
+  `make_unique<int[]>(n)` returned-array idiom.
+
+### Workaround
+
+Use plain `T*` + manual `delete[]` for now, or wrap arrays in a
+non-array type (e.g. `unique_ptr<std::vector<T>>`).

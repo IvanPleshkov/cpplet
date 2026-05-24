@@ -427,7 +427,16 @@ void scan_for_requests(const Node& n,
     // where the result type's body again expands `rebind_t<…>`)
     // doesn't unwind the host stack into operator new during the
     // substitute walk.
-    constexpr int kMaxAliasDepth = 32;
+    // Bound the alias-template expansion recursion so a self-
+    // referential alias body (e.g. pointer_traits<P>::rebind<block>
+    // inside a struct whose member's type is the alias result) doesn't
+    // unwind the host stack. Each level here invokes substitute →
+    // walk → walk → walk through the body's full subtree (each walk
+    // frame is large), so the cap is intentionally tight — a handful
+    // of legitimate alias chains exist in std (decay_t,
+    // common_type_t, allocator_traits) but they all collapse in 3–4
+    // levels.
+    constexpr int kMaxAliasDepth = 8;
     if (alias_depth > kMaxAliasDepth) return;
     if (n.kind == NodeKind::TemplateId && n.children.size() >= 2) {
         const std::string_view nm = template_name_of(n);

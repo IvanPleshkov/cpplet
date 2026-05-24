@@ -1777,40 +1777,51 @@ constexpr OutputIt unique_copy(InputIt first, InputIt last, OutputIt d_first, Bi
 }
 
 
-// https://en.cppreference.com/w/cpp/algorithm with ExecutionPolicy overloads
-template<class ExPo, class FwdIt, class T> void fill(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-template<class ExPo, class FwdIt> FwdIt unique(ExPo&&, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt> void sort(ExPo&&, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt> void stable_sort(ExPo&&, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryOp> void for_each(ExPo&&, FwdIt, FwdIt, UnaryOp) { throw 0; }
-template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 copy(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 copy_if(ExPo&&, FwdIt1, FwdIt1, FwdIt2, auto) { throw 0; }
-template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 move(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-template<class ExPo, class FwdIt, class T> typename iterator_traits<FwdIt>::difference_type count(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryPred> typename iterator_traits<FwdIt>::difference_type count_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-template<class ExPo, class FwdIt1, class FwdIt2, class UnaryOp> FwdIt2 transform(ExPo&&, FwdIt1, FwdIt1, FwdIt2, UnaryOp) { throw 0; }
-template<class ExPo, class FwdIt, class T> FwdIt find(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryPred> FwdIt find_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryPred> bool all_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryPred> bool any_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryPred> bool none_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-template<class ExPo, class FwdIt1, class FwdIt2> bool equal(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-template<class ExPo, class FwdIt, class T> FwdIt remove(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryPred> FwdIt remove_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-template<class ExPo, class FwdIt> void reverse(ExPo&&, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt> FwdIt rotate(ExPo&&, FwdIt, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt, class T> void replace(ExPo&&, FwdIt, FwdIt, const T&, const T&) { throw 0; }
-template<class ExPo, class FwdIt> FwdIt min_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt> FwdIt max_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt> pair<FwdIt, FwdIt> minmax_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt, class T> FwdIt lower_bound(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryPred> bool is_partitioned(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-template<class ExPo, class FwdIt, class UnaryPred> FwdIt partition(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-template<class ExPo, class FwdIt, class Gen> void generate(ExPo&&, FwdIt, FwdIt, Gen) { throw 0; }
-template<class ExPo, class FwdIt> bool is_sorted(ExPo&&, FwdIt, FwdIt) { throw 0; }
-template<class ExPo, class FwdIt1, class FwdIt2> pair<FwdIt1, FwdIt2> mismatch(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-template<class ExPo, class FwdIt1, class FwdIt2> FwdIt1 search(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2) { throw 0; }
-template<class ExPo, class FwdIt1, class FwdIt2, class FwdIt3> FwdIt3 merge(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2, FwdIt3) { throw 0; }
+// https://en.cppreference.com/w/cpp/algorithm with ExecutionPolicy overloads.
+// Commented out — cpplet has no parallel-execution backend, the
+// bodies are all `throw 0;` anyway, and the requires-clause that
+// would constrain `ExPo` to a real policy type doesn't drop these
+// candidates at cpplet's constraint evaluator yet (the predicate
+// is a variable template `is_execution_policy_v`, not a concept).
+// Without a constraint, the overloads competed with the normal
+// sequential ones and the picker silently routed plain `std::sort`
+// / `std::mismatch` / etc. into a `throw 0;` body. Restore by
+// uncommenting once cpplet either grows a parallel backend or the
+// constraint evaluator learns to fold variable-template predicates.
+//
+// template<class ExPo, class FwdIt, class T> void fill(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+// template<class ExPo, class FwdIt> FwdIt unique(ExPo&&, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt> void sort(ExPo&&, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt> void stable_sort(ExPo&&, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryOp> void for_each(ExPo&&, FwdIt, FwdIt, UnaryOp) { throw 0; }
+// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 copy(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 copy_if(ExPo&&, FwdIt1, FwdIt1, FwdIt2, auto) { throw 0; }
+// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 move(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+// template<class ExPo, class FwdIt, class T> typename iterator_traits<FwdIt>::difference_type count(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryPred> typename iterator_traits<FwdIt>::difference_type count_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+// template<class ExPo, class FwdIt1, class FwdIt2, class UnaryOp> FwdIt2 transform(ExPo&&, FwdIt1, FwdIt1, FwdIt2, UnaryOp) { throw 0; }
+// template<class ExPo, class FwdIt, class T> FwdIt find(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryPred> FwdIt find_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryPred> bool all_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryPred> bool any_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryPred> bool none_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+// template<class ExPo, class FwdIt1, class FwdIt2> bool equal(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+// template<class ExPo, class FwdIt, class T> FwdIt remove(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryPred> FwdIt remove_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+// template<class ExPo, class FwdIt> void reverse(ExPo&&, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt> FwdIt rotate(ExPo&&, FwdIt, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt, class T> void replace(ExPo&&, FwdIt, FwdIt, const T&, const T&) { throw 0; }
+// template<class ExPo, class FwdIt> FwdIt min_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt> FwdIt max_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt> pair<FwdIt, FwdIt> minmax_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt, class T> FwdIt lower_bound(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryPred> bool is_partitioned(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+// template<class ExPo, class FwdIt, class UnaryPred> FwdIt partition(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
+// template<class ExPo, class FwdIt, class Gen> void generate(ExPo&&, FwdIt, FwdIt, Gen) { throw 0; }
+// template<class ExPo, class FwdIt> bool is_sorted(ExPo&&, FwdIt, FwdIt) { throw 0; }
+// template<class ExPo, class FwdIt1, class FwdIt2> pair<FwdIt1, FwdIt2> mismatch(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
+// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt1 search(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2) { throw 0; }
+// template<class ExPo, class FwdIt1, class FwdIt2, class FwdIt3> FwdIt3 merge(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2, FwdIt3) { throw 0; }
 
 template<class InputIt, class T>
 constexpr bool contains(InputIt first, InputIt last, const T& v) {

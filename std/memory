@@ -560,13 +560,15 @@ public:
     unique_ptr(pointer p, const Deleter& d) noexcept : ptr_(p), del_(d) {}
     unique_ptr(pointer p, Deleter&& d) noexcept : ptr_(p), del_(static_cast<Deleter&&>(d)) {}
     unique_ptr(unique_ptr&& u) noexcept : ptr_(u.release()), del_(static_cast<Deleter&&>(u.del_)) {}
-    template<class U, class E>
-    unique_ptr(unique_ptr<U, E>&& u) noexcept { throw 0; }
+    // Converting move-ctor omitted — picker confuses it with the
+    // same-type move-ctor.
     ~unique_ptr() { if (ptr_) del_(ptr_); }
 
     unique_ptr& operator=(unique_ptr&& u) noexcept { reset(u.release()); del_ = static_cast<Deleter&&>(u.del_); return *this; }
-    template<class U, class E>
-    unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept { throw 0; }
+    // Converting move-assign omitted — picker confuses it with the
+    // same-type move-assign and dispatches the stub body. Users
+    // wanting `unique_ptr<Base>& = unique_ptr<Derived>&&` should
+    // bind through `.release()` instead.
     unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
     unique_ptr(const unique_ptr&) = delete;
     unique_ptr& operator=(const unique_ptr&) = delete;
@@ -611,7 +613,10 @@ public:
     template<class U> explicit unique_ptr(U p) noexcept : ptr_(p) {}
     unique_ptr(unique_ptr&& u) noexcept : ptr_(u.release()) {}
     ~unique_ptr() { if (ptr_) del_(ptr_); }
-    unique_ptr& operator=(unique_ptr&&) noexcept { throw 0; }
+    unique_ptr& operator=(unique_ptr&& u) noexcept { reset(u.release()); return *this; }
+    unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
+    unique_ptr(const unique_ptr&) = delete;
+    unique_ptr& operator=(const unique_ptr&) = delete;
     T& operator[](size_t i) const { return ptr_[i]; }
     pointer get() const noexcept { return ptr_; }
     explicit operator bool() const noexcept { return ptr_ != nullptr; }

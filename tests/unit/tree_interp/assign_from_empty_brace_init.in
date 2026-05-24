@@ -1,0 +1,37 @@
+// Regression: `n = {};` (assignment from an empty brace-init list)
+// previously SIGSEGV'd inside the tree interpreter.
+//
+// Root cause: `lower_expr` returned nullptr for an empty InitList
+// expression. The Assign lowering didn't compensate and pushed the
+// null IrNode pointer as the Assign's RHS child. At evaluation
+// time `rvalue()` dereferenced the null and segfaulted (frame 1
+// of the crash always pointed at the assignment statement's
+// rvalue-of-RHS step).
+//
+// Fix in src/ir/lower_operators.cpp: when the assign-RHS lowered
+// to null AND the source expression was an empty InitList, emit a
+// value-init equivalent (typed zero) of the LHS type so the
+// assignment carries a real operand and the interp can run the
+// stmt without dereferencing null. Mirrors the behaviour C++
+// gives `T x = {};` value-init for the assign-from-empty-braces
+// shape. CB-206 (P0/cpplet-crash on
+// `tests/cpp/language/operator_assignment/000.cpp`).
+
+int main() {
+    int n = 7;
+    n = {};         // value-init via assignment → n becomes 0
+    if (n != 0) return 1;
+    n = 5;
+    if (n != 5) return 2;
+    // Same shape for other scalar kinds.
+    double d = 3.14;
+    d = {};
+    if (d != 0.0) return 3;
+    bool b = true;
+    b = {};
+    if (b) return 4;
+    int* p = &n;
+    p = {};
+    if (p) return 5;
+    return 0;
+}
