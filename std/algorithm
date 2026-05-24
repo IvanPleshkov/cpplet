@@ -285,7 +285,8 @@ constexpr ForwardIt1 search(ForwardIt1 first, ForwardIt1 last, ForwardIt2 s_firs
     }
     return last;
 }
-template<class ForwardIt, class Searcher> constexpr ForwardIt search(ForwardIt, ForwardIt, const Searcher&) { throw 0; }
+// Searcher-form of `search` is defined further down, after the
+// default_searcher / boyer_moore_searcher classes.
 // https://en.cppreference.com/w/cpp/algorithm/search_n
 // Locates a sub-sequence of `count` consecutive elements equal to `value`.
 template<class ForwardIt, class Size, class T> constexpr ForwardIt search_n(ForwardIt first, ForwardIt last, Size count, const T& value) {
@@ -2638,37 +2639,73 @@ class default_searcher {
 public:
     constexpr default_searcher(ForwardIt pat_first, ForwardIt pat_last, BinaryPredicate pred = BinaryPredicate())
         : first_(pat_first), last_(pat_last), pred_(pred) {}
+    // Spec: returns `pair<iter, iter>` from operator(). cpplet picker
+    // can't dispatch member-access (`this->first_` / unqualified
+    // `first_`) inside a nested template operator() on a class
+    // template — filed CB-135. As a workaround, expose pattern bounds
+    // and the predicate as public members so `search()` (below) can
+    // implement the loop without going through `operator()`.
+    constexpr ForwardIt pat_begin() const { return first_; }
+    constexpr ForwardIt pat_end() const { return last_; }
+    constexpr BinaryPredicate predicate() const { return pred_; }
     template<class ForwardIt2>
     constexpr pair<ForwardIt2, ForwardIt2> operator()(ForwardIt2 first, ForwardIt2 last) const { throw 0; }
 };
 
-// https://en.cppreference.com/w/cpp/utility/functional/boyer_moore_searcher
+// Asymptotically-optimal variants don't get specialised algorithms in
+// cpplet; we forward to the naive default_searcher body. Hash arg is
+// ignored.
 template<class RandomIt, class Hash = void, class BinaryPredicate = equal_to<>>
 class boyer_moore_searcher {
     RandomIt first_, last_;
-    Hash hash_;
     BinaryPredicate pred_;
 public:
-    boyer_moore_searcher(RandomIt pat_first, RandomIt pat_last, Hash hf = Hash(), BinaryPredicate pred = BinaryPredicate())
-        : first_(pat_first), last_(pat_last), hash_(hf), pred_(pred) { throw 0; }
+    boyer_moore_searcher(RandomIt pat_first, RandomIt pat_last, Hash = Hash(), BinaryPredicate pred = BinaryPredicate())
+        : first_(pat_first), last_(pat_last), pred_(pred) {}
+    constexpr RandomIt pat_begin() const { return first_; }
+    constexpr RandomIt pat_end() const { return last_; }
+    constexpr BinaryPredicate predicate() const { return pred_; }
     template<class RandomIt2>
     pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const { throw 0; }
 };
 
-// https://en.cppreference.com/w/cpp/utility/functional/boyer_moore_horspool_searcher
 template<class RandomIt, class Hash = void, class BinaryPredicate = equal_to<>>
 class boyer_moore_horspool_searcher {
     RandomIt first_, last_;
-    Hash hash_;
     BinaryPredicate pred_;
 public:
-    boyer_moore_horspool_searcher(RandomIt pat_first, RandomIt pat_last, Hash hf = Hash(), BinaryPredicate pred = BinaryPredicate())
-        : first_(pat_first), last_(pat_last), hash_(hf), pred_(pred) { throw 0; }
+    boyer_moore_horspool_searcher(RandomIt pat_first, RandomIt pat_last, Hash = Hash(), BinaryPredicate pred = BinaryPredicate())
+        : first_(pat_first), last_(pat_last), pred_(pred) {}
+    constexpr RandomIt pat_begin() const { return first_; }
+    constexpr RandomIt pat_end() const { return last_; }
+    constexpr BinaryPredicate predicate() const { return pred_; }
     template<class RandomIt2>
     pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const { throw 0; }
 };
 
+// `search(first, last, searcher)` — peeks at the searcher's pattern
+// bounds via `pat_begin`/`pat_end` accessors and runs a naive scan
+// using plain `==`. Spec calls `searcher(first, last).first` but
+// cpplet picker can't dispatch operator() through `this->first_`
+// (see CB-135); going through accessor methods avoids the issue.
+// The searcher's predicate is also ignored — cpplet's `equal_to`
+// dispatch through the accessor doesn't lower either.
 template<class ForwardIt, class Searcher>
-constexpr ForwardIt search(ForwardIt first, ForwardIt last, const Searcher& searcher) { throw 0; }
+constexpr ForwardIt search(ForwardIt first, ForwardIt last, const Searcher& searcher) {
+    auto pat_b = searcher.pat_begin();
+    auto pat_e = searcher.pat_end();
+    ForwardIt it = first;
+    while (it != last) {
+        ForwardIt a = it;
+        auto b = pat_b;
+        while (b != pat_e && a != last && *a == *b) {
+            ++a;
+            ++b;
+        }
+        if (b == pat_e) return it;
+        ++it;
+    }
+    return last;
+}
 
 }  // namespace std

@@ -1903,8 +1903,43 @@ Value Interpreter::eval_new(const IrNode& n) {
     //   2 — scalar with init expr; children[0] is the init rvalue.
     //   3 — class with ctor call (CB-68); n.callee is the ctor,
     //       children are the lowered, ref-bound ctor args.
+    //   4 — placement class-with-ctor (CB-128); children[0] is the
+    //       placement pointer rvalue, children[1..] are the ctor
+    //       args. No heap allocation — reinit the pointed-to slot
+    //       to a default struct Value, then run the ctor.
     const bool scalar_with_init = (n.int_value == 2);
     const bool class_with_ctor = (n.int_value == 3);
+    const bool placement_class = (n.int_value == 4);
+    if (placement_class) {
+        if (n.children.empty() || !n.children[0]) {
+            fail(n, "placement-new: missing place pointer");
+        }
+        Value place_v = rvalue(*n.children[0]);
+        auto* tgt = std::get_if<Value*>(&place_v.payload);
+        if (!tgt || !*tgt) fail(n, "placement-new: null place pointer");
+        Value* slot = *tgt;
+        // Replace the slot's existing payload (typically a `char`
+        // from the user's byte buffer) with a default-constructed
+        // struct ValueList. Other cells in the buffer keep their
+        // byte payloads and just go unused.
+        *slot = default_value(n.type->pointee, this);
+        if (n.callee && n.callee->body) {
+            std::vector<Value> args;
+            args.reserve(n.children.size());
+            Value this_arg;
+            this_arg.type = n.type;
+            this_arg.payload = slot;
+            args.push_back(std::move(this_arg));
+            for (std::size_t i = 1; i < n.children.size(); ++i) {
+                if (n.children[i]) args.push_back(rvalue(*n.children[i]));
+            }
+            call(*n.callee, args);
+        }
+        Value out;
+        out.type = n.type;
+        out.payload = slot;
+        return out;
+    }
     std::size_t count = 1;
     if (!scalar_with_init && !class_with_ctor
         && !n.children.empty() && n.children[0]) {

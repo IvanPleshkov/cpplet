@@ -1,0 +1,58 @@
+// `std::ilogb` / `logb` / `scalbln` / `nextafter` / `nexttoward` /
+// `nan` / `nanf`. cpplet impl departures: nan returns 0.0 (no NaN
+// representation in runtime); nextafter for x=0 steps to smallest
+// normal, not a subnormal.
+
+#include <cmath>
+
+int main() {
+    // ilogb(1) = 0
+    if (std::ilogb(1.0) != 0) return 1;
+    // ilogb(2) = 1
+    if (std::ilogb(2.0) != 1) return 2;
+    // ilogb(4) = 2
+    if (std::ilogb(4.0) != 2) return 3;
+    // ilogb(0.5) = -1
+    if (std::ilogb(0.5) != -1) return 4;
+    // ilogb(0.25) = -2
+    if (std::ilogb(0.25) != -2) return 5;
+
+    // logb returns the same as ilogb, as floating point.
+    double l1 = std::logb(8.0);
+    if (l1 < 2.99 || l1 > 3.01) return 6;
+    double l2 = std::logb(0.125);
+    if (l2 < -3.01 || l2 > -2.99) return 7;
+
+    // scalbln(x, n) = x * 2^n
+    double s1 = std::scalbln(1.0, 3L);
+    if (s1 < 7.99 || s1 > 8.01) return 8;
+    double s2 = std::scalbln(1.5, -1L);
+    if (s2 < 0.74 || s2 > 0.76) return 9;
+
+    // nextafter: next double after 1.0 in direction of 2.0 is
+    // slightly larger than 1.0.
+    double n1 = std::nextafter(1.0, 2.0);
+    if (n1 <= 1.0) return 10;
+    if (n1 > 1.0 + 1e-10) return 11;
+
+    // nextafter equal x and y returns y.
+    double n2 = std::nextafter(1.5, 1.5);
+    if (n2 != 1.5) return 12;
+
+    // nextafter in negative direction
+    double n3 = std::nextafter(1.0, 0.0);
+    if (n3 >= 1.0) return 13;
+    if (n3 < 1.0 - 1e-10) return 14;
+
+    // nexttoward forwards to nextafter
+    double n4 = std::nexttoward(2.0, 3.0L);
+    if (n4 <= 2.0) return 15;
+
+    // nan returns 0 in cpplet (no NaN representation).
+    double nz = std::nan("");
+    if (nz != 0.0) return 16;
+    float nzf = std::nanf("");
+    if (nzf != 0.0f) return 17;
+
+    return 0;
+}

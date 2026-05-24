@@ -62,9 +62,12 @@ inline long double fmin(long double a, long double b) { return a < b ? a : b; }
 inline float fdim(float a, float b) { return a > b ? a - b : 0.0f; }
 inline double fdim(double a, double b) { return a > b ? a - b : 0.0; }
 inline long double fdim(long double a, long double b) { return a > b ? a - b : 0.0; }
-double nan(const char*) { throw 0; }
-float nanf(const char*) { throw 0; }
-long double nanl(const char*) { throw 0; }
+// cpplet runtime has no NaN representation, so these return 0.0 —
+// not a true NaN. Departure from [c.math.fpclass]: callers can't
+// detect "NaN" via the returned value. Provided for source-compat.
+inline double nan(const char*) { return 0.0; }
+inline float nanf(const char*) { return 0.0f; }
+inline long double nanl(const char*) { return (long double)0; }
 
 // Helpers for transcendentals (Taylor series + range reduction).
 // Defined in namespace `std` rather than a `_detail` sub-namespace
@@ -446,21 +449,57 @@ inline long double modf(long double x, long double* iptr) {
 inline double scalbn(double x, int n) { return ldexp(x, n); }
 inline float scalbn(float x, int n) { return (float)ldexp((double)x, n); }
 inline long double scalbn(long double x, int n) { return (long double)ldexp((double)x, n); }
-float scalbln(float, long) { throw 0; }
-double scalbln(double, long) { throw 0; }
-long double scalbln(long double, long) { throw 0; }
-int ilogb(float) { throw 0; }
-int ilogb(double) { throw 0; }
-int ilogb(long double) { throw 0; }
-float logb(float) { throw 0; }
-double logb(double) { throw 0; }
-long double logb(long double) { throw 0; }
-float nextafter(float, float) { throw 0; }
-double nextafter(double, double) { throw 0; }
-long double nextafter(long double, long double) { throw 0; }
-float nexttoward(float, long double) { throw 0; }
-double nexttoward(double, long double) { throw 0; }
-long double nexttoward(long double, long double) { throw 0; }
+// scalbln is scalbn with `long` exponent; cpplet's ldexp takes int —
+// the long is narrowed (in practice the exponent fits in int range).
+inline double scalbln(double x, long n) { return ldexp(x, (int)n); }
+inline float scalbln(float x, long n) { return (float)ldexp((double)x, (int)n); }
+inline long double scalbln(long double x, long n) { return (long double)ldexp((double)x, (int)n); }
+// ilogb(x) returns floor(log2(|x|)) as int. Derived from frexp:
+// frexp gives x = m·2^e with m ∈ [0.5, 1), so floor(log2|x|) = e-1.
+// x == 0 returns 0 (spec says FP_ILOGB0 / INT_MIN; cpplet has no
+// dedicated FP_ILOGB0, so we return 0 as a benign fallback).
+inline int ilogb(double x) {
+    if (x == 0.0) return 0;
+    int e = 0;
+    frexp(x, &e);
+    return e - 1;
+}
+inline int ilogb(float x) { return ilogb((double)x); }
+inline int ilogb(long double x) { return ilogb((double)x); }
+inline double logb(double x) { return (double)ilogb(x); }
+inline float logb(float x) { return (float)ilogb(x); }
+inline long double logb(long double x) { return (long double)ilogb(x); }
+// nextafter(x, y): the next representable value of x's type in the
+// direction of y. Computed via 1 ulp ≈ 2^(ilogb(x) - 52). Subnormals
+// (cpplet has none) and ±inf/NaN not handled. For x == 0 we step
+// to the smallest normal of the same sign as y, not the spec's
+// subnormal min — departure documented.
+inline double nextafter(double x, double y) {
+    if (x == y) return y;
+    if (x == 0.0) {
+        double tiny = ldexp(1.0, -1022);
+        return y > 0 ? tiny : -tiny;
+    }
+    int e = ilogb(x);
+    double ulp = ldexp(1.0, e - 52);
+    return y > x ? x + ulp : x - ulp;
+}
+inline float nextafter(float x, float y) {
+    return (float)nextafter((double)x, (double)y);
+}
+inline long double nextafter(long double x, long double y) {
+    return (long double)nextafter((double)x, (double)y);
+}
+// nexttoward differs from nextafter only in that y is long double.
+inline double nexttoward(double x, long double y) {
+    return nextafter(x, (double)y);
+}
+inline float nexttoward(float x, long double y) {
+    return (float)nextafter((double)x, (double)y);
+}
+inline long double nexttoward(long double x, long double y) {
+    return (long double)nextafter((double)x, (double)y);
+}
 // https://en.cppreference.com/w/cpp/numeric/math/copysign
 // Returns a value with the magnitude of `x` and the sign of `y`.
 inline double copysign(double x, double y) {

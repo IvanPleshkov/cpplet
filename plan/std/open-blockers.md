@@ -38,9 +38,14 @@ opened in this file should pick up where the archive left off
 | [CB-125](#cb-125--pointer-indirect-class-template-member-assign-doesnt-dispatch-operator) | `nn->val = v` (pointer-indirect member access) where `val` is a class template (e.g. `shared_ptr<int>`) silently no-ops — picker drops the assignment. Bind a named ref first (`T& s = nn->val; s = v`) and it works. Fixed in std: list / forward_list / deque / unordered_map node assigns | high |
 | [CB-126](#cb-126--copy-init-body-skipped-for-class-template-ctor) | `C<T> q = expr;` (copy-init) skips the user-defined copy/move ctor body for class templates; direct-init `C<T> q(expr)` runs it. Same for `auto p = make_X(...)`. Distinct from CB-116 (default-ctor body) and CB-122 (init-list values). Affects `shared_ptr`/`weak_ptr` user-side; std side worked around via direct field-assign | high |
 | [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | `(bool)x` / `bool b = x` skips `operator bool` for class templates (always yields false). `if (x)` / `if (!x)` route correctly (CB-113 closed). Workaround: `!(!x)` or explicit `.get() != nullptr` | low |
-| [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | `::new ((void*)p) T(args...)` placement-new fails "unsupported statement kind." Explicit dtor `p->~T()` and plain `new T` both work. **Foundational** — without it cpplet can't have standard allocator semantics, forces vector double-destroy hack, forces shared_ptr 2-alloc make_shared, blocks discriminated-union storage in variant/optional/any, blocks `uninitialized_copy` family | high |
+| [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Partial 2026-05-24.** Unqualified `new (place) T(args)` works (scalar + class). `::new` prefix still unsupported — making the rule accept TokenPunct broke the driver's kw_mask narrowing and corrupted `_sentinel = new Node;` parsing in std/list. Golden: `tree_interp/placement_new.in`. Std-side cleanup (vector double-destroy hack, shared_ptr 2-alloc, variant/optional/any storage, `uninitialized_*`) blocked on `::new` support | high |
 | [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | `Holder<int(*)(int)>` (function-pointer template type arg) fails "unsupported statement kind" inside the template body. Workaround: wrap in a struct/lambda. Blocks `unique_ptr<T, void(*)(T*)>` (canonical C-API resource deleter pattern) | medium |
 | [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | Member ops on a partial specialization (`unique_ptr<T[], Deleter>`) — subscript, `.get()` etc. — fail "subscript: base has no type" / "member-call on non-class type." Primary template's members work; partial spec's don't dispatch. Blocks `unique_ptr<T[]>` array form | medium |
+| [CB-131](#cb-131--namespace-scope-function-template-with-enum-class-first-arg--explicit-template-arg-doesnt-resolve) | `ns::f<int>(byte_val)` / `f<int>(byte_val)` (ADL) where `f` is a namespace-scope function template with an enum-class-typed first parameter doesn't resolve — "call target unresolved." Same template at global scope works. Blocks `std::to_integer<I>(b)` | medium |
+| [CB-132](#cb-132--brace-init-temporary-as-binary-op-operand-for-enum-class) | `a & std::byte{0x33}` (rvalue brace-init temp as RHS of an enum-class binary operator) reports "call target unresolved." Bind the temp to a named local first and the same op resolves. Affects every `<cstddef>::byte` chained-mask idiom | low |
+| [CB-133](#cb-133--chained-static_cast--bitop--comparison-in-if-condition) | `if ((static_cast<int>(f) & 0xFF) != 0xF0)` reports "unsupported statement kind." Extract the chain into named locals one step at a time and it works. Hits `<cstddef>::byte` masking and similar wrappable-cast patterns | low |
+| [CB-134](#cb-134--from_chars-with-trailing-enum-class-arg-doesnt-dispatch) | `from_chars(const char*, const char*, double&, chars_format)` — the 4-arg float-parse shape with trailing enum-class arg doesn't dispatch ("call target unresolved"), regardless of whether the chars_format is a default or explicit arg. The 3-arg form (no chars_format) works. Same shape applies to `to_chars(..., chars_format)` for floats. Blocks the canonical fmt-aware float parse | medium |
+| [CB-135](#cb-135--member-access-via-this--unqualified-on-class-template-in-nested-template-operator) | `this->first_` / unqualified `first_` inside a nested template `operator()` body on a class template ("member-access on non-class type" / "ambiguous or unresolved name"). Works at the outer class scope but breaks once the operator is itself a member template. Forces searcher / iterator-adapter free `search()` to peek at pattern bounds through plain accessor methods instead of running the loop inside `operator()` | medium |
 
 ---
 
@@ -646,11 +651,48 @@ bool b = p.get() != nullptr;
 
 ## CB-128 — Placement-new `::new (void*) T(args...)` not supported
 
-**Severity: HIGH.** The placement-new expression `::new ((void*)p)
-T(args...)` (and the unqualified `new (p) T(...)` shape) reports
-"unsupported statement kind" at the new-expression. Explicit
-destructor call `p->~T()` works (verified). Plain `new T(args)`
-works.
+**PARTIAL 2026-05-24.** Placement-new now parses and lowers for the
+unqualified form `new (place) T(args)` — both scalar
+(`new (buf) int(42)`) and class (`new (buf) X(args)`). The
+qualified `::new` prefix is NOT yet supported: making the rule's
+first-kind accept TokenPunct (so the `::` slot could fire it)
+broke the driver's `kw_mask` wholesale narrowing on TokenPunct
+positions and corrupted parsing of `_sentinel = new Node;`
+shapes in std/list. Roadmap.
+
+Golden coverage in `tests/unit/tree_interp/placement_new.in`.
+
+Implementation:
+- Parser (`src/parser/rules/new_delete.cpp`): detects an optional
+  `(place)` ParenExpr between `new` and the type, flags the
+  resulting `NewExpr` with `is_pack=true, int_value=4`, and
+  prepends the placement expression as the first child. Refuses
+  to fire when the previous sibling is `::` (would need to
+  consume an earlier slot — outside the rule's window).
+- Lowerer (`src/ir/lower_call.cpp::lower_new_expr`): for the
+  placement marker, emits an `ExprBlock(Assign(*place, init),
+  place_ptr)` for scalar pointees and `New(int_value=4,
+  callee=ctor, children=[place_ptr, args...])` for class pointees.
+- Tree-interp (`eval_new` int_value=4 branch): does not heap-
+  allocate. Reinits the slot pointed to by the placement pointer
+  to a default-constructed struct `Value`, then runs the ctor
+  with `this` aimed at that slot. The tagged-value model can't
+  reinterpret raw bytes, so the slot's prior payload (a `char`
+  from the user's byte buffer) is replaced wholesale; the
+  remaining cells of the buffer keep their byte payloads and go
+  unused. Acceptable for V1.
+
+Std-side cleanup (vector double-destroy hack, make_shared single-
+alloc, variant/optional/any discriminated storage, allocator
+construct/destroy split, `uninitialized_*` in `<memory>`)
+remains a follow-up — most of those want the `::new` form per
+the standard and route through `allocator_traits::construct`,
+which would need to dispatch through the unqualified form or
+wait on `::new` parser support.
+
+Original report kept below for historical context.
+
+---
 
 ```cpp
 char buf[sizeof(int)];
@@ -801,3 +843,212 @@ operator dispatch through partial-spec member lookup.
 
 Use plain `T*` + manual `delete[]` for now, or wrap arrays in a
 non-array type (e.g. `unique_ptr<std::vector<T>>`).
+
+---
+
+## CB-131 — Namespace-scope function template with enum-class first arg + explicit template arg doesn't resolve
+
+**Severity: MEDIUM.** A function template declared inside a named
+namespace (`std`, or any user namespace), taking an enum-class-typed
+first parameter, called with an explicit template argument from
+outside that namespace — fails "call target unresolved." Same
+template at global scope, OR called with ADL into the enclosing
+namespace from outside, also fails. The body is fine; the picker
+just doesn't reach it.
+
+```cpp
+namespace ns {
+enum class byte : unsigned char {};
+template<class IntType>
+constexpr IntType to_integer(byte b) noexcept {
+    return static_cast<IntType>(b);
+}
+}
+int main() {
+    ns::byte a{0xF0};
+    int x = ns::to_integer<int>(a);   // ❌ "call target unresolved"
+    return x == 0xF0 ? 0 : 1;
+}
+```
+
+```cpp
+// Also fails:
+int x = to_integer<int>(a);   // unqualified, ADL into ns — same error
+```
+
+The same template at global scope (no namespace) works. A non-
+template helper at namespace scope taking the same enum-class arg
+also works. Template at namespace scope with a non-enum-class arg
+works.
+
+### Std-side surface
+
+- `std::to_integer<I>(byte)` — entirely unreachable. Users have to
+  write `static_cast<I>(b)` directly (which is what the function
+  is spec'd to be).
+
+### Workaround
+
+```cpp
+int x = static_cast<int>(b);   // exactly what to_integer is spec'd to do
+```
+
+---
+
+## CB-132 — Brace-init temporary as binary-op operand for enum class
+
+**Severity: LOW.** Passing an rvalue brace-init temporary of an
+enum-class type as the RHS of an enum-class binary operator
+reports "call target unresolved." The same op resolves when the
+RHS is bound to a named local first.
+
+```cpp
+#include <cstddef>
+int main() {
+    std::byte a{0xF0};
+    std::byte d = a & std::byte{0x33};   // ❌ "call target unresolved"
+    return 0;
+}
+```
+
+```cpp
+// Works:
+std::byte mask{0x33};
+std::byte d = a & mask;                  // ✅
+```
+
+### Std-side surface
+
+`<cstddef>::byte` chained-mask idiom — `b & std::byte{MASK}` is a
+common pattern in user code. None of the std namespace itself
+uses this shape; impact is purely user-facing.
+
+### Workaround
+
+Bind the temp to a named local: `std::byte mask{0x33}; b & mask;`.
+
+---
+
+## CB-133 — Chained `static_cast` + bit-op + comparison in if-condition
+
+**Severity: LOW.** A multi-step expression combining a
+`static_cast<int>(x)`, a bitwise op, and a comparison, all inside
+an `if` condition, reports "unsupported statement kind."
+Extracting each step into a named local works.
+
+```cpp
+#include <cstddef>
+int main() {
+    std::byte b{0x0F};
+    std::byte f = ~b;
+    if ((static_cast<int>(f) & 0xFF) != 0xF0) return 1;   // ❌ unsupported stmt
+    return 0;
+}
+```
+
+```cpp
+// Works:
+int fi = static_cast<int>(f);
+int fmask = fi & 0xFF;
+if (fmask != 0xF0) return 1;             // ✅
+```
+
+### Std-side surface
+
+Hits any `<cstddef>::byte` masking expression in user code, and
+generally any place a cast-derived intermediate is bit-masked
+inline in an if-condition. Not blocking std itself.
+
+### Workaround
+
+Extract the cast result, then the bit-op result, into named locals
+one step at a time.
+
+---
+
+## CB-134 — `from_chars` with trailing enum-class arg doesn't dispatch
+
+**Severity: MEDIUM.** The float-parse `from_chars` shape with a
+trailing `chars_format` arg (either defaulted or explicit) doesn't
+resolve through the picker:
+
+```cpp
+#include <charconv>
+int main() {
+    const char* s = "1.5";
+    double d = 0;
+    auto r = std::from_chars(s, s + 3, d, std::chars_format::general);
+    // ❌ "call target unresolved"
+    return 0;
+}
+```
+
+```cpp
+// Works:
+auto r = std::from_chars(s, s + 3, d);   // 3-arg form
+```
+
+The 3-arg form (no `chars_format`) resolves correctly. The 4-arg
+form fails regardless of whether `chars_format` is declared with
+a default (`chars_format = chars_format::general`) or as an
+explicit parameter. The same shape affects `to_chars(...,
+chars_format)` for floats.
+
+### Std-side surface
+
+- `std::from_chars(first, last, float|double|long double&,
+  chars_format)` — entirely unreachable.
+- `std::to_chars(first, last, float|double|long double, chars_format[, int])` —
+  declared but picker can't reach them with explicit chars_format.
+
+### Workaround
+
+Use the 3-arg `from_chars(first, last, value)` form; cpplet's
+strtod-based body always behaves like `chars_format::general` so
+the result is the same.
+
+---
+
+## CB-135 — Member access via `this->` / unqualified on class template in nested template `operator()`
+
+**Severity: MEDIUM.** Inside a nested template `operator()` body
+on a class template, accessing class members via `this->member`
+or unqualified `member` fails with "member-access on non-class
+type" or "ambiguous or unresolved name." Member access works in
+non-template member functions of the same class.
+
+```cpp
+template<class T>
+class S {
+    T val_;
+public:
+    S(T v) : val_(v) {}
+    template<class U>
+    bool operator()(U u) const {
+        return val_ == u;           // ❌ "ambiguous or unresolved name"
+        // return this->val_ == u;  // ❌ "member-access on non-class type"
+    }
+};
+```
+
+```cpp
+// Works: non-template member fn can access `val_`.
+bool eq(T u) const { return val_ == u; }
+```
+
+### Std-side surface
+
+- `std::default_searcher::operator()` — body can't reach pattern
+  bounds; forced to expose `pat_begin`/`pat_end` accessors and
+  implement the search loop in the free `search()` instead.
+- `std::boyer_moore_searcher::operator()` / 
+  `std::boyer_moore_horspool_searcher::operator()` — same.
+- Any iterator-adapter operator-template body that reads its
+  own state.
+
+### Workaround
+
+Expose state as `const`-accessor methods; do the actual work in
+a free function that calls the accessors. Or move the logic into
+a non-template member fn that the operator-template forwards to
+(if the template params aren't needed inside the body).

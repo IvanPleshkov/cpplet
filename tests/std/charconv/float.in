@@ -1,0 +1,76 @@
+// `std::to_chars` / `from_chars` for float / double. cpplet impl
+// routes through `std::to_string(double)` and `std::strtod`.
+//
+// Departures from spec, both filed:
+//   CB-134 — `from_chars(..., FloatT&, chars_format)` 4-arg shape
+//            doesn't dispatch through picker; only the 3-arg form is
+//            reachable, and `chars_format` is always treated as
+//            `general`.
+//   The `precision`/`chars_format` overloads of `to_chars` are
+//   accepted but treated identically to the parameterless form.
+
+#include <charconv>
+#include <string>
+
+int main() {
+    // to_chars(double)
+    char buf[32];
+    auto r = std::to_chars(buf, buf + 32, 3.5);
+    if (r.ec != static_cast<std::errc>(0)) return 1;
+    if (r.ptr <= buf) return 2;
+    *r.ptr = '\0';
+    std::string out(buf);
+    if (out.size() < 3) return 3;
+    if (out[0] != '3') return 4;
+    if (out[1] != '.') return 5;
+    if (out[2] != '5') return 6;
+
+    // to_chars(float)
+    char buf2[32];
+    auto r2 = std::to_chars(buf2, buf2 + 32, 2.0f);
+    if (r2.ec != static_cast<std::errc>(0)) return 7;
+
+    // to_chars buffer too small
+    char buf3[2];
+    auto r3 = std::to_chars(buf3, buf3 + 2, 123456.789);
+    if (r3.ec != std::errc::value_too_large) return 8;
+
+    // from_chars(double)
+    const char* s = "42.5";
+    double d = 0;
+    auto fr = std::from_chars(s, s + 4, d);
+    if (fr.ec != static_cast<std::errc>(0)) return 9;
+    if (fr.ptr != s + 4) return 10;
+    if (d < 42.49 || d > 42.51) return 11;
+
+    // from_chars(double) again with different value
+    const char* s2 = "1.5";
+    double d2 = 0;
+    auto fr2 = std::from_chars(s2, s2 + 3, d2);
+    if (fr2.ec != static_cast<std::errc>(0)) return 12;
+    if (d2 < 1.49 || d2 > 1.51) return 13;
+
+    // from_chars(float)
+    const char* s3 = "0.25";
+    float f = 0;
+    auto fr3 = std::from_chars(s3, s3 + 4, f);
+    if (fr3.ec != static_cast<std::errc>(0)) return 14;
+    if (f < 0.24f || f > 0.26f) return 15;
+
+    // from_chars: invalid input
+    const char* s4 = "abc";
+    double d3 = 0;
+    auto fr4 = std::from_chars(s4, s4 + 3, d3);
+    if (fr4.ec != std::errc::invalid_argument) return 16;
+    if (fr4.ptr != s4) return 17;
+
+    // from_chars: partial consume "1.5x" → 1.5, ptr at 'x'
+    const char* s5 = "1.5x";
+    double d4 = 0;
+    auto fr5 = std::from_chars(s5, s5 + 4, d4);
+    if (fr5.ec != static_cast<std::errc>(0)) return 18;
+    if (d4 < 1.49 || d4 > 1.51) return 19;
+    if (fr5.ptr != s5 + 3) return 20;
+
+    return 0;
+}

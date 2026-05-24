@@ -26,6 +26,175 @@ namespace detail {
 
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "new missing type");
+    // Placement-new: `::new ((void*)p) T(args)` — parser flagged
+    // the NewExpr with `is_pack` + `int_value == 4` and prepended
+    // the placement-pointer expression as the first child. The
+    // user provided the storage; we skip allocation and run the
+    // ctor (or scalar assign) at that pointer. CB-128.
+    if (n.is_pack && n.int_value == 4 && n.children.size() >= 2) {
+        const Node& place_n = *n.children[0];
+        const Node& place_type = *n.children[1];
+        const Node* place_init = n.children.size() >= 3
+                                    ? n.children[2].get()
+                                    : nullptr;
+        // Lower the placement pointer as an rvalue. The caller's
+        // expression has type `void*` (or `T*` after cast); we
+        // just need the address bits.
+        IrNodePtr place_ir = to_rvalue(lower_expr(place_n));
+        if (!place_ir) return placeholder(n, "placement-new: place didn't lower");
+        TypePtr pointee = lower_type(place_type);
+        if (!pointee) return placeholder(n, "placement-new: type didn't lower");
+        // Reinterpret-style cast of the placement pointer to T*.
+        // The interpreter handles void*↔T* as a value-preserving
+        // op already; here we just stamp the target type so
+        // downstream Deref / FieldAccess sees the right pointee.
+        TypePtr ptr_t = module_->types.pointer_to(pointee);
+        if (place_ir->type
+            && place_ir->type->kind == TypeKind::Pointer
+            && place_ir->type != ptr_t) {
+            auto cv = make_node(IrKind::Convert, place_n);
+            cv->type = ptr_t;
+            cv->children.push_back(std::move(place_ir));
+            place_ir = std::move(cv);
+        }
+        // Class with ctor: emit `New(int_value=4, callee=ctor,
+        // children=[place_ptr, args...])`. eval_new sees the
+        // placement marker and skips heap allocation — it reinits
+        // the pointed-to slot to a default struct Value, then runs
+        // the ctor with `this` aimed at that slot. The slot's
+        // payload was previously a `char` (the user's storage cell);
+        // morphing it to a struct ValueList lets ctor-body
+        // FieldAccess find the fields. Other cells in the buffer
+        // (e.g. `buf[1..15]` for a `char[16]`) keep their byte
+        // payload and just go unused — acceptable for the tagged-
+        // value model.
+        if (pointee->kind == TypeKind::Struct
+            && pointee->class_def && place_init) {
+            Class* cls = pointee->class_def;
+            const Node* args_holder = place_init;
+            if (place_init->kind == NodeKind::ParenExpr
+                && place_init->children.size() == 1) {
+                args_holder = place_init->children[0].get();
+            }
+            std::vector<IrNodePtr> arg_irs;
+            std::vector<TypePtr>   arg_types;
+            bool ok = true;
+            if (args_holder && args_holder->kind == NodeKind::ArgList) {
+                for (const auto& c : args_holder->children) {
+                    if (!c) continue;
+                    IrNodePtr ir = lower_expr(*c);
+                    if (!ir) { ok = false; break; }
+                    arg_types.push_back(ir->type);
+                    arg_irs.push_back(std::move(ir));
+                }
+            } else if (args_holder) {
+                IrNodePtr ir = lower_expr(*args_holder);
+                if (!ir) ok = false;
+                else {
+                    arg_types.push_back(ir->type);
+                    arg_irs.push_back(std::move(ir));
+                }
+            }
+            Function* ctor = ok
+                ? pick_constructor(cls, arg_types) : nullptr;
+            if (ok && ctor) {
+                auto out = make_node(IrKind::New, n);
+                out->type = ptr_t;
+                out->class_ref = cls;
+                out->callee = ctor;
+                out->int_value = 4;  // placement-class marker
+                out->children.push_back(std::move(place_ir));
+                for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+                    TypePtr ref_type = nullptr;
+                    const std::size_t pidx = i + 1;  // skip `this`
+                    if (pidx < ctor->params.size()) {
+                        const Variable* p = ctor->params[pidx].get();
+                        if (p && p->type
+                            && p->type->kind == TypeKind::Reference) {
+                            ref_type = p->type;
+                        }
+                    }
+                    if (ref_type) {
+                        out->children.push_back(
+                            bind_ref(std::move(arg_irs[i]),
+                                      ref_type, n));
+                    } else {
+                        if (arg_irs[i]->type
+                            && arg_irs[i]->type->kind
+                                    == TypeKind::Reference) {
+                            auto deref = make_node(IrKind::UnaryOp, n);
+                            deref->un_op = UnOp::Deref;
+                            deref->type = arg_irs[i]->type->pointee;
+                            deref->children.push_back(
+                                std::move(arg_irs[i]));
+                            arg_irs[i] = std::move(deref);
+                        }
+                        out->children.push_back(
+                            to_rvalue(std::move(arg_irs[i])));
+                    }
+                }
+                return out;
+            }
+            return placeholder(n, "placement-new: no matching ctor");
+        }
+        // Scalar / pointer pointee: lower init as rvalue, emit
+        // Assign(Deref(place), init). The result is the placement
+        // pointer with the value-stamped type. If no init, just
+        // return the cast pointer — leaves the storage
+        // indeterminate, matching `::new (p) int` semantics.
+        if (place_init) {
+            const Node* init_expr = place_init;
+            if (place_init->kind == NodeKind::ParenExpr
+                && !place_init->children.empty()
+                && place_init->children[0]) {
+                init_expr = place_init->children[0].get();
+            } else if (place_init->kind == NodeKind::ArgList
+                       && !place_init->children.empty()
+                       && place_init->children[0]) {
+                init_expr = place_init->children[0].get();
+            }
+            IrNodePtr init_ir = to_rvalue(lower_expr(*init_expr));
+            if (!init_ir) return placeholder(n, "placement-new: init didn't lower");
+            // `*place = init`
+            auto deref = make_node(IrKind::UnaryOp, n);
+            deref->un_op = UnOp::Deref;
+            deref->type = pointee;
+            deref->children.push_back(std::move(place_ir));
+            auto assign = make_node(IrKind::Assign, n);
+            assign->type = pointee;
+            assign->children.push_back(std::move(deref));
+            assign->children.push_back(std::move(init_ir));
+            // The value of the placement-new expression is the
+            // pointer to the constructed object. The assign's
+            // value is the assigned scalar, not the pointer; wrap
+            // in a sequence: do the assign, then return AddrOf
+            // (the address we already have via the original cast
+            // pointer expression). Re-lower the placement to get
+            // a fresh value for the result. Cheap — the user-
+            // supplied expression is normally a NameRef / cast.
+            IrNodePtr place_ret = to_rvalue(lower_expr(place_n));
+            if (place_ret && place_ret->type
+                && place_ret->type->kind == TypeKind::Pointer
+                && place_ret->type != ptr_t) {
+                auto cv = make_node(IrKind::Convert, place_n);
+                cv->type = ptr_t;
+                cv->children.push_back(std::move(place_ret));
+                place_ret = std::move(cv);
+            }
+            // Sequence the side-effect (the assign) and yield
+            // the pointer as the expression value. `ExprBlock`'s
+            // contract is `(stmts..., final_expr)` returning the
+            // final_expr — perfect for "do A, then yield B."
+            auto wrap_assign = make_node(IrKind::ExprStmt, n);
+            wrap_assign->children.push_back(std::move(assign));
+            auto eb = make_node(IrKind::ExprBlock, n);
+            eb->type = ptr_t;
+            eb->children.push_back(std::move(wrap_assign));
+            eb->children.push_back(std::move(place_ret));
+            return eb;
+        }
+        return place_ir;
+    }
     const Node& type_n = *n.children[0];
     // Array form `new T[N]` — type_n is `ArrayType(T, N)`. The
     // result type is `Pointer(T)` (decayed), and N rides along as

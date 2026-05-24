@@ -9,10 +9,15 @@ namespace {
 // `new Type` (bare). Produces NewExpr(Type[, ArgList|InitList]). The
 // array-new form wraps the type in ArrayType(Type, size-expr).
 //
-// Placement-new (`new (place) Type ...`) is not modelled yet — the
-// leading `(place)` ParenExpr in expression context would shadow
-// var-decl detection, and the lowering would need a placement-arg
-// slot. Roadmap.
+// Placement-new (`new (place) Type ...` / `::new (place) T(args)`).
+// When the slot AFTER `new` is a ParenExpr / ParenGroup that itself
+// is followed by a type-shaped node, treat the first slot as
+// placement args and continue parsing the type / init from the
+// position after. The resulting NewExpr carries `is_pack=true` to
+// flag the placement form and the placement expression is stashed
+// as `int_value`-tagged first child; the lower-side reads
+// `int_value == 4` and skips allocator dispatch, running the ctor
+// (or scalar assign) on the placement pointer directly. CB-128.
 class NewExprRule : public Rule {
 public:
     std::string_view name() const override { return "new-expr"; }
@@ -22,7 +27,87 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::New)) return {};
-        const Node* ty = peek(p, i, 1);
+        // `::new` — optional global-scope prefix on a new-expression.
+        // The `::` arrives as a TokenPunct sibling AT INDEX i-1; if
+        // present, we treat it as if it weren't there (placement-
+        // new semantics are identical for `::new` and `new`). The
+        // anchor stays on the `new` keyword so we don't perturb
+        // first-kind dispatch by accepting TokenPunct too —
+        // adding TokenPunct to the rule's first-kind set messed up
+        // the driver's wholesale kw_mask narrowing on TokenPunct
+        // positions and broke `_sentinel = new Node;` parsing
+        // entirely (CB-128 follow-up).
+        std::size_t base = 0;
+        if (i > 0) {
+            const Node* prev = peek(p, i, -1);
+            if (prev && prev->kind == NodeKind::TokenPunct
+                && prev->punct_id == PunctuatorId::ScopeResolution) {
+                // We can't consume the prior slot from this rule.
+                // Bail; treat `::new` as an unsupported shape for
+                // now. Most callers use the unqualified `new (p) T`
+                // form anyway, and `allocator_traits::construct`
+                // can be rewritten to dispatch through that.
+                return {};
+            }
+        }
+        const Node* ty = peek(p, i, base + 1);
+        // Placement-new detection: `new (place_expr) Type [init]`
+        // — the slot after `new` is a ParenExpr / ParenGroup
+        // holding the placement pointer, AND the next slot is a
+        // type-shape node. Distinguishing this from the ordinary
+        // `new Type(init)` shape relies on the post-paren slot
+        // being a type rather than an init. The placement
+        // ParenGroup arrives with a single child (the placement
+        // pointer expression); ParenExpr already wraps it after
+        // paren-expr ran. Extract the inner expression and
+        // re-enter the normal flow with `placement` set + an
+        // adjusted base index.
+        const Node* place_node = nullptr;
+        // Slot index of Type relative to i. `base` accounts for an
+        // optional leading `::`. `base_offset - base` is 1 (no
+        // placement) or 2 (placement).
+        std::size_t base_offset = base + 1;
+        if (ty
+            && (ty->kind == NodeKind::ParenExpr
+                 || ty->kind == NodeKind::ParenGroup)) {
+            const Node* maybe_type = peek(p, i, base + 2);
+            if (maybe_type
+                && (is_type_kind(maybe_type->kind)
+                     // `::new (place) X(args)` where `X(args)` already
+                     // folded to a CallExpr — handled by the CB-68
+                     // branch below; accept the placement here.
+                     || maybe_type->kind == NodeKind::CallExpr
+                     || maybe_type->kind == NodeKind::ExprStmt)) {
+                place_node = ty;
+                ty = maybe_type;
+                base_offset = base + 2;
+            }
+        }
+        // Helper to attach placement marker + extract placement
+        // pointer expression. Called right before returning the
+        // synthesised NewExpr in each shape.
+        auto attach_placement =
+            [&](NodePtr& rep) {
+                if (!place_node) return;
+                rep->is_pack = true;
+                rep->int_value = 4;  // placement marker (matches the
+                                     // lower-side switch value)
+                NodePtr& place_slot =
+                    p.children[index_alive_offset(p, i, base + 1)];
+                NodePtr inner;
+                if (place_slot
+                    && !place_slot->children.empty()
+                    && place_slot->children[0]) {
+                    inner = std::move(place_slot->children[0]);
+                }
+                if (!inner) {
+                    inner = fresh(NodeKind::ParenExpr,
+                                   place_slot ? *place_slot : *k,
+                                   place_slot ? *place_slot : *k);
+                }
+                rep->children.insert(rep->children.begin(),
+                                     std::move(inner));
+            };
         // `new T[N]` where T is a class-name folds the wrong way:
         // subscript-expr eats `T[N]` before new-expr sees it. Detect
         // that pattern and reinterpret the SubscriptExpr's halves as
@@ -31,13 +116,17 @@ public:
         if (ty && ty->kind == NodeKind::SubscriptExpr
             && ty->children.size() == 2
             && is_type_kind(ty->children[0]->kind)) {
-            auto& sub = p.children[index_alive_offset(p, i, 1)];
+            // SubscriptExpr-rewrite path is rare — keep it on the
+            // simple `new T[N]` (no placement, no `::`) shape.
+            if (base != 0 || place_node) return {};
+            auto& sub = p.children[index_alive_offset(p, i, base_offset)];
             auto arr = fresh(NodeKind::ArrayType, *sub, *sub);
             arr->children.push_back(std::move(sub->children[0]));
             arr->children.push_back(std::move(sub->children[1]));
             auto rep = fresh(NodeKind::NewExpr, *k, *sub);
             rep->children.push_back(std::move(arr));
-            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+            return {index_alive_offset(p, i, base_offset) + 1 - i,
+                    std::move(rep)};
         }
         // CB-68 — `new T(args)` inside a template body where `T` is
         // a dependent template-parameter folded into a `CallExpr(T,
@@ -69,7 +158,7 @@ public:
                 && call_n->children[0]->kind == NodeKind::NameRef
                 && call_n->children[1]
                 && call_n->children[1]->kind == NodeKind::ArgList) {
-                auto& slot = p.children[index_alive_offset(p, i, 1)];
+                auto& slot = p.children[index_alive_offset(p, i, base_offset)];
                 auto* call_inner = (slot->kind == NodeKind::ExprStmt)
                     ? slot->children[0].get()
                     : slot.get();
@@ -78,39 +167,50 @@ public:
                 auto rep = fresh(NodeKind::NewExpr, *k, *args_n);
                 rep->children.push_back(std::move(type_n));
                 rep->children.push_back(std::move(args_n));
-                return {index_alive_offset(p, i, 1) + 1 - i,
+                attach_placement(rep);
+                return {index_alive_offset(p, i, base_offset) + 1 - i,
                         std::move(rep)};
             }
         }
         if (!ty || !is_type_kind(ty->kind)) return {};
 
-        const Node* third = peek(p, i, 2);
+        // `next_off` is the offset (relative to `i`) of the slot just
+        // past the type. Placement-new shifts everything by one
+        // because we consumed the leading `(place)` ParenExpr.
+        const std::size_t next_off = base_offset + 1;
+        const Node* third = peek(p, i, next_off);
         // `new Type[N]` — array new.
         if (third && third->kind == NodeKind::BracketGroup
             && third->children.size() == 1
             && is_expr_kind(third->children[0]->kind)) {
             auto arr = fresh(NodeKind::ArrayType, *ty, *third);
-            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]->children[0]));
+            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]->children[0]));
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
             rep->children.push_back(std::move(arr));
-            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
+            attach_placement(rep);
+            return {index_alive_offset(p, i, next_off) + 1 - i,
+                    std::move(rep)};
         }
         // `new Type(args)` — direct-init via call form.
         if (third && third->kind == NodeKind::ParenExpr) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
-            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]));
+            attach_placement(rep);
+            return {index_alive_offset(p, i, next_off) + 1 - i,
+                    std::move(rep)};
         }
         // `new Type(arg1, arg2, ...)` — call form with multiple args.
         // The ParenGroup with multiple children hasn't folded into a
         // ParenExpr. Accept ParenGroup as the init-args slot.
         if (third && third->kind == NodeKind::ParenGroup) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
-            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]));
+            attach_placement(rep);
+            return {index_alive_offset(p, i, next_off) + 1 - i,
+                    std::move(rep)};
         }
         // `new Type{init}` — brace-init. The trailing `{...}` may not
         // have become an InitList yet (init-list fires only when the
@@ -119,9 +219,11 @@ public:
         if (third && (third->kind == NodeKind::InitList
                        || third->kind == NodeKind::Block)) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
-            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]));
+            attach_placement(rep);
+            return {index_alive_offset(p, i, next_off) + 1 - i,
+                    std::move(rep)};
         }
         // Bare `new Type`. Only fire when the trailing slot is a clear
         // expression-terminator so we don't prematurely close out a
@@ -132,8 +234,10 @@ public:
             || is_punct(third, PunctuatorId::Comma)
             || is_punct(third, PunctuatorId::RightParen)) {
             auto rep = fresh(NodeKind::NewExpr, *k, *ty);
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            attach_placement(rep);
+            return {index_alive_offset(p, i, base_offset) + 1 - i,
+                    std::move(rep)};
         }
         return {};
     }

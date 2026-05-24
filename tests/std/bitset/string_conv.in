@@ -1,0 +1,53 @@
+// `std::bitset` string constructors + `to_string` + `hash`. Uses
+// direct-init `std::string s("…")` throughout — copy-init form is
+// blocked by CB-126.
+
+#include <bitset>
+#include <string>
+
+int main() {
+    // C-string ctor: "1010" → bits 3,1 set, bits 2,0 clear → value 10
+    std::bitset<4> a("1010");
+    if (a.to_ullong() != 10) return 1;
+    if (!a.test(1)) return 2;
+    if (a.test(0)) return 3;
+    if (!a.test(3)) return 4;
+    if (a.test(2)) return 5;
+
+    // C-string ctor with N larger than string: leading zeros
+    std::bitset<8> b("101");  // → 0000_0101 = 5
+    if (b.to_ullong() != 5) return 6;
+
+    // C-string ctor with N smaller than string: only low N bits
+    std::bitset<2> c("1011");  // bits 1,0 from chars [2]='1', [3]='1' → 3
+    if (c.to_ullong() != 3) return 7;
+
+    // string ctor with default zero/one
+    std::string s("1100");
+    std::bitset<4> d(s);
+    if (d.to_ullong() != 12) return 8;
+
+    // string ctor with custom zero/one
+    std::string s2("TFFT");
+    std::bitset<4> e(s2, 0, 18446744073709551615ULL, 'F', 'T');
+    if (e.to_ullong() != 9) return 9;  // bits 3,0 set → 1001 = 9
+
+    // to_string default
+    std::bitset<8> f(0xA5);  // 1010_0101
+    std::string out = f.to_string();
+    std::string expected("10100101");
+    if (!(out == expected)) return 10;
+
+    // to_string with custom zero/one
+    std::bitset<4> g(10);  // 1010
+    std::string out2 = g.to_string('.', '#');
+    std::string expected2("#.#.");
+    if (!(out2 == expected2)) return 11;
+
+    // hash<bitset>
+    std::bitset<8> h(0x42);
+    std::hash<std::bitset<8>> hsh;
+    if (hsh(h) != 0x42) return 12;
+
+    return 0;
+}
