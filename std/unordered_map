@@ -219,7 +219,11 @@ public:
         }
         Node* nn = new Node;
         nn->key = k;
-        nn->value = v;
+        // Assign through named ref — picker doesn't dispatch
+        // operator= reliably when lhs is `nn->value` (pointer-
+        // indirect member access on a class-template T).
+        T& slot = nn->value;
+        slot = v;
         nn->bnext = _buckets[bi].head;
         _buckets[bi].head = nn;
         _chain_push_back(nn);

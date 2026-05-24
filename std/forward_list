@@ -197,13 +197,15 @@ public:
     // value through in tree-interp testing — we assign fields directly.
     void push_front(const T& v) {
         __node* p = new __node;
-        p->value = v;
+        T& slot = p->value;
+        slot = v;
         p->next = head_;
         head_ = p;
     }
     void push_front(T&& v) {
         __node* p = new __node;
-        p->value = static_cast<T&&>(v);
+        T& slot = p->value;
+        slot = static_cast<T&&>(v);
         p->next = head_;
         head_ = p;
     }
@@ -303,7 +305,8 @@ public:
     // front() / begin() see the new head.
     iterator insert_after(const_iterator pos, const T& v) {
         __node* p = new __node;
-        p->value = v;
+        T& slot = p->value;
+        slot = v;
         __node* at = const_cast<__node*>(pos.n);
         if (at == before_) {
             p->next = head_;
@@ -317,7 +320,8 @@ public:
     }
     iterator insert_after(const_iterator pos, T&& v) {
         __node* p = new __node;
-        p->value = static_cast<T&&>(v);
+        T& slot = p->value;
+        slot = static_cast<T&&>(v);
         __node* at = const_cast<__node*>(pos.n);
         if (at == before_) {
             p->next = head_;

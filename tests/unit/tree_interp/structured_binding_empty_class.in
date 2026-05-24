@@ -1,0 +1,31 @@
+// Regression: `auto [a, b] = e;` against a class with no non-static
+// data members previously SIGSEGV'd in lower_structured_binding_decl.
+//
+// Root cause: `TypePtr elem_type;` was declared inside the per-binding
+// loop without an initialiser (`TypePtr` is `const Type*` — a raw
+// pointer; default-init leaves garbage on the stack). When
+// `own_slots.size() == 0` (or `bind_idx >= own_slots.size()`), the
+// inner `if (bind_idx < own_slots.size())` block didn't fire and
+// `elem_type` retained whichever pointer-shaped value the stack
+// happened to carry. The subsequent `if (!elem_type)` short-circuit
+// then read the garbage value as truthy and the loop body went on
+// to index `own_slots[bind_idx]` on an empty vector — UB,
+// reliably segfaulting at -O2.
+//
+// Fix: initialise `elem_type` (and the sibling `array_elem`) to
+// `nullptr` in src/ir/lower_stmt.cpp.
+//
+// This test exercises the boundary by writing a structured-binding
+// shape with more identifiers than the class supplies. Real C++
+// would diagnose this; cpplet currently accepts it and produces
+// undefined element values — what the test pins is "no crash, exits
+// 0 cleanly". Future tightening of SB validation can update the
+// expected behaviour without losing the SIGSEGV regression coverage.
+
+class Empty {};
+
+int main() {
+    Empty e;
+    auto [a, b] = e;
+    return 0;
+}

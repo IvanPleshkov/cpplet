@@ -230,26 +230,33 @@ public:
     void push_front(const T& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        nn->val = v;
+        T& slot = nn->val;
+        slot = v;
         _insert_before(_sentinel->next, nn);
     }
     void push_front(T&& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        nn->val = static_cast<T&&>(v);
+        T& slot = nn->val;
+        slot = static_cast<T&&>(v);
         _insert_before(_sentinel->next, nn);
     }
     // https://en.cppreference.com/w/cpp/container/list/push_back
     void push_back(const T& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        nn->val = v;
+        // Assign through a named reference — picker can't dispatch
+        // operator= reliably when the lhs is `nn->val` (pointer-
+        // indirect member access on class-template T).
+        T& slot = nn->val;
+        slot = v;
         _insert_before(_sentinel, nn);
     }
     void push_back(T&& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        nn->val = static_cast<T&&>(v);
+        T& slot = nn->val;
+        slot = static_cast<T&&>(v);
         _insert_before(_sentinel, nn);
     }
     template<class... Args> reference emplace_front(Args&&... args) {
@@ -267,14 +274,16 @@ public:
     iterator insert(const_iterator pos, const T& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        nn->val = v;
+        T& slot = nn->val;
+        slot = v;
         _insert_before(pos._node, nn);
         return iterator(nn);
     }
     iterator insert(const_iterator pos, T&& v) {
         _ensure_sentinel();
         Node* nn = new Node;
-        nn->val = static_cast<T&&>(v);
+        T& slot = nn->val;
+        slot = static_cast<T&&>(v);
         _insert_before(pos._node, nn);
         return iterator(nn);
     }

@@ -1,0 +1,47 @@
+// Regression: dispatching a class field's `operator()` from a
+// member function (canonical `unique_ptr` dtor shape) previously
+// SIGSEGV'd in lower_call_expr.
+//
+// Root cause: when `lower_call_expr` resolves `d_(p_)` where `d_`
+// is a class FIELD (not a local Variable), the callable-object
+// dispatch loop walks the scope chain looking up `d_` as a
+// Variable — finds the field's Declaration but `var_map_` /
+// `global_var_map_` don't carry it (it's a field, not a local /
+// global). Pre-fix `TypePtr recv_type;` was declared without an
+// initialiser; after the loop both `recv_var` and `recv_global`
+// stayed null but `recv_type` retained stack garbage. The
+// downstream `if (recv_type && recv_type->kind == TypeKind::Struct
+// && recv_type->class_def == target->owning_class)` then
+// dereferenced the garbage pointer, segfaulting at -O2.
+//
+// Fix: initialise `recv_type` (and the sibling `f_type`) to
+// `nullptr` in src/ir/lower_call.cpp.
+//
+// The repro mirrors `std::unique_ptr<T, Deleter>`'s dtor body
+// (`if (p_) d_(p_);`) — class template, custom deleter with
+// `operator()`, dtor invokes the deleter through the field. The
+// test verifies the program runs and produces the expected side
+// effect count.
+
+template<class T, class D>
+struct Owner {
+    T* p_;
+    D d_;
+    Owner(T* p, D d) : p_(p), d_(d) {}
+    ~Owner() { if (p_) d_(p_); }
+};
+
+struct Resource {};
+
+int delete_count = 0;
+struct Deleter {
+    void operator()(Resource* p) const { ++delete_count; delete p; }
+};
+
+int main() {
+    {
+        Deleter del;
+        Owner<Resource, Deleter> o(new Resource, del);
+    }   // ~Owner runs; del(p_) bumps delete_count
+    return delete_count == 1 ? 0 : 1;
+}
