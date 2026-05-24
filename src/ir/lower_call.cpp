@@ -255,6 +255,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             if (callee.kind == NodeKind::NameRef && current_scope_) {
                 Variable* recv_var = nullptr;
                 for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
+                    if (!s) break;
                     const auto* decls = s->find_direct(callee.text);
                     if (!decls) continue;
                     for (Declaration* d : *decls) {
@@ -358,7 +359,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             if (callee.kind == NodeKind::NameRef
                 && this_var_ && current_class_) {
                 std::uint32_t f_idx = 0;
-                TypePtr f_type;
+                TypePtr f_type = nullptr;
                 if (find_own_field(current_class_, callee.text,
                                     f_idx, f_type)
                     && f_type && f_type->kind == TypeKind::Struct
@@ -968,7 +969,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 && current_scope_) {
                 Variable* recv_var = nullptr;
                 GlobalVar* recv_global = nullptr;
-                TypePtr recv_type;
+                TypePtr recv_type = nullptr;
                 for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
                     const auto* decls = s->find_direct(callee.text);
                     if (!decls) continue;

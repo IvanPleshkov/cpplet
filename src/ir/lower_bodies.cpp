@@ -144,7 +144,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (name_n.kind != NodeKind::NameRef) continue;
         // Find the field by name in the class's own fields.
         std::uint32_t field_idx = UINT32_MAX;
-        TypePtr field_type;
+        TypePtr field_type = nullptr;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
             if (i < cls->field_origin.size()
                 && cls->field_origin[i] != cls) continue;

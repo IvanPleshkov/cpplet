@@ -35,7 +35,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     if (!cls) return nullptr;
     // Index args by own-field position.
     std::size_t own_count = 0;
-    TypePtr single_field_type;
+    TypePtr single_field_type = nullptr;
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
             if (own_count == 0) single_field_type = cls->fields[i].type;
@@ -320,7 +320,7 @@ IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
     Class* il_cls = v_ptr->type ? v_ptr->type->class_def : nullptr;
     if (!il_cls) return nullptr;
     std::uint32_t begin_idx = 0;
-    TypePtr begin_field_type;
+    TypePtr begin_field_type = nullptr;
     if (!find_own_field(il_cls, "begin_", begin_idx, begin_field_type)) {
         return nullptr;
     }
@@ -328,7 +328,7 @@ IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
         || begin_field_type->kind != TypeKind::Pointer
         || !begin_field_type->pointee) return nullptr;
     std::uint32_t size_idx = 0;
-    TypePtr size_field_type;
+    TypePtr size_field_type = nullptr;
     if (!find_own_field(il_cls, "size_", size_idx, size_field_type)) {
         return nullptr;
     }
@@ -458,7 +458,7 @@ IrNodePtr Lowerer::build_il_call_arg_block(const Node& init_list,
     if (!il_type || !il_type->class_def) return nullptr;
     Class* il_cls = il_type->class_def;
     std::uint32_t begin_idx = 0;
-    TypePtr begin_field_type;
+    TypePtr begin_field_type = nullptr;
     if (!find_own_field(il_cls, "begin_", begin_idx, begin_field_type)) {
         return nullptr;
     }
@@ -466,7 +466,7 @@ IrNodePtr Lowerer::build_il_call_arg_block(const Node& init_list,
         || begin_field_type->kind != TypeKind::Pointer
         || !begin_field_type->pointee) return nullptr;
     std::uint32_t size_idx = 0;
-    TypePtr size_field_type;
+    TypePtr size_field_type = nullptr;
     if (!find_own_field(il_cls, "size_", size_idx, size_field_type)) {
         return nullptr;
     }
@@ -603,7 +603,7 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
     // The IL class's `begin_` field's pointee type is the element
     // type E. Recover it from the field's IR type.
     std::uint32_t begin_idx = 0;
-    TypePtr begin_field_type;
+    TypePtr begin_field_type = nullptr;
     if (!find_own_field(il_cls, "begin_", begin_idx, begin_field_type)) {
         return nullptr;
     }
@@ -611,7 +611,7 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
         || begin_field_type->kind != TypeKind::Pointer
         || !begin_field_type->pointee) return nullptr;
     std::uint32_t size_idx = 0;
-    TypePtr size_field_type;
+    TypePtr size_field_type = nullptr;
     if (!find_own_field(il_cls, "size_", size_idx, size_field_type)) {
         return nullptr;
     }
@@ -1171,7 +1171,7 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
     // `array{1, 2, 3}` instead of the doubled-brace form.
     std::size_t own_field_count = 0;
     std::size_t elision_field_idx = SIZE_MAX;
-    TypePtr elision_field_type;
+    TypePtr elision_field_type = nullptr;
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size()
             && cls->field_origin[i] != cls) continue;
@@ -1248,7 +1248,7 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
         const Node* elem = init_list.children[k].get();
         if (!elem) continue;
         std::size_t field_idx = 0;
-        TypePtr field_type;
+        TypePtr field_type = nullptr;
         const Node* value_ast = elem;
         if (elem->kind == NodeKind::DesignatedInit) {
             if (elem->children.size() < 2) return nullptr;

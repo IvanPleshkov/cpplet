@@ -1291,7 +1291,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     // Resolve the source's class (for aggregate decomposition)
     // or its element type (for array decomposition).
     Class* src_class = nullptr;
-    TypePtr array_elem;
+    TypePtr array_elem = nullptr;
     std::uint32_t array_size = 0;
     if (src_type->kind == TypeKind::Struct) {
         src_class = src_type->class_def;
@@ -1379,7 +1379,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         }
         // Element type comes from the source: own-field type for
         // class, element type for array.
-        TypePtr elem_type;
+        TypePtr elem_type = nullptr;
         if (src_class) {
             if (bind_idx < own_slots.size()) {
                 elem_type = src_class->fields[own_slots[bind_idx]].type;

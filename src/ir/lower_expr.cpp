@@ -548,7 +548,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         if (cap.is_pack) {
                             // Same field-type lookup as in plain
                             // ref capture below.
-                            TypePtr ref_t;
+                            TypePtr ref_t = nullptr;
                             std::size_t target_field =
                                 out->children.size();
                             std::size_t k = 0;
@@ -596,7 +596,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // the source instead of `VarRef(outer_var)`.
                     if (current_scope_) {
                         IrNodePtr src_lvalue;
-                        TypePtr src_type;
+                        TypePtr src_type = nullptr;
                         for (Scope* s = current_scope_; s != nullptr;
                              s = s->parent) {
                             const auto* decls = s->find_direct(cap_name.text);
@@ -630,7 +630,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                         || cit->second != this_cls) continue;
                                     // Find the field index by name.
                                     std::size_t fidx = SIZE_MAX;
-                                    TypePtr ftype;
+                                    TypePtr ftype = nullptr;
                                     for (std::size_t i = 0;
                                          i < this_cls->fields.size(); ++i) {
                                         if (i < this_cls->field_origin.size()
@@ -685,7 +685,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                             // takes the lvalue's address and types
                             // it as the field's Reference type.
                             if (cap.is_pack) {
-                                TypePtr ref_t;
+                                TypePtr ref_t = nullptr;
                                 // The matching field's type lives
                                 // on the IR Class. Find it by
                                 // position — the i-th own-field

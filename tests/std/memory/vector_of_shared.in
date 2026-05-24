@@ -1,0 +1,71 @@
+// `std::vector<std::shared_ptr<T>>` — shared ownership across a
+// container. The container's storage holds shared_ptr copies; each
+// `push_back` bumps the strong count, each erasure / clear drops
+// it.
+
+#include <vector>
+#include <memory>
+
+struct Item {
+    int id;
+    int weight;
+    Item(int i, int w) : id(i), weight(w) {}
+};
+
+int main() {
+    // Outer owner
+    std::shared_ptr<Item> a(new Item(1, 10));
+    if (a.use_count() != 1) return 1;
+
+    // Push into vector — vector holds a copy, count bumps
+    std::vector<std::shared_ptr<Item>> v;
+    v.push_back(a);
+    if (a.use_count() != 2) return 2;
+    if (v[0].use_count() != 2) return 3;
+    if (v[0]->id != 1) return 4;
+    if (v[0]->weight != 10) return 5;
+
+    // Push another — independent object
+    std::shared_ptr<Item> b(new Item(2, 20));
+    v.push_back(b);
+    if (v.size() != 2) return 6;
+    if (b.use_count() != 2) return 7;
+    if (v[1]->id != 2) return 8;
+
+    // Mutate through the vector's shared_ptr — visible to outer owner
+    v[0]->weight = 100;
+    if (a->weight != 100) return 9;
+
+    // pop_back drops the strong count
+    v.pop_back();
+    if (b.use_count() != 1) return 10;
+    if (v.size() != 1) return 11;
+
+    // clear drops the remaining shared_ptr
+    v.clear();
+    if (a.use_count() != 1) return 12;
+    if (v.size() != 0) return 13;
+
+    // Vector of make_shared values — assign keeps lifecycle clean
+    std::vector<std::shared_ptr<Item>> v2;
+    std::shared_ptr<Item> tmp;
+    tmp = std::make_shared<Item>(3, 30);
+    v2.push_back(tmp);
+    if (v2[0]->id != 3) return 14;
+    if (v2[0].use_count() != 2) return 15;
+
+    // Stress test: push many, count grows correctly
+    std::shared_ptr<Item> hot(new Item(99, 1));
+    std::vector<std::shared_ptr<Item>> bucket;
+    for (int i = 0; i < 5; ++i) {
+        bucket.push_back(hot);
+    }
+    if (hot.use_count() != 6) return 16;
+    if (bucket.size() != 5) return 17;
+    if (bucket[3]->id != 99) return 18;
+
+    bucket.clear();
+    if (hot.use_count() != 1) return 19;
+
+    return 0;
+}

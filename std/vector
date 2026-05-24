@@ -428,20 +428,19 @@ public:
         return _data[_size - 1];
     }
     // https://en.cppreference.com/w/cpp/container/vector/push_back
+    // Direct assign avoids the `*p = T(x)` temp-construct path,
+    // which loses state for class-template Ts whose copy ctor body
+    // is skipped under copy-init-from-temp (CB-116 family). For T =
+    // `shared_ptr` etc., the temp would land with zero state and
+    // the assign would propagate it.
     constexpr void push_back(const T& x) {
         if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
-        allocator_traits<Allocator>::construct(_alloc, _data + _size, x);
+        _data[_size] = x;
         ++_size;
     }
     constexpr void push_back(T&& x) {
-        // cpplet V1 doesn't materially distinguish copy from move
-        // at the IR level — the body shape mirrors the const-T&
-        // overload. The picker routes `v.push_back(rvalue)` here
-        // (rvref param + rvalue arg beats const-lvref by
-        // `[over.match.best]/2.5.5`) so the right user-facing
-        // surface is exposed.
         if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
-        allocator_traits<Allocator>::construct(_alloc, _data + _size, x);
+        _data[_size] = static_cast<T&&>(x);
         ++_size;
     }
     // https://en.cppreference.com/w/cpp/container/vector/append_range
@@ -591,13 +590,18 @@ private:
     // growth and reserve()'s exact-fit both route through this.
     constexpr void _grow_storage(size_type new_cap) {
         T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
+        // Direct copy assigns rather than via construct(temp) — the
+        // `*p = T(args...)` shape loses class-template state on
+        // copy-init through temp (CB-116 family). Direct assign
+        // exercises operator= whose body is preserved.
         for (size_type i = 0; i < _size; ++i) {
-            allocator_traits<Allocator>::construct(
-                _alloc, new_data + i, _data[i]);
+            new_data[i] = _data[i];
         }
-        for (size_type i = 0; i < _size; ++i) {
-            allocator_traits<Allocator>::destroy(_alloc, _data + i);
-        }
+        // deallocate (= `delete[]`) already runs element dtors, so
+        // we skip the explicit destroy loop — calling both would
+        // double-destruct each element (cpplet's allocator pairs
+        // `allocate(n)` with `new T[n]` / `delete[]` rather than
+        // raw byte storage, which the standard prescribes).
         if (_data) {
             allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
         }

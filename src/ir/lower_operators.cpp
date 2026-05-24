@@ -1158,7 +1158,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     IrNodePtr idx  = to_rvalue(lower_expr(*n.children[1]));
     if (!base || !idx) return placeholder(n, "subscript: child didn't lower");
     if (!base->type) return placeholder(n, "subscript: base has no type");
-    TypePtr elem_type;
+    TypePtr elem_type = nullptr;
     // Auto-deref a Reference-to-array. `int (&a)[N]` parameters,
     // alias-bound references etc. — the receiver Value is the
     // underlying array, just reached through a Reference cell.

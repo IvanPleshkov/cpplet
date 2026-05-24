@@ -1124,7 +1124,7 @@ void Lowerer::lower_global_initializers() {
             // brace, wrap the elements as the array's init.
             // Mirrors the local-VarDecl path.
             std::size_t own_count = 0;
-            TypePtr single_field_type;
+            TypePtr single_field_type = nullptr;
             for (std::size_t i = 0; i < cls->fields.size(); ++i) {
                 if (i < cls->field_origin.size()
                     && cls->field_origin[i] == cls) {
