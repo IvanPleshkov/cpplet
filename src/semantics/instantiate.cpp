@@ -419,7 +419,16 @@ void scan_for_requests(const Node& n,
                        int depth,
                        std::deque<Request>& queue,
                        const std::unordered_map<std::string_view, const Node*>* alias_templates = nullptr,
-                       std::vector<NodePtr>* expanded_storage = nullptr) {
+                       std::vector<NodePtr>* expanded_storage = nullptr,
+                       int alias_depth = 0) {
+    // Bound the alias-template expansion recursion so a self-
+    // referential alias body (e.g.
+    // `using rebind_t<P, U> = typename pointer_traits<P>::template rebind<U>;`
+    // where the result type's body again expands `rebind_t<…>`)
+    // doesn't unwind the host stack into operator new during the
+    // substitute walk.
+    constexpr int kMaxAliasDepth = 32;
+    if (alias_depth > kMaxAliasDepth) return;
     if (n.kind == NodeKind::TemplateId && n.children.size() >= 2) {
         const std::string_view nm = template_name_of(n);
         auto it = templates.find(nm);
@@ -486,7 +495,8 @@ void scan_for_requests(const Node& n,
                                 scan_for_requests(*expanded, templates,
                                                    depth, queue,
                                                    alias_templates,
-                                                   expanded_storage);
+                                                   expanded_storage,
+                                                   alias_depth + 1);
                             }
                         }
                     }
@@ -496,7 +506,8 @@ void scan_for_requests(const Node& n,
     }
     for (const auto& c : n.children) {
         scan_for_requests(*c, templates, depth, queue,
-                           alias_templates, expanded_storage);
+                           alias_templates, expanded_storage,
+                           alias_depth);
     }
 }
 
