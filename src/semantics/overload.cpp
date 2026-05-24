@@ -1476,6 +1476,29 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         return conversion_rank(*a.children[0], *p.children[0],
                                 st, scope, param_scope, allow_udc);
     }
+    // ArrayType-vs-ArrayType same-extent comparison with element-cv
+    // adjust. Reaches here under a reference-binding parent (`const T
+    // (&)[N]` substituted vs `int[5]` arg lvalue): element types
+    // differ only by a `const` on the param side. Recurse into element
+    // types so the cv-adjust is charged uniformly with non-array
+    // ref-binding (`const T&` from `T` lvalue). Both sides must have
+    // the same extent (or one be incomplete) per [conv.qual]/3.
+    if (a.kind == NodeKind::ArrayType && p.kind == NodeKind::ArrayType
+        && !a.children.empty() && !p.children.empty()) {
+        const bool a_has_size = a.children.size() >= 2;
+        const bool p_has_size = p.children.size() >= 2;
+        if (a_has_size && p_has_size) {
+            const Node& a_sz = *a.children[1];
+            const Node& p_sz = *p.children[1];
+            if (a_sz.kind == NodeKind::IntegerLit
+                && p_sz.kind == NodeKind::IntegerLit
+                && a_sz.int_value != p_sz.int_value) {
+                return kRankIncompat;
+            }
+        }
+        return conversion_rank(*a.children[0], *p.children[0],
+                                st, scope, param_scope, allow_udc);
+    }
     // `nullptr` → `T*` / `T (C::*)` per [conv.ptr]/1 and [conv.mem]/1
     // is a standard conversion. `infer_type` synthesises the
     // `BuiltinType(Nullptr)` sentinel for NullPtrLit args; match
@@ -2777,6 +2800,54 @@ void resolve_member_call(SymbolTable& st,
             }
         }
     }
+    // For a class-template receiver (`V<int> v; v.method(...)`), the
+    // primary V's class scope still holds member templates with
+    // dependent param types (e.g. `template<class... Args> emplace(T*
+    // pos, Args&&...)` — T is V's outer param, unsubstituted in the
+    // primary's body). The V<int> instance has the same member
+    // template with T substituted to int. Look up the receiver's
+    // canonical instance in the registry and use its class scope
+    // when the receiver is a TemplateId; that way the picker sees
+    // candidates whose param types (`int*`) match the call arg
+    // shape directly without needing outer-T plumbing through
+    // deduce_pattern. CB-106.
+    if (base.kind == NodeKind::TemplateId) {
+        std::string instance_canon;
+        spell_tid_canonical(base, instance_canon);
+        const Instance* inst = nullptr;
+        if (!instance_canon.empty()) inst = registry.find(instance_canon);
+        if (!inst && !base.children.empty() && base.children[0]
+            && base.children[0]->kind == NodeKind::QualifiedName
+            && !base.children[0]->children.empty()
+            && base.children[0]->children.back()) {
+            Node bare;
+            bare.kind = NodeKind::TemplateId;
+            auto leaf_ptr = std::make_unique<Node>();
+            leaf_ptr->kind = NodeKind::NameRef;
+            leaf_ptr->text = base.children[0]->children.back()->text;
+            bare.children.push_back(std::move(leaf_ptr));
+            if (base.children.size() >= 2 && base.children[1]) {
+                bare.children.push_back(deep_copy(*base.children[1]));
+            }
+            std::string bare_canon;
+            spell_tid_canonical(bare, bare_canon);
+            if (!bare_canon.empty()) inst = registry.find(bare_canon);
+        }
+        if (inst && inst->decl && inst->decl->introduced_scope) {
+            const Scope* inst_scope = inst->decl->introduced_scope;
+            if (inst_scope->kind != ScopeKind::Class) {
+                for (const Scope* c : inst_scope->children) {
+                    if (c && c->kind == ScopeKind::Class) {
+                        inst_scope = c;
+                        break;
+                    }
+                }
+            }
+            if (inst_scope->kind == ScopeKind::Class) {
+                class_scope = inst_scope;
+            }
+        }
+    }
 
     // For a pseudo-destructor call, the receiver-class name is what
     // the dtor and ctor share — same `by_name` bucket. Use the
@@ -3003,10 +3074,19 @@ bool operand_is_class_typed(const Node& expr, SymbolTable& st,
 // up `name` inside that class's introduced scope and run pick_best
 // against args[1..] (since `this` is the implicit first argument).
 // Returns the picked Declaration or nullptr.
+//
+// When `registry`/`diagnostics` are non-null, a templated winner gets
+// materialised on demand via `materialise_pick` — needed for
+// templated member operators (`template<class X> C& operator+=(const
+// C<X>&)`). The two-arg overload below preserves the caller's
+// concrete-only behaviour for paths that don't (yet) thread the
+// instance registry through.
 const Declaration* try_member_operator(SymbolTable& st,
                                         const std::vector<const Node*>& args,
                                         const Scope* scope,
-                                        std::string_view name) {
+                                        std::string_view name,
+                                        InstanceRegistry* registry = nullptr,
+                                        Diagnostics* diagnostics = nullptr) {
     if (args.empty()) return nullptr;
     NodePtr lhs_type = infer_type(*args[0], st, scope);
     if (!lhs_type) return nullptr;
@@ -3180,12 +3260,59 @@ const Declaration* try_member_operator(SymbolTable& st,
         member_fns.push_back(d);
     }
     if (member_fns.empty()) return nullptr;
-    // Member-operator templates not handled here yet; concrete-only.
-    member_fns = drop_templates(member_fns);
-    if (member_fns.empty()) return nullptr;
     std::vector<const Node*> explicit_args(args.begin() + 1, args.end());
+    // Two-tier search:
+    //   Tier 1: concrete-only set (mirrors pre-CB-107 behaviour) —
+    //     when at least one concrete member-operator exists, let it
+    //     compete only with peers. Keeps `any& operator=(any&&)`
+    //     winning over the unrelated `template<class T> operator=(T&&)`
+    //     for `any = static_cast<any&&>(x)`.
+    //   Tier 2: full set including templates — fires only when no
+    //     concrete member-operator is declared at all. Lets a class
+    //     whose ONLY operator is templated (`template<class X>
+    //     C& operator+=(const C<X>&)`) dispatch through the template
+    //     when nothing else matches. CB-107.
+    std::vector<const Declaration*> concrete_fns = drop_templates(member_fns);
+    if (!concrete_fns.empty()) {
+        PickResult pick = pick_best(concrete_fns, explicit_args, st, scope);
+        return pick.concrete;
+    }
     PickResult pick = pick_best(member_fns, explicit_args, st, scope);
-    return pick.concrete;
+    if (pick.concrete) return pick.concrete;
+    if (registry && diagnostics) {
+        // For a templated member belonging to a class template (e.g.
+        // `template<class T> struct C { template<class X> C&
+        // operator+=(const C<X>&); }`), the substituted method body
+        // references the OUTER class's params (T) — pass the
+        // canonical class-instance Declaration so
+        // `instantiate_on_demand` wires the inner template into the
+        // right `C<int>` instance scope. CB-107.
+        const Declaration* outer_inst = nullptr;
+        if (probe->kind == NodeKind::TemplateId
+            && !probe->children.empty()
+            && probe->children[0]
+            && class_d
+            && class_d->owning_scope) {
+            std::string canon;
+            if (spell_tid_canonical(*probe, canon)) {
+                if (const auto* bucket =
+                        class_d->owning_scope->find_direct(canon)) {
+                    for (Declaration* inst : *bucket) {
+                        if (inst && inst->introduced_scope) {
+                            outer_inst = inst;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (outer_inst) {
+            return materialise_pick_with_outer(pick, outer_inst, st,
+                                                  *registry, *diagnostics);
+        }
+        return materialise_pick(pick, st, *registry, *diagnostics);
+    }
+    return nullptr;
 }
 
 // Resolve an operator-shaped node (BinaryOp / UnaryOp /
@@ -3203,7 +3330,8 @@ void resolve_operator(SymbolTable& st,
                        std::string_view name) {
     if (name.empty()) return;
 
-    if (const Declaration* m = try_member_operator(st, args, scope, name)) {
+    if (const Declaration* m = try_member_operator(st, args, scope, name,
+                                                      &registry, &diagnostics)) {
         op_node.resolved_decl = m;
         return;
     }
@@ -3276,55 +3404,67 @@ void resolve_operator(SymbolTable& st,
         }
     }
 
-    if (functions.empty()) {
-        // C++20 [over.match.oper]/9 — rewritten candidate: if `!=`
-        // found no viable operator, retry with `==` and have the IR
-        // lowerer wrap the result with `!`. Gated on at least one
-        // operand being class-typed — builtin `int != int` etc.
-        // resolve through the builtin `BinaryOp Ne` and shouldn't
-        // pay for an `operator==` lookup (pick_best instantiates
-        // candidates as part of scoring; spuriously triggering it
-        // on every builtin `!=` inside std headers explodes the
-        // template-instance set).
-        if (op_node.punct_id == PunctuatorId::NotEqual
-            && args.size() == 2
-            && operand_is_class_typed(*args[0], st, scope)) {
-            if (const Declaration* mem_eq =
-                    try_member_operator(st, args, scope, "operator==")) {
-                op_node.resolved_decl = mem_eq;
-                op_node.is_rewritten_eq = true;
-                return;
-            }
-            LookupRequest eq_req;
-            eq_req.path = {"operator=="};
-            eq_req.from_scope = scope;
-            eq_req.kind = LookupKind::Ordinary;
-            LookupResult eq_res = lookup(st, eq_req);
-            auto eq_fns = filter_functions(eq_res);
-            if (adl_allowed(eq_res)) {
-                auto assoc = associated_entities(args, st, scope);
-                auto adl = adl_lookup_functions("operator==",
-                                                 assoc.namespaces,
-                                                 assoc.classes);
-                if (!adl.empty()) {
-                    eq_fns = dedupe_by_ast_node(eq_fns, adl);
-                }
-            }
-            if (!eq_fns.empty()) {
-                PickResult eq_pick = pick_best(eq_fns, args, st, scope);
-                if (const Declaration* picked = materialise_pick(
-                        eq_pick, st, registry, diagnostics)) {
-                    op_node.resolved_decl = picked;
-                    op_node.is_rewritten_eq = true;
-                }
+    // C++20 [over.match.oper]/9 — rewritten candidate path for `!=`:
+    // try the regular `operator!=` lookup first, fall back to
+    // `operator==` (and have the IR lowerer wrap the result with `!`)
+    // when no viable `!=` was found. Defined as a lambda so the same
+    // path runs whether `functions` was empty up front OR became
+    // empty after `pick_best` rejected every lookup hit via
+    // deduction (the latter shape is what `vector != vector` /
+    // `array != array` hits when an unrelated `template<I1, I2>
+    // operator!=(reverse_iterator<I1>&, reverse_iterator<I2>&)` is in
+    // scope — without a fallback `pick_best` returns null and `!=`
+    // silently degrades to a bitwise BinaryOp Ne on structs). CB-109.
+    auto try_ne_rewrite = [&]() -> bool {
+        if (op_node.punct_id != PunctuatorId::NotEqual) return false;
+        if (args.size() != 2) return false;
+        if (!operand_is_class_typed(*args[0], st, scope)) return false;
+        if (const Declaration* mem_eq =
+                try_member_operator(st, args, scope, "operator==",
+                                      &registry, &diagnostics)) {
+            op_node.resolved_decl = mem_eq;
+            op_node.is_rewritten_eq = true;
+            return true;
+        }
+        LookupRequest eq_req;
+        eq_req.path = {"operator=="};
+        eq_req.from_scope = scope;
+        eq_req.kind = LookupKind::Ordinary;
+        LookupResult eq_res = lookup(st, eq_req);
+        auto eq_fns = filter_functions(eq_res);
+        if (adl_allowed(eq_res)) {
+            auto assoc = associated_entities(args, st, scope);
+            auto adl = adl_lookup_functions("operator==",
+                                             assoc.namespaces,
+                                             assoc.classes);
+            if (!adl.empty()) {
+                eq_fns = dedupe_by_ast_node(eq_fns, adl);
             }
         }
+        if (eq_fns.empty()) return false;
+        PickResult eq_pick = pick_best(eq_fns, args, st, scope);
+        if (const Declaration* picked = materialise_pick(
+                eq_pick, st, registry, diagnostics)) {
+            op_node.resolved_decl = picked;
+            op_node.is_rewritten_eq = true;
+            return true;
+        }
+        return false;
+    };
+
+    if (functions.empty()) {
+        try_ne_rewrite();
         return;
     }
     PickResult pick = pick_best(functions, args, st, scope);
     if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
         op_node.resolved_decl = picked;
+        return;
     }
+    // No viable user-defined operator from the picked set. Try the
+    // `!=` → `==` rewrite as a fallback so an unrelated template that
+    // ranked incompat doesn't suppress the synthesised eq path.
+    try_ne_rewrite();
 }
 
 // `42_kg` / `"hi"_str` / `3.14_pi` resolution: the literal carries a

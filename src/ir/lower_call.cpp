@@ -589,16 +589,21 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 }
             }
             // Value-init / functional-cast through a NameRef /
-            // QualifiedName that alias-chases to a builtin
-            // scalar: `using char_type = char; char_type()` per
-            // [dcl.init]/8 — the alias-routed form lands here
+            // QualifiedName / TemplateId that alias-chases to a
+            // builtin scalar:
+            //   `using char_type = char; char_type()`            (NameRef)
+            //   `using ct_t<T,U> = typename ct<T,U>::type;        (TemplateId)
+            //    ct_t<int, int>(m)`
+            // per [dcl.init]/8 — the alias-routed form lands here
             // because lookup found no Function target. The
             // BuiltinType functional-cast branch below already
             // handles `int()` directly; build a fresh callee
             // node so it fires here too. Without this the alias
             // path silently lands at "call target unresolved".
+            // CB-29 / CB-60 / CB-97.
             if ((callee.kind == NodeKind::NameRef
-                  || callee.kind == NodeKind::QualifiedName)
+                  || callee.kind == NodeKind::QualifiedName
+                  || callee.kind == NodeKind::TemplateId)
                 && n.children.size() >= 2
                 && n.children[1]
                 && n.children[1]->kind == NodeKind::ArgList) {

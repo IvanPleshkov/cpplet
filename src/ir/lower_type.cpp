@@ -751,16 +751,25 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 }
                                 if (!alias_tgt) { ok = false; break; }
                                 TypePtr alias_t = lower_type(*alias_tgt);
-                                if (!alias_t
-                                    || alias_t->kind != TypeKind::Struct
+                                if (!alias_t) { ok = false; break; }
+                                // Leaf alias resolving to a primitive
+                                // type (`iterator_traits<int*>::value_type`
+                                // → `int`): return the resolved scalar
+                                // directly. The chain can't step deeper
+                                // through a non-class, but the value-
+                                // init / functional-cast path in
+                                // `lower_call` needs the primitive type
+                                // back to dispatch the `T()` form.
+                                // CB-97.
+                                if (is_last
+                                    && alias_t->kind != TypeKind::Struct) {
+                                    return alias_t;
+                                }
+                                if (alias_t->kind != TypeKind::Struct
                                     || !alias_t->class_def
                                     || !alias_t->class_def->ast_back) {
-                                    // Non-class alias target —
-                                    // give up the chain walk for
-                                    // this branch. (Future:
-                                    // primitive-typed aliases at
-                                    // the leaf could return the
-                                    // alias_t directly.)
+                                    // Non-class alias target mid-chain
+                                    // — give up the walk.
                                     ok = false; break;
                                 }
                                 if (is_last) return alias_t;

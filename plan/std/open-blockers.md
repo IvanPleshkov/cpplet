@@ -20,7 +20,7 @@ opened in this file should pick up where the archive left off
 | ID | One-line | Severity |
 |----|----------|----------|
 | [CB-29](#cb-29--alias-template-id-as-functional-cast-rx) | Partial. Simple alias-template-id functional cast `ct_t<int,int>(m)` lowers now (lower_call/lower_type fix). Full `std::common_type_t<M,N>(m)` chain through `decltype` still fails | medium |
-| [CB-56](#cb-56--stdsize--stdempty-raw-array-overload-not-preferred) | Partial. Named array-ref param `T (&a)[N]` parses; unnamed `(const T (&)[N])` (canonical `std::size`) still doesn't | high |
+| [CB-56](#cb-56--stdsize--stdempty-raw-array-overload-not-preferred) | Fixed. `conversion_rank` learns Array-vs-Array cv-element adjust; partial-ordering treats `Array(const T, N)` as cv-qualified array per [basic.type.qualifier]/2 so `const C&` absorbs `const T(&)[N]`. `std::size(int[5])` picks raw-array overload | high |
 | [CB-60](#cb-60--stdto_underlying-static_cast__underlying_typet-template-body) | `std::to_underlying(e)` body uses `static_cast<__underlying_type(T)>` inside a function template — "call target unresolved" | low |
 | [CB-67](#cb-67--reverse_iteratoriter-ctor-doesnt-bind-current) | Partial. `auto rb = a.rbegin(); *rb` works on simple shapes; CB-109's `!=` issue blocks the canonical loop form | medium |
 | [CB-72](#cb-72--reference_wrapper-templated-forwarding-ref-ctor-yields-null) | Partial. `std::reference_wrapper<int>(x)` works; `reference_wrapper<const int>` and cref-of-cref recursion still fail | medium |
@@ -28,8 +28,8 @@ opened in this file should pick up where the archive left off
 | [CB-93](#cb-93--static_castsize_type-1-via-decltypealias-chain-doesnt-wrap) | Partial. Direct `static_cast<unsigned long>(-1)` works; the chain through `size_type = std::size_t = decltype(sizeof(0))` inside a template body doesn't fold to all-ones | medium |
 | [CB-97](#cb-97--using-talias-from-iterator_traitsitvalue_type-doesnt-fold) | `using T = typename iterator_traits<It>::value_type; T()` reports "call target unresolved" | medium |
 | [CB-103](#cb-103--tag-literal-with-extra-args-to-ctor) | Partial. `f(std::in_place)` works (free-fn arg). The ctor form `optional<int>(in_place, 42)` still fails | high |
-| [CB-105](#cb-105--requires-clause-disambiguation-fails-for-3-arg-member-overload) | `insert(It, size_t, T&)` vs `template<In> requires !is_integral_v<In> insert(It, In, In)` — picker picks size_t even for `In = int*`. 2-arg shape (CB-38) works | high |
-| [CB-106](#cb-106--variadic-template-member-with-pointer-first-arg-not-found) | `template<class... Args> R emplace(T* pos, Args&&...)` on class template → "method not found." Non-pointer first arg works | high |
+| [CB-105](#cb-105--requires-clause-disambiguation-fails-for-3-arg-member-overload) | Fixed for self-contained class templates. `resolve_member_call` now looks up the receiver's canonical class-template instance via the registry and uses ITS class scope for member-overload lookup, so the picker sees the substituted member-template params directly. Plain non-template-class `using It = T*;` cases also covered via a final NameRef-alias-peel branch in `deduce_pattern`. Std vector body trips a downstream "unsupported pointer binary op" (separate issue) | high |
+| [CB-106](#cb-106--variadic-template-member-with-pointer-first-arg-not-found) | Fixed. Same instance-scope-lookup fix as CB-105: `v.emplace(&x, 99)` now finds `template<class... Args> emplace(T* pos, Args&&...)` because the V<int> instance's emplace param type is `int*` (already substituted), so deduction matches arg `&x` directly | high |
 | [CB-109](#cb-109--reverse_iterator-namespace-scope-operator-shadows-adl) | Free `template<I1, I2> bool operator!=(const reverse_iterator<I1>&, const reverse_iterator<I2>&)` at `std` scope breaks `array != array` / `vector != vector` etc. — picker matches it for unrelated TemplateId args | high |
 | [CB-110](#cb-110--auto-deduction-from-static-method-via-using-alias-loses-class-type) | Partial. Simple forward-decl + body default-arg case fixed by template-redecl coalescing; the full chrono `auto z = chrono::seconds::min(); z.count()` chain still loses class type | high |
 | [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | `v.insert(pos, {1, 2, 3})` reports "multi-element brace-init not yet supported." CB-47 fixed single-arg shape; multi-arg member-call still gated | medium |
@@ -75,30 +75,23 @@ int main() { return mk(12, 18); }
 
 ## CB-56 — `std::size` / `std::empty` raw-array overload not preferred
 
-**Severity: HIGH.** Partial. CB-56 archive entry landed the named
-form `T (&a)[N]` (so `std::begin(arr)` / `std::end(arr)` work); the
-canonical `std::size` declaration with **unnamed** array-ref
-`(const T (&)[N])` still doesn't parse.
+**Fixed.** Two pieces landed:
 
-```cpp
-#include <iterator>
-int main() {
-    int arr[5] = {1, 2, 3, 4, 5};
-    return std::size(arr) == 5 ? 0 : 1;   // ❌ "member-call on non-class type"
-}
-```
+1. `conversion_rank` learns the ArrayType-vs-ArrayType branch: same-
+   extent comparison recurses into the element types so an `int[5]`
+   arg can cv-adjust into a `const int[5]` reference param (per
+   [conv.qual]/3, modelling the cv on the array as cv on the element).
+   Without it, `Array(int, 5)` vs `Array(QualifiedConst(int), 5)`
+   fell off the end of `conversion_rank` and ranked incompat.
 
-The unnamed `(const T (&)[N])` shape lands as a ParenGroup-with-bare-
-`&` after rule-rewriting; the existing `func-param-rescue` branch
-matches the named form (SubscriptExpr around CallExpr around UnaryOp&)
-but not this one.
+2. `deduce_pattern` (strict-partial-spec mode) treats
+   `Array(QualifiedConst(T), N)` as interchangeable with
+   `QualifiedConst(Array(T, N))` per [basic.type.qualifier]/2. This
+   lets `const C&` absorb `const T(&)[N]` during partial ordering, so
+   the raw-array overload dominates the generic-container template
+   and the picker selects it for `std::size(int[5])`.
 
-**Std-side surface:** `std::size(arr)` / `std::empty(arr)` /
-`std::data(arr)` raw-array overloads. The picker silently routes to
-the container template, then trips "member-call on non-class type"
-on `c.size()`.
-
-**Test:** `tests/std/iterator/std_size_empty.skip`.
+**Test:** `tests/std/iterator/std_size_empty.in` (activated).
 
 ---
 
@@ -156,17 +149,34 @@ on CB-67 (mostly closed) and CB-109 (open).
 
 ## CB-72 — `reference_wrapper` templated forwarding-ref ctor yields null
 
-**Partial.** `std::reference_wrapper<int>(x)` and `std::ref(x); r.get()`
-both work now. The deeper chain in `cref` (recursive call through
-`reference_wrapper<const T>` overload) still fails.
+**Partial.** `std::reference_wrapper<int>(x)`, `std::cref(x); r.get()`,
+and `reference_wrapper<const int>(x)` all work now. The remaining
+case is `cref-of-cref` (`std::cref(std::cref(x))`).
+
+Root cause investigation (2026-05-24): the recursive `cref(t.get())`
+inside `cref(reference_wrapper<T> t)`'s body binds to the primary
+cref template (`cref<T>@10:29`) rather than the cref<int> instance
+that already exists. The substituted body's NameRef `t` carries
+the primary template's param-decl resolved_decl pointer through
+substitute, so subsequent infer_type/lookup yields the dependent
+type slot (T as NameRef), and the recursive call's deduction
+binds T_outer to NameRef("T") instead of int. Triggered only when
+the `cref(const T&)` overload is `constexpr` — fully reproducible
+with `&static_cast<T&>(u)` or `__builtin_addressof(static_cast<T&>(u))`
+in the reference_wrapper ctor.
+
+Fix requires either (a) substitute discarding the primary's
+param resolved_decl on body re-pin, or (b) walk-on-instance re-
+running lookup with the instance's param scope. Both touch
+hot paths; deferred.
 
 ```cpp
 #include <functional>
 int main() {
     int x = 5;
-    auto r = std::cref(x);       // ❌ failure path: cref(reference_wrapper<T>)
-    return r.get();              //    chain hits "call target unresolved"
-                                 //    inside cref(t.get())
+    auto r1 = std::cref(x);
+    auto r2 = std::cref(r1);    // ❌ "call target unresolved" inside cref(t.get())
+    return r2.get();
 }
 ```
 
@@ -296,55 +306,41 @@ T first), losing the no-copy guarantee.
 
 ## CB-105 — `requires` clause disambiguation fails for 3-arg member overload
 
-**Severity: HIGH.** CB-38 fixed the 2-arg overload pair
-(`assign(size_t, T)` vs `template<In> requires !is_integral_v<In> assign(In, In)`).
-The 3-arg shape with a leading positional arg doesn't get the same
-treatment.
+**Fixed.** Root cause was `resolve_member_call` looking up member
+candidates in the *primary* class template's scope, so any class-
+scope `using It = T*;` stayed dependent and the picker couldn't
+rank the template overload against a concrete `int*` arg.
 
-```cpp
-template<class T> struct V {
-    using It = T*;
-    int insert(It pos, unsigned long n, const T& x) { return 100; }
-    template<class In>
-    requires (!std::is_integral_v<In>)
-    int insert(It pos, In first, In last) { return 200; }
-};
+Fix: when the receiver type is a TemplateId (`V<int>`),
+`resolve_member_call` now spells the canonical instance name and
+finds the registered instance via the registry; member-overload
+lookup switches to that instance's class scope, where `It` and
+similar aliases are already substituted to their concrete target.
+The picker then sees the candidate's param types in concrete form
+and ranks them directly.
 
-int main() {
-    V<int> v; int* p = nullptr; int src[2]{};
-    return v.insert(p, src, src + 2);   // expected 200, gets 100
-}
-```
-
-**Likely cause:** The picker's `rank_template_candidate` runs the
-constraint check, but the 3-arg overload-set's pre-ranking pass
-picks `(It, size_t, T)` by some structural-arg-count score that
-wins before the constraint-eval branch fires for the template
-candidate.
+A secondary fallback in `deduce_pattern` (final NameRef/QualifiedName
+alias peel) covers the non-template-class shape `struct V { using
+It = int*; … };` for completeness — the alias is unwrapped one
+step and matching continues against the alias target.
 
 **Std-side surface:** `vector::insert(const_iterator, InputIt,
-InputIt)`. Same shape in deque / list / string / forward_list.
-Worked around via init_list overload with a hand-rolled inline
-body that avoids the contested overload set.
+InputIt)`. The plain-class case now picks the InputIt template
+correctly. The std vector body trips on a separate "unsupported
+pointer binary op" once the right overload runs — unrelated CB
+downstream.
 
 ---
 
 ## CB-106 — Variadic template member with pointer first arg not found
 
-**Severity: HIGH.**
-
-```cpp
-template<class T> struct V {
-    template<class... Args>
-    int emplace(T* pos, Args&&... args) { return 1; }
-};
-int main() { V<int> v; int x; return v.emplace(&x, 99); }
-// ❌ method not found
-```
-
-Replacing `T* pos` with `int pos` resolves fine. The picker's
-deduction for variadic templates can't handle the leading
-pointer-pattern position against a pointer call arg.
+**Fixed** by the same instance-scope-lookup change as CB-105. The
+primary `V::emplace` has `T* pos` (dependent T), and `deduce_pattern`
+rejects an `int*` arg against the unsubstituted `T*` pattern (T is
+the outer-class param, not the function template's deducible name).
+After the receiver-instance scope switch, the picker sees V<int>'s
+emplace template with `int*` for pos, and deduction of `Args...`
+proceeds against the remaining args.
 
 **Std-side surface:** `vector::emplace(const_iterator, Args&&...)`
 and every container `emplace(iter, args)` overload. `emplace_back`

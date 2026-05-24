@@ -1108,14 +1108,15 @@ inline string to_string(double v) {
     int o = 0;
     if (neg) buf[o++] = '-';
     // Convert integer part.
-    {
-        char ibuf[32];
-        int ic = 0;
-        unsigned long long u = (unsigned long long)ip;
-        if (u == 0) { ibuf[ic++] = '0'; }
-        else { while (u > 0) { ibuf[ic++] = (char)('0' + (u % 10)); u /= 10; } }
-        for (int i = ic - 1; i >= 0; --i) buf[o++] = ibuf[i];
+    char ibuf[32];
+    int ic = 0;
+    unsigned long long u = (unsigned long long)ip;
+    if (u == 0) {
+        ibuf[ic++] = '0';
+    } else {
+        while (u > 0) { ibuf[ic++] = (char)('0' + (u % 10)); u /= 10; }
     }
+    for (int i = ic - 1; i >= 0; --i) buf[o++] = ibuf[i];
     buf[o++] = '.';
     for (int i = 0; i < 6; ++i) {
         frac *= 10.0;
@@ -1152,6 +1153,10 @@ wstring to_wstring(double) { throw 0; }
 wstring to_wstring(long double) { throw 0; }
 
 template<class T> struct hash;
+// hash<basic_string<...>> stays stubbed — instantiating an impl
+// trips the picker into navigating to_string(double)'s body for
+// reasons not yet pinned down. The throw-0 stubs at least let
+// hash<string> name-resolve in unrelated dependent contexts.
 template<> struct hash<string> { size_t operator()(const string&) const noexcept { throw 0; } };
 template<> struct hash<u8string> { size_t operator()(const u8string&) const noexcept { throw 0; } };
 template<> struct hash<u16string> { size_t operator()(const u16string&) const noexcept { throw 0; } };

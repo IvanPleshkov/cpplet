@@ -456,7 +456,12 @@ void scan_for_requests(const Node& n,
             // `typename X<T>::type` (QualifiedName-headed) are
             // skipped to avoid materialising identity-stub member
             // chains that would reintroduce ref/cv types into
-            // pair / make_pair / decay paths.
+            // pair / make_pair / decay paths. For non-class alias
+            // chains that terminate at a builtin scalar (e.g.
+            // `using ct_t<T,U> = typename ct<T,U>::type;`,
+            // `ct_t<int,int>(m)`), the functional-cast branch in
+            // `lower_call_expr` chases the alias via `lower_type`
+            // instead. CB-29.
             auto ait = alias_templates->find(nm);
             if (ait != alias_templates->end()
                 && !has_dependent(*n.children[1])) {

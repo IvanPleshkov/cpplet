@@ -1431,6 +1431,36 @@ bool deduce_pattern(const Node& pattern,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
                                    under_reference);
         }
+        // [basic.type.qualifier]/2: cv on an array applies to the
+        // element type, not the array itself. So `Array(QualifiedConst
+        // (T), N)` is interchangeable with `QualifiedConst(Array(T,
+        // N))`. Partial-ordering (`std::size(const T (&)[N])` vs
+        // `std::size(const C&)`) needs to see the cv as top-level so
+        // `const C&` can absorb `const T (&)[N]` — the C deduction
+        // binds against the un-cv'd `Array(T_opaque, N_opaque)`.
+        if (arg.kind == NodeKind::ArrayType
+            && !arg.children.empty()
+            && arg.children[0]
+            && arg.children[0]->kind == NodeKind::QualifiedType
+            && arg.children[0]->keyword_id == pattern.keyword_id
+            && !arg.children[0]->children.empty()) {
+            auto stripped = std::make_unique<Node>();
+            stripped->kind = NodeKind::ArrayType;
+            stripped->start_loc = arg.start_loc;
+            stripped->end_loc = arg.end_loc;
+            stripped->children.push_back(deep_copy(*arg.children[0]->children[0]));
+            for (std::size_t k = 1; k < arg.children.size(); ++k) {
+                if (arg.children[k]) {
+                    stripped->children.push_back(deep_copy(*arg.children[k]));
+                }
+            }
+            owned_storage.push_back(std::move(stripped));
+            return deduce_pattern(*pattern.children[0],
+                                   *owned_storage.back(),
+                                   type_param_names, mapping, owned_storage,
+                                   /*arg_is_lvalue=*/false, strict_partial_spec,
+                                   under_reference);
+        }
         // Partial-spec mode: a `const T` / `volatile T` pattern
         // requires the arg to be top-level qualified the same way.
         // Without this, `is_const<int>` would match a `<const T>`
@@ -1567,6 +1597,24 @@ bool deduce_pattern(const Node& pattern,
     // CB-55.
     if (pattern.kind == NodeKind::QualifiedName) {
         return true;
+    }
+    // Non-template-param NameRef pattern that names a `using` /
+    // `typedef` alias to a structural type — peel the alias and
+    // recurse so e.g. a class-scope `using It = T*;` declared
+    // alongside `template<class In> insert(It pos, In first, In
+    // last)` deduces from `int*` arg by unwrapping `It` to `int*`
+    // and recursing against the PointerType pattern. Without this,
+    // the candidate's first param ranks as kRankIncompat and the
+    // picker drops the only viable overload. CB-105.
+    if (pattern.kind == NodeKind::NameRef
+        || pattern.kind == NodeKind::QualifiedName) {
+        const Node* peeled = unwrap_alias_step(&pattern);
+        if (peeled && peeled != &pattern) {
+            return deduce_pattern(*peeled, arg,
+                                   type_param_names, mapping, owned_storage,
+                                   arg_is_lvalue, strict_partial_spec,
+                                   under_reference);
+        }
     }
     // Pattern is a non-template type — match must be structural.
     return types_equal(pattern, arg);
