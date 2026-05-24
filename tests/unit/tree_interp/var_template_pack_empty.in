@@ -1,0 +1,45 @@
+// Regression: variable template with a parameter pack must inline-
+// fold to its body when the pack absorbs zero tail args — the trait
+// pattern `template<class T, class... Args> constexpr bool foo_v =
+// foo<T, Args...>::value;` was hitting "unsupported template-id expr"
+// on every `foo_v<X>` use because:
+//
+//   1) `build_mapping` in fold_variable_templates required exact
+//      arity (`args.size() == params.size()`) and treated the pack
+//      param as a fixed-position params. With one arg supplied it
+//      filed a missing-default error and returned false, so the
+//      var-template inline fold for `is_constructible_v<int>` and
+//      siblings never started.
+//
+//   2) Even when the pack was zero-sized, the body's `__intrinsic(T,
+//      Args...)` retained an unsubstituted `PackExpansion(Args)`
+//      node because the substitute call lacked a pack_mapping with
+//      the pack-name → empty-vector binding required to drive
+//      `expand_pack` into a zero-iteration loop.
+//
+// Fix: extend `build_mapping` to detect a trailing pack param,
+// collect any tail args into a SubstitutionPackMap, and thread it
+// through the substitute call at every variable-template /
+// value-alias / class-member fold site. Same predicate fix that
+// makes `std::is_constructible_v<int>` fold to `true` rather than
+// hitting the placeholder. CB-204 (P1/tree-interp-placeholder).
+//
+// The test stays self-contained — a stripped-down `is_constructible_v`
+// shape that exercises the same code path without dragging in
+// <type_traits>.
+
+template<class T, class... Args>
+struct Trait { static constexpr bool value = true; };
+
+template<class T, class... Args>
+constexpr bool trait_v = Trait<T, Args...>::value;
+
+int main() {
+    // Single fixed arg, empty pack — the pre-fix failure mode.
+    constexpr bool a = trait_v<int>;
+    // Pack with one element.
+    constexpr bool b = trait_v<int, int>;
+    // Pack with multiple elements.
+    constexpr bool c = trait_v<int, int, char, double>;
+    return (a && b && c) ? 0 : 1;
+}

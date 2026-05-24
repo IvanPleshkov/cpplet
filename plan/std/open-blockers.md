@@ -35,6 +35,10 @@ opened in this file should pick up where the archive left off
 | [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | `v.insert(pos, {1, 2, 3})` reports "multi-element brace-init not yet supported." CB-47 fixed single-arg shape; multi-arg member-call still gated | medium |
 | [CB-112](#cb-112--nested-proxy-class-operator-assigned-through-subscript-call) | `v[i] = x` where `operator[]` returns a nested `reference` proxy by value reports "non-reference call used as lvalue." Standalone (non-nested) proxy works. Blocks the canonical `vector<bool>` / `bitset` write idiom | high |
 | [CB-124](#cb-124--tx--unqualified-call-combinations-in-template-body) | Partial. `static_cast<T>(std::sqrt(...))` works; `(T)x` and `static_cast<T>(sqrt(...))` (unqualified) still fail. Pointer-diff `(size_t)(end - begin)` also trips — needs `ptrdiff_t d = end - begin; static_cast<size_t>(d)`. Workarounds documented; complex<T> + stoi family use them | medium |
+| [CB-125](#cb-125--pointer-indirect-class-template-member-assign-doesnt-dispatch-operator) | `nn->val = v` (pointer-indirect member access) where `val` is a class template (e.g. `shared_ptr<int>`) silently no-ops — picker drops the assignment. Bind a named ref first (`T& s = nn->val; s = v`) and it works. Fixed in std: list / forward_list / deque / unordered_map node assigns | high |
+| [CB-126](#cb-126--copy-init-body-skipped-for-class-template-ctor) | `C<T> q = expr;` (copy-init) skips the user-defined copy/move ctor body for class templates; direct-init `C<T> q(expr)` runs it. Same for `auto p = make_X(...)`. Distinct from CB-116 (default-ctor body) and CB-122 (init-list values). Affects `shared_ptr`/`weak_ptr` user-side; std side worked around via direct field-assign | high |
+| [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | `(bool)x` / `bool b = x` skips `operator bool` for class templates (always yields false). `if (x)` / `if (!x)` route correctly (CB-113 closed). Workaround: `!(!x)` or explicit `.get() != nullptr` | low |
+| [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | `::new ((void*)p) T(args...)` placement-new fails "unsupported statement kind." Explicit dtor `p->~T()` and plain `new T` both work. **Foundational** — without it cpplet can't have standard allocator semantics, forces vector double-destroy hack, forces shared_ptr 2-alloc make_shared, blocks discriminated-union storage in variant/optional/any, blocks `uninitialized_copy` family | high |
 
 ---
 
@@ -511,3 +515,197 @@ Sub-cases known to fail / work in the latest binary:
 Always use `std::`-qualified cmath calls + `static_cast<T>` (not
 C-style cast) inside function-template bodies. For pointer-diff
 casts, store in `ptrdiff_t` first, then `static_cast<size_t>`.
+
+---
+
+## CB-125 — Pointer-indirect class-template member assign doesn't dispatch `operator=`
+
+**Severity: HIGH.** When the LHS of an assignment is a pointer-
+indirect member access (`p->field` or `(*p).field`) and the field
+is a class template (`shared_ptr<int>`, `string`, etc.), the picker
+silently drops the assignment — the RHS isn't copied into the
+field. Binding a named reference to the field first works.
+
+```cpp
+template<class T> struct Node { T val; };
+int main() {
+    std::shared_ptr<int> a(new int(42));
+    Node<std::shared_ptr<int>>* nn = new Node<std::shared_ptr<int>>;
+    nn->val = a;                  // ❌ silently no-op — a.use_count() stays 1
+    return (int)a.use_count();
+}
+```
+
+```cpp
+// Works: bind a reference first.
+auto& slot = nn->val;
+slot = a;                          // ✅ a.use_count() == 2
+```
+
+### Std-side surface
+
+Every linked-data-structure container that constructs a node and
+assigns the value through the resulting pointer:
+
+- `std::list` — push_back / push_front / insert
+- `std::forward_list` — push_front / insert_after
+- `std::deque` — push_back / push_front (chained `_map[i].p[j]` form)
+- `std::unordered_map` / `unordered_multimap` — emplace,
+  insert_or_assign
+
+All of the above adopted the named-ref workaround.
+
+### Workaround
+
+```cpp
+T& slot = nn->val;
+slot = v;
+```
+
+---
+
+## CB-126 — Copy-init body skipped for class-template ctor
+
+**Severity: HIGH.** `C<T> q = expr;` (copy-init form) doesn't run
+the user-defined copy/move ctor body for class templates — fields
+end up default-initialised. Direct-init `C<T> q(expr);` runs the
+body. Same problem for `auto p = make_X(...)` where the rhs
+returns by value and the user-side variable is initialised through
+the copy-init path.
+
+```cpp
+std::shared_ptr<int> p(new int(42));     // direct-init, ctor body runs
+std::shared_ptr<int> q = p;              // ❌ copy-init body skipped → q empty
+std::shared_ptr<int> r(p);               // ✅ direct-init, refcount bumps
+r = p;                                   // ✅ assignment operator body runs
+auto s = std::make_shared<int>(5);       // ❌ auto deduction + copy-init temp
+std::shared_ptr<int> t;
+t = std::make_shared<int>(5);            // ✅ assign-from-rvalue body runs
+```
+
+Related but distinct from CB-116 (default-ctor body) and CB-122
+(non-zero init-list values). This one is specifically about
+copy/move ctor bodies under copy-init form.
+
+### Std-side surface
+
+- `shared_ptr<T>` / `weak_ptr<T>` users hit this when writing
+  `shared_ptr<T> p = q;` or `auto p = make_shared<T>(…)`.
+- Vector / list / etc. internally used to suffer from the
+  `*p = T(args...)` path in `allocator_traits::construct` (the
+  temp wouldn't carry state). Rewritten to direct field-assign.
+
+### Workaround
+
+Use direct-init `C<T> q(expr)` for ctors, or default-construct +
+assign: `C<T> q; q = expr;`.
+
+---
+
+## CB-127 — `(bool)x` explicit cast doesn't dispatch class-template `operator bool`
+
+**Severity: LOW.** `if (x)` and `if (!x)` dispatch `operator bool`
+correctly (CB-113 closed). But `(bool)x` / `bool b = x` / `bool b
+= (bool)x` skips the conversion operator and yields `false` for a
+non-empty class-template instance.
+
+```cpp
+std::shared_ptr<int> p(new int(42));
+if (p) { ... }              // ✅ true
+if (!p) { ... }             // ✅ false
+bool b = (bool)p;           // ❌ b == false even though p holds a non-null ptr
+```
+
+### Std-side surface
+
+Minor. Users rarely explicitly cast smart pointers to bool —
+the `if (...)` shape covers the common case.
+
+### Workaround
+
+```cpp
+bool b = !(!p);             // double-bang routes through CB-113-fixed path
+// or
+bool b = p.get() != nullptr;
+```
+
+---
+
+## CB-128 — Placement-new `::new (void*) T(args...)` not supported
+
+**Severity: HIGH.** The placement-new expression `::new ((void*)p)
+T(args...)` (and the unqualified `new (p) T(...)` shape) reports
+"unsupported statement kind" at the new-expression. Explicit
+destructor call `p->~T()` works (verified). Plain `new T(args)`
+works.
+
+```cpp
+char buf[sizeof(int)];
+int* p = ::new ((void*)buf) int(42);     // ❌ "unsupported statement kind"
+struct X { int v; };
+char buf2[sizeof(X)];
+X* q = new (buf2) X{42};                 // ❌ same
+```
+
+### Std-side surface — this is the BIG one
+
+Placement-new is the foundation of every container's allocation /
+construction split per the standard:
+
+- `allocator_traits<Allocator>::construct(a, p, args...)` should
+  be `::new ((void*)p) T(forward<Args>(args)...)`. Without
+  placement-new, cpplet falls back to `*p = T(args...)` — which
+  requires `p` to already be a constructed `T` to assign to, so:
+- `allocator<T>::allocate(n)` lowers to `new T[n]` (n
+  default-constructed Ts) instead of `::operator new(n*sizeof(T))`
+  (raw bytes). Default-ctor cost + double-destroy on `deallocate`
+  (delete[] + explicit destroy = each element destructed twice).
+- `vector` had to drop the explicit `destroy(p+i)` loop before
+  `deallocate(_data, _cap)` to avoid double-destroy. Strictly
+  non-conformant; works only because cpplet's allocator pairs
+  `allocate` with `new T[n]`. A standard-conformant allocator
+  would leak / UB.
+- `shared_ptr` / `unique_ptr` can't allocate raw memory then
+  construct in place — `make_shared<T>` is forced to two
+  allocations (object + ctrl block) rather than the spec's single
+  allocation.
+- `std::vector<bool>` / `bitset` proxy-iterator construction also
+  affected.
+- `uninitialized_copy` / `uninitialized_move` / `uninitialized_fill`
+  in `<memory>` — these are LITERALLY about placement-newing
+  into raw memory; cpplet ships them as `throw 0`.
+- `std::variant` discriminated-union storage — needs placement-
+  new + explicit dtor to switch the active alternative. cpplet's
+  variant keeps all alternatives resident as a workaround
+  (std-departure documented in `<variant>`).
+- `std::any` / `std::optional` proper storage — same.
+
+### Workarounds employed so far
+
+- vector: `_data[i] = x;` direct assign + skip explicit destroy
+  loop. Couples cpplet's allocator to `new T[]` / `delete[]`.
+- shared_ptr: separate ctrl-block allocation (2 allocations vs
+  spec's 1).
+- variant: all alternatives resident at once (`sizeof(variant)`
+  is sum of all alternatives + tag, vs spec's max-of).
+- list / forward_list / deque: nodes built via `new Node` (which
+  default-constructs the value field), then `slot = v` via named
+  ref (CB-125 workaround).
+
+### Impact
+
+Closing CB-128 would unlock:
+1. Standard-conformant allocator semantics (proper allocate /
+   construct / destroy / deallocate separation).
+2. Removing the vector double-destroy hack and the deque slot-reset
+   hack on pop/clear (they exist only because cpplet's allocator
+   conflates allocation with construction).
+3. Discriminated-union storage for variant / optional / any —
+   removes the "all alternatives resident" std-departure in variant.
+4. Single-allocation `make_shared<T>` per spec.
+5. `uninitialized_copy` family in `<memory>`.
+6. PMR allocator paths that route through `polymorphic_allocator`'s
+   raw-byte interface.
+
+This is foundational — most of the remaining std/ workarounds in
+container-internals trace back to placement-new being missing.

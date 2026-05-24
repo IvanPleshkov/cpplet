@@ -1,0 +1,37 @@
+// `std::forward_list<std::shared_ptr<T>>` — push_front /
+// insert_after preserve refcounts. Named-ref workaround in
+// node-construction is in effect (CB-122-family quirk).
+
+#include <forward_list>
+#include <memory>
+
+int main() {
+    std::shared_ptr<int> a(new int(10));
+    std::forward_list<std::shared_ptr<int>> fl;
+
+    fl.push_front(a);
+    if (a.use_count() != 2) return 1;
+    std::shared_ptr<int>& fr = fl.front();
+    if (*fr != 10) return 2;
+
+    std::shared_ptr<int> b(new int(20));
+    fl.push_front(b);
+    if (b.use_count() != 2) return 3;
+    std::shared_ptr<int>& fr2 = fl.front();
+    if (*fr2 != 20) return 4;
+
+    // insert_after
+    std::shared_ptr<int> c(new int(15));
+    std::forward_list<std::shared_ptr<int>>::iterator it = fl.begin();
+    fl.insert_after(it, c);
+    if (c.use_count() != 2) return 5;
+
+    fl.pop_front();
+    if (b.use_count() != 1) return 6;
+
+    fl.clear();
+    if (a.use_count() != 1) return 7;
+    if (c.use_count() != 1) return 8;
+
+    return 0;
+}

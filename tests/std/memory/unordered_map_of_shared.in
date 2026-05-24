@@ -1,0 +1,56 @@
+// `std::unordered_map<K, std::shared_ptr<T>>` — emplace /
+// insert_or_assign / erase / clear preserve refcounts correctly.
+// Without the named-ref workaround in emplace/insert_or_assign,
+// `node->value = v` for class-template T silently drops the
+// assignment (CB-122-family picker quirk).
+
+#include <unordered_map>
+#include <memory>
+
+struct Item {
+    int id;
+    Item(int v) : id(v) {}
+};
+
+int main() {
+    std::shared_ptr<Item> a(new Item(10));
+    std::unordered_map<int, std::shared_ptr<Item>> m;
+
+    // emplace bumps strong count
+    m.emplace(1, a);
+    if (a.use_count() != 2) return 1;
+    if (m.size() != 1) return 2;
+    if (m[1]->id != 10) return 3;
+
+    // emplace second key
+    std::shared_ptr<Item> b(new Item(20));
+    m.emplace(2, b);
+    if (b.use_count() != 2) return 4;
+    if (m.size() != 2) return 5;
+
+    // insert_or_assign updates an existing key (drops old ref)
+    std::shared_ptr<Item> c(new Item(30));
+    m.insert_or_assign(1, c);
+    if (a.use_count() != 1) return 6;  // m no longer holds a
+    if (c.use_count() != 2) return 7;
+    if (m[1]->id != 30) return 8;
+
+    // insert_or_assign on a new key inserts
+    std::shared_ptr<Item> d(new Item(40));
+    m.insert_or_assign(3, d);
+    if (d.use_count() != 2) return 9;
+    if (m.size() != 3) return 10;
+
+    // erase drops the ref for the entry
+    m.erase(2);
+    if (b.use_count() != 1) return 11;
+    if (m.size() != 2) return 12;
+
+    // clear drops the remaining refs
+    m.clear();
+    if (c.use_count() != 1) return 13;
+    if (d.use_count() != 1) return 14;
+    if (m.size() != 0) return 15;
+
+    return 0;
+}

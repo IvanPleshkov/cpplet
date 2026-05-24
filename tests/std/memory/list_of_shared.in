@@ -1,0 +1,53 @@
+// `std::list<std::shared_ptr<T>>` — verify list's push_back /
+// push_front / pop_back / clear properly bump and drop the
+// shared_ptr's refcount. The naive `node->val = v` assignment trips
+// the picker for class-template Ts (CB-122-family); list now binds
+// a named ref first.
+
+#include <list>
+#include <memory>
+
+struct Item {
+    int id;
+    Item(int v) : id(v) {}
+};
+
+int main() {
+    std::shared_ptr<Item> a(new Item(10));
+    if (a.use_count() != 1) return 1;
+
+    std::list<std::shared_ptr<Item>> l;
+    l.push_back(a);
+    if (a.use_count() != 2) return 2;
+    if (l.front()->id != 10) return 3;
+    if (l.back()->id != 10) return 4;
+
+    std::shared_ptr<Item> b(new Item(20));
+    l.push_back(b);
+    if (b.use_count() != 2) return 5;
+    if (l.size() != 2) return 6;
+    if (l.back()->id != 20) return 7;
+
+    std::shared_ptr<Item> c(new Item(5));
+    l.push_front(c);
+    if (c.use_count() != 2) return 8;
+    if (l.front()->id != 5) return 9;
+    if (l.size() != 3) return 10;
+
+    // pop_back drops b
+    l.pop_back();
+    if (b.use_count() != 1) return 11;
+    if (l.size() != 2) return 12;
+
+    // pop_front drops c
+    l.pop_front();
+    if (c.use_count() != 1) return 13;
+    if (l.front()->id != 10) return 14;
+
+    // clear drops a
+    l.clear();
+    if (a.use_count() != 1) return 15;
+    if (l.size() != 0) return 16;
+
+    return 0;
+}

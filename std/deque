@@ -318,7 +318,8 @@ public:
             chunk = new T[CHUNK];
             _map[node].p = chunk;
         }
-        chunk[off] = v;
+        T& slot = chunk[off];
+        slot = v;
         ++_size;
     }
     void push_front(const T& v) {
@@ -330,7 +331,9 @@ public:
             _front_off = CHUNK;
         }
         --_front_off;
-        _map[_front_node].p[_front_off] = v;
+        T* chunk = _map[_front_node].p;
+        T& slot = chunk[_front_off];
+        slot = v;
         ++_size;
     }
     void push_front(T&& v) {
@@ -342,7 +345,9 @@ public:
             _front_off = CHUNK;
         }
         --_front_off;
-        _map[_front_node].p[_front_off] = static_cast<T&&>(v);
+        T* chunk = _map[_front_node].p;
+        T& slot = chunk[_front_off];
+        slot = static_cast<T&&>(v);
         ++_size;
     }
     template<class... Args> reference emplace_front(Args&&... args) {
@@ -355,6 +360,13 @@ public:
     }
 
     void pop_front() {
+        // Reset the popped slot to the default-constructed T so
+        // any owning class-template Ts (e.g. shared_ptr) release
+        // their resource immediately rather than waiting for the
+        // chunk's eventual delete[].
+        T* chunk = _map[_front_node].p;
+        T& slot = chunk[_front_off];
+        slot = T();
         ++_front_off;
         if (_front_off == CHUNK) {
             _front_off = 0;
@@ -362,7 +374,15 @@ public:
         }
         --_size;
     }
-    void pop_back() { --_size; }
+    void pop_back() {
+        size_t total = _front_off + _size - 1;
+        size_t node = _front_node + total / CHUNK;
+        size_t off = total % CHUNK;
+        T* chunk = _map[node].p;
+        T& slot = chunk[off];
+        slot = T();
+        --_size;
+    }
 
     void swap(deque& other) noexcept {
         T** tm = _map; _map = other._map; other._map = tm;
@@ -372,6 +392,20 @@ public:
         size_t ts = _size; _size = other._size; other._size = ts;
     }
     void clear() noexcept {
+        // Reset each live slot to default-constructed T so owning
+        // class-template Ts release immediately (without waiting
+        // for chunk delete[]). Iterate via the same map indexing
+        // push_back uses.
+        for (size_t i = 0; i < _size; ++i) {
+            size_t total = _front_off + i;
+            size_t node = _front_node + total / CHUNK;
+            size_t off = total % CHUNK;
+            if (_map && node < _map_cap && _map[node].p) {
+                T* chunk = _map[node].p;
+                T& slot = chunk[off];
+                slot = T();
+            }
+        }
         _size = 0;
         _front_off = CHUNK / 2;
     }

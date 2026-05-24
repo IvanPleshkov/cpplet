@@ -1,0 +1,43 @@
+// `std::deque<std::shared_ptr<T>>` — push_back / push_front /
+// pop_back / pop_front / clear preserve refcounts. The chunked
+// storage needs named-ref + explicit slot-reset on pop/clear
+// (otherwise the popped element keeps its strong count until
+// the chunk eventually free's).
+
+#include <deque>
+#include <memory>
+
+int main() {
+    std::shared_ptr<int> a(new int(10));
+    std::deque<std::shared_ptr<int>> d;
+
+    d.push_back(a);
+    if (a.use_count() != 2) return 1;
+
+    std::shared_ptr<int> b(new int(20));
+    d.push_front(b);
+    if (b.use_count() != 2) return 2;
+    if (d.size() != 2) return 3;
+
+    // pop_back drops a's slot ref
+    d.pop_back();
+    if (a.use_count() != 1) return 4;
+    if (d.size() != 1) return 5;
+
+    // pop_front drops b's slot ref
+    d.pop_front();
+    if (b.use_count() != 1) return 6;
+    if (d.size() != 0) return 7;
+
+    // Refill + clear
+    d.push_back(a);
+    d.push_back(b);
+    if (a.use_count() != 2) return 8;
+    if (b.use_count() != 2) return 9;
+    d.clear();
+    if (a.use_count() != 1) return 10;
+    if (b.use_count() != 1) return 11;
+    if (d.size() != 0) return 12;
+
+    return 0;
+}

@@ -249,7 +249,8 @@ public:
         Node* n = _buckets[bi].head;
         while (n) {
             if (n->key == k) {
-                n->value = v;
+                T& slot = n->value;
+                slot = v;
                 pair<iterator, bool> r;
                 r.first = n;
                 r.second = false;
@@ -443,7 +444,8 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node* nn = new Node;
         nn->key = k;
-        nn->value = v;
+        T& slot = nn->value;
+        slot = v;
         nn->bnext = _buckets[bi].head;
         _buckets[bi].head = nn;
         _chain_push_back(nn);
