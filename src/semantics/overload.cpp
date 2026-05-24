@@ -39,6 +39,39 @@ namespace {
 bool spell_tid_canonical(const Node& n, std::string& out) {
     switch (n.kind) {
         case NodeKind::NameRef:
+            // CB-110: peel namespace-scope `using X = BuiltinType;`
+            // aliases (canonical `int64_t = long long`) so a
+            // TemplateId arg spelling like `numeric_limits<int64_t>`
+            // collapses to the canonical instance key
+            // `numeric_limits<long long int>`. Restrict to:
+            //   (a) BuiltinType targets — the common stdint /
+            //       size_t-style alias to a concrete arithmetic
+            //       type. Other alias shapes (`iterator = T*` inside
+            //       a class template body, `result_type = T`, etc.)
+            //       are class-scope and need to keep their declared
+            //       name in canonical lookup (the substituted
+            //       instance's method/field keys use the alias name).
+            //   (b) namespace / global owning scope — leaves
+            //       class-scope aliases untouched.
+            if (n.resolved_decl && n.resolved_decl->ast_node
+                && n.resolved_decl->owning_scope
+                && (n.resolved_decl->owning_scope->kind
+                        == ScopeKind::Namespace
+                     || n.resolved_decl->owning_scope->kind
+                            == ScopeKind::Global)) {
+                const Node& ad = *n.resolved_decl->ast_node;
+                const Node* tgt = nullptr;
+                if (ad.kind == NodeKind::UsingAliasDecl
+                    && ad.children.size() >= 2) {
+                    tgt = ad.children[1].get();
+                } else if (ad.kind == NodeKind::TypedefDecl
+                           && ad.children.size() >= 2) {
+                    tgt = ad.children[0].get();
+                }
+                if (tgt && tgt->kind == NodeKind::BuiltinType) {
+                    return spell_tid_canonical(*tgt, out);
+                }
+            }
             out.append(n.text.data(), n.text.size());
             return true;
         case NodeKind::QualifiedName:
@@ -2674,7 +2707,49 @@ void resolve_callee(SymbolTable& st,
     if (functions.empty()) return;
     const Node* tpl_args = explicit_template_args_of(callee);
     PickResult pick = pick_best(functions, args_v, st, scope, tpl_args);
-    const Declaration* picked = materialise_pick(pick, st, registry, diagnostics);
+    // CB-135: callable-object dispatch on a class-template
+    // instance (`s(42)` where `s : S<int>`) picked the inner
+    // member-template `operator()`. Find the receiver's
+    // class-template instance Declaration so the instantiator
+    // can register the materialised method under the
+    // substituted class name (`S<int>::operator()<int>`, not
+    // `S::operator()<int>`) — that's the canonical class
+    // prefix `collect_one_function` matches against when
+    // attaching the new method to its owning IR Class. Mirrors
+    // the same fix in `resolve_member_call`.
+    const Declaration* cb135_outer_class_inst = nullptr;
+    if (went_callable_object && pick.template_decl) {
+        for (const Declaration* d : res.candidates) {
+            if (d->kind != DeclKind::Variable) continue;
+            const Node* rt = nullptr;
+            if (d->synthesized_type) rt = d->synthesized_type.get();
+            else if (d->ast_node
+                     && (d->ast_node->kind == NodeKind::VarDecl
+                          || d->ast_node->kind == NodeKind::ParamDecl
+                          || d->ast_node->kind == NodeKind::FieldDecl)
+                     && !d->ast_node->children.empty()) {
+                rt = d->ast_node->children[0].get();
+            }
+            while (rt
+                   && (rt->kind == NodeKind::ReferenceType
+                        || rt->kind == NodeKind::QualifiedType)
+                   && !rt->children.empty()) {
+                rt = rt->children[0].get();
+            }
+            if (!rt || rt->kind != NodeKind::TemplateId) continue;
+            std::string outer_canon;
+            if (!spell_tid_canonical(*rt, outer_canon)) continue;
+            const Instance* spec = registry.find(outer_canon);
+            if (spec && spec->decl && spec->decl->is_specialization) {
+                cb135_outer_class_inst = spec->decl;
+                break;
+            }
+        }
+    }
+    const Declaration* picked = cb135_outer_class_inst
+        ? materialise_pick_with_outer(pick, cb135_outer_class_inst,
+                                       st, registry, diagnostics)
+        : materialise_pick(pick, st, registry, diagnostics);
     if (picked) {
         callee.resolved_decl = picked;
         // For TemplateId callees, also pin `resolved_decl` on the

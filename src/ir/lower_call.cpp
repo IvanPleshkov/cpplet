@@ -573,10 +573,28 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     }
                     if (recv_var) break;
                 }
-                if (recv_var && recv_var->type
-                    && recv_var->type->kind == TypeKind::Struct
-                    && recv_var->type->class_def) {
-                    Class* cls = recv_var->type->class_def;
+                // CB-139: peel a single Reference wrapper so a
+                // `URBG& g` (typed `Reference(W<int>)`) callable-
+                // object dispatch reaches `W<int>::operator()`.
+                // Non-template-class receivers reach the
+                // resolved_decl → fn_ast_to_ir_ fast path on
+                // line 525 and skip this branch; class-template
+                // instances miss that map (the primary's
+                // operator()'s ast_node is the template-body's
+                // unsubstituted form, and the instance's
+                // operator() has a different ast_node) so we
+                // land here with `target == nullptr`.
+                TypePtr recv_t_peeled = recv_var ? recv_var->type
+                                                  : nullptr;
+                if (recv_t_peeled
+                    && recv_t_peeled->kind == TypeKind::Reference
+                    && recv_t_peeled->pointee) {
+                    recv_t_peeled = recv_t_peeled->pointee;
+                }
+                if (recv_var && recv_t_peeled
+                    && recv_t_peeled->kind == TypeKind::Struct
+                    && recv_t_peeled->class_def) {
+                    Class* cls = recv_t_peeled->class_def;
                     bool ambiguous = false;
                     int operator_arg_count = -1;
                     if (n.children.size() >= 2 && n.children[1]
@@ -593,10 +611,19 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         auto var_ref = make_node(IrKind::VarRef, n);
                         var_ref->var_ref = recv_var;
                         var_ref->type = recv_var->type;
+                        // When the receiver is a Reference, the
+                        // `this` arg needs a Pointer to the
+                        // referent class, not a Pointer to the
+                        // Reference itself. The IR's VarRef of a
+                        // Reference-typed local already produces a
+                        // `Value*` payload (the binding's referent
+                        // address); wrap it in AddrOf-of-referent
+                        // by using the peeled struct type for the
+                        // pointer type.
                         auto this_addr = make_node(IrKind::UnaryOp, n);
                         this_addr->un_op = UnOp::AddrOf;
                         this_addr->type =
-                            module_->types.pointer_to(recv_var->type);
+                            module_->types.pointer_to(recv_t_peeled);
                         this_addr->children.push_back(std::move(var_ref));
                         auto out = make_node(IrKind::Call, n);
                         out->callee = method;

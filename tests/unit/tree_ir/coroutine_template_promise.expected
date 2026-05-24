@@ -1165,6 +1165,7 @@
               (UnaryOp Deref
                 (VarRef this))))))))
   (Function coroutine_handle<void>::from_address constexpr
+    (Returns (Struct coroutine_handle<void>))
     (Param a (Pointer (Void)))
     (Local h (Struct coroutine_handle<void>))
     (Body

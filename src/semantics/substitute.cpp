@@ -299,15 +299,23 @@ NodePtr walk(const Node& subtree,
     out->children.reserve(subtree.children.size());
     const bool subtree_is_template_id = (subtree.kind == NodeKind::TemplateId);
     const bool subtree_is_type_shape = is_type_shape_parent(subtree.kind);
-    // VarDecl / ParamDecl / FieldDecl: the first child is the
-    // type, the rest are name / init / default-arg etc. — only
-    // the type slot carries the type-shape signal so the name-
-    // based injected-name fallback doesn't rewrite e.g. a
-    // variable named `vector`.
+    // VarDecl / ParamDecl / FieldDecl / FuncDef / FuncDecl: the
+    // first child is the type (return type for FuncDef / FuncDecl
+    // — even for static class-member functions whose source body
+    // says `static X make()` and the substitute pass needs to
+    // rewrite the injected class name `X` to its TemplateId). The
+    // rest are name / params / body etc. CB-110 — when the class
+    // has user-declared ctors, the resolver leaves `NameRef X` in
+    // the return slot with `resolved_decl == nullptr` (multi-
+    // candidate ambiguity between the class type and its ctors),
+    // and the name-based fallback at the bottom only fires under
+    // `parent_is_type_shape`.
     const bool subtree_is_decl_type_slot =
         (subtree.kind == NodeKind::VarDecl
          || subtree.kind == NodeKind::ParamDecl
-         || subtree.kind == NodeKind::FieldDecl);
+         || subtree.kind == NodeKind::FieldDecl
+         || subtree.kind == NodeKind::FuncDef
+         || subtree.kind == NodeKind::FuncDecl);
     for (std::size_t i = 0; i < subtree.children.size(); ++i) {
         const Node& c = *subtree.children[i];
         // PackExpansion children expand in place: replace one
