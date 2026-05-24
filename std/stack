@@ -3,6 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/stack
 
 #include "vector"
+#include "deque"
 #include "compare"
 #include "memory"
 
@@ -17,14 +18,12 @@ namespace std {
 // via a dependent default template arg (CB-119 / CB-120). To keep
 // `std::stack<int>` usable, we drop the `Container` template
 // parameter entirely and hardcode the backing to `vector<T>`. Std-
-// departure: user code that explicitly substitutes a different
-// container won't compile until CB-120 lands. The spec'd public
-// API (push / pop / top / size / empty / swap / emplace) is
-// preserved exactly.
-// Container parameter kept (for type compatibility with user code
-// that spells `stack<T, ...>`) but ignored at member-storage. Default
-// is a non-dependent placeholder so CB-120 doesn't trip.
-template<class T, class Container = void>
+// Container parameter still ignored at storage — spec'd default
+// is `deque<T>` and CB-119/120 now allow it as a dependent default,
+// but flipping the storage from `vector<T>` to `deque<T>` would
+// invalidate existing tests that rely on contiguous storage
+// addresses. Public API matches spec.
+template<class T, class Container = deque<T>>
 class stack {
 public:
     using value_type = T;

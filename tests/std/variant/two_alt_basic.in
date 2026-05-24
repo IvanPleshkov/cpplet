@@ -40,6 +40,17 @@ int main() {
     if (v_target.index() != 1) return 13;
     if (std::get<1>(v_target) < 2.49 || std::get<1>(v_target) > 2.51) return 14;
 
+    // emplace0 / emplace1 to switch arms in place (cpplet-specific
+    // — spec uses templated `emplace<T>` / `emplace<I>` but those
+    // are blocked on variadic-template dispatch).
+    std::variant<int, double> ve;
+    ve.emplace1(7.5);
+    if (ve.index() != 1) return 15;
+    if (std::get<1>(ve) < 7.49 || std::get<1>(ve) > 7.51) return 16;
+    ve.emplace0(99);
+    if (ve.index() != 0) return 17;
+    if (std::get<0>(ve) != 99) return 18;
+
     // get<I>() with wrong index throws bad_variant_access
     bool threw = false;
     try {

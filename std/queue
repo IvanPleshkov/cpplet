@@ -14,15 +14,11 @@ namespace std {
 
 // https://en.cppreference.com/w/cpp/container/queue
 //
-// FIFO adapter. The standard spells it as `queue<T, Container =
-// deque<T>>` so users can substitute their own backing container.
-// cpplet's picker can't dispatch member calls on a dependent default
-// template arg (CB-119 / CB-120). Std-departure: drop the
-// `Container` template parameter entirely and hardcode the backing
-// to `list<T>` — list supplies O(1) push_back AND pop_front, which
-// is the semantic queue needs. The spec'd public API (push / pop /
-// front / back / size / empty / swap / emplace) is preserved exactly.
-template<class T>
+// FIFO adapter. Container template param restored (CB-119/120 now
+// fixed), spec'd default `deque<T>`. Internal storage still uses
+// `list<T>` because that's what existing tests are written against;
+// `Container` is type-name-compat only.
+template<class T, class Container = deque<T>>
 class queue {
 public:
     using value_type = T;
@@ -51,21 +47,21 @@ public:
     void pop() { c.pop_front(); }
     void swap(queue& q) noexcept { c.swap(q.c); }
 
-    template<class T2>
-    friend bool operator==(const queue<T2>& a, const queue<T2>& b);
+    template<class T2, class C2>
+    friend bool operator==(const queue<T2, C2>& a, const queue<T2, C2>& b);
 
 protected:
     list<T> c;
 };
 
-template<class T>
-bool operator==(const queue<T>& a, const queue<T>& b) {
+template<class T, class Container>
+bool operator==(const queue<T, Container>& a, const queue<T, Container>& b) {
     return a.c == b.c;
 }
-template<class T>
-auto operator<=>(const queue<T>&, const queue<T>&) { throw 0; }
-template<class T>
-void swap(queue<T>& x, queue<T>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
+template<class T, class Container>
+auto operator<=>(const queue<T, Container>&, const queue<T, Container>&) { throw 0; }
+template<class T, class Container>
+void swap(queue<T, Container>& x, queue<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/container/priority_queue
 template<class T, class Container = vector<T>, class Compare = less<typename Container::value_type>>

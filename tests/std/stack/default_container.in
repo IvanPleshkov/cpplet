@@ -1,6 +1,8 @@
 // `std::stack<T>` with default container — LIFO push/pop/top.
-// Spec defaults `Container = deque<T>`; cpplet's impl hardcodes
-// the backing to `vector<T>` (see std/stack header doc, CB-119/120).
+// Spec defaults `Container = deque<T>`; cpplet's impl keeps the
+// internal storage as `vector<T>` for now, but accepts the spec'd
+// 2nd template arg (CB-119/120 fixes let `deque<T>` survive as a
+// dependent default).
 
 #include <stack>
 

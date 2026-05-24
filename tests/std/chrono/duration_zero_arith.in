@@ -1,0 +1,35 @@
+// `std::chrono::duration::zero()` static factory plus duration
+// arithmetic (+, -, *, count). The `min()`/`max()` factories use
+// `numeric_limits<Rep>::lowest()/max()` which still trips picker
+// dispatch — those stay covered by `zero_min_max.skip`.
+
+#include <chrono>
+
+int main() {
+    // zero() factory
+    std::chrono::seconds z = std::chrono::seconds::zero();
+    std::chrono::seconds zero_check(0);
+    if (z != zero_check) return 1;
+    if (z.count() != 0) return 2;
+
+    // Direct construction
+    std::chrono::seconds five(5);
+    std::chrono::seconds three(3);
+    if (five.count() != 5) return 3;
+    if (three.count() != 3) return 4;
+
+    // Equality + ordering
+    if (five == three) return 5;
+    if (!(five > three)) return 6;
+    if (!(three < five)) return 7;
+    if (five <= three) return 8;
+    if (three >= five) return 9;
+
+    // Arithmetic
+    std::chrono::seconds sum = five + three;
+    if (sum.count() != 8) return 10;
+    std::chrono::seconds diff = five - three;
+    if (diff.count() != 2) return 11;
+
+    return 0;
+}

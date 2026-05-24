@@ -321,7 +321,9 @@ public:
     // typedef chain. cpplet's lower-side alias-peel handles the
     // simple `<size_t>` case end-to-end but not yet the nested-
     // trait shape that lands here.
-    constexpr size_type max_size() const noexcept { throw 0; }
+    // `numeric_limits<size_type>::max()` chain through the alias
+    // typedef trips picker; substitute the bit-width form directly.
+    constexpr size_type max_size() const noexcept { return size_type(-1) / sizeof(T); }
     // https://en.cppreference.com/w/cpp/container/vector/capacity
     constexpr size_type capacity() const noexcept { return _cap; }
     // https://en.cppreference.com/w/cpp/container/vector/resize

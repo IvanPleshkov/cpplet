@@ -1,0 +1,40 @@
+// `std::isnan` / `std::isinf` / `std::isfinite` / `std::isnormal` /
+// `std::signbit` / `std::fpclassify`.
+//
+// cpplet's runtime never produces NaN / infinity / subnormals
+// (division-by-zero traps). So `isnan` / `isinf` are always false,
+// every nonzero value is FP_NORMAL, zero is FP_ZERO.
+
+#include <cmath>
+
+int main() {
+    if (std::isnan(1.5)) return 1;
+    if (std::isnan(0.0)) return 2;
+    if (std::isnan(-2.5)) return 3;
+
+    if (std::isinf(2.5)) return 4;
+    if (std::isinf(0.0)) return 5;
+
+    if (!std::isfinite(3.5)) return 6;
+    if (!std::isfinite(0.0)) return 7;
+    if (!std::isfinite(-100.0)) return 8;
+
+    if (std::isnormal(0.0)) return 9;
+    if (!std::isnormal(1.0)) return 10;
+    if (!std::isnormal(-1.0)) return 11;
+
+    if (!std::signbit(-1.5)) return 12;
+    if (std::signbit(1.5)) return 13;
+    if (std::signbit(0.0)) return 14;
+
+    if (std::fpclassify(0.0) != FP_ZERO) return 15;
+    if (std::fpclassify(1.0) != FP_NORMAL) return 16;
+    if (std::fpclassify(-1.0) != FP_NORMAL) return 17;
+
+    // float overloads
+    if (std::isnan(1.0f)) return 18;
+    if (!std::isfinite(0.5f)) return 19;
+    if (std::fpclassify(0.0f) != FP_ZERO) return 20;
+
+    return 0;
+}

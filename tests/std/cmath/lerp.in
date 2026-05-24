@@ -1,0 +1,34 @@
+// `std::lerp(a, b, t)` — linear interpolation. Exact at t = 0 / 1;
+// monotonic in between.
+
+#include <cmath>
+
+int main() {
+    // Endpoints exact
+    double r0 = std::lerp(2.0, 10.0, 0.0);
+    if (r0 < 1.99 || r0 > 2.01) return 1;
+    double r1 = std::lerp(2.0, 10.0, 1.0);
+    if (r1 < 9.99 || r1 > 10.01) return 2;
+
+    // Midpoint
+    double rm = std::lerp(0.0, 10.0, 0.5);
+    if (rm < 4.99 || rm > 5.01) return 3;
+
+    // Quarter
+    double rq = std::lerp(0.0, 100.0, 0.25);
+    if (rq < 24.99 || rq > 25.01) return 4;
+
+    // Extrapolation (t > 1)
+    double re = std::lerp(0.0, 10.0, 2.0);
+    if (re < 19.99 || re > 20.01) return 5;
+
+    // Extrapolation (t < 0)
+    double rn = std::lerp(0.0, 10.0, -1.0);
+    if (rn < -10.01 || rn > -9.99) return 6;
+
+    // float overload
+    float f = std::lerp(1.0f, 5.0f, 0.5f);
+    if (f < 2.99f || f > 3.01f) return 7;
+
+    return 0;
+}
