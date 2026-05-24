@@ -497,6 +497,47 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
     const Node& callee = *n.children[0];
 
+    // C-style cast parsed as a call: `(T)(arg)` and `(T)(a - b)` etc.
+    // The parser can't tell `(NameRef)(args)` apart from a real call
+    // through a parenthesised expression, so it produces
+    // `CallExpr(ParenExpr(TypeName), ArgList(...))`. When the inner
+    // resolves to a type Decl (TypeAlias / Type) the only legal
+    // reading is a functional cast — re-dispatch by synthesising a
+    // CastExpr-style lowering: peel the ParenExpr and recurse with
+    // the bare type as callee. Restricting to type-resolved inners
+    // keeps real `(callable)(args)` paths intact. CB-124.
+    if (callee.kind == NodeKind::ParenExpr
+        && callee.children.size() == 1
+        && callee.children[0]
+        && (callee.children[0]->kind == NodeKind::NameRef
+             || callee.children[0]->kind == NodeKind::QualifiedName
+             || callee.children[0]->kind == NodeKind::TemplateId
+             || callee.children[0]->kind == NodeKind::BuiltinType)) {
+        const Node& inner_callee = *callee.children[0];
+        bool is_type = (inner_callee.kind == NodeKind::BuiltinType);
+        if (!is_type) {
+            const Declaration* d = inner_callee.resolved_decl;
+            if (!d && inner_callee.kind == NodeKind::QualifiedName
+                && !inner_callee.children.empty()
+                && inner_callee.children.back()) {
+                d = inner_callee.children.back()->resolved_decl;
+            }
+            if (d && (d->kind == DeclKind::Type
+                       || d->kind == DeclKind::TypeAlias)) {
+                is_type = true;
+            }
+        }
+        if (is_type) {
+            auto synth = std::make_unique<Node>();
+            synth->kind = NodeKind::CallExpr;
+            synth->start_loc = n.start_loc;
+            synth->end_loc = n.end_loc;
+            synth->children.push_back(deep_copy(inner_callee));
+            synth->children.push_back(deep_copy(*n.children[1]));
+            return lower_call_expr(*synth);
+        }
+    }
+
     // Free call (or static-resolved member call) via NameRef.
     // TemplateId callees (`f<args>(call_args)`) share the path —
     // `resolve_callee` has pinned `resolved_decl` on both the
@@ -933,13 +974,17 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // handles `int()` directly; build a fresh callee
             // node so it fires here too. Without this the alias
             // path silently lands at "call target unresolved".
-            // CB-29 / CB-60 / CB-97.
+            // CB-29 / CB-60 / CB-97 / CB-132 (brace-init form,
+            // `std::byte{0x33}` — args slot is `InitList` instead
+            // of `ArgList`, but the value-conversion logic is the
+            // same).
             if ((callee.kind == NodeKind::NameRef
                   || callee.kind == NodeKind::QualifiedName
                   || callee.kind == NodeKind::TemplateId)
                 && n.children.size() >= 2
                 && n.children[1]
-                && n.children[1]->kind == NodeKind::ArgList) {
+                && (n.children[1]->kind == NodeKind::ArgList
+                     || n.children[1]->kind == NodeKind::InitList)) {
                 TypePtr alias_t = lower_type(callee);
                 if (alias_t
                     && (alias_t->kind == TypeKind::Int

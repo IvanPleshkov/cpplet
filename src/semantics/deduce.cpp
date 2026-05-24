@@ -114,6 +114,51 @@ const Node* type_slot_of(const Declaration& d) {
     return nullptr;
 }
 
+// Synthesise the EnumDecl name as a NameRef for enumerators, so
+// `E::A` (or unscoped `A`) deduces template parameters as `E`. The
+// enum class scope's `ast_node` points back at the EnumDecl; its
+// first NameRef child carries the enum's spelling. Returned node is
+// stored on the Declaration itself (`synthesized_type`) so the
+// caller can rely on its lifetime. CB-60.
+const Node* type_slot_of_enumerator(Declaration& d) {
+    if (d.kind != DeclKind::Enumerator) return nullptr;
+    if (d.synthesized_type) return d.synthesized_type.get();
+    // Scoped enum: owning_scope is the enum's introduced Class scope,
+    // whose ast_node is the EnumDecl. Unscoped enum: owning_scope is
+    // the enclosing namespace/block; walk up until we find a scope
+    // whose ast_node is the EnumDecl that contains this Enumerator.
+    const Node* enum_decl = nullptr;
+    for (const Scope* s = d.owning_scope; s; s = s->parent) {
+        if (s->ast_node && s->ast_node->kind == NodeKind::EnumDecl) {
+            for (const auto& c : s->ast_node->children) {
+                if (c.get() == d.ast_node) {
+                    enum_decl = s->ast_node;
+                    break;
+                }
+            }
+            if (enum_decl) break;
+        }
+    }
+    // Unscoped enum: the Enumerator's siblings live in the enclosing
+    // scope, so the EnumDecl isn't on the owning_scope chain. The
+    // Enumerator's ast_node belongs to the EnumDecl directly — but
+    // we don't have parent pointers. Skip the type synthesis for
+    // this case; the picker falls back to integral conversion paths.
+    if (!enum_decl || enum_decl->children.empty()) return nullptr;
+    const Node* name_child = enum_decl->children[0].get();
+    if (!name_child || name_child->kind != NodeKind::NameRef) return nullptr;
+    auto nr = std::make_unique<Node>();
+    nr->kind = NodeKind::NameRef;
+    nr->text = name_child->text;
+    nr->start_loc = d.ast_node ? d.ast_node->start_loc : SourceLocation{};
+    nr->end_loc = d.ast_node ? d.ast_node->end_loc : SourceLocation{};
+    nr->resolved_decl = const_cast<Declaration*>(
+        d.owning_scope && d.owning_scope->owning_decl
+            ? d.owning_scope->owning_decl : nullptr);
+    d.synthesized_type = std::move(nr);
+    return d.synthesized_type.get();
+}
+
 }  // namespace
 
 NodePtr infer_type(const Node& expr,
@@ -230,6 +275,10 @@ NodePtr infer_type(const Node& expr,
         case NodeKind::NameRef: {
             if (const Declaration* d = lookup_name_decl(expr, st, scope)) {
                 if (const Node* t = type_slot_of(*d)) return deep_copy(*t);
+                if (const Node* et = type_slot_of_enumerator(
+                        *const_cast<Declaration*>(d))) {
+                    return deep_copy(*et);
+                }
                 // A NameRef that resolves to a free function (no
                 // type slot per `type_slot_of`) has a synthesisable
                 // type: `FunctionType(ret_type, params)`. This makes
@@ -290,6 +339,10 @@ NodePtr infer_type(const Node& expr,
             }
             if (d) {
                 if (const Node* t = type_slot_of(*d)) return deep_copy(*t);
+                if (const Node* et = type_slot_of_enumerator(
+                        *const_cast<Declaration*>(d))) {
+                    return deep_copy(*et);
+                }
             }
             return nullptr;
         }

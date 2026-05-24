@@ -49,6 +49,42 @@ public:
             if (before && before->kind == NodeKind::NameRef) {
                 return {};
             }
+            // `static_cast<T> (f) & x` — the leading `(f)` is the
+            // named-cast's arg wrapper, not a cast-of-unary parens.
+            // The trailing `>` (slot i-1) belongs to the named-cast's
+            // bracket pair; deferring lets named-cast claim the
+            // ParenGroup as its arg and the `& x` then participates
+            // as the right operand of a regular `BinaryOp &` chain
+            // (or `*`). CB-133.
+            if (is_punct(before, PunctuatorId::Greater)) {
+                // Walk back over a balanced `< … >` looking for a
+                // named-cast keyword (`static_cast` / `dynamic_cast`
+                // / `const_cast` / `reinterpret_cast`). Only those
+                // four exist with this exact `kw < T > (arg)` shape.
+                std::size_t depth = 1;
+                std::size_t k = i - 1;
+                while (k > 0 && depth > 0) {
+                    --k;
+                    const Node* tk = peek(p, k);
+                    if (!tk) break;
+                    if (is_punct(tk, PunctuatorId::Greater)) {
+                        ++depth;
+                    } else if (is_punct(tk, PunctuatorId::Less)) {
+                        --depth;
+                    }
+                }
+                if (depth == 0 && k > 0) {
+                    const Node* kw = peek(p, k, -1);
+                    if (kw && kw->kind == NodeKind::TokenKw
+                        && (kw->keyword_id == KeywordId::StaticCast
+                            || kw->keyword_id == KeywordId::DynamicCast
+                            || kw->keyword_id == KeywordId::ConstCast
+                            || kw->keyword_id
+                                == KeywordId::ReinterpretCast)) {
+                        return {};
+                    }
+                }
+            }
         }
 
         const Node& inner = *lhs->children[0];

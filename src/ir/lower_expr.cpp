@@ -1344,6 +1344,18 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
                && init.children[1]->children[0]) {
         cast_type = init.children[0].get();
         cast_arg = init.children[1]->children[0].get();
+    } else if (init.kind == NodeKind::NamedCast
+               && init.children.size() == 2
+               && init.children[0] && init.children[1]) {
+        // `static_cast<T>(expr)` / `reinterpret_cast` / etc. —
+        // identical fold to CastExpr / functional-cast above, just
+        // a different AST shape. Required so a class-scope `static
+        // constexpr T npos = static_cast<T>(-1);` folds when T is a
+        // using-alias chain (`size_type = std::size_t = decltype(
+        // sizeof(0))`) that lower_type can chase to `unsigned long`.
+        // CB-93.
+        cast_type = init.children[0].get();
+        cast_arg = init.children[1].get();
     }
     if (cast_type && cast_arg) {
         IrNodePtr inner = fold_constexpr_init(*cast_arg, loc_src,

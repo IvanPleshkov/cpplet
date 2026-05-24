@@ -10298,16 +10298,13 @@
                 (NameRef Enum)
                 (NameRef e)))
             (Block
-              (TokenKw return)
-              (TokenKw static_cast)
-              (TokenPunct <)
-              (BinaryOp <
-                (NameRef underlying_type_t)
-                (BinaryOp >>
-                  (NameRef Enum)
-                  (ParenExpr
-                    (NameRef e))))
-              (TokenPunct ;)))))
+              (ReturnStmt
+                (NamedCast static_cast
+                  (TemplateId
+                    (NameRef underlying_type_t)
+                    (TemplateArgList
+                      (NameRef Enum)))
+                  (NameRef e)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

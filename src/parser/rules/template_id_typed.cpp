@@ -312,6 +312,26 @@ public:
                             && head->keyword_id == KeywordId::Template) {
                             unambig_leading = true;
                         }
+                        // `static_cast < … <` / dynamic / const /
+                        // reinterpret — the outer `<` opens the
+                        // named-cast's type slot, so any nested `<`
+                        // can only be a template-arg opener. The
+                        // named-cast keyword can't appear as an Expr,
+                        // so the comparison reading is impossible.
+                        // Required for `static_cast<vector<int>>(x)`
+                        // and CB-60's
+                        // `static_cast<underlying_type_t<Enum>>(e)`.
+                        if (head && head->kind == NodeKind::TokenKw
+                            && (head->keyword_id
+                                    == KeywordId::StaticCast
+                                || head->keyword_id
+                                    == KeywordId::DynamicCast
+                                || head->keyword_id
+                                    == KeywordId::ConstCast
+                                || head->keyword_id
+                                    == KeywordId::ReinterpretCast)) {
+                            unambig_leading = true;
+                        }
                     }
                     break;
                 }

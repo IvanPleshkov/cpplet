@@ -1018,6 +1018,48 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     }
                 }
             }
+            // EnumDecl as a type name (`std::byte`, etc.). Pinned
+            // via `resolved_decl` at phase-1 lookup; an unqualified
+            // NameRef sometimes carries the pin directly, a
+            // QualifiedName carries it on the leaf NameRef child.
+            // Return the enum's underlying type — the IR has no
+            // dedicated enum kind, so callers that want the storage
+            // type (functional-cast `byte{0x33}`, value coercion,
+            // sizeof) get the right answer. Defaults to `int` when
+            // the enum has no explicit underlying type. CB-132.
+            {
+                const Declaration* edecl = nullptr;
+                if (t.resolved_decl
+                    && t.resolved_decl->ast_node
+                    && t.resolved_decl->ast_node->kind
+                        == NodeKind::EnumDecl) {
+                    edecl = t.resolved_decl;
+                } else if (t.kind == NodeKind::QualifiedName
+                           && !t.children.empty()
+                           && t.children.back()
+                           && t.children.back()->resolved_decl
+                           && t.children.back()->resolved_decl->ast_node
+                           && t.children.back()->resolved_decl
+                                  ->ast_node->kind
+                                  == NodeKind::EnumDecl) {
+                    edecl = t.children.back()->resolved_decl;
+                }
+                if (edecl) {
+                    const Node& ed = *edecl->ast_node;
+                    const Node* under = nullptr;
+                    for (const auto& c : ed.children) {
+                        if (!c) continue;
+                        if (c->kind == NodeKind::NameRef) continue;
+                        if (c->kind == NodeKind::Enumerator) break;
+                        under = c.get();
+                        break;
+                    }
+                    if (under) {
+                        if (TypePtr ut = lower_type(*under)) return ut;
+                    }
+                    return a.int_t(32, true);
+                }
+            }
             const Declaration* d = resolve_class_decl(t);
             if (!d || !d->ast_node) return nullptr;
             auto it = class_ast_to_ir_.find(d->ast_node);

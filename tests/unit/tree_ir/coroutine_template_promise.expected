@@ -116,97 +116,118 @@
   (Class promise_type
     (Methods get_return_object initial_suspend final_suspend return_void unhandled_exception ~promise_type))
   (Function operator|= constexpr
-    (Returns (Reference ?))
-    (Param l (Reference ?))
-    (Param r ?)
+    (Returns (Reference (Int 8 unsigned)))
+    (Param l (Reference (Int 8 unsigned)))
+    (Param r (Int 8 unsigned))
     (Body
       (Block
         (ExprStmt
           (Assign
             (VarRef l)
-            (BinaryOp BitOr
-              (LValueToRValue
-                (VarRef l))
-              (LValueToRValue
-                (VarRef r)))))
+            (Convert
+              (BinaryOp BitOr
+                (LValueToRValue
+                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
         (Return
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator| constexpr
-    (Param l ?)
-    (Param r ?)
+    (Returns (Int 8 unsigned))
+    (Param l (Int 8 unsigned))
+    (Param r (Int 8 unsigned))
     (Body
       (Block
         (Return
-          (BinaryOp BitOr
-            (LValueToRValue
-              (VarRef l))
-            (LValueToRValue
-              (VarRef r)))))))
+          (Convert
+            (BinaryOp BitOr
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
   (Function operator&= constexpr
-    (Returns (Reference ?))
-    (Param l (Reference ?))
-    (Param r ?)
+    (Returns (Reference (Int 8 unsigned)))
+    (Param l (Reference (Int 8 unsigned)))
+    (Param r (Int 8 unsigned))
     (Body
       (Block
         (ExprStmt
           (Assign
             (VarRef l)
-            (BinaryOp BitAnd
-              (LValueToRValue
-                (VarRef l))
-              (LValueToRValue
-                (VarRef r)))))
+            (Convert
+              (BinaryOp BitAnd
+                (LValueToRValue
+                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
         (Return
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator& constexpr
-    (Param l ?)
-    (Param r ?)
+    (Returns (Int 8 unsigned))
+    (Param l (Int 8 unsigned))
+    (Param r (Int 8 unsigned))
     (Body
       (Block
         (Return
-          (BinaryOp BitAnd
-            (LValueToRValue
-              (VarRef l))
-            (LValueToRValue
-              (VarRef r)))))))
+          (Convert
+            (BinaryOp BitAnd
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
   (Function operator^= constexpr
-    (Returns (Reference ?))
-    (Param l (Reference ?))
-    (Param r ?)
+    (Returns (Reference (Int 8 unsigned)))
+    (Param l (Reference (Int 8 unsigned)))
+    (Param r (Int 8 unsigned))
     (Body
       (Block
         (ExprStmt
           (Assign
             (VarRef l)
-            (BinaryOp BitXor
-              (LValueToRValue
-                (VarRef l))
-              (LValueToRValue
-                (VarRef r)))))
+            (Convert
+              (BinaryOp BitXor
+                (LValueToRValue
+                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
         (Return
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator^ constexpr
-    (Param l ?)
-    (Param r ?)
+    (Returns (Int 8 unsigned))
+    (Param l (Int 8 unsigned))
+    (Param r (Int 8 unsigned))
     (Body
       (Block
         (Return
-          (BinaryOp BitXor
-            (LValueToRValue
-              (VarRef l))
-            (LValueToRValue
-              (VarRef r)))))))
+          (Convert
+            (BinaryOp BitXor
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
   (Function operator~ constexpr
-    (Param b ?)
+    (Returns (Int 8 unsigned))
+    (Param b (Int 8 unsigned))
     (Body
       (Block
         (Return
-          (UnaryOp BitNot
-            (LValueToRValue
-              (VarRef b)))))))
+          (Convert
+            (UnaryOp BitNot
+              (Convert
+                (LValueToRValue
+                  (VarRef b)))))))))
   (Function partial_ordering::partial_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct partial_ordering)))
