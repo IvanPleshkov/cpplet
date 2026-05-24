@@ -1,0 +1,67 @@
+// `std::unordered_multimap<K, V>` — hash table that allows duplicate
+// keys. Sibling to unordered_map; same global-doubly-linked-chain
+// iterator (raw `__umap_node*`). emplace always inserts; erase(k)
+// removes all entries with that key.
+//
+// Std-departure (shared with unordered_map): `it->key` / `it->value`
+// instead of `it->first` / `it->second`; advance via
+// `it = it->tnext`.
+
+#include <unordered_map>
+
+int main() {
+    std::unordered_multimap<int, int> m;
+    if (!m.empty()) return 1;
+
+    m.emplace(1, 10);
+    m.emplace(2, 20);
+    m.emplace(1, 100);
+    m.emplace(3, 30);
+    m.emplace(1, 1000);
+    if (m.size() != 5) return 2;
+
+    if (m.count(1) != 3) return 3;
+    if (m.count(2) != 1) return 4;
+    if (m.count(99) != 0) return 5;
+    if (!m.contains(1)) return 6;
+    if (m.contains(99)) return 7;
+
+    // find returns one occurrence
+    std::unordered_multimap<int, int>::iterator it = m.find(1);
+    if (it == nullptr) return 8;
+    if (it->key != 1) return 9;
+
+    // Iteration visits every entry (including dups)
+    int total = 0;
+    int sum_v = 0;
+    std::unordered_multimap<int, int>::iterator it2 = m.begin();
+    while (it2 != nullptr) {
+        sum_v += it2->value;
+        ++total;
+        it2 = it2->tnext;
+    }
+    if (total != 5) return 10;
+    if (sum_v != 1160) return 11;  // 10+20+100+30+1000 = 1160
+
+    // insert via pair also works
+    std::pair<int, int> kv;
+    kv.first = 5;
+    kv.second = 50;
+    m.insert(kv);
+    if (m.size() != 6) return 12;
+    if (m.count(5) != 1) return 13;
+
+    // erase(key) removes ALL entries with that key
+    if (m.erase(1) != 3) return 14;
+    if (m.size() != 3) return 15;
+    if (m.contains(1)) return 16;
+
+    // erase missing returns 0
+    if (m.erase(99) != 0) return 17;
+
+    // clear
+    m.clear();
+    if (!m.empty()) return 18;
+
+    return 0;
+}

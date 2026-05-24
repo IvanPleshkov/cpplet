@@ -350,4 +350,168 @@ typename unordered_set<Key, Hash, Pred>::size_type erase_if(unordered_set<Key, H
     return removed;
 }
 
+// https://en.cppreference.com/w/cpp/container/unordered_multiset
+//
+// Sibling of `unordered_set` that allows duplicate keys. Same hash-
+// table-with-separate-chaining strategy; insert never rejects on
+// duplicate, count(k) returns the multiplicity, erase(k) removes
+// all occurrences.
+template<class Key, class Hash = hash<Key>, class Pred = equal_to<Key>>
+class unordered_multiset {
+    using Node = __uset_node<Key>;
+    using Bucket = __uset_bucket<Key>;
+
+    Bucket* _buckets;
+    size_t _bcap;
+    size_t _size;
+    Hash _hash;
+    size_t _max_load_pct;
+
+    void _ensure() {
+        if (_max_load_pct == 0) _max_load_pct = 100;
+        if (_buckets == nullptr) {
+            _bcap = 16;
+            _buckets = new Bucket[16];
+            for (size_t i = 0; i < 16; ++i) _buckets[i].head = nullptr;
+        }
+    }
+    void _rehash_to(size_t new_count) {
+        Bucket* nb = new Bucket[new_count];
+        for (size_t i = 0; i < new_count; ++i) nb[i].head = nullptr;
+        for (size_t bi = 0; bi < _bcap; ++bi) {
+            Node* n = _buckets[bi].head;
+            while (n) {
+                Node* nx = n->next;
+                size_t new_bi = _hash(n->value) % new_count;
+                n->next = nb[new_bi].head;
+                nb[new_bi].head = n;
+                n = nx;
+            }
+        }
+        delete[] _buckets;
+        _buckets = nb;
+        _bcap = new_count;
+    }
+public:
+    using key_type = Key;
+    using value_type = Key;
+    using hasher = Hash;
+    using key_equal = Pred;
+    using allocator_type = allocator<Key>;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = __uset_iterator<Key>;
+    using const_iterator = iterator;
+
+    iterator _make_it(size_t bi, Node* n) noexcept {
+        iterator it;
+        it._buckets = _buckets;
+        it._bcap = _bcap;
+        it._bi = bi;
+        it._n = n;
+        return it;
+    }
+
+    unordered_multiset() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {}
+    ~unordered_multiset() {
+        if (_buckets) {
+            for (size_t bi = 0; bi < _bcap; ++bi) {
+                Node* n = _buckets[bi].head;
+                while (n) { Node* nx = n->next; delete n; n = nx; }
+            }
+            delete[] _buckets;
+        }
+    }
+
+    iterator begin() noexcept {
+        _ensure();
+        for (size_t bi = 0; bi < _bcap; ++bi) {
+            if (_buckets[bi].head) return _make_it(bi, _buckets[bi].head);
+        }
+        return end();
+    }
+    iterator end() noexcept {
+        _ensure();
+        return _make_it(_bcap, nullptr);
+    }
+    const_iterator begin() const noexcept { return const_cast<unordered_multiset*>(this)->begin(); }
+    const_iterator end() const noexcept { return const_cast<unordered_multiset*>(this)->end(); }
+
+    [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+    size_type size() const noexcept { return _size; }
+
+    // multiset insert ALWAYS adds a new node (dup keys allowed).
+    iterator insert(Key v) {
+        _ensure();
+        size_t bi = _hash(v) % _bcap;
+        Node* nn = new Node;
+        nn->value = v;
+        nn->next = _buckets[bi].head;
+        _buckets[bi].head = nn;
+        ++_size;
+        if (_size * 100 > _max_load_pct * _bcap) {
+            _rehash_to(_bcap * 2);
+            bi = _hash(v) % _bcap;
+            // After rehash, `nn` may live in a different bucket — walk
+            // the new bucket to find the first matching node.
+            nn = _buckets[bi].head;
+            while (nn && !(nn->value == v)) nn = nn->next;
+        }
+        return _make_it(bi, nn);
+    }
+
+    // count returns the actual multiplicity.
+    size_type count(Key k) const {
+        if (!_buckets) return 0;
+        size_t bi = _hash(k) % _bcap;
+        size_type c = 0;
+        Node* n = _buckets[bi].head;
+        while (n) { if (n->value == k) ++c; n = n->next; }
+        return c;
+    }
+    bool contains(Key k) const { return count(k) > 0; }
+
+    iterator find(Key k) {
+        _ensure();
+        size_t bi = _hash(k) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) {
+            if (n->value == k) return _make_it(bi, n);
+            n = n->next;
+        }
+        return end();
+    }
+
+    // erase(key) removes ALL occurrences and returns the count.
+    size_type erase(Key k) {
+        if (!_buckets) return 0;
+        size_t bi = _hash(k) % _bcap;
+        Node** link = &_buckets[bi].head;
+        size_type removed = 0;
+        while (*link) {
+            if ((*link)->value == k) {
+                Node* dead = *link;
+                *link = dead->next;
+                delete dead;
+                --_size;
+                ++removed;
+            } else {
+                link = &(*link)->next;
+            }
+        }
+        return removed;
+    }
+
+    void clear() noexcept {
+        if (!_buckets) return;
+        for (size_t bi = 0; bi < _bcap; ++bi) {
+            Node* n = _buckets[bi].head;
+            while (n) { Node* nx = n->next; delete n; n = nx; }
+            _buckets[bi].head = nullptr;
+        }
+        _size = 0;
+    }
+    size_type bucket_count() const noexcept { return _bcap; }
+};
+
 }  // namespace std

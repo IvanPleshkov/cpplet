@@ -1,0 +1,61 @@
+// `std::stoi` / `std::stol` / `std::stoll` / `std::stod` / `std::stof`
+// and `std::to_string`. Wrap the cstdlib strtoX family.
+
+#include <string>
+
+int main() {
+    // stoi
+    std::string s1("12345");
+    if (std::stoi(s1) != 12345) return 1;
+    if (std::stol(s1) != 12345) return 2;
+    if (std::stoll(s1) != 12345) return 3;
+
+    // base 16
+    std::string s2("ff");
+    if (std::stoi(s2, nullptr, 16) != 255) return 4;
+
+    // negative
+    std::string s3("-42");
+    if (std::stoi(s3) != -42) return 5;
+
+    // *pos out parameter
+    size_t pos;
+    std::string s4("100abc");
+    int v = std::stoi(s4, &pos);
+    if (v != 100) return 6;
+    if (pos != 3) return 7;
+
+    // stod
+    std::string s5("3.14");
+    double d = std::stod(s5);
+    if (d < 3.13 || d > 3.15) return 8;
+
+    // to_string (integer)
+    std::string ts1 = std::to_string(42);
+    std::string exp1("42");
+    if (ts1 != exp1) return 9;
+
+    std::string ts2 = std::to_string(-100);
+    std::string exp2("-100");
+    if (ts2 != exp2) return 10;
+
+    std::string ts3 = std::to_string(0);
+    std::string exp3("0");
+    if (ts3 != exp3) return 11;
+
+    std::string ts4 = std::to_string(123456789ll);
+    std::string exp4("123456789");
+    if (ts4 != exp4) return 12;
+
+    // stoull large
+    std::string s6("ffffffff");
+    unsigned long long u = std::stoull(s6, nullptr, 16);
+    if (u != 4294967295ull) return 13;
+
+    // round-trip: int → string → int
+    int orig = 31415;
+    std::string round = std::to_string(orig);
+    if (std::stoi(round) != orig) return 14;
+
+    return 0;
+}

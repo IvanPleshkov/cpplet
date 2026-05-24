@@ -19,7 +19,7 @@ opened in this file should pick up where the archive left off
 
 | ID | One-line | Severity |
 |----|----------|----------|
-| [CB-29](#cb-29--alias-template-id-as-functional-cast-rx) | `R(m)` where `using R = common_type_t<M, N>;` — "call target unresolved." Archive marks "landed" but the repro still fails on current binary | medium |
+| [CB-29](#cb-29--alias-template-id-as-functional-cast-rx) | Partial. Simple alias-template-id functional cast `ct_t<int,int>(m)` lowers now (lower_call/lower_type fix). Full `std::common_type_t<M,N>(m)` chain through `decltype` still fails | medium |
 | [CB-56](#cb-56--stdsize--stdempty-raw-array-overload-not-preferred) | Partial. Named array-ref param `T (&a)[N]` parses; unnamed `(const T (&)[N])` (canonical `std::size`) still doesn't | high |
 | [CB-60](#cb-60--stdto_underlying-static_cast__underlying_typet-template-body) | `std::to_underlying(e)` body uses `static_cast<__underlying_type(T)>` inside a function template — "call target unresolved" | low |
 | [CB-67](#cb-67--reverse_iteratoriter-ctor-doesnt-bind-current) | Partial. `auto rb = a.rbegin(); *rb` works on simple shapes; CB-109's `!=` issue blocks the canonical loop form | medium |
@@ -30,36 +30,44 @@ opened in this file should pick up where the archive left off
 | [CB-103](#cb-103--tag-literal-with-extra-args-to-ctor) | Partial. `f(std::in_place)` works (free-fn arg). The ctor form `optional<int>(in_place, 42)` still fails | high |
 | [CB-105](#cb-105--requires-clause-disambiguation-fails-for-3-arg-member-overload) | `insert(It, size_t, T&)` vs `template<In> requires !is_integral_v<In> insert(It, In, In)` — picker picks size_t even for `In = int*`. 2-arg shape (CB-38) works | high |
 | [CB-106](#cb-106--variadic-template-member-with-pointer-first-arg-not-found) | `template<class... Args> R emplace(T* pos, Args&&...)` on class template → "method not found." Non-pointer first arg works | high |
-| [CB-107](#cb-107--templated-member-operator-on-class-template-corrupts-receiver) | `a += b` with only `template<X> C& operator+=(const C<X>&)` overload — call lowers but receiver subsequently faults "FieldAccess parent is not a struct value" | medium |
 | [CB-109](#cb-109--reverse_iterator-namespace-scope-operator-shadows-adl) | Free `template<I1, I2> bool operator!=(const reverse_iterator<I1>&, const reverse_iterator<I2>&)` at `std` scope breaks `array != array` / `vector != vector` etc. — picker matches it for unrelated TemplateId args | high |
 | [CB-110](#cb-110--auto-deduction-from-static-method-via-using-alias-loses-class-type) | Partial. Simple forward-decl + body default-arg case fixed by template-redecl coalescing; the full chrono `auto z = chrono::seconds::min(); z.count()` chain still loses class type | high |
 | [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | `v.insert(pos, {1, 2, 3})` reports "multi-element brace-init not yet supported." CB-47 fixed single-arg shape; multi-arg member-call still gated | medium |
 | [CB-112](#cb-112--nested-proxy-class-operator-assigned-through-subscript-call) | `v[i] = x` where `operator[]` returns a nested `reference` proxy by value reports "non-reference call used as lvalue." Standalone (non-nested) proxy works. Blocks the canonical `vector<bool>` / `bitset` write idiom | high |
-| [CB-124](#cb-124--tx--static_casttx-cast-in-template-body-faults) | `(T)x` or `static_cast<T>(x)` inside a function-template body faults "unsupported statement kind." Same cast in non-template fn or to concrete type works. Implicit conversion via `T result = x; return result;` works. Blocks the `T abs(complex<T>)` pattern (and the rest of complex's free math fns) | medium |
+| [CB-124](#cb-124--tx--unqualified-call-combinations-in-template-body) | Partial. `static_cast<T>(std::sqrt(...))` works; `(T)x` and `static_cast<T>(sqrt(...))` (unqualified) still fail. Pointer-diff `(size_t)(end - begin)` also trips — needs `ptrdiff_t d = end - begin; static_cast<size_t>(d)`. Workarounds documented; complex<T> + stoi family use them | medium |
 
 ---
 
 ## CB-29 — Alias-template-id as functional cast `R(x)`
 
-**Note:** archive marks "✅ landed" but the repro still fails on
-current binary — reopened.
+**Partial.** The simple alias-template-id functional cast now
+lowers correctly — `lower_call_expr` accepts a TemplateId callee
+for builtin-scalar alias chases (CB-29 fix), and `lower_type`'s
+chain walk returns the resolved primitive when the chain ends
+at a non-class leaf (CB-97 fix). For an alias whose body shape
+is `using ct_t<T,U> = typename ct<T,U>::type;` and `ct<T,U>::type`
+substitutes to a primitive, `ct_t<int,int>(m)` now runs the
+functional cast.
+
+The remaining case is the full `std::common_type_t<M, N>` chain
+— common_type's body uses
+`decltype(true ? declval<T>() : declval<U>())`, and the decltype
+result-type computation isn't routed through the alias-template
+expansion. So `<numeric>::gcd` / `lcm` (which need explicit
+narrowing to `common_type_t<M, N>(m)`) still fail.
 
 ```cpp
 #include <type_traits>
 template<class M, class N>
 constexpr std::common_type_t<M, N> mk(M m, N n) {
     using R = std::common_type_t<M, N>;
-    R a = R(m);                     // ❌ "call target unresolved"
+    R a = R(m);                     // ❌ still — decltype path
     return a;
 }
 int main() { return mk(12, 18); }
 ```
 
-`T(m)` (template-param) and `int(m)` (concrete) both work; only
-alias-template-id in functional-cast position misses.
-
-**Std-side surface:** `<numeric>::gcd` / `<numeric>::lcm` need
-explicit narrowing to `common_type_t<M, N>` per the spec.
+**Std-side surface:** `<numeric>::gcd` / `<numeric>::lcm`.
 
 **Test:** `tests/std/numeric/gcd_lcm.skip`.
 
@@ -344,34 +352,6 @@ and every container `emplace(iter, args)` overload. `emplace_back`
 
 ---
 
-## CB-107 — Templated member operator on class template corrupts receiver
-
-```cpp
-template<class T> class C {
-public:
-    T v;
-    C(T x = T()) : v(x) {}
-    template<class X> C& operator+=(const C<X>& other) { v = v + other.v; return *this; }
-};
-int main() {
-    C<int> a(3), b(5);
-    a += b;
-    return a.v == 8;   // ❌ FieldAccess parent is not a struct value at a.v
-}
-```
-
-Templated `operator+=` on class template instantiates but the
-picker pins the wrong target (likely the implicit `operator=` or
-falls back to BinaryOp-on-primitive), so receiver storage gets
-clobbered.
-
-**Std-side surface:** `std::complex<T>` cross-precision compound
-operators (`+= -= *= /=`) taking `complex<X>` with `X != T`. Std-
-side bodies ARE implemented but unreachable; left in place to
-activate when picker lands.
-
----
-
 ## CB-109 — `reverse_iterator` namespace-scope `operator!=` shadows ADL
 
 **Severity: HIGH.** Adding free templated `operator!=` for
@@ -508,38 +488,30 @@ test `vector/bool_basic.in` exercises only read-side.
 
 ---
 
-## CB-124 — `(T)x` / `static_cast<T>(x)` cast in template body faults
+## CB-124 — `(T)x` / unqualified-call combinations in template body
 
-**Severity: MEDIUM.** A C-style or static_cast to a template
-parameter type inside a function template's body faults
-"unsupported statement kind" at the cast site. The same cast in a
-non-template function (or to a concrete type like `(double)x`) works.
-Implicit conversion through assignment to a `T` variable works.
+**Severity: MEDIUM.** Partial.
 
-```cpp
-template<class T>
-T myabs(T r, T i) {
-    return (T)sqrt(r * r + i * i);   // ❌ "unsupported statement kind"
-}
-template<class T>
-T myabs2(T r, T i) {
-    double s = sqrt(r * r + i * i);
-    T result = s;  // ✅ implicit conversion works
-    return result;
-}
-```
+Sub-cases known to fail / work in the latest binary:
+
+| Form | Status |
+|------|--------|
+| `(T)sqrt(...)` (C-style cast + unqualified cmath call in template body) | ❌ "unsupported statement kind" |
+| `static_cast<T>(sqrt(...))` (unqualified call inside `static_cast<T>`) | ❌ "call target unresolved" — picker can't see cmath via ADL inside template body |
+| `static_cast<T>(std::sqrt(...))` (qualified call inside `static_cast<T>`) | ✅ works |
+| `T r = sqrt(...); return r;` (implicit conversion via T variable) | ✅ works for non-template arithmetic, but cmath call still needs `std::` qualification |
+| `(size_t)(end - begin)` (C-style cast on pointer-diff in non-template) | ❌ "unsupported statement kind" — workaround: assign to `ptrdiff_t`, then `static_cast<size_t>(diff)` |
 
 ### Std-side surface
 
-- `std::abs(complex<T>)`, `std::arg(complex<T>)`, `std::polar(T, T)`,
-  `std::sqrt(complex<T>)`, `std::sin/cos/sinh/cosh(complex<T>)` etc —
-  these all wrap a `cmath` double-precision call then need to cast
-  back to `T`. Stays stubbed for the generic template; concrete
-  `complex<float>`/`complex<double>`/`complex<long double>`
-  specialisations could implement them (their casts are concrete).
+- `std::abs(complex<T>)` and the rest of complex's free math fns —
+  implemented using the `std::sqrt` + `static_cast<T>` pattern.
+- `std::stoi` / `stol` / `stoll` / `stod` etc — pointer-diff for
+  `*pos` out param uses the `ptrdiff_t diff = end - begin;
+  *pos = static_cast<size_t>(diff);` two-step.
 
 ### Workaround
 
-Use the "assign-through-T-variable" pattern instead of a direct
-cast, or specialise the function for each concrete `T` you care
-about.
+Always use `std::`-qualified cmath calls + `static_cast<T>` (not
+C-style cast) inside function-template bodies. For pointer-diff
+casts, store in `ptrdiff_t` first, then `static_cast<size_t>`.

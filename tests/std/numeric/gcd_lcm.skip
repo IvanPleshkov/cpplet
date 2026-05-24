@@ -1,1 +1,0 @@
-CB-29 — gcd body uses `R(-m)` where `R = common_type_t<M, N>` (alias-template-id functional cast). See plan/std/compiler-blockers.md#cb-29.

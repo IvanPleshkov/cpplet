@@ -1,1 +1,0 @@
-CB-72 — `reference_wrapper`'s templated forwarding-ref ctor `template<class U> refwrap(U&& u) : ptr_(__builtin_addressof(static_cast<T&>(u)))` leaves ptr_ null. CB-66 fixed the non-template `T&` shape, but the templated U&&-with-static_cast shape still doesn't bind. See plan/std/compiler-blockers.md#cb-72.

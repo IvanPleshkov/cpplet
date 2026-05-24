@@ -88,6 +88,14 @@ public:
     constexpr variant& operator=(const T1& v) { v1_ = v; index_ = 1; return *this; }
     constexpr variant& operator=(T1&& v) { v1_ = static_cast<T1&&>(v); index_ = 1; return *this; }
 
+    // Index-based emplace lets users explicitly switch the active
+    // arm. cpplet's picker can't handle the variadic `emplace<T>`
+    // shape so we expose 0/1-arg overloads per alternative slot.
+    T0& emplace0() { v0_ = T0(); index_ = 0; return v0_; }
+    T0& emplace0(const T0& v) { v0_ = v; index_ = 0; return v0_; }
+    T1& emplace1() { v1_ = T1(); index_ = 1; return v1_; }
+    T1& emplace1(const T1& v) { v1_ = v; index_ = 1; return v1_; }
+
     constexpr size_t index() const noexcept { return index_; }
     constexpr bool valueless_by_exception() const noexcept { return false; }
     void swap(variant& o) noexcept {

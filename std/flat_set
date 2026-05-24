@@ -227,12 +227,11 @@ template<class Key, class Compare>
 void swap(flat_set<Key, Compare>& x, flat_set<Key, Compare>& y) noexcept { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/container/flat_multiset
-// Stub — duplicates-allowed shape; not implemented yet because the
-// dedupe step in `_normalize()` is the inverse of multiset's
-// behaviour and the test surface is thin. Reuses sorted_unique_t
-// declared in <flat_map>.
+// Sorted-vector duplicates-allowed companion to `flat_set`.
 template<class Key, class Compare = less<Key>>
 class flat_multiset {
+    vector<Key> _data;
+    Compare _comp;
 public:
     using key_type = Key;
     using value_type = Key;
@@ -244,23 +243,81 @@ public:
     using iterator = const Key*;
     using const_iterator = const Key*;
 
-    flat_multiset() {}
-    explicit flat_multiset(const Compare&) { throw 0; }
-    template<class InputIt> flat_multiset(InputIt, InputIt, const Compare& = Compare()) { throw 0; }
-    iterator begin() noexcept { throw 0; }
-    iterator end() noexcept { throw 0; }
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    template<class... Args> iterator emplace(Args&&...) { throw 0; }
-    iterator insert(const value_type&) { throw 0; }
-    iterator erase(iterator) { throw 0; }
-    size_type erase(const key_type&) { throw 0; }
-    void swap(flat_multiset&) noexcept { throw 0; }
-    void clear() noexcept { throw 0; }
-    iterator find(const key_type&) { throw 0; }
-    const_iterator find(const key_type&) const { throw 0; }
-    size_type count(const key_type&) const { throw 0; }
-    bool contains(const key_type&) const { throw 0; }
+    flat_multiset() : _data(), _comp() {}
+    explicit flat_multiset(const Compare& c) : _data(), _comp(c) {}
+
+    iterator begin() noexcept { return _data.size() ? &_data[0] : nullptr; }
+    const_iterator begin() const noexcept { return _data.size() ? &_data[0] : nullptr; }
+    iterator end() noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    const_iterator end() const noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
+    size_type size() const noexcept { return _data.size(); }
+
+    size_t _upper_bound_idx(const Key& k) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(k, _data[mid])) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
+    }
+    size_t _lower_bound_idx(const Key& k) const {
+        size_t lo = 0, hi = _data.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_comp(_data[mid], k)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    // Insert at upper_bound so equal keys keep insertion order.
+    iterator insert(const value_type& v) {
+        size_t idx = _upper_bound_idx(v);
+        _data.push_back(v);
+        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
+        _data[idx] = v;
+        return &_data[0] + idx;
+    }
+
+    size_type erase(const key_type& k) {
+        size_t lo = _lower_bound_idx(k);
+        size_t hi = _upper_bound_idx(k);
+        if (lo >= hi) return 0;
+        size_type removed = hi - lo;
+        for (size_t i = lo; i + removed < _data.size(); ++i) {
+            _data[i] = _data[i + removed];
+        }
+        for (size_t r = 0; r < removed; ++r) _data.pop_back();
+        return removed;
+    }
+    void swap(flat_multiset& other) noexcept {
+        _data.swap(other._data);
+        Compare tc = _comp; _comp = other._comp; other._comp = tc;
+    }
+    void clear() noexcept { _data.clear(); }
+
+    iterator find(const key_type& k) {
+        size_t idx = _lower_bound_idx(k);
+        if (idx < _data.size() && !_comp(k, _data[idx])) return &_data[0] + idx;
+        return end();
+    }
+    const_iterator find(const key_type& k) const {
+        size_t idx = _lower_bound_idx(k);
+        if (idx < _data.size() && !_comp(k, _data[idx])) return &_data[0] + idx;
+        return end();
+    }
+    size_type count(const key_type& k) const {
+        return _upper_bound_idx(k) - _lower_bound_idx(k);
+    }
+    bool contains(const key_type& k) const { return find(k) != end(); }
+    iterator lower_bound(const key_type& k) {
+        return _data.size() ? &_data[0] + _lower_bound_idx(k) : nullptr;
+    }
+    iterator upper_bound(const key_type& k) {
+        return _data.size() ? &_data[0] + _upper_bound_idx(k) : nullptr;
+    }
 };
 
 template<class Key, class Compare>

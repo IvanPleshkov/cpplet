@@ -225,10 +225,14 @@ template<class ForwardIt, class T> constexpr void iota(ForwardIt first, ForwardI
 // Euclidean algorithm. Per the standard, behaviour is undefined if
 // |m| or |n| is not representable in `common_type_t<M, N>`; cpplet
 // trusts the caller (no checked-overflow path).
+//
+// `R(-m)` (functional cast through alias-template-id) trips CB-29's
+// residual decltype-path issue, so the narrowing uses
+// `static_cast<R>` which the picker resolves through the alias.
 template<class M, class N> constexpr common_type_t<M, N> gcd(M m, N n) {
     using R = common_type_t<M, N>;
-    R a = m < 0 ? R(-m) : R(m);
-    R b = n < 0 ? R(-n) : R(n);
+    R a = static_cast<R>(m < 0 ? -m : m);
+    R b = static_cast<R>(n < 0 ? -n : n);
     while (b != 0) {
         R t = a % b;
         a = b;
@@ -240,8 +244,8 @@ template<class M, class N> constexpr common_type_t<M, N> gcd(M m, N n) {
 template<class M, class N> constexpr common_type_t<M, N> lcm(M m, N n) {
     using R = common_type_t<M, N>;
     if (m == 0 || n == 0) return 0;
-    R a = m < 0 ? R(-m) : R(m);
-    R b = n < 0 ? R(-n) : R(n);
+    R a = static_cast<R>(m < 0 ? -m : m);
+    R b = static_cast<R>(n < 0 ? -n : n);
     return (a / gcd(a, b)) * b;
 }
 

@@ -1,0 +1,53 @@
+// `std::variant<T0, T1>` — two-alternative case. cpplet's impl keeps
+// both alternatives resident with `index_` as the active-arm tag
+// (std-departure: spec needs discriminated-union storage). Variadic
+// `variant<T...>` for >2 alternatives still stubbed.
+//
+// Note: variant assignment from a non-variant rvalue (`v = 3.14`)
+// still trips picker dispatch (partial CB-115). Construction +
+// get<>() + index() / value access work.
+
+#include <variant>
+
+int main() {
+    // Construct holding T0 (int)
+    std::variant<int, double> v(42);
+    if (v.index() != 0) return 1;
+    if (std::get<0>(v) != 42) return 2;
+
+    // Construct holding T1 (double)
+    std::variant<int, double> v2(2.5);
+    if (v2.index() != 1) return 3;
+    if (std::get<1>(v2) < 2.49 || std::get<1>(v2) > 2.51) return 4;
+
+    // valueless_by_exception always false in cpplet's impl
+    if (v.valueless_by_exception()) return 5;
+    if (v2.valueless_by_exception()) return 6;
+
+    // Default-construct holds T0 default-constructed (index 0)
+    std::variant<int, double> v3;
+    if (v3.index() != 0) return 7;
+    if (std::get<0>(v3) != 0) return 8;
+
+    // Copy-construct preserves active arm + value
+    std::variant<int, double> vcopy(v2);
+    if (vcopy.index() != 1) return 9;
+    if (std::get<1>(vcopy) < 2.49 || std::get<1>(vcopy) > 2.51) return 10;
+
+    // Variant-to-variant assignment switches the active arm
+    std::variant<int, double> v_target(7);
+    v_target = v2;
+    if (v_target.index() != 1) return 13;
+    if (std::get<1>(v_target) < 2.49 || std::get<1>(v_target) > 2.51) return 14;
+
+    // get<I>() with wrong index throws bad_variant_access
+    bool threw = false;
+    try {
+        std::get<1>(v);  // v holds T0, asking for T1
+    } catch (const std::bad_variant_access&) {
+        threw = true;
+    }
+    if (!threw) return 11;
+
+    return 0;
+}

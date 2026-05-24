@@ -351,4 +351,164 @@ bool operator==(const unordered_map<Key, T, Hash, Pred>& a, const unordered_map<
 template<class Key, class T, class Hash, class Pred>
 void swap(unordered_map<Key, T, Hash, Pred>& x, unordered_map<Key, T, Hash, Pred>& y) noexcept { x.swap(y); }
 
+// https://en.cppreference.com/w/cpp/container/unordered_multimap
+//
+// Sibling of `unordered_map` allowing duplicate keys. Same impl;
+// emplace/insert never reject on duplicate. count(k) returns the
+// multiplicity, erase(k) removes ALL occurrences with that key.
+// Iterator is the raw `__umap_node<K,T>*` (same as unordered_map).
+template<class Key, class T, class Hash = hash<Key>, class Pred = equal_to<Key>>
+class unordered_multimap {
+    using Node = __umap_node<Key, T>;
+    using Bucket = __umap_bucket<Key, T>;
+
+    Bucket* _buckets;
+    size_t _bcap;
+    size_t _size;
+    Hash _hash;
+    Node* _head;
+    Node* _tail;
+    size_t _max_load_pct;
+
+    void _ensure() {
+        if (_max_load_pct == 0) _max_load_pct = 100;
+        if (_buckets == nullptr) {
+            _bcap = 16;
+            _buckets = new Bucket[16];
+            for (size_t i = 0; i < 16; ++i) _buckets[i].head = nullptr;
+        }
+    }
+    void _rehash_to(size_t new_count) {
+        Bucket* nb = new Bucket[new_count];
+        for (size_t i = 0; i < new_count; ++i) nb[i].head = nullptr;
+        Node* p = _head;
+        while (p) {
+            size_t new_bi = _hash(p->key) % new_count;
+            p->bnext = nb[new_bi].head;
+            nb[new_bi].head = p;
+            p = p->tnext;
+        }
+        delete[] _buckets;
+        _buckets = nb;
+        _bcap = new_count;
+    }
+    void _chain_push_back(Node* n) {
+        n->tprev = _tail;
+        n->tnext = nullptr;
+        if (_tail) _tail->tnext = n;
+        else _head = n;
+        _tail = n;
+    }
+    void _chain_unlink(Node* n) {
+        if (n->tprev) n->tprev->tnext = n->tnext;
+        else _head = n->tnext;
+        if (n->tnext) n->tnext->tprev = n->tprev;
+        else _tail = n->tprev;
+    }
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = pair<Key, T>;
+    using hasher = Hash;
+    using key_equal = Pred;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = Node*;
+    using const_iterator = const Node*;
+
+    unordered_multimap()
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {}
+    ~unordered_multimap() {
+        Node* p = _head;
+        while (p) { Node* nx = p->tnext; delete p; p = nx; }
+        if (_buckets) delete[] _buckets;
+    }
+
+    iterator begin() noexcept { return _head; }
+    const_iterator begin() const noexcept { return _head; }
+    iterator end() noexcept { return nullptr; }
+    const_iterator end() const noexcept { return nullptr; }
+
+    [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+    size_type size() const noexcept { return _size; }
+
+    // ALWAYS inserts a new entry (duplicates allowed).
+    iterator emplace(Key k, T v) {
+        _ensure();
+        size_t bi = _hash(k) % _bcap;
+        Node* nn = new Node;
+        nn->key = k;
+        nn->value = v;
+        nn->bnext = _buckets[bi].head;
+        _buckets[bi].head = nn;
+        _chain_push_back(nn);
+        ++_size;
+        if (_size * 100 > _max_load_pct * _bcap) {
+            _rehash_to(_bcap * 2);
+        }
+        return nn;
+    }
+    iterator insert(pair<Key, T> p) {
+        return emplace(p.first, p.second);
+    }
+
+    // erase(key) removes ALL occurrences with that key.
+    size_type erase(Key k) {
+        if (!_buckets) return 0;
+        size_t bi = _hash(k) % _bcap;
+        size_type removed = 0;
+        Node** link = &_buckets[bi].head;
+        while (*link) {
+            if ((*link)->key == k) {
+                Node* dead = *link;
+                *link = dead->bnext;
+                _chain_unlink(dead);
+                delete dead;
+                --_size;
+                ++removed;
+            } else {
+                link = &(*link)->bnext;
+            }
+        }
+        return removed;
+    }
+
+    void clear() noexcept {
+        Node* p = _head;
+        while (p) { Node* nx = p->tnext; delete p; p = nx; }
+        _head = nullptr;
+        _tail = nullptr;
+        if (_buckets) {
+            for (size_t bi = 0; bi < _bcap; ++bi) _buckets[bi].head = nullptr;
+        }
+        _size = 0;
+    }
+
+    iterator find(Key k) {
+        if (!_buckets) return nullptr;
+        size_t bi = _hash(k) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) { if (n->key == k) return n; n = n->bnext; }
+        return nullptr;
+    }
+    const_iterator find(Key k) const {
+        if (!_buckets) return nullptr;
+        size_t bi = _hash(k) % _bcap;
+        Node* n = _buckets[bi].head;
+        while (n) { if (n->key == k) return n; n = n->bnext; }
+        return nullptr;
+    }
+    size_type count(Key k) const {
+        if (!_buckets) return 0;
+        size_t bi = _hash(k) % _bcap;
+        size_type c = 0;
+        Node* n = _buckets[bi].head;
+        while (n) { if (n->key == k) ++c; n = n->bnext; }
+        return c;
+    }
+    bool contains(Key k) const { return find(k) != nullptr; }
+    size_type bucket_count() const noexcept { return _bcap; }
+};
+
 }  // namespace std

@@ -3,6 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/string
 
 #include "cstddef"
+#include "cstdlib"
 #include "memory"
 #include "iterator"
 #include "initializer_list"
@@ -1005,25 +1006,131 @@ using u32string = basic_string<char32_t>;
 using wstring = basic_string<wchar_t>;
 
 // https://en.cppreference.com/w/cpp/string/basic_string/stol
-int stoi(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-long stol(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-unsigned long stoul(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-long long stoll(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-unsigned long long stoull(const string& s, size_t* pos = nullptr, int base = 10) { throw 0; }
-float stof(const string& s, size_t* pos = nullptr) { throw 0; }
-double stod(const string& s, size_t* pos = nullptr) { throw 0; }
-long double stold(const string& s, size_t* pos = nullptr) { throw 0; }
+// Wrap the cstdlib strtoX family — write the parsed-prefix length
+// to `*pos` when non-null.
+inline long stol(const string& s, size_t* pos, int base) {
+    const char* begin = s.c_str();
+    char* end;
+    long n = strtol(begin, &end, base);
+    if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
+    return n;
+}
+inline long stol(const string& s, size_t* pos) { return stol(s, pos, 10); }
+inline long stol(const string& s) { return stol(s, nullptr, 10); }
+inline int stoi(const string& s, size_t* pos, int base) {
+    return (int)stol(s, pos, base);
+}
+inline int stoi(const string& s, size_t* pos) { return stoi(s, pos, 10); }
+inline int stoi(const string& s) { return stoi(s, nullptr, 10); }
+inline long long stoll(const string& s, size_t* pos = nullptr, int base = 10) {
+    const char* begin = s.c_str();
+    char* end;
+    long long n = strtoll(begin, &end, base);
+    if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
+    return n;
+}
+inline unsigned long stoul(const string& s, size_t* pos = nullptr, int base = 10) {
+    const char* begin = s.c_str();
+    char* end;
+    unsigned long n = strtoul(begin, &end, base);
+    if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
+    return n;
+}
+inline unsigned long long stoull(const string& s, size_t* pos = nullptr, int base = 10) {
+    const char* begin = s.c_str();
+    char* end;
+    unsigned long long n = strtoull(begin, &end, base);
+    if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
+    return n;
+}
+inline double stod(const string& s, size_t* pos = nullptr) {
+    const char* begin = s.c_str();
+    char* end;
+    double n = strtod(begin, &end);
+    if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
+    return n;
+}
+inline float stof(const string& s, size_t* pos = nullptr) { return (float)stod(s, pos); }
+inline long double stold(const string& s, size_t* pos = nullptr) { return (long double)stod(s, pos); }
 
 // https://en.cppreference.com/w/cpp/string/basic_string/to_string
-string to_string(int) { throw 0; }
-string to_string(long) { throw 0; }
-string to_string(long long) { throw 0; }
-string to_string(unsigned) { throw 0; }
-string to_string(unsigned long) { throw 0; }
-string to_string(unsigned long long) { throw 0; }
-string to_string(float) { throw 0; }
-string to_string(double) { throw 0; }
-string to_string(long double) { throw 0; }
+// Decimal-only integer formatting; floats use integer + 6 fractional
+// digits (no exponent / no precision flags).
+inline string to_string(long long v) {
+    char buf[32];
+    if (v == 0) {
+        buf[0] = '0';
+        buf[1] = '\0';
+        const char* p = buf;
+        string r(p);
+        return r;
+    }
+    int n = 0;
+    bool neg = v < 0;
+    unsigned long long u = neg ? (unsigned long long)0 - (unsigned long long)v : (unsigned long long)v;
+    while (u > 0) { buf[n++] = (char)('0' + (u % 10)); u /= 10; }
+    if (neg) buf[n++] = '-';
+    char out[32];
+    for (int i = 0; i < n; ++i) out[i] = buf[n - 1 - i];
+    out[n] = '\0';
+    const char* p = out;
+    string r(p);
+    return r;
+}
+inline string to_string(int v)            { return to_string((long long)v); }
+inline string to_string(long v)           { return to_string((long long)v); }
+inline string to_string(unsigned long long v) {
+    char buf[32];
+    if (v == 0) {
+        buf[0] = '0';
+        buf[1] = '\0';
+        const char* p = buf;
+        string r(p);
+        return r;
+    }
+    int n = 0;
+    while (v > 0) { buf[n++] = (char)('0' + (v % 10)); v /= 10; }
+    char out[32];
+    for (int i = 0; i < n; ++i) out[i] = buf[n - 1 - i];
+    out[n] = '\0';
+    const char* p = out;
+    string r(p);
+    return r;
+}
+inline string to_string(unsigned v)       { return to_string((unsigned long long)v); }
+inline string to_string(unsigned long v)  { return to_string((unsigned long long)v); }
+inline string to_string(double v) {
+    bool neg = v < 0.0;
+    if (neg) v = -v;
+    long long ip = (long long)v;
+    double frac = v - (double)ip;
+    char buf[64];
+    int o = 0;
+    if (neg) buf[o++] = '-';
+    // Convert integer part.
+    {
+        char ibuf[32];
+        int ic = 0;
+        unsigned long long u = (unsigned long long)ip;
+        if (u == 0) { ibuf[ic++] = '0'; }
+        else { while (u > 0) { ibuf[ic++] = (char)('0' + (u % 10)); u /= 10; } }
+        for (int i = ic - 1; i >= 0; --i) buf[o++] = ibuf[i];
+    }
+    buf[o++] = '.';
+    for (int i = 0; i < 6; ++i) {
+        frac *= 10.0;
+        int d = (int)frac;
+        if (d > 9) d = 9;
+        buf[o++] = (char)('0' + d);
+        frac -= (double)d;
+    }
+    buf[o] = '\0';
+    const char* p = buf;
+    string r(p);
+    return r;
+}
+inline string to_string(float v)       { return to_string((double)v); }
+inline string to_string(long double v) { return to_string((double)v); }
 
 int stoi(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
 long stol(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }

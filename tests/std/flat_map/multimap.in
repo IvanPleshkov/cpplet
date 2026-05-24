@@ -1,0 +1,58 @@
+// `std::flat_multimap<K, V>` — sorted-vector dup-allowed companion
+// to flat_map. count returns multiplicity; erase(k) removes ALL
+// occurrences; equal keys preserve insertion order.
+
+#include <flat_map>
+
+int main() {
+    std::flat_multimap<int, int> m;
+    if (!m.empty()) return 1;
+
+    std::pair<int, int> p;
+    p.first = 1; p.second = 10; m.insert(p);
+    p.first = 2; p.second = 20; m.insert(p);
+    p.first = 1; p.second = 100; m.insert(p);
+    p.first = 3; p.second = 30; m.insert(p);
+    p.first = 1; p.second = 1000; m.insert(p);
+    if (m.size() != 5) return 2;
+
+    if (m.count(1) != 3) return 3;
+    if (m.count(2) != 1) return 4;
+    if (m.count(99) != 0) return 5;
+    if (!m.contains(1)) return 6;
+    if (m.contains(99)) return 7;
+
+    // Sorted by key with insertion order preserved for equal keys
+    int ek[5] = {1, 1, 1, 2, 3};
+    int ev[5] = {10, 100, 1000, 20, 30};
+    std::flat_multimap<int, int>::iterator it = m.begin();
+    for (int i = 0; i < 5; ++i) {
+        if (it->first != ek[i]) return 8 + 2 * i;
+        if (it->second != ev[i]) return 9 + 2 * i;
+        ++it;
+    }
+
+    // lower_bound / upper_bound delimit equal range
+    std::flat_multimap<int, int>::iterator lb = m.lower_bound(1);
+    std::flat_multimap<int, int>::iterator ub = m.upper_bound(1);
+    int seen = 0;
+    int sum = 0;
+    while (lb != ub) {
+        sum += lb->second;
+        ++seen;
+        ++lb;
+    }
+    if (seen != 3) return 22;
+    if (sum != 1110) return 23;
+
+    // erase removes ALL with that key
+    if (m.erase(1) != 3) return 24;
+    if (m.size() != 2) return 25;
+    if (m.contains(1)) return 26;
+
+    // clear
+    m.clear();
+    if (!m.empty()) return 27;
+
+    return 0;
+}

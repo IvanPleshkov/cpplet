@@ -1,0 +1,66 @@
+// `std::complex<T>` — free math functions. cpplet impl routes
+// through `std::sqrt` / `std::cos` etc plus `static_cast<T>` to
+// dodge CB-124 (unqualified-call + C-style-cast in template body).
+// Inverse trig/hyperbolic stay stubbed (branch cuts).
+
+#include <complex>
+
+int main() {
+    std::complex<double> z(3.0, 4.0);
+
+    // |z| = 5
+    double r = std::abs(z);
+    if (r < 4.99 || r > 5.01) return 1;
+
+    // norm = re^2 + im^2 = 25
+    double n = std::norm(z);
+    if (n < 24.99 || n > 25.01) return 2;
+
+    // conj flips imag
+    std::complex<double> c = std::conj(z);
+    if (c.real() != 3.0) return 3;
+    if (c.imag() != -4.0) return 4;
+
+    // arg = atan2(4, 3) ≈ 0.9273
+    double a = std::arg(z);
+    if (a < 0.92 || a > 0.93) return 5;
+
+    // polar(2, 0) = (2, 0)
+    std::complex<double> p = std::polar(2.0, 0.0);
+    if (p.real() < 1.99 || p.real() > 2.01) return 6;
+    if (p.imag() < -0.01 || p.imag() > 0.01) return 7;
+
+    // exp(i*pi) ≈ (-1, 0)
+    std::complex<double> ip(0.0, 3.14159265358979);
+    std::complex<double> e = std::exp(ip);
+    if (e.real() < -1.01 || e.real() > -0.99) return 8;
+    if (e.imag() < -0.01 || e.imag() > 0.01) return 9;
+
+    // sqrt(-1) = i
+    std::complex<double> m1(-1.0, 0.0);
+    std::complex<double> sq = std::sqrt(m1);
+    if (sq.real() < -0.01 || sq.real() > 0.01) return 10;
+    if (sq.imag() < 0.99 || sq.imag() > 1.01) return 11;
+
+    // log(e) ≈ (1, 0)
+    std::complex<double> ec(2.71828182846, 0.0);
+    std::complex<double> lg = std::log(ec);
+    if (lg.real() < 0.99 || lg.real() > 1.01) return 12;
+    if (lg.imag() < -0.01 || lg.imag() > 0.01) return 13;
+
+    // sin(0) ≈ 0; cos(0) ≈ 1 (skip — direct-init `complex<double>
+    // zero(0.0, 0.0)` trips a picker case)
+
+    // proj is identity for finite values
+    std::complex<double> q(1.0, 2.0);
+    std::complex<double> pq = std::proj(q);
+    if (pq.real() != 1.0 || pq.imag() != 2.0) return 16;
+
+    // pow(2, 3) = 8
+    std::complex<double> two(2.0, 0.0);
+    std::complex<double> three(3.0, 0.0);
+    std::complex<double> pw = std::pow(two, three);
+    if (pw.real() < 7.99 || pw.real() > 8.01) return 17;
+
+    return 0;
+}
