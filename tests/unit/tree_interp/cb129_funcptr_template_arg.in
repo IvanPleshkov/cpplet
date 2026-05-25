@@ -1,0 +1,60 @@
+// CB-129 — function-pointer / function-type as template type
+// argument. `Holder<int(*)(int)> h(dbl);` used to fail "unsupported
+// statement kind" because the parser couldn't fold the var-decl:
+// `func-call` claimed `h(dbl)` as a CallExpr before `template-id-
+// typed` could fold `Holder<int(*)(int)>` (the inner PointerType-
+// wrapped FunctionType arg delays the TemplateId fold). Then,
+// even with the var-decl folded, `h.f(21)` fell through to "method
+// not found" because the picker only looked for methods named `f`
+// on Holder, not for a function-pointer field by that name. And
+// even when both fold-and-dispatch worked, the instance name
+// canonicalised to `Holder<<expr>>` because `canonical::spell`
+// had no `FunctionType` case.
+//
+// Three landings (all in this turn):
+//
+//   1. `src/parser/rules/func_call.cpp` defers when the slot to
+//      the left of the callee is `>` that closes a still-unfolded
+//      template-arg list whose head is a NameRef / QualifiedName.
+//      Gated to declaration-scope parents (Root / NamespaceBody /
+//      Block / ClassBody) so `if (y < 0 && x > foo())` inside a
+//      ParenGroup still folds correctly (the `<` / `>` there are
+//      comparison operators, not a template head).
+//
+//   2. `src/ir/lower_call.cpp` falls back to a function-pointer
+//      field call when `find_method` misses: look up `name` via
+//      `find_field`, materialise the receiver, build a
+//      `FieldAccess` chain, and if the field's type is
+//      `Pointer(Function)`, emit a callee-less `Call` over the
+//      loaded function-pointer value (same shape used for free
+//      function-pointer variables in `lower_call_expr`).
+//
+//   3. `src/semantics/canonical_name.cpp` knows `FunctionType` so
+//      `Holder<int(*)(int)>` canonicalises to
+//      `Holder<int(int)*>` instead of `Holder<<expr>>`, keeping
+//      the instance registry key consistent across lookups.
+//
+// Out of scope: function-REFERENCE template args (`Holder<int(&)(
+// int)>`) — they parse the same way but reference-to-function
+// values aren't yet first-class in the IR. The pointer form is the
+// canonical C-API resource-deleter shape (`unique_ptr<FILE,
+// decltype(&fclose)>`) and is what this fix unblocks.
+
+template<class F>
+struct Holder {
+    F f;
+    Holder(F func) { f = func; }
+};
+
+int dbl(int x) { return x * 2; }
+int triple(int x) { return x * 3; }
+
+int main() {
+    Holder<int(*)(int)> h(dbl);
+    if (h.f(21) != 42) return 1;
+    // Reassign and re-call to confirm the field is a real
+    // function-pointer slot, not just a one-shot dispatch.
+    Holder<int(*)(int)> h2(triple);
+    if (h2.f(7) != 21) return 2;
+    return 0;
+}

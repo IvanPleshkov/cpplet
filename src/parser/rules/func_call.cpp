@@ -78,6 +78,66 @@ public:
         // `int* f(...)`, reference `int& f(...)`, qualified
         // `const int* C::method(...)`, etc.
         if (i > 0 && is_type_kind(peek(p, i, -1)->kind)) return {};
+        // Look-behind: a `>` immediately to our left that's the
+        // closing punctuator of a still-unfolded template-arg-list
+        // also means this is a declarator, not a call. The
+        // template-id-typed rule typically folds `Name<args>` before
+        // func-call sees the surrounding shape, but a template-arg
+        // list with a function-pointer argument
+        // (`Holder<int(*)(int)> h(dbl)`) carries unfolded sub-shapes
+        // (PointerType-wrapped FunctionType) that delay the fold —
+        // by the time TemplateId can form, func-call may have
+        // already claimed `h(dbl)`. Walk back from `>` to its
+        // matching `<` and check the slot before for a NameRef /
+        // QualifiedName head; if so, the construct is a var-decl
+        // direct-init shape `Tmpl<args> name(args)` and func-call
+        // should defer. Restricted to declaration-scope parents
+        // (Root / NamespaceBody / Block / ClassBody) — inside a
+        // ParenGroup (`if (y < 0 && x > foo())`), the surrounding
+        // `<` / `>` are comparison operators, not a template head.
+        // CB-129.
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Greater)
+            && (p.kind == NodeKind::Root
+                 || p.kind == NodeKind::NamespaceBody
+                 || p.kind == NodeKind::Block
+                 || p.kind == NodeKind::ClassBody)) {
+            int depth = 1;
+            long k = static_cast<long>(i) - 2;
+            while (k >= 0) {
+                const Node* x = peek(p, static_cast<std::size_t>(k));
+                if (!x) { --k; continue; }
+                if (is_punct(x, PunctuatorId::Greater)) {
+                    ++depth;
+                } else if (is_punct(x, PunctuatorId::RightShift)) {
+                    depth += 2;
+                } else if (is_punct(x, PunctuatorId::Less)) {
+                    if (--depth == 0) {
+                        // Found matching `<`. Slot before should be
+                        // the template-name head.
+                        long j = k - 1;
+                        while (j >= 0
+                               && !peek(p, static_cast<std::size_t>(j))) {
+                            --j;
+                        }
+                        if (j >= 0) {
+                            const Node* head =
+                                peek(p, static_cast<std::size_t>(j));
+                            if (head
+                                && (head->kind == NodeKind::NameRef
+                                     || head->kind == NodeKind::QualifiedName)) {
+                                return {};
+                            }
+                        }
+                        break;
+                    }
+                } else if (is_punct(x, PunctuatorId::Semicolon)
+                            || is_punct(x, PunctuatorId::LeftBrace)
+                            || is_punct(x, PunctuatorId::RightBrace)) {
+                    break;
+                }
+                --k;
+            }
+        }
         // A `~` immediately to our left means we're inside a dtor
         // shape (`~Name(...)` in-class, or `Class::~Name(...)` out-
         // of-line). Defer ONLY in contexts where a dtor declaration is

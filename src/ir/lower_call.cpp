@@ -1919,7 +1919,39 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             emit_ambiguous_member(n, *cls, method_ast.text);
             return placeholder(n, "ambiguous member call");
         }
-        if (!method) return placeholder(n, "method not found");
+        if (!method) {
+            // No method with this name on `cls` — try a field of
+            // function-pointer type. `h.f(21)` where `Holder::f` is
+            // a `int (*)(int)` field lowers to an indirect call
+            // through the loaded field value. Mirrors the free
+            // function-pointer call shape above (callee NameRef
+            // resolving to a `Pointer(Function)` lvalue).
+            // CB-129.
+            std::vector<std::size_t> field_path;
+            bool field_ambig = false;
+            if (find_field(cls, method_ast.text, field_path, field_ambig)
+                && !field_ambig
+                && !field_path.empty()) {
+                obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+                auto fa = build_field_chain(std::move(obj_ir), cls,
+                                              field_path,
+                                              /*subobj_after_first=*/false,
+                                              n);
+                if (fa && fa->type
+                    && fa->type->kind == TypeKind::Pointer
+                    && fa->type->pointee
+                    && fa->type->pointee->kind == TypeKind::Function) {
+                    TypePtr fn_t = fa->type->pointee;
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = nullptr;
+                    out->type = fn_t->return_type;
+                    out->children.push_back(to_rvalue(std::move(fa)));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
+            }
+            return placeholder(n, "method not found");
+        }
 
         // A prvalue receiver (`make().foo()`) needs an addressable
         // identity for the synthesized `this` arg. Materialise it

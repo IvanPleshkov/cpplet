@@ -196,6 +196,33 @@ bool spell(const Node& n, std::string& out) {
             out += ']';
             return true;
         }
+        case NodeKind::FunctionType: {
+            // `R(Args...)` — always wrapped in a Pointer/Reference at
+            // the use site (`R(*)(Args)` / `R(&)(Args)`). Spell the
+            // return type, then the parenthesised param-type list
+            // so canonicalisation matches across instance lookups
+            // for function-pointer template args (`Holder<int(*)(int)>`
+            // keys against `Holder<int(int)*>` consistently).
+            // CB-129.
+            if (n.children.empty()) return false;
+            if (!spell(*n.children[0], out)) return false;
+            out += '(';
+            if (n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::ParamList) {
+                const Node& params = *n.children[1];
+                bool first = true;
+                for (const auto& pc : params.children) {
+                    if (!pc) continue;
+                    if (pc->kind != NodeKind::ParamDecl) continue;
+                    if (pc->children.empty() || !pc->children[0]) continue;
+                    if (!first) out += ", ";
+                    first = false;
+                    if (!spell(*pc->children[0], out)) return false;
+                }
+            }
+            out += ')';
+            return true;
+        }
         case NodeKind::QualifiedType: {
             // `const T` / `volatile T` etc. The keyword is the
             // qualifier; the type proper is in children[0].

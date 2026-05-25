@@ -39,7 +39,7 @@ opened in this file should pick up where the archive left off
 | [CB-126](#cb-126--copy-init-body-skipped-for-class-template-ctor) | **Fixed 2026-05-24** for `C<T> q = p;` (NameRef copy-init). Two fixes: (1) `build_ctor_mem_init_prologue` routes class-typed mem-inits through a field-ctor `Call` instead of a bitwise field assign; (2) `lower_var_decl` detects NameRef copy-init of a same-class local and dispatches the copy ctor via `build_class_ctor_call_block`. Range-for desugaring also switched to `auto&` so iterator mutations propagate. CallExpr/cast init shapes still on the generic bit-copy path | high |
 | [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | **Fixed 2026-05-24.** CastExpr / NamedCast lowering for `(bool)x` / `static_cast<bool>(x)` (also `(int)x` / `(float)x`) now scans the class's methods for `operator <target>` and dispatches through it. Mirrors `lower_var_decl`'s existing class-to-primitive path | low |
 | [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Fixed 2026-05-24.** Both `::new (place) T(args)` and `new (place) T(args)` work for scalar + class + class-template T, with and without ctors, with and without args. Closes the parser/lowerer side; std-side refactor (vector double-destroy hack, shared_ptr 2-alloc, variant/optional/any storage, `uninitialized_*`) now unblocked. Sub-cases [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) and [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) also fixed | high |
-| [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | `Holder<int(*)(int)>` (function-pointer template type arg) fails "unsupported statement kind" inside the template body. Workaround: wrap in a struct/lambda. Blocks `unique_ptr<T, void(*)(T*)>` (canonical C-API resource deleter pattern) | medium |
+| [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | **Fixed 2026-05-25.** Three landings: (1) `func-call` defers when the slot to the left of the callee is `>` closing a still-unfolded template-arg list with a NameRef / QualifiedName head — required because `Holder<int(*)(int)> h(dbl)`'s inner `PointerType(FunctionType)` arg delays TemplateId folding, so func-call would otherwise eat `h(dbl)` as a call before var-decl could see `TemplateId, NameRef, ParenExpr`. Gated to declaration-scope parents so `if (y < 0 && x > foo())` inside a ParenGroup stays a comparison. (2) `lower_call_expr` falls back to a function-pointer-field call when `find_method` misses — look up the name via `find_field`, build the FieldAccess chain, and if the field's type is `Pointer(Function)` emit a callee-less `Call` over the loaded fn-ptr (same shape as free fn-ptr variables). (3) `canonical::spell` handles `FunctionType` as `R(Args...)` so `Holder<int(*)(int)>` canonicalises to `Holder<int(int)*>` instead of `<expr>`. Golden test `cb129_funcptr_template_arg.in`. Unblocks `unique_ptr<FILE, decltype(&fclose)>` and the canonical C-API resource-deleter pattern | medium |
 | [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | **Partial fix 2026-05-25.** Four parser/naming landings unblock the partial-spec head: (1) `operator_name` accepts `operator new[]` / `operator delete[]` as a single 3-token shape (without it the trailing `[]` was claimed by lambda-expr as an empty capture list and the rest of the file mis-parsed); (2) `binary_op` defers when `<` follows a `struct/class/union` keyword (without it `Foo < T` was eaten as a comparison in partial-spec heads); (3) `array_type` admits parent `Block` for the `prev_is_template_lt` whitelist (a namespace body is initially `Block` before `namespace_decl` folds it); (4) `canonical::spell` knows `ArrayType` as `T[]` / `T[N]` so the instance registry key for `up<int[], …>` matches user lookups. With these, partial-spec member operators now dispatch through the partial's body. Remaining: template ctor inside a partial spec (`template<class U> explicit unique_ptr(U p)`) still trips an IR-level "FieldAccess parent is not a struct value" — that's a deeper template-ctor-in-partial-spec issue (also fails in primary templates). Golden test `cb130_partial_spec_array_form.in` covers the array form with a non-template ctor; std/memory's `unique_ptr<T[]>` keeps the template ctor and remains blocked on the deeper issue | medium |
 | [CB-131](#cb-131--namespace-scope-function-template-with-enum-class-first-arg--explicit-template-arg-doesnt-resolve) | **Fixed 2026-05-24.** `deduce_pattern`'s NameRef / QualifiedName fallback now accepts a match when both sides resolve to the same `Declaration` — so a fn-param-type `byte` (NameRef pinned to `ns::byte` EnumDecl) matches an arg of type `QualifiedName(ns, byte)` (leaf also pinned to the same EnumDecl). Previously fell through to literal `types_equal` which rejected on kind mismatch. Unblocks `std::to_integer<I>(b)` and other namespace-scope fn templates with same-namespace enum-class param types | medium |
 | [CB-132](#cb-132--brace-init-temporary-as-binary-op-operand-for-enum-class) | **Fixed 2026-05-25.** Two pieces: (1) `lower_call_expr`'s functional-cast / value-init path accepts `InitList` as the args slot (alongside `ArgList`), so the brace-init shape `std::byte{0x33}` reaches the same scalar-convert handling as `std::byte(0x33)`; (2) `lower_type` resolves a NameRef / QualifiedName pinned to an `EnumDecl` to the enum's underlying type (default `int`, or the explicit `: T` underlying spec), so the picker sees a real integral type for the cast target. Unblocks every `<cstddef>::byte` chained-mask idiom | low |
@@ -979,46 +979,74 @@ container-internals trace back to placement-new being missing.
 
 ## CB-129 — Function-pointer / function-type as template type argument fails
 
-**Severity: MEDIUM.** Instantiating a class template with a function-
-pointer type (e.g. `Holder<int(*)(int)>`) fails "unsupported statement
-kind" inside the template body — the picker can't resolve member
-operations through the function-pointer template parameter type.
-Holding a callable in a member field works for object-types and
-lambda-types; function-pointer types don't lower.
+**Fixed 2026-05-25.** Three distinct bugs conspired to produce the
+"unsupported statement kind" symptom; each landed in a different
+phase of the compile pipeline.
 
-```cpp
-template<class F>
-struct Holder {
-    F f;
-    Holder(F func) { f = func; }
-};
-int dbl(int x) { return x * 2; }
-int main() {
-    Holder<int(*)(int)> h(dbl);              // ❌ "unsupported statement kind"
-    return h.f(21);
-}
-```
+### Root causes (all fixed)
+
+1. **Parser: var-decl shape lost to func-call**
+   (`src/parser/rules/func_call.cpp`). For
+   `Holder<int(*)(int)> h(dbl);`, the inner `PointerType(FunctionType
+   …)` template arg can't fold into a TemplateId in one parser pass
+   — `template-id-typed` waits for the args to ripen. While the
+   TemplateId is still unfolded, the children look like
+   `[Holder, <, int(*)(int), >, h, (dbl), ;]`; func-call sees
+   `[h, (dbl)]` and folds them into a CallExpr because its existing
+   look-behind only deferred on already-folded `Type` siblings, not
+   on the raw `>` token that closes a template-arg list.
+   Fix: walk back from `>` to its matching `<` and defer when the
+   slot before the `<` is a NameRef / QualifiedName. Restricted to
+   declaration-scope parents (Root / NamespaceBody / Block /
+   ClassBody); inside a `ParenGroup` (`if (y < 0 && x > foo())`),
+   the `<` / `>` are comparison operators and func-call must
+   continue to fold the call.
+
+2. **IR: member-call doesn't recognise fn-ptr fields**
+   (`src/ir/lower_call.cpp`). With the var-decl now folded, `h.f(21)`
+   reached the IR lower with `cls = Holder<int(int)*>` and method
+   name `f`. `find_method` looks for a method named `f` on the
+   class; for our case `f` is a FIELD of type
+   `Pointer(Function(int, int))`, so the lookup missed and the
+   path placeholder'd "method not found".
+   Fix: when `find_method` misses, try `find_field` for the same
+   name. If found and the field's type is `Pointer(Function)`,
+   build a FieldAccess chain onto the receiver, load the
+   fn-ptr value, and emit a callee-less `Call` — the same shape
+   `lower_call_expr` already uses for free function-pointer
+   variables (`int (*fp)(int) = &f; fp(42);`).
+
+3. **Canonical: `FunctionType` had no spelling**
+   (`src/semantics/canonical_name.cpp`). The instance name for
+   `Holder<int(*)(int)>` came out as `Holder<<expr>>` because
+   `canonical::spell` had no case for `FunctionType`. Without a
+   matching canonical, ir/lower_type lookups for the user's
+   `Holder<int(*)(int)>` would miss the registered instance.
+   Fix: spell `FunctionType` as `R(P1, P2, ...)` so the wrapped
+   PointerType produces `int(int)*` for `int(*)(int)`. Note the
+   spelling differs from C++'s source-level `int(*)(int)`
+   declaration syntax — canonical names just need to be unique
+   and consistent across the spell sites, not parser-compatible.
+
+### Result
+
+`Holder<int(*)(int)> h(dbl); h.f(21);` runs end-to-end. Golden test:
+`tests/unit/tree_interp/cb129_funcptr_template_arg.in`. Also
+unblocks user-side C-API resource-deleter patterns
+(`unique_ptr<FILE, decltype(&fclose)>` shape, modulo the
+template-ctor-in-partial-spec issue that CB-130's residual covers
+separately).
 
 ### Std-side surface
 
-- `std::unique_ptr<T, void(*)(T*)>` — function-pointer deleter (a
-  very common pattern for C-API resource cleanup like
-  `unique_ptr<FILE, decltype(&fclose)>`).
-- `std::function<R(Args...)>` — would need to wrap function-
-  pointers (already stubbed; this is one of several blockers).
-
-### Workaround
-
-Wrap the function pointer in a struct/lambda type:
-
-```cpp
-struct DblDeleter { void operator()(int* p) const { ::dbl_my(p); } };
-std::unique_ptr<int, DblDeleter> p(new int(42));
-```
-
-(But note CB-122-family limits how stateful the struct can be —
-default-ctor body skipped, init-list values lost for non-zero
-defaults.)
+- `std::unique_ptr<T, void(*)(T*)>` — function-pointer deleter
+  (canonical C-API resource cleanup like `unique_ptr<FILE,
+  decltype(&fclose)>`). Parser / IR / canonical are now ready; std
+  consumers that route through `unique_ptr<T[]>` still need the
+  CB-130 residual (template-ctor inside a partial spec).
+- `std::function<R(Args...)>` — would still need a stubbed
+  function-pointer wrapping shape, but the inner fn-ptr template
+  arg now canonicalises and dispatches correctly.
 
 ---
 

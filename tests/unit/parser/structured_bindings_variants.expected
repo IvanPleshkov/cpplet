@@ -10071,38 +10071,13 @@
                     (NameRef new_value))))
               (ReturnStmt
                 (NameRef old_value))))))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw constexpr)
-      (TemplateId
-        (NameRef conditional_t)
-        (TemplateArgList
-          (BinaryOp &&
-            (UnaryOp !
-              (TemplateId
-                (NameRef is_nothrow_move_constructible_v)
-                (TemplateArgList
-                  (NameRef T))))
-            (TemplateId
-              (NameRef is_copy_constructible_v)
-              (TemplateArgList
-                (NameRef T))))
-          (ReferenceType
-            (QualifiedType const
-              (NameRef T)))
-          (ReferenceType
-            (NameRef T))))
-      (CallExpr
-        (NameRef move_if_noexcept)
-        (ArgList
-          (BinaryOp &
-            (NameRef T)
-            (NameRef x))))
-      (TokenKw noexcept)
-      (Block
-        (ReturnStmt
-          (NamedCast static_cast
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
             (TemplateId
               (NameRef conditional_t)
               (TemplateArgList
@@ -10121,7 +10096,34 @@
                     (NameRef T)))
                 (ReferenceType
                   (NameRef T))))
-            (NameRef x))))
+            (NameRef move_if_noexcept)
+            (ParamList
+              (ParamDecl
+                (ReferenceType
+                  (NameRef T))
+                (NameRef x)))
+            (Block
+              (ReturnStmt
+                (NamedCast static_cast
+                  (TemplateId
+                    (NameRef conditional_t)
+                    (TemplateArgList
+                      (BinaryOp &&
+                        (UnaryOp !
+                          (TemplateId
+                            (NameRef is_nothrow_move_constructible_v)
+                            (TemplateArgList
+                              (NameRef T))))
+                        (TemplateId
+                          (NameRef is_copy_constructible_v)
+                          (TemplateArgList
+                            (NameRef T))))
+                      (ReferenceType
+                        (QualifiedType const
+                          (NameRef T)))
+                      (ReferenceType
+                        (NameRef T))))
+                  (NameRef x)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
