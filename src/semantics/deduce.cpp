@@ -870,7 +870,87 @@ NodePtr infer_type(const Node& expr,
                 if ((fn.kind == NodeKind::FuncDef
                      || fn.kind == NodeKind::FuncDecl)
                     && !fn.children.empty()) {
-                    return deep_copy(*fn.children[0]);
+                    // When `method.resolved_decl` points to a method
+                    // of a class TEMPLATE (owning class has a
+                    // template_decl_node) and the receiver is a
+                    // concrete class-template instance, the primary
+                    // method's return-type slot still references the
+                    // primary's template params (`T&`). Substitute
+                    // them using the receiver's TemplateId args so
+                    // callers (resolve_callee, picker) see a concrete
+                    // type. Without this, an earlier resolve pass
+                    // that pinned `method.resolved_decl` to the
+                    // primary (when the instance hadn't been
+                    // materialised yet) leaves later passes returning
+                    // the dependent shape, and recursive calls like
+                    // `cref(t.get())` (cref-of-cref) can't deduce
+                    // their template args. CB-72.
+                    NodePtr ret_copy = deep_copy(*fn.children[0]);
+                    if (method.resolved_decl->owning_scope
+                        && method.resolved_decl->owning_scope->kind
+                                == ScopeKind::Class
+                        && method.resolved_decl->owning_scope->owning_decl
+                        && method.resolved_decl->owning_scope->owning_decl
+                                ->template_decl_node) {
+                        NodePtr recv_for_subst =
+                            infer_type(*expr.children[0], st, scope);
+                        const Node* base_t = recv_for_subst.get();
+                        if (base_t) {
+                            // Strip wrappers to find the TemplateId.
+                            while (base_t
+                                   && (base_t->kind == NodeKind::ReferenceType
+                                        || base_t->kind == NodeKind::PointerType
+                                        || base_t->kind == NodeKind::QualifiedType)
+                                   && !base_t->children.empty()) {
+                                base_t = base_t->children[0].get();
+                            }
+                            if (base_t && base_t->kind == NodeKind::TemplateId
+                                && base_t->children.size() >= 2
+                                && base_t->children[1]) {
+                                const Declaration* cls_decl =
+                                    method.resolved_decl->owning_scope
+                                        ->owning_decl;
+                                const Node* tdecl =
+                                    cls_decl->template_decl_node;
+                                if (tdecl
+                                    && tdecl->kind == NodeKind::TemplateDecl
+                                    && tdecl->children.size() >= 2
+                                    && tdecl->children[0]
+                                    && tdecl->children[0]->kind
+                                            == NodeKind::TemplateParamList) {
+                                    const Node& params =
+                                        *tdecl->children[0];
+                                    const Node& targs =
+                                        *base_t->children[1];
+                                    SubstitutionMap mapping;
+                                    for (std::size_t k = 0;
+                                         k < params.children.size()
+                                            && k < targs.children.size(); ++k) {
+                                        const Node& p =
+                                            *params.children[k];
+                                        const Node* pname = nullptr;
+                                        if (p.kind == NodeKind::TemplateTypeParam
+                                            && !p.children.empty()
+                                            && p.children[0]->kind
+                                                    == NodeKind::NameRef) {
+                                            pname = p.children[0].get();
+                                        }
+                                        if (!pname) continue;
+                                        mapping[pname->text] =
+                                            targs.children[k].get();
+                                    }
+                                    if (!mapping.empty()) {
+                                        SubstitutionResult sr =
+                                            substitute(*ret_copy, mapping);
+                                        if (sr.ok && sr.tree) {
+                                            return std::move(sr.tree);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return ret_copy;
                 }
             }
             NodePtr recv = infer_type(*expr.children[0], st, scope);

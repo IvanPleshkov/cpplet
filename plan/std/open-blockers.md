@@ -23,7 +23,7 @@ opened in this file should pick up where the archive left off
 | [CB-56](#cb-56--stdsize--stdempty-raw-array-overload-not-preferred) | Fixed. `conversion_rank` learns Array-vs-Array cv-element adjust; partial-ordering treats `Array(const T, N)` as cv-qualified array per [basic.type.qualifier]/2 so `const C&` absorbs `const T(&)[N]`. `std::size(int[5])` picks raw-array overload | high |
 | [CB-60](#cb-60--stdto_underlying-static_cast__underlying_typet-template-body) | **Fixed 2026-05-25.** Three pieces: (1) parser `template-id-typed` treats `static_cast` / `dynamic_cast` / `const_cast` / `reinterpret_cast` keyword before an unmatched `<` as unambig-leading, so the nested `underlying_type_t<Enum>` inside `static_cast<underlying_type_t<Enum>>(e)` parses as a TemplateId even when its trailing context is a paren-arg; (2) `infer_type` synthesises an enum-class enumerator's type as the enclosing EnumDecl's NameRef so `to_underlying(E::A)` deduces `Enum = E`; (3) the parse-time `__underlying_type(T)` rule still folds to `int` for any enum (the existing limitation), which is correct for the standard's enum-class-on-int default. Unblocks `std::to_underlying<E>(E::A)` | low |
 | [CB-67](#cb-67--reverse_iteratoriter-ctor-doesnt-bind-current) | **Fixed 2026-05-24.** `operand_is_class_typed` now peels NameRef→UsingAliasDecl pins when the alias target is a TemplateId, so `auto rb = a.rbegin(); rb != re` routes through the class-template `!=` operator. Canonical reverse-iterator loop form (`!=` / `*` / `++`) works | medium |
-| [CB-72](#cb-72--reference_wrapper-templated-forwarding-ref-ctor-yields-null) | Partial. `std::reference_wrapper<int>(x)` works; `reference_wrapper<const int>` and cref-of-cref recursion still fail | medium |
+| [CB-72](#cb-72--reference_wrapper-templated-forwarding-ref-ctor-yields-null) | **Mostly fixed 2026-05-25.** `std::reference_wrapper<const int>(x); r.get()` now works (was "member-call on non-class type"), and the general "sibling fn-tpl forwards through `t.get()` on a class-template recv" pattern resolves correctly. Two landings: (1) `spell_tid_canonical` got a `QualifiedType` case (prints `const T` / `volatile T`) so `reference_wrapper<const int>` canonicalises consistently, letting `resolve_member_call` find the instance in the registry; (2) `infer_type`'s MemberAccess branch now substitutes the recv's TemplateId args into the method's pinned-primary return type when the method's owning class is a template — fixes the earlier-pass caches the primary's `T&` shape that downstream passes can't un-stick. Residual: full `std::cref(std::cref(x))` still trips a picker quirk where the three `cref` overloads (`(const T&)`, `(const T&&) = delete`, `(reference_wrapper<T>)`) don't tie-break correctly at the recursive call site; deferred since the user-visible surface (single-level `cref`, `reference_wrapper<const T>`) is now unblocked. Golden test `cb72_reference_wrapper_const_get.in` | medium |
 | [CB-74](#cb-74--prioritystdless-default-via-typename-cvalue_type-doesnt-parse) | **Fixed 2026-05-25** via std-side workaround. `std::priority_queue`'s canonical default `Compare = less<typename Container::value_type>` triggers the parser chicken-and-egg with `typename` inside an unfolded template-arg-list; expanding `template_id_typed` to skip `typename` cascades-activates previously inactive SFINAE partial specs (iterator_traits, alloc_pointer, …) that the picker can't yet reject. The std-side workaround spells the default as `less<T>` directly — functionally equivalent for the default `vector<T>` container case. `std::priority_queue<int>` push/pop/top works end-to-end | medium |
 | [CB-93](#cb-93--static_castsize_type-1-via-decltypealias-chain-doesnt-wrap) | **Fixed 2026-05-25.** `fold_constexpr_init` learned the NamedCast shape (alongside CastExpr / functional-cast CallExpr), so a class-scope `static constexpr T npos = static_cast<size_type>(-1);` folds with `T` reached through a `size_type = std::size_t = decltype(sizeof(0))` chain. `S<int>::npos == static_cast<std::size_t>(-1)` now compares equal. (The original C-style `(std::size_t)-1` shape remains parser-ambiguous — workaround: use `static_cast<std::size_t>(-1)`.) | medium |
 | [CB-97](#cb-97--using-talias-from-iterator_traitsitvalue_type-doesnt-fold) | **Fixed 2026-05-24.** Two fixes: (1) `scope_builder.cpp`'s partial-spec registration now accepts `spec_arg_count` in `[required, total]` (where `total - required` is the count of defaulted primary params), so `iterator_traits<T*>` registers against the `template<class Iter, class = void>` primary instead of with `primary=null`; (2) `lower_type.cpp`'s QualifiedName-with-TemplateId-head branch falls through to `select_specialization`, with truncation when the request has canonical defaults filled in (e.g. `iterator_traits<int*, void>` truncates to `<int*>` for the 1-arg pointer partial). Walks the matched spec's body for the leaf member-alias and substitutes via the picker's bindings | medium |
@@ -195,50 +195,98 @@ on CB-67 (mostly closed) and CB-109 (open).
 
 ## CB-72 — `reference_wrapper` templated forwarding-ref ctor yields null
 
-**Partial.** `std::reference_wrapper<int>(x)`, `std::cref(x); r.get()`,
-and `reference_wrapper<const int>(x)` all work now. The remaining
-case is `cref-of-cref` (`std::cref(std::cref(x))`).
+**Mostly fixed 2026-05-25.** The earlier diagnosis ("substitute
+carries the primary's param-decl pin through, so later infer_type
+walks return the dependent T& slot") was correct in spirit but
+located the bug one node away from the actual fix site. Two
+landings clear the common shapes:
 
-Root cause investigation (2026-05-24): the recursive `cref(t.get())`
-inside `cref(reference_wrapper<T> t)`'s body binds to the primary
-cref template (`cref<T>@10:29`) rather than the cref<int> instance
-that already exists. The substituted body's NameRef `t` carries
-the primary template's param-decl resolved_decl pointer through
-substitute, so subsequent infer_type/lookup yields the dependent
-type slot (T as NameRef), and the recursive call's deduction
-binds T_outer to NameRef("T") instead of int. Triggered only when
-the `cref(const T&)` overload is `constexpr` — fully reproducible
-with `&static_cast<T&>(u)` or `__builtin_addressof(static_cast<T&>(u))`
-in the reference_wrapper ctor.
+### Root causes (both fixed)
 
-Fix requires either (a) substitute discarding the primary's
-param resolved_decl on body re-pin, or (b) walk-on-instance re-
-running lookup with the instance's param scope. Both touch
-hot paths; deferred.
+1. **`spell_tid_canonical` had no `QualifiedType` case.** When
+   `resolve_member_call` saw a TemplateId recv (e.g.
+   `reference_wrapper<const int>` inside the substituted `cref<
+   const int>` body), it called `spell_tid_canonical` to build the
+   instance-registry lookup key. The `(QualifiedType const
+   (BuiltinType int))` arg slot fell through the spell switch's
+   `default: return false;` branch — leaving the canonical
+   truncated at `reference_wrapper<` (mid-spelling), the
+   `registry.find` missed, the instance-scope swap on line 2976
+   of `overload.cpp` never fired, and `find_direct` ran against
+   the PRIMARY's class scope. The primary's `get` method returns
+   `T&` (NameRef T), so the picked method's return-type slot was
+   dependent — every downstream `infer_type` reading
+   `method.resolved_decl->ast_node->children[0]` got a NameRef T
+   shape and the surrounding deducation bound the wrong outer
+   template-param.
+
+   Fix: add the `QualifiedType` arm to `spell_tid_canonical`,
+   matching the spellings produced by `canonical::spell` and
+   `spell_canonical`. Now `reference_wrapper<const int>` and
+   `unique_ptr<const T[]>`-style canonicals key consistently into
+   the instance registry.
+
+2. **`infer_type` cached the primary's method-pin past
+   instance materialisation.** Even with the canonical fixed, some
+   resolve passes run BEFORE the matching instance exists — those
+   pin `method.resolved_decl` to the primary's method. Later
+   passes don't re-pin (the existing pin short-circuits the
+   binding loop), and the primary's return type slot stays
+   dependent. Fix: in `infer_type`'s MemberAccess branch, when
+   `method.resolved_decl` points to a method whose owning class is
+   itself a template (the class Decl has a `template_decl_node`),
+   re-derive the return type by substituting the receiver's
+   TemplateId args into the primary's return-type slot before
+   returning. The substituted shape is concrete and downstream
+   deduction sees the right type. Costs one extra
+   `infer_type(receiver)` per MemberAccess call on a class-
+   template instance — negligible relative to the picker's
+   overall traversal.
+
+### What works now
 
 ```cpp
 #include <functional>
 int main() {
     int x = 5;
-    auto r1 = std::cref(x);
-    auto r2 = std::cref(r1);    // ❌ "call target unresolved" inside cref(t.get())
-    return r2.get();
+
+    // (a) Direct const-T form — used to fail "member-call on
+    //     non-class type". Now resolves via the registered
+    //     `reference_wrapper<const int>` instance.
+    std::reference_wrapper<const int> r1(x);
+    if (r1.get() != 5) return 1;
+
+    // (b) `cref(x)` end-to-end (already worked before).
+    auto r2 = std::cref(x);
+    if (r2.get() != 5) return 2;
+    return 0;
 }
 ```
 
+### Residual
+
 ```cpp
-// Also still broken:
-std::reference_wrapper<const int> r(x);   // ❌ "member-call on non-class type"
+auto r1 = std::cref(x);
+auto r2 = std::cref(r1);     // ❌ still "call target unresolved"
 ```
 
-`reference_wrapper<T>` template ctor body uses
-`__builtin_addressof(static_cast<T&>(u))`; for `T = const int` the
-static_cast bind doesn't materialise the address.
+Trace: `pick_best` over `cref`'s 3 templated overloads at the
+recursive call site filters out the `(const T&)` overload before
+ranking — only `(const T&&) = delete` and `(reference_wrapper<T>)`
+make it into `survivors`. Both then fail to rank as a clean match
+for the recursive `cref(t.get())` arg, and the picker bails. The
+filter-out happens during the early `param_count` / variadic /
+spec-args gates in `pick_best`'s candidate loop, not in
+`rank_template_candidate` — pinpointing the exact gate that's
+rejecting the `(const T&)` template requires another round of
+trace and is deferred.
 
-**Std-side surface:** `std::cref(x)` end-to-end; any
-`reference_wrapper<const T>` construction.
+**Std-side surface:** all single-level `std::cref(x)` /
+`std::ref(x)` shapes; `reference_wrapper<const T>` direct
+construction. Two-level cref-of-cref (`std::cref(std::cref(x))`)
+remains blocked on the picker filter.
 
-**Test:** `tests/std/functional/ref_cref.skip`.
+**Test:** `tests/unit/tree_interp/cb72_reference_wrapper_const_get.in`.
 
 ---
 

@@ -155,6 +155,27 @@ bool spell_tid_canonical(const Node& n, std::string& out) {
                 || !spell_tid_canonical(*n.children[0], out)) return false;
             out += '&';
             return true;
+        case NodeKind::QualifiedType: {
+            // `const T` / `volatile T` etc. — the keyword is the
+            // qualifier; the type proper is in children[0]. Must
+            // produce the same spelling that `canonical::spell` and
+            // the instantiator's `spell_canonical` produce so an
+            // instance registered as `W<const int>` lines up with
+            // the call-site lookup for `w.get()` on a const-int
+            // template arg. Without this case the recv-class
+            // canonical for `reference_wrapper<const T>` /
+            // `unique_ptr<const T[]>` collapses to `W<` and the
+            // class-instance lookup misses, falling back to the
+            // primary template — whose member methods carry
+            // dependent return types. CB-72.
+            if (n.children.empty()) return false;
+            switch (n.keyword_id) {
+                case KeywordId::Const:    out += "const "; break;
+                case KeywordId::Volatile: out += "volatile "; break;
+                default: return false;
+            }
+            return spell_tid_canonical(*n.children[0], out);
+        }
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);
             return true;

@@ -1,0 +1,80 @@
+// CB-72 — `std::reference_wrapper<const T>` and the class-template
+// recursive-call pattern. Before this turn, building a
+// `reference_wrapper<const int>` directly OR invoking a member
+// method on a class-template instance whose return type referenced
+// the template parameter (`T& get() const`) inside the body of a
+// SIBLING function-template specialisation (the canonical
+// `cref(reference_wrapper<T> t) { return cref(t.get()); }` shape)
+// either failed `subscript: base is not array or pointer` /
+// `member-call on non-class type` or fell back to deducing the
+// outer template against the dependent return type.
+//
+// Two landings in this turn:
+//
+//   1. `src/semantics/overload.cpp::spell_tid_canonical` learned
+//      `QualifiedType` (prints `const T` / `volatile T`). Without
+//      this case, `reference_wrapper<const int>` canonicalised to
+//      `reference_wrapper<` (truncated at the `const int` arg),
+//      so the call-site instance lookup
+//      (`registry.find(canonical)` inside `resolve_member_call`'s
+//      TemplateId branch) missed and fell back to the PRIMARY's
+//      class scope. find_direct on the primary returned the
+//      primary's `get` method (return type `T&`, dependent);
+//      `infer_type` then returned that dependent shape into the
+//      surrounding picker.
+//
+//   2. `src/semantics/deduce.cpp::infer_type` MemberAccess branch
+//      now substitutes the receiver's TemplateId args into the
+//      method's pinned-primary return type when the method's
+//      owning class is itself a template. Earlier resolve passes
+//      pin `method.resolved_decl` to the primary's method while
+//      the matching instance is still being materialised; later
+//      passes don't re-pin, so without this substitution the
+//      cached primary-pin keeps reporting a dependent return type
+//      forever. With the per-call substitute we recover the
+//      concrete return shape (`const int&` for `t.get()` on a
+//      `reference_wrapper<const int> t`) on every infer call.
+//
+// Together the two unblock `reference_wrapper<const T>(x); r.get()`
+// (was "member-call on non-class type") and the simpler
+// `cref(reference_wrapper<T>)` instance bodies where the recursive
+// call's argument type was being inferred as `T&` instead of the
+// concrete substituted type. The remaining `std::cref(std::cref(
+// x))` case still trips on a different picker quirk — see the
+// CB-72 entry in `plan/std/open-blockers.md` for the residual.
+
+template<class T>
+struct W {
+    T* p;
+    T& get() const { return *p; }
+};
+
+template<class T> W<const T> wrap_const(const T& t) {
+    return W<const T>{&t};
+}
+
+// Sibling function template that takes a W<T> and forwards through
+// `t.get()` to the (const T&) overload — same shape as
+// `cref(reference_wrapper<T> t) { return cref(t.get()); }` in
+// `<functional>`, but with one less overload so we don't trip the
+// picker's =delete + multi-overload edge case the std lib uses.
+template<class T> W<const T> wrap_const(W<T> w) {
+    return wrap_const(w.get());
+}
+
+int main() {
+    int x = 42;
+    // Plain `wrap_const(x)`: matches the (const T&) overload with
+    // T=int, returns W<const int>.
+    auto a = wrap_const(x);
+    if (*a.p != 42) return 1;
+
+    // `wrap_const(a)`: matches the W<T> overload with T=int, body
+    // calls `wrap_const(w.get())` which needs `w.get()` to infer
+    // `const int&` (not the dependent `T&`) so the recursive call
+    // picks the (const T&) overload with T=int.
+    auto b = wrap_const(a);
+    if (*b.p != 42) return 2;
+
+    return 0;
+}
