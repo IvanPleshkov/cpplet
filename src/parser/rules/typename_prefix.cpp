@@ -51,11 +51,89 @@ public:
             p.kind == NodeKind::Block
             && peek(p, i, 2)
             && peek(p, i, 2)->kind == NodeKind::NameRef;
+        // Detect being inside an unfolded template-arg-list that
+        // is in turn the default-arg value of a template parameter
+        // — `template<…, class C = less<typename T::v_t>>`. We walk
+        // back over any nested `<…>` depths until we find the
+        // outermost `<` with a NameRef/QualifiedName head, then
+        // continue further back. The outer parse is in template-
+        // PARAMETER scope when the walk hits `=` (default-arg
+        // separator) before any class/struct/union keyword (which
+        // would mean we are at class-decl partial-spec scope) and
+        // before any `;` / `{` / `}` (statement / scope boundaries).
+        //
+        // Without the `=` requirement, the rule also fires inside
+        // partial-spec arg-lists like
+        // `struct alloc_pointer<A, void_t<typename A::pointer>>`,
+        // which surfaces previously-inactive SFINAE specs that the
+        // picker can't yet reject for ill-formed substitutions.
+        const bool in_unfolded_targs = [&] {
+            int depth = 0;
+            long outer_lt = -1;
+            for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
+                const Node* prev = peek(p, static_cast<std::size_t>(k));
+                if (!prev) continue;
+                if (is_punct(prev, PunctuatorId::Greater)) ++depth;
+                else if (is_punct(prev, PunctuatorId::RightShift)) depth += 2;
+                else if (is_punct(prev, PunctuatorId::Less)) {
+                    if (depth == 0) {
+                        long j = k - 1;
+                        while (j >= 0
+                                && !peek(p, static_cast<std::size_t>(j))) --j;
+                        if (j < 0) return false;
+                        const Node* head =
+                            peek(p, static_cast<std::size_t>(j));
+                        if (!head
+                            || (head->kind != NodeKind::NameRef
+                                && head->kind != NodeKind::QualifiedName)) {
+                            return false;
+                        }
+                        outer_lt = k;
+                        break;
+                    }
+                    --depth;
+                } else if (is_punct(prev, PunctuatorId::Semicolon)
+                            || is_punct(prev, PunctuatorId::LeftBrace)
+                            || is_punct(prev, PunctuatorId::RightBrace)) {
+                    return false;
+                }
+            }
+            if (outer_lt < 0) return false;
+            // Continue walking back from outer_lt-1 looking for an
+            // `=` (template-parameter default-arg separator) before
+            // any class/struct/union keyword, `;`, `{`, `}`, or `>`
+            // / `>>` closing an enclosing template-id (which would
+            // indicate we are inside a NESTED template-arg-list of
+            // a partial spec).
+            int outer_depth = 0;
+            for (long k = outer_lt - 1; k >= 0; --k) {
+                const Node* prev = peek(p, static_cast<std::size_t>(k));
+                if (!prev) continue;
+                if (is_punct(prev, PunctuatorId::Greater)) ++outer_depth;
+                else if (is_punct(prev, PunctuatorId::RightShift)) outer_depth += 2;
+                else if (is_punct(prev, PunctuatorId::Less)) {
+                    if (outer_depth == 0) return false;
+                    --outer_depth;
+                } else if (outer_depth == 0
+                            && is_punct(prev, PunctuatorId::Assign)) {
+                    return true;
+                } else if (is_punct(prev, PunctuatorId::Semicolon)
+                            || is_punct(prev, PunctuatorId::LeftBrace)
+                            || is_punct(prev, PunctuatorId::RightBrace)
+                            || is_kw(prev, KeywordId::Class)
+                            || is_kw(prev, KeywordId::Struct)
+                            || is_kw(prev, KeywordId::Union)) {
+                    if (outer_depth == 0) return false;
+                }
+            }
+            return false;
+        }();
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
             && p.kind != NodeKind::TemplateArgList
-            && !in_block_var_decl) {
+            && !in_block_var_decl
+            && !in_unfolded_targs) {
             return {};
         }
         if (i > 0 && !in_block_var_decl) {
@@ -74,6 +152,7 @@ public:
                 || is_punct(prev, PunctuatorId::Assign)
                 || is_punct(prev, PunctuatorId::LeftParen)
                 || is_punct(prev, PunctuatorId::LeftBracket)
+                || is_punct(prev, PunctuatorId::Less)
                 || is_punct(prev, PunctuatorId::Semicolon)
                 || is_kw(prev, KeywordId::Const)
                 || is_kw(prev, KeywordId::Volatile);

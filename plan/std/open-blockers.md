@@ -24,7 +24,7 @@ opened in this file should pick up where the archive left off
 | [CB-60](#cb-60--stdto_underlying-static_cast__underlying_typet-template-body) | **Fixed 2026-05-25.** Three pieces: (1) parser `template-id-typed` treats `static_cast` / `dynamic_cast` / `const_cast` / `reinterpret_cast` keyword before an unmatched `<` as unambig-leading, so the nested `underlying_type_t<Enum>` inside `static_cast<underlying_type_t<Enum>>(e)` parses as a TemplateId even when its trailing context is a paren-arg; (2) `infer_type` synthesises an enum-class enumerator's type as the enclosing EnumDecl's NameRef so `to_underlying(E::A)` deduces `Enum = E`; (3) the parse-time `__underlying_type(T)` rule still folds to `int` for any enum (the existing limitation), which is correct for the standard's enum-class-on-int default. Unblocks `std::to_underlying<E>(E::A)` | low |
 | [CB-67](#cb-67--reverse_iteratoriter-ctor-doesnt-bind-current) | **Fixed 2026-05-24.** `operand_is_class_typed` now peels NameRef→UsingAliasDecl pins when the alias target is a TemplateId, so `auto rb = a.rbegin(); rb != re` routes through the class-template `!=` operator. Canonical reverse-iterator loop form (`!=` / `*` / `++`) works | medium |
 | [CB-72](#cb-72--reference_wrapper-templated-forwarding-ref-ctor-yields-null) | **Mostly fixed 2026-05-25.** `std::reference_wrapper<const int>(x); r.get()` now works (was "member-call on non-class type"), and the general "sibling fn-tpl forwards through `t.get()` on a class-template recv" pattern resolves correctly. Two landings: (1) `spell_tid_canonical` got a `QualifiedType` case (prints `const T` / `volatile T`) so `reference_wrapper<const int>` canonicalises consistently, letting `resolve_member_call` find the instance in the registry; (2) `infer_type`'s MemberAccess branch now substitutes the recv's TemplateId args into the method's pinned-primary return type when the method's owning class is a template — fixes the earlier-pass caches the primary's `T&` shape that downstream passes can't un-stick. Residual: full `std::cref(std::cref(x))` still trips a picker quirk where the three `cref` overloads (`(const T&)`, `(const T&&) = delete`, `(reference_wrapper<T>)`) don't tie-break correctly at the recursive call site; deferred since the user-visible surface (single-level `cref`, `reference_wrapper<const T>`) is now unblocked. Golden test `cb72_reference_wrapper_const_get.in` | medium |
-| [CB-74](#cb-74--prioritystdless-default-via-typename-cvalue_type-doesnt-parse) | **Fixed 2026-05-25** via std-side workaround. `std::priority_queue`'s canonical default `Compare = less<typename Container::value_type>` triggers the parser chicken-and-egg with `typename` inside an unfolded template-arg-list; expanding `template_id_typed` to skip `typename` cascades-activates previously inactive SFINAE partial specs (iterator_traits, alloc_pointer, …) that the picker can't yet reject. The std-side workaround spells the default as `less<T>` directly — functionally equivalent for the default `vector<T>` container case. `std::priority_queue<int>` push/pop/top works end-to-end | medium |
+| [CB-74](#cb-74--prioritystdless-default-via-typename-cvalue_type-doesnt-parse) | **Fixed 2026-05-25.** Canonical default `Compare = less<typename Container::value_type>` now parses and instantiates end-to-end. Two-layer fix: (a) `typename_prefix` rule now strips `typename` inside an unfolded template-arg-list at template-parameter default-arg position (detected by walking back from the outer `<` to find `=` before any class/struct/union keyword — so partial-spec arg-lists like `struct alloc_pointer<A, void_t<typename A::pointer>>` do NOT trigger the strip and previously-inactive SFINAE specs stay inactive); (b) `build_mapping` now post-substitute reduces leftover `typename TID::member` shapes via `reduce_typename_member_aliases`, threading `SymbolTable` through `scan_for_requests` / `build_mapping` to locate the target class's matching spec and substitute the alias body. Restored canonical signature in `std/queue` | medium |
 | [CB-93](#cb-93--static_castsize_type-1-via-decltypealias-chain-doesnt-wrap) | **Fixed 2026-05-25.** `fold_constexpr_init` learned the NamedCast shape (alongside CastExpr / functional-cast CallExpr), so a class-scope `static constexpr T npos = static_cast<size_type>(-1);` folds with `T` reached through a `size_type = std::size_t = decltype(sizeof(0))` chain. `S<int>::npos == static_cast<std::size_t>(-1)` now compares equal. (The original C-style `(std::size_t)-1` shape remains parser-ambiguous — workaround: use `static_cast<std::size_t>(-1)`.) | medium |
 | [CB-97](#cb-97--using-talias-from-iterator_traitsitvalue_type-doesnt-fold) | **Fixed 2026-05-24.** Two fixes: (1) `scope_builder.cpp`'s partial-spec registration now accepts `spec_arg_count` in `[required, total]` (where `total - required` is the count of defaulted primary params), so `iterator_traits<T*>` registers against the `template<class Iter, class = void>` primary instead of with `primary=null`; (2) `lower_type.cpp`'s QualifiedName-with-TemplateId-head branch falls through to `select_specialization`, with truncation when the request has canonical defaults filled in (e.g. `iterator_traits<int*, void>` truncates to `<int*>` for the 1-arg pointer partial). Walks the matched spec's body for the leaf member-alias and substitutes via the picker's bindings | medium |
 | [CB-103](#cb-103--tag-literal-with-extra-args-to-ctor) | **Fixed 2026-05-24** for `optional<T>(in_place, value)`. Two fixes: (1) std/optional grew `optional(in_place_t)` / `template<class U> optional(in_place_t tag, U&& u)` ctors; (2) `try_instantiate_ctor_template` relaxed its DeclModifierList-wrapped ctor template gate so multi-arg ctor templates whose FIRST param is concrete (a tag type like `in_place_t`) are accepted. The span(It, size_type) vs span(It, End) tiebreak stays narrow. Same shape applies to other tag-routed ctors (expected, variant, any) when those land | high |
@@ -292,26 +292,51 @@ remains blocked on the picker filter.
 
 ## CB-74 — `priority_queue<T>` default via `typename C::value_type` doesn't parse
 
-**Partial.** Two-default template-arg parse landed (CB-74 archive).
-The residual is the canonical
-`less<typename Container::value_type>` default: parser needs
-`typename` keyword inside a template-arg position, but the rule
-fires after `template_id_typed` has already formed the
-TemplateArgList — chicken-and-egg.
+**Fixed 2026-05-25.** Two-layer landing makes the canonical
+`Compare = less<typename Container::value_type>` parse and
+instantiate end-to-end.
+
+**Parser side (`src/parser/rules/typename_prefix.cpp`).** The rule
+now strips `typename` inside an unfolded template-arg-list at
+template-parameter default-arg position. The detection walks back
+from the typename's surrounding `<…>` opener and looks for `=`
+(default-arg separator) at the same depth, bailing if a class /
+struct / union keyword or `;` / `{` / `}` appears first. This is
+precise enough to fire for
+`less<typename Container::value_type>` in a `template<…, class
+Compare = …>` list, while NOT firing for partial-spec arg-lists
+like `struct alloc_pointer<A, void_t<typename A::pointer>>` (those
+have a class keyword before the outer `<`, no `=`). Keeping the
+SFINAE partial specs inactive is required: the picker can't yet
+reject them for ill-formed substitutions, and activating them
+would surface previously-dormant breakage in iterator_traits /
+alloc_pointer / alloc_propagate_* for pointer / allocator types.
+
+**Semantic side (`src/semantics/instantiate.cpp`).** Even after
+substitution, the filled-in default `less<typename Container::
+value_type>` would leave `typename vector<int>::value_type` as an
+unresolved qualified-name; the canonical name spelling wouldn't
+match the registered `less<int>` instance. `build_mapping` now
+calls `reduce_typename_member_aliases` on the substituted default
+subtree: post-order walk that, for each `QualifiedName(TID, name)`
+shape, resolves the target class template, picks the matching
+spec, finds the named alias in its body, and substitutes the
+class's bindings into the alias target. `SymbolTable& st` is
+threaded through `scan_for_requests` and `build_mapping` for this
+purpose.
 
 ```cpp
 #include <queue>
 int main() {
-    std::priority_queue<int> pq;        // ❌ instantiation fails
+    std::priority_queue<int> pq;
     pq.push(3);
-    return pq.top();
+    pq.push(7);
+    return pq.top();                    // ✅ 7
 }
 ```
 
-**Std-side surface:** `std::priority_queue<T>` with default
-`Compare = less<typename Container::value_type>`.
-
-**Test:** `tests/std/queue/priority_queue.skip`.
+**Test:** `tests/unit/tree_interp/cb74_priority_queue_typename_default.in`,
+`tests/std/queue/priority_queue.in`.
 
 ---
 

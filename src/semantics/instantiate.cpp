@@ -217,8 +217,160 @@ bool is_default_filled(const Node& n) {
     return default_filled_tids().count(&n) > 0;
 }
 
+// Reduce `typename Cls<args>::member` shapes within a substituted
+// subtree by looking up `member` as a using-alias inside Cls<args>'s
+// class body. Returns nullptr when the shape doesn't match or the
+// reduction fails; otherwise returns a fresh substituted alias body.
+//
+// Necessary for default-arg filling at instantiation time: when a
+// class template's default-arg spelling references a sibling param's
+// nested type (`Compare = less<typename Container::value_type>`),
+// `substitute` only rewrites Container → vector<int>. The remaining
+// `typename vector<int>::value_type` keeps the canonical name from
+// matching the registered `less<int>` instance, so a fresh
+// `priority_queue<int>` materialisation can't find its Compare
+// arg's canonical form in the registry and the surrounding class
+// instance never lands. CB-74.
+NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st);
+
+void reduce_typename_member_aliases(Node& n, SymbolTable& st) {
+    for (auto& c : n.children) {
+        if (!c) continue;
+        reduce_typename_member_aliases(*c, st);
+        if (NodePtr rep = try_reduce_qname_member(*c, st)) {
+            c = std::move(rep);
+        }
+    }
+}
+
+NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
+    if (qname.kind != NodeKind::QualifiedName) return nullptr;
+    if (qname.children.size() < 2) return nullptr;
+    const Node& head =
+        *qname.children[qname.children.size() - 2];
+    const Node& leaf = *qname.children.back();
+    if (head.kind != NodeKind::TemplateId
+        || leaf.kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    if (head.children.empty()) return nullptr;
+    // Resolve the head's primary class template Declaration.
+    const Node& tid_head = *head.children[0];
+    const Declaration* primary = nullptr;
+    if (tid_head.kind == NodeKind::NameRef) {
+        primary = tid_head.resolved_decl;
+    } else if (tid_head.kind == NodeKind::QualifiedName
+                && !tid_head.children.empty()
+                && tid_head.children.back()) {
+        primary = tid_head.children.back()->resolved_decl;
+    }
+    if (!primary || !primary->ast_node) return nullptr;
+    if (primary->ast_node->kind != NodeKind::ClassDecl) return nullptr;
+    if (primary->specialization_of) {
+        primary = primary->specialization_of;
+        if (!primary || !primary->ast_node
+            || primary->ast_node->kind != NodeKind::ClassDecl) {
+            return nullptr;
+        }
+    }
+    // Build requested-args view from the TemplateId.
+    std::vector<const Node*> requested_args;
+    if (head.children.size() >= 2 && head.children[1]
+        && head.children[1]->kind == NodeKind::TemplateArgList) {
+        for (const auto& c : head.children[1]->children) {
+            requested_args.push_back(c.get());
+        }
+    }
+    // Pick spec (or fall back to primary).
+    const Node* body_class = primary->ast_node;
+    SubstitutionMap mapping;
+    if (!st.specializations_of(primary).empty()) {
+        SpecMatch sm = select_specialization(st, *primary, requested_args);
+        if (sm.spec && sm.spec->ast_node
+            && sm.spec->ast_node->kind == NodeKind::ClassDecl) {
+            body_class = sm.spec->ast_node;
+            mapping = std::move(sm.spec_mapping);
+        }
+    }
+    // No spec match → bind from primary's params.
+    if (mapping.empty() && primary->template_decl_node) {
+        const Node* tdecl = primary->template_decl_node;
+        if (tdecl->kind == NodeKind::TemplateDecl
+            && tdecl->children.size() >= 2
+            && tdecl->children[0]) {
+            const Node& params = *tdecl->children[0];
+            if (params.kind == NodeKind::TemplateParamList) {
+                for (std::size_t k = 0;
+                     k < params.children.size()
+                        && k < requested_args.size(); ++k) {
+                    const Node& p = *params.children[k];
+                    const Node* pname = nullptr;
+                    if (p.kind == NodeKind::TemplateTypeParam
+                        && !p.children.empty()
+                        && p.children[0]->kind == NodeKind::NameRef) {
+                        pname = p.children[0].get();
+                    } else if (p.kind == NodeKind::TemplateNonTypeParam
+                                && p.children.size() >= 2
+                                && p.children[1]->kind == NodeKind::NameRef) {
+                        pname = p.children[1].get();
+                    }
+                    if (pname) mapping[pname->text] = requested_args[k];
+                }
+            }
+        }
+    }
+    // Find the named member alias in body_class's ClassBody.
+    const Node* class_body = nullptr;
+    for (const auto& c : body_class->children) {
+        if (c && c->kind == NodeKind::ClassBody) {
+            class_body = c.get();
+            break;
+        }
+    }
+    if (!class_body) return nullptr;
+    const std::string_view target_name = leaf.text;
+    const Node* alias_target = nullptr;
+    for (const auto& m : class_body->children) {
+        if (!m) continue;
+        const Node* probe = m.get();
+        if (probe->kind == NodeKind::DeclModifierList
+            && !probe->children.empty()) {
+            probe = probe->children.back().get();
+        }
+        if (probe && probe->kind == NodeKind::UsingAliasDecl
+            && probe->children.size() >= 2
+            && probe->children[0]
+            && probe->children[0]->kind == NodeKind::NameRef
+            && probe->children[0]->text == target_name) {
+            alias_target = probe->children[1].get();
+            break;
+        }
+        if (probe && probe->kind == NodeKind::TypedefDecl
+            && probe->children.size() >= 2
+            && probe->children[1]
+            && probe->children[1]->kind == NodeKind::NameRef
+            && probe->children[1]->text == target_name) {
+            alias_target = probe->children[0].get();
+            break;
+        }
+    }
+    if (!alias_target) return nullptr;
+    SubstitutionResult sr = substitute(*alias_target, mapping);
+    if (!sr.ok || !sr.tree) return nullptr;
+    sr.tree->start_loc = qname.start_loc;
+    sr.tree->end_loc = qname.end_loc;
+    // Recursive reduction on the result — the alias target might
+    // itself be a `typename TID::member` shape (alias-chain).
+    reduce_typename_member_aliases(*sr.tree, st);
+    if (NodePtr again = try_reduce_qname_member(*sr.tree, st)) {
+        return again;
+    }
+    return std::move(sr.tree);
+}
+
 bool build_mapping(const Node& template_decl, const Node& template_id,
-                    SubstitutionMap& out, SubstitutionPackMap& out_packs) {
+                    SubstitutionMap& out, SubstitutionPackMap& out_packs,
+                    SymbolTable& st) {
     if (template_decl.children.size() < 2) return false;
     if (template_id.children.size() < 2) return false;
     const Node& params = *template_decl.children[0];
@@ -335,6 +487,18 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             if (!sub.ok || !sub.tree) return false;
             sub.tree->start_loc = template_id.start_loc;
             sub.tree->end_loc = template_id.end_loc;
+            // Reduce any `typename TID::member` shapes the default
+            // spelling carried in. Sibling-referencing defaults like
+            // `Compare = less<typename Container::value_type>` only
+            // get Container rewritten by `substitute`; the qualified-
+            // name `typename vector<int>::value_type` then has to be
+            // resolved against vector<int>'s class body so the
+            // canonical name lookup against the registered `less<int>`
+            // matches. CB-74.
+            reduce_typename_member_aliases(*sub.tree, st);
+            if (NodePtr again = try_reduce_qname_member(*sub.tree, st)) {
+                sub.tree = std::move(again);
+            }
             // Mark the appended subtree's TemplateIds as
             // "already-default-filled" so a subsequent
             // `instantiate_all` root scan that re-discovers them
@@ -418,6 +582,7 @@ void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
                        std::deque<Request>& queue,
+                       SymbolTable& st,
                        const std::unordered_map<std::string_view, const Node*>* alias_templates = nullptr,
                        std::vector<NodePtr>* expanded_storage = nullptr,
                        int alias_depth = 0) {
@@ -495,14 +660,14 @@ void scan_for_requests(const Node& n,
                         const Node& body = *wrapped->children[1];
                         SubstitutionMap mapping;
                         SubstitutionPackMap pack_map;
-                        if (build_mapping(tdecl, n, mapping, pack_map)) {
+                        if (build_mapping(tdecl, n, mapping, pack_map, st)) {
                             SubstitutionResult sub =
                                 substitute(body, mapping, pack_map);
                             if (sub.ok && sub.tree && expanded_storage) {
                                 const Node* expanded = sub.tree.get();
                                 expanded_storage->push_back(std::move(sub.tree));
                                 scan_for_requests(*expanded, templates,
-                                                   depth, queue,
+                                                   depth, queue, st,
                                                    alias_templates,
                                                    expanded_storage,
                                                    alias_depth + 1);
@@ -514,7 +679,7 @@ void scan_for_requests(const Node& n,
         }
     }
     for (const auto& c : n.children) {
-        scan_for_requests(*c, templates, depth, queue,
+        scan_for_requests(*c, templates, depth, queue, st,
                            alias_templates, expanded_storage,
                            alias_depth);
     }
@@ -2015,7 +2180,7 @@ int instantiate_all(SymbolTable& st,
     // ordering tie-breaks across overloaded function templates work
     // uniformly (an earlier batch-pass version pre-picked one template
     // by name and hid the rest from the picker).
-    scan_for_requests(root, templates, /*depth=*/1, queue,
+    scan_for_requests(root, templates, /*depth=*/1, queue, st,
                        &alias_templates, &alias_expanded_storage);
 
     // Pick up instances created previously (e.g. by the C3 picker
@@ -2034,7 +2199,7 @@ int instantiate_all(SymbolTable& st,
         }
         inst->scan_done = true;
         scan_for_requests(*inst->tree, templates,
-                          inst->depth + 1, queue,
+                          inst->depth + 1, queue, st,
                           &alias_templates, &alias_expanded_storage);
     }
 
@@ -2046,7 +2211,7 @@ int instantiate_all(SymbolTable& st,
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         if (!build_mapping(*req.template_decl, *req.template_id,
-                            mapping, pack_mapping)) {
+                            mapping, pack_mapping, st)) {
             // Malformed request — count mismatch, etc. Silent skip.
             continue;
         }
@@ -2071,7 +2236,7 @@ int instantiate_all(SymbolTable& st,
         // grow the worklist by a constant forever.
         if (inst->scan_done) continue;
         inst->scan_done = true;
-        scan_for_requests(*inst->tree, templates, req.depth + 1, queue,
+        scan_for_requests(*inst->tree, templates, req.depth + 1, queue, st,
                           &alias_templates, &alias_expanded_storage);
     }
 

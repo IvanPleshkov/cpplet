@@ -1,0 +1,52 @@
+// CB-74 — `priority_queue<T>`'s default-arg shape
+//   template<class T,
+//            class Container = vector<T>,
+//            class Compare = less<typename Container::value_type>>
+//   class priority_queue;
+//
+// The default for `Compare` spells `typename Container::value_type`,
+// where `Container` is a sibling template parameter. Two pieces
+// needed alignment:
+//
+//   1. The parser previously left `typename` un-stripped when it
+//      appeared inside an unfolded template-arg-list at template-
+//      parameter default-arg position. The `<` would never close
+//      because `[less, <, typename, Container::value_type, >>]`
+//      kept the inner template-id un-foldable. typename_prefix now
+//      recognises the "outer `<` is preceded by an `=` at the same
+//      depth" shape (template-param default-arg) and strips the
+//      keyword. Partial-spec arg-lists at class-decl position
+//      (`struct alloc_pointer<A, void_t<typename A::pointer>>`) do
+//      NOT match because no `=` separator precedes their outer `<`.
+//
+//   2. `build_mapping`'s default-fill substitute() only rewrites
+//      Container → vector<int>; the leftover `typename
+//      vector<int>::value_type` qualified-name would not match the
+//      canonical spelling of the registered `less<int>` instance.
+//      `reduce_typename_member_aliases` now post-processes the
+//      substituted default subtree: when a `QualifiedName(TID,
+//      name)` shape names a class member alias, it resolves the
+//      target class, picks the matching spec, and substitutes the
+//      alias body with the class's bindings — collapsing
+//      `typename vector<int>::value_type` to `int`.
+//
+// Together these let `priority_queue<int> pq;` instantiate with
+// `Compare = less<int>`, matching the on-demand registered instance.
+
+#include <queue>
+
+int main() {
+    std::priority_queue<int> pq;
+    if (!pq.empty()) return 1;
+    pq.push(3);
+    pq.push(1);
+    pq.push(4);
+    if (pq.top() != 4) return 2;
+    pq.pop();
+    if (pq.top() != 3) return 3;
+    pq.pop();
+    if (pq.top() != 1) return 4;
+    pq.pop();
+    if (!pq.empty()) return 5;
+    return 0;
+}

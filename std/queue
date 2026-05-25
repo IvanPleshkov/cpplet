@@ -64,20 +64,7 @@ template<class T, class Container>
 void swap(queue<T, Container>& x, queue<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/container/priority_queue
-// Canonical signature uses `Compare = less<typename Container::
-// value_type>` but cpplet's parser can't fold `typename` inside an
-// unfolded template-arg-list (chicken-and-egg with the very
-// template_id_typed rule that would consume the surrounding `<…>`).
-// Loosening the parser to skip `typename` in template-arg scans
-// surfaces previously-inactive `void_t<typename Iter::…>` SFINAE
-// partial specs (iterator_traits, alloc_pointer, …) which the
-// picker can't yet reject for pointer Iter types, breaking vector /
-// map / etc. The std-side workaround: spell the default as
-// `less<T>` directly. Since `Container::value_type` IS `T` for the
-// default `vector<T>` container, the result is identical for the
-// common case; non-default-Container users have to supply `Compare`
-// explicitly anyway. CB-74.
-template<class T, class Container = vector<T>, class Compare = less<T>>
+template<class T, class Container = vector<T>, class Compare = less<typename Container::value_type>>
 class priority_queue {
 public:
     using value_type = typename Container::value_type;
