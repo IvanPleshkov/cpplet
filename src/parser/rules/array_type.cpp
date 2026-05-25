@@ -82,7 +82,21 @@ public:
              && is_punct(peek(p, i, -1), PunctuatorId::Less)
              && (p.kind == NodeKind::Root
                   || p.kind == NodeKind::NamespaceBody
-                  || p.kind == NodeKind::ClassBody));
+                  || p.kind == NodeKind::ClassBody
+                  // A namespace body initially parses as `Block` —
+                  // `namespace_decl` only folds the surrounding shape
+                  // into `NamespaceBody` later. When this rule fires
+                  // mid-pass on a partial-spec head (`template<class
+                  // T> struct Foo<T[]>`) inside a namespace, the
+                  // parent is still `Block`. Without admitting it
+                  // here the `T[]` falls through the resolved-decl
+                  // gate (template-params aren't pinned yet at parse
+                  // time), `anon` flips to false, and the trailing
+                  // brackets never fold. CB-130 — manifested as
+                  // `unique_ptr<T[], Deleter>` partial spec failing
+                  // to register when preceding decls in std/memory
+                  // perturb the rule firing order.
+                  || p.kind == NodeKind::Block));
         if (anon && t->kind == NodeKind::NameRef
             && p.kind != NodeKind::TemplateArgList
             && !prev_is_template_lt) {

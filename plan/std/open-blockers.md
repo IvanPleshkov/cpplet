@@ -40,7 +40,7 @@ opened in this file should pick up where the archive left off
 | [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | **Fixed 2026-05-24.** CastExpr / NamedCast lowering for `(bool)x` / `static_cast<bool>(x)` (also `(int)x` / `(float)x`) now scans the class's methods for `operator <target>` and dispatches through it. Mirrors `lower_var_decl`'s existing class-to-primitive path | low |
 | [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Fixed 2026-05-24.** Both `::new (place) T(args)` and `new (place) T(args)` work for scalar + class + class-template T, with and without ctors, with and without args. Closes the parser/lowerer side; std-side refactor (vector double-destroy hack, shared_ptr 2-alloc, variant/optional/any storage, `uninitialized_*`) now unblocked. Sub-cases [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) and [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) also fixed | high |
 | [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | `Holder<int(*)(int)>` (function-pointer template type arg) fails "unsupported statement kind" inside the template body. Workaround: wrap in a struct/lambda. Blocks `unique_ptr<T, void(*)(T*)>` (canonical C-API resource deleter pattern) | medium |
-| [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | Member ops on a partial specialization (`unique_ptr<T[], Deleter>`) — subscript, `.get()` etc. — fail "subscript: base has no type" / "member-call on non-class type." Primary template's members work; partial spec's don't dispatch. Blocks `unique_ptr<T[]>` array form | medium |
+| [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | **Partial fix 2026-05-25.** Four parser/naming landings unblock the partial-spec head: (1) `operator_name` accepts `operator new[]` / `operator delete[]` as a single 3-token shape (without it the trailing `[]` was claimed by lambda-expr as an empty capture list and the rest of the file mis-parsed); (2) `binary_op` defers when `<` follows a `struct/class/union` keyword (without it `Foo < T` was eaten as a comparison in partial-spec heads); (3) `array_type` admits parent `Block` for the `prev_is_template_lt` whitelist (a namespace body is initially `Block` before `namespace_decl` folds it); (4) `canonical::spell` knows `ArrayType` as `T[]` / `T[N]` so the instance registry key for `up<int[], …>` matches user lookups. With these, partial-spec member operators now dispatch through the partial's body. Remaining: template ctor inside a partial spec (`template<class U> explicit unique_ptr(U p)`) still trips an IR-level "FieldAccess parent is not a struct value" — that's a deeper template-ctor-in-partial-spec issue (also fails in primary templates). Golden test `cb130_partial_spec_array_form.in` covers the array form with a non-template ctor; std/memory's `unique_ptr<T[]>` keeps the template ctor and remains blocked on the deeper issue | medium |
 | [CB-131](#cb-131--namespace-scope-function-template-with-enum-class-first-arg--explicit-template-arg-doesnt-resolve) | **Fixed 2026-05-24.** `deduce_pattern`'s NameRef / QualifiedName fallback now accepts a match when both sides resolve to the same `Declaration` — so a fn-param-type `byte` (NameRef pinned to `ns::byte` EnumDecl) matches an arg of type `QualifiedName(ns, byte)` (leaf also pinned to the same EnumDecl). Previously fell through to literal `types_equal` which rejected on kind mismatch. Unblocks `std::to_integer<I>(b)` and other namespace-scope fn templates with same-namespace enum-class param types | medium |
 | [CB-132](#cb-132--brace-init-temporary-as-binary-op-operand-for-enum-class) | **Fixed 2026-05-25.** Two pieces: (1) `lower_call_expr`'s functional-cast / value-init path accepts `InitList` as the args slot (alongside `ArgList`), so the brace-init shape `std::byte{0x33}` reaches the same scalar-convert handling as `std::byte(0x33)`; (2) `lower_type` resolves a NameRef / QualifiedName pinned to an `EnumDecl` to the enum's underlying type (default `int`, or the explicit `: T` underlying spec), so the picker sees a real integral type for the cast target. Unblocks every `<cstddef>::byte` chained-mask idiom | low |
 | [CB-133](#cb-133--chained-static_cast--bitop--comparison-in-if-condition) | **Fixed 2026-05-25.** `cast-unary-ambig` parser rule now defers when the leading `(name)` ParenGroup is preceded by `>` belonging to a `static_cast` / `dynamic_cast` / `const_cast` / `reinterpret_cast` opener (depth-balanced walk-back to the matching `<`). Without the defer, `static_cast<int>(f) & 0xFF` claimed `(f) & 0xFF` as an Ambiguous {cast, binop} before named-cast could fire, leaving the outer chain unparseable. `if ((static_cast<int>(f) & 0xFF) != 0xF0)` now parses end-to-end | low |
@@ -1024,35 +1024,86 @@ defaults.)
 
 ## CB-130 — Partial template specialization member ops not dispatched
 
-**Severity: MEDIUM.** Member operators on a partial specialization
-(`unique_ptr<T[], Deleter>`) don't dispatch through the picker.
-The primary template's member operators work; the partial-spec's
-don't. Subscript fails with "subscript: base has no type" and
-`.get()` fails with "member-call on non-class type."
+**Partial fix 2026-05-25.** The investigation found four distinct
+parser / canonicalisation bugs that conspired to prevent partial-
+spec member ops from dispatching. The original "subscript: base
+has no type" symptom was downstream of the partial spec not even
+registering against its primary in `std/memory`, which in turn was
+downstream of a parser mis-fold triggered by surrounding code.
 
-```cpp
-std::unique_ptr<int[]> p(new int[3]);
-p[0] = 10;        // ❌ "subscript: base has no type"
-int* raw = p.get();  // ❌ "member-call on non-class type"
-```
+### Root causes (all fixed)
 
-Empty default-init `std::unique_ptr<int[]> p;` parses and the
-`operator bool()` works (returns false); the partial-spec's other
-members don't.
+1. **`operator new[]` / `operator delete[]` parsing
+   (`src/parser/rules/operator_name.cpp`).** The 3-token shape
+   `[operator, new, [] ]` only matched the 2-token `operator new`
+   rule; the trailing empty `[]` BracketGroup fell out and the
+   lambda-expr rule subsequently claimed it as an empty capture
+   list, mis-parsing the rest of the file. Required because
+   `std/new`'s placement / sized / array-form overloads use
+   `operator new[](...)` shapes. Fix: extend `operator-name` to
+   peek a third slot for an empty BracketGroup after `new` /
+   `delete`, record the array form via `punct_id = LeftBracket`
+   alongside `keyword_id = New/Delete`. Dumper prints `operator
+   new[]` / `operator delete[]`.
 
-Related to CB-115 family (partial-spec disambig) but distinct:
-CB-115 was about constructor disambiguation, this is about
-operator dispatch through partial-spec member lookup.
+2. **`binary_op` eats the partial-spec head's `<`
+   (`src/parser/rules/binary_op.cpp`).** In `template<class T>
+   struct Foo<T[]>`, the binary-op rule ran on `Foo < T` (parent
+   = NamespaceBody / Block; both sides are NameRefs) and folded
+   them into `(BinaryOp < Foo T)`, stranding the trailing `[]>`.
+   Fix: defer when the `<` is immediately preceded by a
+   `struct/class/union` keyword. In that context the `<` opens a
+   template-arg list, never a comparison.
+
+3. **`array_type` rejects parent = Block
+   (`src/parser/rules/array_type.cpp`).** A namespace body
+   initially parses as `Block`; only later does `namespace_decl`
+   fold the surrounding shape into `NamespaceBody`. The
+   anonymous-array form's `prev_is_template_lt` parent whitelist
+   omitted `Block`, so when `array_type` fired mid-fold on `T[]`
+   inside `template<class T> struct Foo<T[]>` inside a namespace,
+   the resolved-decl gate ran (template-params aren't pinned at
+   parse time), `anon` flipped to false, and the trailing `[]`
+   never folded. Fix: admit `Block` into the whitelist.
+
+4. **`canonical::spell` doesn't know ArrayType
+   (`src/semantics/canonical_name.cpp`).** Even with the partial
+   spec correctly registered and instantiated, the instance
+   registry stored `up<int[], default_delete<int[]>>` while the
+   user's `up<int[]>` canonicalised to `up<<expr>, ...>` because
+   the canonicaliser's `spell` lambda had no `ArrayType` case —
+   it bailed and `instantiate.cpp`'s spell helper filled the
+   position with `<expr>`. Fix: spell `ArrayType` as
+   `<elem>[<size?>]`.
+
+### Status
+
+* Partial specs with **non-template ctors** now work end-to-end:
+  golden test `tests/unit/tree_interp/cb130_partial_spec_array_form.in`
+  exercises `up<int[]>(new int[3])` → `p[0] = 10; p.get()`.
+
+* Std `std::unique_ptr<T[]>` uses `template<class U> explicit
+  unique_ptr(U p)` to gate on `U → pointer` convertibility. The
+  picker / IR don't yet materialise template ctors inside a
+  partial-spec body — the same shape also fails in primary
+  templates (`template<class U> Cls(U p)` field-init fires
+  "FieldAccess parent is not a struct value" at lower-IR time).
+  This is a separate template-ctor-instantiation issue, not a
+  partial-spec issue. End-to-end `std::unique_ptr<int[]>(new
+  int[3])` still hits the deeper bug.
 
 ### Std-side surface
 
-- `std::unique_ptr<T[]>` — array form. Blocks the canonical
-  `make_unique<int[]>(n)` returned-array idiom.
+- `std::unique_ptr<T[]>` — array form. The partial spec body now
+  dispatches `operator[]` / `get()` / `operator bool()`; the
+  template ctor remains the blocker for the `(new int[N])`
+  construction shape.
 
 ### Workaround
 
-Use plain `T*` + manual `delete[]` for now, or wrap arrays in a
-non-array type (e.g. `unique_ptr<std::vector<T>>`).
+For now, `unique_ptr<vector<T>>` or raw `T*` + manual `delete[]`.
+A follow-up CB on template-ctor-in-template-class instantiation
+would unblock the full array form.
 
 ---
 

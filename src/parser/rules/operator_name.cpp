@@ -85,6 +85,25 @@ public:
             rep->punct_id = PunctuatorId::LeftBracket;
         } else if (is_kw(arg, KeywordId::New) || is_kw(arg, KeywordId::Delete)) {
             rep->keyword_id = arg->keyword_id;
+            // Array form: `operator new[]` / `operator delete[]`. The
+            // trailing empty BracketGroup belongs to the operator
+            // name; without consuming it here the brackets stay as a
+            // raw `[]` slot that the lambda-expr rule subsequently
+            // picks up as an empty capture list, mis-parsing the
+            // rest of the declarator. Mark the array form via
+            // `punct_id = LeftBracket` so the resolver / mangler can
+            // distinguish `operator new` from `operator new[]` when
+            // needed. Required so std/new's placement-`new[]` and
+            // `delete[]` overloads parse correctly — without it the
+            // file beyond those decls is mis-parsed and later
+            // partial specs like `unique_ptr<T[], Deleter>` don't
+            // fold. CB-130.
+            const Node* third = peek(p, i, 2);
+            if (third && third->kind == NodeKind::BracketGroup
+                && third->children.empty()) {
+                rep->punct_id = PunctuatorId::LeftBracket;
+                consumed = 3;
+            }
         } else if (arg->kind == NodeKind::BuiltinType) {
             // Conversion operator with builtin target: `operator int()`,
             // `operator unsigned long()`, ...

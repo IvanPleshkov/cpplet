@@ -265,6 +265,25 @@ public:
                 return {};
             }
         }
+        // Partial-spec head context: `struct/class/union Name<...>` —
+        // the `<` opens a template-arg list for the spec's pattern,
+        // not a comparison. Defer so `array-type` / `template-id-
+        // typed` can fold the head. Without this defer, when other
+        // top-level decls before the partial spec carry named
+        // parameters (the parser-state interaction is subtle), the
+        // binary-op rule eagerly folds `Name < T` into BinaryOp and
+        // strands the trailing `[]>` tokens. CB-130.
+        if (o->punct_id == PunctuatorId::Less
+            && l->kind == NodeKind::NameRef
+            && i >= 1) {
+            const Node* prev = peek(p, i, -1);
+            if (prev && prev->kind == NodeKind::TokenKw
+                && (prev->keyword_id == KeywordId::Struct
+                     || prev->keyword_id == KeywordId::Class
+                     || prev->keyword_id == KeywordId::Union)) {
+                return {};
+            }
+        }
         // Base-spec context: `class/struct X : [virtual|access]* Tmpl
         // < ...`. The `:` introducer (possibly followed by `virtual`,
         // `public` / `private` / `protected`) belongs to a base-

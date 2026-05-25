@@ -180,6 +180,22 @@ bool spell(const Node& n, std::string& out) {
             if (!spell(*n.children[0], out)) return false;
             out += '&';
             return true;
+        case NodeKind::ArrayType: {
+            // `T[]` (unbounded) or `T[N]` (sized). Required as a
+            // canonical arg shape for partial specs like
+            // `unique_ptr<T[], Deleter>` — without it the spelled
+            // canonical leaks `<expr>` and the instance registry
+            // can't be keyed on the user's `unique_ptr<int[]>`.
+            // CB-130.
+            if (n.children.empty()) return false;
+            if (!spell(*n.children[0], out)) return false;
+            out += '[';
+            if (n.children.size() >= 2 && n.children[1]) {
+                if (!spell(*n.children[1], out)) return false;
+            }
+            out += ']';
+            return true;
+        }
         case NodeKind::QualifiedType: {
             // `const T` / `volatile T` etc. The keyword is the
             // qualifier; the type proper is in children[0].

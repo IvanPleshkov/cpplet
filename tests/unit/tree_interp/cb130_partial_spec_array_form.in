@@ -1,0 +1,91 @@
+// CB-130 (partial fix) — partial specialisation `Cls<T[], …>` with
+// member operators now dispatches correctly when the spec head can
+// be parsed and the instance found through canonical name lookup.
+//
+// Four landings in this turn:
+//
+//   1. `src/parser/rules/operator_name.cpp` accepts the `operator
+//      new[]` / `operator delete[]` array form (3-token shape
+//      `[operator, new, [] ]`) and records the trailing brackets
+//      via `punct_id = LeftBracket` alongside the New / Delete
+//      keyword. Without this, the trailing `[]` fell out as a
+//      separate empty BracketGroup that the lambda-expr rule then
+//      claimed as an empty capture list, mis-parsing the rest of
+//      the file. The dumper composes the spelling as `operator
+//      new[]` / `operator delete[]`.
+//
+//   2. `src/parser/rules/binary_op.cpp` defers when the `<` sits
+//      directly after a `struct` / `class` / `union` keyword — the
+//      `<` opens a template-arg list for a partial-spec head, not a
+//      comparison. Without the defer the binary-op rule eagerly
+//      claimed `Foo < T` in `template<class T> struct Foo<T[]>` and
+//      stranded the `[]>` tokens, leaving the partial spec
+//      unregistered.
+//
+//   3. `src/parser/rules/array_type.cpp` admits `Block` (the shape
+//      a namespace body has BEFORE `namespace_decl` folds it into
+//      `NamespaceBody`) into the `prev_is_template_lt` parent
+//      whitelist. The anonymous-array form (`T[]` inside a
+//      template-arg-list pre-fold) needs this to fire when the
+//      namespace body is still mid-fold.
+//
+//   4. `src/semantics/canonical_name.cpp` spells `ArrayType` as
+//      `T[]` / `T[N]` so the spelled canonical name lines up
+//      between the instance registry (which stored
+//      `up<int[], …>`) and the user's `up<int[]>` lookup. Without
+//      this the spelled name leaked `<expr>` markers and the
+//      lookup missed.
+//
+// Together (1) + (2) + (3) get the partial spec to actually
+// register against the primary, and (4) gets the runtime lookup
+// for `up<int[]>` to find the right instance.
+//
+// Out of scope here: template ctors inside a partial spec
+// (`template<class U> explicit up(U p)`) — those still trip an
+// IR-level "FieldAccess parent is not a struct value" because the
+// template-ctor instantiation path doesn't materialise correctly
+// when the enclosing class is itself a partial spec. The non-
+// template `up(T* p)` form below sidesteps that. Std/memory's
+// `unique_ptr<T[]>` keeps the template ctor and still hits the
+// deeper issue end-to-end; the parser-side wins from this turn
+// unblock a follow-up template-ctor-in-partial-spec fix.
+
+template<class T, class Deleter = int>
+class up {
+public:
+    using pointer = T*;
+    explicit up(T* p) : ptr_(p) {}
+    ~up() { delete ptr_; }
+    T& operator*() const { return *ptr_; }
+    T* get() const { return ptr_; }
+private:
+    T* ptr_;
+};
+
+template<class T, class Deleter>
+class up<T[], Deleter> {
+public:
+    using pointer = T*;
+    explicit up(T* p) : ptr_(p) {}
+    ~up() { delete[] ptr_; }
+    T& operator[](int i) const { return ptr_[i]; }
+    T* get() const { return ptr_; }
+private:
+    T* ptr_;
+};
+
+int main() {
+    up<int[]> p(new int[3]);
+    p[0] = 10;
+    p[1] = 20;
+    p[2] = 30;
+    int* raw = p.get();
+    if (raw[0] != 10) return 1;
+    if (raw[1] != 20) return 2;
+    if (raw[2] != 30) return 3;
+    // Primary template still works (non-array T form).
+    up<int> q(new int);
+    *q.get() = 42;
+    if (*q.get() != 42) return 4;
+    return 0;
+}

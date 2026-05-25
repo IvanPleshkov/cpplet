@@ -106,23 +106,19 @@
             (PointerType
               (BuiltinType void))
             (NameRef p))))
-      (PointerType
-        (BuiltinType void))
-      (OperatorName operator new)
-      (BracketGroup)
-      (ParenGroup
+      (FuncDecl
+        (PointerType
+          (BuiltinType void))
+        (OperatorName operator new[])
         (ParamList
           (ParamDecl
             (BuiltinType unsigned long int)
             (NameRef n))))
-      (TokenPunct ;)
-      (BuiltinType void)
-      (OperatorName operator delete)
-      (BracketGroup)
-      (ParenGroup
+      (FuncDecl
+        (BuiltinType void)
+        (OperatorName operator delete[])
         (ParamList
           (ParamDecl
             (PointerType
               (BuiltinType void))
-            (NameRef p))))
-      (TokenPunct ;))))
+            (NameRef p)))))))

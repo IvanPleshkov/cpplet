@@ -557,9 +557,9 @@ void dump(const Node& n, std::ostream& out, int indent) {
             break;
         case NodeKind::OperatorName:
             // `operator+`, `operator<<`, `operator()`, `operator new`,
-            // `operator int`, `operator MyClass`, `operator""_kg`, …
-            if (n.keyword_id != KeywordId::Invalid
-                && n.punct_id == PunctuatorId::Invalid) {
+            // `operator new[]`, `operator int`, `operator MyClass`,
+            // `operator""_kg`, …
+            if (n.keyword_id != KeywordId::Invalid) {
                 out << " operator ";
                 const std::uint8_t m = n.type_modifiers;
                 if (m & kTypeModUnsigned) out << "unsigned ";
@@ -568,6 +568,13 @@ void dump(const Node& n, std::ostream& out, int indent) {
                 if (m & kTypeModLongLong) out << "long long ";
                 else if (m & kTypeModLong) out << "long ";
                 out << keyword_spelling(n.keyword_id);
+                // Array form: `operator new[]` / `operator delete[]`
+                // — the parser records the trailing `[]` via
+                // `punct_id = LeftBracket` on top of the `New` /
+                // `Delete` keyword. CB-130.
+                if (n.punct_id == PunctuatorId::LeftBracket) {
+                    out << "[]";
+                }
             } else if (!n.text.empty()
                         && n.punct_id == PunctuatorId::Invalid
                         && n.ud_suffix.empty()) {
