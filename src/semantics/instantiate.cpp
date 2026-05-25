@@ -713,6 +713,22 @@ NodePtr synth_template_id(const Node& template_decl,
     }
     head->start_loc = tmpl_name_node->start_loc;
     head->end_loc = tmpl_name_node->end_loc;
+    // Pin the head NameRef's `resolved_decl` to the primary template
+    // Declaration. Downstream consumers — ADL's `collect_from_type`,
+    // `operand_is_class_typed`'s lookup, alias_target_scope's instance
+    // walk — read the head's `resolved_decl` to recover the owning
+    // namespace. Without this pin, a synth'd TemplateId carrying just
+    // a bare text-only NameRef ("duration") looked unresolvable from
+    // the call site (main has no visible "duration"), so ADL returned
+    // 0 associated namespaces for arguments whose deduced type wraps
+    // back into the same template's class-instance (e.g. `auto mn =
+    // chrono::seconds::min()` deduces to `duration<long long int,
+    // ratio<1, 1>>`, then `mn >= mx` couldn't find the chrono
+    // `operator>=`). CB-110.
+    if (Declaration* primary =
+            st.primary_for_template_decl(&template_decl)) {
+        head->resolved_decl = primary;
+    }
     tid->children.push_back(std::move(head));
 
     auto args = std::make_unique<Node>();

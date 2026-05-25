@@ -1,0 +1,54 @@
+// CB-140 — namespace-scoped class template + templated `operator()`
+// body accessing class state. Pre-fix: `dist(g)` materialised the
+// `operator()` instance without an `owning_class` because the
+// CB-135-style lookup of the receiver's outer class instance was
+// spelling `foo::D<int>` as the canonical key — but instances are
+// registered by their BARE name within the owning namespace, so the
+// namespace-prefixed lookup missed the instance, the materialised
+// `operator()` landed as a free function, and the body's `lo_` /
+// `hi_` accesses fell through to "ambiguous or unresolved name."
+//
+// Fix in `resolve_callee`'s CB-135-fallback (overload.cpp): strip
+// the QualifiedName head's namespace prefix on the receiver type
+// when building the canonical for `registry.find`, so
+// `TemplateId(QualifiedName(foo, D), TemplateArgList(int))` keys
+// as `D<int>` (matching the registered instance) instead of
+// `foo::D<int>` (which doesn't exist in the registry).
+//
+// Std-side surface: every `<random>` distribution
+// `operator()(URBG&)` body — they're all namespace-scoped class
+// templates with a templated member fn reading state. This test
+// uses a minimal hand-rolled stand-in to keep the regression
+// surface narrow.
+
+namespace foo {
+template<class IntType>
+class D {
+public:
+    D(IntType lo, IntType hi) : lo_(lo), hi_(hi) {}
+    template<class G> IntType operator()(G& g) {
+        // Body reads `lo_` and `hi_` — the class state that
+        // CB-140 couldn't find when `operator()` was materialised
+        // without `owning_class`.
+        return lo_ + (IntType)(g() % (IntType)(hi_ - lo_ + 1));
+    }
+    IntType min() const { return lo_; }
+    IntType max() const { return hi_; }
+private:
+    IntType lo_, hi_;
+};
+}
+
+struct Gen { unsigned operator()() { return 17; } };
+
+int main() {
+    foo::D<int> dist(1, 100);
+    Gen g;
+    int n = dist(g);
+    // n = 1 + (17 % 100) = 18 — verify both that the body
+    // ran (not `throw 0`) and that lo_/hi_ were read correctly.
+    if (n != 18) return 1;
+    if (dist.min() != 1) return 2;
+    if (dist.max() != 100) return 3;
+    return 0;
+}

@@ -2737,8 +2737,45 @@ void resolve_callee(SymbolTable& st,
                 rt = rt->children[0].get();
             }
             if (!rt || rt->kind != NodeKind::TemplateId) continue;
+            // Build the canonical from the bare class name (strip
+            // any namespace prefix on the TemplateId head) — the
+            // instance registry keys instances by their bare name
+            // within the owning namespace, so `foo::D<int>` is
+            // registered as `D<int>`. Without this strip the CB-135
+            // path missed namespace-scoped class-template instances,
+            // leaving the materialised `operator()` without
+            // `owning_class` and the body's member accesses
+            // unresolved ("ambiguous or unresolved name" on `lo_` /
+            // `hi_`). CB-140.
             std::string outer_canon;
-            if (!spell_tid_canonical(*rt, outer_canon)) continue;
+            if (!rt->children.empty() && rt->children[0]) {
+                const Node& head = *rt->children[0];
+                const Node* bare_head = &head;
+                if (head.kind == NodeKind::QualifiedName
+                    && !head.children.empty()
+                    && head.children.back()) {
+                    bare_head = head.children.back().get();
+                }
+                if (!spell_tid_canonical(*bare_head, outer_canon)) continue;
+                outer_canon += '<';
+                if (rt->children.size() >= 2 && rt->children[1]) {
+                    const Node& args = *rt->children[1];
+                    bool ok = true;
+                    for (std::size_t i = 0; i < args.children.size(); ++i) {
+                        if (i) outer_canon += ", ";
+                        if (!args.children[i]
+                            || !spell_tid_canonical(*args.children[i],
+                                                     outer_canon)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (!ok) continue;
+                }
+                outer_canon += '>';
+            } else {
+                continue;
+            }
             const Instance* spec = registry.find(outer_canon);
             if (spec && spec->decl && spec->decl->is_specialization) {
                 cb135_outer_class_inst = spec->decl;

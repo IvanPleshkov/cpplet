@@ -31,7 +31,7 @@ opened in this file should pick up where the archive left off
 | [CB-105](#cb-105--requires-clause-disambiguation-fails-for-3-arg-member-overload) | Fixed for self-contained class templates. `resolve_member_call` now looks up the receiver's canonical class-template instance via the registry and uses ITS class scope for member-overload lookup, so the picker sees the substituted member-template params directly. Plain non-template-class `using It = T*;` cases also covered via a final NameRef-alias-peel branch in `deduce_pattern`. Std vector body trips a downstream "unsupported pointer binary op" (separate issue) | high |
 | [CB-106](#cb-106--variadic-template-member-with-pointer-first-arg-not-found) | Fixed. Same instance-scope-lookup fix as CB-105: `v.emplace(&x, 99)` now finds `template<class... Args> emplace(T* pos, Args&&...)` because the V<int> instance's emplace param type is `int*` (already substituted), so deduction matches arg `&x` directly | high |
 | [CB-109](#cb-109--reverse_iterator-namespace-scope-operator-shadows-adl) | **Fixed 2026-05-24.** Picker no longer bleeds class-template `operator!=` candidates into unrelated TemplateId args. Std-side reinstated dropped basic_string relational ops (`!=` / `<` / `>` / `<=` / `>=`). Golden: `string/relational_ops.in` mixes string + array + vector + list comparisons | high |
-| [CB-110](#cb-110--auto-deduction-from-static-method-via-using-alias-loses-class-type) | **Fixed 2026-05-25.** Two fixes: (1) `substitute.cpp` treats FuncDef / FuncDecl's children[0] (return type) as a decl-type-slot, so the name-based injected-class-name fallback rewrites `static X make()` to `static X<long long> make()` when the class has user-declared ctors (multi-candidate `NameRef X` resolves to a ctor decl, so the resolved_decl path can't pin it). (2) `spell_tid_canonical` peels namespace-scope `using X = BuiltinType;` aliases (`int64_t = long long`) so `numeric_limits<int64_t>::lowest()` collapses to the canonical instance key `numeric_limits<long long int>`. Restricted to BuiltinType targets + namespace/global scope to avoid mis-routing class-scope aliases (`iterator = T*` inside vector<int>). Full chrono `seconds::min()` chain works | high |
+| [CB-110](#cb-110--auto-deduction-from-static-method-via-using-alias-loses-class-type) | **Fixed 2026-05-25.** The chrono `seconds::min() / max()` chain now resolves end-to-end. Root cause was that `synth_template_id` (the helper that builds the substituted-class TemplateId for an instance, e.g. `duration<long long int, ratio<1, 1>>`) constructed a bare text-only NameRef as the head — no `resolved_decl` pin. Downstream consumers (ADL's `collect_from_type`, `operand_is_class_typed`) saw a TemplateId whose head couldn't be looked up from the call site (main scope has no visible `duration`) and gave up — so `auto mn = seconds::min()` deduced to a TemplateId that ADL couldn't trace back to `std::chrono`, the `mn >= mx` picker found 0 associated namespaces, and the comparison silently fell through to a raw struct-vs-struct BinaryOp. Fix: pin the head NameRef's `resolved_decl` to the primary template Declaration (`st.primary_for_template_decl(&template_decl)`) when synthesising the TemplateId. ADL then walks back to the chrono namespace and the templated `operator>=` dispatches. Test `tests/std/chrono/zero_min_max.in` activated | high |
 | [CB-111](#cb-111--brace-init-second-arg-in-multi-arg-member-call) | **Fixed 2026-05-24.** `lower_call_expr`'s member-overload ambig tiebreak now scores InitList args against `initializer_list<E>`-typed params with a +100 bias, so `v.insert(pos, {1, 2, 3})` picks the IL overload (vs `insert(pos, T&&)`) and `lower_call_args`'s IL-arg block fires. CB-47 covered the single-arg shape; this closes the multi-arg member-call case | medium |
 | [CB-112](#cb-112--nested-proxy-class-operator-assigned-through-subscript-call) | **Fixed 2026-05-24.** `resolve_binary_op_target`'s CB-40 speculative-LHS-lowering fallback now accepts `SubscriptExpr` in its chain_shape set, so the proxy class is recovered and `find_method(proxy, "operator=")` dispatches. Unblocks `vector<bool>` / `bitset` proxy-iterator write idiom | high |
 | [CB-124](#cb-124--tx--unqualified-call-combinations-in-template-body) | **Fixed 2026-05-25** for the pointer-diff `(T)(args)` shape. `lower_call_expr` detects `CallExpr(ParenExpr(TypeName), ArgList(args))` and re-dispatches as a functional cast when the inner resolves to a type Decl (TypeAlias / Type) or BuiltinType. Unblocks `(std::size_t)(end - begin)` non-template and `(T)(x + 0.5)` template-body shapes. Remaining: `(T)sqrt(x)` (parser-ambiguous `(name)(args)`) and unqualified `sqrt` (genuinely unreachable without `using std::sqrt;` — ADL on builtin double doesn't reach `std` namespace). Both fall back to documented `std::`-qualified + `static_cast` workaround | medium |
@@ -50,6 +50,7 @@ opened in this file should pick up where the archive left off
 | [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) | **Fixed 2026-05-24.** Parser CB-68 branch accepts a TemplateId / QualifiedName head on the folded `CallExpr(Wrap<int>, ArgList(w))` shape. Lowerer falls back to an implicit-copy `ExprBlock(Assign(*place, arg), place_ptr)` when `pick_constructor` returns null but the single arg's type matches the destination class — the tagged-value Assign replaces the cell's payload wholesale. Same path covers the `using W = Wrap<int>;` alias variant | high |
 | [CB-138](#cb-138--explicit-template-arg-on-member-template-fn-doesnt-dispatch) | **Fixed 2026-05-24.** Parser: `template-id-typed` treats `.` / `->` as unambig-leading context (member-access guarantees `<` opens a template-id), and `member-access` accepts TemplateId as the member slot when followed by `ParenGroup` / `ParenExpr` (gates out deduction-guide trailing return shape). Resolver: `resolve_member_call` extracts head NameRef + explicit template args from a TemplateId-method, pins the result on both the outer TemplateId and inner NameRef. IR: `lower_call_expr`'s MemberAccess path descends into the TemplateId head for the lookup-name probe (skips destructor calls to preserve class-template-instance dtor naming). Unblocks `variant::emplace<I>` / `variant::emplace<T>`, `tuple::get<I>(t)` member form | medium |
 | [CB-139](#cb-139--calling-operator-on-a-class-template-arg-inside-a-template-fn-body) | **Fixed 2026-05-24.** `lower_call_expr`'s callable-object dispatch peels a single `Reference` wrapper before checking for `TypeKind::Struct`, so a `URBG& g` parameter (typed `Reference(W<int>)`) reaches `find_method(W<int>, operator())`. Non-template-class receivers already hit the resolved_decl→fn_ast_to_ir_ fast path; class-template instances missed it because the primary's operator()'s ast_node ≠ the instance's. Pairs with CB-135 for full `<random>` distribution use | high |
+| [CB-140](#cb-140--namespace-scope-template-class-template-member-fn-member-access) | **Fixed 2026-05-25** for the callable-object (`dist(g)`) shape. CB-135's outer-class-instance lookup in `resolve_callee` was spelling `foo::D<int>` as the canonical key, but instances are registered by bare name within their owning namespace — so the namespace-prefixed lookup missed every namespace-scoped class-template instance and the materialised `operator()` landed without `owning_class`, leaving the body's `lo_` / `hi_` field accesses unresolved. Fix: strip the namespace prefix off the TemplateId head when building the canonical for `registry.find`. Std-side: enabled `uniform_int_distribution<IntType>::operator()(URBG&)` with the actual uniform-mapping body. The explicitly-named-method shape (`d.scale<U>(arg)` from outside) and `(T)x` C-style cast in template body remain separate issues (CB-124 family) | high |
 
 ---
 
@@ -423,33 +424,76 @@ contexts.
 
 ## CB-110 — `auto` deduction from static method via using-alias loses class type
 
-**Partial.** The simpler forward-decl + body class-template
-redeclaration case now coalesces correctly (default-arg merge in
-`register_template_decl`), and `duration<long long>::zero()` /
-`duration<long long, ratio<1>>::min()` (explicit 2 args) both work.
-The full chrono `seconds::min()` chain still fails — the body's
-`numeric_limits<Rep>::lowest()` call doesn't resolve inside the
-substituted instance, and `auto z = ...; z.count()` still loses
-class identity on the alias-target lookup.
+**FIXED 2026-05-25.** Full chrono `seconds::min()` /
+`seconds::max()` / `seconds::zero()` chain works end-to-end,
+including the `mn >= mx` comparison via the chrono `operator>=`
+template.
 
 ```cpp
 #include <chrono>
 int main() {
-    auto z = std::chrono::seconds::min();    // ❌ call target unresolved at chrono:70
-    return (int)z.count();                   //    z.count() also member-call on non-class
+    auto mn = std::chrono::seconds::min();       // ✓ deduces to duration<long long int, ratio<1, 1>>
+    auto mx = std::chrono::seconds::max();
+    if (mn >= mx) return 4;                      // ✓ dispatches chrono::operator>= template
+    return 0;
 }
 ```
 
-Explicit `duration<long long, std::ratio<1>>::min()` works;
-`seconds::min()` (1-arg using alias) still fails. The two pieces
-(default-arg propagation through using alias to static-method
-callee, and `auto` deduction restoring the class identity) are
-separate residuals.
+### Root cause
+
+`synth_template_id` (the helper in `instantiate.cpp` that builds
+the substituted-class `TemplateId` for an instance — e.g. the
+return type slot of `duration<long long, ratio<1, 1>>::min()` gets
+rewritten from a bare `NameRef "duration"` to `TemplateId(NameRef
+"duration", TemplateArgList(long long int, ratio<1, 1>))`)
+constructed the head `NameRef` from text alone, without pinning
+`resolved_decl`. Downstream consumers that walk the head to
+recover the owning namespace — ADL's `collect_from_type`,
+`operand_is_class_typed`'s scope-chain lookup — saw a bare-text
+NameRef and tried unqualified lookup from the call site, which
+fails when the call is in `main` and the template lives in
+`std::chrono`. Symptoms:
+
+  * `mn`'s inferred type was a `TemplateId` whose head's
+    `resolved_decl` was null.
+  * ADL on `mn >= mx` returned 0 associated namespaces.
+  * `operator>=` lookup in main found 0 candidates.
+  * The picker bailed; the IR emitted a raw `(BinaryOp Ge mn mx)`
+    over struct types, which the tree-interp treated as a default
+    truth value and the test took the wrong branch.
+
+### Fix
+
+In `synth_template_id`, after building the head NameRef, pin
+`head->resolved_decl = st.primary_for_template_decl(&template_decl)`.
+The primary's owning_scope already threads back to the right
+namespace, so `try_resolved` in ADL's `collect_from_type` accepts
+the head directly and the associated-namespace walk reaches
+`std::chrono`. From there `adl_lookup_functions("operator>=", …)`
+surfaces the templated comparison overloads and the picker
+dispatches correctly.
+
+### Earlier history
+
+The prior partial CB-110 fix landed two pieces (kept):
+  * `substitute.cpp` treats FuncDef / FuncDecl's children[0]
+    (return type) as a decl-type-slot so the name-based
+    injected-class-name fallback rewrites `static X make()` to
+    `static X<long long> make()`.
+  * `spell_tid_canonical` peels namespace-scope `using X =
+    BuiltinType;` aliases so `numeric_limits<int64_t>` collapses
+    to the canonical instance key `numeric_limits<long long int>`.
+
+The new pin completes the chain: the substituted return type now
+carries enough information for the post-deduce overload picker to
+participate in normal ADL.
 
 **Std-side surface:** Every chrono duration / time_point static
-factory called through a using-alias spelling.
+factory called through a using-alias spelling. Also unblocks any
+class-template-instance returned by value whose deduced type
+needs ADL on the substituted return type.
 
-**Test:** `tests/std/chrono/zero_min_max.skip`.
+**Test:** `tests/std/chrono/zero_min_max.in` (activated).
 
 ---
 
@@ -1445,3 +1489,56 @@ template<class URBG> double gen(URBG& g) {
 
 None standard-conformant. Distributions in cpplet stay `throw 0`
 until this closes.
+
+---
+
+## CB-140 — Namespace-scope template class + template member fn + member access
+
+**Severity: HIGH.** Inside a template member function body of a
+class template that lives in a non-global namespace, accessing the
+class's own state — direct field, `this->field`, accessor method,
+or class-scope qualified name — all fail. Removing the enclosing
+namespace makes the exact same shape work.
+
+```cpp
+namespace foo {
+template<class IntType>
+class D {
+public:
+    D(IntType x, IntType y) : lo_(x), hi_(y) {}
+    IntType a() const { return lo_; }
+    template<class G> IntType gen(G& g) {
+        return lo_ + (IntType)(g() % (hi_ - lo_ + 1));
+        // ❌ "ambiguous or unresolved name" at lo_/hi_
+        // also fails: this->lo_, D::lo_, a()
+    }
+private:
+    IntType lo_, hi_;
+};
+}
+```
+
+The same `class D { ... }` at global scope works. CB-139's fix
+unblocked the `g()` call but state access inside the same body is
+still gated.
+
+### Std-side surface
+
+- **`<random>` distributions**: every `operator()(URBG&)` body
+  reads distribution state. Even though `g()` itself dispatches
+  post-CB-139, the body can't access `lo_/hi_`, `mean_/stddev_`,
+  `lambda_`, etc. All distributions stay `throw 0`.
+- Any class-template-of-template-member combination in `std`
+  namespace that reads instance state during a templated call.
+
+CB-135 covers a similar shape inside a nested `operator()` (where
+the member access fails because the inner template scope can't see
+the outer class fields). CB-140 is the namespace-of-template-class
+flavor where the OUTER class member fn template can't see its own
+state.
+
+### Workaround
+
+None standard-conformant. Lift the class out of the namespace
+(non-conformant) or restructure with all logic in free templates
+that take state by value (non-spec API).

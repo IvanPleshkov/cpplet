@@ -1,0 +1,50 @@
+// CB-110 (residual closed) — `auto mn = std::chrono::seconds::min();`
+// followed by `mn >= mx` lowered as a raw struct-vs-struct BinaryOp
+// because the picker's `operand_is_class_typed` gate read the
+// VarDecl's type slot, the resolver chain never pinned the
+// `seconds::min()` CallExpr's `resolved_decl`, and ADL on the
+// deduced TemplateId return type couldn't trace back to the
+// `std::chrono` namespace to surface its `operator>=` template.
+//
+// Root cause: `synth_template_id` (the helper that builds the
+// substituted-class TemplateId for an instance, e.g. the return
+// type of `duration<long long int, ratio<1, 1>>::min()`) was
+// constructing the head NameRef from text alone, without pinning
+// `resolved_decl`. Downstream consumers — ADL's
+// `collect_from_type`, `operand_is_class_typed`'s lookup — saw a
+// bare-text NameRef whose unqualified lookup from `main` failed
+// (the call site has no visible `duration`), so the call to
+// `mn >= mx` gathered 0 associated namespaces and 0 candidates.
+// The picker bailed; the IR emitted a raw `(BinaryOp Ge mn mx)`
+// over struct types, returning garbage instead of `false`.
+//
+// Fix: pin `head->resolved_decl =
+// st.primary_for_template_decl(&template_decl)` when synthesising
+// the TemplateId head. ADL then walks back to the chrono namespace
+// and the templated `operator>=` dispatches correctly.
+//
+// Companion fixes already in place (kept):
+//   * `substitute.cpp` decl-type-slot detection for static
+//     `static X make()` return-type rewrite (when X is the
+//     injected class name).
+//   * `spell_tid_canonical` peel of namespace-scope `using X =
+//     BuiltinType;` aliases (`int64_t = long long`).
+
+#include <chrono>
+
+int main() {
+    auto z = std::chrono::seconds::zero();
+    std::chrono::seconds zero_check(0);
+    if (z != zero_check) return 1;
+    auto mn = std::chrono::seconds::min();
+    auto mx = std::chrono::seconds::max();
+    // The dispatch under test: both operands are auto-typed locals
+    // whose init is a static-method call through a using-alias
+    // chain (`seconds = duration<int64_t, ratio<1>>`). Pre-fix
+    // the picker found 0 candidates here and emitted raw BinaryOp;
+    // post-fix the chrono `operator>=` template dispatches.
+    if (mn > z) return 2;
+    if (mx < z) return 3;
+    if (mn >= mx) return 4;
+    return 0;
+}

@@ -88,12 +88,34 @@ public:
     constexpr variant& operator=(const T1& v) { v1_ = v; index_ = 1; return *this; }
     constexpr variant& operator=(T1&& v) { v1_ = static_cast<T1&&>(v); index_ = 1; return *this; }
 
-    // Generic `emplace<I>` / `emplace<T>` per spec are blocked: the
-    // picker can't dispatch an explicit template arg on a member
-    // template through `v.emplace<0>(...)` syntax. Until that picker
-    // hole closes (CB-138), we expose per-arm emplace0/emplace1
-    // wrappers that placement-new directly into the corresponding
-    // slot — same observable result, just less generic naming.
+    // Generic `emplace<I>(args...)` per spec — switches active arm
+    // to alternative I and constructs in-place. Post-CB-138 the
+    // picker dispatches `v.emplace<0>(...)` correctly.
+    template<size_t I, class... Args> auto& emplace(Args&&... args) {
+        if constexpr (I == 0) {
+            ::new ((void*)&v0_) T0(static_cast<Args&&>(args)...);
+            index_ = 0;
+            return v0_;
+        } else {
+            ::new ((void*)&v1_) T1(static_cast<Args&&>(args)...);
+            index_ = 1;
+            return v1_;
+        }
+    }
+    // Type-tagged `emplace<T>(args...)` — T must be one of T0/T1.
+    template<class T, class... Args> T& emplace(Args&&... args) {
+        if constexpr (is_same_v<T, T0>) {
+            ::new ((void*)&v0_) T0(static_cast<Args&&>(args)...);
+            index_ = 0;
+            return v0_;
+        } else {
+            ::new ((void*)&v1_) T1(static_cast<Args&&>(args)...);
+            index_ = 1;
+            return v1_;
+        }
+    }
+    // Legacy per-arm wrappers — kept for source-compat with tests
+    // written before CB-138 closed.
     T0& emplace0() { ::new ((void*)&v0_) T0(); index_ = 0; return v0_; }
     T0& emplace0(const T0& v) { ::new ((void*)&v0_) T0(v); index_ = 0; return v0_; }
     T1& emplace1() { ::new ((void*)&v1_) T1(); index_ = 1; return v1_; }

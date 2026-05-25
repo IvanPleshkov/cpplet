@@ -1,0 +1,18 @@
+// `std::uniform_int_distribution<int>::operator()(URBG)` — uniform mapping
+// of the engine's output to [lo_, hi_]. CB-140 closed the namespace-scope
+// class template + templated member fn + member access combination.
+
+#include <random>
+
+int main() {
+    std::mt19937 rng(42);
+    std::uniform_int_distribution<int> dist(1, 10);
+    // Generate a few values; each must land in [1, 10].
+    for (int i = 0; i < 20; ++i) {
+        int n = dist(rng);
+        if (n < 1 || n > 10) return 1;
+    }
+    if (dist.min() != 1) return 2;
+    if (dist.max() != 10) return 3;
+    return 0;
+}

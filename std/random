@@ -303,9 +303,20 @@ private:
 
 // https://en.cppreference.com/w/cpp/numeric/random/generate_canonical
 //
-// Blocked by CB-139: calling `g()` on a template-class URBG arg
-// inside a template fn body doesn't lower.
-template<class RealType, class URBG> RealType generate_canonical(URBG&) { throw 0; }
+// Spec collects (bits + URBG::word_size - 1) / URBG::word_size URBG
+// outputs to build a [0, 1) RealType. cpplet V1: one URBG call
+// mapped linearly into [0, 1) — full bits-budget version is heavier
+// and not needed for the supported tests. Skipping the `min()`
+// adjustment (calling URBG::min() static method on template-typed
+// type doesn't lower); produces correct results for engines with
+// min() == 0 (mt19937, ranlux*-base).
+template<class RealType, class URBG> RealType generate_canonical(URBG& g) {
+    auto v = g();
+    auto span = URBG::max();
+    RealType num = static_cast<RealType>(v);
+    RealType den = static_cast<RealType>(span) + static_cast<RealType>(1);
+    return num / den;
+}
 
 // https://en.cppreference.com/w/cpp/numeric/random/uniform_int_distribution
 template<class IntType = int> class uniform_int_distribution {
@@ -324,25 +335,27 @@ public:
     };
     uniform_int_distribution() : uniform_int_distribution(0) {}
     explicit uniform_int_distribution(IntType av, IntType bv = numeric_limits<IntType>::max())
-        : a_(av), b_(bv) {}
-    explicit uniform_int_distribution(const param_type& p) : a_(p.a()), b_(p.b()) {}
-    // CB-139: template-member operator() of a class template that
-    // calls `URBG::operator()` on a template-typed arg fails to
-    // lower in cpplet. Until that closes, operator() stays as
-    // `throw 0`. Distribution state remains observable via `a()` /
-    // `b()` / `param()`.
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    result_type min() const { return a_; }
-    result_type max() const { return b_; }
-    IntType a() const { return a_; }
-    IntType b() const { return b_; }
-    param_type param() const { return param_type(a_, b_); }
-    void param(const param_type& p) { a_ = p.a(); b_ = p.b(); }
+        : lo_(av), hi_(bv) {}
+    explicit uniform_int_distribution(const param_type& p) : lo_(p.a()), hi_(p.b()) {}
+    // Uniform mapping of `g()`'s output range to `[lo_, hi_]`. CB-140
+    // closed: the templated `operator()` body can now access `lo_` /
+    // `hi_` from the namespace-scoped class template.
+    template<class URBG> result_type operator()(URBG& g) {
+        return lo_ + (IntType)(g() % (IntType)(hi_ - lo_ + 1));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& p) {
+        return p.a() + (IntType)(g() % (IntType)(p.b() - p.a() + 1));
+    }
+    result_type min() const { return lo_; }
+    result_type max() const { return hi_; }
+    IntType a() const { return lo_; }
+    IntType b() const { return hi_; }
+    param_type param() const { return param_type(lo_, hi_); }
+    void param(const param_type& p) { lo_ = p.a(); hi_ = p.b(); }
     void reset() {}
     friend bool operator==(const uniform_int_distribution&, const uniform_int_distribution&) = default;
 private:
-    IntType a_, b_;
+    IntType lo_, hi_;
 public:
     template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const uniform_int_distribution&);
     template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, uniform_int_distribution&);
