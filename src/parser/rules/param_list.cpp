@@ -159,7 +159,27 @@ public:
                 // indistinguishable from a single-identifier argument
                 // (`f(x)`). Stay out of that interpretation — let the
                 // surrounding context (CallExpr) claim it.
-                break;
+                //
+                // Exception: when we've already accepted at least one
+                // prior slot that had a NAME (`Type Name`), the parent
+                // ParenGroup can't be a CallExpr's arg list — a real
+                // call-arg is a single Expr per slot, never `Expr1
+                // Expr2`. An unnamed NameRef-type tail like
+                // `(int a, fmt)` legitimately closes the second param.
+                // Without this exception, multi-arg overloads with an
+                // unnamed class/enum-typed trailing param silently
+                // lose that param — `from_chars(..., double&,
+                // chars_format)` collapsed to `from_chars(..., double&)`.
+                // Restricted to "prior slot had a name" so call-shape
+                // intrinsics like `__builtin_bit_cast(int, x)` stay
+                // claimed by CallExpr. CB-134.
+                bool any_prior_named = false;
+                for (const ParamSlot& ps : slots) {
+                    if (ps.name != kNoName) { any_prior_named = true; break; }
+                }
+                if (!any_prior_named) break;
+                // Fall through with no name slot — the trailing
+                // unnamed type becomes a slot with `name == kNoName`.
             }
             if (slot.init == kNoInit
                 && j < p.children.size()

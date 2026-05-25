@@ -300,11 +300,49 @@ constexpr from_chars_result from_chars(const char* first, const char* last, unsi
     return __charconv_detail::_unsigned_from_chars<unsigned long long>(first, last, value, base);
 }
 
-// cpplet picker can't dispatch `from_chars(..., FloatT&, chars_format)`
-// (the 4-arg shape with enum-class trailing arg) — filed as CB-134.
-// We expose only the 3-arg form here; the `chars_format` argument is
-// always treated as `general`. Spec compatibility: users wanting to
-// pass an explicit format should call the 3-arg form (same result).
+// Float `from_chars` shapes — both 3-arg and 4-arg (with
+// `chars_format` trailing arg). The format arg is ignored; cpplet's
+// strtod-based parse always behaves like `chars_format::general`.
+// Spec deviation: format-specific rejection (e.g. refusing hex
+// literals when fmt=fixed) isn't enforced here. CB-134.
+inline from_chars_result from_chars(const char* first, const char* last, double& value, chars_format) {
+    from_chars_result r;
+    ptrdiff_t span = last - first;
+    if (span <= 0) {
+        r.ptr = first;
+        r.ec = errc::invalid_argument;
+        return r;
+    }
+    size_t n = static_cast<size_t>(span);
+    if (n >= 64) n = 63;
+    char buf[64];
+    for (size_t i = 0; i < n; ++i) buf[i] = first[i];
+    buf[n] = '\0';
+    char* end = nullptr;
+    double d = strtod(buf, &end);
+    if (end == buf) {
+        r.ptr = first;
+        r.ec = errc::invalid_argument;
+        return r;
+    }
+    value = d;
+    ptrdiff_t consumed = end - buf;
+    r.ptr = first + consumed;
+    r.ec = static_cast<errc>(0);
+    return r;
+}
+inline from_chars_result from_chars(const char* first, const char* last, float& value, chars_format fmt) {
+    double tmp = 0;
+    from_chars_result r = from_chars(first, last, tmp, fmt);
+    if (r.ec == static_cast<errc>(0)) value = static_cast<float>(tmp);
+    return r;
+}
+inline from_chars_result from_chars(const char* first, const char* last, long double& value, chars_format fmt) {
+    double tmp = 0;
+    from_chars_result r = from_chars(first, last, tmp, fmt);
+    if (r.ec == static_cast<errc>(0)) value = static_cast<long double>(tmp);
+    return r;
+}
 inline from_chars_result from_chars(const char* first, const char* last, double& value) {
     from_chars_result r;
     ptrdiff_t span = last - first;

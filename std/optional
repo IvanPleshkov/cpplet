@@ -197,7 +197,7 @@ constexpr bool operator==(const optional<T>& opt, nullopt_t) noexcept {
     return !opt.has_value();
 }
 template<class T>
-constexpr auto operator<=>(const optional<T>& opt, nullopt_t) noexcept {
+constexpr strong_ordering operator<=>(const optional<T>& opt, nullopt_t) noexcept {
     return opt.has_value() ? strong_ordering::greater : strong_ordering::equal;
 }
 template<class T, class U>
