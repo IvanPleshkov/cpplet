@@ -1,0 +1,67 @@
+// CB-29 — `std::common_type_t<M, N>(m)` functional cast through a
+// template body. The alias `std::common_type_t<class... T>` expands
+// to `typename common_type<T...>::type`; the `common_type<T, U>`
+// partial spec defines `type` as
+// `decay_t<decltype(true ? declval<T>() : declval<U>())>`.
+//
+// Pre-fix shape: the pre-instantiate `fold_variable_templates` pass
+// can inline `common_type_t<int, int>` (non-dependent args) into its
+// `decltype(...)` body BEFORE instantiation, but bails when the args
+// are template-dependent (`<M, N>` inside `mk<M, N>`). After
+// substitution with M=N=int the instance body still carries the
+// un-expanded `TemplateId(QualifiedName(std, common_type_t),
+// TemplateArgList(int, int))`. The `R(m)` functional cast then
+// asks `ir/lower_type` for R's type; without the in-IR alias chase
+// the lookup returns null and the tree-interp emits
+// `placeholder "call target unresolved"`.
+//
+// Fix (src/ir/lower_type.cpp):
+//   1. `case TemplateId`: don't bail when `canonicalize_template_id`
+//      fails (a `decltype(...)` arg produced by a deeper
+//      substitution isn't spell-able). Let alias-template inline
+//      expansion run instead so chains like
+//      `decay_t<decltype(...)>` collapse.
+//   2. Alias-template inline expansion now supports a trailing
+//      pack parameter (`template<class... T>`): the pack slot is
+//      filled via `SubstitutionPackMap`, letting
+//      `common_type_t<T...>`'s body expand `T...` into the actual
+//      argument list before the recursive lower_type.
+//   3. `case DecltypeExpr`: recognise
+//      `decltype(true ? declval<X>() : declval<Y>())` when both
+//      sides lower to the same type — that collapse is the
+//      terminator of the common_type chain. Without it the
+//      `decay_t<decltype(...)>` chase stalls at the inner decltype.
+//
+// Together these three landings let the chain
+//   `common_type_t<int, int>` →
+//   `typename common_type<int, int>::type` →
+//   (spec body) `decay_t<decltype(true ? declval<int>() : declval<int>())>` →
+//   `typename decay<decltype(...)>::type` →
+//   (primary body) `decltype(...)` →
+//   `int`
+// resolve inside ir/lower_type without needing the pre-instantiate
+// fold to run again on instance bodies.
+//
+// Unblocks `std::gcd` / `std::lcm` style narrowing through
+// `common_type_t<M, N>(arg)` and any user code that relies on the
+// `common_type_t<T...>(value)` shape inside a template body.
+
+#include <type_traits>
+
+template<class M, class N>
+constexpr int mk(M m, N n) {
+    using R = std::common_type_t<M, N>;
+    R a = R(m);
+    R b = R(n);
+    return static_cast<int>(a + b);
+}
+
+int main() {
+    int s = mk(7, 5);
+    if (s != 12) return 1;
+    int t = mk(100, 50);
+    if (t != 150) return 2;
+    // Same-type pack — exercise the pure single-type fold.
+    if (mk(3, 4) != 7) return 3;
+    return 0;
+}

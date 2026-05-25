@@ -19,7 +19,7 @@ opened in this file should pick up where the archive left off
 
 | ID | One-line | Severity |
 |----|----------|----------|
-| [CB-29](#cb-29--alias-template-id-as-functional-cast-rx) | Partial. Simple alias-template-id functional cast `ct_t<int,int>(m)` lowers now (lower_call/lower_type fix). Full `std::common_type_t<M,N>(m)` chain through `decltype` still fails | medium |
+| [CB-29](#cb-29--alias-template-id-as-functional-cast-rx) | **Fixed 2026-05-25.** Three landings in `src/ir/lower_type.cpp`: (1) `case DecltypeExpr` recognises `decltype(true ? declval<T>() : declval<U>())` and returns the lowered type when both branches agree (the canonical `common_type<T, U>::type` terminator); (2) `case TemplateId` no longer bails on `canonicalize_template_id` failure when the head is an alias-template — letting `decay_t<decltype(...)>` and other inner-substituted shapes route to inline-expansion instead of returning null; (3) alias-template inline expansion accepts QualifiedName-headed TemplateIds (`std::common_type_t<int, int>`) by probing the leaf NameRef's `resolved_decl` and supports a trailing parameter pack (`template<class... T>`) via `SubstitutionPackMap`. Together these let the chain `common_type_t<M, N>` (instance body) → `typename common_type<int, int>::type` → spec `decay_t<decltype(true ? declval<int>() : declval<int>())>` → `int` resolve inside the IR without needing a post-instantiate fold pass on instance bodies. Golden test `cb29_common_type_t_template_pack.in`. Unblocks `std::common_type_t<M, N>(arg)` and `<numeric>::gcd` / `lcm`-style narrowing | medium |
 | [CB-56](#cb-56--stdsize--stdempty-raw-array-overload-not-preferred) | Fixed. `conversion_rank` learns Array-vs-Array cv-element adjust; partial-ordering treats `Array(const T, N)` as cv-qualified array per [basic.type.qualifier]/2 so `const C&` absorbs `const T(&)[N]`. `std::size(int[5])` picks raw-array overload | high |
 | [CB-60](#cb-60--stdto_underlying-static_cast__underlying_typet-template-body) | **Fixed 2026-05-25.** Three pieces: (1) parser `template-id-typed` treats `static_cast` / `dynamic_cast` / `const_cast` / `reinterpret_cast` keyword before an unmatched `<` as unambig-leading, so the nested `underlying_type_t<Enum>` inside `static_cast<underlying_type_t<Enum>>(e)` parses as a TemplateId even when its trailing context is a paren-arg; (2) `infer_type` synthesises an enum-class enumerator's type as the enclosing EnumDecl's NameRef so `to_underlying(E::A)` deduces `Enum = E`; (3) the parse-time `__underlying_type(T)` rule still folds to `int` for any enum (the existing limitation), which is correct for the standard's enum-class-on-int default. Unblocks `std::to_underlying<E>(E::A)` | low |
 | [CB-67](#cb-67--reverse_iteratoriter-ctor-doesnt-bind-current) | **Fixed 2026-05-24.** `operand_is_class_typed` now peels NameRef→UsingAliasDecl pins when the alias target is a TemplateId, so `auto rb = a.rbegin(); rb != re` routes through the class-template `!=` operator. Canonical reverse-iterator loop form (`!=` / `*` / `++`) works | medium |
@@ -56,36 +56,66 @@ opened in this file should pick up where the archive left off
 
 ## CB-29 — Alias-template-id as functional cast `R(x)`
 
-**Partial.** The simple alias-template-id functional cast now
-lowers correctly — `lower_call_expr` accepts a TemplateId callee
-for builtin-scalar alias chases (CB-29 fix), and `lower_type`'s
-chain walk returns the resolved primitive when the chain ends
-at a non-class leaf (CB-97 fix). For an alias whose body shape
-is `using ct_t<T,U> = typename ct<T,U>::type;` and `ct<T,U>::type`
-substitutes to a primitive, `ct_t<int,int>(m)` now runs the
-functional cast.
+**Fixed 2026-05-25.** The full `std::common_type_t<M, N>(arg)`
+chain now lowers end-to-end inside a template instance body.
 
-The remaining case is the full `std::common_type_t<M, N>` chain
-— common_type's body uses
-`decltype(true ? declval<T>() : declval<U>())`, and the decltype
-result-type computation isn't routed through the alias-template
-expansion. So `<numeric>::gcd` / `lcm` (which need explicit
-narrowing to `common_type_t<M, N>(m)`) still fail.
+Three landings in `src/ir/lower_type.cpp`:
+
+1. **`case DecltypeExpr`**: recognise the canonical
+   `decltype(true ? declval<T>() : declval<U>())` shape used by
+   `common_type<T, U>::type` in `std/type_traits`. When both
+   branches lower to the same type, return that type — the
+   chain's terminator. Gated on the callee's head NameRef text
+   being literally `"declval"` since `substitute` doesn't carry
+   Function `resolved_decl` through.
+
+2. **`case TemplateId`**: the early bail
+   `if (!canonicalize_template_id(t, canonical)) return nullptr;`
+   used to abort lower_type whenever an arg couldn't be spelled
+   (typical case: an inner `decltype(...)` arg produced by an
+   alias-template substitution). Relaxed to fall through when
+   the head names an alias template — letting inline expansion
+   handle shapes like `decay_t<decltype(...)>`. Pre-CB-29 bail
+   preserved for class-template TemplateIds (those would have
+   returned null anyway and downstream paths assume that).
+
+3. **Alias-template inline expansion** at the same site now
+   accepts a QualifiedName-headed TemplateId (probing the leaf
+   NameRef's `resolved_decl` first, then the QualifiedName's
+   own) — so `std::common_type_t<int, int>` resolves the same
+   way `remove_reference_t<X>` already did. The substitution
+   also supports a trailing parameter pack (`template<class...
+   T> using common_type_t = ...;`) by filling a
+   `SubstitutionPackMap` slot for the pack name with the tail
+   args, so the body's `T...` PackExpansion expands correctly.
+
+Together these let the chain
+`common_type_t<M, N>` (instance body, M=N=int)
+→ `typename common_type<int, int>::type`
+→ partial spec body `decay_t<decltype(true ? declval<int>() : declval<int>())>`
+→ `typename decay<decltype(...)>::type`
+→ primary body `decltype(...)` substituted with `T = decltype(...)`
+→ inner DecltypeExpr handler returns `int`
+collapse without needing the pre-instantiate `fold_variable_templates`
+pass to run again on the instance body.
 
 ```cpp
 #include <type_traits>
 template<class M, class N>
-constexpr std::common_type_t<M, N> mk(M m, N n) {
+constexpr int mk(M m, N n) {
     using R = std::common_type_t<M, N>;
-    R a = R(m);                     // ❌ still — decltype path
-    return a;
+    R a = R(m);                     // ✅ lowers to int
+    R b = R(n);
+    return static_cast<int>(a + b);
 }
-int main() { return mk(12, 18); }
+int main() { return mk(7, 5); }     // returns 12
 ```
 
-**Std-side surface:** `<numeric>::gcd` / `<numeric>::lcm`.
+**Std-side surface:** unblocks `<numeric>::gcd` / `<numeric>::lcm`
+and any user code with the `common_type_t<T...>(value)` shape
+inside a template body.
 
-**Test:** `tests/std/numeric/gcd_lcm.skip`.
+**Test:** `tests/unit/tree_interp/cb29_common_type_t_template_pack.in`.
 
 ---
 

@@ -281,6 +281,62 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                      || t.children[0]->kind == NodeKind::SizeofType)) {
                 return a.int_t(64, /*is_signed=*/false);
             }
+            // `decltype(true ? declval<T>() : declval<U>())` —
+            // the canonical `common_type<T, U>::type` trait shape.
+            // When both branches are `declval<X>()` calls and
+            // their template args lower to the same type, return
+            // that type. Without this the alias chain stalls at
+            // `decay_t<decltype(...)>` and any `R(args)` functional
+            // cast (where `R = std::common_type_t<M, N>`) reports
+            // "call target unresolved". Unblocks `<numeric>::gcd`
+            // / `lcm` style narrowing through `common_type_t`.
+            // CB-29.
+            if (!t.children.empty()
+                && t.children[0]
+                && t.children[0]->kind == NodeKind::TernaryExpr
+                && t.children[0]->children.size() == 3
+                && t.children[0]->children[1]
+                && t.children[0]->children[2]) {
+                auto declval_template_arg =
+                    [](const Node& e) -> const Node* {
+                    if (e.kind != NodeKind::CallExpr
+                        || e.children.empty()
+                        || !e.children[0]) return nullptr;
+                    const Node& callee = *e.children[0];
+                    if (callee.kind != NodeKind::TemplateId
+                        || callee.children.size() < 2
+                        || !callee.children[0]) return nullptr;
+                    // Gate by the head NameRef's text — substitute
+                    // doesn't propagate Function `resolved_decl`
+                    // through, so the substituted body's TemplateId
+                    // carries only the name. Text "declval" is a
+                    // safe gate: user code with a custom `declval`
+                    // would need to shadow the standard one, which
+                    // is unusual enough that this heuristic stays
+                    // sound for the common_type idiom.
+                    const Node& head = *callee.children[0];
+                    if (head.kind != NodeKind::NameRef) return nullptr;
+                    if (head.text != "declval") return nullptr;
+                    const Node& args = *callee.children[1];
+                    if (args.kind != NodeKind::TemplateArgList
+                        || args.children.empty()
+                        || !args.children[0]) return nullptr;
+                    return args.children[0].get();
+                };
+                const Node* lhs_arg =
+                    declval_template_arg(*t.children[0]->children[1]);
+                const Node* rhs_arg =
+                    declval_template_arg(*t.children[0]->children[2]);
+                if (lhs_arg && rhs_arg) {
+                    TypePtr lt = lower_type(*lhs_arg);
+                    TypePtr rt = lower_type(*rhs_arg);
+                    // Same-type branches: `decltype(true ? T : T)`
+                    // collapses to T (an outer `decay_t` will
+                    // strip any reference qualifier — for our
+                    // common_type usage that's the canonical path).
+                    if (lt && rt && lt == rt) return lt;
+                }
+            }
             return nullptr;
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
@@ -1071,11 +1127,43 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // looks like `TemplateId(NameRef Buf, TemplateArgList(IntegerLit 7))`.
             // Build the canonical spelling `Buf<7>` and match it to
             // the instance ir::Class collected from the registry.
+            // When the canonical can't be spelled (e.g. a
+            // `decltype(...)` arg produced by an inner
+            // alias-template substitution), don't bail outright when
+            // the head names an alias template — the inline-
+            // expansion path below can still resolve the type by
+            // substituting the alias body. Preserve the pre-CB-29
+            // early-bail when the head is NOT an alias template, so
+            // class-template TemplateIds whose canonical can't be
+            // spelled return null as they did before. CB-29.
+            auto is_alias_template_head = [&]() {
+                if (t.children.size() < 2 || !t.children[0]) return false;
+                const Node& head = *t.children[0];
+                const Declaration* probe = nullptr;
+                if (head.kind == NodeKind::NameRef) {
+                    probe = head.resolved_decl;
+                } else if (head.kind == NodeKind::QualifiedName
+                           && !head.children.empty()
+                           && head.children.back()
+                           && head.children.back()->kind
+                                   == NodeKind::NameRef) {
+                    probe = head.children.back()->resolved_decl;
+                    if (!probe) probe = head.resolved_decl;
+                }
+                return probe && probe->ast_node
+                    && probe->ast_node->kind == NodeKind::UsingAliasDecl
+                    && probe->template_decl_node;
+            };
             std::string canonical;
-            if (!canonicalize_template_id(t, canonical)) return nullptr;
-            for (const auto& cls : module_->classes) {
-                if (cls && cls->name == canonical) {
-                    return a.struct_of(cls.get());
+            const bool spell_ok = canonicalize_template_id(t, canonical);
+            if (!spell_ok && !is_alias_template_head()) {
+                return nullptr;
+            }
+            if (spell_ok) {
+                for (const auto& cls : module_->classes) {
+                    if (cls && cls->name == canonical) {
+                        return a.struct_of(cls.get());
+                    }
                 }
             }
             // Default-arg fallback: `equal_to<>` style — the
@@ -1195,25 +1283,41 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     }
                 }
             }
-            // Alias-template inline expansion (NameRef-headed
-            // form): `remove_reference_t<int&>` — the head NameRef
-            // points to a `UsingAliasDecl` with a template
-            // decl. Substitute the alias body with the
-            // TemplateId's args bound to the alias template's
-            // params and recursively lower the result. Required
-            // for `std::move`'s return type
-            // (`remove_reference_t<T>&&`) and any other unqualified
-            // alias-template use site.
-            if (t.children.size() >= 2
-                && t.children[0]
-                && t.children[0]->kind == NodeKind::NameRef
-                && t.children[0]->resolved_decl
-                && t.children[0]->resolved_decl->ast_node
-                && t.children[0]->resolved_decl->ast_node->kind
-                        == NodeKind::UsingAliasDecl
-                && t.children[0]->resolved_decl->template_decl_node) {
-                const Declaration* leaf_decl =
-                    t.children[0]->resolved_decl;
+            // Alias-template inline expansion (NameRef- or
+            // QualifiedName-headed): `remove_reference_t<int&>` or
+            // `std::common_type_t<int, int>` — the head's resolved
+            // declaration is a `UsingAliasDecl` with a template
+            // decl. Substitute the alias body with the TemplateId's
+            // args bound to the alias template's params and
+            // recursively lower the result. Required for
+            // `std::move`'s return type (`remove_reference_t<T>&&`)
+            // and any other alias-template use site. The trailing
+            // parameter pack form (`template<class... T> using
+            // common_type_t = ...;`) routes the tail args through
+            // `SubstitutionPackMap` so the body's `T...` expansions
+            // see the correct pack contents. CB-29.
+            const Declaration* leaf_alias_decl = nullptr;
+            if (t.children.size() >= 2 && t.children[0]) {
+                const Node& head = *t.children[0];
+                const Declaration* probe = nullptr;
+                if (head.kind == NodeKind::NameRef) {
+                    probe = head.resolved_decl;
+                } else if (head.kind == NodeKind::QualifiedName
+                           && !head.children.empty()
+                           && head.children.back()
+                           && head.children.back()->kind
+                                   == NodeKind::NameRef) {
+                    probe = head.children.back()->resolved_decl;
+                    if (!probe) probe = head.resolved_decl;
+                }
+                if (probe && probe->ast_node
+                    && probe->ast_node->kind == NodeKind::UsingAliasDecl
+                    && probe->template_decl_node) {
+                    leaf_alias_decl = probe;
+                }
+            }
+            if (leaf_alias_decl) {
+                const Declaration* leaf_decl = leaf_alias_decl;
                 const Node* tdecl_p =
                     leaf_decl->template_decl_node;
                 if (tdecl_p->kind == NodeKind::TemplateDecl
@@ -1223,12 +1327,28 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     if (ad.children.size() >= 2
                         && ad.children[1]) {
                         SubstitutionMap mapping;
+                        SubstitutionPackMap pack_mapping;
                         const Node& aparams = *tdecl.children[0];
                         const Node& aargs = *t.children[1];
                         if (aparams.kind == NodeKind::TemplateParamList
                             && aargs.kind == NodeKind::TemplateArgList) {
+                            // Detect a trailing pack parameter
+                            // (`template<class... T>`). The pack
+                            // absorbs all args from its position to
+                            // the end of the arg list — required
+                            // for `common_type_t<T...>` whose body
+                            // expands `T...` via PackExpansion in
+                            // `typename common_type<T...>::type`.
+                            std::size_t fixed = aparams.children.size();
+                            const Node* pack_param = nullptr;
+                            if (fixed > 0
+                                && aparams.children.back()
+                                && aparams.children.back()->is_pack) {
+                                pack_param = aparams.children.back().get();
+                                --fixed;
+                            }
                             for (std::size_t k = 0;
-                                 k < aparams.children.size()
+                                 k < fixed
                                     && k < aargs.children.size(); ++k) {
                                 const Node& p = *aparams.children[k];
                                 const Node* nm_node = nullptr;
@@ -1245,9 +1365,28 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 mapping[nm_node->text] =
                                     aargs.children[k].get();
                             }
+                            if (pack_param) {
+                                const Node* pack_name = nullptr;
+                                if (pack_param->kind == NodeKind::TemplateTypeParam
+                                    && !pack_param->children.empty()) {
+                                    pack_name = pack_param->children[0].get();
+                                } else if (pack_param->kind == NodeKind::TemplateNonTypeParam
+                                           && pack_param->children.size() >= 2) {
+                                    pack_name = pack_param->children[1].get();
+                                }
+                                if (pack_name && pack_name->kind == NodeKind::NameRef) {
+                                    auto& slot = pack_mapping[pack_name->text];
+                                    for (std::size_t k = fixed;
+                                         k < aargs.children.size(); ++k) {
+                                        if (aargs.children[k]) {
+                                            slot.push_back(aargs.children[k].get());
+                                        }
+                                    }
+                                }
+                            }
                         }
                         SubstitutionResult sr = substitute(
-                            *ad.children[1], mapping);
+                            *ad.children[1], mapping, pack_mapping);
                         if (sr.ok && sr.tree) {
                             if (TypePtr peeled = lower_type(*sr.tree)) {
                                 return peeled;
