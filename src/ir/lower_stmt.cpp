@@ -56,6 +56,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // the constexpr-local init map. Lifetime / dtor
             // behaviour is unchanged.
             const Node* w = nullptr;
+            bool has_static_kw = false;
             if (!n.children.empty()) {
                 for (std::size_t k = n.children.size(); k > 0; --k) {
                     if (n.children[k - 1]
@@ -64,9 +65,27 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                         break;
                     }
                 }
+                for (const auto& c : n.children) {
+                    if (c && c->kind == NodeKind::TokenKw
+                        && c->keyword_id == KeywordId::Static) {
+                        has_static_kw = true;
+                        break;
+                    }
+                }
             }
             if (w) {
                 out = lower_stmt(*w);
+                // `static T x;` inside a function body — promote
+                // the resulting Variable to persistent storage.
+                // The interpreter routes its slot through a per-
+                // Variable map instead of the call-frame env so
+                // the address stays stable across calls and the
+                // initializer runs exactly once. Required for the
+                // per-template-instance tag idiom (CB-145).
+                if (has_static_kw && out && out->kind == IrKind::VarDecl
+                    && out->var_ref) {
+                    out->var_ref->is_static = true;
+                }
             } else {
                 out = make_node(IrKind::Block, n);
             }

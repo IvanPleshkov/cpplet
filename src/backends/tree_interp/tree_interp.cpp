@@ -418,6 +418,12 @@ private:
     // initialised on first use via `init_global` (caller pays the
     // initializer evaluation cost once per program run).
     std::unordered_map<const ir::GlobalVar*, std::unique_ptr<Value>> globals_;
+    // `static T x;` inside a function body — storage persists across
+    // calls (not tied to the per-call env). `unique_ptr<Value>` keeps
+    // the cell pointer stable across map rehashes so `&x` returns the
+    // same address each time. The init expression is evaluated exactly
+    // once on the first reach of the VarDecl IR node.
+    std::unordered_map<const ir::Variable*, std::unique_ptr<Value>> static_locals_;
     // Element count for array allocations, keyed by the block's
     // base pointer. Absent for scalar `new`. `delete[]` consults
     // this; using `delete` on an array key (or `delete[]` on a
@@ -960,6 +966,28 @@ Interpreter::Place Interpreter::place_of(const IrNode& n) {
     switch (n.kind) {
         case IrKind::VarRef: {
             if (!n.var_ref) fail(n, "VarRef with null var_ref");
+            // Static locals (`static T x;` inside a function body)
+            // live in a frame-independent map keyed by Variable*
+            // so `&x` stays stable across calls. Route the lvalue
+            // place through that map.
+            if (n.var_ref->is_static) {
+                auto sit = static_locals_.find(n.var_ref);
+                if (sit == static_locals_.end()) {
+                    fail(n, "access to uninitialised static local '"
+                              + std::string(n.var_ref->name) + "'");
+                }
+                Value* slot = sit->second.get();
+                if (n.var_ref->type
+                    && n.var_ref->type->kind == TypeKind::Reference) {
+                    auto* target = std::get_if<Value*>(&slot->payload);
+                    if (!target || !*target) {
+                        fail(n, "use of uninitialised reference '"
+                                  + std::string(n.var_ref->name) + "'");
+                    }
+                    return Place{*target};
+                }
+                return Place{slot};
+            }
             auto& env = cur().env;
             auto it = env.find(n.var_ref);
             if (it == env.end()) {
@@ -2228,6 +2256,22 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
         }
         case IrKind::VarDecl: {
             if (!n.var_ref) fail(n, "VarDecl with null var_ref");
+            // Static local — init runs exactly once per program.
+            // If the slot already exists in `static_locals_`, this
+            // is a re-entry on a subsequent call; skip the init.
+            if (n.var_ref->is_static) {
+                if (static_locals_.find(n.var_ref) != static_locals_.end()) {
+                    return {};
+                }
+                const bool no_init = n.children.empty() || !n.children[0];
+                Value v = !no_init
+                    ? rvalue(*n.children[0])
+                    : default_value(n.var_ref->type, this);
+                if (n.var_ref->type) v.type = n.var_ref->type;
+                static_locals_.emplace(
+                    n.var_ref, std::make_unique<Value>(std::move(v)));
+                return {};
+            }
             const bool no_init = n.children.empty() || !n.children[0];
             Value v = !no_init
                 ? rvalue(*n.children[0])

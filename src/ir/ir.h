@@ -387,6 +387,14 @@ struct Variable {
     // set and no initializer is present, so subsequent reads trip
     // the "access to uninitialised variable" runtime diagnostic.
     bool is_indeterminate = false;
+    // `static T x;` inside a function body — storage persists across
+    // calls (one cell per Variable, never per call-frame) and the
+    // initializer runs exactly once on first reach. Routed to a
+    // backend-side persistent map keyed by Variable*, independent of
+    // the call-frame env. Required for the canonical per-T tag
+    // idiom (`template<class T> const void* tag(){ static char x;
+    // return &x; }`) to yield a stable address.
+    bool is_static = false;
 };
 
 // Data member of a Class. Order in `Class::fields` is the field
