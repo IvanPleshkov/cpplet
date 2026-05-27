@@ -1257,6 +1257,25 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 if (args_ok) {
                     picked = pick_constructor(tcls, arg_types);
                 }
+                // CB-168 — when no concrete ctor matches, fall
+                // through to the member-template-ctor fallback
+                // (mirrors what `build_class_ctor_call_block` does
+                // for the var-decl path). Required for shapes
+                // like `return expected(unexpected<E>{...});` from
+                // inside a templated member fn, where the matching
+                // ctor is `template<class G> expected(const
+                // unexpected<G>&)` and is only materialised on
+                // demand. Without this, the call fell through to
+                // the implicit-`this` branch below and silently
+                // ctor'd the caller's `*this` (producing a void
+                // return value, then a "FieldAccess parent is not
+                // a struct value" at the caller's next member
+                // access).
+                if (!picked && args_ok && tcls->ast_back
+                    && n.children[1]->kind == NodeKind::ArgList) {
+                    picked = try_instantiate_ctor_template(
+                        tcls, *n.children[1], n);
+                }
                 if (picked) {
                     auto var = std::make_unique<Variable>();
                     std::string nm = "__tmp_";

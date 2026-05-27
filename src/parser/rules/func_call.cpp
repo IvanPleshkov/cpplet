@@ -138,6 +138,27 @@ public:
                 --k;
             }
         }
+        // CB-169 — partial-spec head `class C<R(A)>` has its
+        // template arg `R(A)` parsed as a value call `R(A)`
+        // because the surrounding `<` / `>` are bare punctuators.
+        // Defer only when the SHAPE is unambiguously a partial-
+        // spec head: the slot two-back is a NameRef preceded by
+        // `class` / `struct` (the class-decl-head silhouette).
+        // Restricted to that exact shape so legitimate trait
+        // intrinsic calls inside other template-arg contexts
+        // (`bool_constant<__is_trivially_constructible(T, const
+        // T&)>`) keep folding as CallExpr.
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Less)
+            && i >= 3) {
+            const Node* head = peek(p, i, -2);
+            const Node* class_kw = peek(p, i, -3);
+            if (head && head->kind == NodeKind::NameRef
+                && class_kw && class_kw->kind == NodeKind::TokenKw
+                && (class_kw->keyword_id == KeywordId::Class
+                     || class_kw->keyword_id == KeywordId::Struct)) {
+                return {};
+            }
+        }
         // A `~` immediately to our left means we're inside a dtor
         // shape (`~Name(...)` in-class, or `Class::~Name(...)` out-
         // of-line). Defer ONLY in contexts where a dtor declaration is

@@ -1577,8 +1577,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             if (t.children.size() >= 2 && t.children[0]) {
                 const Node& head = *t.children[0];
                 const Declaration* probe = nullptr;
+                std::string_view head_text;
                 if (head.kind == NodeKind::NameRef) {
                     probe = head.resolved_decl;
+                    head_text = head.text;
                 } else if (head.kind == NodeKind::QualifiedName
                            && !head.children.empty()
                            && head.children.back()
@@ -1586,6 +1588,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                    == NodeKind::NameRef) {
                     probe = head.children.back()->resolved_decl;
                     if (!probe) probe = head.resolved_decl;
+                    head_text = head.children.back()->text;
                 }
                 if (probe && probe->ast_node
                     && probe->ast_node->kind == NodeKind::ClassDecl) {
@@ -1593,6 +1596,21 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         probe->name;
                     for (const auto& cls : module_->classes) {
                         if (cls && cls->name == primary_name) {
+                            return a.struct_of(cls.get());
+                        }
+                    }
+                }
+                // CB-170 — resolver-pin missing on the TemplateId
+                // head (typically in an instantiated ctor body
+                // where the substitute pass copies the AST but
+                // doesn't pin decls). Fall back to a by-name search
+                // in `module_->classes` for any class whose name
+                // matches the head text. Picks up the primary IR
+                // Class (whose name is the bare template-head
+                // identifier) when one exists.
+                if (!head_text.empty()) {
+                    for (const auto& cls : module_->classes) {
+                        if (cls && cls->name == head_text) {
                             return a.struct_of(cls.get());
                         }
                     }
