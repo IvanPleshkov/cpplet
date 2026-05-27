@@ -592,6 +592,49 @@ NodePtr walk(const Node& subtree,
                 auto pit = pack_mapping.find(pack_name);
                 if (pit != pack_mapping.end()) {
                     const auto& elements = pit->second;
+                    // CB-153 — empty-pack unary fold. Per
+                    // [expr.prim.fold]/3, only `&&` / `||` / `,`
+                    // admit empty unary folds with respective
+                    // identities `true` / `false` / `void()`.
+                    // Without this branch the fold falls through
+                    // unexpanded and downstream trips on the raw
+                    // `FoldExpr` node. Binary empty folds are
+                    // already handled by the existing code (acc
+                    // starts as `init_side`'s copy).
+                    if (elements.empty() && !init_side) {
+                        const PunctuatorId op = out->punct_id;
+                        if (op == PunctuatorId::LogicalAnd) {
+                            auto lit = std::make_unique<Node>();
+                            lit->kind = NodeKind::BoolLit;
+                            lit->keyword_id = KeywordId::True;
+                            lit->start_loc = out->start_loc;
+                            lit->end_loc = out->end_loc;
+                            return lit;
+                        }
+                        if (op == PunctuatorId::LogicalOr) {
+                            auto lit = std::make_unique<Node>();
+                            lit->kind = NodeKind::BoolLit;
+                            lit->keyword_id = KeywordId::False;
+                            lit->start_loc = out->start_loc;
+                            lit->end_loc = out->end_loc;
+                            return lit;
+                        }
+                        // `,` over empty pack yields `void()`. cpplet
+                        // doesn't have a clean `void` expression
+                        // representation; emit `(void)0` as the
+                        // canonical placeholder.
+                        if (op == PunctuatorId::Comma) {
+                            auto zero = std::make_unique<Node>();
+                            zero->kind = NodeKind::IntegerLit;
+                            zero->int_value = 0;
+                            zero->start_loc = out->start_loc;
+                            zero->end_loc = out->end_loc;
+                            return zero;
+                        }
+                        // Empty unary fold of any other operator is
+                        // ill-formed — fall through and let the
+                        // downstream error path surface it.
+                    }
                     std::vector<NodePtr> expanded;
                     expanded.reserve(elements.size());
                     for (const Node* elem : elements) {

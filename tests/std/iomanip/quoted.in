@@ -1,0 +1,47 @@
+// std::quoted: returns a proxy that wraps a string with delim
+// surrounds and escape-prefixed internal delim/escape chars.
+// basic_ostream isn't wired up in cpplet so we use the cpplet
+// extension `__quoted_to_string` to materialise the result for
+// verification.
+
+#include <iomanip>
+#include <string>
+
+int main() {
+    // Basic — no internal special chars.
+    auto q1 = std::quoted("hello");
+    std::string r1 = std::__quoted_to_string(q1);
+    // expect "hello" — 7 chars
+    if (r1.size() != 7) return 1;
+    if (r1[0] != '"' || r1[6] != '"') return 2;
+    if (r1[1] != 'h' || r1[5] != 'o') return 3;
+
+    // Internal delim must be escape-prefixed.
+    auto q2 = std::quoted("he\"y");
+    std::string r2 = std::__quoted_to_string(q2);
+    // expect "he\"y" — 7 chars: " h e \ " y "
+    if (r2.size() != 7) return 4;
+    if (r2[3] != '\\' || r2[4] != '"') return 5;
+
+    // Internal escape must also be escape-prefixed.
+    auto q3 = std::quoted("a\\b");
+    std::string r3 = std::__quoted_to_string(q3);
+    // expect "a\\b" — 6 chars: " a \ \ b "
+    if (r3.size() != 6) return 6;
+    if (r3[2] != '\\' || r3[3] != '\\') return 7;
+
+    // Custom delim / escape.
+    auto q4 = std::quoted("hi", '\'', '/');
+    std::string r4 = std::__quoted_to_string(q4);
+    // expect 'hi' — 4 chars
+    if (r4.size() != 4) return 8;
+    if (r4[0] != '\'' || r4[3] != '\'') return 9;
+
+    // Empty string — just the two delimiters.
+    auto q5 = std::quoted("");
+    std::string r5 = std::__quoted_to_string(q5);
+    if (r5.size() != 2) return 10;
+    if (r5[0] != '"' || r5[1] != '"') return 11;
+
+    return 0;
+}

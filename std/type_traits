@@ -466,20 +466,19 @@ template<class T> using unwrap_ref_decay_t = typename unwrap_ref_decay<T>::type;
 template<class...> using void_t = void;
 
 // https://en.cppreference.com/w/cpp/types/conjunction
-// Recursive-spec form blocked by picker; fold-expression form
-// trips cpplet on the empty-pack case. Two-tier: primary handles
-// empty (identity), variadic uses fold. Loses the spec's "short-
-// circuit type" property (derives from `bool_constant`, not from
-// the last evaluated Bn), but `::value` / `_v` agree.
+// CB-153 resolved 2026-05-27 — empty-pack unary fold now lowers to
+// the spec's identity values (`true` / `false`). Single fold-expr
+// definition without the explicit empty specialization. Note: the
+// recursive-spec form (which derives from the LAST evaluated Bn,
+// giving the spec's "short-circuit type" property) is still
+// blocked by picker; this form derives from `bool_constant` for
+// every instantiation, so `::value` / `_v` agree with the spec but
+// `::type` / inheritance details don't.
 template<class... B> struct conjunction : bool_constant<(... && B::value)> {};
 template<class... B> struct disjunction : bool_constant<(... || B::value)> {};
-template<> struct conjunction<> : true_type {};
-template<> struct disjunction<> : false_type {};
 
 // https://en.cppreference.com/w/cpp/types/negation
-// cpplet's template-arg folder doesn't accept `!bool(B::value)`;
-// use a ternary which folds cleanly.
-template<class B> struct negation : bool_constant<B::value ? false : true> {};
+template<class B> struct negation : bool_constant<!bool(B::value)> {};
 template<class... B> constexpr bool conjunction_v = conjunction<B...>::value;
 template<class... B> constexpr bool disjunction_v = disjunction<B...>::value;
 template<class B> constexpr bool negation_v = negation<B>::value;

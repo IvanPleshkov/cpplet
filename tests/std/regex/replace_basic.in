@@ -1,0 +1,52 @@
+// regex_replace: literal patterns, group substitution, special
+// escapes ($&, $1..$9, $$). Replaces every match unless the regex
+// matches the empty string in the middle (then we advance by 1).
+
+#include <regex>
+#include <string>
+
+int main() {
+    // Literal swap.
+    std::regex r1("o");
+    std::string a = std::regex_replace("hello world", r1, "0");
+    if (a.size() != 11) return 1;
+    if (a[4] != '0' || a[7] != '0') return 2;
+
+    // No match → input returned unchanged.
+    std::regex r2("xyz");
+    std::string b = std::regex_replace("hello", r2, "WAT");
+    if (b.size() != 5) return 3;
+    if (b[0] != 'h' || b[4] != 'o') return 4;
+
+    // Group substitution: swap two words via $1/$2.
+    std::regex r3("(\\w+) (\\w+)");
+    std::string c = std::regex_replace("hello world", r3, "$2 $1");
+    if (c.size() != 11) return 5;
+    if (c[0] != 'w' || c[6] != 'h') return 6;
+
+    // $& whole-match insertion.
+    std::regex r4("[aeiou]");
+    std::string d = std::regex_replace("hi", r4, "[$&]");
+    if (d.size() != 4) return 7;
+    if (d[0] != 'h' || d[1] != '[' || d[2] != 'i' || d[3] != ']') return 8;
+
+    // $$ literal dollar.
+    std::regex r5("x");
+    std::string e = std::regex_replace("ax", r5, "$$");
+    if (e.size() != 2) return 9;
+    if (e[0] != 'a' || e[1] != '$') return 10;
+
+    // Multiple matches in a row.
+    std::regex r6("a");
+    std::string f = std::regex_replace("aaa", r6, "b");
+    if (f.size() != 3) return 11;
+    if (f[0] != 'b' || f[1] != 'b' || f[2] != 'b') return 12;
+
+    // basic_string-input overloads are wired but unreachable from
+    // user code today — the chained `std::string in = "..."`
+    // assignment trips the existing basic_string op= picker fault
+    // before the call site is even resolved. Once that lifts the
+    // overloads activate without further change.
+
+    return 0;
+}

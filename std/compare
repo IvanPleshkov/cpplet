@@ -48,7 +48,15 @@ public:
     static const weak_ordering less;
     static const weak_ordering equivalent;
     static const weak_ordering greater;
-    constexpr operator partial_ordering() const noexcept { throw 0; }
+    // [cmp.weakord]/3: a weak_ordering value converts to the
+    // corresponding partial_ordering — there's no unordered case
+    // since weak_ordering has a total order. Use the named
+    // constants to avoid the private partial_ordering ctor.
+    constexpr operator partial_ordering() const noexcept {
+        if (value < 0) return partial_ordering::less;
+        if (value > 0) return partial_ordering::greater;
+        return partial_ordering::equivalent;
+    }
 
     friend constexpr bool operator==(weak_ordering, weak_ordering) noexcept = default;
     friend constexpr bool operator==(weak_ordering v, int) noexcept { return v.value == 0; }
@@ -76,8 +84,21 @@ public:
     static const strong_ordering equal;
     static const strong_ordering equivalent;
     static const strong_ordering greater;
-    constexpr operator partial_ordering() const noexcept { throw 0; }
-    constexpr operator weak_ordering() const noexcept { throw 0; }
+    // [cmp.strongord]/3: strong_ordering is the strongest category;
+    // converts trivially to weak_ordering and partial_ordering with
+    // the same comparison value (no equivalence-vs-equality split
+    // observable through the weaker categories). Use the named
+    // constants — the underlying ctors are private.
+    constexpr operator partial_ordering() const noexcept {
+        if (value < 0) return partial_ordering::less;
+        if (value > 0) return partial_ordering::greater;
+        return partial_ordering::equivalent;
+    }
+    constexpr operator weak_ordering() const noexcept {
+        if (value < 0) return weak_ordering::less;
+        if (value > 0) return weak_ordering::greater;
+        return weak_ordering::equivalent;
+    }
 
     friend constexpr bool operator==(strong_ordering, strong_ordering) noexcept = default;
     friend constexpr bool operator==(strong_ordering v, int) noexcept { return v.value == 0; }

@@ -76,6 +76,26 @@ public:
         // introducer to our left.
         const NodeKind pk = p.kind;
         bool ok_context = false;
+        // Unary prefix operators are unambiguous expression introducers
+        // (`!T(x)`, `-T(x)`, `~T(x)`, `+T(x)`): the result of the cast
+        // is what gets fed to the unary op, so `T(x)` here MUST be a
+        // functional cast / value-init, never a function-type signature.
+        // Crucial in template-arg context (`bc<!bool(B::value)>`) where
+        // the otherwise-ambiguous `T(QualifiedName)` shape would get
+        // grabbed by `func-type-template-arg` as `FunctionType(T, ...)`.
+        auto is_unary_prefix_punct = [](const Node* n) {
+            if (!n) return false;
+            if (n->kind != NodeKind::TokenPunct) return false;
+            switch (n->punct_id) {
+                case PunctuatorId::LogicalNot:
+                case PunctuatorId::Tilde:
+                case PunctuatorId::Minus:
+                case PunctuatorId::Plus:
+                    return true;
+                default:
+                    return false;
+            }
+        };
         if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup
             || pk == NodeKind::ArgList
@@ -86,6 +106,8 @@ public:
             } else {
                 const Node* prev = peek(p, i, -1);
                 if (prev && is_punct(prev, PunctuatorId::Comma)) {
+                    ok_context = true;
+                } else if (is_unary_prefix_punct(prev)) {
                     ok_context = true;
                 }
             }

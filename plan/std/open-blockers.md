@@ -29,11 +29,11 @@ New IDs start at **CB-141**.
 | ~~[CB-147]~~ | ~~Mixed `*` `/` `+` `-` precedence evaluates incorrectly.~~ **Resolved 2026-05-27** in [`binary_op.cpp`](../../src/parser/rules/binary_op.cpp). The dispatcher used to visit every Expr position in one pass, letting a same-precedence op further right fold first and producing a right-leaning tree. The rule now defers when the previous sibling is an unambiguous binop (`+`/`-`/`*`/`/`/`%`/`&`/`|`/`^`/`&&`/`||`/`==`/`!=`) of same-or-higher precedence — the left-fold commits first. `x*2 + x/4 - x/10 + 5` evaluates correctly to 220. Std side: 3 additional tests passed after the fix. | — |
 | ~~[CB-148]~~ | ~~Virtual `const` method override not dispatched.~~ **Resolved 2026-05-27** in binary refresh — both pure-virtual and non-pure const overrides now dispatch correctly through `Base*`. Tested with templated `Impl<T>` subclass too. | — |
 | [CB-149](#cb-149--templated-new-or-placement-new-of-templated-type-from-template-body-fails) | `new T(args...)`, `new SomeTemplate<T>(args...)` (with deduced T), and `::new (buf) SomeTemplate<T>(args...)` inside a templated function/ctor body trip "unsupported statement kind" or "call target unresolved". Same expressions with concrete T work. Blocks SBO-based `std::any` (need `::new (storage) __any_impl<T>(v)` inside templated `any(T v)` ctor), heap-based `std::function` Impl wrapper, `make_shared<T>(args...)` in some shapes | high |
-| [CB-150](#cb-150--__is_convertible_to-doesnt-handle-arithmetic-conversions) | The `__is_convertible_to(From, To)` intrinsic returns `false` for built-in arithmetic conversions (`int→double`, `double→int`, etc.). Standard requires `is_convertible_v<int, double> == true`. Blocks any concept / SFINAE check that relies on numeric convertibility | medium |
-| [CB-151](#cb-151--recursive-partial-spec-on-array-rank-isnt-selected) | `extent<T, N>` has primary `0` plus partial specs `extent<T[I], 0>=I` and `extent<T[I], N>=extent<T, N-1>`. The recursive case isn't picked: `extent_v<int[5][3], 1>` returns `0` instead of `3`. Single-dim works (`extent_v<int[5]> == 5`). Affects `rank`, `extent` for multi-dim arrays | low |
+| ~~[CB-150]~~ | ~~`__is_convertible_to` doesn't handle arithmetic conversions.~~ **Resolved 2026-05-27** in [`intrinsics.cpp`](../../src/semantics/intrinsics.cpp). The intrinsic now reports `true` for BuiltinType→BuiltinType when both sides are arithmetic kinds (bool, char family, integers, floats), in addition to the existing identity check. `is_convertible_v<int, double>` etc. now `true`. | — |
+| ~~[CB-151]~~ | ~~Recursive partial spec on array rank isn't selected.~~ **Resolved 2026-05-27** — independently fixed (likely by the CB-147 left-assoc fix making `N - 1` reach the right partial spec). `extent_v<int[5][3], 1> == 3` and `rank_v<int[5][3]> == 2` both pass against the current std/type_traits. | — |
 | [CB-152](#cb-152--decltypecall-expr-in-template-body-doesnt-lower) | `decltype(declval<F>()(declval<Args>()...))` inside a template-class body trips "call target unresolved". Blocks `invoke_result_t<F, Args...>` (the canonical implementation), and any trait that needs the call-expr type via SFINAE | high |
-| [CB-153](#cb-153--empty-pack-fold-expression-doesnt-lower) | `(B::value && ...)` and `(B::value \|\| ...)` over an empty pack — even though `&&` / `\|\|` / `,` are the three operators that *do* support empty unary folds (yielding identity `true` / `false` / `void()`) — trip "unsupported expression kind". Workaround: explicit `template<>` specialization for the empty case. Affects `conjunction<>` / `disjunction<>` body | low |
-| [CB-154](#cb-154--unary--in-template-arg-fold-doesnt-lower) | `bool_constant<!bool(B::value)>` as base — the `!` operator on a template-dependent boolean in a template-arg constant-fold trips "qualified-name unresolved". Workaround: use `B::value ? false : true`. Affects `negation`, any trait composing negation of another | low |
+| ~~[CB-153]~~ | ~~Empty-pack fold expression doesn't lower.~~ **Resolved 2026-05-27** in [`substitute.cpp`](../../src/semantics/substitute.cpp). FoldExpr substitution now emits the spec's identity values when the pack is empty: `&&` → `true`, `\|\|` → `false`, `,` → `0`. `conjunction<>` / `disjunction<>` now use the canonical single-body fold; no empty-spec workaround needed. | — |
+| ~~[CB-154]~~ | ~~Unary `!` in template-arg fold doesn't lower.~~ **Resolved 2026-05-27** in [`builtin_functional_cast.cpp`](../../src/parser/rules/builtin_functional_cast.cpp). Root cause: in TemplateArgList context the rule only accepted comma as an expression-introducer, so `bc<!bool(B::value)>` let `func-type-template-arg` grab `bool(B::value)` as `FunctionType(bool, ParamList(ParamDecl(QualifiedName)))`. Functional-cast now also accepts unary-prefix punctuators (`!`/`~`/`-`/`+`) — fires first and yields `CallExpr(bool, B::value)`. `negation` restored to the canonical `bool_constant<!bool(B::value)>`. | — |
 | [CB-155](#cb-155--per-t-constant-in-template-ctor-bakes-to-first-instantiation) | Inside a `template<class T> any(T v)` ctor, expressions like `sizeof(T)` / `sizeof(v)` / `size_v<T>` get cached to the *first* instantiation's T. Result: `any b(42); any c(3.14); c.type_size()` returns `4` (size of int from `b`'s instantiation), not `8`. Free fn templates with `sizeof(T)` work correctly. Blocks any per-T discriminator stored from a template ctor — defeats the "sizeof-as-discriminator" workaround for CB-145 in `std::any` | high |
 | [CB-156](#cb-156--member-template-not-found-when-called-from-free-fn-template) | `template<class T> T any_cast(any& a) { return *(a.__cast_ptr<T>()); }` — the call `a.__cast_ptr<T>()` from inside a free fn template trips "method not found" even though `__cast_ptr` is a member template on `any`. Calling the same member template directly from non-template code works. Blocks the canonical `std::any_cast<T>(any&)` / `std::variant`-style free-fn templates that delegate to member templates | high |
 | [CB-157](#cb-157--const-ref-param-binding-to-copy-ctor-field-doesnt-propagate-value) | Ctor `struct H { T y_; H(const T& y) : y_(y) {} };` — when later code calls `T::operator int()` on `h.y_`, picker trips "FieldAccess parent is not a struct value". By-value param `H(T y) : y_(y) {}` works. Affects chrono calendar ctors that take their fields by const-ref + free-fn `operator+(year, years)` and similar. Workaround applied across `<chrono>`: pass calendar types by value | medium |
@@ -45,6 +45,7 @@ New IDs start at **CB-141**.
 | [CB-163](#cb-163--template-fn-default-arg--inline-enum-arg-dispatch-fail) | Two related picker failures on free function templates: (a) **default arguments** on a template fn parameter aren't applied — `template<class T> bool f(T, int = 0); f(x)` trips "call target unresolved". (b) **inline enum literals** as argument to a template fn with enum-typed parameter — `template<class T> bool f(const T&, E); f(x, E::X)` trips "call target unresolved" even though same shape with non-template fn dispatches fine. Forces `<regex>` `regex_match` / `regex_search` to drop the `match_flag_type = match_default` default arg and ship a 2-arg overload; the canonical `regex_match(s, re, regex_constants::match_default)` 3-arg inline-enum call remains blocked | high |
 | [CB-164](#cb-164--vectortemplatestructconst-t-destructor-fails) | `std::vector<W<const T>>::push_back(...)` trips "call target unresolved" at `std/vector:136:13` (the `allocator_traits<Allocator>::destroy(_alloc, _data + i)` call in `~vector`). The picker can't resolve `~W<const T>()` even though `~W<T>()` (without const) works. Affects any `vector<TemplatedStruct<const-qualified type>>`. Blocks `match_results::__matches` (`vector<sub_match<const char*>>`); cmatch / smatch fall back to fixed-size sub_match array | high |
 | [CB-165](#cb-165--non-template-ctor-or-method-preferred-over-template-with-better-match) | When a class has both a non-template `(size_type, const T&)` overload and a `template<class It> (It, It)` overload, calling with `(ptr, ptr)` selects the non-template form and trips a pointer-vs-int comparison in its body. Same issue with `insert(const_iterator, InputIt, InputIt)` vs `insert(const_iterator, size_type, const T&)`. Blocks `vector(InputIt, InputIt)` ctor and `vector::insert(it, first, last)` for typical `(ptr, ptr)` invocations. Workaround for `assign(InputIt, InputIt)` works because there's no conflicting `assign(size_type, const T&)` overload that takes a pointer-typed `size_type` | medium |
+| [CB-166](#cb-166--dependent-default-template-parameter--multi-arg-paren-ctor-fail) | A class template with a dependent default template parameter (`template<class B, class C = typename iterator_traits<B>::value_type>`) trips "unsupported expression kind" when constructed via paren-init with two-or-more args (`X<int*> x(p, p);`). One-arg paren-init works fine. Curly-init trips a separate "multi-element brace-init not yet supported". Blocks `std::regex_iterator(BidirIt, BidirIt, regex)` and `cregex_iterator` construction; the standard signature uses a chained `Traits = regex_traits<CharT>` default that the picker can't materialise once the ctor takes more than one arg | high |
 
 ---
 
@@ -1068,3 +1069,58 @@ const T&)` which doesn't collide with a `(ptr, ptr)` call.
 For `vector`: default-construct, then `assign(first, last)` or
 loop with `push_back`. For `insert(it, it)`: loop the user code
 with `insert(pos, *it)` advancing position manually.
+
+---
+
+## CB-166 — Dependent default template parameter + multi-arg paren ctor fail
+
+**Severity: HIGH.** A class template that defaults one of its
+template parameters to a *dependent* type expression
+(`typename traits<B>::value_type`) trips "unsupported expression
+kind" at the user-side construction site when paren-init has two
+or more constructor arguments. One-arg paren-init works; curly-
+init runs into a separate "multi-element brace-init not yet
+supported" path. Default-construction works.
+
+### Repro
+
+```cpp
+#include <iterator>
+template<class B, class C = typename std::iterator_traits<B>::value_type>
+struct X {
+    B b_;
+    X() {}
+    X(B b)       : b_(b) {}   // ✅ X<int*> x(p)        works
+    X(B b, B e)  : b_(b) {}   // ❌ X<int*> x(p, p)     trips
+};
+int main() {
+    int* p = nullptr;
+    X<int*> x(p, p);          // ❌ "unsupported expression kind"
+}
+```
+
+Chaining the defaults — `class C = ..., class D = Wrap<C>` —
+trips the same shape (a second class-template instance whose arg
+references the first defaulted parameter).
+
+### Std-side surface
+
+- **`std::regex_iterator(BidirIt, BidirIt, const regex_type&)`** —
+  spec is `template<class BidirIt, class CharT = typename
+  iterator_traits<BidirIt>::value_type, class Traits =
+  regex_traits<CharT>>`. The 3-arg ctor takes BidirIt + BidirIt +
+  regex, which is ≥2 args → blocked.
+- **`std::regex_token_iterator(BidirIt, BidirIt, regex_type, ...)`** —
+  same template-default shape, same blocker.
+- Any class template that follows the
+  iterator-traits-default-CharT pattern (filesystem and ranges
+  iterators are likely candidates once they land).
+
+### Workaround
+
+None standard-conformant for the spec signature. A subtype with
+no dependent defaults (`class cregex_iterator { ... }` written
+out separately rather than as `using cregex_iterator =
+regex_iterator<const char*>`) would work but breaks the
+`regex_iterator<BidirIt>` aliasing. Implementation bodies kept
+in place so the class activates the moment CB-166 lifts.

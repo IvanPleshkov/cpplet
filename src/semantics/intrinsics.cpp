@@ -2503,13 +2503,49 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         const Declaration* fd = resolve_type_name(*from, st, nullptr);
         const Declaration* td = resolve_type_name(*to, st, nullptr);
         if (!fd || !td) {
-            // If either side is a builtin (no Declaration), fall
-            // back to "true when the names match textually" — a
-            // crude but adequate proxy for arithmetic conversions.
+            // CB-150 — built-in arithmetic conversions are mutually
+            // convertible per [conv.arith] / [conv.fpint] /
+            // [conv.bool]: every arithmetic type implicitly converts
+            // to every other arithmetic type. Recognise the common
+            // arithmetic keywords on both sides and return true.
+            // `void` is intentionally NOT in this set — `is_convertible<T,
+            // void>` is only true for `void` → `void` (handled
+            // separately below).
+            auto is_arith_kw = [](KeywordId k) {
+                switch (k) {
+                    case KeywordId::Bool:
+                    case KeywordId::Char:
+                    case KeywordId::Char8T:
+                    case KeywordId::Char16T:
+                    case KeywordId::Char32T:
+                    case KeywordId::WCharT:
+                    case KeywordId::Short:
+                    case KeywordId::Int:
+                    case KeywordId::Long:
+                    case KeywordId::Signed:
+                    case KeywordId::Unsigned:
+                    case KeywordId::Float:
+                    case KeywordId::Double:
+                    case KeywordId::Float16:
+                    case KeywordId::Float32:
+                    case KeywordId::Float64:
+                    case KeywordId::Float128:
+                    case KeywordId::BFloat16:
+                        return true;
+                    default:
+                        return false;
+                }
+            };
             if (from->kind == NodeKind::BuiltinType
                 && to->kind == NodeKind::BuiltinType) {
-                return make_bool_lit(
-                    from->keyword_id == to->keyword_id, call);
+                if (from->keyword_id == to->keyword_id) {
+                    return make_bool_lit(true, call);
+                }
+                if (is_arith_kw(from->keyword_id)
+                    && is_arith_kw(to->keyword_id)) {
+                    return make_bool_lit(true, call);
+                }
+                return make_bool_lit(false, call);
             }
             return make_bool_lit(false, call);
         }
