@@ -109,6 +109,11 @@ std::vector<RulePtr> all_rules() {
     // Sits in the early-formation cluster so subsequent rules
     // (arg-list, template-arg-list, base-spec, ...) see expansions
     // as single children rather than raw `Pattern + Ellipsis` pairs.
+    // `pack-index` (`pack...[N]`, C++26 P2662) runs BEFORE
+    // `pack-expansion` so the trailing `[N]` window is seen and
+    // claimed before pack-expansion converts `[pack, ...]` to a
+    // `PackExpansion` node.
+    rules.push_back(make_pack_index_rule());
     rules.push_back(make_pack_expansion_rule());
 
     // `sizeof` runs ahead of `cast-unary-ambig` so `sizeof(T) * 8`

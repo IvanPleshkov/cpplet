@@ -78,6 +78,14 @@ enum class NodeKind {
     VariadicEllipsis, // trailing `...` in a function parameter list. Empty node.
     PackExpansion, // `pattern ...` — a parameter-pack expansion. Single child is the pattern (Expr in arg lists, Type in template-arg lists / param-type lists).
     SizeofPack,    // `sizeof...(name)` — yields the parameter pack's size as an integer. Single NameRef child.
+    PackIndex,     // `pack...[N]` — subscript a parameter pack
+                   // ([temp.variadic] / C++26 P2662). Children are
+                   // (NameRef pack-name, Expr index). The substitute
+                   // pass replaces this node with the N-th element
+                   // of the pack — types in type contexts, exprs in
+                   // value contexts. N must be a constant
+                   // expression; the constexpr folder evaluates it
+                   // through the standard path.
     FoldExpr,      // C++17 fold expression. `punct_id` holds the binary
                    // operator. `int_value` encodes the form:
                    //   0 = unary right `(pack op ...)`        children = [pack]

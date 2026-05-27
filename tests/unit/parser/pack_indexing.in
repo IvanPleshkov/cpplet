@@ -1,0 +1,9 @@
+template<class... Ts>
+auto first(Ts... args) -> Ts...[0] {
+    return args...[0];
+}
+
+template<int I, class... Ts>
+struct nth {
+    using type = Ts...[I];
+};

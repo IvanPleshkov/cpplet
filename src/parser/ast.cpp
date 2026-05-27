@@ -63,6 +63,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::VariadicEllipsis: return "VariadicEllipsis";
         case NodeKind::PackExpansion: return "PackExpansion";
         case NodeKind::SizeofPack:    return "SizeofPack";
+        case NodeKind::PackIndex:     return "PackIndex";
         case NodeKind::FoldExpr:      return "FoldExpr";
         case NodeKind::ArgList:      return "ArgList";
         case NodeKind::QualifiedName: return "QualifiedName";

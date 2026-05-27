@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/fold_constants.h"
 #include "semantics/scope.h"
 
 namespace {
@@ -381,6 +382,47 @@ NodePtr walk(const Node& subtree,
             lit->start_loc = out->start_loc;
             lit->end_loc = out->end_loc;
             return lit;
+        }
+    }
+
+    // `pack...[N]` selects the N-th element of a parameter pack
+    // ([temp.variadic], P2662 / C++26). When the pack is bound in
+    // `pack_mapping` and the index folds to an IntegerLit (the
+    // index child was walked above; substituting an NTTP /
+    // `sizeof...(pack)` produces an IntegerLit directly, and a
+    // wider arithmetic shape like `sizeof...(Ts) - 1` folds
+    // through `try_fold_constant`), replace the PackIndex node
+    // with a deep-copy of the selected element. Unbound packs /
+    // non-constant indices stay as a PackIndex for a later pass.
+    if (out->kind == NodeKind::PackIndex
+        && out->children.size() == 2
+        && out->children[0]
+        && out->children[0]->kind == NodeKind::NameRef
+        && out->children[1]) {
+        auto it = pack_mapping.find(out->children[0]->text);
+        if (it != pack_mapping.end()) {
+            std::int64_t n = -1;
+            bool n_ok = false;
+            if (out->children[1]->kind == NodeKind::IntegerLit) {
+                n = out->children[1]->int_value;
+                n_ok = true;
+            } else if (NodePtr folded =
+                            semantics::try_fold_constant(*out->children[1]);
+                       folded && folded->kind == NodeKind::IntegerLit) {
+                n = folded->int_value;
+                n_ok = true;
+            }
+            if (n_ok
+                && n >= 0
+                && static_cast<std::size_t>(n) < it->second.size()) {
+                const Node* elem = it->second[static_cast<std::size_t>(n)];
+                if (elem) {
+                    NodePtr picked = deep_copy(*elem);
+                    picked->start_loc = out->start_loc;
+                    picked->end_loc = out->end_loc;
+                    return picked;
+                }
+            }
         }
     }
 

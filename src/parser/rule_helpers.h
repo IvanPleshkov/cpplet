@@ -56,6 +56,7 @@ inline bool is_expr_kind(NodeKind k) {
         // accept it as one slot.
         case NodeKind::PackExpansion:
         case NodeKind::SizeofPack:
+        case NodeKind::PackIndex:
         case NodeKind::FoldExpr:
         // Treat Ambiguous as an Expr so outer rules (return-stmt,
         // var-decl, …) can carry it upward until the resolver collapses
@@ -79,6 +80,10 @@ inline bool is_type_kind(NodeKind k) {
         // PackExpansion of a Type pattern (`Ts...` in template-arg
         // list) — accepted in type-position slots.
         || k == NodeKind::PackExpansion
+        // PackIndex (`Ts...[N]`) may appear in either expression or
+        // type-position slots; the substitute pass resolves which by
+        // examining the N-th element's kind.
+        || k == NodeKind::PackIndex
         || k == NodeKind::ArrayType
         || k == NodeKind::QualifiedType
         || k == NodeKind::TemplateId

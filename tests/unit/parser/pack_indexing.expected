@@ -1,0 +1,34 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class pack
+        (NameRef Ts)))
+    (FuncDef
+      (PackIndex
+        (NameRef Ts)
+        (IntegerLit 0))
+      (NameRef first)
+      (ParamList
+        (ParamDecl pack
+          (NameRef Ts)
+          (NameRef args)))
+      (Block
+        (ReturnStmt
+          (PackIndex
+            (NameRef args)
+            (IntegerLit 0))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef I))
+      (TemplateTypeParam class pack
+        (NameRef Ts)))
+    (ClassDecl struct
+      (NameRef nth)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type)
+          (PackIndex
+            (NameRef Ts)
+            (NameRef I)))))))

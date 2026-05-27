@@ -1,0 +1,82 @@
+// C4 — pack indexing `pack...[N]` ([temp.variadic], P2662 /
+// C++26). Tests the basic shapes:
+//
+//   1. Type-pack indexing in a return-type slot:
+//      `auto f(Ts... args) -> Ts...[0]`
+//   2. Function-pack indexing in a return statement:
+//      `return args...[0];`
+//   3. Type-pack indexing via using-alias inside a class
+//      template body.
+//   4. Value-pack indexing (NTTP pack):
+//      `static constexpr int v = Is...[0];`
+//   5. NTTP-driven index: `pack...[I]` with `I` a template
+//      non-type parameter.
+//   6. Constexpr-expression index: `pack...[sizeof...(Ts) - 1]`
+//      collapses to the last element via the existing
+//      try_fold_constant pass.
+//
+// Implementation:
+//   * Parser rule `pack-index` (src/parser/rules/pack_index.cpp)
+//     folds `[NameRef pack, Ellipsis, BracketGroup[Expr]]` into
+//     `PackIndex(NameRef, Expr)`. Runs BEFORE `pack-expansion`
+//     so the trailing `[N]` window is claimed first.
+//   * `is_expr_kind` / `is_type_kind` (src/parser/rule_helpers.h)
+//     classify PackIndex as both expression-shaped and type-
+//     shaped so it threads through arg lists / template-arg lists
+//     / declarator type slots transparently.
+//   * Substitute walker (src/semantics/substitute.cpp) collapses
+//     a bound PackIndex to a deep-copy of the N-th element.
+//     Non-literal indices route through try_fold_constant; on
+//     constant failure the PackIndex stays for a later pass.
+
+template<class... Ts>
+auto first(Ts... args) -> Ts...[0] {
+    return args...[0];
+}
+
+template<class... Ts>
+auto last(Ts... args) -> Ts...[sizeof...(Ts) - 1] {
+    return args...[sizeof...(Ts) - 1];
+}
+
+template<int I, class... Ts>
+auto pick(Ts... args) -> Ts...[I] {
+    return args...[I];
+}
+
+template<class... Ts>
+struct nth {
+    using head = Ts...[0];
+    using tail = Ts...[sizeof...(Ts) - 1];
+};
+
+template<int... Is>
+struct values {
+    static constexpr int head = Is...[0];
+    static constexpr int last = Is...[sizeof...(Is) - 1];
+};
+
+int main() {
+    // (1) + (2): basic function-pack indexing in return-type and
+    // return-stmt.
+    if (first(10, 20, 30) != 10) return 1;
+    if (last(10, 20, 30, 40) != 40) return 2;
+    if (last(7) != 7) return 3;
+
+    // (5): NTTP-driven index.
+    if (pick<0>(11, 22, 33) != 11) return 4;
+    if (pick<2>(11, 22, 33) != 33) return 5;
+
+    // (3): type-pack indexing via using-alias.
+    using H = nth<int, char, long>;
+    H::head a = 100;
+    H::tail b = 5;
+    if (a + b != 105) return 6;
+
+    // (4) + (6): NTTP-pack indexing with constexpr expression
+    // index.
+    if (values<7, 8, 9, 10>::head != 7) return 7;
+    if (values<7, 8, 9, 10>::last != 10) return 8;
+
+    return 0;
+}
