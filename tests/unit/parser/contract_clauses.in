@@ -1,0 +1,22 @@
+// C2 / P2900 — function contract specifiers and the contract_assert
+// body statement. Locks in the AST shape that downstream phases
+// (scope-builder, IR lowering) will consume:
+//
+//   - `pre(cond)`    → ContractClause{text=pre, [Expr]}
+//   - `post(cond)`   → ContractClause{text=post, [Expr]}
+//   - `post(r:cond)` → ContractClause{text=post, [NameRef r, Expr]}
+//   - `contract_assert(cond);` → ContractAssertStmt{[Expr]}
+//
+// Clauses dangle off FuncDef/FuncDecl AFTER the body block, in source
+// order. Multiple clauses on one function are allowed.
+
+int square(int x) pre(x >= 0) post(r: r >= 0) {
+    contract_assert(x < 100);
+    return x * x;
+}
+
+int twice(int x) pre(x >= 0);   // forward declaration with a clause
+
+void noop(int x) pre(x != 0) pre(x != -1) {
+    contract_assert(x > -10);
+}

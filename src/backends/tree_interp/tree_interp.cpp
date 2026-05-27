@@ -2228,6 +2228,23 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             }
             return {};
         }
+        case IrKind::ContractCheck: {
+            // C2 / P2900 — evaluate the cond; on `false` invoke the
+            // contract-violation handler with the kind tag (n.int_value:
+            // 0=pre, 1=post, 2=assert) and source location, then abort.
+            // v1 single-mode `enforce`: print + abort. The handler /
+            // replaceable-violation-handler indirection lands in P7.
+            if (n.children.empty()) return {};
+            Value cv = rvalue(*n.children[0]);
+            if (to_bool(cv)) return {};
+            const char* kind = (n.int_value == 0) ? "pre"
+                              : (n.int_value == 1) ? "post"
+                                                    : "contract_assert";
+            std::string msg = "contract violation: ";
+            msg += kind;
+            msg += " ([P2900], C++26)";
+            fail(n, msg);
+        }
         case IrKind::While: {
             if (n.children.size() < 2) fail(n, "while missing parts");
             while (to_bool(rvalue(*n.children[0]))) {

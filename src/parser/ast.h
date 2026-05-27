@@ -127,6 +127,19 @@ enum class NodeKind {
     CommaExpr,     // `a, b, c` — comma operator, left-to-right sequenced expressions. Children = (Expr, Expr, …).
     StaticAssertDecl, // `static_assert(cond[, msg]);` — children = (Expr cond [, StringLit msg]).. Children =
                    //   (Type-or-Expr).
+    ContractAssertStmt, // C++26 / P2900 — `contract_assert(cond);` in
+                   // function-body position. Single child: cond Expr.
+                   // Lowering emits `if (! cond) __cpp_contract_violation_assert(...)`.
+    ContractClause, // C++26 / P2900 — `pre(cond)` / `post(cond)` /
+                   // `post(r: cond)` carried on a FuncDef / FuncDecl
+                   // declarator trailer. `text` carries "pre" or
+                   // "post" (the original source spelling). Children:
+                   //   1 child  → [Expr cond]                  (anonymous)
+                   //   2 children → [NameRef result, Expr cond] (post r: form)
+                   // The `post` result-name binds the function's
+                   // return value inside `cond`; scope-builder wires
+                   // a synthetic Declaration of the function's return
+                   // type so the NameRef resolves.
     FunctionType,  // Function type used inside a pointer-to-function:
                    // `(ReturnType, ParamList)`. Always wrapped by a
                    // `PointerType`/`ReferenceType` — bare function types

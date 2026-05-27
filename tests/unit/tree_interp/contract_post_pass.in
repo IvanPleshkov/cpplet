@@ -1,0 +1,10 @@
+// C2 / P2900 — `post(r: cond)` holds. The result-name binds the
+// return value; cond is evaluated against the captured result before
+// the value is committed to the caller.
+int sq(int x) post(r: r >= 0) {
+    return x * x;
+}
+
+int main() {
+    return sq(5) - 25;
+}

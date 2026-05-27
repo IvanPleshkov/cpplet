@@ -1,0 +1,15 @@
+// C2 / P2900 — void function with `post(cond)`. cpplet emits the
+// post check at every explicit return AND appends it to the body's
+// tail so fall-through (no explicit return) is also checked.
+int g = 0;
+
+void inc_global() post(g > 0) {
+    g = 5;
+    // No explicit return — falls through. cpplet's tail-append
+    // ensures the post check still fires here.
+}
+
+int main() {
+    inc_global();
+    return g - 5;
+}

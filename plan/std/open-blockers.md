@@ -36,6 +36,11 @@ New IDs start at **CB-141**.
 | [CB-154](#cb-154--unary--in-template-arg-fold-doesnt-lower) | `bool_constant<!bool(B::value)>` as base — the `!` operator on a template-dependent boolean in a template-arg constant-fold trips "qualified-name unresolved". Workaround: use `B::value ? false : true`. Affects `negation`, any trait composing negation of another | low |
 | [CB-155](#cb-155--per-t-constant-in-template-ctor-bakes-to-first-instantiation) | Inside a `template<class T> any(T v)` ctor, expressions like `sizeof(T)` / `sizeof(v)` / `size_v<T>` get cached to the *first* instantiation's T. Result: `any b(42); any c(3.14); c.type_size()` returns `4` (size of int from `b`'s instantiation), not `8`. Free fn templates with `sizeof(T)` work correctly. Blocks any per-T discriminator stored from a template ctor — defeats the "sizeof-as-discriminator" workaround for CB-145 in `std::any` | high |
 | [CB-156](#cb-156--member-template-not-found-when-called-from-free-fn-template) | `template<class T> T any_cast(any& a) { return *(a.__cast_ptr<T>()); }` — the call `a.__cast_ptr<T>()` from inside a free fn template trips "method not found" even though `__cast_ptr` is a member template on `any`. Calling the same member template directly from non-template code works. Blocks the canonical `std::any_cast<T>(any&)` / `std::variant`-style free-fn templates that delegate to member templates | high |
+| [CB-157](#cb-157--const-ref-param-binding-to-copy-ctor-field-doesnt-propagate-value) | Ctor `struct H { T y_; H(const T& y) : y_(y) {} };` — when later code calls `T::operator int()` on `h.y_`, picker trips "FieldAccess parent is not a struct value". By-value param `H(T y) : y_(y) {}` works. Affects chrono calendar ctors that take their fields by const-ref + free-fn `operator+(year, years)` and similar. Workaround applied across `<chrono>`: pass calendar types by value | medium |
+| [CB-158](#cb-158--paren-init-vs-curly-init-asymmetry-for-classes-with-multiple-ctors) | `year_month_day ymd(y, m, d)` (paren-init) trips "unsupported expression kind" while `year_month_day ymd{y, m, d}` (curly-init) works for the same class with a `(year, month, day)` ctor. Surfaces when the class has 3+ ctors. All chrono calendar tests must use curly-init | medium |
+| [CB-159](#cb-159--conversion-operator-operator-t-not-dispatched-implicitly) | `class year_month_day { operator sys_days() const; };` — implicit conversion `sys_days sd = ymd;` doesn't dispatch through `operator sys_days()`. Instead returns the year field's int value (picker appears to collapse to the first int-convertible field). Explicit `ymd.operator std::chrono::sys_days()` also trips. Blocks all `operator sys_days()` conversions on calendar types; users must compute manually via `__days_from_civil` | high |
+| [CB-160](#cb-160--auto-deduces-wrong-type-for-class-method-return-value) | `auto yy = ymd.year();` deduces a type that is NOT `chrono::year` (`is_same_v` static_assert: deduced isn't int / unsigned / chrono::year). Subsequent `(int)yy` returns 0 instead of the value. Explicit `chrono::year yy = ymd.year();` works. Affects `auto` usage with value-typed class getters | medium |
+| [CB-161](#cb-161--static-template-member-fn-not-dispatched-via-class-name) | `utc_clock::to_sys<seconds>(u)` (static template member fn via class name) trips "call target unresolved". `obj.method<T>()` on an instance works. Blocks `clock_cast`, `utc_clock::to_sys`, `tai_clock::to_utc`, and clock-conversion paths in `<chrono>`. Implementations are in place — just unreachable | medium |
 
 ---
 
@@ -671,3 +676,177 @@ int x = b.cast<int>();   // ✅ member-template call works
 Non-conformant — std users expect `any_cast<T>(b)` to work. For
 cpplet V1 we can ship `b.cast<T>()` as a documented departure, or
 keep `any_cast` as `throw 0` until CB-156 lifts.
+
+---
+
+## CB-157 — `const&` param binding to copy-ctor field doesn't propagate value
+
+**Severity: MEDIUM.** A ctor that takes a parameter by const-ref
+and copies it into a field — `H(const T& y) : y_(y) {}` — appears
+to copy correctly, but later access via `T::operator int()` on the
+field trips "FieldAccess parent is not a struct value". By-value
+param fixes it.
+
+```cpp
+struct H {
+    std::chrono::year y_;
+    H(const std::chrono::year& y) : y_(y) {}  // ❌ y_'s int-cast fails later
+};
+// vs.
+struct H2 {
+    std::chrono::year y_;
+    H2(std::chrono::year y) : y_(y) {}        // ✅ works
+};
+```
+
+### Std-side surface
+
+- All `<chrono>` calendar ctors that take their fields by const-ref
+  (e.g. original `year_month(const year&, const month&)`,
+  `year_month_day_last(const year&, const month_day_last&)`).
+- Free-fn arithmetic operators that accepted calendar args by
+  const-ref (`operator+(const year&, const years&)` etc.).
+
+### Workaround
+
+Pass calendar types by value. Done across `<chrono>` for
+`year_month`, free-fn arithmetic for `year/month/day/weekday/year_month/year_month_day`.
+
+---
+
+## CB-158 — Paren-init vs curly-init asymmetry for classes with multiple ctors
+
+**Severity: MEDIUM.** For `year_month_day` and similar calendar
+types with 3+ ctors (default, value, sys_days, local_days),
+paren-init trips "unsupported expression kind":
+
+```cpp
+std::chrono::year_month_day ymd(y, m, d);   // ❌
+std::chrono::year_month_day ymd{y, m, d};   // ✅
+```
+
+Picker is choosing the wrong overload (or failing overload
+resolution entirely) for paren-init. Both should resolve to the
+same `(year, month, day)` ctor.
+
+### Std-side surface
+
+- All chrono calendar types' value ctors when called via paren.
+- Affects user code that uses the standard `T(a, b, c)` form.
+
+### Workaround
+
+Tests must use curly-init `T{a, b, c}` throughout. Documented in
+`year_month_day` comment.
+
+---
+
+## CB-159 — Conversion operator `operator T()` not dispatched implicitly
+
+**Severity: HIGH.** A class with `operator sys_days() const` doesn't
+have that conversion picked up via implicit conversion:
+
+```cpp
+class year_month_day {
+    year y_; month m_; day d_;
+public:
+    constexpr operator sys_days() const noexcept {
+        // ... compute days_from_civil ...
+        return sys_days(days(12345));   // sentinel
+    }
+};
+int main() {
+    year_month_day ymd{year(2024), month(2), day(29)};
+    sys_days sd = ymd;                    // ❌ does NOT call operator sys_days
+    return sd.time_since_epoch().count();  // returns 2024, not 12345
+}
+```
+
+Result is the *year* field's int value, not the operator's return
+— picker appears to collapse the conversion to the class's first
+int-convertible field.
+
+Explicit `ymd.operator std::chrono::sys_days()` also trips.
+
+### Std-side surface
+
+- **`year_month_day → sys_days`**, **`year_month_day_last → sys_days`**,
+  **`year_month_weekday → sys_days`**, **`year_month_weekday_last → sys_days`**.
+- Same for `→ local_days<days>` variants.
+- Any user-defined class with `operator T()`.
+
+### Workaround
+
+Users compute manually via `__days_from_civil`:
+
+```cpp
+int z = std::chrono::__days_from_civil((int)ymd.year(),
+                                       (unsigned)ymd.month(),
+                                       (unsigned)ymd.day());
+std::chrono::sys_days sd{std::chrono::days(z)};
+```
+
+Documented in `tests/std/chrono/ymd_to_sys_days.in`.
+
+---
+
+## CB-160 — `auto` deduces wrong type for class-method return value
+
+**Severity: MEDIUM.** `auto` doesn't deduce as the class-method's
+declared return type:
+
+```cpp
+year_month_day ymd{year(2024), month(2), day(29)};
+auto yy = ymd.year();
+// `decltype(yy)` is NOT std::chrono::year, int, or unsigned —
+// is_same_v static_assert fails against all three.
+int v = (int)yy;   // ❌ returns 0 instead of 2024.
+
+// Explicit type works:
+std::chrono::year yy2 = ymd.year();
+int v2 = (int)yy2;  // ✅ 2024
+```
+
+### Std-side surface
+
+- Any caller using `auto` to receive a value-typed class getter
+  (very common pattern: `auto y = ymd.year(); auto d = vec.size();`
+  etc.). The size_t case works for built-ins; the class case fails.
+
+### Workaround
+
+Use the explicit type name when binding the result. Defensive
+pattern for chrono: spell out `std::chrono::year` / `month` / `day`
+instead of `auto`.
+
+---
+
+## CB-161 — Static template member fn not dispatched via class name
+
+**Severity: MEDIUM.** Calling a static template member fn through
+the class name with explicit template args trips
+"call target unresolved":
+
+```cpp
+std::chrono::utc_time<std::chrono::seconds> u{seconds(100)};
+auto s = std::chrono::utc_clock::to_sys<seconds>(u);   // ❌
+auto s2 = std::chrono::utc_clock::to_sys(u);            // ❌ deduce mode same
+```
+
+`obj.method<T>()` on an instance works. The issue is specifically
+the `ClassName::static_template_method<T>(args)` form.
+
+### Std-side surface
+
+- **`utc_clock::to_sys` / `from_sys`**, **`tai_clock::to_utc` / `from_utc`**,
+  **`gps_clock::to_utc` / `from_utc`**.
+- **`std::chrono::clock_cast<DestClock>(time_point)`** — generic
+  shape blocked.
+- Implementations for the to/from helpers are in place; just
+  unreachable via the standard call syntax.
+
+### Workaround
+
+None standard-conformant — users can't avoid `ClockName::method(...)`.
+Implementations stay in the header for the day the picker fixes
+this dispatch.

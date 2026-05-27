@@ -567,6 +567,15 @@ private:
 
     IrNodePtr lower_return(const Node& n);
 
+    // C++26 / P2900 (C2) — wrap a freshly-built `Return` IR node
+    // with post-condition checks. No-op when the current function
+    // has no `post` clauses. For result-name (`post(r: cond)`)
+    // forms, captures the return value into a synthetic local
+    // `__post_result` and maps `r`'s Declaration to it via
+    // `var_map_` before lowering the cond.
+    IrNodePtr wrap_return_with_post_checks(IrNodePtr ret_node,
+                                             const Node& n);
+
     // Build the complete destruction sequence for a class-typed
     // local. The local is the most-derived object of its scope, so
     // after `Call(~T)` we emit one `Call(~V)` per virtual base

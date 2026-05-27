@@ -47,6 +47,7 @@ struct KwDeclRules {
     RulePtr typedef_decl;
     RulePtr concept_decl;
     RulePtr static_assert_decl;
+    RulePtr contract_assert_stmt;
 };
 
 const KwDeclRules& kw_decl_rules() {
@@ -56,6 +57,7 @@ const KwDeclRules& kw_decl_rules() {
         make_typedef_decl_rule(),
         make_concept_decl_rule(),
         make_static_assert_decl_rule(),
+        make_contract_assert_stmt_rule(),
     };
     return r;
 }
@@ -143,6 +145,9 @@ bool try_decl_at(Node& parent, std::size_t i) {
                 }
                 case KeywordId::StaticAssert: {
                     return try_apply_at(*kw_decl_rules().static_assert_decl, parent, i);
+                }
+                case KeywordId::ContractAssert: {
+                    return try_apply_at(*kw_decl_rules().contract_assert_stmt, parent, i);
                 }
                 case KeywordId::Template: {
                     // Two-phase: fold TemplateParamList first, then

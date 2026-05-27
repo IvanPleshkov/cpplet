@@ -1,0 +1,8 @@
+// C2 / P2900 — `pre(cond)` holds → function runs normally.
+int square(int x) pre(x >= 0) {
+    return x * x;
+}
+
+int main() {
+    return square(4) - 16;
+}

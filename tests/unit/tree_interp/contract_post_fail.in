@@ -1,0 +1,11 @@
+// C2 / P2900 — `post(r: cond)` violated. The return expression
+// evaluates first, the result is captured into a synthetic local
+// (`__post_result`), the cond is checked against it, and a failing
+// check terminates before the value reaches the caller.
+int neg(int x) post(r: r >= 0) {
+    return -x;
+}
+
+int main() {
+    return neg(3);  // returns -3, violates post
+}

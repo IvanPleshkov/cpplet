@@ -298,6 +298,14 @@ enum class IrKind {
                      //     Null for unnamed handlers and wildcards.
     ExprStmt,        // children: [expr]
     VarDecl,         // children: [(init?)], payload: var_ref
+    // C++26 / P2900 — contract check. Children = [cond]. Payload:
+    //   `text` carries the source spelling of the cond for the
+    //   diagnostic comment; `int_value` carries the assertion-kind
+    //   tag (0 = pre, 1 = post, 2 = assert). When the backend
+    //   evaluates the cond and finds it false, it invokes the
+    //   contract-violation handler with the carried metadata and
+    //   terminates the current frame (v1 ships single-mode `enforce`).
+    ContractCheck,
 
     // ----- Fallback -----
     // Carries an AST back-pointer + reason. Lowering pass emits this
@@ -516,6 +524,18 @@ struct Function {
     // Set in tandem with `owning_class` for methods declared
     // `static` inside a class body.
     bool is_static = false;
+    // C++26 / P2900 (C2) — `pre` / `post` clauses lifted from
+    // the source FuncDef's `ContractClause` children. Pointers
+    // borrow from the AST owned by the parser and stay valid for
+    // the SymbolTable's lifetime. IR-lowering reads them at body
+    // entry (pre) and at every return site (post).
+    std::vector<const ::Node*> contract_clauses;
+    // C++26 / P2900 — synthetic Variable* binding for the result
+    // name of a `post(r: cond)` clause. Null unless at least one
+    // post clause uses the result-name form. Populated lazily by
+    // lower_return when it first needs to evaluate a post cond
+    // against the return value.
+    Variable* contract_result_local = nullptr;
     // Slot in `owning_class->vtable`. -1 when the method is not in
     // any vtable (non-virtual, or pre-`build_vtables`). For an
     // overriding method, `vtable_slot` equals the base method's slot

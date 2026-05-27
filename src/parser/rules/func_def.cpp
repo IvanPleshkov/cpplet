@@ -85,6 +85,13 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         }
         break;
     }
+    // C2 / P2900 — scan past `pre(...)` / `post(...)` / `post(r: ...)`
+    // contract specifiers (non-mutating). Actual extraction happens
+    // below, only once we know the FuncDef shape is going to commit.
+    const std::size_t contract_begin = after_pg;
+    after_pg = scan_contract_clauses(p, after_pg);
+    if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    const std::size_t contract_end = after_pg;
     std::size_t trailing_ret_idx = SIZE_MAX;
     if (is_punct(p.children[after_pg].get(), PunctuatorId::Arrow)) {
         const Node* trail = peek(p, after_pg, 1);
@@ -126,6 +133,16 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
         rc->children.push_back(std::move(p.children[req_expr_idx]));
         rep->children.push_back(std::move(rc));
+    }
+    // C2 / P2900 — now that we're committing, extract the contract
+    // clauses (mutates `p`) and append them so the FuncDef child
+    // layout stays predictable: type, name, params, body,
+    // [requires], ContractClause*.
+    std::vector<NodePtr> contract_clauses;
+    take_contract_clauses(p, contract_begin, contract_end,
+                          &contract_clauses);
+    for (auto& cl : contract_clauses) {
+        rep->children.push_back(std::move(cl));
     }
     return Match{std::move(rep), after_pg + 1 - i};
 }

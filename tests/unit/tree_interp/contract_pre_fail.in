@@ -1,0 +1,10 @@
+// C2 / P2900 — `pre(cond)` violated. cpplet's v1 ships single-mode
+// `enforce`: the contract-violation handler runs and the program
+// terminates with a P2900 diagnostic.
+int square(int x) pre(x >= 0) {
+    return x * x;
+}
+
+int main() {
+    return square(-1);  // pre fires
+}

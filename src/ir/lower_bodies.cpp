@@ -84,6 +84,16 @@ void Lowerer::lower_bodies() {
         }
         if (!body_ast) continue;  // decl-only
 
+        // C2 / P2900 — copy ContractClause children off the source
+        // FuncDef onto the IR Function so lower_return / body-entry
+        // emission can find them. Pointers borrow from the AST.
+        job.fn->contract_clauses.clear();
+        for (const auto& c : fn_ast.children) {
+            if (c && c->kind == NodeKind::ContractClause) {
+                job.fn->contract_clauses.push_back(c.get());
+            }
+        }
+
         seed_param_var_map(*job.fn, fn_ast);
         current_scope_ = st_.scope_for(&fn_ast);
         block_locals_.clear();
@@ -148,6 +158,47 @@ void Lowerer::lower_bodies() {
                 for (auto& c : body->children) {
                     merged.push_back(std::move(c));
                 }
+                body->children = std::move(merged);
+            }
+        }
+        // C2 / P2900 — prepend `pre` contract checks at the body's
+        // entry. Each `pre(cond)` clause becomes a ContractCheck IR
+        // node ahead of any user statement. Postcondition checks
+        // (`post`) live at every return site and are emitted by
+        // `lower_return`; for void-returning functions we also append
+        // them at the end of the body so fall-through exits get
+        // checked. Explicit `return;` paths are wrapped by
+        // `lower_return` so they don't double-check.
+        if (body && body->kind == IrKind::Block
+            && !job.fn->contract_clauses.empty()) {
+            std::vector<IrNodePtr> pre_checks;
+            std::vector<IrNodePtr> tail_post_checks;
+            const bool is_void = !job.fn->return_type
+                || job.fn->return_type->kind == TypeKind::Void;
+            for (const Node* cl : job.fn->contract_clauses) {
+                if (!cl || cl->children.empty()) continue;
+                const Node& cond = *cl->children.back();
+                if (cl->text == "pre") {
+                    auto check = make_node(IrKind::ContractCheck, *cl);
+                    check->int_value = 0;  // pre
+                    check->text = "pre";
+                    check->children.push_back(to_rvalue(lower_expr(cond)));
+                    pre_checks.push_back(std::move(check));
+                } else if (cl->text == "post" && is_void) {
+                    auto check = make_node(IrKind::ContractCheck, *cl);
+                    check->int_value = 1;  // post
+                    check->text = "post";
+                    check->children.push_back(to_rvalue(lower_expr(cond)));
+                    tail_post_checks.push_back(std::move(check));
+                }
+            }
+            if (!pre_checks.empty() || !tail_post_checks.empty()) {
+                std::vector<IrNodePtr> merged;
+                merged.reserve(pre_checks.size() + body->children.size()
+                                + tail_post_checks.size());
+                for (auto& c : pre_checks) merged.push_back(std::move(c));
+                for (auto& c : body->children) merged.push_back(std::move(c));
+                for (auto& c : tail_post_checks) merged.push_back(std::move(c));
                 body->children = std::move(merged);
             }
         }

@@ -235,6 +235,43 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
             visit(st, body, func_scope);
         }
     }
+
+    // C2 / P2900 — process trailing ContractClause children. Each
+    // pre/post clause's cond expression is walked under a scope
+    // where parameters and (for `post(r: ...)`) the result-name
+    // resolve. `post(r: ...)` clauses introduce `r` as a Declaration
+    // typed as the function's return type into a synthetic scope
+    // chained off `func_scope`.
+    for (std::size_t ci = 4; ci < fd.children.size(); ++ci) {
+        const Node* c = fd.children[ci].get();
+        if (!c || c->kind != NodeKind::ContractClause) continue;
+        decl->contract_clauses.push_back(c);
+        Scope* clause_scope = func_scope;
+        // Result-name form: 2 children (NameRef name, Expr cond).
+        if (c->children.size() == 2 && c->children[0]
+            && c->children[0]->kind == NodeKind::NameRef) {
+            if (!decl->contract_post_scope) {
+                decl->contract_post_scope =
+                    st.make_scope(ScopeKind::Block, func_scope, c);
+            }
+            clause_scope = decl->contract_post_scope;
+            const std::string_view rn = c->children[0]->text;
+            if (!rn.empty()) {
+                Declaration* r = st.make_declaration(
+                    rn, DeclKind::Variable, clause_scope,
+                    c->children[0].get());
+                r->location = c->children[0]->start_loc;
+            }
+        }
+        // Walk the cond expression in `clause_scope`. The cond is
+        // the LAST child of the clause (index 0 for anonymous, 1
+        // for the result-name form).
+        const Node* cond = c->children.back().get();
+        if (cond) {
+            st.bind_node_scope(cond, clause_scope);
+            visit(st, *cond, clause_scope);
+        }
+    }
 }
 
 // FuncDecl children = (ReturnType, Name, ParamList). No body — just
@@ -258,6 +295,19 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     // No body scope to bind — but a Function-shaped scope is useful as
     // an anchor for future param-lookup inside the declaration. Skip
     // it for now; the declaration itself is enough.
+
+    // C2 / P2900 — collect ContractClause children. A FuncDecl has
+    // no body so the only consumers are downstream phases that
+    // process clauses on the matching definition; we still record
+    // them here so reflection / diagnostics can see them when the
+    // decl is the only thing in the TU. Resolution of the cond is
+    // deferred — without a body scope, parameter lookup would need
+    // a synthetic function scope which we don't build for FuncDecls.
+    for (const auto& c : fd.children) {
+        if (c && c->kind == NodeKind::ContractClause) {
+            decl->contract_clauses.push_back(c.get());
+        }
+    }
 }
 
 // Constructors and destructors. They're functions (kind=Function); the

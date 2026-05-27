@@ -124,6 +124,21 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // moves on; semantics already registered the alias.
             out = make_node(IrKind::Block, n);
             break;
+        case NodeKind::ContractAssertStmt: {
+            // C2 / P2900 — `contract_assert(cond);` lowers to a
+            // ContractCheck IR node (kind = 2 = assert). Backend
+            // evaluates the cond on every visit; failure invokes
+            // the violation handler.
+            auto check = make_node(IrKind::ContractCheck, n);
+            check->int_value = 2;
+            check->text = "contract_assert";  // diagnostic comment
+            if (!n.children.empty() && n.children[0]) {
+                check->children.push_back(
+                    to_rvalue(lower_expr(*n.children[0])));
+            }
+            out = std::move(check);
+            break;
+        }
         case NodeKind::ClassDecl:
         case NodeKind::EnumDecl:
             // Local class/enum definition (`struct X { ... };` /
@@ -595,7 +610,92 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             out->children.push_back(std::move(rv));
         }
     }
-    return out;
+    return wrap_return_with_post_checks(std::move(out), n);
+}
+
+// C2 / P2900 — wrap a freshly-built `Return` IR node with the
+// function's `post` contract checks. When at least one post clause
+// exists the original Return becomes the tail of a synthetic Block:
+//
+//   { auto __post_result = <ret expr>;
+//     ContractCheck(post-cond)*;
+//     return __post_result; }
+//
+// Result-name posts (`post(r: cond)`) resolve `r` references inside
+// `cond` to `__post_result` via a `var_map_` entry inserted before
+// the cond is lowered. For void returns and ref-typed returns the
+// capture step is skipped — checks run unconditionally before the
+// original Return.
+IrNodePtr Lowerer::wrap_return_with_post_checks(IrNodePtr ret_node,
+                                                  const Node& n) {
+    if (!current_fn_) return ret_node;
+    bool has_post = false;
+    for (const Node* cl : current_fn_->contract_clauses) {
+        if (cl && cl->text == "post") { has_post = true; break; }
+    }
+    if (!has_post) return ret_node;
+
+    auto wrapper = make_node(IrKind::Block, n);
+    Variable* result_local = nullptr;
+    TypePtr ret_t = current_fn_->return_type;
+    const bool ret_is_void = !ret_t || ret_t->kind == TypeKind::Void;
+    const bool ret_is_ref = ret_t && ret_t->kind == TypeKind::Reference;
+    const bool has_value = !ret_node->children.empty()
+                            && ret_node->children[0];
+    // Capture the return value into a synthetic local only for
+    // non-ref, non-void returns with an actual expression.
+    if (has_value && !ret_is_void && !ret_is_ref) {
+        if (!current_fn_->contract_result_local) {
+            auto v = std::make_unique<Variable>();
+            v->name = "__post_result";
+            v->type = ret_t;
+            v->start_loc = n.start_loc;
+            current_fn_->contract_result_local = v.get();
+            current_fn_->locals.push_back(std::move(v));
+        }
+        result_local = current_fn_->contract_result_local;
+        // VarDecl __post_result = <ret expr>.
+        auto vd = make_node(IrKind::VarDecl, n);
+        vd->var_ref = result_local;
+        vd->children.push_back(std::move(ret_node->children[0]));
+        wrapper->children.push_back(std::move(vd));
+        // Replace the return-value child with VarRef(__post_result).
+        auto vr = make_node(IrKind::VarRef, n);
+        vr->var_ref = result_local;
+        vr->type = result_local->type;
+        ret_node->children.clear();
+        ret_node->children.push_back(std::move(vr));
+    }
+
+    // Emit one ContractCheck per `post` clause.
+    for (const Node* cl : current_fn_->contract_clauses) {
+        if (!cl || cl->text != "post") continue;
+        if (cl->children.empty()) continue;
+        const Node& cond = *cl->children.back();
+        // For the result-name form, map `r`'s Declaration to
+        // __post_result. The binding NameRef sits at child[0] of
+        // the clause; we find its Declaration via the cond's
+        // bound scope.
+        if (cl->children.size() == 2 && result_local) {
+            const Node* binding = cl->children[0].get();
+            if (binding && binding->kind == NodeKind::NameRef) {
+                Scope* sc = st_.scope_for(&cond);
+                if (sc) {
+                    const auto* decls = sc->find_direct(binding->text);
+                    if (decls && !decls->empty()) {
+                        var_map_[decls->front()] = result_local;
+                    }
+                }
+            }
+        }
+        auto check = make_node(IrKind::ContractCheck, *cl);
+        check->int_value = 1;  // post
+        check->text = "post";
+        check->children.push_back(to_rvalue(lower_expr(cond)));
+        wrapper->children.push_back(std::move(check));
+    }
+    wrapper->children.push_back(std::move(ret_node));
+    return wrapper;
 }
 
 // Build the complete destruction sequence for a class-typed

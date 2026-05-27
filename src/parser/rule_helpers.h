@@ -151,6 +151,7 @@ inline bool is_stmt_kind(NodeKind k) {
         case NodeKind::AsmStmt:
         case NodeKind::TryStmt:
         case NodeKind::Block:
+        case NodeKind::ContractAssertStmt:
             return true;
         default:
             return false;
@@ -370,6 +371,146 @@ inline bool is_kw(const Node* n, KeywordId id) {
 // cases. Pre-folded `NoexceptExpr` operator forms reach here through
 // the operator-folding pass with a `BoolLit true` shape, which we
 // also recognise.
+// C++26 / P2900 — `pre(cond)` / `post(cond)` / `post(name: cond)`
+// contract specifiers sit in the function-declarator trailer between
+// the virt-specifier-seq (`override` / `final`) and the trailing
+// return type.
+//
+// Two-phase API to keep try_match nullopt-safe:
+//   (1) `scan_contract_clauses` — pure peek. Walks forward over any
+//       clause-shaped sibling sequence and returns the post-trailer
+//       index. Does NOT mutate `parent`. Safe to call inside a rule
+//       that may abort later.
+//   (2) `take_contract_clauses` — given the index range [start..end),
+//       moves matching clauses' Expr children into fresh
+//       ContractClause nodes pushed onto `out`, and tombstones the
+//       consumed slots. Only call once the surrounding rule is
+//       committed to its match.
+//
+// Three shapes recognised:
+//   (a) `CallExpr(NameRef "pre"|"post", ArgList(Expr))` — the most
+//       common case, after func-call folded `name(cond)` first.
+//   (b) `NameRef "pre"|"post"` then `ParenExpr(Expr)` — pre-fold.
+//   (c) `NameRef "post"` then `ParenGroup [NameRef, ':', Expr]` —
+//       the `post(name: cond)` result-name form.
+inline bool is_punct(const Node* n, PunctuatorId id);
+namespace detail {
+inline bool contract_is_name(const Node* n) {
+    return n
+        && n->kind == NodeKind::NameRef
+        && (n->text == "pre" || n->text == "post");
+}
+// Tries one clause starting at `parent.children[idx]`. On success
+// sets `*end_inclusive` to the last consumed raw index and returns
+// true. No mutation.
+inline bool contract_match_at(const Node& parent, std::size_t idx,
+                               std::size_t* end_inclusive) {
+    if (idx >= parent.children.size()) return false;
+    const Node* head = parent.children[idx].get();
+    if (!head) return false;
+    if (head->kind == NodeKind::CallExpr
+        && head->children.size() == 2
+        && contract_is_name(head->children[0].get())
+        && head->children[1]
+        && head->children[1]->kind == NodeKind::ArgList) {
+        const Node& args = *head->children[1];
+        if (args.children.size() == 1
+            && args.children[0]
+            && is_expr_kind(args.children[0]->kind)) {
+            *end_inclusive = idx;
+            return true;
+        }
+        return false;
+    }
+    if (!contract_is_name(head)) return false;
+    const std::size_t arg_idx = index_alive_offset(parent, idx, 1);
+    if (arg_idx == static_cast<std::size_t>(-1)) return false;
+    const Node* arg = parent.children[arg_idx].get();
+    if (!arg) return false;
+    if (arg->kind == NodeKind::ParenExpr
+        && arg->children.size() == 1
+        && arg->children[0]
+        && is_expr_kind(arg->children[0]->kind)) {
+        *end_inclusive = arg_idx;
+        return true;
+    }
+    if (arg->kind == NodeKind::ParenGroup) {
+        if (arg->children.size() == 1
+            && arg->children[0]
+            && is_expr_kind(arg->children[0]->kind)) {
+            *end_inclusive = arg_idx;
+            return true;
+        }
+        if (head->text == "post"
+            && arg->children.size() == 3
+            && arg->children[0]
+            && arg->children[0]->kind == NodeKind::NameRef
+            && is_punct(arg->children[1].get(), PunctuatorId::Colon)
+            && arg->children[2]
+            && is_expr_kind(arg->children[2]->kind)) {
+            *end_inclusive = arg_idx;
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace detail
+
+inline std::size_t scan_contract_clauses(const Node& parent,
+                                          std::size_t idx) {
+    while (true) {
+        std::size_t end_idx = 0;
+        if (!detail::contract_match_at(parent, idx, &end_idx)) break;
+        const std::size_t next = index_alive_offset(parent, end_idx, 1);
+        if (next == static_cast<std::size_t>(-1)) return next;
+        idx = next;
+    }
+    return idx;
+}
+
+inline void take_contract_clauses(Node& parent, std::size_t idx,
+                                   std::size_t end_idx,
+                                   std::vector<NodePtr>* out) {
+    while (idx < end_idx) {
+        std::size_t last = 0;
+        if (!detail::contract_match_at(parent, idx, &last)) break;
+        Node* head = parent.children[idx].get();
+        auto clause = std::make_unique<Node>();
+        clause->kind = NodeKind::ContractClause;
+        clause->start_loc = head->start_loc;
+        if (head->kind == NodeKind::CallExpr) {
+            // (a)
+            Node& callee = *head->children[0];
+            Node& args = *head->children[1];
+            clause->end_loc = head->end_loc;
+            clause->text = callee.text;
+            clause->children.push_back(std::move(args.children[0]));
+        } else {
+            // (b) or (c)
+            const std::size_t arg_idx = index_alive_offset(parent, idx, 1);
+            Node* arg = parent.children[arg_idx].get();
+            clause->end_loc = arg->end_loc;
+            clause->text = head->text;
+            if (arg->kind == NodeKind::ParenExpr
+                || (arg->kind == NodeKind::ParenGroup
+                     && arg->children.size() == 1)) {
+                clause->children.push_back(std::move(arg->children[0]));
+            } else {
+                // (c) result-name form
+                clause->children.push_back(std::move(arg->children[0]));
+                clause->children.push_back(std::move(arg->children[2]));
+            }
+        }
+        if (out) out->push_back(std::move(clause));
+        for (std::size_t k = idx; k <= last; ++k) {
+            parent.children[k].reset();
+        }
+        const std::size_t next = index_alive_offset(parent, last, 1);
+        if (next == static_cast<std::size_t>(-1)) break;
+        idx = next;
+    }
+}
+
 inline std::size_t absorb_exception_spec(const Node& parent,
                                           std::size_t idx,
                                           bool* out_is_noexcept = nullptr) {

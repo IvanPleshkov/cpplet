@@ -64,6 +64,7 @@ RulePtr make_global_new_prefix_rule();
 RulePtr make_delete_expr_rule();
 RulePtr make_comma_expr_rule();
 RulePtr make_static_assert_decl_rule();
+RulePtr make_contract_assert_stmt_rule();
 RulePtr make_sizeof_rule();
 RulePtr make_reflection_expr_rule();
 RulePtr make_splice_expr_rule();

@@ -335,6 +335,7 @@ std::vector<RulePtr> all_rules() {
     // static-assert rule expects the un-wrapped `ParenExpr ;`
     // operand and can't see through an ExprStmt wrapper.
     rules.push_back(make_static_assert_decl_rule());
+    rules.push_back(make_contract_assert_stmt_rule());
     rules.push_back(make_expr_stmt_rule());
 
     // `enum-decl` outranks `class-decl` because `enum class Name { … }`

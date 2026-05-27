@@ -119,6 +119,18 @@ struct Declaration {
     // reflections. The pointers live inside the source AST owned
     // by the parser; valid for the SymbolTable's lifetime.
     std::vector<const Node*> annotations;
+    // C++26 / P2900 (C2) — borrowed pointers to `ContractClause` AST
+    // children of this Declaration's FuncDef / FuncDecl. Populated by
+    // scope-builder. IR lowering reads them at function-entry (`pre`)
+    // and at every `return` site (`post`) to emit the violation
+    // checks. Pointers stay valid for the SymbolTable's lifetime.
+    std::vector<const Node*> contract_clauses;
+    // C++26 / P2900 — scope holding the `post(r: cond)` result-name
+    // binding(s) for this Declaration. Null unless at least one
+    // post clause uses the result-name form. Stored separately from
+    // `introduced_scope` because the result-name's lookup window is
+    // restricted to the cond expression — not the function body.
+    Scope* contract_post_scope = nullptr;
     // For `DeclKind::Enumerator`, the integer value of the enumerator.
     // Populated by scope-builder when the EnumDecl is processed:
     // explicit initialisers are evaluated for IntegerLit-style values

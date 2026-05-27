@@ -1,0 +1,7 @@
+// C2 / P2900 — `contract_assert(cond);` body statement, true cond.
+int main() {
+    int x = 7;
+    contract_assert(x > 0);
+    contract_assert(x < 100);
+    return 0;
+}

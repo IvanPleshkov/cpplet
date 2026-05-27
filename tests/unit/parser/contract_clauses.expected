@@ -1,0 +1,59 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef square)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ContractAssertStmt
+        (BinaryOp <
+          (NameRef x)
+          (IntegerLit 100)))
+      (ReturnStmt
+        (BinaryOp *
+          (NameRef x)
+          (NameRef x))))
+    (ContractClause
+      (BinaryOp >=
+        (NameRef x)
+        (IntegerLit 0)))
+    (ContractClause
+      (NameRef r)
+      (BinaryOp >=
+        (NameRef r)
+        (IntegerLit 0))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef twice)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (ContractClause
+      (BinaryOp >=
+        (NameRef x)
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef noop)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ContractAssertStmt
+        (BinaryOp >
+          (NameRef x)
+          (UnaryOp -
+            (IntegerLit 10)))))
+    (ContractClause
+      (BinaryOp !=
+        (NameRef x)
+        (IntegerLit 0)))
+    (ContractClause
+      (BinaryOp !=
+        (NameRef x)
+        (UnaryOp -
+          (IntegerLit 1))))))
