@@ -1,0 +1,3 @@
+unsigned char d[] = {
+#embed "embed_text.bin" limit(0) prefix(99,) suffix(,99) if_empty(42)
+};

@@ -831,11 +831,13 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
 
     // Two paths to the header-name (matching `process_include`):
     //  (a) The pp-lexer produced a HeaderName token (literal `"..."` or
-    //      `<...>` form).
-    //  (b) Computed form `#embed MACRO ...` — collect the rest of the line,
-    //      macro-expand, and parse a header form at the *start* of the
-    //      expansion (the `embed-parameter-seq` can follow the header and
-    //      is silently ignored for now).
+    //      `<...>` form). Any tail after the header may carry an
+    //      `embed-parameter-seq`; we collect it and macro-expand
+    //      separately below.
+    //  (b) Computed form `#embed MACRO ...` — collect the rest of the
+    //      line, macro-expand the whole thing in one shot, then parse
+    //      the header form at the start of the expansion. Tokens past
+    //      the header in the expansion are the parameter-seq.
     std::string_view name;
     bool is_quoted_form = false;
     bool got_header_name = false;
@@ -843,6 +845,7 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
     if (s.position < s.tokens.size()) {
         directive_loc = s.tokens[s.position].location;
     }
+    std::vector<PreprocessingToken> param_tokens;   // already macro-expanded
 
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::HeaderName
@@ -853,7 +856,24 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
         name = header_token.lexeme.substr(
             1, header_token.lexeme.size() - 2);
         got_header_name = true;
-        skip_to_end_of_directive();
+        // Collect remaining directive-line tokens as the parameter
+        // sequence, macro-expand them once, and stash for parsing.
+        std::vector<PreprocessingToken> tail;
+        while (s.position < s.tokens.size()
+               && s.tokens[s.position].kind != PreprocessingTokenKind::Newline
+               && s.tokens[s.position].kind != PreprocessingTokenKind::EndOfFile) {
+            tail.push_back(s.tokens[s.position]);
+            ++s.position;
+        }
+        if (s.position < s.tokens.size()
+            && s.tokens[s.position].kind == PreprocessingTokenKind::Newline) {
+            ++s.position;
+        }
+        std::size_t tp = 0;
+        while (tp < tail.size()) {
+            std::unordered_set<std::string_view> disabled;
+            expand_at_to_pp(tail, tp, disabled, param_tokens);
+        }
     } else {
         // Collect the rest of the directive line.
         std::vector<PreprocessingToken> directive_tokens;
@@ -876,6 +896,7 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
             expand_at_to_pp(directive_tokens, p, disabled, expanded);
         }
 
+        std::size_t header_end = 0;
         // Quoted form at start: a single StringLiteral `"..."`.
         if (!expanded.empty()
             && expanded[0].kind == PreprocessingTokenKind::StringLiteral
@@ -886,6 +907,7 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
             name = lex.substr(1, lex.size() - 2);
             is_quoted_form = true;
             got_header_name = true;
+            header_end = 1;
         }
         // Angled form at start: `<` ... `>`. Find the first `>` after the
         // opening `<` and concatenate the lexemes between them.
@@ -909,11 +931,131 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
                 name = synthetic_lexeme_storage_.back();
                 is_quoted_form = false;
                 got_header_name = true;
+                header_end = close + 1;
             }
+        }
+        // The macro-expanded tail after the header is the parameter-seq;
+        // expand_macros has already run, so we just hand-off the slice.
+        for (std::size_t k = header_end; k < expanded.size(); ++k) {
+            param_tokens.push_back(expanded[k]);
         }
     }
 
     if (!got_header_name) return;
+
+    // C7 / P1967 — parse `embed-parameter-seq` from `param_tokens`.
+    //
+    //   embed-parameter-seq := embed-parameter*
+    //   embed-parameter     := identifier '(' balanced-token-seq? ')'
+    //
+    // Standard names: `limit`, `prefix`, `suffix`, `if_empty`. Unknown
+    // parameter names are silently dropped (matches the proposal's
+    // "user-defined parameters may exist" wording).
+    std::optional<std::int64_t> limit_val;
+    std::vector<PreprocessedToken> prefix_tokens;
+    std::vector<PreprocessedToken> suffix_tokens;
+    std::vector<PreprocessedToken> if_empty_tokens;
+    bool params_ok = true;
+    for (std::size_t i = 0; i < param_tokens.size(); ) {
+        const PreprocessingToken& tk = param_tokens[i];
+        if (tk.kind != PreprocessingTokenKind::Identifier) {
+            params_ok = false;
+            break;
+        }
+        const std::string_view pname = tk.lexeme;
+        std::size_t j = i + 1;
+        if (j >= param_tokens.size()
+            || param_tokens[j].kind != PreprocessingTokenKind::Punctuator
+            || param_tokens[j].lexeme != "(") {
+            params_ok = false;
+            break;
+        }
+        ++j;
+        // Find matching ')'. Balanced over (), [], {} per
+        // balanced-token-seq.
+        std::size_t depth_paren = 1;
+        std::size_t depth_brack = 0;
+        std::size_t depth_brace = 0;
+        std::size_t inner_begin = j;
+        while (j < param_tokens.size() && depth_paren > 0) {
+            const PreprocessingToken& q = param_tokens[j];
+            if (q.kind == PreprocessingTokenKind::Punctuator) {
+                if (q.lexeme == "(") ++depth_paren;
+                else if (q.lexeme == ")") {
+                    if (depth_paren == 1
+                        && depth_brack == 0
+                        && depth_brace == 0) {
+                        break;
+                    }
+                    --depth_paren;
+                }
+                else if (q.lexeme == "[") ++depth_brack;
+                else if (q.lexeme == "]") --depth_brack;
+                else if (q.lexeme == "{") ++depth_brace;
+                else if (q.lexeme == "}") --depth_brace;
+            }
+            ++j;
+        }
+        if (j >= param_tokens.size()) {
+            params_ok = false;
+            break;
+        }
+        const std::size_t inner_end = j;  // index of the closing ')'
+        ++j;
+        std::vector<PreprocessingToken> inner(
+            param_tokens.begin() + inner_begin,
+            param_tokens.begin() + inner_end);
+        if (pname == "limit") {
+            ExpressionEvaluator::Callbacks cb;
+            cb.is_macro_defined =
+                [this](std::string_view nm) {
+                    return macros_.find(nm) != macros_.end();
+                };
+            cb.expand_at =
+                [this](const std::vector<PreprocessingToken>& tokens,
+                       std::size_t& position,
+                       std::vector<PreprocessingToken>& dst) {
+                    std::unordered_set<std::string_view> disabled;
+                    expand_at_to_pp(tokens, position, disabled, dst);
+                };
+            cb.has_include =
+                [this](std::string_view nm, bool quoted) -> std::int64_t {
+                    return file_system_.resolve_include(
+                               nm, quoted, top().path).has_value()
+                               ? 1 : 0;
+                };
+            cb.has_cpp_attribute = &Preprocessor::has_cpp_attribute_value;
+            cb.has_embed =
+                [this](std::string_view nm, bool quoted) -> std::int64_t {
+                    auto rv = file_system_.resolve_include(
+                        nm, quoted, top().path);
+                    if (!rv) return 0;
+                    if (rv->contents.empty()) return 2;
+                    return 1;
+                };
+            ExpressionEvaluator ev(std::move(cb));
+            const std::int64_t v = ev.evaluate_int(inner);
+            limit_val = v < 0 ? std::int64_t{0} : v;
+        } else if (pname == "prefix"
+                   || pname == "suffix"
+                   || pname == "if_empty") {
+            auto& dst = (pname == "prefix") ? prefix_tokens
+                       : (pname == "suffix") ? suffix_tokens
+                                              : if_empty_tokens;
+            for (const auto& q : inner) dst.push_back(to_preprocessed(q));
+        }
+        // else: unrecognised parameter — silently drop.
+        i = j;
+    }
+    if (!params_ok) {
+        DiagnosticLocation loc;
+        loc.file = std::string(top().path);
+        loc.line = directive_loc.line;
+        loc.column = directive_loc.column;
+        diagnostics_.error(std::move(loc),
+                           "'#embed' parameter sequence is malformed");
+        return;
+    }
 
     auto resolved = file_system_.resolve_include(
         name, is_quoted_form, top().path);
@@ -932,9 +1074,25 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
         return;
     }
 
-    const std::string& bytes = resolved->contents;
+    // Truncate per `limit(N)`. Negative N was clamped to 0 above.
+    std::string_view bytes_view = resolved->contents;
+    if (limit_val.has_value()) {
+        const std::size_t lim = static_cast<std::size_t>(*limit_val);
+        if (lim < bytes_view.size()) bytes_view = bytes_view.substr(0, lim);
+    }
+
+    // Empty result → emit `if_empty(...)` if provided, otherwise
+    // nothing. Per [cpp.embed], `prefix` / `suffix` are NOT emitted
+    // when the resource collapses to empty.
+    if (bytes_view.empty()) {
+        for (auto& t : if_empty_tokens) out.push_back(t);
+        return;
+    }
+
+    // Non-empty: `prefix` then bytes then `suffix`.
+    for (auto& t : prefix_tokens) out.push_back(t);
     bool first = true;
-    for (unsigned char b : bytes) {
+    for (unsigned char b : bytes_view) {
         if (!first) {
             PreprocessedToken comma;
             comma.kind = PreprocessedTokenKind::Punctuator;
@@ -950,6 +1108,7 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
         num.location = directive_loc;
         out.push_back(num);
     }
+    for (auto& t : suffix_tokens) out.push_back(t);
 }
 
 void Preprocessor::process_pragma() {

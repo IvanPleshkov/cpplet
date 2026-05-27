@@ -52,6 +52,11 @@ public:
 
     // Returns true iff the expression evaluates to a non-zero value.
     bool evaluate(const std::vector<PreprocessingToken>& expr_tokens);
+    // C7 / P1967 — `#embed`'s `limit(N)` parameter is an
+    // integer-constant-expression; callers need the actual value, not
+    // just a truthiness verdict. Same pipeline as `evaluate`; empty
+    // input returns 0.
+    std::int64_t evaluate_int(const std::vector<PreprocessingToken>& expr_tokens);
 
 private:
     std::vector<PreprocessingToken> substitute_defined(

@@ -1,0 +1,4 @@
+// `if_empty` is dropped silently when the resource is non-empty.
+unsigned char d[] = {
+#embed "embed_text.bin" limit(1) if_empty(99)
+};

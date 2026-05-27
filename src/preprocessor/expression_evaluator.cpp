@@ -6,6 +6,11 @@ ExpressionEvaluator::ExpressionEvaluator(Callbacks callbacks)
     : callbacks_(std::move(callbacks)) {}
 
 bool ExpressionEvaluator::evaluate(const std::vector<PreprocessingToken>& expr_tokens) {
+    return evaluate_int(expr_tokens) != 0;
+}
+
+std::int64_t ExpressionEvaluator::evaluate_int(
+    const std::vector<PreprocessingToken>& expr_tokens) {
     const auto after_defined = substitute_defined(expr_tokens);
     const auto after_has_include = substitute_has_include(after_defined);
     const auto after_has_attr = substitute_has_cpp_attribute(after_has_include);
@@ -13,9 +18,8 @@ bool ExpressionEvaluator::evaluate(const std::vector<PreprocessingToken>& expr_t
     const auto after_expand = expand_macros(after_has_embed);
     prepared_tokens_ = replace_unknown_identifiers(after_expand);
     cursor_ = 0;
-    if (prepared_tokens_.empty()) return false;
-    const std::int64_t value = parse_ternary();
-    return value != 0;
+    if (prepared_tokens_.empty()) return 0;
+    return parse_ternary();
 }
 
 std::vector<PreprocessingToken> ExpressionEvaluator::substitute_defined(

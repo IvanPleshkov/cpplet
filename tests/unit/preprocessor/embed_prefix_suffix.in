@@ -1,0 +1,3 @@
+unsigned char d[] = {
+#embed "embed_text.bin" limit(2) prefix(0xFF,) suffix(,0x00)
+};

@@ -1,0 +1,17 @@
+// C7 / P1967 — full `#embed` parameter sequence exercised at runtime.
+// `embed_params_data.bin` contains "ABCDE" (5 bytes: 65 66 67 68 69).
+// `limit(3)` truncates to "ABC"; `prefix(1,)` and `suffix(,2)` bracket
+// the non-empty content. Result array becomes:
+//     { 1, 65, 66, 67, 2 }  → sum 201
+// (Explicit array size — cpplet's size-deduced `data[]` form doesn't
+// yet recover an element type from `#embed`-only initializers.)
+
+unsigned char data[5] = {
+#embed "embed_params_data.bin" limit(3) prefix(1,) suffix(,2)
+};
+
+int main() {
+    int sum = 0;
+    for (int i = 0; i < 5; ++i) sum += data[i];
+    return sum - 201;
+}

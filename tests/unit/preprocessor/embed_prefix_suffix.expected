@@ -1,0 +1,17 @@
+Identifier "unsigned" 1:1
+Identifier "char" 1:10
+Identifier "d" 1:15
+Punctuator "[" 1:16
+Punctuator "]" 1:17
+Punctuator "=" 1:19
+Punctuator "{" 1:21
+PreprocessingNumber "0xFF" 2:41
+Punctuator "," 2:45
+PreprocessingNumber "72" 2:8
+Punctuator "," 2:8
+PreprocessingNumber "101" 2:8
+Punctuator "," 2:55
+PreprocessingNumber "0x00" 2:56
+Punctuator "}" 3:1
+Punctuator ";" 3:2
+EndOfFile "" 4:1

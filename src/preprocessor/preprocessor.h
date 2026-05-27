@@ -108,10 +108,15 @@ private:
     // C99/C++11 `_Pragma("text")` operator: destringifies the argument and
     // applies the same pragma logic as `#pragma`. Useful inside macros.
     void apply_pragma_op(std::string_view literal_lexeme);
-    // C++26 `#embed`: reads the named resource via the VFS and emits its
-    // bytes as comma-separated `PreprocessingNumber` tokens straight into
-    // `out`. Argument macro expansion and `embed-parameter-seq` are not
-    // yet supported — only the bare header-name form.
+    // C++26 `#embed` (C7 / P1967): reads the named resource via the VFS
+    // and emits its bytes as comma-separated `PreprocessingNumber`
+    // tokens. Supports both literal and computed header forms plus the
+    // standard `embed-parameter-seq` — `limit(N)`, `prefix(...)`,
+    // `suffix(...)`, `if_empty(...)`. Parameter token-sequences are
+    // macro-expanded; `limit(N)` is evaluated as a constant integer
+    // expression. Bytes are truncated to `N`; prefix/suffix bracket
+    // the non-empty result; `if_empty` is emitted instead when the
+    // resource (or `limit(0)`-truncated content) is empty.
     void process_embed(std::vector<PreprocessedToken>& out);
     void skip_to_end_of_directive();
 
