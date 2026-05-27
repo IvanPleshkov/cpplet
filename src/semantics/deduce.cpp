@@ -1387,7 +1387,8 @@ bool deduce_pattern(const Node& pattern,
                      std::vector<NodePtr>& owned_storage,
                      bool arg_is_lvalue = false,
                      bool strict_partial_spec = false,
-                     bool under_reference = false) {
+                     bool under_reference = false,
+                     SubstitutionPackMap* pack_mapping = nullptr) {
     // Peel non-template using-aliases on the arg side ONLY when the
     // pattern needs structural matching (TemplateId / PointerType /
     // ReferenceType / QualifiedType / ArrayType / FunctionType).
@@ -1619,7 +1620,8 @@ bool deduce_pattern(const Node& pattern,
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
-                                   arg_is_lvalue, strict_partial_spec);
+                                   arg_is_lvalue, strict_partial_spec,
+                                   /*under_reference=*/false, pack_mapping);
         }
         const bool is_forwarding =
             pattern.punct_id == PunctuatorId::LogicalAnd;
@@ -1661,7 +1663,7 @@ bool deduce_pattern(const Node& pattern,
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
                                    arg_is_lvalue, strict_partial_spec,
-                                   /*under_reference=*/true);
+                                   /*under_reference=*/true, pack_mapping);
         }
         // If the arg is itself a reference type (`Wrap&` deduced from
         // `auto& x = w;` or returned by a chain of methods), peel
@@ -1683,12 +1685,12 @@ bool deduce_pattern(const Node& pattern,
                                    type_param_names, mapping, owned_storage,
                                    /*arg_is_lvalue=*/true,
                                    strict_partial_spec,
-                                   /*under_reference=*/true);
+                                   /*under_reference=*/true, pack_mapping);
         }
         return deduce_pattern(*pattern.children[0], arg,
                                type_param_names, mapping, owned_storage,
                                arg_is_lvalue, strict_partial_spec,
-                               /*under_reference=*/true);
+                               /*under_reference=*/true, pack_mapping);
     }
 
     // `const T` / `volatile T` — strip the matching qualifier from
@@ -1812,15 +1814,63 @@ bool deduce_pattern(const Node& pattern,
         const Node& a_args = *arg.children[1];
         if (p_args.kind != NodeKind::TemplateArgList
             || a_args.kind != NodeKind::TemplateArgList) return false;
-        if (p_args.children.size() != a_args.children.size()) return false;
-        for (std::size_t k = 0; k < p_args.children.size(); ++k) {
+        // CB-144 — variadic class-template head deduction:
+        // `tuple<Types...>` pattern against `tuple<int, double,
+        // char>` arg. When the pattern's last template-arg is a
+        // `PackExpansion(NameRef pack-name)`, the leading non-pack
+        // pattern slots match arg slots positionally; remaining arg
+        // slots accumulate into the pack mapping for substitution
+        // later. Requires `pack_mapping` to be supplied by the
+        // outer deduction (function-template-arg deduction does so).
+        // Without a pack the strict arity check below applies.
+        const std::size_t pn = p_args.children.size();
+        const std::size_t an = a_args.children.size();
+        const bool pattern_tail_is_pack = pn > 0
+            && p_args.children[pn - 1]
+            && p_args.children[pn - 1]->kind == NodeKind::PackExpansion
+            && !p_args.children[pn - 1]->children.empty()
+            && p_args.children[pn - 1]->children[0]
+            && p_args.children[pn - 1]->children[0]->kind == NodeKind::NameRef;
+        if (pattern_tail_is_pack && pack_mapping && pn - 1 <= an) {
+            // Match leading slots positionally.
+            for (std::size_t k = 0; k + 1 < pn; ++k) {
+                const Node* pp = p_args.children[k].get();
+                const Node* ap = a_args.children[k].get();
+                if (!pp || !ap) return false;
+                if (!deduce_pattern(*pp, *ap, type_param_names,
+                                     mapping, owned_storage,
+                                     /*arg_is_lvalue=*/false,
+                                     strict_partial_spec, false,
+                                     pack_mapping)) {
+                    return false;
+                }
+            }
+            // Accumulate the rest into the pack name. Deep-copy each
+            // arg slot into owned_storage so the pointers we store
+            // outlive the caller's stack-local `inferred` NodePtr
+            // (which is destroyed on the next loop iteration in
+            // deduce_template_args). Without this the pack_mapping
+            // entries dangle and substitute reads garbage memory.
+            const std::string_view pack_name =
+                p_args.children[pn - 1]->children[0]->text;
+            auto& slot = (*pack_mapping)[pack_name];
+            for (std::size_t k = pn - 1; k < an; ++k) {
+                if (!a_args.children[k]) return false;
+                owned_storage.push_back(deep_copy(*a_args.children[k]));
+                slot.push_back(owned_storage.back().get());
+            }
+            return true;
+        }
+        if (pn != an) return false;
+        for (std::size_t k = 0; k < pn; ++k) {
             const Node* pp = p_args.children[k].get();
             const Node* ap = a_args.children[k].get();
             if (!pp || !ap) return false;
             if (!deduce_pattern(*pp, *ap, type_param_names,
                                  mapping, owned_storage,
                                  /*arg_is_lvalue=*/false,
-                                 strict_partial_spec)) {
+                                 strict_partial_spec, false,
+                                 pack_mapping)) {
                 return false;
             }
         }
@@ -2079,7 +2129,10 @@ bool deduce_template_args(const Node& template_decl,
         const bool arg_is_lvalue =
             is_lvalue_arg(*call_args.children[i]);
         if (!deduce_pattern(param_type, *inferred, type_param_names,
-                             out_mapping, owned_storage, arg_is_lvalue)) {
+                             out_mapping, owned_storage, arg_is_lvalue,
+                             /*strict_partial_spec=*/false,
+                             /*under_reference=*/false,
+                             &out_pack_mapping)) {
             return false;
         }
     }
@@ -2098,7 +2151,11 @@ bool deduce_template_args(const Node& template_decl,
                 infer_type(*call_args.children[tail_arg_base + k], st, scope);
             if (!inferred) return false;
             if (!deduce_pattern(param_type, *inferred, type_param_names,
-                                 out_mapping, owned_storage)) {
+                                 out_mapping, owned_storage,
+                                 /*arg_is_lvalue=*/false,
+                                 /*strict_partial_spec=*/false,
+                                 /*under_reference=*/false,
+                                 &out_pack_mapping)) {
                 return false;
             }
         }

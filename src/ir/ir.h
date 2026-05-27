@@ -505,6 +505,16 @@ struct Function {
     // `lower_var_decl` reads this when picking which Function to
     // dispatch to for `A a{args}` / `A a(args)` brace / paren-init.
     bool is_constructor = false;
+    // CB-155 — set on Functions that were synthesised via
+    // member-template ctor instantiation
+    // (`try_instantiate_ctor_template`). Distinguishes a per-T
+    // instance from a user-declared concrete ctor so the picker
+    // doesn't accidentally reuse the int instance to construct
+    // from a double arg (silently baking `sizeof(int)` into the
+    // double-typed object). When set, `pick_constructor` requires
+    // exact param-type match for each arg or falls through to
+    // re-instantiate.
+    bool is_template_instance = false;
     // Synthetic local that carries the `__most_derived` flag for a
     // ctor's frame (Itanium-style "complete vs sub-object" ctor
     // discrimination, per [class.base.init]/13 — virtual bases are

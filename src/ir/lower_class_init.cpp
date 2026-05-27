@@ -212,6 +212,18 @@ Function* Lowerer::pick_constructor(Class* cls,
         for (std::size_t i = 0; i < arg_types.size(); ++i) {
             int s = ctor_param_score(*m, i, arg_types[i]);
             if (s < 0) { reject = true; break; }
+            // CB-155 — when the candidate is a previously-
+            // materialised template-ctor instance, require an
+            // exact-type match (score 0 with no conversion
+            // penalty). Otherwise an `any::any<int>` instance
+            // would silently accept a `double` arg via a numeric
+            // user-defined conversion, baking the wrong
+            // `sizeof(T)` into the constructed object. Caller
+            // falls through to `try_instantiate_ctor_template`
+            // which builds a fresh per-T instance.
+            if (m->is_template_instance && s != 0) {
+                reject = true; break;
+            }
             sum += s;
         }
         if (reject) continue;
@@ -997,6 +1009,12 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         if (it != fn_ast_to_ir_.end() && it->second
             && it->second->is_constructor
             && it->second->owning_class == cls) {
+            // CB-155 — mark so the picker doesn't reuse this
+            // per-T instance for an arg of a different concrete
+            // type (e.g. `any(int)` instance picked up for
+            // `any(double)` and baking `sizeof(int)` into the
+            // double-typed object's discriminator).
+            it->second->is_template_instance = true;
             return it->second;
         }
     }

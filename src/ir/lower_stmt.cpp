@@ -1379,6 +1379,50 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     init = std::move(call);
                 }
             }
+            // CB-159 — user-defined conversion T → other class type
+            // U via `operator U()` on T. Mirrors the class→primitive
+            // path above but matches by `operator <U-class-name>`
+            // and the method's struct return type. Skip when the
+            // source and target are the same class (regular copy)
+            // or when the target is a base/derived (slicing /
+            // up-cast handled elsewhere). Required by chrono
+            // `year_month_day → sys_days` and similar named-type
+            // converters.
+            if (init && init->type
+                && init->type->kind == TypeKind::Struct
+                && init->type->class_def
+                && v_ptr->type
+                && v_ptr->type->kind == TypeKind::Struct
+                && v_ptr->type->class_def
+                && init->type->class_def != v_ptr->type->class_def) {
+                Class* src_cls = init->type->class_def;
+                Class* dst_cls = v_ptr->type->class_def;
+                std::string want = "operator ";
+                want.append(dst_cls->name.data(), dst_cls->name.size());
+                Function* op_fn = nullptr;
+                for (Function* m : src_cls->methods) {
+                    if (!m || m->owning_class != src_cls) continue;
+                    if (m->name != want) continue;
+                    if (!m->return_type
+                        || m->return_type->kind != TypeKind::Struct
+                        || m->return_type->class_def != dst_cls) continue;
+                    op_fn = m; break;
+                }
+                if (op_fn) {
+                    init = materialize_if_class_prvalue(
+                        std::move(init), n);
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->type = module_->types.pointer_to(
+                        module_->types.struct_of(src_cls));
+                    this_addr->children.push_back(std::move(init));
+                    auto call = make_node(IrKind::Call, n);
+                    call->callee = op_fn;
+                    call->type = op_fn->return_type;
+                    call->children.push_back(std::move(this_addr));
+                    init = std::move(call);
+                }
+            }
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
             if (is_ref) {

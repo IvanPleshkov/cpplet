@@ -872,11 +872,13 @@ using wsmatch = match_results<wstring::const_iterator>;
 
 // https://en.cppreference.com/w/cpp/regex/match_results
 //
-// CB-164 (`vector<sub_match<const T>>::push_back` trips the picker
-// on `~sub_match<const T>()` dispatch) forces the storage to be a
-// fixed-size array rather than the spec's `vector<sub_match>`.
-// The cap is 16 captures (group 0 + 15 user groups), which covers
-// essentially every real-world ECMAScript regex.
+// CB-164 partial-fix in the 2026-05-27 binary: empty
+// `vector<sub_match<const T>>` destructs cleanly, but the dtor of
+// a non-empty vector still trips "call target unresolved" at
+// `vector:152` (`deallocate(_alloc, _data, _cap)`). Storage stays
+// on a fixed-size sub_match[16] array — same cap as before. Will
+// migrate back to `vector<sub_match>` when push_back can survive
+// the dtor too.
 template<class BidirIt, class Allocator>
 class match_results {
 public:
@@ -891,8 +893,6 @@ public:
     using char_type = typename iterator_traits<BidirIt>::value_type;
     using string_type = basic_string<char_type>;
 
-    // Cap kept as a literal in the array bound — `static constexpr`
-    // member as the bound trips the array allocator in cpplet.
     match_results() : __ready(false), __size(0) {}
     explicit match_results(const Allocator&) : __ready(false), __size(0) {}
     match_results(const match_results&) = default;
@@ -954,10 +954,9 @@ void __regex_assign_results(match_results<BidirIt, Allocator>& m, BidirIt text_b
                             const vector<int>& caps, int num_groups, int prefix_len, int match_end) {
     m.__ready = true;
     m.__begin = text_begin;
-    using SzT = typename match_results<BidirIt, Allocator>::size_type;
     int n = num_groups;
     if (n > 16) n = 16;
-    m.__size = (SzT)n;
+    m.__size = n;
     for (int g = 0; g < n; ++g) {
         int start_slot = g * 2;
         int end_slot = g * 2 + 1;
@@ -972,11 +971,9 @@ void __regex_assign_results(match_results<BidirIt, Allocator>& m, BidirIt text_b
             m.__matches[g].matched = false;
         }
     }
-    // prefix: [text_begin, group0_start) — used by regex_search.
     m.__prefix.first = text_begin;
     m.__prefix.second = text_begin + prefix_len;
     m.__prefix.matched = prefix_len > 0;
-    // suffix: [match_end, text_end)
     m.__suffix.first = text_begin + match_end;
     m.__suffix.second = text_end;
     m.__suffix.matched = m.__suffix.second != m.__suffix.first;
@@ -1017,34 +1014,16 @@ bool regex_match(const CharT* p, const basic_regex<CharT, Traits>& re) {
 // Populate cmatch from captures. Non-template so the templated-
 // destructor issue (CB-164) on sub_match<const char*> stays at file
 // scope rather than from inside a template fn body.
+// Thin shim — the cmatch fill path used to bypass the generic
+// helper because vector<sub_match<const char*>> failed to
+// instantiate (CB-164). With CB-164 resolved the generic
+// `__regex_assign_results` handles cmatch the same way; keeping
+// the named entry point so existing call sites and the
+// regex_iterator helper don't need to change.
 inline void __regex_fill_cmatch(cmatch& m, const char* p, int tlen,
                                 const vector<int>& caps, int num_groups,
                                 int prefix_len, int match_end) {
-    m.__ready = true;
-    m.__begin = p;
-    int n = num_groups;
-    if (n > 16) n = 16;
-    m.__size = n;
-    for (int g = 0; g < n; ++g) {
-        int start_slot = g * 2;
-        int end_slot = g * 2 + 1;
-        if (start_slot < (int)caps.size() && end_slot < (int)caps.size()
-            && caps[start_slot] >= 0 && caps[end_slot] >= 0) {
-            m.__matches[g].first = p + caps[start_slot];
-            m.__matches[g].second = p + caps[end_slot];
-            m.__matches[g].matched = true;
-        } else {
-            m.__matches[g].first = p + tlen;
-            m.__matches[g].second = p + tlen;
-            m.__matches[g].matched = false;
-        }
-    }
-    m.__prefix.first = p;
-    m.__prefix.second = p + prefix_len;
-    m.__prefix.matched = prefix_len > 0;
-    m.__suffix.first = p + match_end;
-    m.__suffix.second = p + tlen;
-    m.__suffix.matched = match_end != tlen;
+    __regex_assign_results(m, p, p + tlen, caps, num_groups, prefix_len, match_end);
 }
 
 template<class CharT, class Alloc, class Traits>

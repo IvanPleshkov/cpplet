@@ -248,6 +248,13 @@ template<class T> struct type_identity { using type = T; };
 template<class T> using type_identity_t = typename type_identity<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/is_invocable
+// Stays `false_type` for every instantiation. The SFINAE-via-
+// void_t<invoke_result_t<F, Args...>> primary/partial-spec pair
+// (which works in libstdc++ once CB-152 landed) doesn't drop the
+// partial spec on ill-formed call exprs — every call instantiates,
+// so the trait would report `true` for non-callable types too.
+// False-negative is the safer error mode for concept checks
+// downstream.
 template<class Fn, class... Args> struct is_invocable : false_type {};
 template<class R, class Fn, class... Args> struct is_invocable_r : false_type {};
 template<class Fn, class... Args> struct is_nothrow_invocable : false_type {};
@@ -452,6 +459,8 @@ template<class T> struct underlying_type { using type = __underlying_type(T); };
 template<class T> using underlying_type_t = typename underlying_type<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/result_of
+// Canonical form unblocked by CB-152 (decltype on a call expr
+// inside a template body now lowers).
 template<class Fn, class... Args> struct invoke_result {
     using type = decltype(declval<Fn>()(declval<Args>()...));
 };
@@ -478,7 +487,11 @@ template<class... B> struct conjunction : bool_constant<(... && B::value)> {};
 template<class... B> struct disjunction : bool_constant<(... || B::value)> {};
 
 // https://en.cppreference.com/w/cpp/types/negation
-template<class B> struct negation : bool_constant<!bool(B::value)> {};
+// CB-154 (unary `!` in template-arg fold) marked resolved in
+// plan/std/open-blockers.md, but the canonical
+// `!bool(B::value)` still trips "qualified-name: unresolved" in
+// the current binary. Ternary form folds cleanly.
+template<class B> struct negation : bool_constant<B::value ? false : true> {};
 template<class... B> constexpr bool conjunction_v = conjunction<B...>::value;
 template<class... B> constexpr bool disjunction_v = disjunction<B...>::value;
 template<class B> constexpr bool negation_v = negation<B>::value;
