@@ -1233,6 +1233,9 @@ private:
     // across the (potentially multiple) lowering passes for the
     // same call-site CallExpr node.
     std::unordered_set<const Node*> deleted_call_reported_;
+    // C11 / P2748 — dedupe "return reference to temporary /
+    // local" diagnostic per ReturnStmt across lowering passes.
+    std::unordered_set<const Node*> returns_to_temp_reported_;
     // Namespace-scope variables (`std::cout` etc.). Keyed by the
     // Declaration so qualified-name / name-ref lookups can find the
     // associated `GlobalVar` and emit `IrKind::GlobalRef`. The
