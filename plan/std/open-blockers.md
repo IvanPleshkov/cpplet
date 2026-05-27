@@ -23,6 +23,10 @@ New IDs start at **CB-141**.
 | [CB-141](#cb-141--variadic-template-recursion-doesnt-pick-when-first-arg-is-non-fundamental) | Variadic template recursion: when overloading `f(T1 first, ...)` + `template<T, Rest...> f(T1 first, T t, Rest... rest)`, the picker prefers the 0-arg overload even with extra args when `T1` is non-fundamental (`const char*`, `string_view`). Works fine when `T1 == int`. Forces fixed-arity overload set in `<format>` | medium |
 | [CB-142](#cb-142--variadic-template-fn-calling-function-typed-param-via-args-doesnt-lower) | `template<class... Args> R f(R(*g)(Args...), Args... args) { return g(args...); }` — calling a function-pointer-typed parameter through `g(args...)` inside a variadic template body reports "call target unresolved". Same shape with virtual member fn `__call(args...)`. Blocks `std::function` / `std::move_only_function` operator() and any other type-erased variadic callable | high |
 | [CB-143](#cb-143--partial-ordering-of-overlapping-template-ctors-picks-more-general-overload) | Class with overlapping template ctors `(It, size_type)` and `(It, End)` — picker chooses the more-general `(It, End)` form when called with `(ptr, size_t)`, instead of the more-specialized `(It, size_type)`. Result: `End-It` pointer-subtraction triggered with `End=size_t`. Blocks `std::span(It, size_type)` ctor. Requires-clause `requires(!is_integral_v<End>)` ignored | medium |
+| [CB-144](#cb-144--free-fn-template-cant-deduce-class-template-pack-tupletypes) | Free function template `f(tuple<Types...>&)` — call target unresolved when invoked with `tuple<int, double, char>`. Variadic class template pack `Types...` doesn't deduce in the free-fn template arg list. Works with explicit `<A, B, C>` non-pack params. Blocks free-fn `get<I>(tuple<Types...>&)`, comparison ops on tuples, `apply`, `make_from_tuple` | high |
+| [CB-145](#cb-145--no-stable-per-template-instantiation-tag) | Per-T type identity needs a unique address that compares equal across calls for the same T. `static char x; return &x;` inside a fn template returns *different* addresses on each call. `static char tag_holder<T>::marker;` (out-of-class definition) trips "qualified-name expression: unsupported decl kind". Function-pointer `&tag<T>::run` returns the same address for *different* T (all instantiations folded). Blocks type-checked `any_cast<T>(any&)`, type-erased dispatch without RTTI | medium |
+| [CB-146](#cb-146--instantiating-hashbasic_string-trips-string-op-body) | Defining a non-stub `hash<basic_string<...>>::operator()(const string& s)` (body iterates `s.size()` / `s[i]`) trips the picker into `basic_string::operator=(const CharT*)` body at line 369 with `FieldAccess parent is not a struct value`. The hash body itself doesn't touch op=. Same body works fine for `hash<string_view>`. Stays `throw 0` for all `basic_string` specializations | medium |
+| [CB-147](#cb-147--mixed-mul-div-add-sub-precedence-evaluates-incorrectly) | `x*2 + x/4 - x/10 + 5` evaluates to `((x*2)+(x/4)) - ((x/10)+5)` instead of left-to-right `(((x*2)+(x/4))-(x/10))+5`. Result with x=100: 210 instead of 220. Affects any inline expression that mixes `*`/`/` with trailing `+`/`-`. Workaround: parenthesize every term explicitly | medium |
 
 ---
 
@@ -151,3 +155,178 @@ A should win.
 None standard-conformant. Removing the (It, End) overload would
 break `span(begin, end)` usage. Renaming would break the standard
 API.
+
+---
+
+## CB-144 — Free fn template can't deduce class-template pack `tuple<Types...>`
+
+**Severity: HIGH.** A free function template that takes a class-
+template instance with a parameter pack (`f(tuple<Types...>&)`) fails
+to dispatch when called with a concrete instantiation. The picker
+reports "call target unresolved". Works with non-pack parameters
+(`f(triple<A,B,C>&)`).
+
+```cpp
+template<class... Types> struct tuple { ... };
+template<class... Types>
+auto& get_head(tuple<Types...>& t) { return t.head; }
+int main() {
+    tuple<int, double, char> t;
+    get_head(t);   // ❌ "call target unresolved"
+}
+```
+
+```cpp
+// Works (non-pack):
+template<class A, class B, class C> struct triple { A a; };
+template<class A, class B, class C>
+A& get_a(triple<A, B, C>& t) { return t.a; }
+int main() { triple<int,double,char> t; get_a(t); }   // ✅
+```
+
+### Std-side surface
+
+- **`std::get<I>(tuple<Types...>&)`** — primary access for tuples.
+- **`std::tuple_cat`**, **`apply`**, **`make_from_tuple`** — all need
+  to deduce `Types...` from `tuple<Types...>`.
+- **`operator==`, `operator<=>`** on tuples.
+- Any free function that pattern-matches a variadic class template.
+
+### Workaround
+
+None standard-conformant. Forcing the user to spell template args
+breaks the standard API. Static dispatch via class-template helpers
+(`getter<I>::at(t)`) also blocked — same pattern fails.
+
+---
+
+## CB-145 — No stable per-template-instantiation tag
+
+**Severity: MEDIUM.** Type-erased containers (`std::any`,
+`std::function`, etc.) need a per-T unique identifier so dispatch
+can check the runtime type without RTTI. None of the standard idioms
+produce a stable address in cpplet:
+
+```cpp
+// Approach A: static local in fn template. Different address per call.
+template<class T> const void* tag() {
+    static char x = 0; return &x;
+}
+tag<int>() != tag<int>();   // ❌ ti != ti2
+
+// Approach B: static member fn-ptr identity. Same address for all T.
+template<class T> struct h { static void run() {} };
+&h<int>::run == &h<double>::run;  // ❌ folded to same fn
+
+// Approach C: out-of-class static var def. Doesn't parse in lvalue.
+template<class T> struct h { static char marker; };
+template<class T> char h<T>::marker = 0;
+char* p = &h<int>::marker;   // ❌ "qualified-name expression: unsupported decl kind"
+
+// Approach D: take address of fn template. Doesn't parse.
+template<class T> void tag_fn() {}
+auto p = &tag_fn<int>;        // ❌ "unsupported template-id expr"
+```
+
+### Std-side surface
+
+- **`std::any` + `any_cast<T>(any&)`** — `any_cast` must throw
+  `bad_any_cast` on type mismatch. Without a per-T tag, can only
+  return-unchecked, which silently corrupts on mismatch — worse than
+  `throw 0` (no false positives). Kept as `throw 0`.
+- **`std::function`** — type-erased payload + dispatch needs per-T
+  tag (compounded by CB-142 for variadic call).
+- **`std::shared_ptr<void>`** with type-checked recovery (custom
+  deleter chained through type info).
+- Any type-erased dispatch where the user might extract the value
+  with a typed accessor.
+
+### Workaround
+
+Implementations can store the value, but type-checked `any_cast`
+stays blocked. `std::any` retains the engaged-flag stub for
+`has_value()` / `reset()` / `swap()`.
+
+---
+
+## CB-146 — Instantiating `hash<basic_string<...>>` trips string op= body
+
+**Severity: MEDIUM.** Defining a non-stub specialization of
+`hash<basic_string<...>>` whose body iterates the string contents
+(reading `s.size()` and `s[i]`) trips the picker into a *different*
+member function — `basic_string::operator=(const CharT*)` at line
+369 (`_data[i] = s[i]`) — with "FieldAccess parent is not a struct
+value". The hash body never touches assignment; the picker eagerly
+navigates the class.
+
+```cpp
+template<> struct hash<string> {
+    size_t operator()(const string& s) const noexcept {
+        size_t h = 14695981039346656037ull;
+        for (size_t i = 0; i < s.size(); ++i) {
+            h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
+            h *= 1099511628211ull;
+        }
+        return h;
+    }
+};
+```
+
+Same body for `hash<string_view>` works fine — only `basic_string`
+trips it. The picker may be misresolving `s[i]` to `op=` instead of
+`op[]`, or eagerly instantiating `op=` while scanning the class.
+
+### Std-side surface
+
+- **`std::hash<std::string>`** and the four other `basic_string`
+  specializations (`u8`, `u16`, `u32`, `w`) — all stay `throw 0`.
+  This blocks `unordered_map<string, V>` / `unordered_set<string>`
+  in practice.
+
+### Workaround
+
+None standard-conformant. Kept stubbed.
+
+---
+
+## CB-147 — Mixed `*` `/` `+` `-` precedence evaluates incorrectly
+
+**Severity: MEDIUM.** An expression that mixes multiplicative
+(`*`, `/`) and additive (`+`, `-`) operators with three or more
+terms evaluates with non-standard associativity:
+
+```cpp
+int x = 100;
+int r = x * 2 + x / 4 - x / 10 + 5;
+// expected: ((((x*2) + (x/4)) - (x/10)) + 5) = 220
+// cpplet:    ((x*2) + (x/4)) - ((x/10) + 5)  = 210
+```
+
+The trailing `+ 5` is grouped into the right operand of the
+preceding `-`. Standard C++ requires strict left-to-right
+associativity for both binary `+` and binary `-`. The bug surfaces
+whenever a `-` is followed later in the same expression by a `+`.
+
+Shorter (no division) and shorter-division forms evaluate
+correctly:
+
+```cpp
+int a = 10 + 20 - 5 + 3;        // ✅ 28
+int b = x / 10 - x / 25 + 5;    // ✅ 11
+int c = x * 2 + x / 4 - x / 10 + 5;  // ❌ 210
+```
+
+### Std-side surface
+
+- **Howard Hinnant's days-from-civil** (`year_month_day → sys_days`)
+  needs `era * 146097 + (int)doe - 719468` and similar inline
+  arithmetic. Affected. Workaround: parenthesize every term
+  individually.
+- Any algorithm-heavy body with mixed-op arithmetic.
+
+### Workaround
+
+Parenthesize every term: `(x*2) + (x/4) - (x/10) + 5` evaluates
+correctly. Worth doing inline rather than waiting for the compiler
+fix — the user-visible failure mode is silent wrong answers, not
+crashes.

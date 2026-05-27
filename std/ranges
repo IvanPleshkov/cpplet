@@ -308,8 +308,8 @@ public:
     };
     class sentinel { Bound bound_; public: sentinel() = default; constexpr explicit sentinel(Bound b) : bound_(b) {} };
     constexpr iterator begin() const { return iterator{value_}; }
-    constexpr auto end() const { throw 0; }
-    constexpr auto size() const { throw 0; }
+    constexpr iterator end() const { return iterator{bound_}; }
+    constexpr auto size() const { return bound_ - value_; }
 };
 template<class W, class Bound> iota_view(W, Bound) -> iota_view<W, Bound>;
 

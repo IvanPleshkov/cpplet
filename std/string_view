@@ -34,7 +34,8 @@ public:
     constexpr basic_string_view(const CharT* s, size_type count) : data_(s), size_(count) {}
     constexpr basic_string_view(const CharT* s) : data_(s), size_(Traits::length(s)) {}
     template<class It, class End> constexpr basic_string_view(It first, End last) : data_(first), size_(last - first) {}
-    template<class R> constexpr explicit basic_string_view(R&& r) { throw 0; }
+    template<class R> constexpr explicit basic_string_view(R&& r)
+        : data_(r.data()), size_(r.size()) {}
     constexpr basic_string_view(nullptr_t) = delete;
 
     constexpr const_iterator begin() const noexcept { return data_; }
@@ -279,7 +280,17 @@ constexpr bool operator==(basic_string_view<CharT, Traits> a, basic_string_view<
     return true;
 }
 template<class CharT, class Traits>
-constexpr auto operator<=>(basic_string_view<CharT, Traits>, basic_string_view<CharT, Traits>) noexcept { throw 0; }
+constexpr auto operator<=>(basic_string_view<CharT, Traits> a, basic_string_view<CharT, Traits> b) noexcept {
+    using sz = typename basic_string_view<CharT, Traits>::size_type;
+    sz n = a.size() < b.size() ? a.size() : b.size();
+    for (sz i = 0; i < n; ++i) {
+        if (a[i] < b[i]) return strong_ordering::less;
+        if (b[i] < a[i]) return strong_ordering::greater;
+    }
+    if (a.size() < b.size()) return strong_ordering::less;
+    if (a.size() > b.size()) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
 
 // https://en.cppreference.com/w/cpp/string/basic_string_view/operator_ltlt
 template<class CharT, class Traits>
@@ -292,11 +303,56 @@ using u32string_view = basic_string_view<char32_t>;
 using wstring_view = basic_string_view<wchar_t>;
 
 template<class T> struct hash;
-template<> struct hash<string_view> { size_t operator()(string_view) const noexcept { throw 0; } };
-template<> struct hash<u8string_view> { size_t operator()(u8string_view) const noexcept { throw 0; } };
-template<> struct hash<u16string_view> { size_t operator()(u16string_view) const noexcept { throw 0; } };
-template<> struct hash<u32string_view> { size_t operator()(u32string_view) const noexcept { throw 0; } };
-template<> struct hash<wstring_view> { size_t operator()(wstring_view) const noexcept { throw 0; } };
+template<> struct hash<string_view> {
+    size_t operator()(string_view s) const noexcept {
+        size_t h = 14695981039346656037ull;
+        for (size_t i = 0; i < s.size(); ++i) {
+            h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
+            h *= 1099511628211ull;
+        }
+        return h;
+    }
+};
+template<> struct hash<u8string_view> {
+    size_t operator()(u8string_view s) const noexcept {
+        size_t h = 14695981039346656037ull;
+        for (size_t i = 0; i < s.size(); ++i) {
+            h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
+            h *= 1099511628211ull;
+        }
+        return h;
+    }
+};
+template<> struct hash<u16string_view> {
+    size_t operator()(u16string_view s) const noexcept {
+        size_t h = 14695981039346656037ull;
+        for (size_t i = 0; i < s.size(); ++i) {
+            h ^= static_cast<size_t>(s[i]);
+            h *= 1099511628211ull;
+        }
+        return h;
+    }
+};
+template<> struct hash<u32string_view> {
+    size_t operator()(u32string_view s) const noexcept {
+        size_t h = 14695981039346656037ull;
+        for (size_t i = 0; i < s.size(); ++i) {
+            h ^= static_cast<size_t>(s[i]);
+            h *= 1099511628211ull;
+        }
+        return h;
+    }
+};
+template<> struct hash<wstring_view> {
+    size_t operator()(wstring_view s) const noexcept {
+        size_t h = 14695981039346656037ull;
+        for (size_t i = 0; i < s.size(); ++i) {
+            h ^= static_cast<size_t>(s[i]);
+            h *= 1099511628211ull;
+        }
+        return h;
+    }
+};
 
 namespace ranges {
 template<class CharT, class Traits>

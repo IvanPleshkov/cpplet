@@ -1,0 +1,22 @@
+// `move_iterator::operator<=>` — newly implemented; previously
+// `throw 0`. Uses underlying iterator's `<` (since `<=>` between
+// underlying iterators may not lower inside the template body).
+
+#include <iterator>
+#include <vector>
+#include <compare>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    std::move_iterator<std::vector<int>::iterator> mi0(v.begin());
+    std::move_iterator<std::vector<int>::iterator> mi2(v.begin() + 2);
+    std::move_iterator<std::vector<int>::iterator> mi5(v.end());
+
+    if ((mi0 <=> mi0) != 0) return 1;
+    if ((mi0 <=> mi2) >= 0) return 2;
+    if ((mi2 <=> mi0) <= 0) return 3;
+    if ((mi0 <=> mi5) >= 0) return 4;
+    if ((mi5 <=> mi5) != 0) return 5;
+
+    return 0;
+}

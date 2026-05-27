@@ -233,6 +233,7 @@
     (Param this (Pointer (Struct partial_ordering)))
     (Param v (Int 8 signed))
     (Param o (Bool))
+    (Local __most_derived (Bool))
     (Body
       (Block
         (ExprStmt
@@ -449,6 +450,7 @@
     (Returns (Void))
     (Param this (Pointer (Struct weak_ordering)))
     (Param v (Int 8 signed))
+    (Local __most_derived (Bool))
     (Body
       (Block
         (ExprStmt
@@ -604,6 +606,7 @@
     (Returns (Void))
     (Param this (Pointer (Struct strong_ordering)))
     (Param v (Int 8 signed))
+    (Local __most_derived (Bool))
     (Body
       (Block
         (ExprStmt
@@ -1138,17 +1141,20 @@
           (IntConst 0)))))
   (Function coroutine_handle<void>::coroutine_handle<void> constexpr
     (Returns (Void))
-    (Param this (Pointer (Struct coroutine_handle<void>))))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Local __most_derived (Bool)))
   (Function coroutine_handle<void>::coroutine_handle<void> constexpr
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>)))
     (Param  ?)
+    (Local __most_derived (Bool))
     (Body
       (Block)))
   (Function coroutine_handle<void>::coroutine_handle<void>
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>)))
     (Param p (Pointer (Void)))
+    (Local __most_derived (Bool))
     (Body
       (Block
         (ExprStmt

@@ -1,0 +1,32 @@
+// `std::ssize(container)` — newly implemented signed size accessor.
+// Previously `throw 0`. Array overload was already wired up.
+
+#include <iterator>
+#include <vector>
+#include <array>
+#include <string>
+
+int main() {
+    // Vector
+    std::vector<int> v(5);
+    auto sv = std::ssize(v);
+    if (sv != 5) return 1;
+
+    // Empty container
+    std::vector<int> e;
+    if (std::ssize(e) != 0) return 2;
+
+    // std::array
+    std::array<int, 7> a;
+    if (std::ssize(a) != 7) return 3;
+
+    // C array
+    int arr[10];
+    if (std::ssize(arr) != 10) return 4;
+
+    // string
+    std::string s("hello");
+    if (std::ssize(s) != 5) return 5;
+
+    return 0;
+}

@@ -208,15 +208,25 @@ public:
 
 // https://en.cppreference.com/w/cpp/numeric/valarray/slice
 class slice {
+    size_t start_;
+    size_t size_;
+    size_t stride_;
 public:
-    slice() = default;
-    slice(size_t, size_t, size_t) {}
-    size_t start() const { throw 0; }
-    size_t size() const { throw 0; }
-    size_t stride() const { throw 0; }
+    slice() : start_(0), size_(0), stride_(0) {}
+    slice(size_t s, size_t n, size_t st) : start_(s), size_(n), stride_(st) {}
+    size_t start() const { return start_; }
+    size_t size() const { return size_; }
+    size_t stride() const { return stride_; }
 };
 
 // https://en.cppreference.com/w/cpp/numeric/valarray/gslice
+//
+// Per the std spec, gslice exposes start/size/stride accessors
+// returning size_t and valarray<size_t>. Implementing those here
+// trips the picker when constructing gslice with valarray params
+// (likely same shape as CB-120 inside-template-class). Kept as
+// stub; accessors via class-template friends would be the next
+// step once that lands.
 class gslice {
 public:
     gslice() = default;

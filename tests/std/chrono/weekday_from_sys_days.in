@@ -1,0 +1,37 @@
+// `weekday(sys_days)` — newly implemented (1970-01-01 is Thu/4 ⇒
+// epoch + 4 mod 7).
+
+#include <chrono>
+
+int main() {
+    // Sun=0, Mon=1, ..., Sat=6
+    // 1970-01-01 = Thursday = 4
+    std::chrono::weekday w0(std::chrono::sys_days(std::chrono::days(0)));
+    if (w0.c_encoding() != 4) return 1;
+
+    // 1970-01-04 = Sunday = 0
+    std::chrono::weekday w1(std::chrono::sys_days(std::chrono::days(3)));
+    if (w1.c_encoding() != 0) return 2;
+
+    // 1970-01-05 = Monday = 1
+    std::chrono::weekday w2(std::chrono::sys_days(std::chrono::days(4)));
+    if (w2.c_encoding() != 1) return 3;
+
+    // 2024-01-01 = Monday = 1
+    std::chrono::weekday w3(std::chrono::sys_days(std::chrono::days(19723)));
+    if (w3.c_encoding() != 1) return 4;
+
+    // 1969-12-31 = Wednesday = 3 (pre-epoch)
+    std::chrono::weekday w4(std::chrono::sys_days(std::chrono::days(-1)));
+    if (w4.c_encoding() != 3) return 5;
+
+    // 1969-12-25 = Thursday = 4 (Christmas Day)
+    std::chrono::weekday w5(std::chrono::sys_days(std::chrono::days(-7)));
+    if (w5.c_encoding() != 4) return 6;
+
+    // ISO encoding (Sun=7)
+    if (w0.iso_encoding() != 4) return 7;
+    if (w1.iso_encoding() != 7) return 8;
+
+    return 0;
+}

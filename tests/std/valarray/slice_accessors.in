@@ -1,0 +1,18 @@
+// `std::slice` start/size/stride accessors — previously throw 0.
+// Just stores the 3 size_t values from ctor.
+
+#include <valarray>
+
+int main() {
+    std::slice s(5, 10, 2);
+    if (s.start() != 5) return 1;
+    if (s.size() != 10) return 2;
+    if (s.stride() != 2) return 3;
+
+    std::slice e;
+    if (e.start() != 0) return 4;
+    if (e.size() != 0) return 5;
+    if (e.stride() != 0) return 6;
+
+    return 0;
+}

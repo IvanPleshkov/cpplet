@@ -1,0 +1,30 @@
+// `std::hash<std::string_view>` — newly implemented FNV-1a body.
+// Previously `throw 0`.
+
+#include <string_view>
+
+int main() {
+    std::hash<std::string_view> hf;
+    std::string_view s("hello");
+    std::string_view s2("hello");
+    std::string_view s3("world");
+    std::string_view e;
+
+    auto h1 = hf(s);
+    auto h2 = hf(s2);
+    auto h3 = hf(s3);
+    auto he = hf(e);
+
+    // Determinism + equality
+    if (h1 != h2) return 1;
+    // Different strings hash differently (FNV-1a)
+    if (h1 == h3) return 2;
+    // Non-empty produces non-zero output (FNV-1a seed is non-zero
+    // and gets mutated by every byte)
+    if (h1 == 0) return 3;
+    // Empty hashes to FNV-1a seed (non-zero); just verify it's stable.
+    auto he2 = hf(e);
+    if (he != he2) return 4;
+
+    return 0;
+}

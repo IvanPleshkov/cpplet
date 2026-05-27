@@ -1,0 +1,30 @@
+// `std::ranges::swap(a, b)` — newly implemented. Standard CPO
+// shape: 2-arg call, swaps values via move. Previously `throw 0`.
+
+#include <concepts>
+
+int main() {
+    // Basic int swap
+    int a = 1, b = 2;
+    std::ranges::swap(a, b);
+    if (a != 2) return 1;
+    if (b != 1) return 2;
+
+    // Same value swap
+    int c = 5, d = 5;
+    std::ranges::swap(c, d);
+    if (c != 5 || d != 5) return 3;
+
+    // Double swap
+    double da = 1.5, db = -2.75;
+    std::ranges::swap(da, db);
+    if (da != -2.75) return 4;
+    if (db != 1.5) return 5;
+
+    // Self-swap is well-defined: doesn't lose value
+    int e = 42;
+    std::ranges::swap(e, e);
+    if (e != 42) return 6;
+
+    return 0;
+}

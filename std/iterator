@@ -337,7 +337,13 @@ constexpr bool operator==(const reverse_iterator<Iter1>& x, const reverse_iterat
 template<class Iter1, class Iter2>
 constexpr bool operator!=(const reverse_iterator<Iter1>& x, const reverse_iterator<Iter2>& y) { return !(x == y); }
 template<class Iter1, class Iter2>
-constexpr auto operator<=>(const reverse_iterator<Iter1>& x, const reverse_iterator<Iter2>& y) { throw 0; }
+constexpr auto operator<=>(const reverse_iterator<Iter1>& x, const reverse_iterator<Iter2>& y) {
+    auto a = y.base();
+    auto b = x.base();
+    if (a < b) return strong_ordering::less;
+    if (b < a) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
 // https://en.cppreference.com/w/cpp/iterator/make_reverse_iterator
 template<class Iterator>
 constexpr reverse_iterator<Iterator> make_reverse_iterator(Iterator i) { return reverse_iterator<Iterator>(i); }
@@ -453,7 +459,13 @@ public:
 template<class I1, class I2>
 constexpr bool operator==(const move_iterator<I1>& x, const move_iterator<I2>& y) { return x.base() == y.base(); }
 template<class I1, class I2>
-constexpr auto operator<=>(const move_iterator<I1>&, const move_iterator<I2>&) { throw 0; }
+constexpr auto operator<=>(const move_iterator<I1>& x, const move_iterator<I2>& y) {
+    auto a = x.base();
+    auto b = y.base();
+    if (a < b) return strong_ordering::less;
+    if (b < a) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
 template<class I, class S>
 constexpr bool operator==(const move_iterator<I>& x, const move_sentinel<S>& y) { return x.base() == y.base(); }
 template<class I, class S>
@@ -785,7 +797,10 @@ template<class C> constexpr auto crend(const C& c) -> decltype(std::rend(c)) { r
 template<class C> constexpr auto size(const C& c) -> decltype(c.size()) { return c.size(); }
 template<class T, size_t N> constexpr size_t size(const T (&)[N]) noexcept { return N; }
 // https://en.cppreference.com/w/cpp/iterator/size (ssize)
-template<class C> constexpr auto ssize(const C& c) -> common_type_t<ptrdiff_t, decltype(c.size())> { throw 0; }
+template<class C> constexpr auto ssize(const C& c) -> common_type_t<ptrdiff_t, decltype(c.size())> {
+    using R = common_type_t<ptrdiff_t, decltype(c.size())>;
+    return static_cast<R>(c.size());
+}
 template<class T, ptrdiff_t N> constexpr ptrdiff_t ssize(const T (&)[N]) noexcept { return N; }
 // https://en.cppreference.com/w/cpp/iterator/empty
 template<class C> [[nodiscard]] constexpr auto empty(const C& c) -> decltype(c.empty()) { return c.empty(); }

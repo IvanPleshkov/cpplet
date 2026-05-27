@@ -1,0 +1,33 @@
+// `year_month_day(sys_days)` — newly implemented inverse Hinnant
+// civil-from-days algorithm. Forward direction (operator sys_days())
+// is still blocked on chrono::year field-cast inside class-context.
+
+#include <chrono>
+
+int main() {
+    // 1970-01-01 (epoch)
+    std::chrono::year_month_day ymd1(std::chrono::sys_days(std::chrono::days(0)));
+    if ((int)ymd1.year() != 1970) return 1;
+    if ((unsigned)ymd1.month() != 1) return 2;
+    if ((unsigned)ymd1.day() != 1) return 3;
+
+    // 2024-02-29 (leap)
+    std::chrono::year_month_day ymd2(std::chrono::sys_days(std::chrono::days(19782)));
+    if ((int)ymd2.year() != 2024) return 4;
+    if ((unsigned)ymd2.month() != 2) return 5;
+    if ((unsigned)ymd2.day() != 29) return 6;
+
+    // 2000-01-01
+    std::chrono::year_month_day ymd3(std::chrono::sys_days(std::chrono::days(10957)));
+    if ((int)ymd3.year() != 2000) return 7;
+    if ((unsigned)ymd3.month() != 1) return 8;
+    if ((unsigned)ymd3.day() != 1) return 9;
+
+    // 1969-12-31 (pre-epoch)
+    std::chrono::year_month_day ymd4(std::chrono::sys_days(std::chrono::days(-1)));
+    if ((int)ymd4.year() != 1969) return 10;
+    if ((unsigned)ymd4.month() != 12) return 11;
+    if ((unsigned)ymd4.day() != 31) return 12;
+
+    return 0;
+}

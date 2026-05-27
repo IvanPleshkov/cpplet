@@ -971,8 +971,28 @@ constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>& a, cons
 // the call site's class) keeps these contained to actual
 // basic_string operands.
 template<class CharT, class Traits, class Allocator>
+constexpr bool operator==(const basic_string<CharT, Traits, Allocator>& a, const CharT* b) noexcept {
+    using sz = typename basic_string<CharT, Traits, Allocator>::size_type;
+    sz n = Traits::length(b);
+    if (a.size() != n) return false;
+    for (sz i = 0; i < n; ++i) if (a[i] != b[i]) return false;
+    return true;
+}
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator==(const CharT* a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    return b == a;
+}
+template<class CharT, class Traits, class Allocator>
 constexpr bool operator!=(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
     return !(a == b);
+}
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator!=(const basic_string<CharT, Traits, Allocator>& a, const CharT* b) noexcept {
+    return !(a == b);
+}
+template<class CharT, class Traits, class Allocator>
+constexpr bool operator!=(const CharT* a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
+    return !(b == a);
 }
 template<class CharT, class Traits, class Allocator>
 constexpr bool operator<(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
@@ -1170,9 +1190,11 @@ wstring to_wstring(long double) { throw 0; }
 
 template<class T> struct hash;
 // hash<basic_string<...>> stays stubbed — instantiating an impl
-// makes the picker navigate to_string(double)'s body and trip
-// on the for-loop closing brace at to_string body's line 1127.
-// Root cause unclear; new CB candidate.
+// trips the picker into operator=(const CharT*) body at line 369
+// (`_data[i] = s[i]`) with "FieldAccess parent is not a struct
+// value". Even though the hash body itself doesn't touch op=, the
+// picker eagerly navigates the basic_string class. Filed as a CB
+// candidate; see plan/std/open-blockers.md.
 template<> struct hash<string> { size_t operator()(const string&) const noexcept { throw 0; } };
 template<> struct hash<u8string> { size_t operator()(const u8string&) const noexcept { throw 0; } };
 template<> struct hash<u16string> { size_t operator()(const u16string&) const noexcept { throw 0; } };

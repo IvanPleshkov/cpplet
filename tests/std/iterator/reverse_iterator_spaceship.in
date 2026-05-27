@@ -1,0 +1,33 @@
+// `reverse_iterator::operator<=>` — newly implemented; previously
+// `throw 0`. Uses underlying iterator's `<` (since `<=>` between
+// underlying iterators may not lower inside the template body).
+
+#include <iterator>
+#include <vector>
+#include <compare>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    auto rb = v.rbegin();
+    auto re = v.rend();
+
+    // rb points at last element (5); re is past-the-first ([0]).
+    // base(rb) = end ; base(re) = begin (so begin < end).
+    // op<=> returns (y.base() <=> x.base()) which:
+    //   rb <=> re : end <=> begin → greater (rb is "less" in reverse order)
+    // Actually: base(rb)=end, base(re)=begin; standard says
+    // x < y iff base(y) < base(x). So rb < re iff begin < end → true.
+    // We just verify ordering signs are consistent.
+
+    auto r_eq = rb <=> rb;
+    if (r_eq != 0) return 1;
+
+    auto r_ne = rb <=> re;
+    if (r_ne == 0) return 2;
+
+    auto r_rev = re <=> rb;
+    // r_rev should be opposite sign
+    if ((r_ne < 0) == (r_rev < 0)) return 3;
+
+    return 0;
+}

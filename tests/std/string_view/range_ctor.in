@@ -1,0 +1,32 @@
+// `basic_string_view(R&& r)` — newly implemented; previously
+// `throw 0`. Constructs from any range exposing `.data()` and
+// `.size()`. Covers `std::string`, `std::vector<char>`, custom
+// ranges.
+
+#include <string_view>
+#include <string>
+#include <vector>
+
+int main() {
+    // From std::string
+    std::string s("hello world");
+    std::string_view sv(s);
+    if (sv.size() != 11) return 1;
+    if (sv[0] != 'h') return 2;
+    if (sv[6] != 'w') return 3;
+
+    // From empty string
+    std::string e;
+    std::string_view ev(e);
+    if (!ev.empty()) return 4;
+    if (ev.size() != 0) return 5;
+
+    // From vector<char>
+    std::vector<char> v{'a', 'b', 'c'};
+    std::string_view svv(v);
+    if (svv.size() != 3) return 6;
+    if (svv[0] != 'a') return 7;
+    if (svv[2] != 'c') return 8;
+
+    return 0;
+}

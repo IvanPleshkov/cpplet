@@ -523,7 +523,12 @@ class weekday {
 public:
     weekday() = default;
     constexpr explicit weekday(unsigned wd) noexcept : wd_(wd) {}
-    constexpr weekday(const sys_days&) noexcept { throw 0; }
+    constexpr weekday(const sys_days& sd) noexcept {
+        // 1970-01-01 is Thursday (Sunday=0, so Thu=4).
+        int z = sd.time_since_epoch().count();
+        int w = ((z + 4) % 7 + 7) % 7;
+        wd_ = (unsigned char)w;
+    }
     constexpr weekday(const local_days<days>&) noexcept { throw 0; }
     constexpr weekday& operator++() noexcept { ++wd_; return *this; }
     constexpr weekday& operator--() noexcept { --wd_; return *this; }
@@ -571,6 +576,42 @@ constexpr unsigned __days_in_month_nonleap(unsigned m) noexcept {
 constexpr unsigned __days_in_month_yr(const chrono::year& y, unsigned m) noexcept {
     if (m == 2) return y.is_leap() ? 29 : 28;
     return __days_in_month_nonleap(m);
+}
+
+// Howard Hinnant's days-from-civil — returns days since 1970-01-01.
+// Parens are mandatory per CB-147 (mixed-op precedence bug).
+constexpr int __days_from_civil(int y, unsigned m, unsigned d) noexcept {
+    if (m <= 2) y -= 1;
+    int era = ((y >= 0 ? y : (y - 399)) / 400);
+    unsigned yoe = (unsigned)(y - (era * 400));
+    unsigned m_adj = (m > 2) ? (m - 3) : (m + 9);
+    unsigned doy = ((153 * m_adj) + 2) / 5 + (d - 1);
+    unsigned doe = ((yoe * 365) + (yoe / 4)) - (yoe / 100) + doy;
+    return ((era * 146097) + (int)doe) - 719468;
+}
+
+// Inverse: days-since-epoch → (year, month, day).
+struct __civil_from_days {
+    int y;
+    unsigned m;
+    unsigned d;
+};
+constexpr __civil_from_days __civil_from_days_fn(int z) noexcept {
+    z += 719468;
+    int era = (z >= 0 ? z : (z - 146096)) / 146097;
+    unsigned doe = (unsigned)(z - (era * 146097));
+    unsigned yoe = (((doe - (doe / 1460)) + (doe / 36524)) - (doe / 146096)) / 365;
+    int y = (int)yoe + (era * 400);
+    unsigned doy = doe - (((365 * yoe) + (yoe / 4)) - (yoe / 100));
+    unsigned mp = ((5 * doy) + 2) / 153;
+    unsigned d = (doy - (((153 * mp) + 2) / 5)) + 1;
+    unsigned m = (mp < 10) ? (mp + 3) : (mp - 9);
+    if (m <= 2) y += 1;
+    __civil_from_days r;
+    r.y = y;
+    r.m = m;
+    r.d = d;
+    return r;
 }
 
 // https://en.cppreference.com/w/cpp/chrono/month_day
@@ -673,7 +714,13 @@ class year_month_day {
 public:
     year_month_day() = default;
     constexpr year_month_day(const chrono::year& y, const chrono::month& m, const chrono::day& d) noexcept : y_(y), m_(m), d_(d) {}
-    constexpr year_month_day(const sys_days&) noexcept { throw 0; }
+    constexpr year_month_day(const sys_days& sd) noexcept {
+        int z = sd.time_since_epoch().count();
+        __civil_from_days r = __civil_from_days_fn(z);
+        y_ = chrono::year(r.y);
+        m_ = chrono::month(r.m);
+        d_ = chrono::day(r.d);
+    }
     constexpr year_month_day(const local_days<days>&) noexcept { throw 0; }
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return m_; }

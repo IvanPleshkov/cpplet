@@ -1,0 +1,32 @@
+// `std::string_view::operator<=>` — newly implemented free overload
+// returning strong_ordering. Previously `throw 0`.
+
+#include <string_view>
+#include <compare>
+
+int main() {
+    std::string_view a("abc");
+    std::string_view b("abc");
+    std::string_view c("abd");
+    std::string_view d("ab");
+    std::string_view e;
+    std::string_view f("");
+
+    // Equal
+    if ((a <=> b) != 0) return 1;
+    if ((e <=> f) != 0) return 2;
+
+    // Less / greater by content
+    if ((a <=> c) >= 0) return 3;
+    if ((c <=> a) <= 0) return 4;
+
+    // Less / greater by length (prefix)
+    if ((d <=> a) >= 0) return 5;
+    if ((a <=> d) <= 0) return 6;
+
+    // Empty vs non-empty
+    if ((e <=> a) >= 0) return 7;
+    if ((a <=> e) <= 0) return 8;
+
+    return 0;
+}

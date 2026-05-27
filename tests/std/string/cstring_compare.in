@@ -1,0 +1,28 @@
+// `std::string` <-> `const char*` equality / inequality — newly
+// added free overloads. Pre this, only `string == string` worked.
+
+#include <string>
+
+int main() {
+    std::string s("hello");
+
+    // string == cstring (both directions)
+    if (!(s == "hello")) return 1;
+    if (s == "world") return 2;
+    if (!("hello" == s)) return 3;
+    if ("world" == s) return 4;
+
+    // string != cstring (both directions)
+    if (s != "hello") return 5;
+    if (!(s != "world")) return 6;
+    if ("hello" != s) return 7;
+    if (!("world" != s)) return 8;
+
+    // empty string vs ""
+    std::string e;
+    if (!(e == "")) return 9;
+    if (e != "") return 10;
+    if (e == "x") return 11;
+
+    return 0;
+}

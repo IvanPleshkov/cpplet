@@ -1,0 +1,33 @@
+// `std::ranges::iota_view<W, W>(v, b)` — direct ctor + end()/size()
+// post the `end()`/`size()` fixes. `views::iota` CPO stays throw 0
+// pending generic-lambda-body deduction; see CB-141/CB-144 family.
+
+#include <ranges>
+
+int main() {
+    std::ranges::iota_view<int, int> v(1, 5);
+
+    if (v.size() != 4) return 1;
+
+    int sum = 0;
+    int count = 0;
+    auto it = v.begin();
+    auto en = v.end();
+    while (it != en) {
+        sum += *it;
+        ++count;
+        ++it;
+    }
+    if (count != 4) return 2;
+    if (sum != 10) return 3;
+
+    int sum2 = 0;
+    for (auto i : v) sum2 += i;
+    if (sum2 != 10) return 4;
+
+    std::ranges::iota_view<int, int> empty(7, 7);
+    if (empty.size() != 0) return 5;
+    if (empty.begin() != empty.end()) return 6;
+
+    return 0;
+}
