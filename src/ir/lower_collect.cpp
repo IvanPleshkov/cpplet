@@ -1527,12 +1527,19 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
             Scope* saved = current_scope_;
             current_scope_ = scope;
             sa.cond = to_rvalue(lower_expr(*n.children[0]));
-            current_scope_ = saved;
-            // Optional message — second child, a StringLit.
-            if (n.children.size() >= 2 && n.children[1]
-                && n.children[1]->kind == NodeKind::StringLit) {
-                sa.message = n.children[1]->text;
+            // Optional message — second child. C14 / P2741: a StringLit
+            // is fast-pathed (text harvested at compile time); any other
+            // expression is lowered to IR and decoded on failure.
+            if (n.children.size() >= 2 && n.children[1]) {
+                const Node& m = *n.children[1];
+                if (m.kind == NodeKind::StringLit) {
+                    sa.message = m.text;
+                } else {
+                    current_scope_ = scope;
+                    sa.message_expr = to_rvalue(lower_expr(m));
+                }
             }
+            current_scope_ = saved;
             module_->static_asserts.push_back(std::move(sa));
             return;
         }

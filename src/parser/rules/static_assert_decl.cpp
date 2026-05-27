@@ -9,6 +9,12 @@ namespace {
 // Two shapes after paren-expr / arg-list have folded the operand(s):
 //   `[static_assert, ParenExpr(cond), ;]`            — single arg
 //   `[static_assert, ParenGroup{ArgList(cond,msg)}, ;]` — two args
+//
+// C14 / P2741 — the message slot accepts any expression, not just a
+// StringLit. cpplet keeps the StringLit fast-path (compile-time text
+// extracted directly off the AST) and lowers any other expression to
+// IR; `evaluate_static_asserts` evaluates the IR via the backend and
+// decodes the resulting `std::string`-shaped Value back to bytes.
 class StaticAssertDeclRule : public Rule {
 public:
     std::string_view name() const override { return "static-assert-decl"; }
@@ -34,10 +40,11 @@ public:
             && arg->children.size() == 1) {
             Node& inner = *arg->children[0];
             // Two-arg form: comma-expr folded ArgList → CommaExpr → ParenExpr.
+            // C14 / P2741 — message expression need not be a StringLit.
             if (inner.kind == NodeKind::CommaExpr
                 && inner.children.size() == 2
                 && is_expr_kind(inner.children[0]->kind)
-                && inner.children[1]->kind == NodeKind::StringLit) {
+                && is_expr_kind(inner.children[1]->kind)) {
                 rep->children.push_back(std::move(inner.children[0]));
                 rep->children.push_back(std::move(inner.children[1]));
                 return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
@@ -54,7 +61,8 @@ public:
             auto& al = *arg->children[0];
             if (al.children.size() != 2) return {};
             if (!is_expr_kind(al.children[0]->kind)) return {};
-            if (al.children[1]->kind != NodeKind::StringLit) return {};
+            // C14 / P2741 — accept any expression as the message.
+            if (!is_expr_kind(al.children[1]->kind)) return {};
             rep->children.push_back(std::move(al.children[0]));
             rep->children.push_back(std::move(al.children[1]));
             return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};

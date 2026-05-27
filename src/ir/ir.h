@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
@@ -529,7 +531,16 @@ struct Function {
 // hands it to a Backend's evaluate_expr() to materialise its value.
 struct StaticAssert {
     IrNodePtr        cond;
+    // Fast-path: literal `static_assert(cond, "text")` — message slot was
+    // a `StringLit` and the text comes straight off the AST.
     std::string_view message;        // empty when the source omitted it
+    // C14 / P2741 — `static_assert(cond, expr)` where `expr` is any
+    // constexpr-formattable expression (typically `std::format(...)`).
+    // Lowered to IR; `evaluate_static_asserts` runs it through the
+    // backend on failure and decodes the resulting `std::string`-shaped
+    // Value into a diagnostic. Null when the message was a StringLit
+    // or omitted.
+    IrNodePtr        message_expr;
     SourceLocation   loc{};
     const ::Node*    ast_back = nullptr;
 };
@@ -577,6 +588,17 @@ public:
     // function-frame; only side-effect-free, locals-free expressions
     // are meaningful here.
     virtual Value evaluate_expr(const IrNode& expr) = 0;
+
+    // C14 / P2741 — evaluate an expression that produces a
+    // `std::basic_string`-shaped Value, then decode its byte content
+    // while the backend's runtime heap is still live. Returns
+    // `std::nullopt` if the result isn't a recognisable string shape
+    // or the expression couldn't be evaluated. Necessary because the
+    // `_data` field of a returned `basic_string` Value points into the
+    // backend's internal heap, which the by-value `evaluate_expr`
+    // return path can't keep alive past its own scope.
+    virtual std::optional<std::string>
+    evaluate_to_string(const IrNode& expr) = 0;
 };
 
 }  // namespace ir

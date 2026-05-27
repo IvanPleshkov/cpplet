@@ -1,0 +1,11 @@
+// C14 / P2741 — when the condition holds, the message expression
+// MUST NOT be evaluated for a diagnostic (no failure → nothing to
+// say). The static_assert below has a `std::format` message but a
+// true condition, so the program compiles and runs cleanly.
+
+#include <format>
+#include <string>
+
+static_assert(2 + 2 == 4, std::format("never seen ({})", 42));
+
+int main() { return 0; }

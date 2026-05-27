@@ -100,9 +100,16 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 sa.loc = n.start_loc;
                 sa.ast_back = &n;
                 sa.cond = to_rvalue(lower_expr(*cond_clone));
-                if (n.children.size() >= 2 && n.children[1]
-                    && n.children[1]->kind == NodeKind::StringLit) {
-                    sa.message = n.children[1]->text;
+                // C14 / P2741 — StringLit fast-path or lowered IR.
+                if (n.children.size() >= 2 && n.children[1]) {
+                    const Node& m = *n.children[1];
+                    if (m.kind == NodeKind::StringLit) {
+                        sa.message = m.text;
+                    } else {
+                        NodePtr msg_clone = deep_copy(m);
+                        substitute_constexpr_locals(*msg_clone);
+                        sa.message_expr = to_rvalue(lower_expr(*msg_clone));
+                    }
                 }
                 module_->static_asserts.push_back(std::move(sa));
             }

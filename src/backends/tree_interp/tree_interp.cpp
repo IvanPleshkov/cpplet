@@ -2531,4 +2531,51 @@ Value TreeInterpBackend::evaluate_expr(const IrNode& expr) {
     }
 }
 
+// C14 / P2741 — evaluate a message expression and decode the
+// resulting `std::basic_string` Value into a byte string before the
+// Interpreter (and its heap pool) goes out of scope. Recognises the
+// canonical `basic_string` layout: a Struct whose fields include
+// `_data` (Value* aimed at a contiguous block of char cells) and
+// `_size` (int64). Anything else returns nullopt — the caller falls
+// back to a bare `static_assert failed` diagnostic.
+std::optional<std::string>
+TreeInterpBackend::evaluate_to_string(const IrNode& expr) {
+    if (!module_) return std::nullopt;
+    Interpreter interp(*module_, symbols_);
+    Value v;
+    try {
+        v = interp.eval_standalone(expr);
+    } catch (...) {
+        return std::nullopt;
+    }
+    if (!v.type || v.type->kind != TypeKind::Struct) return std::nullopt;
+    Class* c = v.type->class_def;
+    if (!c) return std::nullopt;
+    auto* fields = std::get_if<ValueList>(&v.payload);
+    if (!fields) return std::nullopt;
+    std::size_t data_idx = c->fields.size();
+    std::size_t size_idx = c->fields.size();
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (c->fields[i].name == "_data") data_idx = i;
+        else if (c->fields[i].name == "_size") size_idx = i;
+    }
+    if (data_idx >= fields->size() || size_idx >= fields->size()) {
+        return std::nullopt;
+    }
+    auto* data_ptr = std::get_if<Value*>(&(*fields)[data_idx].payload);
+    auto* size_int = std::get_if<std::int64_t>(&(*fields)[size_idx].payload);
+    if (!data_ptr || !*data_ptr || !size_int || *size_int < 0) {
+        return std::nullopt;
+    }
+    std::string out;
+    out.reserve(static_cast<std::size_t>(*size_int));
+    Value* p = *data_ptr;
+    for (std::int64_t i = 0; i < *size_int; ++i) {
+        auto* ch = std::get_if<std::int64_t>(&p[i].payload);
+        if (!ch) return std::nullopt;
+        out.push_back(static_cast<char>(*ch & 0xff));
+    }
+    return out;
+}
+
 }  // namespace ir

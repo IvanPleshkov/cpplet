@@ -1,0 +1,13 @@
+// C14 / P2741 — `static_assert(cond, msg)` accepts any
+// constexpr-formattable expression as the message. cpplet evaluates
+// the message expression via the backend on failure and decodes the
+// resulting `std::string`-shaped Value back to bytes for the
+// diagnostic. `std::format(...)` is the canonical use case.
+
+#include <format>
+#include <string>
+
+constexpr int actual = 17;
+static_assert(actual == 42, std::format("expected 42, got {}", actual));
+
+int main() { return 0; }

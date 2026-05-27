@@ -46,6 +46,16 @@ void evaluate_static_asserts(Module& module, Backend& backend,
             if (!sa.message.empty()) {
                 msg += ": ";
                 msg.append(sa.message.data(), sa.message.size());
+            } else if (sa.message_expr) {
+                // C14 / P2741 — evaluate the message expression and
+                // decode the resulting `std::string`-shaped Value. The
+                // backend handles both within one Interpreter lifetime
+                // so the buffer pointed-to by `basic_string::_data`
+                // stays alive while we copy out the bytes.
+                if (auto text = backend.evaluate_to_string(*sa.message_expr)) {
+                    msg += ": ";
+                    msg += *text;
+                }
             }
             diag.error(loc_of(sa), std::move(msg));
         } catch (const std::exception& e) {

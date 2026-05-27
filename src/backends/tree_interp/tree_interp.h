@@ -21,6 +21,8 @@ public:
     Value evaluate(const Function& fn,
                    const std::vector<Value>& args) override;
     Value evaluate_expr(const IrNode& expr) override;
+    std::optional<std::string>
+    evaluate_to_string(const IrNode& expr) override;
 
     // C++26 reflection — plugs the SymbolTable into the interpreter
     // so runtime metafunction dispatch (`has_identifier(info)`,
