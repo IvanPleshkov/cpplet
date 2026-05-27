@@ -1,0 +1,40 @@
+// `optional::and_then` / `or_else` / `transform`.
+// V1 departure: single non-ref-qualified overload (cpplet picker
+// fails on 4-way ref-qualified set, CB-162). Same-type constraint:
+// F must preserve T (no decltype deduction, CB-152).
+
+#include <optional>
+
+int main() {
+    std::optional<int> o(5);
+    std::optional<int> e;
+
+    // transform: F applied to value, wrapped back
+    auto r1 = o.transform([](int x) { return x * 2; });
+    if (!r1.has_value() || *r1 != 10) return 1;
+
+    // transform on empty: empty out
+    auto r2 = e.transform([](int x) { return x * 2; });
+    if (r2.has_value()) return 2;
+
+    // and_then: F returns optional<T>
+    auto r3 = o.and_then([](int x) { return std::optional<int>(x + 1); });
+    if (!r3.has_value() || *r3 != 6) return 3;
+
+    auto r4 = e.and_then([](int x) { return std::optional<int>(x + 1); });
+    if (r4.has_value()) return 4;
+
+    // and_then F returning empty
+    auto r5 = o.and_then([](int) { return std::optional<int>(); });
+    if (r5.has_value()) return 5;
+
+    // or_else: F called when empty
+    auto r6 = e.or_else([]() { return std::optional<int>(99); });
+    if (!r6.has_value() || *r6 != 99) return 6;
+
+    // or_else: passthrough when has_value
+    auto r7 = o.or_else([]() { return std::optional<int>(99); });
+    if (*r7 != 5) return 7;
+
+    return 0;
+}

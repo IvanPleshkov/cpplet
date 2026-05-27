@@ -1,0 +1,75 @@
+// `expected::and_then` / `or_else` / `transform` / `transform_error`.
+// V1 departure: single non-ref-qualified overload (cpplet picker
+// fails on 4-way ref-qualified set). Same-type constraint on F's
+// return: `and_then`/`or_else` must yield `expected<T, E>`;
+// `transform`/`transform_error` must preserve T and E respectively.
+
+#include <expected>
+
+int main() {
+    std::expected<int, int> e(5);
+    std::expected<int, int> err(std::unexpected<int>(-1));
+
+    // and_then on has_value: apply F
+    auto r1 = e.and_then([](int x) { return std::expected<int, int>(x * 2); });
+    if (!r1.has_value() || *r1 != 10) return 1;
+
+    // and_then on error: propagate error
+    auto r2 = err.and_then([](int x) { return std::expected<int, int>(x * 2); });
+    if (r2.has_value()) return 2;
+    if (r2.error() != -1) return 3;
+
+    // or_else on has_value: passthrough
+    auto r3 = e.or_else([](int) { return std::expected<int, int>(100); });
+    if (*r3 != 5) return 4;
+
+    // or_else on error: apply F to error
+    auto r4 = err.or_else([](int x) { return std::expected<int, int>(x + 100); });
+    if (!r4.has_value() || *r4 != 99) return 5;
+
+    // transform on has_value: F mutates T
+    auto r5 = e.transform([](int x) { return x + 10; });
+    if (*r5 != 15) return 6;
+
+    // transform on error: error passes through
+    auto r6 = err.transform([](int x) { return x + 10; });
+    if (r6.has_value()) return 7;
+    if (r6.error() != -1) return 8;
+
+    // transform_error on has_value: passthrough
+    auto r7 = e.transform_error([](int er) { return er * 2; });
+    if (!r7.has_value() || *r7 != 5) return 9;
+
+    // transform_error on error: F mutates E
+    auto r8 = err.transform_error([](int er) { return er * 2; });
+    if (r8.has_value()) return 10;
+    if (r8.error() != -2) return 11;
+
+    // Chaining via named intermediates with explicit type
+    // (`auto` deduction blocked).
+    std::expected<int, int> v(3);
+    std::expected<int, int> step1 = v.transform([](int x) { return x + 1; });
+    std::expected<int, int> step2 = step1.and_then([](int x) { return std::expected<int, int>(x * 2); });
+    if (*step2 != 8) return 12;
+
+// expected<void, E>
+    std::expected<void, int> ev;
+    int side = 0;
+    auto rv1 = ev.transform([&]() { side = 1; });
+    if (!rv1.has_value()) return 20;
+    if (side != 1) return 21;
+
+    std::expected<void, int> ev_err(std::unexpected<int>(-7));
+    auto rv2 = ev_err.transform([&]() { side = 999; });
+    if (rv2.has_value()) return 22;
+    if (side != 1) return 23;
+
+    auto rv3 = ev_err.transform_error([](int er) { return er * 3; });
+    if (rv3.has_value()) return 24;
+    if (rv3.error() != -21) return 25;
+
+    auto rv4 = ev_err.or_else([](int) { return std::expected<void, int>(); });
+    if (!rv4.has_value()) return 26;
+
+    return 0;
+}

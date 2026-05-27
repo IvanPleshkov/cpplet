@@ -106,6 +106,9 @@ public:
     template<class G> constexpr expected(const unexpected<G>& u) : value_(), error_(u.error()), has_value_(false) {}
     template<class G> constexpr expected(unexpected<G>&& u) : value_(), error_(static_cast<G&&>(u.error())), has_value_(false) {}
     template<class... Args> constexpr explicit expected(in_place_t, Args&&... args) : value_(static_cast<Args&&>(args)...), error_(), has_value_(true) {}
+    // Init_list ctors: cpplet picker struggles to disambiguate from
+    // the plain pack ctor when called with non-init_list args.
+    // Kept `throw 0` until overload resolution improves.
     template<class U, class... Args> constexpr explicit expected(in_place_t, initializer_list<U>, Args&&...) { throw 0; }
     template<class... Args> constexpr explicit expected(unexpect_t, Args&&... args) : value_(), error_(static_cast<Args&&>(args)...), has_value_(false) {}
     template<class U, class... Args> constexpr explicit expected(unexpect_t, initializer_list<U>, Args&&...) { throw 0; }
@@ -168,26 +171,33 @@ public:
     // https://en.cppreference.com/w/cpp/utility/expected/error_or
     template<class G = E> constexpr E error_or(G&& g) const { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
 
-    // https://en.cppreference.com/w/cpp/utility/expected/and_then
-    template<class F> constexpr auto and_then(F&&) & { throw 0; }
-    template<class F> constexpr auto and_then(F&&) const& { throw 0; }
-    template<class F> constexpr auto and_then(F&&) && { throw 0; }
-    template<class F> constexpr auto and_then(F&&) const&& { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/expected/or_else
-    template<class F> constexpr auto or_else(F&&) & { throw 0; }
-    template<class F> constexpr auto or_else(F&&) const& { throw 0; }
-    template<class F> constexpr auto or_else(F&&) && { throw 0; }
-    template<class F> constexpr auto or_else(F&&) const&& { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/expected/transform
-    template<class F> constexpr auto transform(F&&) & { throw 0; }
-    template<class F> constexpr auto transform(F&&) const& { throw 0; }
-    template<class F> constexpr auto transform(F&&) && { throw 0; }
-    template<class F> constexpr auto transform(F&&) const&& { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/expected/transform_error
-    template<class F> constexpr auto transform_error(F&&) & { throw 0; }
-    template<class F> constexpr auto transform_error(F&&) const& { throw 0; }
-    template<class F> constexpr auto transform_error(F&&) && { throw 0; }
-    template<class F> constexpr auto transform_error(F&&) const&& { throw 0; }
+    // Monadic ops — V1 spec departure:
+    //   1. Only one overload (cpplet picker fails on 4 ref-qual'd ones).
+    //   2. and_then's F must return `expected<T, E>` (same T) —
+    //      decltype(f(v)) deduction blocked (CB-152).
+    //   3. or_else's F must return `expected<T, E>` (same type).
+    //   4. transform's F must return T (same as input). Loses the
+    //      spec's ability to chain `T → U` (return type would be
+    //      `expected<decltype(f(*this)), E>`).
+    //   5. transform_error's F must return E (same as error).
+    // For chained value transformations, users can construct
+    // intermediate `expected<T, E>` manually.
+    template<class F> constexpr expected and_then(F&& f) {
+        if (has_value_) return f(value_);
+        return *this;
+    }
+    template<class F> constexpr expected or_else(F&& f) {
+        if (has_value_) return *this;
+        return f(error_);
+    }
+    template<class F> constexpr expected transform(F&& f) {
+        if (has_value_) return expected(f(value_));
+        return *this;
+    }
+    template<class F> constexpr expected transform_error(F&& f) {
+        if (has_value_) return *this;
+        return expected(std::unexpected<E>(f(error_)));
+    }
 
     template<class T2, class E2>
     friend constexpr bool operator==(const expected& x, const expected<T2, E2>& y) {
@@ -257,23 +267,25 @@ public:
     constexpr const E& error() const noexcept { return error_; }
     template<class G = E> constexpr E error_or(G&& g) const { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
 
-    // monadic ops
-    template<class F> constexpr auto and_then(F&&) & { throw 0; }
-    template<class F> constexpr auto and_then(F&&) const& { throw 0; }
-    template<class F> constexpr auto and_then(F&&) && { throw 0; }
-    template<class F> constexpr auto and_then(F&&) const&& { throw 0; }
-    template<class F> constexpr auto or_else(F&&) & { throw 0; }
-    template<class F> constexpr auto or_else(F&&) const& { throw 0; }
-    template<class F> constexpr auto or_else(F&&) && { throw 0; }
-    template<class F> constexpr auto or_else(F&&) const&& { throw 0; }
-    template<class F> constexpr auto transform(F&&) & { throw 0; }
-    template<class F> constexpr auto transform(F&&) const& { throw 0; }
-    template<class F> constexpr auto transform(F&&) && { throw 0; }
-    template<class F> constexpr auto transform(F&&) const&& { throw 0; }
-    template<class F> constexpr auto transform_error(F&&) & { throw 0; }
-    template<class F> constexpr auto transform_error(F&&) const& { throw 0; }
-    template<class F> constexpr auto transform_error(F&&) && { throw 0; }
-    template<class F> constexpr auto transform_error(F&&) const&& { throw 0; }
+    // Monadic ops — V1 single-overload (cpplet picker bug on 4-way
+    // ref qualifiers). Same-type constraint: F must return
+    // `expected<void, E>` for and_then/or_else.
+    template<class F> constexpr expected and_then(F&& f) {
+        if (has_value_) return f();
+        return *this;
+    }
+    template<class F> constexpr expected or_else(F&& f) {
+        if (has_value_) return *this;
+        return f(error_);
+    }
+    template<class F> constexpr expected transform(F&& f) {
+        if (has_value_) { f(); return expected(); }
+        return *this;
+    }
+    template<class F> constexpr expected transform_error(F&& f) {
+        if (has_value_) return *this;
+        return expected(std::unexpected<E>(f(error_)));
+    }
 
     friend constexpr void swap(expected& x, expected& y) noexcept { x.swap(y); }
 };
