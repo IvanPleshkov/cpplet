@@ -1,0 +1,30 @@
+// `std::unique_ptr<T, void(*)(T*)>` — function-pointer deleter
+// (canonical C-API resource pattern, e.g.
+// `unique_ptr<FILE, decltype(&fclose)>`). Post-CB-129 the function-
+// pointer template type arg lowers.
+
+#include <memory>
+
+static int del_count = 0;
+void my_delete(int* p) {
+    ++del_count;
+    delete p;
+}
+
+int main() {
+    {
+        std::unique_ptr<int, void(*)(int*)> p(new int(42), my_delete);
+        if (*p != 42) return 1;
+        if (del_count != 0) return 2;
+    }
+    // After dtor, deleter should have been called once.
+    if (del_count != 1) return 3;
+
+    {
+        std::unique_ptr<int, void(*)(int*)> q(new int(7), my_delete);
+        if (q.get_deleter() != my_delete) return 4;
+    }
+    if (del_count != 2) return 5;
+
+    return 0;
+}

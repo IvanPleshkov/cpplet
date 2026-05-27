@@ -154,6 +154,12 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/utility/functional/function
+//
+// Type-erased callable wrapper. Implementation needs `f(args...)`
+// dispatch through a function-pointer / virtual base — variadic
+// template fns that call a function-typed param via `f(args...)`
+// don't lower (CB-142). Stays stubbed until the picker handles
+// that combo.
 template<class> class function;
 template<class R, class... Args>
 class function<R(Args...)> {
@@ -172,16 +178,10 @@ public:
     template<class F> function& operator=(F&&) { throw 0; }
     template<class F> function& operator=(reference_wrapper<F>) noexcept { throw 0; }
 
-    // https://en.cppreference.com/w/cpp/utility/functional/function/swap
     void swap(function&) noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/functional/function/operator_bool
     explicit operator bool() const noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/functional/function/operator()
     R operator()(Args...) const { throw 0; }
-
-    // https://en.cppreference.com/w/cpp/utility/functional/function/target_type
     const type_info& target_type() const noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/functional/function/target
     template<class T> T* target() noexcept { throw 0; }
     template<class T> const T* target() const noexcept { throw 0; }
 };

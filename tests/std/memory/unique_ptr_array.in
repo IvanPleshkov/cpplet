@@ -1,0 +1,45 @@
+// `std::unique_ptr<T[]>` array specialization — subscript, get,
+// reset, release for arrays. Post-CB-130 the partial-spec member
+// ops dispatch correctly.
+
+#include <memory>
+
+int main() {
+    // Direct ctor + subscript writes
+    std::unique_ptr<int[]> p(new int[5]);
+    p[0] = 10;
+    p[1] = 20;
+    p[2] = 30;
+    p[3] = 40;
+    p[4] = 50;
+    if (p[0] != 10) return 1;
+    if (p[4] != 50) return 2;
+    int sum = p[0] + p[1] + p[2] + p[3] + p[4];
+    if (sum != 150) return 3;
+
+    // get() returns raw pointer
+    int* raw = p.get();
+    if (raw == nullptr) return 4;
+    if (raw[2] != 30) return 5;
+
+    // operator bool
+    if (!p) return 6;
+
+    // reset to nullptr
+    p.reset();
+    if (p) return 7;
+    if (p.get() != nullptr) return 8;
+
+    // reset to new array
+    p.reset(new int[3]);
+    p[0] = 1; p[1] = 2; p[2] = 3;
+    if (p[0] + p[1] + p[2] != 6) return 9;
+
+    // release ownership
+    int* released = p.release();
+    if (p) return 10;
+    if (released[0] != 1) return 11;
+    delete[] released;
+
+    return 0;
+}

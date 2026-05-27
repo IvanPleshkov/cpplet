@@ -626,17 +626,36 @@ template<class T, class... Args>
 unique_ptr<T> make_unique(Args&&... args) { return unique_ptr<T>(new T(static_cast<Args&&>(args)...)); }
 template<class T>
     requires is_unbounded_array_v<T>
-unique_ptr<T> make_unique(size_t n) { throw 0; }
+unique_ptr<T> make_unique(size_t n) {
+    using E = typename remove_extent<T>::type;
+    unique_ptr<T> r(new E[n]);
+    return r;
+}
 template<class T, class... Args>
     requires is_bounded_array_v<T>
 void make_unique(Args&&...) = delete;
 // https://en.cppreference.com/w/cpp/memory/unique_ptr/make_unique_for_overwrite
+//
+// Spec: default-initialised T (vs value-initialised for make_unique).
+// cpplet's tagged-value model doesn't distinguish the two — both
+// yield a zero-valued slot. Same body as make_unique.
 template<class T>
     requires (!is_array_v<T>)
-unique_ptr<T> make_unique_for_overwrite() { throw 0; }
+unique_ptr<T> make_unique_for_overwrite() {
+    // `new T()` in template body trips an "unsupported expression
+    // kind" (sub-case of CB-136 for non-placement zero-arg new).
+    // Workaround: default-construct on the stack then heap-copy.
+    T tmp = T();
+    unique_ptr<T> r(new T(tmp));
+    return r;
+}
 template<class T>
     requires is_unbounded_array_v<T>
-unique_ptr<T> make_unique_for_overwrite(size_t n) { throw 0; }
+unique_ptr<T> make_unique_for_overwrite(size_t n) {
+    using E = typename remove_extent<T>::type;
+    unique_ptr<T> r(new E[n]);
+    return r;
+}
 template<class T, class... Args>
     requires is_bounded_array_v<T>
 void make_unique_for_overwrite(Args&&...) = delete;
