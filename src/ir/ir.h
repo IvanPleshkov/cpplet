@@ -115,6 +115,14 @@ using ValueList = std::vector<Value>;
 struct Value {
     TypePtr type = nullptr;
 
+    // C10 / P2795 — set on the storage slot of a `[[indeterminate]] T x;`
+    // local that hasn't been written to yet. The slot exists in the env
+    // (so lvalue Assigns can target it) but reads through it trip a
+    // diagnostic. Cleared on assignment because `*slot = newValue;` copies
+    // the whole Value, and any non-VarDecl `Value` carries the default
+    // `false`.
+    bool is_indeterminate = false;
+
     // Layered representation:
     //   - monostate: void or "no value yet"
     //   - int64:     any Int up to 64 bits, sign-extended
@@ -363,6 +371,12 @@ struct Variable {
     TypePtr type = nullptr;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
+    // C10 / P2795 — `[[indeterminate]] T x;` opts out of the
+    // erroneous-behavior-makes-it-defined default for uninitialized
+    // locals. Tree-interp leaves the env slot absent when this is
+    // set and no initializer is present, so subsequent reads trip
+    // the "access to uninitialised variable" runtime diagnostic.
+    bool is_indeterminate = false;
 };
 
 // Data member of a Class. Order in `Class::fields` is the field

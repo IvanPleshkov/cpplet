@@ -1,0 +1,19 @@
+// C10 / P2795 — `[[indeterminate]]` is only meaningful when paired
+// with no initializer; with an initializer it's a no-op. The
+// attribute is also harmless on a variable that's WRITTEN before
+// any read — once an Assign clobbers the slot, the indeterminate
+// poison clears. These shapes must compile and run cleanly.
+
+int main() {
+    // (1) Has an initializer — opt-out is moot.
+    [[indeterminate]] int a = 7;
+
+    // (2) Written before first read.
+    [[indeterminate]] int b;
+    b = 13;
+
+    // (3) Never read — declared and dropped on scope exit.
+    [[indeterminate]] int unused;
+
+    return (a + b) - 20;
+}

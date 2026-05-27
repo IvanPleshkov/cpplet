@@ -472,6 +472,12 @@ private:
     void run_complete_destruction(Value* cell);
 
     [[noreturn]] void fail(const IrNode& n, const std::string& msg);
+
+    // C10 / P2795 — dereference an lvalue slot for an rvalue read,
+    // erroring when the slot is flagged as a `[[indeterminate]]`
+    // uninitialised local. `src` is the IR node being read (used for
+    // the error location and, when it's a VarRef, the variable name).
+    Value read_through(const IrNode& src, Value* slot);
 };
 
 void Interpreter::fail(const IrNode& n, const std::string& msg) {
@@ -479,6 +485,18 @@ void Interpreter::fail(const IrNode& n, const std::string& msg) {
     os << "tree-interp: " << msg
        << " (at " << n.start_loc.line << ':' << n.start_loc.column << ')';
     throw std::runtime_error(os.str());
+}
+
+Value Interpreter::read_through(const IrNode& src, Value* slot) {
+    if (slot && slot->is_indeterminate) {
+        std::string name;
+        if (src.kind == IrKind::VarRef && src.var_ref) {
+            name = " '" + std::string(src.var_ref->name) + "'";
+        }
+        fail(src, "read of `[[indeterminate]]` variable" + name
+                  + " before any assignment ([P2795], C++26)");
+    }
+    return *slot;
 }
 
 namespace {
@@ -1314,7 +1332,7 @@ Value Interpreter::rvalue(const IrNode& n) {
         case IrKind::Materialize:
             // Bare lvalue used in rvalue position (rare — usually
             // LValueToRValue wraps these). Same effect: read the cell.
-            return *place_of(n).slot;
+            return read_through(n, place_of(n).slot);
         case IrKind::LValueToRValue: {
             if (n.children.empty()) fail(n, "LValueToRValue with no child");
             const IrNode& child = *n.children[0];
@@ -1336,7 +1354,7 @@ Value Interpreter::rvalue(const IrNode& n) {
                 if (target && *target) return **target;
                 return v;
             }
-            return *place_of(child).slot;
+            return read_through(child, place_of(child).slot);
         }
         case IrKind::Assign: {
             if (n.children.size() < 2) fail(n, "Assign missing children");
@@ -1799,7 +1817,7 @@ Value Interpreter::eval_unary_op(const IrNode& n) {
         case UnOp::Deref: {
             // Rvalue read through the pointer. Lvalue route goes
             // through place_of directly.
-            return *place_of(n).slot;
+            return read_through(n, place_of(n).slot);
         }
     }
     fail(n, "unhandled unary op");
@@ -2165,9 +2183,19 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
         }
         case IrKind::VarDecl: {
             if (!n.var_ref) fail(n, "VarDecl with null var_ref");
-            Value v = (!n.children.empty() && n.children[0])
+            const bool no_init = n.children.empty() || !n.children[0];
+            Value v = !no_init
                 ? rvalue(*n.children[0])
                 : default_value(n.var_ref->type, this);
+            // C10 / P2795 — `[[indeterminate]] T x;` with no initializer
+            // opts out of the default zero-init. The slot is created
+            // (so writes can target it via place_of) but flagged so
+            // any read trips the read_value() diagnostic before the
+            // poisoned payload is observed. Writes copy a fresh Value
+            // in over the slot, which clears the flag.
+            if (no_init && n.var_ref->is_indeterminate) {
+                v.is_indeterminate = true;
+            }
             // Same shape as the Assign branch: a reference-typed
             // rvalue init (e.g. `int b = static_cast<int&&>(a);` →
             // `VarDecl b (AddrOf (VarRef a))` typed `Reference(int)`)

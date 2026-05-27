@@ -755,6 +755,29 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             for (Declaration* d : *decls) {
                 if (d->ast_node == &n) {
                     var_map_[d] = v_ptr;
+                    // C10 / P2795 — scan annotations for the
+                    // [[indeterminate]] opt-out. Each annotation entry
+                    // is an AttributeList; its children are the
+                    // individual attributes (NameRef "indeterminate"
+                    // or namespaced QualifiedName).
+                    for (const Node* al : d->annotations) {
+                        if (!al || al->kind != NodeKind::AttributeList) continue;
+                        for (const auto& a : al->children) {
+                            if (!a) continue;
+                            std::string_view name;
+                            if (a->kind == NodeKind::NameRef) {
+                                name = a->text;
+                            } else if (a->kind == NodeKind::QualifiedName
+                                       && !a->children.empty()
+                                       && a->children.back()
+                                       && a->children.back()->kind == NodeKind::NameRef) {
+                                name = a->children.back()->text;
+                            }
+                            if (name == "indeterminate") {
+                                v_ptr->is_indeterminate = true;
+                            }
+                        }
+                    }
                     break;
                 }
             }

@@ -1,0 +1,8 @@
+// C10 / P2795 — reading an `[[indeterminate]]` local that's never
+// been written to is erroneous behaviour; cpplet's tree-interp
+// traps the read at runtime and emits a P2795 diagnostic.
+
+int main() {
+    [[indeterminate]] int x;
+    return x;
+}
