@@ -1,0 +1,47 @@
+// C11 / P2748 — `return <reference>;` cases that SHOULD compile
+// (the C++26 diagnostic only fires for the temporary-or-local
+// shapes; everything else is allowed). cpplet's lower_return
+// classifies the returned expression syntactically and reports
+// only the unambiguous dangling cases:
+//   * literal-temporary `return 42;`
+//   * NameRef to a by-value local / by-value parameter
+// The negative shapes covered here verify the diagnostic doesn't
+// fire for safe patterns.
+
+int g = 100;
+
+// (1) Global → fine.
+int& get_global() { return g; }
+
+// (2) Reference parameter → fine; the storage outlives the call.
+int& identity(int& x) { return x; }
+const int& cidentity(const int& x) { return x; }
+
+// (3) Forwarding through a ref-returning callee → fine.
+int& thru(int& x) { return identity(x); }
+
+// (4) A local that's ITSELF a reference → returning IT just
+//     forwards the binding. The runtime target outlives the
+//     callee, so no dangling.
+int& via_local_ref() {
+    int& r = g;
+    return r;
+}
+
+// (5) Member access on a global instance.
+struct S { int payload = 42; };
+S g_s;
+int& get_member() { return g_s.payload; }
+
+int main() {
+    int local = 11;
+    int total = 0;
+    total += get_global();         // 100
+    total += identity(local);      // 11
+    total += cidentity(local);     // 11
+    total += thru(local);          // 11
+    total += via_local_ref();      // 100
+    total += get_member();         // 42
+    // 100 + 11 + 11 + 11 + 100 + 42 = 275
+    return total - 275;
+}

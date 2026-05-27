@@ -1,0 +1,13 @@
+// C11 / P2748 — returning a reference to a local variable is now
+// a hard error in C++26. cpplet detects the unambiguous shape
+// (NameRef → Block-scoped Variable of non-reference type) at
+// IR-lowering time and emits a diagnostic.
+
+int& bad() {
+    int local = 7;
+    return local;
+}
+
+int main() {
+    return bad();
+}

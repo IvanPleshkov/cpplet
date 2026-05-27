@@ -1,0 +1,30 @@
+// `std::decay` — newly implemented via direct partial specializations.
+// Per [meta.trans.other]/2: strips references, cv qualifiers, and
+// decays arrays to pointers / functions to function pointers.
+
+#include <type_traits>
+
+int main() {
+    // Identity
+    if (!std::is_same_v<std::decay_t<int>, int>) return 1;
+    if (!std::is_same_v<std::decay_t<double>, double>) return 2;
+
+    // Reference removal
+    if (!std::is_same_v<std::decay_t<int&>, int>) return 3;
+    if (!std::is_same_v<std::decay_t<int&&>, int>) return 4;
+    if (!std::is_same_v<std::decay_t<const int&>, int>) return 5;
+
+    // CV removal
+    if (!std::is_same_v<std::decay_t<const int>, int>) return 6;
+    if (!std::is_same_v<std::decay_t<volatile int>, int>) return 7;
+    if (!std::is_same_v<std::decay_t<const volatile int>, int>) return 8;
+
+    // Array → pointer
+    if (!std::is_same_v<std::decay_t<int[5]>, int*>) return 9;
+    if (!std::is_same_v<std::decay_t<const int[3]>, const int*>) return 10;
+
+    // Combination: ref to array — cpplet's spec-matcher doesn't
+    // yet handle the `T(&)[N]` shape; skipped pending picker work.
+
+    return 0;
+}

@@ -1,0 +1,12 @@
+// C11 / P2748 — `return 42;` from a function whose return type is
+// `const int&` materializes a literal temporary whose lifetime ends
+// at the closing brace. C++26 makes this ill-formed; cpplet emits a
+// diagnostic during IR lowering.
+
+const int& literal_ref() {
+    return 42;
+}
+
+int main() {
+    return literal_ref();
+}

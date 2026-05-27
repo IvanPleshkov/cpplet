@@ -1,0 +1,1 @@
+<unknown>:8:5: error: returning a reference to a local (or by-value parameter) variable ([P2748], C++26)

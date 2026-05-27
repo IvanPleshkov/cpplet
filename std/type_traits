@@ -365,7 +365,26 @@ template<size_t Len, size_t Align = alignof(max_align_t)> using aligned_storage_
 template<size_t Len, class... Types> struct aligned_union { struct type { alignas(__alignof(Types...)) unsigned char data[Len]; }; static constexpr size_t alignment_value = 1; };
 
 // https://en.cppreference.com/w/cpp/types/decay
+// V1: identity — cpplet's substitution doesn't propagate `using`
+// aliases of trait::type through `is_same` reliably inside template
+// bodies, so the nested conditional chain doesn't fold. Specialise
+// on the canonical decay-affecting shapes directly so the picker
+// matches them without an alias layer.
+// Identity for plain non-cv non-array types; specializations peel
+// references / cv (each recursing back into decay so any combination
+// folds correctly); array specs decay before cv-strip so the element
+// type's cv is preserved (`decay<const int[3]> == const int*`).
 template<class T> struct decay { using type = T; };
+template<class T> struct decay<T&> { using type = typename decay<T>::type; };
+template<class T> struct decay<T&&> { using type = typename decay<T>::type; };
+template<class T> struct decay<T[]> { using type = T*; };
+template<class T, size_t N> struct decay<T[N]> { using type = T*; };
+template<class T, size_t N> struct decay<const T[N]> { using type = const T*; };
+template<class T, size_t N> struct decay<volatile T[N]> { using type = volatile T*; };
+template<class T, size_t N> struct decay<const volatile T[N]> { using type = const volatile T*; };
+template<class T> struct decay<const T> { using type = typename decay<T>::type; };
+template<class T> struct decay<volatile T> { using type = typename decay<T>::type; };
+template<class T> struct decay<const volatile T> { using type = typename decay<T>::type; };
 template<class T> using decay_t = typename decay<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/enable_if
@@ -379,9 +398,48 @@ template<class T, class F> struct conditional<false, T, F> { using type = F; };
 template<bool B, class T, class F> using conditional_t = typename conditional<B, T, F>::type;
 
 // https://en.cppreference.com/w/cpp/types/common_type
+// Same-type specialization (no decltype needed). General two-arg
+// form uses `decltype(true ? declval<T>() : declval<U>())` which
+// cpplet doesn't fold reliably; the arithmetic-promotion path is
+// covered via explicit specializations below.
 template<class...> struct common_type {};
 template<class T> struct common_type<T> { using type = decay_t<T>; };
+template<class T> struct common_type<T, T> { using type = decay_t<T>; };
 template<class T, class U> struct common_type<T, U> { using type = decay_t<decltype(true ? declval<T>() : declval<U>())>; };
+// Arithmetic promotion: float < double < long double; int < long < long long;
+// unsigned variants stay same-width unless paired with wider signed.
+// Per [conv.arith] / usual arithmetic conversions.
+#define _STD_CT_PROMOTE(A, B, R) \
+    template<> struct common_type<A, B> { using type = R; }; \
+    template<> struct common_type<B, A> { using type = R; }
+_STD_CT_PROMOTE(int, double, double);
+_STD_CT_PROMOTE(int, float, float);
+_STD_CT_PROMOTE(int, long, long);
+_STD_CT_PROMOTE(int, long long, long long);
+_STD_CT_PROMOTE(int, unsigned, unsigned);
+_STD_CT_PROMOTE(int, unsigned long, unsigned long);
+_STD_CT_PROMOTE(int, unsigned long long, unsigned long long);
+_STD_CT_PROMOTE(long, double, double);
+_STD_CT_PROMOTE(long, float, float);
+_STD_CT_PROMOTE(long, long long, long long);
+_STD_CT_PROMOTE(long, unsigned long, unsigned long);
+_STD_CT_PROMOTE(long, unsigned long long, unsigned long long);
+_STD_CT_PROMOTE(long long, double, double);
+_STD_CT_PROMOTE(long long, float, float);
+_STD_CT_PROMOTE(long long, unsigned long long, unsigned long long);
+_STD_CT_PROMOTE(unsigned, double, double);
+_STD_CT_PROMOTE(unsigned, float, float);
+_STD_CT_PROMOTE(unsigned, long, long);
+_STD_CT_PROMOTE(unsigned, long long, long long);
+_STD_CT_PROMOTE(unsigned, unsigned long, unsigned long);
+_STD_CT_PROMOTE(unsigned, unsigned long long, unsigned long long);
+_STD_CT_PROMOTE(unsigned long, double, double);
+_STD_CT_PROMOTE(unsigned long, float, float);
+_STD_CT_PROMOTE(unsigned long, unsigned long long, unsigned long long);
+_STD_CT_PROMOTE(unsigned long long, double, double);
+_STD_CT_PROMOTE(unsigned long long, float, float);
+_STD_CT_PROMOTE(float, double, double);
+#undef _STD_CT_PROMOTE
 template<class... T> using common_type_t = typename common_type<T...>::type;
 
 // https://en.cppreference.com/w/cpp/types/common_reference
@@ -394,7 +452,9 @@ template<class T> struct underlying_type { using type = __underlying_type(T); };
 template<class T> using underlying_type_t = typename underlying_type<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/result_of
-template<class Fn, class... Args> struct invoke_result;
+template<class Fn, class... Args> struct invoke_result {
+    using type = decltype(declval<Fn>()(declval<Args>()...));
+};
 template<class Fn, class... Args> using invoke_result_t = typename invoke_result<Fn, Args...>::type;
 // https://en.cppreference.com/w/cpp/types/unwrap_reference
 template<class T> struct unwrap_reference { using type = T; };
@@ -406,17 +466,23 @@ template<class T> using unwrap_ref_decay_t = typename unwrap_ref_decay<T>::type;
 template<class...> using void_t = void;
 
 // https://en.cppreference.com/w/cpp/types/conjunction
-template<class...> struct conjunction : true_type {};
-template<class B1> struct conjunction<B1> : B1 {};
-template<class B1, class... Bn> struct conjunction<B1, Bn...> : conditional_t<bool(B1::value), conjunction<Bn...>, B1> {};
-
-// https://en.cppreference.com/w/cpp/types/disjunction
-template<class...> struct disjunction : false_type {};
-template<class B1> struct disjunction<B1> : B1 {};
-template<class B1, class... Bn> struct disjunction<B1, Bn...> : conditional_t<bool(B1::value), B1, disjunction<Bn...>> {};
+// Recursive-spec form blocked by picker; fold-expression form
+// trips cpplet on the empty-pack case. Two-tier: primary handles
+// empty (identity), variadic uses fold. Loses the spec's "short-
+// circuit type" property (derives from `bool_constant`, not from
+// the last evaluated Bn), but `::value` / `_v` agree.
+template<class... B> struct conjunction : bool_constant<(... && B::value)> {};
+template<class... B> struct disjunction : bool_constant<(... || B::value)> {};
+template<> struct conjunction<> : true_type {};
+template<> struct disjunction<> : false_type {};
 
 // https://en.cppreference.com/w/cpp/types/negation
-template<class B> struct negation : bool_constant<!bool(B::value)> {};
+// cpplet's template-arg folder doesn't accept `!bool(B::value)`;
+// use a ternary which folds cleanly.
+template<class B> struct negation : bool_constant<B::value ? false : true> {};
+template<class... B> constexpr bool conjunction_v = conjunction<B...>::value;
+template<class... B> constexpr bool disjunction_v = disjunction<B...>::value;
+template<class B> constexpr bool negation_v = negation<B>::value;
 
 // https://en.cppreference.com/w/cpp/utility/declval
 template<class T> add_rvalue_reference_t<T> declval() noexcept;

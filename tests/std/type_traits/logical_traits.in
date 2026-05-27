@@ -1,0 +1,41 @@
+// `std::conjunction` / `disjunction` / `negation` + their `_v`
+// aliases. Recursive-spec form was blocked by picker; now uses
+// fold expressions internally. Loses the spec's short-circuit-type
+// property (derives from `bool_constant<bool>` rather than the
+// last evaluated Bn type), but `::value` / `_v` agree.
+
+#include <type_traits>
+
+int main() {
+    // Single-arg
+    if (!std::conjunction<std::true_type>::value) return 1;
+    if (std::conjunction<std::false_type>::value) return 2;
+
+    // Two-arg conjunction
+    if (!std::conjunction_v<std::true_type, std::true_type>) return 3;
+    if (std::conjunction_v<std::true_type, std::false_type>) return 4;
+    if (std::conjunction_v<std::false_type, std::true_type>) return 5;
+
+    // Three-arg conjunction
+    if (!std::conjunction_v<std::true_type, std::true_type, std::true_type>) return 6;
+    if (std::conjunction_v<std::true_type, std::true_type, std::false_type>) return 7;
+
+    // Empty: true
+    if (!std::conjunction<>::value) return 8;
+
+    // Disjunction
+    if (!std::disjunction<std::true_type>::value) return 9;
+    if (std::disjunction<std::false_type>::value) return 10;
+    if (!std::disjunction_v<std::false_type, std::true_type>) return 11;
+    if (std::disjunction_v<std::false_type, std::false_type>) return 12;
+    if (!std::disjunction_v<std::false_type, std::false_type, std::true_type>) return 13;
+    if (std::disjunction<>::value) return 14;
+
+    // Negation
+    if (std::negation<std::true_type>::value) return 15;
+    if (!std::negation<std::false_type>::value) return 16;
+    if (std::negation_v<std::true_type>) return 17;
+    if (!std::negation_v<std::false_type>) return 18;
+
+    return 0;
+}

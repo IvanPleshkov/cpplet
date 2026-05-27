@@ -29,6 +29,11 @@ New IDs start at **CB-141**.
 | [CB-147](#cb-147--mixed-mul-div-add-sub-precedence-evaluates-incorrectly) | `x*2 + x/4 - x/10 + 5` evaluates to `((x*2)+(x/4)) - ((x/10)+5)` instead of left-to-right `(((x*2)+(x/4))-(x/10))+5`. Result with x=100: 210 instead of 220. Affects any inline expression that mixes `*`/`/` with trailing `+`/`-`. Workaround: parenthesize every term explicitly | medium |
 | ~~[CB-148]~~ | ~~Virtual `const` method override not dispatched.~~ **Resolved 2026-05-27** in binary refresh — both pure-virtual and non-pure const overrides now dispatch correctly through `Base*`. Tested with templated `Impl<T>` subclass too. | — |
 | [CB-149](#cb-149--templated-new-or-placement-new-of-templated-type-from-template-body-fails) | `new T(args...)`, `new SomeTemplate<T>(args...)` (with deduced T), and `::new (buf) SomeTemplate<T>(args...)` inside a templated function/ctor body trip "unsupported statement kind" or "call target unresolved". Same expressions with concrete T work. Blocks SBO-based `std::any` (need `::new (storage) __any_impl<T>(v)` inside templated `any(T v)` ctor), heap-based `std::function` Impl wrapper, `make_shared<T>(args...)` in some shapes | high |
+| [CB-150](#cb-150--__is_convertible_to-doesnt-handle-arithmetic-conversions) | The `__is_convertible_to(From, To)` intrinsic returns `false` for built-in arithmetic conversions (`int→double`, `double→int`, etc.). Standard requires `is_convertible_v<int, double> == true`. Blocks any concept / SFINAE check that relies on numeric convertibility | medium |
+| [CB-151](#cb-151--recursive-partial-spec-on-array-rank-isnt-selected) | `extent<T, N>` has primary `0` plus partial specs `extent<T[I], 0>=I` and `extent<T[I], N>=extent<T, N-1>`. The recursive case isn't picked: `extent_v<int[5][3], 1>` returns `0` instead of `3`. Single-dim works (`extent_v<int[5]> == 5`). Affects `rank`, `extent` for multi-dim arrays | low |
+| [CB-152](#cb-152--decltypecall-expr-in-template-body-doesnt-lower) | `decltype(declval<F>()(declval<Args>()...))` inside a template-class body trips "call target unresolved". Blocks `invoke_result_t<F, Args...>` (the canonical implementation), and any trait that needs the call-expr type via SFINAE | high |
+| [CB-153](#cb-153--empty-pack-fold-expression-doesnt-lower) | `(B::value && ...)` and `(B::value \|\| ...)` over an empty pack — even though `&&` / `\|\|` / `,` are the three operators that *do* support empty unary folds (yielding identity `true` / `false` / `void()`) — trip "unsupported expression kind". Workaround: explicit `template<>` specialization for the empty case. Affects `conjunction<>` / `disjunction<>` body | low |
+| [CB-154](#cb-154--unary--in-template-arg-fold-doesnt-lower) | `bool_constant<!bool(B::value)>` as base — the `!` operator on a template-dependent boolean in a template-arg constant-fold trips "qualified-name unresolved". Workaround: use `B::value ? false : true`. Affects `negation`, any trait composing negation of another | low |
 
 ---
 
@@ -438,3 +443,140 @@ H<int> h(42);                                // ✅ works
 
 The bug is specifically about constructing a *derived/templated*
 type whose template arg is a function-template parameter.
+
+---
+
+## CB-150 — `__is_convertible_to` doesn't handle arithmetic conversions
+
+**Severity: MEDIUM.** The compiler intrinsic `__is_convertible_to(From, To)`
+returns `false` for standard built-in arithmetic conversions:
+
+```cpp
+static_assert(std::is_convertible_v<int, int>);     // ✅ true
+static_assert(std::is_convertible_v<int, double>);  // ❌ false (should be true)
+static_assert(std::is_convertible_v<double, int>);  // ❌ false (should be true)
+static_assert(std::is_convertible_v<B*, A*>);       // ✅ true (derived→base ptr)
+```
+
+### Std-side surface
+
+- **`std::is_convertible_v`** for arithmetic pairs — used heavily in
+  concept definitions, ranges algorithms, and SFINAE chains.
+- **`std::convertible_to`** concept in `<concepts>` — same intrinsic.
+- Allocator / iterator concept checks.
+
+### Workaround
+
+None standard-conformant — std-side can't override the intrinsic.
+
+---
+
+## CB-151 — Recursive partial spec on array rank isn't selected
+
+**Severity: LOW.** Multi-dimensional `extent<T, N>` and `rank` rely on
+partial-spec recursion: `extent<T[I], N> : extent<T, N-1>`. The picker
+doesn't recurse:
+
+```cpp
+static_assert(std::extent_v<int[5]> == 5);          // ✅ works
+static_assert(std::extent_v<int[5][3], 0> == 5);    // ✅ works
+static_assert(std::extent_v<int[5][3], 1> == 3);    // ❌ returns 0
+static_assert(std::rank_v<int[5][3]> == 2);         // ❌ returns 1
+```
+
+### Std-side surface
+
+- **`std::extent`**, **`std::rank`** for multi-dim arrays.
+- Probably none of the std uses multi-dim arrays meaningfully so
+  practical impact is low.
+
+### Workaround
+
+None standard-conformant. Could specialize for fixed depths (2/3/4)
+but it's not worth the boilerplate.
+
+---
+
+## CB-152 — `decltype(call-expr)` in template body doesn't lower
+
+**Severity: HIGH.** Computing the result type of a function call via
+`decltype` from inside a template body trips "call target unresolved":
+
+```cpp
+template<class Fn, class... Args>
+struct invoke_result {
+    using type = decltype(declval<Fn>()(declval<Args>()...));  // ❌
+};
+```
+
+The same expression at concrete-T scope works.
+
+### Std-side surface
+
+- **`std::invoke_result_t<F, Args...>`** — currently empty body; the
+  canonical impl above doesn't compile.
+- **`std::is_invocable`** via SFINAE — also blocked (same `decltype`
+  on a call expression).
+- **`std::common_type<T, U>`** — uses `decltype(true ? declval... : declval...)`
+  which falls into the same family. Worked around with explicit
+  arithmetic-promotion specializations (see CB-150 surface).
+- Any trait that infers a result type from a callable.
+
+### Workaround
+
+For `invoke_result`, none standard-conformant — the answer literally
+*is* the call-expr decltype. For `common_type`, use explicit arithmetic
+specializations.
+
+---
+
+## CB-153 — Empty-pack fold expression doesn't lower
+
+**Severity: LOW.** Per [expr.prim.fold]/3, only `&&` (identity `true`),
+`||` (identity `false`), and `,` (identity `void()`) may fold over
+an empty pack. cpplet rejects all of them:
+
+```cpp
+template<class... B> struct conjunction : bool_constant<(B::value && ...)> {};
+// ❌ "unsupported expression kind" when instantiated with conjunction<>
+```
+
+### Std-side surface
+
+- **`std::conjunction<>`**, **`std::disjunction<>`** — empty-arity
+  identity values.
+
+### Workaround
+
+Explicit `template<>` specialization for the empty case:
+
+```cpp
+template<class... B> struct conjunction : bool_constant<(... && B::value)> {};
+template<> struct conjunction<> : true_type {};  // identity for &&
+```
+
+---
+
+## CB-154 — Unary `!` in template-arg fold doesn't lower
+
+**Severity: LOW.** Using the `!` operator on a template-dependent
+boolean in a template-argument constant-fold trips "qualified-name
+unresolved":
+
+```cpp
+template<class B> struct negation : bool_constant<!bool(B::value)> {};
+// ❌ "qualified-name: unresolved"
+```
+
+The `bool(...)` cast and `B::value` access both work in isolation;
+combining with prefix-`!` breaks the fold.
+
+### Std-side surface
+
+- **`std::negation`** — the canonical body above.
+- Any trait that negates another trait's value at template-arg time.
+
+### Workaround
+
+Use ternary: `bool_constant<B::value ? false : true>` folds cleanly
+and produces the same result.

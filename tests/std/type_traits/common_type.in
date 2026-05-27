@@ -1,0 +1,37 @@
+// `std::common_type` — arithmetic-promotion specializations.
+// Previously fell through to `decltype(?: declval...)` which cpplet
+// doesn't fold. Now has explicit specs for built-in arithmetic
+// pairs plus same-type fast-path.
+
+#include <type_traits>
+
+int main() {
+    // Same type
+    if (!std::is_same_v<std::common_type_t<int>, int>) return 1;
+    if (!std::is_same_v<std::common_type_t<int, int>, int>) return 2;
+    if (!std::is_same_v<std::common_type_t<double>, double>) return 3;
+
+    // Promotion: int → larger
+    if (!std::is_same_v<std::common_type_t<int, double>, double>) return 10;
+    if (!std::is_same_v<std::common_type_t<int, float>, float>) return 11;
+    if (!std::is_same_v<std::common_type_t<int, long>, long>) return 12;
+    if (!std::is_same_v<std::common_type_t<int, long long>, long long>) return 13;
+    if (!std::is_same_v<std::common_type_t<int, unsigned>, unsigned>) return 14;
+
+    // Reverse order
+    if (!std::is_same_v<std::common_type_t<double, int>, double>) return 20;
+    if (!std::is_same_v<std::common_type_t<long, int>, long>) return 21;
+    if (!std::is_same_v<std::common_type_t<unsigned, int>, unsigned>) return 22;
+
+    // long-to-long-long
+    if (!std::is_same_v<std::common_type_t<long, long long>, long long>) return 30;
+
+    // float-to-double
+    if (!std::is_same_v<std::common_type_t<float, double>, double>) return 31;
+
+    // CV/ref stripped via decay
+    if (!std::is_same_v<std::common_type_t<const int>, int>) return 40;
+    if (!std::is_same_v<std::common_type_t<int&>, int>) return 41;
+
+    return 0;
+}
