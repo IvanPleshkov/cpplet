@@ -23,7 +23,7 @@ opened in this file should pick up where the archive left off
 | [CB-56](#cb-56--stdsize--stdempty-raw-array-overload-not-preferred) | Fixed. `conversion_rank` learns Array-vs-Array cv-element adjust; partial-ordering treats `Array(const T, N)` as cv-qualified array per [basic.type.qualifier]/2 so `const C&` absorbs `const T(&)[N]`. `std::size(int[5])` picks raw-array overload | high |
 | [CB-60](#cb-60--stdto_underlying-static_cast__underlying_typet-template-body) | **Fixed 2026-05-25.** Three pieces: (1) parser `template-id-typed` treats `static_cast` / `dynamic_cast` / `const_cast` / `reinterpret_cast` keyword before an unmatched `<` as unambig-leading, so the nested `underlying_type_t<Enum>` inside `static_cast<underlying_type_t<Enum>>(e)` parses as a TemplateId even when its trailing context is a paren-arg; (2) `infer_type` synthesises an enum-class enumerator's type as the enclosing EnumDecl's NameRef so `to_underlying(E::A)` deduces `Enum = E`; (3) the parse-time `__underlying_type(T)` rule still folds to `int` for any enum (the existing limitation), which is correct for the standard's enum-class-on-int default. Unblocks `std::to_underlying<E>(E::A)` | low |
 | [CB-67](#cb-67--reverse_iteratoriter-ctor-doesnt-bind-current) | **Fixed 2026-05-24.** `operand_is_class_typed` now peels NameRef→UsingAliasDecl pins when the alias target is a TemplateId, so `auto rb = a.rbegin(); rb != re` routes through the class-template `!=` operator. Canonical reverse-iterator loop form (`!=` / `*` / `++`) works | medium |
-| [CB-72](#cb-72--reference_wrapper-templated-forwarding-ref-ctor-yields-null) | **Mostly fixed 2026-05-25.** `std::reference_wrapper<const int>(x); r.get()` now works (was "member-call on non-class type"), and the general "sibling fn-tpl forwards through `t.get()` on a class-template recv" pattern resolves correctly. Two landings: (1) `spell_tid_canonical` got a `QualifiedType` case (prints `const T` / `volatile T`) so `reference_wrapper<const int>` canonicalises consistently, letting `resolve_member_call` find the instance in the registry; (2) `infer_type`'s MemberAccess branch now substitutes the recv's TemplateId args into the method's pinned-primary return type when the method's owning class is a template — fixes the earlier-pass caches the primary's `T&` shape that downstream passes can't un-stick. Residual: full `std::cref(std::cref(x))` still trips a picker quirk where the three `cref` overloads (`(const T&)`, `(const T&&) = delete`, `(reference_wrapper<T>)`) don't tie-break correctly at the recursive call site; deferred since the user-visible surface (single-level `cref`, `reference_wrapper<const T>`) is now unblocked. Golden test `cb72_reference_wrapper_const_get.in` | medium |
+| [CB-72](#cb-72--reference_wrapper-templated-forwarding-ref-ctor-yields-null) | **Fixed 2026-05-25.** Three landings: (1) `spell_tid_canonical` got a `QualifiedType` case (prints `const T` / `volatile T`) so `reference_wrapper<const int>` canonicalises consistently for instance-registry lookup; (2) `infer_type`'s MemberAccess branch substitutes the recv's TemplateId args into the method's pinned-primary return type when the method's owning class is a template; (3) `is_lvalue_arg(CallExpr)` reports lvalue when the resolved callee has an lvalue-ref (`Amp`, not `LogicalAnd`) return type per [basic.lval]/4 — fixes the picker's tie-break between `cref(const T&)` and `cref(const T&&) = delete` at the recursive call site in `cref(reference_wrapper<T>)`'s body. Std-visible: `reference_wrapper<const T>`, `cref(x)`, `cref(cref(x))` all work end-to-end. Triple-level cref-of-cref-of-cref still hits a separate dependent-body picker cycle (out of scope). Golden tests `cb72_reference_wrapper_const_get.in`, `cb72_cref_of_cref.in` | medium |
 | [CB-74](#cb-74--prioritystdless-default-via-typename-cvalue_type-doesnt-parse) | **Fixed 2026-05-25.** Canonical default `Compare = less<typename Container::value_type>` now parses and instantiates end-to-end. Two-layer fix: (a) `typename_prefix` rule now strips `typename` inside an unfolded template-arg-list at template-parameter default-arg position (detected by walking back from the outer `<` to find `=` before any class/struct/union keyword — so partial-spec arg-lists like `struct alloc_pointer<A, void_t<typename A::pointer>>` do NOT trigger the strip and previously-inactive SFINAE specs stay inactive); (b) `build_mapping` now post-substitute reduces leftover `typename TID::member` shapes via `reduce_typename_member_aliases`, threading `SymbolTable` through `scan_for_requests` / `build_mapping` to locate the target class's matching spec and substitute the alias body. Restored canonical signature in `std/queue` | medium |
 | [CB-93](#cb-93--static_castsize_type-1-via-decltypealias-chain-doesnt-wrap) | **Fixed 2026-05-25.** `fold_constexpr_init` learned the NamedCast shape (alongside CastExpr / functional-cast CallExpr), so a class-scope `static constexpr T npos = static_cast<size_type>(-1);` folds with `T` reached through a `size_type = std::size_t = decltype(sizeof(0))` chain. `S<int>::npos == static_cast<std::size_t>(-1)` now compares equal. (The original C-style `(std::size_t)-1` shape remains parser-ambiguous — workaround: use `static_cast<std::size_t>(-1)`.) | medium |
 | [CB-97](#cb-97--using-talias-from-iterator_traitsitvalue_type-doesnt-fold) | **Fixed 2026-05-24.** Two fixes: (1) `scope_builder.cpp`'s partial-spec registration now accepts `spec_arg_count` in `[required, total]` (where `total - required` is the count of defaulted primary params), so `iterator_traits<T*>` registers against the `template<class Iter, class = void>` primary instead of with `primary=null`; (2) `lower_type.cpp`'s QualifiedName-with-TemplateId-head branch falls through to `select_specialization`, with truncation when the request has canonical defaults filled in (e.g. `iterator_traits<int*, void>` truncates to `<int*>` for the 1-arg pointer partial). Walks the matched spec's body for the leaf member-alias and substitutes via the picker's bindings | medium |
@@ -40,7 +40,7 @@ opened in this file should pick up where the archive left off
 | [CB-127](#cb-127--boolx-explicit-cast-doesnt-dispatch-class-template-operator-bool) | **Fixed 2026-05-24.** CastExpr / NamedCast lowering for `(bool)x` / `static_cast<bool>(x)` (also `(int)x` / `(float)x`) now scans the class's methods for `operator <target>` and dispatches through it. Mirrors `lower_var_decl`'s existing class-to-primitive path | low |
 | [CB-128](#cb-128--placement-new-new-void-targs-not-supported) | **Fixed 2026-05-24.** Both `::new (place) T(args)` and `new (place) T(args)` work for scalar + class + class-template T, with and without ctors, with and without args. Closes the parser/lowerer side; std-side refactor (vector double-destroy hack, shared_ptr 2-alloc, variant/optional/any storage, `uninitialized_*`) now unblocked. Sub-cases [CB-136](#cb-136--placement-new-zero-arg-form-doesnt-default-init) and [CB-137](#cb-137--placement-new-on-class-template-templateid-doesnt-find-ctors) also fixed | high |
 | [CB-129](#cb-129--function-pointer--function-type-as-template-type-argument-fails) | **Fixed 2026-05-25.** Three landings: (1) `func-call` defers when the slot to the left of the callee is `>` closing a still-unfolded template-arg list with a NameRef / QualifiedName head — required because `Holder<int(*)(int)> h(dbl)`'s inner `PointerType(FunctionType)` arg delays TemplateId folding, so func-call would otherwise eat `h(dbl)` as a call before var-decl could see `TemplateId, NameRef, ParenExpr`. Gated to declaration-scope parents so `if (y < 0 && x > foo())` inside a ParenGroup stays a comparison. (2) `lower_call_expr` falls back to a function-pointer-field call when `find_method` misses — look up the name via `find_field`, build the FieldAccess chain, and if the field's type is `Pointer(Function)` emit a callee-less `Call` over the loaded fn-ptr (same shape as free fn-ptr variables). (3) `canonical::spell` handles `FunctionType` as `R(Args...)` so `Holder<int(*)(int)>` canonicalises to `Holder<int(int)*>` instead of `<expr>`. Golden test `cb129_funcptr_template_arg.in`. Unblocks `unique_ptr<FILE, decltype(&fclose)>` and the canonical C-API resource-deleter pattern | medium |
-| [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | **Partial fix 2026-05-25.** Four parser/naming landings unblock the partial-spec head: (1) `operator_name` accepts `operator new[]` / `operator delete[]` as a single 3-token shape (without it the trailing `[]` was claimed by lambda-expr as an empty capture list and the rest of the file mis-parsed); (2) `binary_op` defers when `<` follows a `struct/class/union` keyword (without it `Foo < T` was eaten as a comparison in partial-spec heads); (3) `array_type` admits parent `Block` for the `prev_is_template_lt` whitelist (a namespace body is initially `Block` before `namespace_decl` folds it); (4) `canonical::spell` knows `ArrayType` as `T[]` / `T[N]` so the instance registry key for `up<int[], …>` matches user lookups. With these, partial-spec member operators now dispatch through the partial's body. Remaining: template ctor inside a partial spec (`template<class U> explicit unique_ptr(U p)`) still trips an IR-level "FieldAccess parent is not a struct value" — that's a deeper template-ctor-in-partial-spec issue (also fails in primary templates). Golden test `cb130_partial_spec_array_form.in` covers the array form with a non-template ctor; std/memory's `unique_ptr<T[]>` keeps the template ctor and remains blocked on the deeper issue | medium |
+| [CB-130](#cb-130--partial-template-specialization-member-ops-not-dispatched) | **Fixed 2026-05-25.** Four parser/naming landings unblock the partial-spec head ((1) `operator_name` accepts `operator new[]` / `operator delete[]`; (2) `binary_op` defers after `struct/class/union`; (3) `array_type` admits parent `Block`; (4) `canonical::spell` knows `ArrayType` as `T[]` / `T[N]`). Two follow-up landings (CB-130 residual) make template ctor in a partial spec materialise on `new T[N]` arguments: (5) `infer_type` learned the `NewExpr` case (`new T(args)` / `new T[N]` infers to `T*`) so the picker's deduction sees the arg type; (6) `ctor_param_score` rejects `nullptr_t` param (NameRef whose `UsingAliasDecl` target is `DecltypeExpr(NullPtrLit)`) against non-nullptr arg types, so the `unique_ptr(nullptr_t)` ctor no longer steals matches from the template ctor through the AST-fallback conservative score. Golden tests `cb130_partial_spec_array_form.in` (non-template ctor) and `cb130_unique_ptr_array_form.in` (`std::unique_ptr<int[]>(new int[4])` end-to-end) | medium |
 | [CB-131](#cb-131--namespace-scope-function-template-with-enum-class-first-arg--explicit-template-arg-doesnt-resolve) | **Fixed 2026-05-24.** `deduce_pattern`'s NameRef / QualifiedName fallback now accepts a match when both sides resolve to the same `Declaration` — so a fn-param-type `byte` (NameRef pinned to `ns::byte` EnumDecl) matches an arg of type `QualifiedName(ns, byte)` (leaf also pinned to the same EnumDecl). Previously fell through to literal `types_equal` which rejected on kind mismatch. Unblocks `std::to_integer<I>(b)` and other namespace-scope fn templates with same-namespace enum-class param types | medium |
 | [CB-132](#cb-132--brace-init-temporary-as-binary-op-operand-for-enum-class) | **Fixed 2026-05-25.** Two pieces: (1) `lower_call_expr`'s functional-cast / value-init path accepts `InitList` as the args slot (alongside `ArgList`), so the brace-init shape `std::byte{0x33}` reaches the same scalar-convert handling as `std::byte(0x33)`; (2) `lower_type` resolves a NameRef / QualifiedName pinned to an `EnumDecl` to the enum's underlying type (default `int`, or the explicit `: T` underlying spec), so the picker sees a real integral type for the cast target. Unblocks every `<cstddef>::byte` chained-mask idiom | low |
 | [CB-133](#cb-133--chained-static_cast--bitop--comparison-in-if-condition) | **Fixed 2026-05-25.** `cast-unary-ambig` parser rule now defers when the leading `(name)` ParenGroup is preceded by `>` belonging to a `static_cast` / `dynamic_cast` / `const_cast` / `reinterpret_cast` opener (depth-balanced walk-back to the matching `<`). Without the defer, `static_cast<int>(f) & 0xFF` claimed `(f) & 0xFF` as an Ambiguous {cast, binop} before named-cast could fire, leaving the outer chain unparseable. `if ((static_cast<int>(f) & 0xFF) != 0xF0)` now parses end-to-end | low |
@@ -263,30 +263,40 @@ int main() {
 }
 ```
 
-### Residual
+### Residual — fixed 2026-05-25
 
 ```cpp
 auto r1 = std::cref(x);
-auto r2 = std::cref(r1);     // ❌ still "call target unresolved"
+auto r2 = std::cref(r1);     // now works
 ```
 
-Trace: `pick_best` over `cref`'s 3 templated overloads at the
-recursive call site filters out the `(const T&)` overload before
-ranking — only `(const T&&) = delete` and `(reference_wrapper<T>)`
-make it into `survivors`. Both then fail to rank as a clean match
-for the recursive `cref(t.get())` arg, and the picker bails. The
-filter-out happens during the early `param_count` / variadic /
-spec-args gates in `pick_best`'s candidate loop, not in
-`rank_template_candidate` — pinpointing the exact gate that's
-rejecting the `(const T&)` template requires another round of
-trace and is deferred.
+Root cause: the picker's reference-binding tie-break in
+`conversion_rank` charges `kSubRefBindInvalid = 100` when an
+lvalue arg meets an rvalue-ref param. The two competing
+candidates for `cref(t.get())` at the recursive call site are:
+- `cref(const T&)` — lvalue ref to const T, rank 0 for an lvalue
+  arg.
+- `cref(const T&&) = delete` — rvalue ref to const T, should
+  rank 0+100 for an lvalue arg.
 
-**Std-side surface:** all single-level `std::cref(x)` /
-`std::ref(x)` shapes; `reference_wrapper<const T>` direct
-construction. Two-level cref-of-cref (`std::cref(std::cref(x))`)
-remains blocked on the picker filter.
+Pre-fix, `is_lvalue_arg(CallExpr)` returned false unconditionally,
+so `t.get()` (a function call) was treated as a prvalue and
+BOTH candidates ranked 0 → tie → ambiguous. Fix: when the
+CallExpr's resolved callee has an lvalue-ref return type
+(`ReferenceType` whose `punct_id == Amp`, NOT `LogicalAnd`),
+report lvalue per [basic.lval]/4. Falls back to prvalue when the
+callee isn't yet resolved (matches prior behaviour for unresolved
+calls). Mirror peel handles a `MemberAccess` callee whose
+`children[1]->resolved_decl` carries the method binding.
 
-**Test:** `tests/unit/tree_interp/cb72_reference_wrapper_const_get.in`.
+**Std-side surface:** all `std::cref(x)` shapes, including
+`std::cref(std::cref(x))`. Triple-level cref-of-cref-of-cref
+still trips a separate dependent-body cycle in the picker
+(unrelated `cref<T>` instance creation with `T` dependent) — out
+of scope for this residual.
+
+**Tests:** `tests/unit/tree_interp/cb72_reference_wrapper_const_get.in`,
+`tests/unit/tree_interp/cb72_cref_of_cref.in`.
 
 ---
 
@@ -1179,32 +1189,43 @@ downstream of a parser mis-fold triggered by surrounding code.
 
 ### Status
 
-* Partial specs with **non-template ctors** now work end-to-end:
+* Partial specs with **non-template ctors** work end-to-end:
   golden test `tests/unit/tree_interp/cb130_partial_spec_array_form.in`
   exercises `up<int[]>(new int[3])` → `p[0] = 10; p.get()`.
 
-* Std `std::unique_ptr<T[]>` uses `template<class U> explicit
-  unique_ptr(U p)` to gate on `U → pointer` convertibility. The
-  picker / IR don't yet materialise template ctors inside a
-  partial-spec body — the same shape also fails in primary
-  templates (`template<class U> Cls(U p)` field-init fires
-  "FieldAccess parent is not a struct value" at lower-IR time).
-  This is a separate template-ctor-instantiation issue, not a
-  partial-spec issue. End-to-end `std::unique_ptr<int[]>(new
-  int[3])` still hits the deeper bug.
+* **Template ctor inside a partial spec is now also fixed**
+  (2026-05-25). The original "FieldAccess parent is not a struct
+  value" symptom was downstream of `pick_constructor` picking
+  the `unique_ptr(nullptr_t)` ctor (instead of the template ctor)
+  via the AST-fallback "conservative score 1" path — that ctor
+  body then ran `ptr_(nullptr)` and the subsequent `up[0]` access
+  hit a null pointer.
+
+  Two follow-up landings:
+
+  - `infer_type` (`src/semantics/deduce.cpp`) recognises the
+    `NewExpr` case: `new T(args)` / `new T[N]` infers to `T*`
+    per [expr.new]/2. Without it,
+    `deduce_template_args` couldn't see the arg type and
+    `try_instantiate_ctor_template` failed silently.
+
+  - `ctor_param_score` (`src/ir/lower_stmt.cpp`) recognises the
+    `nullptr_t` alias shape (`NameRef` whose `resolved_decl` is
+    a `UsingAliasDecl` whose target is `DecltypeExpr(NullPtrLit)`)
+    and only accepts arg types compatible with the nullptr
+    literal. Without this, the AST-fallback returned score 1 for
+    any non-Struct, non-Int/Float/Bool arg type — including
+    pointer args — and `pick_constructor` accepted the false
+    match before `try_instantiate_ctor_template` could fire.
+
+  Golden test `tests/unit/tree_interp/cb130_unique_ptr_array_form.in`
+  exercises `std::unique_ptr<int[]> up(new int[4]); up[i] = …;
+  up[i]; up.get();` end-to-end.
 
 ### Std-side surface
 
-- `std::unique_ptr<T[]>` — array form. The partial spec body now
-  dispatches `operator[]` / `get()` / `operator bool()`; the
-  template ctor remains the blocker for the `(new int[N])`
-  construction shape.
-
-### Workaround
-
-For now, `unique_ptr<vector<T>>` or raw `T*` + manual `delete[]`.
-A follow-up CB on template-ctor-in-template-class instantiation
-would unblock the full array form.
+- `std::unique_ptr<T[]>` — array form: full construction,
+  subscript, `get()`, and dtor work end-to-end.
 
 ---
 

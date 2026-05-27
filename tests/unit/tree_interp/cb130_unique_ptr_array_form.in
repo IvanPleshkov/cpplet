@@ -1,0 +1,53 @@
+// CB-130 residual — `std::unique_ptr<T[]>(new T[N])` full
+// end-to-end. The template ctor `template<class U> explicit
+// unique_ptr(U p)` inside the `unique_ptr<T[], Deleter>` partial
+// spec now materialises on a `new T[N]` argument.
+//
+// Two landings:
+//
+//   1. `src/semantics/deduce.cpp`'s `infer_type` learned the
+//      `NewExpr` case — `new T(args)` / `new T[N]` infers to
+//      `T*` ([expr.new]/2 — the new-expression's prvalue is a
+//      pointer to the new'd element type, with `T[N]` decaying).
+//      Without this, the picker's deduction couldn't see the
+//      arg type, so `deduce_template_args` failed and
+//      `try_instantiate_ctor_template` returned nullptr.
+//
+//   2. `src/ir/lower_stmt.cpp`'s `ctor_param_score` rejects a
+//      `nullptr_t` param against a non-nullptr arg type. The
+//      `nullptr_t` alias from `<cstddef>` is structurally a
+//      `NameRef` resolving to a `UsingAliasDecl` whose target
+//      is `DecltypeExpr(NullPtrLit)`. Detect this shape and
+//      return -1 for any arg type other than the IR's
+//      `BuiltinType(Nullptr)` sentinel. Without this, the
+//      AST-fallback path's "conservative accept" returned score
+//      1 for the `unique_ptr(nullptr_t)` ctor matched against
+//      an `int*` arg from `new int[3]` — pick_constructor
+//      shadowed the template ctor and the var-decl lowered with
+//      `ptr_(nullptr)` instead of `ptr_(p)`.
+//
+// Together: pick_constructor returns null on the `new int[3]`
+// call → `try_instantiate_ctor_template` fires → ctor template
+// instance `unique_ptr<int[], default_delete<int[]>>::
+// unique_ptr<int*>` materialises → body `ptr_(p)` binds the
+// pointer correctly → `up[0]` reads valid memory.
+
+#include <memory>
+
+int main() {
+    std::unique_ptr<int[]> up(new int[4]);
+    up[0] = 11;
+    up[1] = 22;
+    up[2] = 33;
+    up[3] = 44;
+    if (up[0] != 11) return 1;
+    if (up[1] != 22) return 2;
+    if (up[2] != 33) return 3;
+    if (up[3] != 44) return 4;
+    // `get()` round-trip — same pointer the underlying buffer
+    // was constructed from (well, after the partial-spec
+    // template ctor stored it).
+    int* p = up.get();
+    if (p[2] != 33) return 5;
+    return 0;
+}

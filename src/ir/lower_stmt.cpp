@@ -1183,6 +1183,47 @@ int Lowerer::ctor_param_score(const Function& ctor,
             pty = pty->children[0].get();
         }
         if (!pty) return 1;
+        // nullptr_t (the `using nullptr_t = decltype(nullptr);`
+        // alias from <cstddef>) is structurally a NameRef whose
+        // resolved decl is a UsingAliasDecl wrapping a DecltypeExpr
+        // over a NullPtrLit. Without recognising this shape,
+        // ctor_param_score's fallback would return its "conservative
+        // accept" score 1 for any pointer/builtin arg — letting an
+        // `unique_ptr(nullptr_t)` ctor falsely match `new int[3]`
+        // (Pointer arg) and shadowing the template-ctor fallback that
+        // would otherwise materialise `template<class U> unique_ptr(U
+        // p)`. Detect the shape explicitly and only accept arg types
+        // that nullptr can convert to: BuiltinType(Nullptr) (literal
+        // nullptr), or — degenerately — a Pointer whose pointee is
+        // void (matches the "compatible with nullptr literal" rule
+        // without claiming arbitrary pointers as good matches).
+        // CB-130 residual.
+        auto is_nullptr_t_alias = [](const Node* nr) -> bool {
+            if (!nr || nr->kind != NodeKind::NameRef) return false;
+            const Declaration* d = nr->resolved_decl;
+            if (!d || !d->ast_node) return false;
+            if (d->ast_node->kind != NodeKind::UsingAliasDecl) return false;
+            if (d->ast_node->children.size() < 2) return false;
+            const Node* target = d->ast_node->children[1].get();
+            if (!target) return false;
+            // Strip aliases / qualifiers conservatively — at most one
+            // level here. The pattern we care about is exactly
+            // `decltype(nullptr)` as the alias target.
+            if (target->kind != NodeKind::DecltypeExpr) return false;
+            if (target->children.empty() || !target->children[0]) {
+                return false;
+            }
+            return target->children[0]->kind == NodeKind::NullPtrLit;
+        };
+        if (is_nullptr_t_alias(pty)) {
+            if (at && at->kind == TypeKind::Int && at->int_.bits == 0) {
+                // BuiltinType(Nullptr) lowers to a zero-bit Int sentinel
+                // in cpplet's IR. Exact-match for the nullptr literal.
+                return 70;
+            }
+            // Any other arg type fails to bind to nullptr_t.
+            return -1;
+        }
         if (pty->kind == NodeKind::NameRef && at
             && at->kind == TypeKind::Struct
             && at->class_def) {

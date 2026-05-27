@@ -346,6 +346,32 @@ NodePtr infer_type(const Node& expr,
             }
             return nullptr;
         }
+        case NodeKind::NewExpr: {
+            // `new T(args)` / `new T{args}` → `T*`; `new T[N]` → `T*`
+            // (decayed). The expression's TYPE is a pointer to the
+            // new'd element. Picker uses `infer_type` to deduce a
+            // template ctor's `U` against a `new`-prvalue arg
+            // (`Cls<int[]>(new int[3])` shape). Without this branch
+            // the call site silently can't deduce U and
+            // `try_instantiate_ctor_template` fails — the ctor
+            // template never materialises and the default-init path
+            // leaves the receiver's pointer field null. CB-130.
+            if (expr.children.empty() || !expr.children[0]) return nullptr;
+            const Node* tgt = expr.children[0].get();
+            // Array form `new T[N]` carries an `ArrayType(T, N)` slot;
+            // the result type per [expr.new]/2 is `T*` (decayed).
+            if (tgt->kind == NodeKind::ArrayType
+                && !tgt->children.empty()
+                && tgt->children[0]) {
+                tgt = tgt->children[0].get();
+            }
+            auto ptr = std::make_unique<Node>();
+            ptr->kind = NodeKind::PointerType;
+            ptr->start_loc = expr.start_loc;
+            ptr->end_loc = expr.end_loc;
+            ptr->children.push_back(deep_copy(*tgt));
+            return ptr;
+        }
         case NodeKind::StringLit: {
             // `"..."` → `const char*`. Synthesise the type so the
             // overload picker can match against

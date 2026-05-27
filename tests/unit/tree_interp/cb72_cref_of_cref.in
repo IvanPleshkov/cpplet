@@ -1,0 +1,47 @@
+// CB-72 residual — `std::cref(std::cref(x))` (two-level
+// reference_wrapper wrap). Picker now recognises that a function
+// call returning `T&` is an lvalue.
+//
+// The recursive `cref(t.get())` inside the `cref(reference_wrapper
+// <T>)` overload body needs to pick the `cref(const T&)` overload
+// (line 138) over the `cref(const T&&) = delete` overload (line
+// 140). Both overloads deduce T=int from the arg `t.get()` of
+// type `const int&`. The picker's reference-binding tie-break in
+// `conversion_rank` charges a steep penalty (`kSubRefBindInvalid =
+// 100`) when an lvalue arg meets an rvalue-ref param. Pre-fix,
+// `is_lvalue_arg(CallExpr)` returned false unconditionally, so
+// `t.get()` was treated as a prvalue and BOTH candidates ranked 0
+// (tie → ambiguous → "call target unresolved"). Fix: when the
+// CallExpr's resolved callee has an lvalue-ref return type
+// (`ReferenceType` with `punct_id == Amp`, NOT `LogicalAnd`),
+// `is_lvalue_arg` reports lvalue per [basic.lval]/4. The penalty
+// then breaks the tie cleanly.
+//
+// Note: the same lvalue category propagates to other call-of-
+// reference-returning-fn shapes (`std::move`'s xvalue isn't
+// affected because its return is `&&` / LogicalAnd, not `&`).
+//
+// Limitation: three-level chains (`cref(cref(cref(x)))`) still
+// hit an unrelated dependent-body cycle in the picker — the
+// dependent `cref<T>` / `cref<auto>` instances drive each other
+// to materialise a primary-instance with unresolved
+// `(NameRef T)` ptrs. Out of scope for the cref residual; the
+// two-level case is the user-visible target.
+
+#include <functional>
+
+int main() {
+    int x = 42;
+
+    auto r1 = std::cref(x);
+    if (r1.get() != 42) return 1;
+
+    auto r2 = std::cref(r1);
+    if (r2.get() != 42) return 2;
+
+    // Sanity: r2's wrapped reference still binds to the original x.
+    x = 7;
+    if (r2.get() != 7) return 3;
+
+    return 0;
+}

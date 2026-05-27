@@ -450,6 +450,50 @@ bool is_lvalue_arg(const Node& e) {
             return false;
         case NodeKind::ParenExpr:
             return !e.children.empty() && is_lvalue_arg(*e.children[0]);
+        case NodeKind::CallExpr: {
+            // A function call expression is an lvalue iff the function's
+            // return type is an lvalue-reference type ([basic.lval]).
+            // Probe the resolved declaration's return-type slot; if the
+            // first child is `ReferenceType` with `punct_id ==
+            // Ampersand` (lvalue ref, not rvalue ref `&&` /
+            // LogicalAnd), the call is an lvalue. Falls back to prvalue
+            // when the callee isn't yet resolved (matches the prior
+            // behaviour). CB-72 residual: a chained `cref(t.get())`
+            // where `get` returns `T&` needs lvalue category so the
+            // sibling `cref(const T&&) = delete` overload's reference-
+            // binding penalty kicks in and `cref(const T&)` wins
+            // unambiguously.
+            const Declaration* d = e.resolved_decl;
+            if (!d && !e.children.empty() && e.children[0]) {
+                d = e.children[0]->resolved_decl;
+                if (!d
+                    && e.children[0]->kind == NodeKind::MemberAccess
+                    && e.children[0]->children.size() == 2
+                    && e.children[0]->children[1]) {
+                    d = e.children[0]->children[1]->resolved_decl;
+                }
+            }
+            if (!d || !d->ast_node) return false;
+            const Node& fa = *d->ast_node;
+            const Node* ret_slot = nullptr;
+            if ((fa.kind == NodeKind::FuncDef
+                  || fa.kind == NodeKind::FuncDecl)
+                && !fa.children.empty()) {
+                ret_slot = fa.children[0].get();
+            } else if (fa.kind == NodeKind::DeclModifierList
+                        && !fa.children.empty()
+                        && fa.children.back()) {
+                const Node& inner = *fa.children.back();
+                if ((inner.kind == NodeKind::FuncDef
+                      || inner.kind == NodeKind::FuncDecl)
+                    && !inner.children.empty()) {
+                    ret_slot = inner.children[0].get();
+                }
+            }
+            if (!ret_slot) return false;
+            return ret_slot->kind == NodeKind::ReferenceType
+                && ret_slot->punct_id == PunctuatorId::Amp;
+        }
         default:
             return false;
     }
