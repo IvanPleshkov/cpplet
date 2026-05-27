@@ -1,0 +1,58 @@
+// `year_month` + `months`/`years` free-fn operators. Previously
+// `throw 0`; now implemented via the `year_month::operator+=` body.
+
+#include <chrono>
+
+int main() {
+    std::chrono::year_month ym{std::chrono::year(2024), std::chrono::month(3)};
+
+    // ym + months
+    std::chrono::year_month r1 = ym + std::chrono::months(2);
+    if ((int)r1.year() != 2024) return 1;
+    if ((unsigned)r1.month() != 5) return 2;
+
+    // months + ym (commutative)
+    std::chrono::year_month r2 = std::chrono::months(2) + ym;
+    if ((int)r2.year() != 2024) return 3;
+    if ((unsigned)r2.month() != 5) return 4;
+
+    // ym - months
+    std::chrono::year_month r3 = ym - std::chrono::months(2);
+    if ((int)r3.year() != 2024) return 5;
+    if ((unsigned)r3.month() != 1) return 6;
+
+    // Wrap forward across year boundary
+    std::chrono::year_month wf = std::chrono::year_month{std::chrono::year(2024), std::chrono::month(11)} + std::chrono::months(3);
+    if ((int)wf.year() != 2025) return 7;
+    if ((unsigned)wf.month() != 2) return 8;
+
+    // Wrap backward across year boundary
+    std::chrono::year_month wb = std::chrono::year_month{std::chrono::year(2024), std::chrono::month(2)} - std::chrono::months(3);
+    if ((int)wb.year() != 2023) return 9;
+    if ((unsigned)wb.month() != 11) return 10;
+
+    // ym + years
+    std::chrono::year_month yr = ym + std::chrono::years(5);
+    if ((int)yr.year() != 2029) return 11;
+    if ((unsigned)yr.month() != 3) return 12;
+
+    // ym - years
+    std::chrono::year_month yrs = ym - std::chrono::years(2);
+    if ((int)yrs.year() != 2022) return 13;
+    if ((unsigned)yrs.month() != 3) return 14;
+
+    // years + ym
+    std::chrono::year_month yp = std::chrono::years(7) + ym;
+    if ((int)yp.year() != 2031) return 15;
+
+    // year_month - year_month → months
+    std::chrono::months diff = std::chrono::year_month{std::chrono::year(2025), std::chrono::month(5)} - ym;
+    // 5 - 3 + (2025-2024)*12 = 14 months
+    if (diff.count() != 14) return 16;
+
+    // Reverse difference
+    std::chrono::months neg_diff = ym - std::chrono::year_month{std::chrono::year(2025), std::chrono::month(5)};
+    if (neg_diff.count() != -14) return 17;
+
+    return 0;
+}

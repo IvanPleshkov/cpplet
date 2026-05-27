@@ -1,0 +1,45 @@
+// `year_month_day` ± `months`/`years` free-fn operators —
+// month-arithmetic preserves day-of-month (clamped per spec). Year
+// arithmetic preserves both month and day.
+
+#include <chrono>
+
+int main() {
+    std::chrono::year_month_day ymd{std::chrono::year(2024), std::chrono::month(3), std::chrono::day(15)};
+
+    // ymd + months
+    std::chrono::year_month_day r1 = ymd + std::chrono::months(2);
+    if ((int)r1.year() != 2024) return 1;
+    if ((unsigned)r1.month() != 5) return 2;
+    if ((unsigned)r1.day() != 15) return 3;
+
+    // ymd + months wrap
+    std::chrono::year_month_day r2 = ymd + std::chrono::months(11);
+    if ((int)r2.year() != 2025) return 4;
+    if ((unsigned)r2.month() != 2) return 5;
+
+    // months + ymd (commutative)
+    std::chrono::year_month_day r3 = std::chrono::months(2) + ymd;
+    if ((unsigned)r3.month() != 5) return 6;
+
+    // ymd - months
+    std::chrono::year_month_day r4 = ymd - std::chrono::months(4);
+    if ((int)r4.year() != 2023) return 7;
+    if ((unsigned)r4.month() != 11) return 8;
+
+    // ymd + years
+    std::chrono::year_month_day r5 = ymd + std::chrono::years(2);
+    if ((int)r5.year() != 2026) return 9;
+    if ((unsigned)r5.month() != 3) return 10;
+    if ((unsigned)r5.day() != 15) return 11;
+
+    // years + ymd
+    std::chrono::year_month_day r6 = std::chrono::years(3) + ymd;
+    if ((int)r6.year() != 2027) return 12;
+
+    // ymd - years
+    std::chrono::year_month_day r7 = ymd - std::chrono::years(5);
+    if ((int)r7.year() != 2019) return 13;
+
+    return 0;
+}

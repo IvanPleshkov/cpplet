@@ -298,7 +298,9 @@ public:
 };
 
 template<class ToDuration, class Clock, class Duration>
-constexpr time_point<Clock, ToDuration> time_point_cast(const time_point<Clock, Duration>&) { throw 0; }
+constexpr time_point<Clock, ToDuration> time_point_cast(const time_point<Clock, Duration>& tp) {
+    return time_point<Clock, ToDuration>(duration_cast<ToDuration>(tp.time_since_epoch()));
+}
 
 // https://en.cppreference.com/w/cpp/chrono/system_clock
 class system_clock {
@@ -308,9 +310,13 @@ public:
     using duration = chrono::duration<rep, period>;
     using time_point = chrono::time_point<system_clock>;
     static constexpr bool is_steady = false;
-    static time_point now() noexcept { throw 0; }
-    static time_t to_time_t(const time_point&) noexcept { throw 0; }
-    static time_point from_time_t(time_t) noexcept { throw 0; }
+    static time_point now() noexcept { throw 0; }  // OS-bound
+    static time_t to_time_t(const time_point& t) noexcept {
+        return (time_t)(duration_cast<seconds>(t.time_since_epoch()).count());
+    }
+    static time_point from_time_t(time_t s) noexcept {
+        return time_point(duration_cast<duration>(seconds(s)));
+    }
 };
 
 // https://en.cppreference.com/w/cpp/chrono/steady_clock
@@ -366,10 +372,17 @@ public:
     using time_point = chrono::time_point<utc_clock>;
     static constexpr bool is_steady = false;
     static time_point now() { throw 0; }
+    // V1 departure: cpplet has no leap-second table, so UTC ≡ sys.
+    // The count just passes through as-is.
     template<class Duration>
-    static sys_time<common_type_t<Duration, seconds>> to_sys(const time_point&) { throw 0; }
+    static sys_time<common_type_t<Duration, seconds>> to_sys(const chrono::time_point<utc_clock, Duration>& t) {
+        using R = sys_time<common_type_t<Duration, seconds>>;
+        return R(t.time_since_epoch());
+    }
     template<class Duration>
-    static time_point from_sys(const sys_time<Duration>&) { throw 0; }
+    static chrono::time_point<utc_clock, Duration> from_sys(const sys_time<Duration>& t) {
+        return chrono::time_point<utc_clock, Duration>(t.time_since_epoch());
+    }
 };
 template<class Duration> using utc_time = time_point<utc_clock, Duration>;
 using utc_seconds = utc_time<seconds>;
@@ -383,10 +396,16 @@ public:
     using time_point = chrono::time_point<tai_clock>;
     static constexpr bool is_steady = false;
     static time_point now() { throw 0; }
+    // TAI - UTC = 37 seconds (fixed since 2017). V1: identity.
     template<class Duration>
-    static utc_time<common_type_t<Duration, seconds>> to_utc(const time_point&) { throw 0; }
+    static utc_time<common_type_t<Duration, seconds>> to_utc(const chrono::time_point<tai_clock, Duration>& t) {
+        using R = utc_time<common_type_t<Duration, seconds>>;
+        return R(t.time_since_epoch());
+    }
     template<class Duration>
-    static time_point from_utc(const utc_time<Duration>&) { throw 0; }
+    static chrono::time_point<tai_clock, Duration> from_utc(const utc_time<Duration>& t) {
+        return chrono::time_point<tai_clock, Duration>(t.time_since_epoch());
+    }
 };
 template<class Duration> using tai_time = time_point<tai_clock, Duration>;
 using tai_seconds = tai_time<seconds>;
@@ -400,10 +419,16 @@ public:
     using time_point = chrono::time_point<gps_clock>;
     static constexpr bool is_steady = false;
     static time_point now() { throw 0; }
+    // GPS - UTC = 18 seconds (fixed since 2017). V1: identity.
     template<class Duration>
-    static utc_time<common_type_t<Duration, seconds>> to_utc(const time_point&) { throw 0; }
+    static utc_time<common_type_t<Duration, seconds>> to_utc(const chrono::time_point<gps_clock, Duration>& t) {
+        using R = utc_time<common_type_t<Duration, seconds>>;
+        return R(t.time_since_epoch());
+    }
     template<class Duration>
-    static time_point from_utc(const utc_time<Duration>&) { throw 0; }
+    static chrono::time_point<gps_clock, Duration> from_utc(const utc_time<Duration>& t) {
+        return chrono::time_point<gps_clock, Duration>(t.time_since_epoch());
+    }
 };
 template<class Duration> using gps_time = time_point<gps_clock, Duration>;
 using gps_seconds = gps_time<seconds>;
@@ -411,7 +436,11 @@ using gps_seconds = gps_time<seconds>;
 // https://en.cppreference.com/w/cpp/chrono/leap_second
 struct leap_second_info { bool is_leap_second; seconds elapsed; };
 template<class Duration>
-constexpr leap_second_info get_leap_second_info(const utc_time<Duration>&) { throw 0; }
+constexpr leap_second_info get_leap_second_info(const utc_time<Duration>&) {
+    // V1: no leap second table — always report "not a leap second"
+    // with zero elapsed leap seconds.
+    return { false, seconds(0) };
+}
 
 class leap_second {
     sys_seconds date_;
@@ -529,7 +558,11 @@ public:
         int w = ((z + 4) % 7 + 7) % 7;
         wd_ = (unsigned char)w;
     }
-    constexpr weekday(const local_days<days>&) noexcept { throw 0; }
+    constexpr weekday(const local_days<days>& ld) noexcept {
+        int z = ld.time_since_epoch().count();
+        int w = ((z + 4) % 7 + 7) % 7;
+        wd_ = (unsigned char)w;
+    }
     constexpr weekday& operator++() noexcept { ++wd_; return *this; }
     constexpr weekday& operator--() noexcept { --wd_; return *this; }
     constexpr unsigned c_encoding() const noexcept { return wd_; }
@@ -672,11 +705,11 @@ public:
 
 // https://en.cppreference.com/w/cpp/chrono/year_month
 class year_month {
-    chrono::year y_;
-    chrono::month m_;
+    year y_;
+    month m_;
 public:
     year_month() = default;
-    constexpr year_month(const chrono::year& y, const chrono::month& m) noexcept : y_(y), m_(m) {}
+    constexpr year_month(year y, month m) noexcept : y_(y), m_(m) {}
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return m_; }
     constexpr year_month& operator+=(const months& dm) noexcept {
@@ -708,12 +741,14 @@ public:
 
 // https://en.cppreference.com/w/cpp/chrono/year_month_day
 class year_month_day {
-    chrono::year y_;
-    chrono::month m_;
-    chrono::day d_;
+    year y_;
+    month m_;
+    day d_;
 public:
     year_month_day() = default;
-    constexpr year_month_day(const chrono::year& y, const chrono::month& m, const chrono::day& d) noexcept : y_(y), m_(m), d_(d) {}
+    // Use curly-init `{y, m, d}` — paren-init `(y, m, d)` doesn't
+    // dispatch through cpplet's picker for this class.
+    constexpr year_month_day(year y, month m, day d) noexcept : y_(y), m_(m), d_(d) {}
     constexpr year_month_day(const sys_days& sd) noexcept {
         int z = sd.time_since_epoch().count();
         __civil_from_days r = __civil_from_days_fn(z);
@@ -721,12 +756,30 @@ public:
         m_ = chrono::month(r.m);
         d_ = chrono::day(r.d);
     }
-    constexpr year_month_day(const local_days<days>&) noexcept { throw 0; }
+    constexpr year_month_day(const local_days<days>& ld) noexcept {
+        int z = ld.time_since_epoch().count();
+        __civil_from_days r = __civil_from_days_fn(z);
+        y_ = chrono::year(r.y);
+        m_ = chrono::month(r.m);
+        d_ = chrono::day(r.d);
+    }
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return m_; }
     constexpr chrono::day day() const noexcept { return d_; }
-    constexpr operator sys_days() const noexcept { throw 0; }
-    constexpr explicit operator local_days<days>() const noexcept { throw 0; }
+    constexpr operator sys_days() const noexcept {
+        int yi = (int)year();
+        unsigned mi = (unsigned)month();
+        unsigned di = (unsigned)day();
+        int z = __days_from_civil(yi, mi, di);
+        return sys_days(days(z));
+    }
+    constexpr explicit operator local_days<days>() const noexcept {
+        int yi = (int)year();
+        unsigned mi = (unsigned)month();
+        unsigned di = (unsigned)day();
+        int z = __days_from_civil(yi, mi, di);
+        return local_days<days>(days(z));
+    }
     // Per [time.cal.ymd.members]/4: y.ok() AND m.ok() AND
     // d in [1, days_in_month(y, m)] — Feb-29 in leap years.
     constexpr bool ok() const noexcept {
@@ -770,8 +823,20 @@ public:
     constexpr chrono::day day() const noexcept {
         return chrono::day(__days_in_month_yr(y_, (unsigned)mdl_.month()));
     }
-    constexpr operator sys_days() const noexcept { throw 0; }
-    constexpr explicit operator local_days<days>() const noexcept { throw 0; }
+    constexpr operator sys_days() const noexcept {
+        int yi = (int)year();
+        unsigned mi = (unsigned)month();
+        unsigned di = (unsigned)day();
+        int z = __days_from_civil(yi, mi, di);
+        return sys_days(days(z));
+    }
+    constexpr explicit operator local_days<days>() const noexcept {
+        int yi = (int)year();
+        unsigned mi = (unsigned)month();
+        unsigned di = (unsigned)day();
+        int z = __days_from_civil(yi, mi, di);
+        return local_days<days>(days(z));
+    }
     constexpr bool ok() const noexcept { return y_.ok() && mdl_.ok(); }
     friend constexpr bool operator==(const year_month_day_last&, const year_month_day_last&) noexcept = default;
 };
@@ -784,18 +849,63 @@ class year_month_weekday {
 public:
     year_month_weekday() = default;
     constexpr year_month_weekday(const chrono::year& y, const chrono::month& m, const chrono::weekday_indexed& wdi) noexcept : y_(y), m_(m), wdi_(wdi) {}
-    constexpr year_month_weekday(const sys_days&) noexcept { throw 0; }
-    constexpr year_month_weekday& operator+=(const months&) noexcept { throw 0; }
-    constexpr year_month_weekday& operator-=(const months&) noexcept { throw 0; }
-    constexpr year_month_weekday& operator+=(const years&) noexcept { throw 0; }
-    constexpr year_month_weekday& operator-=(const years&) noexcept { throw 0; }
+    constexpr year_month_weekday(const sys_days& sd) noexcept {
+        int z = sd.time_since_epoch().count();
+        __civil_from_days r = __civil_from_days_fn(z);
+        y_ = chrono::year(r.y);
+        m_ = chrono::month(r.m);
+        int w = ((z + 4) % 7 + 7) % 7;
+        unsigned idx = ((r.d - 1) / 7) + 1;
+        wdi_ = weekday_indexed(chrono::weekday(w), idx);
+    }
+    constexpr year_month_weekday& operator+=(const months& dm) noexcept {
+        year_month ym(y_, m_);
+        ym += dm;
+        y_ = ym.year();
+        m_ = ym.month();
+        return *this;
+    }
+    constexpr year_month_weekday& operator-=(const months& dm) noexcept {
+        return *this += months(-dm.count());
+    }
+    constexpr year_month_weekday& operator+=(const years& dy) noexcept {
+        y_ += dy;
+        return *this;
+    }
+    constexpr year_month_weekday& operator-=(const years& dy) noexcept {
+        y_ -= dy;
+        return *this;
+    }
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return m_; }
     constexpr chrono::weekday weekday() const noexcept { return wdi_.weekday(); }
     constexpr unsigned index() const noexcept { return wdi_.index(); }
     constexpr chrono::weekday_indexed weekday_indexed() const noexcept { return wdi_; }
-    constexpr operator sys_days() const noexcept { throw 0; }
-    constexpr explicit operator local_days<days>() const noexcept { throw 0; }
+    // operator sys_days: find the day-of-month for (index-th weekday).
+    // Strategy: sys_days of (year/month/1) → weekday at 1st →
+    // offset to first matching weekday → add (index-1)*7 days.
+    constexpr operator sys_days() const noexcept {
+        int yi = (int)year();
+        unsigned mi = (unsigned)month();
+        int first = __days_from_civil(yi, mi, 1);
+        int wd_first = ((first + 4) % 7 + 7) % 7;
+        int wd_target = (int)wdi_.weekday().c_encoding();
+        int diff = (wd_target - wd_first + 7) % 7;
+        int day_of_month = 1 + diff + (((int)wdi_.index() - 1) * 7);
+        int z = __days_from_civil(yi, mi, (unsigned)day_of_month);
+        return sys_days(days(z));
+    }
+    constexpr explicit operator local_days<days>() const noexcept {
+        int yi = (int)year();
+        unsigned mi = (unsigned)month();
+        int first = __days_from_civil(yi, mi, 1);
+        int wd_first = ((first + 4) % 7 + 7) % 7;
+        int wd_target = (int)wdi_.weekday().c_encoding();
+        int diff = (wd_target - wd_first + 7) % 7;
+        int day_of_month = 1 + diff + (((int)wdi_.index() - 1) * 7);
+        int z = __days_from_civil(yi, mi, (unsigned)day_of_month);
+        return local_days<days>(days(z));
+    }
     constexpr bool ok() const noexcept { return y_.ok() && m_.ok() && wdi_.ok(); }
     friend constexpr bool operator==(const year_month_weekday&, const year_month_weekday&) noexcept = default;
 };
@@ -807,63 +917,166 @@ class year_month_weekday_last {
     chrono::weekday_last wdl_;
 public:
     constexpr year_month_weekday_last(const chrono::year& y, const chrono::month& m, const chrono::weekday_last& wdl) noexcept : y_(y), m_(m), wdl_(wdl) {}
-    constexpr year_month_weekday_last& operator+=(const months&) noexcept { throw 0; }
-    constexpr year_month_weekday_last& operator-=(const months&) noexcept { throw 0; }
-    constexpr year_month_weekday_last& operator+=(const years&) noexcept { throw 0; }
-    constexpr year_month_weekday_last& operator-=(const years&) noexcept { throw 0; }
+    constexpr year_month_weekday_last& operator+=(const months& dm) noexcept {
+        year_month ym(y_, m_);
+        ym += dm;
+        y_ = ym.year();
+        m_ = ym.month();
+        return *this;
+    }
+    constexpr year_month_weekday_last& operator-=(const months& dm) noexcept {
+        return *this += months(-dm.count());
+    }
+    constexpr year_month_weekday_last& operator+=(const years& dy) noexcept {
+        y_ += dy;
+        return *this;
+    }
+    constexpr year_month_weekday_last& operator-=(const years& dy) noexcept {
+        y_ -= dy;
+        return *this;
+    }
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return m_; }
     constexpr chrono::weekday weekday() const noexcept { return wdl_.weekday(); }
     constexpr chrono::weekday_last weekday_last() const noexcept { return wdl_; }
-    constexpr operator sys_days() const noexcept { throw 0; }
-    constexpr explicit operator local_days<days>() const noexcept { throw 0; }
+    // operator sys_days: find the last day-of-month for target weekday.
+    // Start from the last day of month, walk back to first matching wd.
+    constexpr operator sys_days() const noexcept {
+        int yi = (int)year();
+        unsigned mi = (unsigned)month();
+        unsigned last_day = __days_in_month_yr(y_, mi);
+        int last = __days_from_civil(yi, mi, last_day);
+        int wd_last = ((last + 4) % 7 + 7) % 7;
+        int wd_target = (int)wdl_.weekday().c_encoding();
+        int diff = (wd_last - wd_target + 7) % 7;
+        unsigned day_of_month = last_day - (unsigned)diff;
+        int z = __days_from_civil(yi, mi, day_of_month);
+        return sys_days(days(z));
+    }
+    constexpr explicit operator local_days<days>() const noexcept {
+        int yi = (int)year();
+        unsigned mi = (unsigned)month();
+        unsigned last_day = __days_in_month_yr(y_, mi);
+        int last = __days_from_civil(yi, mi, last_day);
+        int wd_last = ((last + 4) % 7 + 7) % 7;
+        int wd_target = (int)wdl_.weekday().c_encoding();
+        int diff = (wd_last - wd_target + 7) % 7;
+        unsigned day_of_month = last_day - (unsigned)diff;
+        int z = __days_from_civil(yi, mi, day_of_month);
+        return local_days<days>(days(z));
+    }
     constexpr bool ok() const noexcept { return y_.ok() && m_.ok() && wdl_.ok(); }
     friend constexpr bool operator==(const year_month_weekday_last&, const year_month_weekday_last&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/year_month/operator_arith4
-constexpr year_month operator+(const year_month& ym, const months& dm) noexcept { throw 0; }
-constexpr year_month operator+(const months& dm, const year_month& ym) noexcept { throw 0; }
-constexpr year_month operator-(const year_month& ym, const months& dm) noexcept { throw 0; }
-constexpr months operator-(const year_month& x, const year_month& y) noexcept { throw 0; }
-constexpr year_month operator+(const year_month& ym, const years& dy) noexcept { throw 0; }
-constexpr year_month operator+(const years& dy, const year_month& ym) noexcept { throw 0; }
-constexpr year_month operator-(const year_month& ym, const years& dy) noexcept { throw 0; }
+constexpr year_month operator+(const year_month& ym, const months& dm) noexcept {
+    year_month r = ym;
+    r += dm;
+    return r;
+}
+constexpr year_month operator+(const months& dm, const year_month& ym) noexcept {
+    return ym + dm;
+}
+constexpr year_month operator-(const year_month& ym, const months& dm) noexcept {
+    return ym + months(-dm.count());
+}
+constexpr months operator-(const year_month& x, const year_month& y) noexcept {
+    long dy = (long)(int)x.year() - (long)(int)y.year();
+    long dm = (long)(unsigned)x.month() - (long)(unsigned)y.month();
+    return months((dy * 12) + dm);
+}
+constexpr year_month operator+(const year_month& ym, const years& dy) noexcept {
+    return year_month{ym.year() + dy, ym.month()};
+}
+constexpr year_month operator+(const years& dy, const year_month& ym) noexcept {
+    return ym + dy;
+}
+constexpr year_month operator-(const year_month& ym, const years& dy) noexcept {
+    return year_month{ym.year() - dy, ym.month()};
+}
 
-constexpr year operator+(const year& y, const years& dy) noexcept { throw 0; }
-constexpr year operator+(const years& dy, const year& y) noexcept { throw 0; }
-constexpr year operator-(const year& y, const years& dy) noexcept { throw 0; }
-constexpr years operator-(const year& x, const year& y) noexcept { throw 0; }
+// Pass-by-value: const-ref params don't propagate through cpplet's
+// picker for calendar types (FieldAccess-on-copy bug).
+constexpr year operator+(year y, years dy) noexcept {
+    return year((int)y + (int)dy.count());
+}
+constexpr year operator+(years dy, year y) noexcept {
+    return y + dy;
+}
+constexpr year operator-(year y, years dy) noexcept {
+    return year((int)y - (int)dy.count());
+}
+constexpr years operator-(year x, year y) noexcept {
+    return years((int)x - (int)y);
+}
 
-constexpr month operator+(const month& m, const months& dm) noexcept { throw 0; }
-constexpr month operator+(const months& dm, const month& m) noexcept { throw 0; }
-constexpr month operator-(const month& m, const months& dm) noexcept { throw 0; }
-constexpr months operator-(const month& x, const month& y) noexcept { throw 0; }
+constexpr month operator+(month m, months dm) noexcept {
+    long mt = (long)(unsigned)m - 1 + dm.count();
+    long mr = mt % 12;
+    if (mr < 0) mr += 12;
+    return month((unsigned)(mr + 1));
+}
+constexpr month operator+(months dm, month m) noexcept { return m + dm; }
+constexpr month operator-(month m, months dm) noexcept { return m + months(-dm.count()); }
+constexpr months operator-(month x, month y) noexcept {
+    int diff = (int)(unsigned)x - (int)(unsigned)y;
+    return months(diff);
+}
 
-constexpr day operator+(const day& d, const days& dd) noexcept { throw 0; }
-constexpr day operator+(const days& dd, const day& d) noexcept { throw 0; }
-constexpr day operator-(const day& d, const days& dd) noexcept { throw 0; }
-constexpr days operator-(const day& x, const day& y) noexcept { throw 0; }
+constexpr day operator+(day d, days dd) noexcept {
+    return day((unsigned)((int)(unsigned)d + (int)dd.count()));
+}
+constexpr day operator+(days dd, day d) noexcept { return d + dd; }
+constexpr day operator-(day d, days dd) noexcept {
+    return day((unsigned)((int)(unsigned)d - (int)dd.count()));
+}
+constexpr days operator-(day x, day y) noexcept {
+    return days((int)(unsigned)x - (int)(unsigned)y);
+}
 
-constexpr weekday operator+(const weekday& w, const days& dd) noexcept { throw 0; }
-constexpr weekday operator+(const days& dd, const weekday& w) noexcept { throw 0; }
-constexpr weekday operator-(const weekday& w, const days& dd) noexcept { throw 0; }
-constexpr days operator-(const weekday& x, const weekday& y) noexcept { throw 0; }
+constexpr weekday operator+(weekday w, days dd) noexcept {
+    int wd = (int)w.c_encoding() + (int)dd.count();
+    int wr = ((wd % 7) + 7) % 7;
+    return weekday((unsigned)wr);
+}
+constexpr weekday operator+(days dd, weekday w) noexcept { return w + dd; }
+constexpr weekday operator-(weekday w, days dd) noexcept { return w + days(-dd.count()); }
+constexpr days operator-(weekday x, weekday y) noexcept {
+    int diff = (int)x.c_encoding() - (int)y.c_encoding();
+    diff = ((diff % 7) + 7) % 7;
+    return days(diff);
+}
 
-constexpr year_month_day operator+(const year_month_day& ymd, const months&) noexcept { throw 0; }
-constexpr year_month_day operator+(const months&, const year_month_day& ymd) noexcept { throw 0; }
-constexpr year_month_day operator-(const year_month_day& ymd, const months&) noexcept { throw 0; }
-constexpr year_month_day operator+(const year_month_day& ymd, const years&) noexcept { throw 0; }
-constexpr year_month_day operator+(const years&, const year_month_day& ymd) noexcept { throw 0; }
-constexpr year_month_day operator-(const year_month_day& ymd, const years&) noexcept { throw 0; }
+constexpr year_month_day operator+(year_month_day ymd, months dm) noexcept {
+    year_month ym{ymd.year(), ymd.month()};
+    ym += dm;
+    return year_month_day{ym.year(), ym.month(), ymd.day()};
+}
+constexpr year_month_day operator+(months dm, year_month_day ymd) noexcept { return ymd + dm; }
+constexpr year_month_day operator-(year_month_day ymd, months dm) noexcept { return ymd + months(-dm.count()); }
+constexpr year_month_day operator+(year_month_day ymd, years dy) noexcept {
+    return year_month_day{ymd.year() + dy, ymd.month(), ymd.day()};
+}
+constexpr year_month_day operator+(years dy, year_month_day ymd) noexcept { return ymd + dy; }
+constexpr year_month_day operator-(year_month_day ymd, years dy) noexcept {
+    return year_month_day{ymd.year() - dy, ymd.month(), ymd.day()};
+}
 
 // https://en.cppreference.com/w/cpp/chrono/time_point/floor
+// Round time_point to nearest ToDuration boundary.
 template<class ToDuration, class Clock, class Duration>
-constexpr time_point<Clock, ToDuration> floor(const time_point<Clock, Duration>&) { throw 0; }
+constexpr time_point<Clock, ToDuration> floor(const time_point<Clock, Duration>& tp) {
+    return time_point<Clock, ToDuration>(floor<ToDuration>(tp.time_since_epoch()));
+}
 template<class ToDuration, class Clock, class Duration>
-constexpr time_point<Clock, ToDuration> ceil(const time_point<Clock, Duration>&) { throw 0; }
+constexpr time_point<Clock, ToDuration> ceil(const time_point<Clock, Duration>& tp) {
+    return time_point<Clock, ToDuration>(ceil<ToDuration>(tp.time_since_epoch()));
+}
 template<class ToDuration, class Clock, class Duration>
-constexpr time_point<Clock, ToDuration> round(const time_point<Clock, Duration>&) { throw 0; }
+constexpr time_point<Clock, ToDuration> round(const time_point<Clock, Duration>& tp) {
+    return time_point<Clock, ToDuration>(round<ToDuration>(tp.time_since_epoch()));
+}
 
 // https://en.cppreference.com/w/cpp/chrono/operator_slash
 constexpr year_month operator/(const year& y, const month& m) noexcept { return {y, m}; }
@@ -938,19 +1151,34 @@ template<class CharT, class Parsable, class Alloc>
 auto parse(const CharT* fmt, Parsable& tp, basic_string<CharT, char_traits<CharT>, Alloc>& abbrev) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/chrono/hh_mm_ss
+// Stores total nanoseconds; accessors decompose into h/m/s/sub.
 template<class Duration>
 class hh_mm_ss {
+    int64_t ns_;  // total in nanoseconds (signed for negative durations)
 public:
     static constexpr unsigned fractional_width = 0;
     using precision = duration<int64_t, nano>;
-    constexpr hh_mm_ss() noexcept = default;
-    constexpr explicit hh_mm_ss(Duration) noexcept { throw 0; }
-    constexpr bool is_negative() const noexcept { throw 0; }
-    constexpr hours hours() const noexcept { throw 0; }
-    constexpr minutes minutes() const noexcept { throw 0; }
-    constexpr seconds seconds() const noexcept { throw 0; }
-    constexpr precision subseconds() const noexcept { throw 0; }
-    constexpr precision to_duration() const noexcept { throw 0; }
+    constexpr hh_mm_ss() noexcept : ns_(0) {}
+    constexpr explicit hh_mm_ss(Duration d) noexcept
+        : ns_(duration_cast<nanoseconds>(d).count()) {}
+    constexpr bool is_negative() const noexcept { return ns_ < 0; }
+    constexpr chrono::hours hours() const noexcept {
+        int64_t abs_ns = ns_ < 0 ? -ns_ : ns_;
+        return chrono::hours(abs_ns / 3600000000000ll);
+    }
+    constexpr chrono::minutes minutes() const noexcept {
+        int64_t abs_ns = ns_ < 0 ? -ns_ : ns_;
+        return chrono::minutes((abs_ns / 60000000000ll) % 60);
+    }
+    constexpr chrono::seconds seconds() const noexcept {
+        int64_t abs_ns = ns_ < 0 ? -ns_ : ns_;
+        return chrono::seconds((abs_ns / 1000000000ll) % 60);
+    }
+    constexpr precision subseconds() const noexcept {
+        int64_t abs_ns = ns_ < 0 ? -ns_ : ns_;
+        return precision(abs_ns % 1000000000ll);
+    }
+    constexpr precision to_duration() const noexcept { return precision(ns_); }
 };
 
 // https://en.cppreference.com/w/cpp/chrono/time_zone
@@ -1222,10 +1450,14 @@ struct formatter<chrono::zoned_time<Duration, TimeZonePtr>, CharT> {
 
 // https://en.cppreference.com/w/cpp/chrono/duration/hash
 template<class Rep, class Period> struct hash<chrono::duration<Rep, Period>> {
-    size_t operator()(const chrono::duration<Rep, Period>&) const noexcept { throw 0; }
+    size_t operator()(const chrono::duration<Rep, Period>& d) const noexcept {
+        return (size_t)d.count();
+    }
 };
 template<class Clock, class Duration> struct hash<chrono::time_point<Clock, Duration>> {
-    size_t operator()(const chrono::time_point<Clock, Duration>&) const noexcept { throw 0; }
+    size_t operator()(const chrono::time_point<Clock, Duration>& t) const noexcept {
+        return (size_t)t.time_since_epoch().count();
+    }
 };
 // Calendar hashes: hash the underlying numeric field(s). Not
 // cryptographic — just a stable size_t derived from the value.

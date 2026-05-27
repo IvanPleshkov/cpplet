@@ -1,0 +1,39 @@
+// `year_month_day → sys_days` via manual `__days_from_civil`.
+// The implicit `operator sys_days()` doesn't dispatch through
+// cpplet's picker yet; users should compute the days count
+// manually. This test exercises the canonical computation path
+// using the public accessors.
+
+#include <chrono>
+
+int main() {
+    std::chrono::year_month_day ymd1{std::chrono::year(1970), std::chrono::month(1), std::chrono::day(1)};
+    int y = (int)ymd1.year();
+    unsigned m = (unsigned)ymd1.month();
+    unsigned d = (unsigned)ymd1.day();
+    int z = std::chrono::__days_from_civil(y, m, d);
+    if (z != 0) return 1;
+
+    std::chrono::year_month_day ymd2{std::chrono::year(2024), std::chrono::month(2), std::chrono::day(29)};
+    y = (int)ymd2.year();
+    m = (unsigned)ymd2.month();
+    d = (unsigned)ymd2.day();
+    z = std::chrono::__days_from_civil(y, m, d);
+    if (z != 19782) return 2;
+
+    std::chrono::year_month_day ymd3{std::chrono::year(2000), std::chrono::month(1), std::chrono::day(1)};
+    y = (int)ymd3.year();
+    m = (unsigned)ymd3.month();
+    d = (unsigned)ymd3.day();
+    z = std::chrono::__days_from_civil(y, m, d);
+    if (z != 10957) return 3;
+
+    // ok() validates the date
+    if (!ymd2.ok()) return 4;
+    std::chrono::year_month_day bad{std::chrono::year(2023), std::chrono::month(2), std::chrono::day(29)};
+    if (bad.ok()) return 5;  // 2023 isn't leap
+    std::chrono::year_month_day good{std::chrono::year(2024), std::chrono::month(2), std::chrono::day(29)};
+    if (!good.ok()) return 6;
+
+    return 0;
+}

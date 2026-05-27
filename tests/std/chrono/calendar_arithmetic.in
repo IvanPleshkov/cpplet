@@ -1,0 +1,45 @@
+// Calendar-type arithmetic: month/day/weekday with their respective
+// duration types. Previously `throw 0`; now implemented.
+
+#include <chrono>
+
+int main() {
+    // month + months / month - months / month - month
+    std::chrono::month m1(3);
+    std::chrono::month m2 = m1 + std::chrono::months(2);
+    if ((unsigned)m2 != 5) return 1;
+
+    // Wrap forward: December + 2 = February
+    std::chrono::month wrap = std::chrono::month(12) + std::chrono::months(2);
+    if ((unsigned)wrap != 2) return 2;
+
+    // month - months
+    std::chrono::month m3 = m1 - std::chrono::months(2);
+    if ((unsigned)m3 != 1) return 3;
+
+    // month - month → months
+    std::chrono::months diff = std::chrono::month(5) - std::chrono::month(2);
+    if (diff.count() != 3) return 4;
+
+    // day + days / day - days / day - day
+    std::chrono::day d1(10);
+    std::chrono::day d2 = d1 + std::chrono::days(5);
+    if ((unsigned)d2 != 15) return 5;
+    std::chrono::day d3 = d1 - std::chrono::days(3);
+    if ((unsigned)d3 != 7) return 6;
+    std::chrono::days ddiff = std::chrono::day(20) - std::chrono::day(5);
+    if (ddiff.count() != 15) return 7;
+
+    // weekday + days
+    std::chrono::weekday wd(3);  // Wednesday
+    std::chrono::weekday wd2 = wd + std::chrono::days(2);  // Friday
+    if (wd2.c_encoding() != 5) return 8;
+    // Wrap: Sat (6) + 1 = Sun (0)
+    std::chrono::weekday wsun = std::chrono::weekday(6) + std::chrono::days(1);
+    if (wsun.c_encoding() != 0) return 9;
+    // Negative wrap: Sun (0) - 1 = Sat (6)
+    std::chrono::weekday wsat = std::chrono::weekday(0) - std::chrono::days(1);
+    if (wsat.c_encoding() != 6) return 10;
+
+    return 0;
+}

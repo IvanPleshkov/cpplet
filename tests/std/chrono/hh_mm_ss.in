@@ -1,0 +1,33 @@
+// `std::chrono::hh_mm_ss` — decompose duration into h/m/s/subseconds.
+// Newly implemented; previously `throw 0`.
+
+#include <chrono>
+
+int main() {
+    // 3725s = 1h 2m 5s
+    std::chrono::hh_mm_ss<std::chrono::seconds> hms{std::chrono::seconds(3725)};
+    if (hms.hours().count() != 1) return 1;
+    if (hms.minutes().count() != 2) return 2;
+    if (hms.seconds().count() != 5) return 3;
+    if (hms.is_negative()) return 4;
+
+    // Negative: -90s = -(0h 1m 30s)
+    std::chrono::hh_mm_ss<std::chrono::seconds> neg{std::chrono::seconds(-90)};
+    if (!neg.is_negative()) return 5;
+    if (neg.hours().count() != 0) return 6;
+    if (neg.minutes().count() != 1) return 7;
+    if (neg.seconds().count() != 30) return 8;
+
+    // Default-constructed: all zero
+    std::chrono::hh_mm_ss<std::chrono::seconds> zero;
+    if (zero.hours().count() != 0) return 9;
+    if (zero.is_negative()) return 10;
+
+    // Hour-only
+    std::chrono::hh_mm_ss<std::chrono::hours> h{std::chrono::hours(5)};
+    if (h.hours().count() != 5) return 11;
+    if (h.minutes().count() != 0) return 12;
+    if (h.seconds().count() != 0) return 13;
+
+    return 0;
+}
