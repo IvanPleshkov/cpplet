@@ -1,0 +1,16 @@
+// `std::formatted_size` — newly implemented as fixed-arity wrapper
+// around `format(...).size()`. Previously `throw 0`.
+
+#include <format>
+
+int main() {
+    if (std::formatted_size("hello") != 5) return 1;
+    if (std::formatted_size("") != 0) return 2;
+    if (std::formatted_size("{}", 42) != 2) return 3;
+    if (std::formatted_size("v={}", 42) != 4) return 4;
+    if (std::formatted_size("{:8}", "hi") != 8) return 5;
+    if (std::formatted_size("{}+{}={}", 1, 2, 3) != 5) return 6;
+    if (std::formatted_size("{:.3f}", 3.14159) != 5) return 7;
+    if (std::formatted_size("{:#x}", 255) != 4) return 8;
+    return 0;
+}

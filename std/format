@@ -116,20 +116,29 @@ public:
 
 template<class CharT>
 class basic_format_parse_context {
+    const CharT* begin_;
+    const CharT* end_;
+    size_t next_arg_id_;
+    bool indexing_locked_;  // true once explicit-index is used
 public:
     using char_type = CharT;
     using const_iterator = const CharT*;
     using iterator = const_iterator;
 
-    constexpr explicit basic_format_parse_context(basic_string_view<CharT> fmt) noexcept { throw 0; }
+    constexpr explicit basic_format_parse_context(basic_string_view<CharT> fmt) noexcept
+        : begin_(fmt.data()), end_(fmt.data() + fmt.size()), next_arg_id_(0), indexing_locked_(false) {}
     basic_format_parse_context(const basic_format_parse_context&) = delete;
     basic_format_parse_context& operator=(const basic_format_parse_context&) = delete;
 
-    constexpr const_iterator begin() const noexcept { throw 0; }
-    constexpr const_iterator end() const noexcept { throw 0; }
-    constexpr void advance_to(const_iterator it) { throw 0; }
-    constexpr size_t next_arg_id() { throw 0; }
-    constexpr void check_arg_id(size_t id) { throw 0; }
+    constexpr const_iterator begin() const noexcept { return begin_; }
+    constexpr const_iterator end() const noexcept { return end_; }
+    constexpr void advance_to(const_iterator it) { begin_ = it; }
+    constexpr size_t next_arg_id() {
+        size_t id = next_arg_id_;
+        next_arg_id_ = next_arg_id_ + 1;
+        return id;
+    }
+    constexpr void check_arg_id(size_t /*id*/) { indexing_locked_ = true; }
 };
 
 // https://en.cppreference.com/w/cpp/utility/format/basic_format_arg
@@ -217,168 +226,655 @@ struct basic_format_string {
     basic_string_view<CharT> str;
 };
 
-// cpplet V1 minimal format: handles `{}` placeholders only — no
-// format spec (no `:.3f`, no width, no fill). Each arg converted
-// via __fmt_to_str. Departure from spec — the formatter<T, CharT>
-// machinery is bypassed entirely (still stubbed). For user-defined
-// types, no overload of __fmt_to_str exists → compile error.
-inline string __fmt_to_str(int v) { return to_string(v); }
-inline string __fmt_to_str(unsigned int v) { return to_string(v); }
-inline string __fmt_to_str(long v) { return to_string(v); }
-inline string __fmt_to_str(unsigned long v) { return to_string(v); }
-inline string __fmt_to_str(long long v) { return to_string(v); }
-inline string __fmt_to_str(unsigned long long v) { return to_string(v); }
-inline string __fmt_to_str(float v) { return to_string((double)v); }
-inline string __fmt_to_str(double v) { return to_string(v); }
-inline string __fmt_to_str(long double v) { return to_string((double)v); }
-inline string __fmt_to_str(bool v) {
-    string s;
-    if (v) { s.push_back('t'); s.push_back('r'); s.push_back('u'); s.push_back('e'); }
-    else   { s.push_back('f'); s.push_back('a'); s.push_back('l'); s.push_back('s'); s.push_back('e'); }
-    return s;
+// cpplet V1 format: supports `{}` placeholders with full format
+// spec: `[[fill]align][sign][#][0][width][.precision][type]`.
+// Brace escape `{{` / `}}`. Auto-index and explicit-index `{N}`.
+// Departure from spec — the formatter<T, CharT> machinery is
+// bypassed entirely (still stubbed). For user-defined types, no
+// `__fmt_format` overload exists → compile error.
+
+struct __fmt_spec {
+    char fill;
+    char align;       // '<' '>' '^' or 0
+    char sign;        // '+' ' ' or 0 ('-' implicit)
+    bool alt;
+    bool zero;
+    int width;
+    int precision;    // -1 if unset
+    char type;        // 0 if default
+};
+
+// Parse spec from `s` (first char after ':') to `e` (the closing '}').
+inline __fmt_spec __fmt_parse_spec(const char* s, const char* e) {
+    __fmt_spec sp;
+    sp.fill = ' ';
+    sp.align = 0;
+    sp.sign = 0;
+    sp.alt = false;
+    sp.zero = false;
+    sp.width = 0;
+    sp.precision = -1;
+    sp.type = 0;
+    const char* p = s;
+    if ((e - p) >= 2 && (p[1] == '<' || p[1] == '>' || p[1] == '^')) {
+        sp.fill = p[0];
+        sp.align = p[1];
+        p += 2;
+    } else if (p < e && (*p == '<' || *p == '>' || *p == '^')) {
+        sp.align = *p;
+        ++p;
+    }
+    if (p < e && (*p == '+' || *p == '-' || *p == ' ')) {
+        sp.sign = *p;
+        ++p;
+    }
+    if (p < e && *p == '#') { sp.alt = true; ++p; }
+    if (p < e && *p == '0') { sp.zero = true; ++p; }
+    while (p < e && *p >= '0' && *p <= '9') {
+        sp.width = (sp.width * 10) + (*p - '0');
+        ++p;
+    }
+    if (p < e && *p == '.') {
+        ++p;
+        sp.precision = 0;
+        while (p < e && *p >= '0' && *p <= '9') {
+            sp.precision = (sp.precision * 10) + (*p - '0');
+            ++p;
+        }
+    }
+    if (p < e) sp.type = *p;
+    return sp;
 }
-inline string __fmt_to_str(char c) {
-    string s;
-    s.push_back(c);
-    return s;
+
+// Pad `s` to spec.width using fill+align. `default_align` is used
+// when the spec leaves align unset (`>` for numbers, `<` for strings).
+inline string __fmt_pad(const string& s, const __fmt_spec& spec, char default_align) {
+    int len = (int)s.size();
+    if (spec.width <= len) return s;
+    int pad = spec.width - len;
+    char align = spec.align;
+    if (align == 0) align = default_align;
+    char fill = spec.fill;
+    string r;
+    if (align == '<') {
+        r = s;
+        for (int i = 0; i < pad; ++i) r.push_back(fill);
+    } else if (align == '^') {
+        int lp = pad / 2;
+        int rp = pad - lp;
+        for (int i = 0; i < lp; ++i) r.push_back(fill);
+        r += s;
+        for (int i = 0; i < rp; ++i) r.push_back(fill);
+    } else {
+        for (int i = 0; i < pad; ++i) r.push_back(fill);
+        r += s;
+    }
+    return r;
 }
-inline string __fmt_to_str(const char* p) {
-    string s(p);
-    return s;
-}
-inline string __fmt_to_str(const string& v) { return v; }
-inline string __fmt_to_str(string_view sv) {
+
+inline string __fmt_to_base(unsigned long long v, int base, bool upper) {
+    if (v == 0) { string s; s.push_back('0'); return s; }
+    char buf[72];
+    int n = 0;
+    while (v > 0) {
+        unsigned long long ull_base = (unsigned long long)base;
+        int d = (int)(v % ull_base);
+        char c;
+        if (d < 10) c = (char)('0' + d);
+        else c = (char)((upper ? 'A' : 'a') + (d - 10));
+        buf[n++] = c;
+        v = v / ull_base;
+    }
     string s;
-    for (size_t i = 0; i < sv.size(); ++i) s.push_back(sv[i]);
+    for (int i = n - 1; i >= 0; --i) s.push_back(buf[i]);
     return s;
 }
 
-// Replace the first `{}` in `result` with `replacement`.
-inline void __fmt_replace_one(string& result, const string& replacement) {
-    size_t n = result.size();
-    size_t i = 0;
-    while (i + 1 < n) {
-        if (result[i] == '{' && result[i+1] == '}') {
-            string before;
-            for (size_t j = 0; j < i; ++j) before.push_back(result[j]);
-            string after;
-            for (size_t j = i + 2; j < n; ++j) after.push_back(result[j]);
-            string out;
-            out += before;
-            out += replacement;
-            out += after;
-            result = out;
+inline string __fmt_int_ll(long long v, const __fmt_spec& spec) {
+    char t = spec.type;
+    if (t == 'c') {
+        string s;
+        s.push_back((char)v);
+        return __fmt_pad(s, spec, '<');
+    }
+    bool neg = v < 0;
+    unsigned long long u;
+    if (neg) u = ((unsigned long long)0) - ((unsigned long long)v);
+    else u = (unsigned long long)v;
+    int base = 10;
+    bool upper = false;
+    if (t == 'x') { base = 16; }
+    else if (t == 'X') { base = 16; upper = true; }
+    else if (t == 'o') { base = 8; }
+    else if (t == 'b') { base = 2; }
+    else if (t == 'B') { base = 2; upper = true; }
+    string digits = __fmt_to_base(u, base, upper);
+    string prefix;
+    if (neg) prefix.push_back('-');
+    else if (spec.sign == '+') prefix.push_back('+');
+    else if (spec.sign == ' ') prefix.push_back(' ');
+    if (spec.alt) {
+        if (t == 'x') { prefix.push_back('0'); prefix.push_back('x'); }
+        else if (t == 'X') { prefix.push_back('0'); prefix.push_back('X'); }
+        else if (t == 'o') { if (digits[0] != '0') prefix.push_back('0'); }
+        else if (t == 'b') { prefix.push_back('0'); prefix.push_back('b'); }
+        else if (t == 'B') { prefix.push_back('0'); prefix.push_back('B'); }
+    }
+    int total = (int)prefix.size() + (int)digits.size();
+    if (spec.zero && spec.align == 0 && spec.width > total) {
+        int pad = spec.width - total;
+        string zeros;
+        for (int i = 0; i < pad; ++i) zeros.push_back('0');
+        return prefix + zeros + digits;
+    }
+    return __fmt_pad(prefix + digits, spec, '>');
+}
+
+inline string __fmt_uint_ull(unsigned long long u, const __fmt_spec& spec) {
+    char t = spec.type;
+    if (t == 'c') {
+        string s;
+        s.push_back((char)u);
+        return __fmt_pad(s, spec, '<');
+    }
+    int base = 10;
+    bool upper = false;
+    if (t == 'x') { base = 16; }
+    else if (t == 'X') { base = 16; upper = true; }
+    else if (t == 'o') { base = 8; }
+    else if (t == 'b') { base = 2; }
+    else if (t == 'B') { base = 2; upper = true; }
+    string digits = __fmt_to_base(u, base, upper);
+    string prefix;
+    if (spec.sign == '+') prefix.push_back('+');
+    else if (spec.sign == ' ') prefix.push_back(' ');
+    if (spec.alt) {
+        if (t == 'x') { prefix.push_back('0'); prefix.push_back('x'); }
+        else if (t == 'X') { prefix.push_back('0'); prefix.push_back('X'); }
+        else if (t == 'o') { if (digits[0] != '0') prefix.push_back('0'); }
+        else if (t == 'b') { prefix.push_back('0'); prefix.push_back('b'); }
+        else if (t == 'B') { prefix.push_back('0'); prefix.push_back('B'); }
+    }
+    int total = (int)prefix.size() + (int)digits.size();
+    if (spec.zero && spec.align == 0 && spec.width > total) {
+        int pad = spec.width - total;
+        string zeros;
+        for (int i = 0; i < pad; ++i) zeros.push_back('0');
+        return prefix + zeros + digits;
+    }
+    return __fmt_pad(prefix + digits, spec, '>');
+}
+
+inline string __fmt_double(double v, const __fmt_spec& spec) {
+    bool neg = v < 0.0;
+    if (neg) v = -v;
+    int prec = spec.precision;
+    if (prec < 0) prec = 6;
+    char t = spec.type;
+    string digits;
+    if (t == 'e' || t == 'E') {
+        int exp = 0;
+        if (v > 0.0) {
+            double tmp = v;
+            while (tmp >= 10.0) { tmp = tmp / 10.0; exp = exp + 1; }
+            while (tmp < 1.0) { tmp = tmp * 10.0; exp = exp - 1; }
+            v = tmp;
+        }
+        double mult = 1.0;
+        for (int i = 0; i < prec; ++i) mult = mult * 10.0;
+        long long ip = (long long)((v * mult) + 0.5);
+        long long pow10 = 1;
+        for (int i = 0; i < prec + 1; ++i) pow10 = pow10 * 10;
+        if (ip >= pow10) { ip = ip / 10; exp = exp + 1; }
+        char buf[64];
+        int n = 0;
+        long long u = ip;
+        if (u == 0) { buf[n++] = '0'; }
+        else while (u > 0) { buf[n++] = (char)('0' + (int)(u % 10)); u = u / 10; }
+        for (int i = 0; i < (n / 2); ++i) {
+            char c = buf[i]; buf[i] = buf[n - 1 - i]; buf[n - 1 - i] = c;
+        }
+        digits.push_back(buf[0]);
+        if (prec > 0) {
+            digits.push_back('.');
+            for (int i = 0; i < prec; ++i) {
+                digits.push_back((i + 1) < n ? buf[i + 1] : '0');
+            }
+        }
+        digits.push_back(t == 'E' ? 'E' : 'e');
+        if (exp >= 0) digits.push_back('+');
+        else { digits.push_back('-'); exp = -exp; }
+        if (exp < 10) digits.push_back('0');
+        char ebuf[16];
+        int en = 0;
+        if (exp == 0) ebuf[en++] = '0';
+        else while (exp > 0) { ebuf[en++] = (char)('0' + (exp % 10)); exp = exp / 10; }
+        for (int i = en - 1; i >= 0; --i) digits.push_back(ebuf[i]);
+    } else if (t == 'g' || t == 'G') {
+        int p = prec;
+        if (p <= 0) p = 1;
+        int exp = 0;
+        double tmp = v;
+        if (tmp > 0.0) {
+            while (tmp >= 10.0) { tmp = tmp / 10.0; exp = exp + 1; }
+            while (tmp < 1.0) { tmp = tmp * 10.0; exp = exp - 1; }
+        }
+        if (exp < -4 || exp >= p) {
+            __fmt_spec esp = spec;
+            esp.type = (t == 'G') ? 'E' : 'e';
+            esp.precision = p - 1;
+            return __fmt_double(neg ? -v : v, esp);
+        }
+        __fmt_spec fsp = spec;
+        fsp.type = 'f';
+        int fp = (p - 1) - exp;
+        if (fp < 0) fp = 0;
+        fsp.precision = fp;
+        return __fmt_double(neg ? -v : v, fsp);
+    } else {
+        double mult = 1.0;
+        for (int i = 0; i < prec; ++i) mult = mult * 10.0;
+        long long rounded = (long long)((v * mult) + 0.5);
+        long long divisor = 1;
+        for (int i = 0; i < prec; ++i) divisor = divisor * 10;
+        long long int_part = rounded / divisor;
+        long long frac_part = rounded - (int_part * divisor);
+        char buf[64];
+        int n = 0;
+        long long u = int_part;
+        if (u == 0) buf[n++] = '0';
+        else while (u > 0) { buf[n++] = (char)('0' + (int)(u % 10)); u = u / 10; }
+        for (int i = n - 1; i >= 0; --i) digits.push_back(buf[i]);
+        if (prec > 0) {
+            digits.push_back('.');
+            char fbuf[64];
+            int fn = 0;
+            long long fu = frac_part;
+            if (fu == 0) fbuf[fn++] = '0';
+            else while (fu > 0) { fbuf[fn++] = (char)('0' + (int)(fu % 10)); fu = fu / 10; }
+            for (int i = 0; i < (prec - fn); ++i) digits.push_back('0');
+            for (int i = fn - 1; i >= 0; --i) digits.push_back(fbuf[i]);
+        }
+    }
+    string prefix;
+    if (neg) prefix.push_back('-');
+    else if (spec.sign == '+') prefix.push_back('+');
+    else if (spec.sign == ' ') prefix.push_back(' ');
+    int total = (int)prefix.size() + (int)digits.size();
+    if (spec.zero && spec.align == 0 && spec.width > total) {
+        int pad = spec.width - total;
+        string zeros;
+        for (int i = 0; i < pad; ++i) zeros.push_back('0');
+        return prefix + zeros + digits;
+    }
+    return __fmt_pad(prefix + digits, spec, '>');
+}
+
+inline string __fmt_format(int v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
+inline string __fmt_format(unsigned int v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
+inline string __fmt_format(long v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
+inline string __fmt_format(unsigned long v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
+inline string __fmt_format(long long v, const __fmt_spec& spec) { return __fmt_int_ll(v, spec); }
+inline string __fmt_format(unsigned long long v, const __fmt_spec& spec) { return __fmt_uint_ull(v, spec); }
+inline string __fmt_format(short v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
+inline string __fmt_format(unsigned short v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
+inline string __fmt_format(float v, const __fmt_spec& spec) { return __fmt_double((double)v, spec); }
+inline string __fmt_format(double v, const __fmt_spec& spec) { return __fmt_double(v, spec); }
+inline string __fmt_format(long double v, const __fmt_spec& spec) { return __fmt_double((double)v, spec); }
+inline string __fmt_format(bool v, const __fmt_spec& spec) {
+    if (spec.type == 'd' || spec.type == 'x' || spec.type == 'X' ||
+        spec.type == 'o' || spec.type == 'b' || spec.type == 'B') {
+        return __fmt_int_ll(v ? 1 : 0, spec);
+    }
+    string s;
+    if (v) { s.push_back('t'); s.push_back('r'); s.push_back('u'); s.push_back('e'); }
+    else   { s.push_back('f'); s.push_back('a'); s.push_back('l'); s.push_back('s'); s.push_back('e'); }
+    return __fmt_pad(s, spec, '<');
+}
+inline string __fmt_format(char v, const __fmt_spec& spec) {
+    if (spec.type == 'd' || spec.type == 'x' || spec.type == 'X' ||
+        spec.type == 'o' || spec.type == 'b' || spec.type == 'B') {
+        return __fmt_int_ll((long long)(unsigned char)v, spec);
+    }
+    string s;
+    s.push_back(v);
+    return __fmt_pad(s, spec, '<');
+}
+inline string __fmt_format(const char* v, const __fmt_spec& spec) {
+    string s(v);
+    if (spec.precision >= 0 && (int)s.size() > spec.precision) {
+        string trimmed;
+        for (int i = 0; i < spec.precision; ++i) trimmed.push_back(s[i]);
+        return __fmt_pad(trimmed, spec, '<');
+    }
+    return __fmt_pad(s, spec, '<');
+}
+inline string __fmt_format(const string_view& sv, const __fmt_spec& spec) {
+    string s;
+    size_t n = sv.size();
+    if (spec.precision >= 0 && (int)n > (int)spec.precision) n = (size_t)spec.precision;
+    for (size_t i = 0; i < n; ++i) s.push_back(sv[i]);
+    return __fmt_pad(s, spec, '<');
+}
+inline string __fmt_format(const string& v, const __fmt_spec& spec) {
+    if (spec.precision >= 0 && (int)v.size() > spec.precision) {
+        string trimmed;
+        for (int i = 0; i < spec.precision; ++i) trimmed.push_back(v[i]);
+        return __fmt_pad(trimmed, spec, '<');
+    }
+    return __fmt_pad(v, spec, '<');
+}
+
+// Find next placeholder. Walks `fmt` from `start`, appending literal
+// chars to `out` (handling `{{` / `}}`). Returns position of the `{`
+// of the next placeholder, or fmt's end. On return, *spec_start /
+// *spec_end / *placeholder_end point inside the `{...}` token, and
+// *arg_idx is set (auto-index increments *auto_idx; explicit index
+// is parsed if present).
+//
+// Returned `*placeholder_end` is one past the closing `}`.
+// `*arg_idx == -1` means no more placeholders (end of string).
+inline void __fmt_next(const char* fmt, int& cursor, string& out,
+                       int& auto_idx, int& arg_idx,
+                       __fmt_spec& spec) {
+    arg_idx = -1;
+    int i = cursor;
+    while (fmt[i]) {
+        if (fmt[i] == '{' && fmt[i+1] == '{') { out.push_back('{'); i += 2; continue; }
+        if (fmt[i] == '}' && fmt[i+1] == '}') { out.push_back('}'); i += 2; continue; }
+        if (fmt[i] == '{') {
+            int s = i + 1;
+            int e = s;
+            while (fmt[e] && fmt[e] != '}') ++e;
+            // Parse optional explicit index.
+            int idx = -1;
+            if (s < e && fmt[s] >= '0' && fmt[s] <= '9') {
+                idx = 0;
+                while (s < e && fmt[s] >= '0' && fmt[s] <= '9') {
+                    idx = (idx * 10) + (fmt[s] - '0');
+                    ++s;
+                }
+            }
+            if (idx < 0) { idx = auto_idx; auto_idx = auto_idx + 1; }
+            if (s < e && fmt[s] == ':') ++s;
+            spec = __fmt_parse_spec(&fmt[s], &fmt[e]);
+            arg_idx = idx;
+            cursor = (fmt[e] == '}') ? (e + 1) : e;
             return;
         }
+        out.push_back(fmt[i]);
         ++i;
     }
+    cursor = i;
 }
 
 // cpplet V1 format: fixed-arity overloads 0..8 args. The variadic
 // recursive shape `template<T, Rest...> format(const char*, T, Rest...)`
 // has the picker prefer the 0-arg `format(const char*)` overload
-// when fmt is `const char*` even with extra args (picker bug
-// distinct from the int-first-arg recursive case which works).
-// Until that's resolved, ship hand-unrolled overloads.
+// when fmt is `const char*` even with extra args (CB-141). Until
+// that's resolved, ship hand-unrolled overloads. Each overload
+// walks the format string via `__fmt_next` and applies the per-arg
+// spec via `__fmt_format(arg, spec)`.
 inline string format(const char* fmt) {
-    string s(fmt);
-    return s;
+    string out;
+    int i = 0;
+    while (fmt[i]) {
+        if (fmt[i] == '{' && fmt[i+1] == '{') { out.push_back('{'); i += 2; continue; }
+        if (fmt[i] == '}' && fmt[i+1] == '}') { out.push_back('}'); i += 2; continue; }
+        out.push_back(fmt[i]);
+        ++i;
+    }
+    return out;
 }
 template<class A1>
 string format(const char* fmt, A1 a1) {
-    string result(fmt);
-    __fmt_replace_one(result, __fmt_to_str(a1));
-    return result;
+    string out;
+    int cursor = 0;
+    int auto_idx = 0;
+    while (true) {
+        int idx = -1;
+        __fmt_spec spec;
+        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
+        if (idx < 0) break;
+        if (idx == 0) out += __fmt_format(a1, spec);
+    }
+    return out;
 }
 template<class A1, class A2>
 string format(const char* fmt, A1 a1, A2 a2) {
-    string result(fmt);
-    __fmt_replace_one(result, __fmt_to_str(a1));
-    __fmt_replace_one(result, __fmt_to_str(a2));
-    return result;
+    string out;
+    int cursor = 0;
+    int auto_idx = 0;
+    while (true) {
+        int idx = -1;
+        __fmt_spec spec;
+        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
+        if (idx < 0) break;
+        if (idx == 0) out += __fmt_format(a1, spec);
+        else if (idx == 1) out += __fmt_format(a2, spec);
+    }
+    return out;
 }
 template<class A1, class A2, class A3>
 string format(const char* fmt, A1 a1, A2 a2, A3 a3) {
-    string result(fmt);
-    __fmt_replace_one(result, __fmt_to_str(a1));
-    __fmt_replace_one(result, __fmt_to_str(a2));
-    __fmt_replace_one(result, __fmt_to_str(a3));
-    return result;
+    string out;
+    int cursor = 0;
+    int auto_idx = 0;
+    while (true) {
+        int idx = -1;
+        __fmt_spec spec;
+        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
+        if (idx < 0) break;
+        if (idx == 0) out += __fmt_format(a1, spec);
+        else if (idx == 1) out += __fmt_format(a2, spec);
+        else if (idx == 2) out += __fmt_format(a3, spec);
+    }
+    return out;
 }
 template<class A1, class A2, class A3, class A4>
 string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
-    string result(fmt);
-    __fmt_replace_one(result, __fmt_to_str(a1));
-    __fmt_replace_one(result, __fmt_to_str(a2));
-    __fmt_replace_one(result, __fmt_to_str(a3));
-    __fmt_replace_one(result, __fmt_to_str(a4));
-    return result;
+    string out;
+    int cursor = 0;
+    int auto_idx = 0;
+    while (true) {
+        int idx = -1;
+        __fmt_spec spec;
+        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
+        if (idx < 0) break;
+        if (idx == 0) out += __fmt_format(a1, spec);
+        else if (idx == 1) out += __fmt_format(a2, spec);
+        else if (idx == 2) out += __fmt_format(a3, spec);
+        else if (idx == 3) out += __fmt_format(a4, spec);
+    }
+    return out;
 }
 template<class A1, class A2, class A3, class A4, class A5>
 string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
-    string result(fmt);
-    __fmt_replace_one(result, __fmt_to_str(a1));
-    __fmt_replace_one(result, __fmt_to_str(a2));
-    __fmt_replace_one(result, __fmt_to_str(a3));
-    __fmt_replace_one(result, __fmt_to_str(a4));
-    __fmt_replace_one(result, __fmt_to_str(a5));
-    return result;
+    string out;
+    int cursor = 0;
+    int auto_idx = 0;
+    while (true) {
+        int idx = -1;
+        __fmt_spec spec;
+        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
+        if (idx < 0) break;
+        if (idx == 0) out += __fmt_format(a1, spec);
+        else if (idx == 1) out += __fmt_format(a2, spec);
+        else if (idx == 2) out += __fmt_format(a3, spec);
+        else if (idx == 3) out += __fmt_format(a4, spec);
+        else if (idx == 4) out += __fmt_format(a5, spec);
+    }
+    return out;
 }
 template<class A1, class A2, class A3, class A4, class A5, class A6>
 string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
-    string result(fmt);
-    __fmt_replace_one(result, __fmt_to_str(a1));
-    __fmt_replace_one(result, __fmt_to_str(a2));
-    __fmt_replace_one(result, __fmt_to_str(a3));
-    __fmt_replace_one(result, __fmt_to_str(a4));
-    __fmt_replace_one(result, __fmt_to_str(a5));
-    __fmt_replace_one(result, __fmt_to_str(a6));
-    return result;
+    string out;
+    int cursor = 0;
+    int auto_idx = 0;
+    while (true) {
+        int idx = -1;
+        __fmt_spec spec;
+        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
+        if (idx < 0) break;
+        if (idx == 0) out += __fmt_format(a1, spec);
+        else if (idx == 1) out += __fmt_format(a2, spec);
+        else if (idx == 2) out += __fmt_format(a3, spec);
+        else if (idx == 3) out += __fmt_format(a4, spec);
+        else if (idx == 4) out += __fmt_format(a5, spec);
+        else if (idx == 5) out += __fmt_format(a6, spec);
+    }
+    return out;
 }
 template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
 string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
-    string result(fmt);
-    __fmt_replace_one(result, __fmt_to_str(a1));
-    __fmt_replace_one(result, __fmt_to_str(a2));
-    __fmt_replace_one(result, __fmt_to_str(a3));
-    __fmt_replace_one(result, __fmt_to_str(a4));
-    __fmt_replace_one(result, __fmt_to_str(a5));
-    __fmt_replace_one(result, __fmt_to_str(a6));
-    __fmt_replace_one(result, __fmt_to_str(a7));
-    return result;
+    string out;
+    int cursor = 0;
+    int auto_idx = 0;
+    while (true) {
+        int idx = -1;
+        __fmt_spec spec;
+        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
+        if (idx < 0) break;
+        if (idx == 0) out += __fmt_format(a1, spec);
+        else if (idx == 1) out += __fmt_format(a2, spec);
+        else if (idx == 2) out += __fmt_format(a3, spec);
+        else if (idx == 3) out += __fmt_format(a4, spec);
+        else if (idx == 4) out += __fmt_format(a5, spec);
+        else if (idx == 5) out += __fmt_format(a6, spec);
+        else if (idx == 6) out += __fmt_format(a7, spec);
+    }
+    return out;
 }
 template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
 string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
-    string result(fmt);
-    __fmt_replace_one(result, __fmt_to_str(a1));
-    __fmt_replace_one(result, __fmt_to_str(a2));
-    __fmt_replace_one(result, __fmt_to_str(a3));
-    __fmt_replace_one(result, __fmt_to_str(a4));
-    __fmt_replace_one(result, __fmt_to_str(a5));
-    __fmt_replace_one(result, __fmt_to_str(a6));
-    __fmt_replace_one(result, __fmt_to_str(a7));
-    __fmt_replace_one(result, __fmt_to_str(a8));
-    return result;
+    string out;
+    int cursor = 0;
+    int auto_idx = 0;
+    while (true) {
+        int idx = -1;
+        __fmt_spec spec;
+        __fmt_next(fmt, cursor, out, auto_idx, idx, spec);
+        if (idx < 0) break;
+        if (idx == 0) out += __fmt_format(a1, spec);
+        else if (idx == 1) out += __fmt_format(a2, spec);
+        else if (idx == 2) out += __fmt_format(a3, spec);
+        else if (idx == 3) out += __fmt_format(a4, spec);
+        else if (idx == 4) out += __fmt_format(a5, spec);
+        else if (idx == 5) out += __fmt_format(a6, spec);
+        else if (idx == 6) out += __fmt_format(a7, spec);
+        else if (idx == 7) out += __fmt_format(a8, spec);
+    }
+    return out;
 }
 
 // https://en.cppreference.com/w/cpp/utility/format/format_to
-template<class Out, class... Args>
-Out format_to(Out out, format_string<Args...> fmt, Args&&... args) { throw 0; }
-template<class Out, class... Args>
-Out format_to(Out out, wformat_string<Args...> fmt, Args&&... args) { throw 0; }
+// Variadic shape blocked by CB-141. Fixed-arity overloads 0..8
+// that write each char of `format(fmt, args...)` to `out` and
+// return the advanced iterator.
+template<class Out>
+Out format_to(Out out, const char* fmt) {
+    string s = format(fmt);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
+template<class Out, class A1>
+Out format_to(Out out, const char* fmt, A1 a1) {
+    string s = format(fmt, a1);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
+template<class Out, class A1, class A2>
+Out format_to(Out out, const char* fmt, A1 a1, A2 a2) {
+    string s = format(fmt, a1, a2);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
+template<class Out, class A1, class A2, class A3>
+Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3) {
+    string s = format(fmt, a1, a2, a3);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
+template<class Out, class A1, class A2, class A3, class A4>
+Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
+    string s = format(fmt, a1, a2, a3, a4);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
+template<class Out, class A1, class A2, class A3, class A4, class A5>
+Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
+    string s = format(fmt, a1, a2, a3, a4, a5);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
+template<class Out, class A1, class A2, class A3, class A4, class A5, class A6>
+Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
+    string s = format(fmt, a1, a2, a3, a4, a5, a6);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
+template<class Out, class A1, class A2, class A3, class A4, class A5, class A6, class A7>
+Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
+    string s = format(fmt, a1, a2, a3, a4, a5, a6, a7);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
+template<class Out, class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
+Out format_to(Out out, const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
+    string s = format(fmt, a1, a2, a3, a4, a5, a6, a7, a8);
+    for (size_t i = 0; i < s.size(); ++i) { *out = s[i]; ++out; }
+    return out;
+}
 
 // https://en.cppreference.com/w/cpp/utility/format/format_to_n_result
 template<class Out>
 struct format_to_n_result { Out out; ptrdiff_t size; };
 
+// `format_to_n` — blocked: the picker can't lower a call to a
+// function template that returns `format_to_n_result<Out>` with
+// Out deduced. Stays `throw 0` — call sites can use
+// `format(...).substr(0, n)` as a workaround.
 template<class Out, class... Args>
 format_to_n_result<Out> format_to_n(Out out, ptrdiff_t n, format_string<Args...> fmt, Args&&... args) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/format/formatted_size
-template<class... Args>
-size_t formatted_size(format_string<Args...> fmt, Args&&... args) { throw 0; }
-template<class... Args>
-size_t formatted_size(wformat_string<Args...> fmt, Args&&... args) { throw 0; }
+// Variadic shape blocked by CB-141 (same as `format` itself). Use
+// fixed-arity overloads 0..8 that wrap `format(...).size()`.
+inline size_t formatted_size(const char* fmt) {
+    return format(fmt).size();
+}
+template<class A1>
+size_t formatted_size(const char* fmt, A1 a1) {
+    return format(fmt, a1).size();
+}
+template<class A1, class A2>
+size_t formatted_size(const char* fmt, A1 a1, A2 a2) {
+    return format(fmt, a1, a2).size();
+}
+template<class A1, class A2, class A3>
+size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3) {
+    return format(fmt, a1, a2, a3).size();
+}
+template<class A1, class A2, class A3, class A4>
+size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
+    return format(fmt, a1, a2, a3, a4).size();
+}
+template<class A1, class A2, class A3, class A4, class A5>
+size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
+    return format(fmt, a1, a2, a3, a4, a5).size();
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6>
+size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
+    return format(fmt, a1, a2, a3, a4, a5, a6).size();
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
+size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
+    return format(fmt, a1, a2, a3, a4, a5, a6, a7).size();
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
+size_t formatted_size(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
+    return format(fmt, a1, a2, a3, a4, a5, a6, a7, a8).size();
+}
 
 string vformat(string_view fmt, format_args args) { throw 0; }
 string vformat(const locale& loc, string_view fmt, format_args args) { throw 0; }

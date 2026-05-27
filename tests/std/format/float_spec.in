@@ -1,0 +1,38 @@
+// `std::format` — float specs: precision, fixed/scientific/general,
+// sign, zero-pad. Result strings depend on round-half-up.
+
+#include <format>
+#include <string>
+
+int main() {
+    // Default fixed precision (6)
+    if (std::format("{}", 3.14) != "3.140000") return 1;
+
+    // Explicit fixed precision
+    if (std::format("{:.2f}", 3.14159) != "3.14") return 2;
+    if (std::format("{:.0f}", 3.7) != "4") return 3;
+    if (std::format("{:.5f}", 0.1) != "0.10000") return 4;
+
+    // Width + precision
+    if (std::format("{:10.3f}", 1.5) != "     1.500") return 5;
+
+    // Sign control
+    if (std::format("{:+.2f}", 2.5) != "+2.50") return 6;
+    if (std::format("{: .2f}", 2.5) != " 2.50") return 7;
+    if (std::format("{:+.2f}", -2.5) != "-2.50") return 8;
+
+    // Zero-pad
+    if (std::format("{:08.2f}", 3.5) != "00003.50") return 9;
+    if (std::format("{:+08.2f}", 3.5) != "+0003.50") return 10;
+
+    // Scientific notation
+    if (std::format("{:e}", 1234.5) != "1.234500e+03") return 11;
+    if (std::format("{:.3e}", 0.000123) != "1.230e-04") return 12;
+    if (std::format("{:E}", 1.0) != "1.000000E+00") return 13;
+    if (std::format("{:.0e}", 5.0) != "5e+00") return 14;
+
+    // Negative float scientific
+    if (std::format("{:.2e}", -12.34) != "-1.23e+01") return 15;
+
+    return 0;
+}

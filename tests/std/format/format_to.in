@@ -1,0 +1,40 @@
+// `std::format_to` — fixed-arity 0..8 wrappers around `format` that
+// stream chars through an output iterator. Newly implemented;
+// previously `throw 0`.
+
+#include <format>
+#include <string>
+#include <iterator>
+#include <vector>
+
+int main() {
+    // back_insert_iterator<string>
+    std::string out;
+    auto end = std::format_to(std::back_inserter(out), "{}-{}-{}", 1, 2, 3);
+    if (out != "1-2-3") return 1;
+
+    // Append (back_inserter into already-filled string)
+    std::string s("prefix:");
+    std::format_to(std::back_inserter(s), "v={}", 42);
+    if (s != "prefix:v=42") return 2;
+
+    // Raw char* buffer
+    char buf[32];
+    char* p = std::format_to(buf, "x={:#04x}", 255);
+    *p = 0;
+    std::string r(buf);
+    if (r != "x=0xff") return 3;
+
+    // Zero args
+    std::string z;
+    std::format_to(std::back_inserter(z), "hello");
+    if (z != "hello") return 4;
+
+    // vector<char>
+    std::vector<char> v;
+    std::format_to(std::back_inserter(v), "{:>5}", 7);
+    if (v.size() != 5) return 5;
+    if (v[0] != ' ' || v[4] != '7') return 6;
+
+    return 0;
+}

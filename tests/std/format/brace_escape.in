@@ -1,0 +1,21 @@
+// `std::format` — brace escape: `{{` → `{`, `}}` → `}`. Newly
+// implemented; previously bare-substitute didn't handle escapes.
+
+#include <format>
+#include <string>
+
+int main() {
+    // No args, brace escape
+    if (std::format("{{}}") != "{}") return 1;
+    if (std::format("{{") != "{") return 2;
+    if (std::format("}}") != "}") return 3;
+    if (std::format("a{{b}}c") != "a{b}c") return 4;
+    if (std::format("{{{{") != "{{") return 5;
+
+    // With args
+    if (std::format("{{{}}}", 42) != "{42}") return 6;
+    if (std::format("a{{b{}c}}d", 1) != "a{b1c}d") return 7;
+    if (std::format("{{}} {} {{}}", 9) != "{} 9 {}") return 8;
+
+    return 0;
+}

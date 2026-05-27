@@ -1,0 +1,27 @@
+// `std::format` — positional / explicit-index placeholders.
+// Reorder args via `{0}`, `{1}`, etc.
+
+#include <format>
+#include <string>
+
+int main() {
+    // Reorder
+    if (std::format("{1}-{0}", 5, 10) != "10-5") return 1;
+    if (std::format("{2}-{0}-{1}", 'a', 'b', 'c') != "c-a-b") return 2;
+
+    // Repeat
+    if (std::format("{0}={0}", 7) != "7=7") return 3;
+    if (std::format("{0} {0} {0}", "ha") != "ha ha ha") return 4;
+
+    // Auto-index (no positional)
+    if (std::format("{}+{}={}", 1, 2, 3) != "1+2=3") return 5;
+
+    // Positional with spec
+    if (std::format("{0:>5}", 42) != "   42") return 6;
+    if (std::format("{1:x}-{0:b}", 10, 255) != "ff-1010") return 7;
+
+    // Skip an arg (positional allows it)
+    if (std::format("{2}", 'a', 'b', 'c') != "c") return 8;
+
+    return 0;
+}

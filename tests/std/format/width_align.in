@@ -1,0 +1,37 @@
+// `std::format` — width / fill / alignment. Newly implemented.
+// Spec: `[[fill]align]width`. Default-align: `>` for numbers,
+// `<` for strings.
+
+#include <format>
+#include <string>
+
+int main() {
+    // Number default right-align
+    if (std::format("{:5}", 42) != "   42") return 1;
+    // Explicit left
+    if (std::format("{:<5}", 42) != "42   ") return 2;
+    // Center
+    if (std::format("{:^5}", 42) != " 42  ") return 3;
+
+    // Fill char with center
+    if (std::format("{:*^7}", 42) != "**42***") return 4;
+    // Fill with left
+    if (std::format("{:.<6}", 42) != "42....") return 5;
+    // Fill with right
+    if (std::format("{:->6}", 42) != "----42") return 6;
+
+    // String default left-align
+    if (std::format("{:8}", "hi") != "hi      ") return 7;
+    // String explicit right
+    if (std::format("{:>8}", "hi") != "      hi") return 8;
+    // String center with fill
+    if (std::format("{:=^8}", "hi") != "===hi===") return 9;
+
+    // No width = no pad
+    if (std::format("{}", 42) != "42") return 10;
+
+    // Width smaller than value = no pad
+    if (std::format("{:2}", 12345) != "12345") return 11;
+
+    return 0;
+}

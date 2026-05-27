@@ -1,0 +1,58 @@
+// `std::format` — integer type specifiers: d/x/X/o/b/B/c plus
+// sign and `#` alt prefix and `0` zero-pad.
+
+#include <format>
+#include <string>
+
+int main() {
+    // Hex (lower / upper)
+    if (std::format("{:x}", 255) != "ff") return 1;
+    if (std::format("{:X}", 255) != "FF") return 2;
+    if (std::format("{:#x}", 255) != "0xff") return 3;
+    if (std::format("{:#X}", 255) != "0XFF") return 4;
+
+    // Octal
+    if (std::format("{:o}", 8) != "10") return 5;
+    if (std::format("{:#o}", 8) != "010") return 6;
+
+    // Binary
+    if (std::format("{:b}", 10) != "1010") return 7;
+    if (std::format("{:#b}", 10) != "0b1010") return 8;
+    if (std::format("{:B}", 5) != "101") return 9;
+    if (std::format("{:#B}", 5) != "0B101") return 10;
+
+    // Decimal explicit
+    if (std::format("{:d}", 42) != "42") return 11;
+
+    // Zero-pad width
+    if (std::format("{:08x}", 0xab) != "000000ab") return 12;
+    if (std::format("{:05}", 42) != "00042") return 13;
+    if (std::format("{:08}", -42) != "-0000042") return 14;
+
+    // Sign
+    if (std::format("{:+}", 5) != "+5") return 15;
+    if (std::format("{:+}", -5) != "-5") return 16;
+    if (std::format("{: }", 5) != " 5") return 17;
+    if (std::format("{: }", -5) != "-5") return 18;
+
+    // Sign with width
+    if (std::format("{:+05}", 7) != "+0007") return 19;
+
+    // Character output
+    if (std::format("{:c}", 65) != "A") return 20;
+
+    // bool as int
+    if (std::format("{:d}", true) != "1") return 21;
+    if (std::format("{:d}", false) != "0") return 22;
+
+    // unsigned types
+    unsigned u = 100;
+    if (std::format("{:x}", u) != "64") return 23;
+    if (std::format("{:#x}", u) != "0x64") return 24;
+
+    // Hex of 0
+    if (std::format("{:x}", 0) != "0") return 25;
+    if (std::format("{:#x}", 0) != "0x0") return 26;
+
+    return 0;
+}

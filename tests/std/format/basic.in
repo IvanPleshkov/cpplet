@@ -1,6 +1,7 @@
-// `std::format` minimal: handles `{}` placeholders, fixed-arity
-// up to 4 args. No format spec (no `:.3f`, no width) — cpplet
-// departure from spec.
+// `std::format` smoke test: `{}` placeholders, fixed-arity up to
+// 8 args. Full V1 spec parser (width/align/precision/type/positional
+// /brace-escape) lives in the sibling tests: brace_escape, width_align,
+// int_spec, float_spec, positional, string_spec.
 
 #include <format>
 #include <string>

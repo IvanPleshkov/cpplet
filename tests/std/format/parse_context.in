@@ -1,0 +1,34 @@
+// `basic_format_parse_context<char>` — newly implemented: stores
+// the format-string view, tracks next auto-arg id, exposes
+// begin/end/advance_to/next_arg_id. Previously all stubs.
+
+#include <format>
+#include <string_view>
+
+int main() {
+    std::string_view fmt("{}-{}-{}");
+    std::basic_format_parse_context<char> ctx(fmt);
+
+    if (ctx.begin() != fmt.data()) return 1;
+    if (ctx.end() != fmt.data() + fmt.size()) return 2;
+    if (ctx.end() - ctx.begin() != 8) return 3;
+
+    // next_arg_id increments
+    if (ctx.next_arg_id() != 0) return 4;
+    if (ctx.next_arg_id() != 1) return 5;
+    if (ctx.next_arg_id() != 2) return 6;
+
+    // advance_to
+    ctx.advance_to(ctx.begin() + 3);
+    if (ctx.end() - ctx.begin() != 5) return 7;
+
+    // Empty fmt
+    std::string_view empty;
+    std::basic_format_parse_context<char> ctx2(empty);
+    if (ctx2.begin() != ctx2.end()) return 8;
+
+    // check_arg_id (no observable effect, just shouldn't throw)
+    ctx2.check_arg_id(0);
+
+    return 0;
+}

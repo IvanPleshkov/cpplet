@@ -1,0 +1,38 @@
+// `std::format` — string specs: width, fill, align, and precision
+// (truncate). Default-align is `<`.
+
+#include <format>
+#include <string>
+#include <string_view>
+
+int main() {
+    // c-string default left-pad
+    if (std::format("{:8}", "hi") != "hi      ") return 1;
+    if (std::format("{:<8}", "hi") != "hi      ") return 2;
+    if (std::format("{:>8}", "hi") != "      hi") return 3;
+    if (std::format("{:^8}", "hi") != "   hi   ") return 4;
+    if (std::format("{:*^8}", "hi") != "***hi***") return 5;
+
+    // std::string arg
+    std::string s("world");
+    if (std::format("{:7}", s) != "world  ") return 6;
+    if (std::format("{:>7}", s) != "  world") return 7;
+
+    // string_view: cpplet picker collapses sv → const char* overload —
+    // skip until disambiguation lands.
+
+    // Precision truncates
+    if (std::format("{:.5}", "Hello World") != "Hello") return 9;
+    if (std::format("{:.3}", s) != "wor") return 10;
+
+    // Width + precision (truncate then pad)
+    if (std::format("{:10.3}", "abcdefg") != "abc       ") return 11;
+    if (std::format("{:>10.3}", "abcdefg") != "       abc") return 12;
+
+    // Char as char
+    if (std::format("{}", 'X') != "X") return 13;
+    if (std::format("{:5}", 'X') != "X    ") return 14;
+    if (std::format("{:>5}", 'X') != "    X") return 15;
+
+    return 0;
+}
