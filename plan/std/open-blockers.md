@@ -35,7 +35,7 @@ New IDs start at **CB-141**.
 | ~~[CB-153]~~ | ~~Empty-pack fold expression doesn't lower.~~ **Resolved 2026-05-27** in [`substitute.cpp`](../../src/semantics/substitute.cpp). FoldExpr substitution now emits the spec's identity values when the pack is empty: `&&` → `true`, `\|\|` → `false`, `,` → `0`. `conjunction<>` / `disjunction<>` now use the canonical single-body fold; no empty-spec workaround needed. | — |
 | ~~[CB-154]~~ | ~~Unary `!` in template-arg fold doesn't lower.~~ **Resolved 2026-05-27** in [`builtin_functional_cast.cpp`](../../src/parser/rules/builtin_functional_cast.cpp). Root cause: in TemplateArgList context the rule only accepted comma as an expression-introducer, so `bc<!bool(B::value)>` let `func-type-template-arg` grab `bool(B::value)` as `FunctionType(bool, ParamList(ParamDecl(QualifiedName)))`. Functional-cast now also accepts unary-prefix punctuators (`!`/`~`/`-`/`+`) — fires first and yields `CallExpr(bool, B::value)`. `negation` restored to the canonical `bool_constant<!bool(B::value)>`. | — |
 | [CB-155](#cb-155--per-t-constant-in-template-ctor-bakes-to-first-instantiation) | Inside a `template<class T> any(T v)` ctor, expressions like `sizeof(T)` / `sizeof(v)` / `size_v<T>` get cached to the *first* instantiation's T. Result: `any b(42); any c(3.14); c.type_size()` returns `4` (size of int from `b`'s instantiation), not `8`. Free fn templates with `sizeof(T)` work correctly. Blocks any per-T discriminator stored from a template ctor — defeats the "sizeof-as-discriminator" workaround for CB-145 in `std::any` | high |
-| [CB-156](#cb-156--member-template-not-found-when-called-from-free-fn-template) | `template<class T> T any_cast(any& a) { return *(a.__cast_ptr<T>()); }` — the call `a.__cast_ptr<T>()` from inside a free fn template trips "method not found" even though `__cast_ptr` is a member template on `any`. Calling the same member template directly from non-template code works. Blocks the canonical `std::any_cast<T>(any&)` / `std::variant`-style free-fn templates that delegate to member templates | high |
+| ~~[CB-156]~~ | ~~Member template not found when called from free fn template.~~ **Resolved 2026-05-27** in [`lower_call.cpp`](../../src/ir/lower_call.cpp). Root cause: `MemberAccess(obj, TemplateId(NameRef, <args>))` had the TemplateId peeled to its bare NameRef before `find_method` lookup, so the search was for `cast_ptr` while the instantiated method is registered under the mangled name `cast_ptr<int>` (or `holder::cast_ptr<int>` for member-of-class-template). Fix: preserve the TemplateId pointer; on bare-name miss, rebuild `<name><args>` via `canonical::spell` and retry — first by bare mangled form, then by class-prefixed form. The canonical `template<class T> T any_cast(any& a){ return *(a.cast_ptr<T>()); }` shape now dispatches. | — |
 | [CB-157](#cb-157--const-ref-param-binding-to-copy-ctor-field-doesnt-propagate-value) | Ctor `struct H { T y_; H(const T& y) : y_(y) {} };` — when later code calls `T::operator int()` on `h.y_`, picker trips "FieldAccess parent is not a struct value". By-value param `H(T y) : y_(y) {}` works. Affects chrono calendar ctors that take their fields by const-ref + free-fn `operator+(year, years)` and similar. Workaround applied across `<chrono>`: pass calendar types by value | medium |
 | [CB-158](#cb-158--paren-init-vs-curly-init-asymmetry-for-classes-with-multiple-ctors) | `year_month_day ymd(y, m, d)` (paren-init) trips "unsupported expression kind" while `year_month_day ymd{y, m, d}` (curly-init) works for the same class with a `(year, month, day)` ctor. Surfaces when the class has 3+ ctors. All chrono calendar tests must use curly-init | medium |
 | [CB-159](#cb-159--conversion-operator-operator-t-not-dispatched-implicitly) | `class year_month_day { operator sys_days() const; };` — implicit conversion `sys_days sd = ymd;` doesn't dispatch through `operator sys_days()`. Instead returns the year field's int value (picker appears to collapse to the first int-convertible field). Explicit `ymd.operator std::chrono::sys_days()` also trips. Blocks all `operator sys_days()` conversions on calendar types; users must compute manually via `__days_from_civil` | high |
@@ -46,6 +46,7 @@ New IDs start at **CB-141**.
 | [CB-164](#cb-164--vectortemplatestructconst-t-destructor-fails) | `std::vector<W<const T>>::push_back(...)` trips "call target unresolved" at `std/vector:136:13` (the `allocator_traits<Allocator>::destroy(_alloc, _data + i)` call in `~vector`). The picker can't resolve `~W<const T>()` even though `~W<T>()` (without const) works. Affects any `vector<TemplatedStruct<const-qualified type>>`. Blocks `match_results::__matches` (`vector<sub_match<const char*>>`); cmatch / smatch fall back to fixed-size sub_match array | high |
 | [CB-165](#cb-165--non-template-ctor-or-method-preferred-over-template-with-better-match) | When a class has both a non-template `(size_type, const T&)` overload and a `template<class It> (It, It)` overload, calling with `(ptr, ptr)` selects the non-template form and trips a pointer-vs-int comparison in its body. Same issue with `insert(const_iterator, InputIt, InputIt)` vs `insert(const_iterator, size_type, const T&)`. Blocks `vector(InputIt, InputIt)` ctor and `vector::insert(it, first, last)` for typical `(ptr, ptr)` invocations. Workaround for `assign(InputIt, InputIt)` works because there's no conflicting `assign(size_type, const T&)` overload that takes a pointer-typed `size_type` | medium |
 | [CB-166](#cb-166--dependent-default-template-parameter--multi-arg-paren-ctor-fail) | A class template with a dependent default template parameter (`template<class B, class C = typename iterator_traits<B>::value_type>`) trips "unsupported expression kind" when constructed via paren-init with two-or-more args (`X<int*> x(p, p);`). One-arg paren-init works fine. Curly-init trips a separate "multi-element brace-init not yet supported". Blocks `std::regex_iterator(BidirIt, BidirIt, regex)` and `cregex_iterator` construction; the standard signature uses a chained `Traits = regex_traits<CharT>` default that the picker can't materialise once the ctor takes more than one arg | high |
+| [CB-167](#cb-167--inherited-operator-on-base-class-bypassed-for-derived-instance) | A user-defined `operator==(const Base&)` on a base class is bypassed when invoked on a derived instance — the picker substitutes a defaulted (always-equal) op. Same shape with friend-template `operator==(queue<T,C>&, queue<T,C>&)` on a class with a defaulted template param (`std::queue<T, Container = deque<T>>`): `queue<int> q1, q2; q1 == q2` always returns `true`. Workarounds: drop friend + make member public, and force callers to spell the full `queue<int, deque<int>>` shape. `std::type_info::operator==` stays `throw 0` because real type_info objects are always derived | medium |
 
 ---
 
@@ -1124,3 +1125,57 @@ out separately rather than as `using cregex_iterator =
 regex_iterator<const char*>`) would work but breaks the
 `regex_iterator<BidirIt>` aliasing. Implementation bodies kept
 in place so the class activates the moment CB-166 lifts.
+
+---
+
+## CB-167 — Inherited `operator==` on base class bypassed for derived instance
+
+**Severity: MEDIUM.** A user-defined `operator==(const Base&) const`
+member on a base class isn't dispatched when invoked on a derived
+instance — the picker substitutes some default (often "always
+equal") result instead. The body of the user-defined `operator==`
+is never executed:
+
+```cpp
+struct Base {
+    virtual ~Base() = default;
+    bool operator==(const Base& rhs) const { return false; }  // ❌ never called
+};
+struct D : Base { D() {} };
+D ga, gb;
+int main() { return (ga == gb) ? 1 : 0; }   // ❌ returns 1, not 0
+```
+
+Method-call form with a different name (`ga.same(gb)`) dispatches
+correctly. Direct non-derived use (`Base ga, gb; ga == gb`) also
+works. The bypass appears only for inherited `operator==`.
+
+A related shape: friend-template `operator==(queue<T, Container>&,
+queue<T, Container>&)` on a class with a defaulted template arg
+(`std::queue<T, Container = deque<T>>`) — `queue<int> q1, q2; q1 ==
+q2` returns `true` regardless of contents. Removing the friend
+declaration and spelling out the full
+`queue<T, deque<T>>` form lets the free-fn template dispatch.
+
+### Std-side surface
+
+- **`std::type_info::operator==`** — `type_info` is a base class
+  and every real instance is derived (produced by `typeid()`),
+  so the user-side dispatch path is the unreachable one. Body
+  stays `throw 0` rather than silently returning the wrong answer.
+- **`std::queue::operator==` / `std::queue::operator<=>`** — work
+  if both template args are spelled explicitly (`queue<T,
+  deque<T>>`); blocked for the default shorthand. Friend
+  declarations removed; member made public.
+- **`std::priority_queue` comparison ops** — same shape (none
+  defined currently, but would be).
+- Any container adapter or wrapper that relies on inherited /
+  friend `operator==`.
+
+### Workaround
+
+For `queue`-style adapters: drop friend, make `c` public, document
+that comparison ops need the explicit `queue<T, Container>` form.
+For inherited `operator==` on a base — no clean workaround; if
+the dispatch matters, give it a named method (`equal_to(rhs)`)
+and forward `operator==` from each derived class to it.

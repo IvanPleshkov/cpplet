@@ -1558,6 +1558,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // class-template-instance name (`~pair<int, int>`), not
         // the primary's bare name.
         const Node* method_ast_ptr = callee.children[1].get();
+        // Preserve the original TemplateId so the find_method
+        // fallback can rebuild the mangled instance name
+        // (`cast_ptr<int>`) when bare-name lookup misses an
+        // instantiated member-template. CB-156.
+        const Node* method_template_id =
+            (!is_dtor_call && method_ast_ptr
+             && method_ast_ptr->kind == NodeKind::TemplateId)
+                ? method_ast_ptr : nullptr;
         if (!is_dtor_call
             && method_ast_ptr
             && method_ast_ptr->kind == NodeKind::TemplateId
@@ -1942,6 +1950,56 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         if (ambiguous) {
             emit_ambiguous_member(n, *cls, method_ast.text);
             return placeholder(n, "ambiguous member call");
+        }
+        // CB-156 — member-template call site (`h.cast_ptr<T>()`).
+        // When the bare-name lookup misses an instantiated member
+        // template (its `m->name` carries the mangled args, e.g.
+        // `cast_ptr<int>`), rebuild the mangled name from the
+        // TemplateId AST and retry. The resolver pins this on
+        // direct calls but doesn't reliably pin from inside a
+        // free fn template's body, so we do the lookup here.
+        if (!method && method_template_id
+            && method_template_id->children.size() >= 2
+            && method_template_id->children[1]
+            && method_template_id->children[1]->kind
+                   == NodeKind::TemplateArgList) {
+            std::string mangled;
+            mangled.append(method_ast.text.data(), method_ast.text.size());
+            mangled.push_back('<');
+            const Node& args = *method_template_id->children[1];
+            bool ok = true;
+            for (std::size_t k = 0; k < args.children.size(); ++k) {
+                if (k) mangled.append(", ");
+                if (!args.children[k]
+                    || !canonical::spell(*args.children[k], mangled)) {
+                    ok = false; break;
+                }
+            }
+            if (ok) {
+                mangled.push_back('>');
+                // Try bare form first (`cast_ptr<int>`) — covers
+                // ordinary class member templates whose instances
+                // get registered without the class prefix.
+                bool m_ambig = false;
+                Function* m2 = find_method(cls, mangled, m_ambig,
+                                            recv_is_const, -1);
+                if (!m2 && !cls->name.empty()) {
+                    // Member-template-of-class-template path
+                    // registers with the prefixed form
+                    // (`V<int>::eb<int, int>` /
+                    // `holder::cast_ptr<int>`). Build that and
+                    // retry.
+                    std::string prefixed;
+                    prefixed.reserve(cls->name.size() + 2
+                                       + mangled.size());
+                    prefixed.append(cls->name.data(), cls->name.size());
+                    prefixed.append("::");
+                    prefixed.append(mangled);
+                    m2 = find_method(cls, prefixed, m_ambig,
+                                      recv_is_const, -1);
+                }
+                if (m2 && !m_ambig) method = m2;
+            }
         }
         if (!method) {
             // No method with this name on `cls` — try a field of
