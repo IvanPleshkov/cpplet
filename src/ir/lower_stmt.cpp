@@ -131,8 +131,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // the violation handler.
             auto check = make_node(IrKind::ContractCheck, n);
             check->int_value = 2;
-            check->text = "contract_assert";  // diagnostic comment
             if (!n.children.empty() && n.children[0]) {
+                check->text = st_.intern(render_contract_predicate(*n.children[0]));
                 check->children.push_back(
                     to_rvalue(lower_expr(*n.children[0])));
             }
@@ -690,7 +690,7 @@ IrNodePtr Lowerer::wrap_return_with_post_checks(IrNodePtr ret_node,
         }
         auto check = make_node(IrKind::ContractCheck, *cl);
         check->int_value = 1;  // post
-        check->text = "post";
+        check->text = st_.intern(render_contract_predicate(cond));
         check->children.push_back(to_rvalue(lower_expr(cond)));
         wrapper->children.push_back(std::move(check));
     }
@@ -1776,6 +1776,130 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         ++bind_idx;
     }
     return wrap_block;
+}
+
+// C2 / P2900 P12 — best-effort source-text reconstruction for a
+// contract predicate AST. Used as the `comment` field of the
+// `contract_violation` object; renders the common Expr shapes
+// (literal / NameRef / member access / binary / unary / call /
+// paren) and falls back to a placeholder for anything else.
+std::string Lowerer::render_contract_predicate(const Node& n) {
+    auto bin = [&](std::string_view op) {
+        std::string out;
+        if (n.children.size() >= 2 && n.children[0] && n.children[1]) {
+            out = render_contract_predicate(*n.children[0]);
+            out += ' ';
+            out.append(op.data(), op.size());
+            out += ' ';
+            out += render_contract_predicate(*n.children[1]);
+        }
+        return out;
+    };
+    switch (n.kind) {
+        case NodeKind::IntegerLit:
+            return std::to_string(n.int_value);
+        case NodeKind::BoolLit:
+            return (n.keyword_id == KeywordId::True) ? "true" : "false";
+        case NodeKind::CharLit:
+        case NodeKind::FloatLit:
+        case NodeKind::StringLit:
+        case NodeKind::NullPtrLit:
+        case NodeKind::NameRef:
+            return std::string(n.text);
+        case NodeKind::QualifiedName: {
+            std::string out;
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                if (!n.children[i]) continue;
+                if (i) out += "::";
+                out += render_contract_predicate(*n.children[i]);
+            }
+            return out;
+        }
+        case NodeKind::ParenExpr:
+            if (!n.children.empty() && n.children[0]) {
+                return "(" + render_contract_predicate(*n.children[0]) + ")";
+            }
+            return "()";
+        case NodeKind::UnaryOp: {
+            std::string op;
+            switch (n.punct_id) {
+                case PunctuatorId::Minus:       op = "-"; break;
+                case PunctuatorId::Plus:        op = "+"; break;
+                case PunctuatorId::LogicalNot:  op = "!"; break;
+                case PunctuatorId::Tilde:       op = "~"; break;
+                case PunctuatorId::Amp:         op = "&"; break;
+                case PunctuatorId::Star:        op = "*"; break;
+                case PunctuatorId::PlusPlus:    op = "++"; break;
+                case PunctuatorId::MinusMinus:  op = "--"; break;
+                default: op = "?"; break;
+            }
+            if (!n.children.empty() && n.children[0]) {
+                return op + render_contract_predicate(*n.children[0]);
+            }
+            return op;
+        }
+        case NodeKind::BinaryOp:
+            switch (n.punct_id) {
+                case PunctuatorId::Plus:        return bin("+");
+                case PunctuatorId::Minus:       return bin("-");
+                case PunctuatorId::Star:        return bin("*");
+                case PunctuatorId::Slash:       return bin("/");
+                case PunctuatorId::Percent:     return bin("%");
+                case PunctuatorId::Equal:        return bin("==");
+                case PunctuatorId::NotEqual:     return bin("!=");
+                case PunctuatorId::Less:         return bin("<");
+                case PunctuatorId::LessEqual:    return bin("<=");
+                case PunctuatorId::Greater:      return bin(">");
+                case PunctuatorId::GreaterEqual: return bin(">=");
+                case PunctuatorId::LogicalAnd:   return bin("&&");
+                case PunctuatorId::LogicalOr:    return bin("||");
+                case PunctuatorId::Amp:          return bin("&");
+                case PunctuatorId::Pipe:         return bin("|");
+                case PunctuatorId::Caret:        return bin("^");
+                case PunctuatorId::LeftShift:    return bin("<<");
+                case PunctuatorId::RightShift:   return bin(">>");
+                default:                        return bin("?");
+            }
+        case NodeKind::MemberAccess: {
+            if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
+                return "<member>";
+            }
+            std::string out = render_contract_predicate(*n.children[0]);
+            out += (n.punct_id == PunctuatorId::Arrow) ? "->" : ".";
+            out += render_contract_predicate(*n.children[1]);
+            return out;
+        }
+        case NodeKind::CallExpr: {
+            std::string out;
+            if (!n.children.empty() && n.children[0]) {
+                out = render_contract_predicate(*n.children[0]);
+            }
+            out += "(";
+            if (n.children.size() >= 2 && n.children[1]) {
+                const Node& al = *n.children[1];
+                bool first = true;
+                for (const auto& c : al.children) {
+                    if (!c) continue;
+                    if (!first) out += ", ";
+                    out += render_contract_predicate(*c);
+                    first = false;
+                }
+            }
+            out += ")";
+            return out;
+        }
+        case NodeKind::SubscriptExpr: {
+            if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
+                return "<subscript>";
+            }
+            return render_contract_predicate(*n.children[0])
+                + "["
+                + render_contract_predicate(*n.children[1])
+                + "]";
+        }
+        default:
+            return "<predicate>";
+    }
 }
 
 }  // namespace detail

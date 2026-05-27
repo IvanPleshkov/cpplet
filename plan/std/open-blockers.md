@@ -41,6 +41,9 @@ New IDs start at **CB-141**.
 | [CB-159](#cb-159--conversion-operator-operator-t-not-dispatched-implicitly) | `class year_month_day { operator sys_days() const; };` — implicit conversion `sys_days sd = ymd;` doesn't dispatch through `operator sys_days()`. Instead returns the year field's int value (picker appears to collapse to the first int-convertible field). Explicit `ymd.operator std::chrono::sys_days()` also trips. Blocks all `operator sys_days()` conversions on calendar types; users must compute manually via `__days_from_civil` | high |
 | [CB-160](#cb-160--auto-deduces-wrong-type-for-class-method-return-value) | `auto yy = ymd.year();` deduces a type that is NOT `chrono::year` (`is_same_v` static_assert: deduced isn't int / unsigned / chrono::year). Subsequent `(int)yy` returns 0 instead of the value. Explicit `chrono::year yy = ymd.year();` works. Affects `auto` usage with value-typed class getters | medium |
 | [CB-161](#cb-161--static-template-member-fn-not-dispatched-via-class-name) | `utc_clock::to_sys<seconds>(u)` (static template member fn via class name) trips "call target unresolved". `obj.method<T>()` on an instance works. Blocks `clock_cast`, `utc_clock::to_sys`, `tai_clock::to_utc`, and clock-conversion paths in `<chrono>`. Implementations are in place — just unreachable | medium |
+| [CB-162](#cb-162--4-way-ref-qualified-template-member-overload-set-not-dispatched) | A class with 4 ref-qualified `&` / `const&` / `&&` / `const&&` template member fn overloads (the standard `optional::and_then` / `expected::transform` shape) trips "method not found" on call. A single non-qualified overload dispatches fine. Std monadic ops have to ship a single non-qualified overload as a documented spec departure (loses lvalue/rvalue selection) | medium |
+| [CB-163](#cb-163--template-fn-default-arg--inline-enum-arg-dispatch-fail) | Two related picker failures on free function templates: (a) **default arguments** on a template fn parameter aren't applied — `template<class T> bool f(T, int = 0); f(x)` trips "call target unresolved". (b) **inline enum literals** as argument to a template fn with enum-typed parameter — `template<class T> bool f(const T&, E); f(x, E::X)` trips "call target unresolved" even though same shape with non-template fn dispatches fine. Forces `<regex>` `regex_match` / `regex_search` to drop the `match_flag_type = match_default` default arg and ship a 2-arg overload; the canonical `regex_match(s, re, regex_constants::match_default)` 3-arg inline-enum call remains blocked | high |
+| [CB-164](#cb-164--vectortemplatestructconst-t-destructor-fails) | `std::vector<W<const T>>::push_back(...)` trips "call target unresolved" at `std/vector:136:13` (the `allocator_traits<Allocator>::destroy(_alloc, _data + i)` call in `~vector`). The picker can't resolve `~W<const T>()` even though `~W<T>()` (without const) works. Affects any `vector<TemplatedStruct<const-qualified type>>`. Blocks `match_results::__matches` (`vector<sub_match<const char*>>`); cmatch / smatch fall back to fixed-size sub_match array | high |
 
 ---
 
@@ -850,3 +853,160 @@ the `ClassName::static_template_method<T>(args)` form.
 None standard-conformant — users can't avoid `ClockName::method(...)`.
 Implementations stay in the header for the day the picker fixes
 this dispatch.
+
+---
+
+## CB-162 — 4-way ref-qualified template member overload set not dispatched
+
+**Severity: MEDIUM.** A class with the standard `optional`/`expected`
+monadic-op overload shape (4 ref-qualified template members) trips
+"method not found":
+
+```cpp
+struct S {
+    template<class F> auto foo(F&&) & { return 1; }
+    template<class F> auto foo(F&&) const& { return 2; }
+    template<class F> auto foo(F&&) && { return 3; }
+    template<class F> auto foo(F&&) const&& { return 4; }
+};
+int main() {
+    S s;
+    s.foo([](){});   // ❌ "method not found"
+}
+```
+
+A single overload (with any single ref-qualifier or none) dispatches
+correctly. The picker can't navigate the 4-way set.
+
+### Std-side surface
+
+- **`std::optional::and_then` / `or_else` / `transform`** — 4-way
+  overloads in the spec.
+- **`std::expected::and_then` / `or_else` / `transform` / `transform_error`** —
+  same shape, both for `expected<T, E>` and `expected<void, E>`.
+
+### Workaround
+
+Ship a single non-qualified overload. Loses lvalue/rvalue dispatch
+(the rvalue overload moves from `*this`; we always do
+copy-from-lvalue). Combined with CB-152 we additionally have to
+constrain F's return type to match T/E (no `decltype(f(value))`
+deduction in template member body).
+
+`<expected>` does this and provides same-type monadic ops as
+documented departure. `<optional>` still stubbed pending the same
+treatment.
+
+---
+
+## CB-163 — Template fn default arg & inline enum arg dispatch fail
+
+**Severity: HIGH.** Two related picker failures on free function
+templates that together block the canonical `<regex>` algorithm
+signatures:
+
+### Facet (a) — default argument on template fn parameter
+
+```cpp
+template<class T>
+bool f(T, int = 0) { return true; }
+
+int main() { int x = 5; return f(x) ? 0 : 1; }
+// ❌ "call target unresolved"
+```
+
+The picker doesn't apply the default and falls back to a 0-arg /
+1-arg overload that doesn't exist. Same shape with non-template fn
+dispatches fine. Adding a parallel 0-default overload (`bool f(T)
+{ return f(x, 0); }`) is a workaround when allowed.
+
+### Facet (b) — inline enum literal as template fn arg
+
+```cpp
+namespace ns { enum E : unsigned { X = 0 }; }
+
+template<class T>
+bool g(const T&, ns::E) { return true; }
+
+int main() {
+    int x = 5;
+    return g(x, ns::X) ? 0 : 1;
+}
+// ❌ "call target unresolved"
+```
+
+Same shape with non-template fn (`bool g(const R&, ns::E)`) works.
+Pre-binding the enum to a variable (`ns::E e = ns::X; g(x, e);`)
+also fails for template fns. Only `static_cast<ns::E>(0)` after
+binding to a parallel non-template fn works.
+
+The same picker bug appears to underlie both: enum→param-type
+conversion and default-fill both happen at the call site, after
+the picker has already given up on matching the unadjusted arg list.
+
+### Std-side surface
+
+- **`std::regex_match` / `regex_search` / `regex_replace`** —
+  spec declares 3-arg form with `regex_constants::match_flag_type
+  flags = regex_constants::match_default`. Both facets bite:
+  - Default-arg form `regex_match(s, re)` (most common usage) — facet (a)
+  - Explicit-flag form `regex_match(s, re, regex_constants::match_default)` — facet (b)
+- Any other std fn that:
+  - takes a default-valued parameter in a template signature
+  - takes an enum-typed (incl. `enum class`) parameter that callers
+    pass via an inline literal
+
+### Workaround
+
+For `<regex>` algorithms: split into 2-arg and 3-arg overloads
+(2-arg works via facet (a) workaround). The 3-arg form must be
+called with either a `match_flag_type`-typed variable or
+`static_cast<match_flag_type>(0)` — inline `regex_constants::match_default`
+remains blocked. Documented in `std/regex` and tested in
+`tests/std/regex/match_basic.in`.
+
+---
+
+## CB-164 — `vector<TemplateStruct<const T>>` destructor fails
+
+**Severity: HIGH.** Instantiating `std::vector<W<const T>>` where `W`
+is a class template trips "call target unresolved" at
+`std/vector:136:13` (the `allocator_traits<Allocator>::destroy(_alloc,
+_data + i)` line in `~vector`). The picker can't resolve the
+destructor of `W<const T>` even though the same shape with `W<T>`
+(non-const T) works:
+
+```cpp
+template<class T> struct W { T x; };
+int main() {
+    std::vector<W<int>>         v1;  // ✅ works
+    std::vector<W<int*>>        v2;  // ✅ works
+    std::vector<W<char*>>       v3;  // ✅ works
+    std::vector<W<const int>>   v4;  // ❌ "call target unresolved" at vector:136
+    std::vector<W<const int*>>  v5;  // ❌ same
+    std::vector<W<const char*>> v6;  // ❌ same
+    W<const char*> w; w.x = "abc";
+    v6.push_back(w);                 // never reached — vector dtor already fails
+}
+```
+
+The `const` qualifier on the template arg is the trigger. `~W<const T>()`
+appears not to be deducible / dispatchable from
+`p->~T()` inside `allocator_traits::destroy`. Adding an explicit
+`~W() {}` or `~W() = default;` does not help.
+
+### Std-side surface
+
+- **`std::match_results`** — spec stores `vector<sub_match<BidirIt>>`,
+  and `cmatch / wcmatch / smatch / wsmatch` all instantiate with
+  `BidirIt = const char*` / `const wchar_t*` / `string::const_iterator`.
+  At least the `const CharT*` variants are directly blocked. Fixed-
+  size sub_match array workaround in place (capped at 16 captures).
+- Any other std container of a templated holder where the holder is
+  instantiated with a `const`-qualified type.
+
+### Workaround
+
+Fixed-size array of `sub_match` (capped capture count). Loses
+unbounded growth — regexes with more than the cap captures will
+silently truncate. Documented in `std/regex`.

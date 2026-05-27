@@ -1,0 +1,185 @@
+#pragma once
+
+// https://en.cppreference.com/w/cpp/header/contracts
+//
+// C++26 / P2900R14 — contract-violation reflection API.
+//
+// cpplet v1 ships single-mode `enforce` evaluation semantic and
+// `predicate_false` detection. The handler indirection IS active:
+// every contract violation routes through
+// `std::contracts::__cpp_contracts_invoke`, which the implementation
+// calls with primitive metadata. The default implementation builds a
+// `contract_violation`, hands it to
+// `invoke_default_contract_violation_handler`, and that prints +
+// aborts.
+//
+// To inspect violations from user code, override `__cpp_contracts_invoke`
+// before including any header that triggers contract checks. The
+// definition is `inline`, so the first-seen body wins inside one TU.
+// (A more flexible runtime-registered handler API is on the deferred
+// list — blocked on the resolver picking up function-pointer args
+// across nested namespaces; see plan/contracts.md.)
+
+#include "cstdint"
+#include "exception"        // std::exception_ptr
+#include "source_location"
+
+namespace std {
+
+// Compiler intrinsics — implemented by the tree-interp backend.
+// `__cpplet_write_stderr` mirrors the `<iostream>` declaration;
+// `__cpplet_terminate` exits the program silently after the
+// handler has already printed its diagnostic (so the user doesn't
+// see a duplicate "terminate called" message from `std::abort`'s
+// `throw 0`).
+extern "C" void __cpplet_write_stderr(const char* bytes, long count);
+extern "C" void __cpplet_terminate();
+
+namespace contracts {
+
+// Internal — strlen-equivalent without pulling `<cstring>`.
+inline long __cstrlen(const char* s) noexcept {
+    long n = 0;
+    if (!s) return 0;
+    while (s[n]) ++n;
+    return n;
+}
+
+// Internal — NUL-terminated write to stderr.
+inline void __write(const char* s) noexcept {
+    if (!s) return;
+    std::__cpplet_write_stderr(s, __cstrlen(s));
+}
+
+// https://en.cppreference.com/w/cpp/contract/assertion_kind
+//
+// Enumerator names match the standard exactly. The `assert` enumerator
+// is in qualified-id position only — at unqualified-id position the
+// `<cassert>` macro is visible and would expand. Users wanting the
+// unqualified form should `#undef assert` or use the qualified spelling
+// `std::contracts::assertion_kind::assert`.
+enum class assertion_kind : int {
+    pre    = 1,
+    post   = 2,
+    assert = 3,
+};
+
+// https://en.cppreference.com/w/cpp/contract/evaluation_semantic
+enum class evaluation_semantic : int {
+    ignore        = 1,
+    observe       = 2,
+    enforce       = 3,
+    quick_enforce = 4,
+};
+
+// https://en.cppreference.com/w/cpp/contract/detection_mode
+enum class detection_mode : int {
+    predicate_false      = 1,
+    evaluation_exception = 2,
+};
+
+// https://en.cppreference.com/w/cpp/contract/contract_violation
+//
+// Carries metadata about a single contract violation. Non-copyable,
+// non-user-constructible — only the implementation builds one and
+// passes it to the violation handler.
+class contract_violation {
+public:
+    contract_violation(const contract_violation&) = delete;
+    contract_violation& operator=(const contract_violation&) = delete;
+
+    constexpr const char* comment() const noexcept { return comment_; }
+    constexpr assertion_kind kind() const noexcept { return kind_; }
+    constexpr evaluation_semantic semantic() const noexcept { return semantic_; }
+    constexpr detection_mode detection() const noexcept { return detection_; }
+    constexpr bool is_terminating() const noexcept {
+        return semantic_ == evaluation_semantic::enforce
+            || semantic_ == evaluation_semantic::quick_enforce;
+    }
+    constexpr source_location location() const noexcept { return location_; }
+    exception_ptr evaluation_exception() const noexcept {
+        return evaluation_exception_;
+    }
+
+    // Internal — populated by the implementation. The deleted copy
+    // ctor blocks user code from constructing one, but the
+    // implementation itself can default-construct then field-init.
+    const char* comment_ = "";
+    assertion_kind kind_ = assertion_kind::assert;
+    evaluation_semantic semantic_ = evaluation_semantic::enforce;
+    detection_mode detection_ = detection_mode::predicate_false;
+    source_location location_{};
+    exception_ptr evaluation_exception_{};
+
+    contract_violation() noexcept = default;
+};
+
+// https://en.cppreference.com/w/cpp/contract/invoke_default_contract_violation_handler
+//
+// Prints the violation to stderr and (if the semantic is terminating)
+// aborts. cpplet's IR ContractCheck routes through
+// `__cpp_contracts_invoke` (below), which calls this on a default
+// build.
+// Spec-spells this `noexcept`. cpplet's terminating path uses the
+// `__cpplet_terminate` intrinsic (not `std::abort`, whose stdlib
+// impl is `throw 0`) so the noexcept envelope holds — control never
+// returns from `__cpplet_terminate` (it raises a host-side
+// `TerminateRequested` caught at the tree-interp's entry).
+inline void invoke_default_contract_violation_handler(
+    const contract_violation& v) noexcept {
+    const char* kind_str = "contract_assert";
+    if (v.kind() == assertion_kind::pre) kind_str = "pre";
+    else if (v.kind() == assertion_kind::post) kind_str = "post";
+    __write("contract violation: ");
+    __write(kind_str);
+    if (v.comment() && *v.comment()) {
+        __write(" (");
+        __write(v.comment());
+        __write(")");
+    }
+    __write(" ([P2900], C++26)");
+    if (v.location().file_name() && *v.location().file_name()) {
+        __write(" at ");
+        __write(v.location().file_name());
+    }
+    __write("\n");
+    if (v.is_terminating()) {
+        std::__cpplet_terminate();
+    }
+}
+
+// Implementation entry point — called by the compiler-emitted IR
+// ContractCheck on every failing predicate. Takes the metadata in
+// primitive form (so the call site doesn't need the full
+// `contract_violation` class type in scope), reconstructs the
+// object, and routes it through `invoke_default_contract_violation_handler`.
+//
+// User code can replace this function (define it before including
+// `<contracts>`) to intercept every violation — the inline body
+// below is the default.
+inline void __cpp_contracts_invoke(
+    int kind_tag,
+    int semantic_tag,
+    int detection_tag,
+    const char* comment,
+    const char* file,
+    int line) noexcept {
+    contract_violation v;
+    v.kind_ = (kind_tag == 1) ? assertion_kind::pre
+            : (kind_tag == 2) ? assertion_kind::post
+                              : assertion_kind::assert;
+    v.semantic_ = (semantic_tag == 1) ? evaluation_semantic::ignore
+                : (semantic_tag == 2) ? evaluation_semantic::observe
+                : (semantic_tag == 4) ? evaluation_semantic::quick_enforce
+                                       : evaluation_semantic::enforce;
+    v.detection_ = (detection_tag == 2)
+                      ? detection_mode::evaluation_exception
+                      : detection_mode::predicate_false;
+    v.comment_ = comment ? comment : "";
+    v.location_.file_ = file ? file : "";
+    v.location_.line_ = static_cast<uint_least32_t>(line);
+    invoke_default_contract_violation_handler(v);
+}
+
+}  // namespace contracts
+}  // namespace std

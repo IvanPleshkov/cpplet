@@ -575,6 +575,18 @@ struct Module {
     // Resolved `main`, if present. Backends use this as the entry
     // point for `--execute` mode.
     Function* entry = nullptr;
+    // C++26 / P2900 (C2) — TU-level contract evaluation semantic.
+    //   0 = ignore        — skip the predicate entirely.
+    //   1 = observe       — eval; on failure, call the handler; continue.
+    //   2 = enforce       — eval; on failure, call the handler; terminate.
+    //   3 = quick_enforce — eval; on failure, terminate (no handler call).
+    // Compiler driver wires this through `set_contracts_semantic`;
+    // default `enforce` mirrors P2900's recommended default.
+    int contracts_semantic = 2;
+    // Source file path for diagnostic locations (contract violation
+    // `location()`, future debug-info hooks). Set by the compiler
+    // driver from the CLI input path.
+    std::string source_file_path;
     TypeArena types;
 };
 

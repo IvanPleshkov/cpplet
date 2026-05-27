@@ -1,0 +1,14 @@
+// C2 / P2900 P8 — `-fcontracts=ignore` skips contract predicate
+// evaluation entirely. A violation that would fire under `enforce`
+// is silently dropped; the function runs even when its `pre` is
+// false. Tests the CLI-driven TU-level semantic selector.
+
+int square(int x) pre(x >= 0) {
+    return x * x;
+}
+
+int main() {
+    // Pre would fire (x < 0). With `ignore`, check is skipped.
+    // square(-3) returns 9; subtract 9 → 0.
+    return square(-3) - 9;
+}

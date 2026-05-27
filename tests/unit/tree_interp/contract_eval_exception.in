@@ -1,0 +1,39 @@
+// C2 / P2900 P10 — predicates that throw map to
+// `detection_mode::evaluation_exception` (not `predicate_false`).
+// The user handler sees `kind == pre` (1) and `detection == 2`
+// without ever reaching the function body.
+//
+// User-side `__cpp_contracts_invoke` override must come BEFORE the
+// `<contracts>` include so the user's definition lands in the
+// module first — tree-interp picks the first match.
+
+int g_kind = 0;
+int g_detection = 0;
+int g_called = 0;
+
+namespace std {
+namespace contracts {
+inline void __cpp_contracts_invoke(int kind, int sem, int det,
+                                    const char* comment,
+                                    const char* file, int line) {
+    g_kind = kind;
+    g_detection = det;
+    g_called = 1;
+}
+}
+}
+
+#include <contracts>
+
+bool bomb() {
+    throw 42;
+    return true;
+}
+
+int main() pre(bomb()) {
+    // Predicate throws → handler invoked with detection=2
+    // (evaluation_exception). observe semantic keeps us alive.
+    return (g_called == 1 ? 0 : 1)
+         + (g_kind == 1 ? 0 : 2)
+         + (g_detection == 2 ? 0 : 4);
+}

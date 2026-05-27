@@ -27,6 +27,7 @@ int main(int argc, char** argv) {
     bool execute = false;
     int max_instantiation_depth = 1024;
     CppStandard cpp_standard = CppStandard::Cpp26;
+    ContractsSemantic contracts_semantic = ContractsSemantic::Enforce;
     std::vector<std::filesystem::path> include_paths;
 
     for (int i = 1; i < argc; ++i) {
@@ -76,6 +77,23 @@ int main(int argc, char** argv) {
                          "cpplet: unsupported -std value '%s' (use c++23 or c++26)\n",
                          std::string(arg.substr(5)).c_str());
             return 2;
+        } else if (arg.size() > 12 && arg.substr(0, 12) == "-fcontracts=") {
+            const std::string_view v = arg.substr(12);
+            if (v == "ignore") {
+                contracts_semantic = ContractsSemantic::Ignore;
+            } else if (v == "observe") {
+                contracts_semantic = ContractsSemantic::Observe;
+            } else if (v == "enforce") {
+                contracts_semantic = ContractsSemantic::Enforce;
+            } else if (v == "quick_enforce") {
+                contracts_semantic = ContractsSemantic::QuickEnforce;
+            } else {
+                std::fprintf(stderr,
+                             "cpplet: unsupported -fcontracts value '%s'"
+                             " (use ignore|observe|enforce|quick_enforce)\n",
+                             std::string(v).c_str());
+                return 2;
+            }
         } else if (!arg.empty() && arg[0] != '-') {
             if (!input.empty()) {
                 std::fputs("cpplet: multiple inputs not supported\n", stderr);
@@ -99,6 +117,7 @@ int main(int argc, char** argv) {
     Compiler compiler(std::move(input), std::move(output), file_system);
     compiler.set_max_instantiation_depth(max_instantiation_depth);
     compiler.set_cpp_standard(cpp_standard);
+    compiler.set_contracts_semantic(contracts_semantic);
     if (dump_pp_tokens) return compiler.dump_pp_tokens();
     if (dump_preprocessed_tokens) return compiler.dump_preprocessed_tokens();
     if (dump_escape_resolved_tokens) return compiler.dump_escape_resolved_tokens();

@@ -58,6 +58,14 @@ struct NoexceptViolation {
     TypePtr thrown_type;
 };
 
+// One-shot signal that terminates execution without an unhandled-
+// exception diagnostic. Raised by the `__cpplet_terminate` intrinsic
+// — `<contracts>`'s `invoke_default_contract_violation_handler`
+// calls it after printing the diagnostic, so the program exits
+// non-zero without a second "terminate called: noexcept function
+// 'abort' threw" message.
+struct TerminateRequested {};
+
 // True when `base` is `derived` or appears anywhere in its inheritance
 // graph. Used by catch-handler matching; cpplet doesn't model access
 // specifiers yet, so all base classes are treated as public.
@@ -685,6 +693,14 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args,
         }
         coro_current_frame_.push_back(frame_ptr);
         return Value{};
+    }
+    if (fn.name == "__cpplet_terminate") {
+        // C2 / P2900 P9 — silent program termination. Raised by the
+        // `<contracts>` default violation handler after it prints
+        // the diagnostic, so the program exits non-zero without
+        // tripping the noexcept-violation diagnostic chain that
+        // `std::abort()`'s `throw 0` would.
+        throw TerminateRequested{};
     }
     if (fn.name == "__cpplet_current_frame") {
         // Returned Value's `type` is left null — the type carries no
@@ -2229,21 +2245,127 @@ FlowResult Interpreter::run_stmt(const IrNode& n) {
             return {};
         }
         case IrKind::ContractCheck: {
-            // C2 / P2900 — evaluate the cond; on `false` invoke the
-            // contract-violation handler with the kind tag (n.int_value:
-            // 0=pre, 1=post, 2=assert) and source location, then abort.
-            // v1 single-mode `enforce`: print + abort. The handler /
-            // replaceable-violation-handler indirection lands in P7.
+            // C2 / P2900 — full semantic-aware dispatch:
+            //
+            //   semantic=ignore        → skip predicate evaluation.
+            //   semantic=observe       → eval; on false, run handler; continue.
+            //   semantic=enforce       → eval; on false, run handler; terminate.
+            //   semantic=quick_enforce → eval; on false, terminate (no handler).
+            //
+            // `n.int_value` is the IR-side kind tag (0=pre, 1=post,
+            // 2=assert); the std API uses 1/2/3.
+            // `module_.contracts_semantic` is the TU-level config
+            // (0=ignore, 1=observe, 2=enforce, 3=quick_enforce per
+            // `ContractsSemantic` enum), mapped to P2900 enumerator
+            // tags 1/2/3/4 when handed to `__cpp_contracts_invoke`.
+            const int sem = module_.contracts_semantic;
+            if (sem == 0 /* Ignore */) return {};
             if (n.children.empty()) return {};
-            Value cv = rvalue(*n.children[0]);
-            if (to_bool(cv)) return {};
-            const char* kind = (n.int_value == 0) ? "pre"
-                              : (n.int_value == 1) ? "post"
-                                                    : "contract_assert";
-            std::string msg = "contract violation: ";
-            msg += kind;
-            msg += " ([P2900], C++26)";
-            fail(n, msg);
+            const int kind_tag = n.int_value + 1;  // 1/2/3
+            // Optionally capture predicate exception for the
+            // `evaluation_exception` detection mode.
+            bool predicate_threw = false;
+            bool ok = false;
+            try {
+                Value cv = rvalue(*n.children[0]);
+                ok = to_bool(cv);
+            } catch (...) {
+                predicate_threw = true;
+            }
+            if (!predicate_threw && ok) return {};
+            // ContractCheck failure (or predicate exception). Decide
+            // whether to invoke the user-visible handler.
+            const bool call_handler = (sem == 1 /*observe*/ ||
+                                        sem == 2 /*enforce*/);
+            const bool terminate = (sem == 2 /*enforce*/ ||
+                                     sem == 3 /*quick_enforce*/);
+            bool handler_called = false;
+            if (call_handler) {
+                Function* invoke_fn = nullptr;
+                for (auto& f : module_.functions) {
+                    if (f && f->name == "__cpp_contracts_invoke") {
+                        invoke_fn = f.get();
+                        break;
+                    }
+                }
+                if (invoke_fn && invoke_fn->body) {
+                    handler_called = true;
+                    auto mk_cstr = [&](const std::string& s) -> Value* {
+                        auto block = std::make_unique<std::vector<Value>>();
+                        block->reserve(s.size() + 1);
+                        for (unsigned char c : s) {
+                            Value cell;
+                            cell.payload = static_cast<std::int64_t>(c);
+                            block->push_back(std::move(cell));
+                        }
+                        Value term;
+                        term.payload = static_cast<std::int64_t>(0);
+                        block->push_back(std::move(term));
+                        Value* base = block->data();
+                        heap_.push_back(std::move(block));
+                        return base;
+                    };
+                    // Standard semantic enumerator tags (1/2/3/4)
+                    // pulled from the four cpplet IDs.
+                    const int sem_tag = (sem == 0) ? 1   // ignore
+                                       : (sem == 1) ? 2  // observe
+                                       : (sem == 2) ? 3  // enforce
+                                                     : 4; // quick_enforce
+                    const int det_tag = predicate_threw ? 2 : 1;
+                    std::vector<Value> args(6);
+                    args[0].payload = static_cast<std::int64_t>(kind_tag);
+                    args[1].payload = static_cast<std::int64_t>(sem_tag);
+                    args[2].payload = static_cast<std::int64_t>(det_tag);
+                    // C2 / P2900 P12 — predicate source spelling.
+                    // IR-lower side stashes it on `n.text`; empty when
+                    // unavailable.
+                    args[3].payload = mk_cstr(std::string(n.text));
+                    // C2 / P2900 P11 — source file path.
+                    args[4].payload = mk_cstr(module_.source_file_path);
+                    args[5].payload = static_cast<std::int64_t>(n.start_loc.line);
+                    // Wrap in try/catch so handlers that throw to
+                    // terminate (the default std header does this via
+                    // `std::abort` → `throw 0`) don't escape past the
+                    // observe/enforce decision below.
+                    try {
+                        call(*invoke_fn, args);
+                    } catch (...) {
+                        if (terminate) throw;
+                        // observe: swallow handler's abort, continue.
+                    }
+                    if (!terminate) return {};
+                    // terminating semantic + handler returned normally
+                    // (e.g. user override didn't throw): fall through
+                    // to terminate path below.
+                }
+            }
+            if (terminate) {
+                if (handler_called) {
+                    // User handler ran and chose not to terminate
+                    // (return path, not exception). The semantic
+                    // still demands termination; raise a host-side
+                    // `PendingException` carrying an `int(0)` —
+                    // same shape `std::abort()` raises through the
+                    // tree-interp — so the top-level evaluate()
+                    // catches it and reports "terminate called
+                    // after throwing an instance of int" without a
+                    // duplicate contract-specific diagnostic.
+                    Value zero;
+                    zero.type = nullptr;
+                    zero.payload = static_cast<std::int64_t>(0);
+                    throw PendingException{std::move(zero), nullptr};
+                }
+                std::string msg = "contract violation: ";
+                msg += (n.int_value == 0) ? "pre"
+                     : (n.int_value == 1) ? "post"
+                                           : "contract_assert";
+                msg += predicate_threw
+                       ? " (predicate threw)"
+                       : "";
+                msg += " ([P2900], C++26)";
+                fail(n, msg);
+            }
+            return {};
         }
         case IrKind::While: {
             if (n.children.size() < 2) fail(n, "while missing parts");
@@ -2505,6 +2627,13 @@ Value TreeInterpBackend::evaluate(const Function& fn,
     Interpreter interp(*module_, symbols_);
     try {
         return interp.call(fn, args);
+    } catch (const TerminateRequested&) {
+        // C2 / P2900 P9 — silent termination. The `__cpplet_terminate`
+        // intrinsic raises this after the contract handler has
+        // already printed; surface as a generic runtime_error with
+        // empty `what()` so the driver's catch sees a non-zero exit
+        // without printing a duplicate diagnostic.
+        throw std::runtime_error("");
     } catch (const NoexceptViolation& e) {
         std::string what = "terminate called: noexcept function '";
         what += e.fn_name;

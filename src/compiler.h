@@ -85,6 +85,13 @@ public:
     void set_cpp_standard(CppStandard s) { cpp_standard_ = s; }
     CppStandard cpp_standard() const { return cpp_standard_; }
 
+    // C++26 / P2900 — TU-level contract evaluation semantic. Backs
+    // the CLI `-fcontracts={ignore,observe,enforce,quick_enforce}`
+    // flag. Default `enforce` matches the proposal's recommended
+    // default; the IR `ContractCheck` reads this through the Module.
+    void set_contracts_semantic(ContractsSemantic s) { contracts_semantic_ = s; }
+    ContractsSemantic contracts_semantic() const { return contracts_semantic_; }
+
 private:
     std::string input_path_;
     std::string output_path_;
@@ -95,4 +102,5 @@ private:
     Diagnostics diagnostics_;
     int max_instantiation_depth_ = 1024;
     CppStandard cpp_standard_ = CppStandard::Cpp26;
+    ContractsSemantic contracts_semantic_ = ContractsSemantic::Enforce;
 };

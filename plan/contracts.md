@@ -93,8 +93,14 @@ TU-level config field. Tracked in the **Deferred** section.
 | ✅ | P2 | Scope-builder — hoist clauses, register `post(r: …)` | Per-clause result-name scope; mirrors how lambda param scope is built. **Done** — `Declaration::contract_clauses` mirrors source clauses; `Declaration::contract_post_scope` carries a synthetic Block-kind scope chained off the function scope that hosts the `r` Declaration so the cond resolves through the existing resolver pass without further work. |
 | ✅ | P3 | Semantics — type-check + mark_dependent_names | No new code needed: clauses are regular Expr children, scope-builder placed them in the correct lookup window in P2, and the existing `mark_dependent_names` / resolver walk picks them up. Type-checking the cond against `bool` happens implicitly in IR-lowering where the value flows into `if (!cond) ...`. |
 | ✅ | P4 | IR lowering — emit checks at entry / before each return | **Done.** New `IrKind::ContractCheck` (children: cond; payload: kind tag 0/1/2 + source spelling). `lower_bodies` prepends `pre` checks before any user statement and appends `post` checks at the body tail for void-returning functions (fall-through coverage). [`wrap_return_with_post_checks`](../src/ir/lower_stmt.cpp) wraps every explicit `IrKind::Return`: captures the return value into a synthetic `Function::contract_result_local` (`__post_result`), maps `r`'s scope-builder Declaration to that local via `var_map_` before lowering the cond, emits one ContractCheck per `post` clause in source order, then commits the Return. Tree-interp's `IrKind::ContractCheck` handler evaluates the cond and calls `fail()` with a `[P2900]`-tagged diagnostic on `false` — single-mode `enforce` for v1. |
-| ✅ | P5 | Library — `std/contracts` header | **Done.** New [`std/contracts`](../std/contracts) carries `assertion_kind` (1 = pre, 2 = post, 3 = assert), `evaluation_semantic`, `detection_mode`, the non-copyable `contract_violation` class with all P2900R14 accessors (`comment()`, `kind()`, `semantic()`, `detection()`, `location()` returning `std::source_location`, `is_terminating()`, `evaluation_exception()` returning `std::exception_ptr`), and an inline `invoke_default_contract_violation_handler` that calls `std::abort()` for terminating semantics. v1's runtime checks don't yet route through the handler indirection — the IR-emitted ContractCheck nodes call `fail()` directly. Wiring the handler is a P7 follow-up. |
+| ✅ | P5 | Library — `std/contracts` header | **Done.** New [`std/contracts`](../std/contracts) carries `assertion_kind` (1 = pre, 2 = post, 3 = assert), `evaluation_semantic`, `detection_mode`, the non-copyable `contract_violation` class with all P2900R14 accessors (`comment()`, `kind()`, `semantic()`, `detection()`, `location()` returning `std::source_location`, `is_terminating()`, `evaluation_exception()` returning `std::exception_ptr`), and `invoke_default_contract_violation_handler` that prints to stderr via `__cpplet_write_stderr` then `std::abort()`s for terminating semantics. Wired end-to-end with P7 below. |
 | ✅ | P6 | Tests + roadmap entry | **Done.** 7 tree_interp goldens — `contract_pre_pass`/`_fail`, `contract_post_pass`/`_fail`, `contract_post_void` (fall-through case for void returns), `contract_assert_pass`/`_fail` — plus [`contract_clauses.in`](../tests/unit/parser/contract_clauses.in) for the AST shape. Roadmap entry C2 marked ✅. |
+| ✅ | P7 | Handler indirection — make `<contracts>` non-decorative | **Done.** Tree-interp's `ContractCheck` looks up `std::contracts::__cpp_contracts_invoke` on every failing predicate and dispatches through it. User code can override `__cpp_contracts_invoke` before including `<contracts>` to intercept violations. |
+| ✅ | P8 | `-fcontracts=` CLI flag + TU-level semantic | **Done.** `ContractsSemantic` enum in [`compile_options.h`](../src/compile_options.h); `Compiler::set_contracts_semantic` threads onto `Module::contracts_semantic`. Tree-interp's `ContractCheck` consults it: `ignore` skips the predicate, `observe` evaluates + handler + continues, `enforce` (default) evaluates + handler + terminates, `quick_enforce` evaluates + terminates without the handler. The selector flows into `__cpp_contracts_invoke` as `semantic_tag`. Test: [`contract_semantic_ignore.in`](../tests/unit/tree_interp/contract_semantic_ignore.in). |
+| ✅ | P9 | Clean termination via `__cpplet_terminate` intrinsic | **Done.** New `__cpplet_terminate` intrinsic raises a host-side `TerminateRequested` that `TreeInterpBackend::evaluate` catches and surfaces as `std::runtime_error("")`. `Compiler::execute` sees the empty `what()` and skips the "cpplet:" line. The `<contracts>` default handler now calls `std::__cpplet_terminate()` instead of `std::abort()` so the noexcept envelope holds — single-line clean diagnostic. |
+| ✅ | P10 | `evaluation_exception` detection mode | **Done.** `ContractCheck` wraps `rvalue(cond)` in a host try/catch; a caught throw routes through the handler with `detection_tag = 2` (`evaluation_exception`). v1 doesn't capture the in-flight exception into `evaluation_exception_` (field stays default-constructed). Test: [`contract_eval_exception.in`](../tests/unit/tree_interp/contract_eval_exception.in). |
+| ✅ | P11 | Source file path in `contract_violation::location()` | **Done.** `Module::source_file_path` threaded from the compiler driver; tree-interp materialises a C-string per violation and hands it to `__cpp_contracts_invoke` as the `file` arg. Accessible via `v.location().file_name()`. |
+| ✅ | P12 | Predicate source text in `comment()` | **Done.** New [`Lowerer::render_contract_predicate`](../src/ir/lower_stmt.cpp) walks the cond AST and emits a C++-source-shaped string for the common Expr shapes (literals, names, member access, binary / unary / call / subscript / paren). Cached on `ContractCheck::text` via `SymbolTable::intern`. Deeply-nested shapes fall back to `<predicate>`. |
 
 ### P1 status
 
@@ -321,29 +327,71 @@ Under `tests/unit/tree_interp/`:
 Parser-side: `tests/unit/parser/contract_clauses.in` locks the
 AST shape (one declaration with each clause type).
 
-## Deferred items
+## P7 — Handler indirection (landed)
 
-- **`-fcontracts=` CLI flag** with semantic selection (`ignore` /
-  `observe` / `enforce` / `quick_enforce`). v1 hard-codes
-  `enforce`.
-- **`std::contracts::contract_violation` object + handler
-  replacement.** v1's intrinsics print + abort directly. P7 will
-  thread the violation object through the handler indirection
-  using the existing `std/source_location` machinery.
-- **`exception_ptr` capture (`detection_mode::evaluation_exception`).**
-  v1 only models `predicate_false` detection.
+When `<contracts>` is in scope, IR ContractCheck routes every
+failing predicate through `std::contracts::__cpp_contracts_invoke(int
+kind, const char* comment, const char* file, int line)`. The default
+body (inline in `<contracts>`) builds a `contract_violation` object,
+fills it in, and calls `invoke_default_contract_violation_handler(v)`
+— which prints to stderr via the same `__cpplet_write_stderr`
+intrinsic `<iostream>` uses, then `std::abort()`s.
+
+The tree-interp's [`IrKind::ContractCheck`](../src/backends/tree_interp/tree_interp.cpp)
+handler walks `module_->functions` once to find `__cpp_contracts_invoke`;
+on hit, materialises NUL-terminated byte buffers (pinned on `heap_`
+so the pointers survive the call) and dispatches through
+`Interpreter::call`. On miss (TU didn't include the header), the
+existing P4 `fail()` fallback fires.
+
+**User replacement.** Defining
+`std::contracts::__cpp_contracts_invoke` in the user's TU **before**
+including `<contracts>` shadows the inline default (first-definition
+wins). The override receives every violation and chooses whether to
+abort or continue. Test: [`contract_handler_override.in`](../tests/unit/tree_interp/contract_handler_override.in)
+proves a no-op override lets execution flow past a violated `pre`.
+
+**Why a primitive-args entry point** (rather than the P2900-spec
+shape with a `contract_violation_handler` typedef and a
+`set_contract_violation_handler` setter): cpplet's resolver currently
+fails to look up a function-pointer argument when the param's typedef
+sits inside a nested namespace (`std::contracts::handler_t`). The
+slick C++26 design works in single-namespace toy code but not under
+`std::contracts::`. Primitive args sidestep the bug entirely while
+delivering equivalent expressivity (shadow the entry point instead of
+registering a function pointer). The `set_handler` API stays
+deferred.
+
+## Real blockers (these are why C2 stays 🟡)
+
+- **Runtime-registered handler API (`set_contract_violation_handler`).**
+  Blocked on cpplet's resolver mis-handling function-pointer args
+  across nested namespaces (resolver-bug, not C2-specific). Workaround
+  for v1: ODR-shadow `__cpp_contracts_invoke` — same expressive
+  power, different mechanism.
 - **`post(r: …)` on auto-deduced-return functions.** Needs the
-  return-type deduction pass to land first.
+  return-type deduction pass to land first; the result-name binding
+  requires the type of `r`.
 - **`contract_assert` / `pre` / `post` during constexpr evaluation.**
   Per P2900R14, contract violations during constant evaluation
-  make the evaluation non-constant. v1 only runs checks in
-  runtime tree-interp execution; constexpr-time contract checks
-  come later.
+  make the evaluation non-constant (not a hard error). cpplet's
+  `evaluate_static_asserts` runs through the same tree-interp, so
+  violated checks during `static_assert` cond evaluation currently
+  terminate via the regular path rather than producing the
+  "non-constant" signal the spec calls for. Wiring the right
+  signal requires broader constexpr engine work.
+
+## Cosmetic gaps (small, not blockers)
+
+- **`exception_ptr` capture in `contract_violation::evaluation_exception_`.**
+  The detection mode is correctly reported as `evaluation_exception`
+  (P10), but the in-flight exception object isn't materialised into
+  the violation's `evaluation_exception_` field. The host runtime's
+  catch block needs to hand it over.
 - **`assert` macro / `assertion_kind::assert` interaction.** The
-  enumerator spelling matches the standard; conflicts only at
-  unqualified-id position where the `<cassert>` macro is visible.
-  cpplet v1 leaves this to user code (use the qualified spelling
-  or `#undef assert`).
+  enumerator spelling matches the standard but collides with
+  `<cassert>`'s macro at unqualified-id position. v1 leaves this
+  to user code (qualified spelling or `#undef assert`).
 
 ## Sequencing inside C2
 

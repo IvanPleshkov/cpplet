@@ -1,0 +1,35 @@
+// regex_search: find a match anywhere in the input. Unlike
+// regex_match, success doesn't require the entire input to match.
+
+#include <regex>
+
+int main() {
+    std::regex r("world");
+    if (!std::regex_search("hello world", r)) return 1;
+    if (!std::regex_search("worldwide", r)) return 2;
+    if (std::regex_search("hello", r)) return 3;
+
+    // Class + quantifier.
+    std::regex r2("[0-9]+");
+    if (!std::regex_search("abc123def", r2)) return 4;
+    if (std::regex_search("abcdef", r2)) return 5;
+
+    // Anchored: ^ and $.
+    std::regex r3("^hello");
+    if (!std::regex_search("hello world", r3)) return 6;
+    if (std::regex_search("say hello", r3)) return 7;
+
+    std::regex r4("world$");
+    if (!std::regex_search("hello world", r4)) return 8;
+    if (std::regex_search("worldwide", r4)) return 9;
+
+    // search with match_results.
+    std::regex r5("(\\w+)");
+    std::cmatch m;
+    if (!std::regex_search("hello world", m, r5)) return 10;
+    if (m.size() != 2) return 11;
+    if (m[0].length() != 5) return 12;
+    if (m[1].length() != 5) return 13;
+
+    return 0;
+}

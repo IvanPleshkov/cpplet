@@ -70,6 +70,612 @@ public:
     regex_constants::error_type code() const { return code_; }
 };
 
+// --- Internal regex engine (Pike-style VM, ECMAScript subset) ---
+namespace __regex_impl {
+
+// Instruction opcodes for the regex VM.
+enum {
+    OP_CHAR,         // arg1 = char; advance sp on match
+    OP_ANYCHAR,      // `.` — any char except '\n' (ECMAScript default)
+    OP_CLASS,        // class_id = idx into classes vector
+    OP_BEGIN,        // `^`
+    OP_END,          // `$`
+    OP_WBOUND,       // `\b`
+    OP_NOT_WBOUND,   // `\B`
+    OP_MATCH,        // accept
+    OP_JMP,          // arg1 = pc
+    OP_SPLIT,        // arg1 = pc (preferred), arg2 = pc (fallback)
+    OP_SAVE,         // arg1 = save-slot index (2*group, 2*group+1)
+};
+
+struct Instr {
+    int op;
+    int class_id;
+    int arg1;
+    int arg2;
+};
+
+// 256-bit char class with optional negation.
+struct CharClass {
+    unsigned long long bits0;
+    unsigned long long bits1;
+    unsigned long long bits2;
+    unsigned long long bits3;
+    bool negate;
+    CharClass() : bits0(0), bits1(0), bits2(0), bits3(0), negate(false) {}
+    void add(unsigned char c) {
+        if (c < 64) bits0 |= (1ull << c);
+        else if (c < 128) bits1 |= (1ull << (c - 64));
+        else if (c < 192) bits2 |= (1ull << (c - 128));
+        else bits3 |= (1ull << (c - 192));
+    }
+    void add_range(unsigned char lo, unsigned char hi) {
+        for (unsigned i = lo; i <= hi; ++i) add((unsigned char)i);
+    }
+    bool raw_has(unsigned char c) const {
+        if (c < 64) return ((bits0 >> c) & 1) != 0;
+        if (c < 128) return ((bits1 >> (c - 64)) & 1) != 0;
+        if (c < 192) return ((bits2 >> (c - 128)) & 1) != 0;
+        return ((bits3 >> (c - 192)) & 1) != 0;
+    }
+    bool test(unsigned char c) const {
+        bool b = raw_has(c);
+        return negate ? !b : b;
+    }
+};
+
+struct Compiled {
+    vector<Instr> code;
+    vector<CharClass> classes;
+    int num_groups;
+    int num_save_slots;
+    bool icase;
+    bool valid;
+    Compiled() : num_groups(1), num_save_slots(2), icase(false), valid(false) {}
+};
+
+// ECMAScript-subset compiler: literal, ., * + ? {n,m}, ^ $, [class],
+// (group), |, \d \D \w \W \s \S \b \B, escaped specials. No
+// backreferences in V1; non-greedy quantifiers parsed but treated
+// as greedy.
+class Compiler {
+public:
+    const char* p;
+    int i;
+    int len;
+    Compiled* out;
+    int group_count;
+    bool icase;
+    bool failed;
+
+    Compiler(const char* pat, Compiled* o, bool ic)
+        : p(pat), i(0), len(0), out(o), group_count(0), icase(ic), failed(false) {
+        while (pat[len]) ++len;
+    }
+
+    int emit(int op, int a1, int a2) {
+        Instr in;
+        in.op = op;
+        in.class_id = -1;
+        in.arg1 = a1;
+        in.arg2 = a2;
+        out->code.push_back(in);
+        return (int)out->code.size() - 1;
+    }
+    int emit_char(int c) { return emit(OP_CHAR, c, 0); }
+    int emit_class_op(int cls_id) {
+        Instr in;
+        in.op = OP_CLASS;
+        in.class_id = cls_id;
+        in.arg1 = 0;
+        in.arg2 = 0;
+        out->code.push_back(in);
+        return (int)out->code.size() - 1;
+    }
+    int pos() const { return (int)out->code.size(); }
+
+    void compile() {
+        emit(OP_SAVE, 0, 0);     // group 0 open
+        parse_alt();
+        emit(OP_SAVE, 1, 0);     // group 0 close
+        emit(OP_MATCH, 0, 0);
+        out->num_groups = group_count + 1;
+        out->num_save_slots = out->num_groups * 2;
+        out->valid = !failed;
+    }
+
+    // Insert a SPLIT at `before_pos`, shifting all subsequent
+    // instructions down by one. Patches any internal jump targets
+    // (arg1 of JMP/SPLIT/SAVE? no SAVE doesn't store pc; arg2 of
+    // SPLIT) that pointed at >= before_pos by +1.
+    int insert_split(int before_pos, int prefer_target, int fallback_target) {
+        Instr s;
+        s.op = OP_SPLIT;
+        s.class_id = -1;
+        s.arg1 = prefer_target;
+        s.arg2 = fallback_target;
+        out->code.insert(out->code.begin() + before_pos, s);
+        // Patch later instructions' jump targets.
+        for (int k = before_pos + 1; k < (int)out->code.size(); ++k) {
+            int op = out->code[k].op;
+            if (op == OP_JMP) {
+                if (out->code[k].arg1 >= before_pos) out->code[k].arg1 += 1;
+            } else if (op == OP_SPLIT) {
+                if (out->code[k].arg1 >= before_pos) out->code[k].arg1 += 1;
+                if (out->code[k].arg2 >= before_pos) out->code[k].arg2 += 1;
+            }
+        }
+        return before_pos;
+    }
+
+    // Same for JMP insert.
+    int insert_jmp(int before_pos, int target) {
+        Instr j;
+        j.op = OP_JMP;
+        j.class_id = -1;
+        j.arg1 = target;
+        j.arg2 = 0;
+        out->code.insert(out->code.begin() + before_pos, j);
+        for (int k = before_pos + 1; k < (int)out->code.size(); ++k) {
+            int op = out->code[k].op;
+            if (op == OP_JMP) {
+                if (out->code[k].arg1 >= before_pos) out->code[k].arg1 += 1;
+            } else if (op == OP_SPLIT) {
+                if (out->code[k].arg1 >= before_pos) out->code[k].arg1 += 1;
+                if (out->code[k].arg2 >= before_pos) out->code[k].arg2 += 1;
+            }
+        }
+        return before_pos;
+    }
+
+    void parse_alt() {
+        int alt_start = pos();
+        parse_concat();
+        if (i < len && p[i] == '|') {
+            // Collect all alternatives, then wire SPLIT/JMP chain.
+            // Strategy: re-emit existing as code; for each alternative,
+            // wrap with SPLIT and append JMP.
+            // We use a simpler approach: process pairwise — first
+            // alternative is already emitted starting at alt_start.
+            // For each `|`, insert SPLIT before alt_start, then emit
+            // JMP at current pos (to be patched to end), then emit
+            // next alternative, repeat.
+            vector<int> jmp_patches;  // positions of JMP instrs to patch
+            while (i < len && p[i] == '|') {
+                ++i;  // consume |
+                // Insert JMP at current pos — will jump past all remaining alts.
+                int jmp_idx = pos();
+                emit(OP_JMP, 0, 0);
+                jmp_patches.push_back(jmp_idx);
+                int next_alt_start = pos();
+                // Insert SPLIT at alt_start: prefer alt_start+1 (first alt),
+                // fallback next_alt_start (after JMP, the next alt). Both
+                // shift +1 because of insert.
+                insert_split(alt_start, alt_start + 1, next_alt_start + 1);
+                // Patch jmp_idx (now shifted by +1) — but we don't know end yet.
+                // Recompute jmp_idx after shift:
+                for (size_t k = 0; k < jmp_patches.size(); ++k) {
+                    if (jmp_patches[k] >= alt_start) jmp_patches[k] += 1;
+                }
+                alt_start = pos();  // anchor for the SPLIT-on-next-alt
+                parse_concat();
+            }
+            int end_pos = pos();
+            for (size_t k = 0; k < jmp_patches.size(); ++k) {
+                out->code[jmp_patches[k]].arg1 = end_pos;
+            }
+        }
+    }
+
+    void parse_concat() {
+        while (i < len && p[i] != '|' && p[i] != ')') {
+            parse_term();
+            if (failed) return;
+        }
+    }
+
+    void parse_term() {
+        int term_start = pos();
+        parse_atom();
+        if (failed) return;
+        // Quantifier
+        if (i < len) {
+            char q = p[i];
+            if (q == '*' || q == '+' || q == '?') {
+                ++i;
+                // Skip non-greedy marker — treat as greedy.
+                if (i < len && p[i] == '?') ++i;
+                int end_pos = pos();
+                if (q == '*') {
+                    // SPLIT(term, end+2) ; <term> ; JMP(term-1)
+                    // term is now at term_start+1 after SPLIT insert.
+                    int jmp_idx = pos();
+                    emit(OP_JMP, 0, 0);  // will patch to SPLIT pos (=term_start after insert)
+                    insert_split(term_start, term_start + 1, jmp_idx + 2);
+                    // term_start is now SPLIT; JMP is at jmp_idx + 1
+                    out->code[jmp_idx + 1].arg1 = term_start;
+                } else if (q == '+') {
+                    // <term> ; SPLIT(term, end+1)
+                    emit(OP_SPLIT, term_start, pos() + 1);
+                } else { // ?
+                    // SPLIT(term, end+1) ; <term>
+                    insert_split(term_start, term_start + 1, end_pos + 1);
+                }
+            } else if (q == '{') {
+                parse_repeat(term_start);
+            }
+        }
+    }
+
+    int parse_int() {
+        int n = 0;
+        while (i < len && p[i] >= '0' && p[i] <= '9') {
+            n = (n * 10) + (p[i] - '0');
+            ++i;
+        }
+        return n;
+    }
+
+    void parse_repeat(int term_start) {
+        // Already at '{'
+        int save_i = i;
+        ++i;  // skip {
+        if (i >= len || !(p[i] >= '0' && p[i] <= '9')) {
+            i = save_i;  // not a quantifier, leave for literal handling
+            return;
+        }
+        int n = parse_int();
+        int m = n;
+        bool open_m = false;
+        if (i < len && p[i] == ',') {
+            ++i;
+            if (i < len && p[i] == '}') {
+                open_m = true;  // {n,}
+                m = -1;
+            } else {
+                m = parse_int();
+            }
+        }
+        if (i >= len || p[i] != '}') { failed = true; return; }
+        ++i;  // skip }
+        if (i < len && p[i] == '?') ++i;  // non-greedy ignored
+
+        // Capture body once
+        int body_len = pos() - term_start;
+        vector<Instr> body;
+        for (int k = 0; k < body_len; ++k) body.push_back(out->code[term_start + k]);
+        // Truncate
+        out->code.resize(term_start);
+
+        // Emit n exact copies
+        for (int rep = 0; rep < n; ++rep) {
+            __emit_body_copy(body, term_start + rep * body_len);
+        }
+        if (open_m) {
+            // After n copies, emit `body*` shape:
+            // SPLIT(body_start, end) ; body ; JMP back ; end:
+            int split_at = pos();
+            int target_body = split_at + 1;
+            // We can't know end target yet — emit placeholder.
+            emit(OP_SPLIT, target_body, 0);
+            int body_start = pos();
+            __emit_body_copy(body, body_start);
+            int jmp_idx = pos();
+            emit(OP_JMP, split_at, 0);
+            // End is here.
+            out->code[split_at].arg2 = pos();
+        } else if (m > n) {
+            // Emit `body?` (m-n) times.
+            for (int rep = 0; rep < (m - n); ++rep) {
+                int split_at = pos();
+                emit(OP_SPLIT, split_at + 1, 0);  // arg2 patched below
+                int body_start = pos();
+                __emit_body_copy(body, body_start);
+                out->code[split_at].arg2 = pos();
+            }
+        }
+    }
+
+    // Copy body instructions at `dest_start`; rewrites internal jump
+    // targets (assumed contiguous from 0..body.size()-1) to absolute.
+    void __emit_body_copy(const vector<Instr>& body, int dest_start) {
+        int body_len = (int)body.size();
+        for (int k = 0; k < body_len; ++k) {
+            Instr in = body[k];
+            // Rebase jump targets that are within body range.
+            if (in.op == OP_JMP) {
+                in.arg1 = (in.arg1 - 0) + dest_start;
+            } else if (in.op == OP_SPLIT) {
+                in.arg1 = (in.arg1 - 0) + dest_start;
+                in.arg2 = (in.arg2 - 0) + dest_start;
+            }
+            out->code.push_back(in);
+        }
+    }
+
+    void parse_atom() {
+        if (i >= len) return;
+        char c = p[i];
+        if (c == '(') {
+            ++i;
+            // Check for non-capturing (?:...)
+            bool capturing = true;
+            if (i + 1 < len && p[i] == '?' && p[i + 1] == ':') {
+                capturing = false;
+                i += 2;
+            }
+            int gnum = 0;
+            if (capturing) {
+                ++group_count;
+                gnum = group_count;
+                emit(OP_SAVE, gnum * 2, 0);
+            }
+            parse_alt();
+            if (i >= len || p[i] != ')') { failed = true; return; }
+            ++i;  // skip )
+            if (capturing) emit(OP_SAVE, gnum * 2 + 1, 0);
+        } else if (c == '.') {
+            ++i;
+            emit(OP_ANYCHAR, 0, 0);
+        } else if (c == '^') {
+            ++i;
+            emit(OP_BEGIN, 0, 0);
+        } else if (c == '$') {
+            ++i;
+            emit(OP_END, 0, 0);
+        } else if (c == '[') {
+            ++i;
+            parse_char_class();
+        } else if (c == '\\') {
+            ++i;
+            parse_escape();
+        } else if (c == ')' || c == '|') {
+            // shouldn't be here
+            return;
+        } else {
+            ++i;
+            if (icase) {
+                CharClass cc;
+                if (c >= 'a' && c <= 'z') { cc.add((unsigned char)c); cc.add((unsigned char)(c - 32)); }
+                else if (c >= 'A' && c <= 'Z') { cc.add((unsigned char)c); cc.add((unsigned char)(c + 32)); }
+                else { cc.add((unsigned char)c); }
+                int cid = (int)out->classes.size();
+                out->classes.push_back(cc);
+                emit_class_op(cid);
+            } else {
+                emit_char((unsigned char)c);
+            }
+        }
+    }
+
+    void parse_char_class() {
+        // Already past '['
+        CharClass cc;
+        if (i < len && p[i] == '^') { cc.negate = true; ++i; }
+        while (i < len && p[i] != ']') {
+            unsigned char a;
+            if (p[i] == '\\') {
+                ++i;
+                if (i >= len) { failed = true; return; }
+                a = __escape_char_in_class(cc);
+                if (a == 0xFF) continue;  // class-escape (\d etc.) already added
+            } else {
+                a = (unsigned char)p[i];
+                ++i;
+            }
+            if (i + 1 < len && p[i] == '-' && p[i + 1] != ']') {
+                ++i;  // skip -
+                unsigned char b;
+                if (p[i] == '\\') {
+                    ++i;
+                    if (i >= len) { failed = true; return; }
+                    b = (unsigned char)__simple_escape(p[i]);
+                    ++i;
+                } else {
+                    b = (unsigned char)p[i];
+                    ++i;
+                }
+                cc.add_range(a, b);
+                if (icase) {
+                    // Also add case-folded range
+                    for (unsigned c = a; c <= b; ++c) {
+                        if (c >= 'a' && c <= 'z') cc.add((unsigned char)(c - 32));
+                        else if (c >= 'A' && c <= 'Z') cc.add((unsigned char)(c + 32));
+                    }
+                }
+            } else {
+                cc.add(a);
+                if (icase) {
+                    if (a >= 'a' && a <= 'z') cc.add((unsigned char)(a - 32));
+                    else if (a >= 'A' && a <= 'Z') cc.add((unsigned char)(a + 32));
+                }
+            }
+        }
+        if (i >= len) { failed = true; return; }
+        ++i;  // skip ]
+        int cid = (int)out->classes.size();
+        out->classes.push_back(cc);
+        emit_class_op(cid);
+    }
+
+    // Returns the char to add, or 0xFF if already handled (class-escape).
+    unsigned char __escape_char_in_class(CharClass& cc) {
+        char e = p[i];
+        ++i;
+        if (e == 'd') { cc.add_range('0', '9'); return 0xFF; }
+        if (e == 'D') {
+            for (unsigned k = 0; k < 256; ++k) if (k < '0' || k > '9') cc.add((unsigned char)k);
+            return 0xFF;
+        }
+        if (e == 'w') {
+            cc.add_range('0', '9'); cc.add_range('a', 'z'); cc.add_range('A', 'Z'); cc.add('_');
+            return 0xFF;
+        }
+        if (e == 'W') {
+            for (unsigned k = 0; k < 256; ++k) {
+                bool word = (k >= '0' && k <= '9') || (k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z') || k == '_';
+                if (!word) cc.add((unsigned char)k);
+            }
+            return 0xFF;
+        }
+        if (e == 's') { cc.add(' '); cc.add('\t'); cc.add('\n'); cc.add('\r'); cc.add('\f'); cc.add('\v'); return 0xFF; }
+        if (e == 'S') {
+            for (unsigned k = 0; k < 256; ++k) {
+                if (k != ' ' && k != '\t' && k != '\n' && k != '\r' && k != '\f' && k != '\v') cc.add((unsigned char)k);
+            }
+            return 0xFF;
+        }
+        return (unsigned char)__simple_escape(e);
+    }
+
+    char __simple_escape(char e) {
+        if (e == 'n') return '\n';
+        if (e == 't') return '\t';
+        if (e == 'r') return '\r';
+        if (e == 'f') return '\f';
+        if (e == 'v') return '\v';
+        if (e == '0') return '\0';
+        return e;  // literal
+    }
+
+    void parse_escape() {
+        if (i >= len) { failed = true; return; }
+        char e = p[i];
+        if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
+            CharClass cc;
+            if (e == 'd') cc.add_range('0', '9');
+            else if (e == 'D') { cc.add_range('0', '9'); cc.negate = true; }
+            else if (e == 'w') { cc.add_range('0', '9'); cc.add_range('a', 'z'); cc.add_range('A', 'Z'); cc.add('_'); }
+            else if (e == 'W') { cc.add_range('0', '9'); cc.add_range('a', 'z'); cc.add_range('A', 'Z'); cc.add('_'); cc.negate = true; }
+            else if (e == 's') { cc.add(' '); cc.add('\t'); cc.add('\n'); cc.add('\r'); cc.add('\f'); cc.add('\v'); }
+            else if (e == 'S') { cc.add(' '); cc.add('\t'); cc.add('\n'); cc.add('\r'); cc.add('\f'); cc.add('\v'); cc.negate = true; }
+            int cid = (int)out->classes.size();
+            out->classes.push_back(cc);
+            emit_class_op(cid);
+            ++i;
+            return;
+        }
+        if (e == 'b') { ++i; emit(OP_WBOUND, 0, 0); return; }
+        if (e == 'B') { ++i; emit(OP_NOT_WBOUND, 0, 0); return; }
+        char c = __simple_escape(e);
+        ++i;
+        if (icase && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+            CharClass cc;
+            if (c >= 'a' && c <= 'z') { cc.add((unsigned char)c); cc.add((unsigned char)(c - 32)); }
+            else { cc.add((unsigned char)c); cc.add((unsigned char)(c + 32)); }
+            int cid = (int)out->classes.size();
+            out->classes.push_back(cc);
+            emit_class_op(cid);
+        } else {
+            emit_char((unsigned char)c);
+        }
+    }
+};
+
+inline Compiled __compile(const char* pat, unsigned flags) {
+    Compiled c;
+    c.icase = (flags & regex_constants::icase) != 0;
+    Compiler comp(pat, &c, c.icase);
+    comp.compile();
+    if (!c.valid) throw regex_error(regex_constants::error_paren);
+    return c;
+}
+
+// --- Matcher (backtracking) ---
+inline bool __is_word_char(int c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+inline int __run(const Compiled& re, int pc, const char* text, int sp, int tlen, vector<int>& caps) {
+    // Returns -1 on fail, final sp on success.
+    while (true) {
+        const Instr& in = re.code[pc];
+        int op = in.op;
+        if (op == OP_MATCH) return sp;
+        if (op == OP_CHAR) {
+            if (sp >= tlen) return -1;
+            int got = (unsigned char)text[sp];
+            int want = in.arg1;
+            if (got != want) return -1;
+            ++sp; ++pc;
+        } else if (op == OP_ANYCHAR) {
+            if (sp >= tlen) return -1;
+            if (text[sp] == '\n') return -1;
+            ++sp; ++pc;
+        } else if (op == OP_CLASS) {
+            if (sp >= tlen) return -1;
+            const CharClass& cc = re.classes[in.class_id];
+            if (!cc.test((unsigned char)text[sp])) return -1;
+            ++sp; ++pc;
+        } else if (op == OP_BEGIN) {
+            if (sp != 0) return -1;
+            ++pc;
+        } else if (op == OP_END) {
+            if (sp != tlen) return -1;
+            ++pc;
+        } else if (op == OP_WBOUND) {
+            bool left = sp > 0 && __is_word_char((unsigned char)text[sp - 1]);
+            bool right = sp < tlen && __is_word_char((unsigned char)text[sp]);
+            if (left == right) return -1;
+            ++pc;
+        } else if (op == OP_NOT_WBOUND) {
+            bool left = sp > 0 && __is_word_char((unsigned char)text[sp - 1]);
+            bool right = sp < tlen && __is_word_char((unsigned char)text[sp]);
+            if (left != right) return -1;
+            ++pc;
+        } else if (op == OP_JMP) {
+            pc = in.arg1;
+        } else if (op == OP_SPLIT) {
+            // Snapshot caps so the failing branch can be undone before
+            // we try the alternate target. The size also has to be
+            // restored because OP_SAVE in the failing branch may have
+            // grown the vector.
+            int snap_size = (int)caps.size();
+            vector<int> snap;
+            for (int i = 0; i < snap_size; ++i) snap.push_back(caps[i]);
+            int r = __run(re, in.arg1, text, sp, tlen, caps);
+            if (r >= 0) return r;
+            // Restore: shrink to snap_size, copy snap values back.
+            while ((int)caps.size() > snap_size) caps.pop_back();
+            for (int i = 0; i < snap_size; ++i) caps[i] = snap[i];
+            pc = in.arg2;
+        } else if (op == OP_SAVE) {
+            int slot = in.arg1;
+            while ((int)caps.size() <= slot) caps.push_back(-1);
+            int prev = caps[slot];
+            caps[slot] = sp;
+            int r = __run(re, pc + 1, text, sp, tlen, caps);
+            if (r >= 0) return r;
+            caps[slot] = prev;
+            return -1;
+        } else {
+            return -1;  // unknown op
+        }
+    }
+}
+
+inline bool __match_at(const Compiled& re, const char* text, int sp, int tlen,
+                       vector<int>& caps, bool require_full) {
+    caps.clear();
+    int r = __run(re, 0, text, sp, tlen, caps);
+    if (r < 0) return false;
+    if (require_full && r != tlen) return false;
+    return true;
+}
+
+inline bool __search(const Compiled& re, const char* text, int tlen,
+                     int& match_start, vector<int>& caps) {
+    for (int s = 0; s <= tlen; ++s) {
+        if (__match_at(re, text, s, tlen, caps, false)) {
+            match_start = s;
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace __regex_impl
+
 // https://en.cppreference.com/w/cpp/regex/regex_traits
 template<class CharT> struct regex_traits {
     using char_type = CharT;
@@ -112,35 +718,74 @@ public:
     static constexpr flag_type collate = regex_constants::collate;
     static constexpr flag_type multiline = regex_constants::multiline;
 
-    basic_regex() {}
-    explicit basic_regex(const CharT*, flag_type = ECMAScript) { throw 0; }
-    basic_regex(const CharT*, size_t, flag_type = ECMAScript) { throw 0; }
-    basic_regex(const basic_regex&) { throw 0; }
-    basic_regex(basic_regex&&) noexcept { throw 0; }
-    basic_regex(const string_type&, flag_type = ECMAScript) { throw 0; }
-    template<class InputIt> basic_regex(InputIt, InputIt, flag_type = ECMAScript) { throw 0; }
-    basic_regex(initializer_list<CharT>, flag_type = ECMAScript) { throw 0; }
+    basic_regex() : __c(), __flags(ECMAScript) {}
+    explicit basic_regex(const CharT* p, flag_type f = ECMAScript)
+        : __c(__regex_impl::__compile(p, (unsigned)f)), __flags(f) {}
+    basic_regex(const CharT* p, size_t, flag_type f = ECMAScript)
+        : __c(__regex_impl::__compile(p, (unsigned)f)), __flags(f) {}
+    basic_regex(const basic_regex& other) : __c(other.__c), __flags(other.__flags) {}
+    basic_regex(basic_regex&& other) noexcept : __c(static_cast<__regex_impl::Compiled&&>(other.__c)), __flags(other.__flags) {}
+    basic_regex(const string_type& s, flag_type f = ECMAScript)
+        : __c(__regex_impl::__compile(s.c_str(), (unsigned)f)), __flags(f) {}
+    template<class InputIt> basic_regex(InputIt first, InputIt last, flag_type f = ECMAScript)
+        : __c(), __flags(f)
+    {
+        basic_string<CharT> tmp;
+        for (InputIt it = first; it != last; ++it) tmp.push_back(*it);
+        __c = __regex_impl::__compile(tmp.c_str(), (unsigned)f);
+    }
+    basic_regex(initializer_list<CharT> il, flag_type f = ECMAScript) : __c(), __flags(f) {
+        basic_string<CharT> tmp;
+        for (const CharT* it = il.begin(); it != il.end(); ++it) tmp.push_back(*it);
+        __c = __regex_impl::__compile(tmp.c_str(), (unsigned)f);
+    }
     ~basic_regex() = default;
 
-    basic_regex& operator=(const basic_regex&) { throw 0; }
-    basic_regex& operator=(basic_regex&&) noexcept { throw 0; }
-    basic_regex& operator=(const CharT*) { throw 0; }
-    basic_regex& operator=(initializer_list<CharT>) { throw 0; }
-    basic_regex& operator=(const string_type&) { throw 0; }
+    basic_regex& operator=(const basic_regex& o) { __c = o.__c; __flags = o.__flags; return *this; }
+    basic_regex& operator=(basic_regex&& o) noexcept { __c = static_cast<__regex_impl::Compiled&&>(o.__c); __flags = o.__flags; return *this; }
+    basic_regex& operator=(const CharT* p) { return assign(p); }
+    basic_regex& operator=(initializer_list<CharT> il) { return assign(il); }
+    basic_regex& operator=(const string_type& s) { return assign(s); }
 
-    basic_regex& assign(const basic_regex&) { throw 0; }
-    basic_regex& assign(basic_regex&&) noexcept { throw 0; }
-    basic_regex& assign(const CharT*, flag_type = ECMAScript) { throw 0; }
-    basic_regex& assign(const CharT*, size_t, flag_type = ECMAScript) { throw 0; }
-    basic_regex& assign(const string_type&, flag_type = ECMAScript) { throw 0; }
-    template<class InputIt> basic_regex& assign(InputIt, InputIt, flag_type = ECMAScript) { throw 0; }
-    basic_regex& assign(initializer_list<CharT>, flag_type = ECMAScript) { throw 0; }
+    basic_regex& assign(const basic_regex& o) { __c = o.__c; __flags = o.__flags; return *this; }
+    basic_regex& assign(basic_regex&& o) noexcept { __c = static_cast<__regex_impl::Compiled&&>(o.__c); __flags = o.__flags; return *this; }
+    basic_regex& assign(const CharT* p, flag_type f = ECMAScript) {
+        __c = __regex_impl::__compile(p, (unsigned)f);
+        __flags = f;
+        return *this;
+    }
+    basic_regex& assign(const CharT* p, size_t, flag_type f = ECMAScript) { return assign(p, f); }
+    basic_regex& assign(const string_type& s, flag_type f = ECMAScript) { return assign(s.c_str(), f); }
+    template<class InputIt> basic_regex& assign(InputIt first, InputIt last, flag_type f = ECMAScript) {
+        basic_string<CharT> tmp;
+        for (InputIt it = first; it != last; ++it) tmp.push_back(*it);
+        return assign(tmp.c_str(), f);
+    }
+    basic_regex& assign(initializer_list<CharT> il, flag_type f = ECMAScript) {
+        basic_string<CharT> tmp;
+        for (const CharT* it = il.begin(); it != il.end(); ++it) tmp.push_back(*it);
+        return assign(tmp.c_str(), f);
+    }
 
-    unsigned mark_count() const { throw 0; }
-    flag_type flags() const { throw 0; }
+    unsigned mark_count() const { return __c.num_groups - 1; }
+    flag_type flags() const { return __flags; }
     locale_type imbue(locale_type) { throw 0; }
     locale_type getloc() const { throw 0; }
-    void swap(basic_regex&) { throw 0; }
+    void swap(basic_regex& o) {
+        __regex_impl::Compiled t = __c;
+        __c = o.__c;
+        o.__c = t;
+        flag_type f = __flags;
+        __flags = o.__flags;
+        o.__flags = f;
+    }
+
+    // Internal accessor used by regex_match/regex_search.
+    const __regex_impl::Compiled& __compiled() const { return __c; }
+
+private:
+    __regex_impl::Compiled __c;
+    flag_type __flags;
 };
 
 template<class CharT, class Traits>
@@ -150,20 +795,34 @@ using regex = basic_regex<char>;
 using wregex = basic_regex<wchar_t>;
 
 // https://en.cppreference.com/w/cpp/regex/sub_match
-template<class BidirIt> class sub_match : public pair<BidirIt, BidirIt> {
+// Spec inherits from `pair<BidirIt, BidirIt>`, but cpplet's picker
+// can't navigate to inherited data fields (`sm.first = ...` trips
+// "member is not a data field"). Store the iterators directly and
+// keep `first`/`second` as the spec-mandated public field names.
+template<class BidirIt> class sub_match {
 public:
     using value_type = typename iterator_traits<BidirIt>::value_type;
     using difference_type = typename iterator_traits<BidirIt>::difference_type;
     using iterator = BidirIt;
     using string_type = basic_string<value_type>;
+    BidirIt first;
+    BidirIt second;
     bool matched = false;
 
-    difference_type length() const { throw 0; }
-    operator string_type() const { throw 0; }
-    string_type str() const { throw 0; }
-    int compare(const sub_match&) const { throw 0; }
-    int compare(const string_type&) const { throw 0; }
-    int compare(const value_type*) const { throw 0; }
+    difference_type length() const {
+        if (!matched) return 0;
+        return second - first;
+    }
+    operator string_type() const { return str(); }
+    string_type str() const {
+        string_type s;
+        if (!matched) return s;
+        for (BidirIt it = first; it != second; ++it) s.push_back(*it);
+        return s;
+    }
+    int compare(const sub_match& other) const { return str().compare(other.str()); }
+    int compare(const string_type& s) const { return str().compare(s); }
+    int compare(const value_type* p) const { return str().compare(p); }
 };
 
 using csub_match = sub_match<const char*>;
@@ -212,6 +871,12 @@ using wsmatch = match_results<wstring::const_iterator>;
 }
 
 // https://en.cppreference.com/w/cpp/regex/match_results
+//
+// CB-164 (`vector<sub_match<const T>>::push_back` trips the picker
+// on `~sub_match<const T>()` dispatch) forces the storage to be a
+// fixed-size array rather than the spec's `vector<sub_match>`.
+// The cap is 16 captures (group 0 + 15 user groups), which covers
+// essentially every real-world ECMAScript regex.
 template<class BidirIt, class Allocator>
 class match_results {
 public:
@@ -226,32 +891,54 @@ public:
     using char_type = typename iterator_traits<BidirIt>::value_type;
     using string_type = basic_string<char_type>;
 
-    match_results() = default;
-    explicit match_results(const Allocator&) {}
+    // Cap kept as a literal in the array bound — `static constexpr`
+    // member as the bound trips the array allocator in cpplet.
+    match_results() : __ready(false), __size(0) {}
+    explicit match_results(const Allocator&) : __ready(false), __size(0) {}
     match_results(const match_results&) = default;
     match_results(match_results&&) noexcept = default;
     ~match_results() = default;
     match_results& operator=(const match_results&) = default;
     match_results& operator=(match_results&&) noexcept = default;
 
-    bool ready() const { throw 0; }
-    size_type size() const noexcept { throw 0; }
-    size_type max_size() const noexcept { throw 0; }
-    [[nodiscard]] bool empty() const noexcept { throw 0; }
-    difference_type length(size_type = 0) const { throw 0; }
-    difference_type position(size_type = 0) const { throw 0; }
-    string_type str(size_type = 0) const { throw 0; }
-    const_reference operator[](size_type) const { throw 0; }
-    const_reference prefix() const { throw 0; }
-    const_reference suffix() const { throw 0; }
-    const_iterator begin() const { throw 0; }
-    const_iterator end() const { throw 0; }
-    const_iterator cbegin() const { throw 0; }
-    const_iterator cend() const { throw 0; }
+    bool ready() const { return __ready; }
+    size_type size() const noexcept { return __size; }
+    size_type max_size() const noexcept { return 16; }
+    [[nodiscard]] bool empty() const noexcept { return __size == 0; }
+    difference_type length(size_type n = 0) const { return (*this)[n].length(); }
+    difference_type position(size_type n = 0) const {
+        if (!__ready || n >= __size || !__matches[n].matched) return -1;
+        return __matches[n].first - __begin;
+    }
+    string_type str(size_type n = 0) const { return (*this)[n].str(); }
+    const_reference operator[](size_type n) const { return __matches[n]; }
+    const_reference prefix() const { return __prefix; }
+    const_reference suffix() const { return __suffix; }
+    const_iterator begin() const { return __matches; }
+    const_iterator end() const { return __matches + __size; }
+    const_iterator cbegin() const { return begin(); }
+    const_iterator cend() const { return end(); }
     template<class OutputIt> OutputIt format(OutputIt, const char_type*, const char_type*, regex_constants::match_flag_type = regex_constants::format_default) const { throw 0; }
     template<class OutputIt> OutputIt format(OutputIt, const string_type&, regex_constants::match_flag_type = regex_constants::format_default) const { throw 0; }
-    allocator_type get_allocator() const { throw 0; }
-    void swap(match_results&) { throw 0; }
+    allocator_type get_allocator() const { return Allocator(); }
+    void swap(match_results& other) {
+        bool tr = __ready; __ready = other.__ready; other.__ready = tr;
+        size_type ts = __size; __size = other.__size; other.__size = ts;
+        for (size_type i = 0; i < 16; ++i) {
+            sub_match<BidirIt> t = __matches[i]; __matches[i] = other.__matches[i]; other.__matches[i] = t;
+        }
+        sub_match<BidirIt> tp = __prefix; __prefix = other.__prefix; other.__prefix = tp;
+        sub_match<BidirIt> ts2 = __suffix; __suffix = other.__suffix; other.__suffix = ts2;
+        BidirIt tb = __begin; __begin = other.__begin; other.__begin = tb;
+    }
+
+    // Internal — populated by regex_match / regex_search.
+    bool __ready;
+    size_type __size;
+    sub_match<BidirIt> __matches[16];
+    sub_match<BidirIt> __prefix;
+    sub_match<BidirIt> __suffix;
+    BidirIt __begin;
 };
 
 using cmatch  = match_results<const char*>;
@@ -259,31 +946,300 @@ using wcmatch = match_results<const wchar_t*>;
 using smatch  = match_results<string::const_iterator>;
 using wsmatch = match_results<wstring::const_iterator>;
 
+// Internal helper — populate match_results from captures vector.
+// `caps` holds save-slot positions: caps[2k] = group-k start offset,
+// caps[2k+1] = group-k end offset. Offsets are relative to text-begin.
+template<class BidirIt, class Allocator>
+void __regex_assign_results(match_results<BidirIt, Allocator>& m, BidirIt text_begin, BidirIt text_end,
+                            const vector<int>& caps, int num_groups, int prefix_len, int match_end) {
+    m.__ready = true;
+    m.__begin = text_begin;
+    using SzT = typename match_results<BidirIt, Allocator>::size_type;
+    int n = num_groups;
+    if (n > 16) n = 16;
+    m.__size = (SzT)n;
+    for (int g = 0; g < n; ++g) {
+        int start_slot = g * 2;
+        int end_slot = g * 2 + 1;
+        if (start_slot < (int)caps.size() && end_slot < (int)caps.size()
+            && caps[start_slot] >= 0 && caps[end_slot] >= 0) {
+            m.__matches[g].first = text_begin + caps[start_slot];
+            m.__matches[g].second = text_begin + caps[end_slot];
+            m.__matches[g].matched = true;
+        } else {
+            m.__matches[g].first = text_end;
+            m.__matches[g].second = text_end;
+            m.__matches[g].matched = false;
+        }
+    }
+    // prefix: [text_begin, group0_start) — used by regex_search.
+    m.__prefix.first = text_begin;
+    m.__prefix.second = text_begin + prefix_len;
+    m.__prefix.matched = prefix_len > 0;
+    // suffix: [match_end, text_end)
+    m.__suffix.first = text_begin + match_end;
+    m.__suffix.second = text_end;
+    m.__suffix.matched = m.__suffix.second != m.__suffix.first;
+}
+
+// --- regex_match / regex_search algorithms ---
+//
+// CB-163 affects every standard signature in this section:
+//  (a) default arguments on free fn templates don't dispatch, so the
+//      `match_flag_type = match_default` spec form must be split into
+//      two explicit overloads (with and without the flag arg).
+//  (b) inline enum literals (`regex_constants::match_default`) don't
+//      bind to a `match_flag_type` template fn parameter, so the
+//      3-arg form is only reachable via a pre-bound flag variable
+//      or `static_cast<match_flag_type>(0)`.
+//
+// Per project rules we keep the spec-declared `match_flag_type` param
+// on the 3-arg forms (don't change the enum to an `unsigned` typedef
+// just to route around the picker bug). The 2-arg forms provide the
+// common no-flag usage that everyone actually writes.
+
 // https://en.cppreference.com/w/cpp/regex/regex_match
-template<class BidirIt, class Allocator, class CharT, class Traits>
-bool regex_match(BidirIt, BidirIt, match_results<BidirIt, Allocator>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+template<class CharT, class Traits>
+bool regex_match(const CharT* p, const basic_regex<CharT, Traits>& re,
+                 regex_constants::match_flag_type) {
+    int tlen = 0;
+    while (p[tlen]) ++tlen;
+    vector<int> caps;
+    return __regex_impl::__match_at(re.__compiled(), p, 0, tlen, caps, true);
+}
+template<class CharT, class Traits>
+bool regex_match(const CharT* p, const basic_regex<CharT, Traits>& re) {
+    int tlen = 0;
+    while (p[tlen]) ++tlen;
+    vector<int> caps;
+    return __regex_impl::__match_at(re.__compiled(), p, 0, tlen, caps, true);
+}
+// Populate cmatch from captures. Non-template so the templated-
+// destructor issue (CB-164) on sub_match<const char*> stays at file
+// scope rather than from inside a template fn body.
+inline void __regex_fill_cmatch(cmatch& m, const char* p, int tlen,
+                                const vector<int>& caps, int num_groups,
+                                int prefix_len, int match_end) {
+    m.__ready = true;
+    m.__begin = p;
+    int n = num_groups;
+    if (n > 16) n = 16;
+    m.__size = n;
+    for (int g = 0; g < n; ++g) {
+        int start_slot = g * 2;
+        int end_slot = g * 2 + 1;
+        if (start_slot < (int)caps.size() && end_slot < (int)caps.size()
+            && caps[start_slot] >= 0 && caps[end_slot] >= 0) {
+            m.__matches[g].first = p + caps[start_slot];
+            m.__matches[g].second = p + caps[end_slot];
+            m.__matches[g].matched = true;
+        } else {
+            m.__matches[g].first = p + tlen;
+            m.__matches[g].second = p + tlen;
+            m.__matches[g].matched = false;
+        }
+    }
+    m.__prefix.first = p;
+    m.__prefix.second = p + prefix_len;
+    m.__prefix.matched = prefix_len > 0;
+    m.__suffix.first = p + match_end;
+    m.__suffix.second = p + tlen;
+    m.__suffix.matched = match_end != tlen;
+}
+
+template<class CharT, class Alloc, class Traits>
+bool regex_match(const CharT* p, match_results<const CharT*, Alloc>& m,
+                 const basic_regex<CharT, Traits>& re,
+                 regex_constants::match_flag_type) {
+    int tlen = 0;
+    while (p[tlen]) ++tlen;
+    vector<int> caps;
+    bool ok = __regex_impl::__match_at(re.__compiled(), p, 0, tlen, caps, true);
+    if (!ok) {
+        m.__ready = false; m.__size = 0; return false;
+    }
+    int match_end = (caps.size() > 1) ? caps[1] : tlen;
+    __regex_fill_cmatch(m, p, tlen, caps, re.__compiled().num_groups, 0, match_end);
+    return true;
+}
+template<class CharT, class Alloc, class Traits>
+bool regex_match(const CharT* p, match_results<const CharT*, Alloc>& m,
+                 const basic_regex<CharT, Traits>& re) {
+    int tlen = 0;
+    while (p[tlen]) ++tlen;
+    vector<int> caps;
+    bool ok = __regex_impl::__match_at(re.__compiled(), p, 0, tlen, caps, true);
+    if (!ok) {
+        m.__ready = false; m.__size = 0; return false;
+    }
+    int match_end = (caps.size() > 1) ? caps[1] : tlen;
+    __regex_fill_cmatch(m, p, tlen, caps, re.__compiled().num_groups, 0, match_end);
+    return true;
+}
 template<class BidirIt, class CharT, class Traits>
-bool regex_match(BidirIt, BidirIt, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
-template<class CharT, class Allocator, class Traits>
-bool regex_match(const CharT*, match_results<const CharT*, Allocator>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
-template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
-bool regex_match(const basic_string<CharT, STraits, SAlloc>&, match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+bool regex_match(BidirIt first, BidirIt last, const basic_regex<CharT, Traits>& re,
+                 regex_constants::match_flag_type) {
+    basic_string<CharT> buf;
+    for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
+    vector<int> caps;
+    return __regex_impl::__match_at(re.__compiled(), buf.c_str(), 0, (int)buf.size(), caps, true);
+}
+template<class BidirIt, class CharT, class Traits>
+bool regex_match(BidirIt first, BidirIt last, const basic_regex<CharT, Traits>& re) {
+    basic_string<CharT> buf;
+    for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
+    vector<int> caps;
+    return __regex_impl::__match_at(re.__compiled(), buf.c_str(), 0, (int)buf.size(), caps, true);
+}
+template<class BidirIt, class Allocator, class CharT, class Traits>
+bool regex_match(BidirIt first, BidirIt last, match_results<BidirIt, Allocator>& m,
+                 const basic_regex<CharT, Traits>& re,
+                 regex_constants::match_flag_type) {
+    basic_string<CharT> buf;
+    for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
+    vector<int> caps;
+    if (!__regex_impl::__match_at(re.__compiled(), buf.c_str(), 0, (int)buf.size(), caps, true)) {
+        m.__ready = false; m.__size = 0; return false;
+    }
+    int match_end = (caps.size() > 1) ? caps[1] : (int)buf.size();
+    __regex_assign_results(m, first, last, caps, re.__compiled().num_groups, 0, match_end);
+    return true;
+}
+template<class BidirIt, class Allocator, class CharT, class Traits>
+bool regex_match(BidirIt first, BidirIt last, match_results<BidirIt, Allocator>& m,
+                 const basic_regex<CharT, Traits>& re) {
+    basic_string<CharT> buf;
+    for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
+    vector<int> caps;
+    if (!__regex_impl::__match_at(re.__compiled(), buf.c_str(), 0, (int)buf.size(), caps, true)) {
+        m.__ready = false; m.__size = 0; return false;
+    }
+    int match_end = (caps.size() > 1) ? caps[1] : (int)buf.size();
+    __regex_assign_results(m, first, last, caps, re.__compiled().num_groups, 0, match_end);
+    return true;
+}
+template<class STraits, class SAlloc, class CharT, class Traits>
+bool regex_match(const basic_string<CharT, STraits, SAlloc>& s,
+                 const basic_regex<CharT, Traits>& re,
+                 regex_constants::match_flag_type) {
+    vector<int> caps;
+    return __regex_impl::__match_at(re.__compiled(), s.c_str(), 0, (int)s.size(), caps, true);
+}
+template<class STraits, class SAlloc, class CharT, class Traits>
+bool regex_match(const basic_string<CharT, STraits, SAlloc>& s,
+                 const basic_regex<CharT, Traits>& re) {
+    vector<int> caps;
+    return __regex_impl::__match_at(re.__compiled(), s.c_str(), 0, (int)s.size(), caps, true);
+}
 
 // https://en.cppreference.com/w/cpp/regex/regex_search
-template<class BidirIt, class Allocator, class CharT, class Traits>
-bool regex_search(BidirIt, BidirIt, match_results<BidirIt, Allocator>&, const basic_regex<CharT, Traits>&, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
-
-// https://en.cppreference.com/w/cpp/regex/regex_search additional overloads
-template<class BidirIt, class CharT, class Traits>
-bool regex_search(BidirIt first, BidirIt last, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
-template<class CharT, class Traits>
-bool regex_search(const CharT* s, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
 template<class CharT, class Alloc, class Traits>
-bool regex_search(const CharT* s, match_results<const CharT*, Alloc>& m, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+bool regex_search(const CharT* p, match_results<const CharT*, Alloc>& m,
+                  const basic_regex<CharT, Traits>& re,
+                  regex_constants::match_flag_type) {
+    int tlen = 0;
+    while (p[tlen]) ++tlen;
+    vector<int> caps;
+    int start = -1;
+    if (!__regex_impl::__search(re.__compiled(), p, tlen, start, caps)) {
+        m.__ready = false; m.__size = 0; return false;
+    }
+    int match_end = (caps.size() > 1) ? caps[1] : start;
+    __regex_fill_cmatch(m, p, tlen, caps, re.__compiled().num_groups, start, match_end);
+    return true;
+}
+template<class CharT, class Alloc, class Traits>
+bool regex_search(const CharT* p, match_results<const CharT*, Alloc>& m,
+                  const basic_regex<CharT, Traits>& re) {
+    int tlen = 0;
+    while (p[tlen]) ++tlen;
+    vector<int> caps;
+    int start = -1;
+    if (!__regex_impl::__search(re.__compiled(), p, tlen, start, caps)) {
+        m.__ready = false; m.__size = 0; return false;
+    }
+    int match_end = (caps.size() > 1) ? caps[1] : start;
+    __regex_fill_cmatch(m, p, tlen, caps, re.__compiled().num_groups, start, match_end);
+    return true;
+}
+template<class CharT, class Traits>
+bool regex_search(const CharT* p, const basic_regex<CharT, Traits>& re,
+                  regex_constants::match_flag_type) {
+    int tlen = 0;
+    while (p[tlen]) ++tlen;
+    vector<int> caps;
+    int start = -1;
+    return __regex_impl::__search(re.__compiled(), p, tlen, start, caps);
+}
+template<class CharT, class Traits>
+bool regex_search(const CharT* p, const basic_regex<CharT, Traits>& re) {
+    int tlen = 0;
+    while (p[tlen]) ++tlen;
+    vector<int> caps;
+    int start = -1;
+    return __regex_impl::__search(re.__compiled(), p, tlen, start, caps);
+}
+template<class BidirIt, class Allocator, class CharT, class Traits>
+bool regex_search(BidirIt first, BidirIt last, match_results<BidirIt, Allocator>& m,
+                  const basic_regex<CharT, Traits>& re,
+                  regex_constants::match_flag_type) {
+    basic_string<CharT> buf;
+    for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
+    vector<int> caps;
+    int start = -1;
+    if (!__regex_impl::__search(re.__compiled(), buf.c_str(), (int)buf.size(), start, caps)) {
+        m.__ready = false; m.__size = 0; return false;
+    }
+    int match_end = (caps.size() > 1) ? caps[1] : start;
+    __regex_assign_results(m, first, last, caps, re.__compiled().num_groups, start, match_end);
+    return true;
+}
+template<class BidirIt, class Allocator, class CharT, class Traits>
+bool regex_search(BidirIt first, BidirIt last, match_results<BidirIt, Allocator>& m,
+                  const basic_regex<CharT, Traits>& re) {
+    basic_string<CharT> buf;
+    for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
+    vector<int> caps;
+    int start = -1;
+    if (!__regex_impl::__search(re.__compiled(), buf.c_str(), (int)buf.size(), start, caps)) {
+        m.__ready = false; m.__size = 0; return false;
+    }
+    int match_end = (caps.size() > 1) ? caps[1] : start;
+    __regex_assign_results(m, first, last, caps, re.__compiled().num_groups, start, match_end);
+    return true;
+}
+template<class BidirIt, class CharT, class Traits>
+bool regex_search(BidirIt first, BidirIt last, const basic_regex<CharT, Traits>& re,
+                  regex_constants::match_flag_type) {
+    basic_string<CharT> buf;
+    for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
+    vector<int> caps;
+    int start = -1;
+    return __regex_impl::__search(re.__compiled(), buf.c_str(), (int)buf.size(), start, caps);
+}
+template<class BidirIt, class CharT, class Traits>
+bool regex_search(BidirIt first, BidirIt last, const basic_regex<CharT, Traits>& re) {
+    basic_string<CharT> buf;
+    for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
+    vector<int> caps;
+    int start = -1;
+    return __regex_impl::__search(re.__compiled(), buf.c_str(), (int)buf.size(), start, caps);
+}
 template<class STraits, class SAlloc, class CharT, class Traits>
-bool regex_search(const basic_string<CharT, STraits, SAlloc>& s, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
-template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
-bool regex_search(const basic_string<CharT, STraits, SAlloc>& s, match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>& m, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+bool regex_search(const basic_string<CharT, STraits, SAlloc>& s,
+                  const basic_regex<CharT, Traits>& re,
+                  regex_constants::match_flag_type) {
+    vector<int> caps;
+    int start = -1;
+    return __regex_impl::__search(re.__compiled(), s.c_str(), (int)s.size(), start, caps);
+}
+template<class STraits, class SAlloc, class CharT, class Traits>
+bool regex_search(const basic_string<CharT, STraits, SAlloc>& s,
+                  const basic_regex<CharT, Traits>& re) {
+    vector<int> caps;
+    int start = -1;
+    return __regex_impl::__search(re.__compiled(), s.c_str(), (int)s.size(), start, caps);
+}
 
 // https://en.cppreference.com/w/cpp/regex/regex_replace
 template<class OutputIt, class BidirIt, class Traits, class CharT>
@@ -301,11 +1257,8 @@ basic_string<CharT> regex_replace(const CharT* s, const basic_regex<CharT, Trait
 template<class Traits, class CharT, class STraits, class SAlloc>
 basic_string<CharT, STraits, SAlloc> regex_replace(const basic_string<CharT, STraits, SAlloc>& s, const basic_regex<CharT, Traits>& re, const CharT* fmt, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
 
-// additional regex_match overloads
-template<class CharT, class Traits>
-bool regex_match(const CharT* s, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
-template<class STraits, class SAlloc, class CharT, class Traits>
-bool regex_match(const basic_string<CharT, STraits, SAlloc>& s, const basic_regex<CharT, Traits>& re, regex_constants::match_flag_type = regex_constants::match_default) { throw 0; }
+// (regex_match no-match-results overloads defined above with the
+// rest of the regex_match family.)
 
 // https://en.cppreference.com/w/cpp/regex/regex_iterator
 template<class BidirIt, class CharT = typename iterator_traits<BidirIt>::value_type, class Traits = regex_traits<CharT>>

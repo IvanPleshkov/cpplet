@@ -1143,6 +1143,10 @@ int Compiler::dump_tree_ir() {
 
     std::unique_ptr<ir::Module> module;
     t("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
+    // C2 / P2900 — TU-level contract semantic, read by the tree-interp's
+    // `ContractCheck` handler. 0=ignore 1=observe 2=enforce 3=quick_enforce.
+    module->contracts_semantic = static_cast<int>(contracts_semantic_);
+    module->source_file_path = input_path_;
     ir::TreeInterpBackend backend;
     // C++26 reflection — let the interpreter route runtime
     // metafunction calls back through the SymbolTable's reflection
@@ -1315,6 +1319,11 @@ int Compiler::execute() {
                                 &registry, &diagnostics_);
 
     auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
+    // C2 / P2900 — thread TU-level contract config into the module
+    // so the tree-interp's `ContractCheck` handler can pick the
+    // semantic + report the source file path on violations.
+    module->contracts_semantic = static_cast<int>(contracts_semantic_);
+    module->source_file_path = input_path_;
     ir::TreeInterpBackend backend;
     backend.set_symbol_table(&st);
     backend.compile_module(*module);
@@ -1363,7 +1372,14 @@ int Compiler::execute() {
         diagnostics_.emit_to(std::cerr);
         return 0;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "cpplet: %s\n", e.what());
+        // Empty `what()` is the marker the tree-interp uses to say
+        // "terminating cleanly, the user-visible diagnostic was
+        // already printed" — see C2 / P2900 P9 (`__cpplet_terminate`).
+        // Skip the "cpplet:" line in that case.
+        const char* what = e.what();
+        if (what && *what) {
+            std::fprintf(stderr, "cpplet: %s\n", what);
+        }
         diagnostics_.emit_to(std::cerr);
         return 1;
     }

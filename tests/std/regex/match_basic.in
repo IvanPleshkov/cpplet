@@ -1,0 +1,40 @@
+// regex_match: anchored full-string match against compiled basic_regex.
+// Exercises literals, char classes, quantifiers, alternation, and
+// the const-char* / basic_string overloads (no flags).
+//
+// CB-163 prevents calling regex_match with an inline
+// `regex_constants::match_default` literal; the 3-arg form is only
+// reachable with a pre-bound `match_flag_type` variable.
+
+#include <regex>
+
+int main() {
+    // Literal full match.
+    std::regex r1("hello");
+    if (!std::regex_match("hello", r1)) return 1;
+    if (std::regex_match("xyz", r1)) return 2;
+    if (std::regex_match("hellox", r1)) return 3;  // partial; regex_match needs full
+
+    // Character class + quantifier.
+    std::regex r2("[abc]+");
+    if (!std::regex_match("aabbc", r2)) return 4;
+    if (std::regex_match("aabbcd", r2)) return 5;
+
+    // Star.
+    std::regex r3("a*b");
+    if (!std::regex_match("aaab", r3)) return 6;
+    if (!std::regex_match("b", r3)) return 7;
+    if (std::regex_match("aaa", r3)) return 8;
+
+    // Alternation.
+    std::regex r4("cat|dog");
+    if (!std::regex_match("cat", r4)) return 9;
+    if (!std::regex_match("dog", r4)) return 10;
+    if (std::regex_match("bird", r4)) return 11;
+
+    // 3-arg form via pre-bound flag variable (CB-163 path).
+    std::regex_constants::match_flag_type f = std::regex_constants::match_default;
+    if (!std::regex_match("hello", r1, f)) return 12;
+
+    return 0;
+}

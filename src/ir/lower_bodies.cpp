@@ -181,13 +181,13 @@ void Lowerer::lower_bodies() {
                 if (cl->text == "pre") {
                     auto check = make_node(IrKind::ContractCheck, *cl);
                     check->int_value = 0;  // pre
-                    check->text = "pre";
+                    check->text = st_.intern(render_contract_predicate(cond));
                     check->children.push_back(to_rvalue(lower_expr(cond)));
                     pre_checks.push_back(std::move(check));
                 } else if (cl->text == "post" && is_void) {
                     auto check = make_node(IrKind::ContractCheck, *cl);
                     check->int_value = 1;  // post
-                    check->text = "post";
+                    check->text = st_.intern(render_contract_predicate(cond));
                     check->children.push_back(to_rvalue(lower_expr(cond)));
                     tail_post_checks.push_back(std::move(check));
                 }

@@ -14,3 +14,15 @@ enum class CppStandard {
     Cpp23,
     Cpp26,
 };
+
+// C++26 / P2900 — TU-level contract evaluation semantic. cpplet ships
+// all four modes; the IR `ContractCheck` reads this and either skips
+// the check, runs the predicate and ignores the result, or runs +
+// dispatches to the violation handler. CLI surface: `-fcontracts=`
+// (default `enforce`, matching the proposal's recommended default).
+enum class ContractsSemantic {
+    Ignore,
+    Observe,
+    Enforce,
+    QuickEnforce,
+};

@@ -576,6 +576,15 @@ private:
     IrNodePtr wrap_return_with_post_checks(IrNodePtr ret_node,
                                              const Node& n);
 
+    // C++26 / P2900 P12 — render a contract predicate AST to a
+    // human-readable source-like string for the violation handler's
+    // `comment` slot. Best-effort: covers the common Expr shapes
+    // (literals, names, member access, binary / unary / call), and
+    // falls back to a placeholder for anything fancier. Stashed on
+    // the ContractCheck IR node's `text` slot; the tree-interp
+    // hands it to `__cpp_contracts_invoke` as the comment arg.
+    std::string render_contract_predicate(const Node& n);
+
     // Build the complete destruction sequence for a class-typed
     // local. The local is the most-derived object of its scope, so
     // after `Call(~T)` we emit one `Call(~V)` per virtual base

@@ -1,0 +1,20 @@
+// C2 / P2900 P7 — when `<contracts>` is in scope, contract violations
+// route through `std::contracts::__cpp_contracts_invoke`, which
+// builds a `contract_violation` object and hands it to
+// `invoke_default_contract_violation_handler`. The header's default
+// implementation prints the violation to stderr via the same
+// `__cpplet_write_stderr` intrinsic that `<iostream>` uses, then
+// terminates.
+//
+// User code that wants to inspect violations can override
+// `__cpp_contracts_invoke` before this header is loaded.
+
+#include <contracts>
+
+int square(int x) pre(x >= 0) {
+    return x * x;
+}
+
+int main() {
+    return square(-1);  // violates pre → header-routed diagnostic
+}
