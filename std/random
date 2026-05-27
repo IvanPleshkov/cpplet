@@ -7,6 +7,9 @@
 #include "iosfwd"
 #include "initializer_list"
 #include "vector"
+#include "cmath"
+#include "limits"
+#include "numbers"
 
 namespace std {
 
@@ -377,18 +380,28 @@ public:
         RealType a_, b_;
     };
     uniform_real_distribution() : uniform_real_distribution(0.0) {}
-    explicit uniform_real_distribution(RealType a, RealType b = 1.0) { throw 0; }
-    explicit uniform_real_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    RealType a() const { throw 0; }
-    RealType b() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit uniform_real_distribution(RealType a, RealType b = 1.0) : lo_(a), hi_(b) {}
+    explicit uniform_real_distribution(const param_type& p) : lo_(p.a()), hi_(p.b()) {}
+    // lo + (hi - lo) * U where U ∈ [0, 1) via generate_canonical.
+    template<class URBG> result_type operator()(URBG& g) {
+        RealType u = generate_canonical<RealType>(g);
+        return lo_ + (hi_ - lo_) * u;
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& p) {
+        RealType u = generate_canonical<RealType>(g);
+        return p.a() + (p.b() - p.a()) * u;
+    }
+    result_type min() const { return lo_; }
+    result_type max() const { return hi_; }
+    RealType a() const { return lo_; }
+    RealType b() const { return hi_; }
+    param_type param() const { return param_type(lo_, hi_); }
+    void param(const param_type& p) { lo_ = p.a(); hi_ = p.b(); }
     void reset() {}
     friend bool operator==(const uniform_real_distribution&, const uniform_real_distribution&) = default;
+private:
+    RealType lo_, hi_;
+public:
     template<class CharT, class Traits> friend basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>&, const uniform_real_distribution&);
     template<class CharT, class Traits> friend basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, uniform_real_distribution&);
 };
@@ -407,17 +420,23 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     bernoulli_distribution() : bernoulli_distribution(0.5) {}
-    explicit bernoulli_distribution(double p) { throw 0; }
-    explicit bernoulli_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    double p() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit bernoulli_distribution(double p) : p_(p) {}
+    explicit bernoulli_distribution(const param_type& pp) : p_(pp.p()) {}
+    template<class URBG> result_type operator()(URBG& g) {
+        return generate_canonical<double>(g) < p_;
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        return generate_canonical<double>(g) < pp.p();
+    }
+    double p() const { return p_; }
+    param_type param() const { return param_type(p_); }
+    void param(const param_type& pp) { p_ = pp.p(); }
     result_type min() const { return false; }
     result_type max() const { return true; }
     void reset() {}
     friend bool operator==(const bernoulli_distribution&, const bernoulli_distribution&) = default;
+private:
+    double p_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/binomial_distribution
@@ -435,18 +454,37 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     binomial_distribution() : binomial_distribution(1) {}
-    explicit binomial_distribution(IntType t, double p = 0.5) { throw 0; }
-    explicit binomial_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    IntType t() const { throw 0; }
-    double p() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit binomial_distribution(IntType t, double p = 0.5) : t_(t), p_(p) {}
+    explicit binomial_distribution(const param_type& pp) : t_(pp.t()), p_(pp.p()) {}
+    // Sum of t_ bernoullis. V1: simple, O(t) per call — fine for
+    // small t, slow for large t. Spec allows any correct algorithm.
+    template<class URBG> result_type operator()(URBG& g) {
+        IntType count = 0;
+        for (IntType i = 0; i < t_; ++i) {
+            if (generate_canonical<double>(g) < p_) ++count;
+        }
+        return count;
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        IntType count = 0;
+        IntType tv = pp.t();
+        double pv = pp.p();
+        for (IntType i = 0; i < tv; ++i) {
+            if (generate_canonical<double>(g) < pv) ++count;
+        }
+        return count;
+    }
+    IntType t() const { return t_; }
+    double p() const { return p_; }
+    result_type min() const { return 0; }
+    result_type max() const { return t_; }
+    param_type param() const { return param_type(t_, p_); }
+    void param(const param_type& pp) { t_ = pp.t(); p_ = pp.p(); }
     void reset() {}
     friend bool operator==(const binomial_distribution&, const binomial_distribution&) = default;
+private:
+    IntType t_;
+    double p_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/geometric_distribution
@@ -463,17 +501,26 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     geometric_distribution() : geometric_distribution(0.5) {}
-    explicit geometric_distribution(double p) { throw 0; }
-    explicit geometric_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    double p() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit geometric_distribution(double p) : p_(p) {}
+    explicit geometric_distribution(const param_type& pp) : p_(pp.p()) {}
+    // Number of failures before first success: floor(log(1-U) / log(1-p)).
+    template<class URBG> result_type operator()(URBG& g) {
+        double u = generate_canonical<double>(g);
+        return static_cast<result_type>(std::log(1.0 - u) / std::log(1.0 - p_));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        double u = generate_canonical<double>(g);
+        return static_cast<result_type>(std::log(1.0 - u) / std::log(1.0 - pp.p()));
+    }
+    double p() const { return p_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(p_); }
+    void param(const param_type& pp) { p_ = pp.p(); }
     void reset() {}
     friend bool operator==(const geometric_distribution&, const geometric_distribution&) = default;
+private:
+    double p_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/negative_binomial_distribution
@@ -491,18 +538,40 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     negative_binomial_distribution() : negative_binomial_distribution(1) {}
-    explicit negative_binomial_distribution(IntType k, double p = 0.5) { throw 0; }
-    explicit negative_binomial_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    IntType k() const { throw 0; }
-    double p() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit negative_binomial_distribution(IntType k, double p = 0.5) : k_(k), p_(p) {}
+    explicit negative_binomial_distribution(const param_type& pp) : k_(pp.k()), p_(pp.p()) {}
+    // Sum of k_ geometric draws — number of failures before k_-th
+    // success. V1: O(k) per call.
+    template<class URBG> result_type operator()(URBG& g) {
+        result_type total = 0;
+        double log_q = std::log(1.0 - p_);
+        for (IntType i = 0; i < k_; ++i) {
+            double u = generate_canonical<double>(g);
+            total += static_cast<result_type>(std::log(1.0 - u) / log_q);
+        }
+        return total;
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        result_type total = 0;
+        IntType kv = pp.k();
+        double log_q = std::log(1.0 - pp.p());
+        for (IntType i = 0; i < kv; ++i) {
+            double u = generate_canonical<double>(g);
+            total += static_cast<result_type>(std::log(1.0 - u) / log_q);
+        }
+        return total;
+    }
+    IntType k() const { return k_; }
+    double p() const { return p_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(k_, p_); }
+    void param(const param_type& pp) { k_ = pp.k(); p_ = pp.p(); }
     void reset() {}
     friend bool operator==(const negative_binomial_distribution&, const negative_binomial_distribution&) = default;
+private:
+    IntType k_;
+    double p_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/poisson_distribution
@@ -519,17 +588,42 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     poisson_distribution() : poisson_distribution(1.0) {}
-    explicit poisson_distribution(double mean) { throw 0; }
-    explicit poisson_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    double mean() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit poisson_distribution(double mean) : mean_(mean) {}
+    explicit poisson_distribution(const param_type& pp) : mean_(pp.mean()) {}
+    // Knuth's algorithm: L = exp(-mean); k = 0; p = 1;
+    //   while (p > L) { ++k; p *= U; } return k - 1.
+    // O(mean) on average — good for small mean, slow for huge mean.
+    template<class URBG> result_type operator()(URBG& g) {
+        double L = std::exp(-mean_);
+        result_type k = 0;
+        double p = 1.0;
+        while (true) {
+            ++k;
+            p *= generate_canonical<double>(g);
+            if (p <= L) break;
+        }
+        return k - 1;
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        double L = std::exp(-pp.mean());
+        result_type k = 0;
+        double p = 1.0;
+        while (true) {
+            ++k;
+            p *= generate_canonical<double>(g);
+            if (p <= L) break;
+        }
+        return k - 1;
+    }
+    double mean() const { return mean_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(mean_); }
+    void param(const param_type& pp) { mean_ = pp.mean(); }
     void reset() {}
     friend bool operator==(const poisson_distribution&, const poisson_distribution&) = default;
+private:
+    double mean_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/exponential_distribution
@@ -546,17 +640,26 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     exponential_distribution() : exponential_distribution(1.0) {}
-    explicit exponential_distribution(RealType lambda) { throw 0; }
-    explicit exponential_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType lambda() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit exponential_distribution(RealType lambda) : lambda_(lambda) {}
+    explicit exponential_distribution(const param_type& pp) : lambda_(pp.lambda()) {}
+    // Inverse-CDF: -log(1 - U) / lambda.
+    template<class URBG> result_type operator()(URBG& g) {
+        double u = generate_canonical<double>(g);
+        return static_cast<RealType>(-std::log(1.0 - u) / static_cast<double>(lambda_));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        double u = generate_canonical<double>(g);
+        return static_cast<RealType>(-std::log(1.0 - u) / static_cast<double>(pp.lambda()));
+    }
+    RealType lambda() const { return lambda_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(lambda_); }
+    void param(const param_type& pp) { lambda_ = pp.lambda(); }
     void reset() {}
     friend bool operator==(const exponential_distribution&, const exponential_distribution&) = default;
+private:
+    RealType lambda_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/gamma_distribution
@@ -574,18 +677,57 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     gamma_distribution() : gamma_distribution(1.0) {}
-    explicit gamma_distribution(RealType alpha, RealType beta = 1.0) { throw 0; }
-    explicit gamma_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType alpha() const { throw 0; }
-    RealType beta() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit gamma_distribution(RealType alpha, RealType beta = 1.0) : alpha_(alpha), beta_(beta) {}
+    explicit gamma_distribution(const param_type& pp) : alpha_(pp.alpha()), beta_(pp.beta()) {}
+    // Marsaglia & Tsang acceptance-rejection for alpha >= 1; shift
+    // for alpha < 1 via `gamma(alpha+1)^(1/alpha)`. Uses two standard
+    // normals + a uniform per acceptance test. V1 simplification: no
+    // caching of normals.
+    template<class URBG> result_type operator()(URBG& g) {
+        return _gamma_sample(g, static_cast<double>(alpha_), static_cast<double>(beta_));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        return _gamma_sample(g, static_cast<double>(pp.alpha()), static_cast<double>(pp.beta()));
+    }
+    RealType alpha() const { return alpha_; }
+    RealType beta() const { return beta_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(alpha_, beta_); }
+    void param(const param_type& pp) { alpha_ = pp.alpha(); beta_ = pp.beta(); }
     void reset() {}
     friend bool operator==(const gamma_distribution&, const gamma_distribution&) = default;
+private:
+    template<class URBG> static RealType _gamma_sample(URBG& g, double alpha, double beta) {
+        // For alpha < 1: y = gamma(alpha+1) and result = y * U^(1/alpha).
+        double scale_factor = 1.0;
+        if (alpha < 1.0) {
+            double u = generate_canonical<double>(g);
+            scale_factor = std::pow(u, 1.0 / alpha);
+            alpha = alpha + 1.0;
+        }
+        double d = alpha - 1.0 / 3.0;
+        double c = 1.0 / std::sqrt(9.0 * d);
+        while (true) {
+            // Standard normal via Box-Muller.
+            double u1 = generate_canonical<double>(g);
+            double u2 = generate_canonical<double>(g);
+            if (u1 < 1e-300) u1 = 1e-300;
+            double r = std::sqrt(-2.0 * std::log(u1));
+            double x = r * std::cos(2.0 * 3.141592653589793 * u2);
+            double v = 1.0 + c * x;
+            if (v <= 0.0) continue;
+            v = v * v * v;
+            double u = generate_canonical<double>(g);
+            if (u < 1.0 - 0.0331 * (x * x) * (x * x)) {
+                return static_cast<RealType>(d * v * scale_factor * beta);
+            }
+            if (std::log(u) < 0.5 * x * x + d * (1.0 - v + std::log(v))) {
+                return static_cast<RealType>(d * v * scale_factor * beta);
+            }
+        }
+    }
+    RealType alpha_, beta_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/weibull_distribution
@@ -603,18 +745,27 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     weibull_distribution() : weibull_distribution(1.0) {}
-    explicit weibull_distribution(RealType a, RealType b = 1.0) { throw 0; }
-    explicit weibull_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType a() const { throw 0; }
-    RealType b() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit weibull_distribution(RealType a, RealType b = 1.0) : a_(a), b_(b) {}
+    explicit weibull_distribution(const param_type& pp) : a_(pp.a()), b_(pp.b()) {}
+    // Inverse-CDF: b * (-log(1 - U))^(1/a).
+    template<class URBG> result_type operator()(URBG& g) {
+        double u = generate_canonical<double>(g);
+        return static_cast<RealType>(static_cast<double>(b_) * std::pow(-std::log(1.0 - u), 1.0 / static_cast<double>(a_)));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        double u = generate_canonical<double>(g);
+        return static_cast<RealType>(static_cast<double>(pp.b()) * std::pow(-std::log(1.0 - u), 1.0 / static_cast<double>(pp.a())));
+    }
+    RealType a() const { return a_; }
+    RealType b() const { return b_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(a_, b_); }
+    void param(const param_type& pp) { a_ = pp.a(); b_ = pp.b(); }
     void reset() {}
     friend bool operator==(const weibull_distribution&, const weibull_distribution&) = default;
+private:
+    RealType a_, b_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/extreme_value_distribution
@@ -632,18 +783,29 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     extreme_value_distribution() : extreme_value_distribution(0.0) {}
-    explicit extreme_value_distribution(RealType a, RealType b = 1.0) { throw 0; }
-    explicit extreme_value_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType a() const { throw 0; }
-    RealType b() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit extreme_value_distribution(RealType a, RealType b = 1.0) : a_(a), b_(b) {}
+    explicit extreme_value_distribution(const param_type& pp) : a_(pp.a()), b_(pp.b()) {}
+    // Inverse-CDF: a - b * log(-log(U)).
+    template<class URBG> result_type operator()(URBG& g) {
+        double u = generate_canonical<double>(g);
+        if (u < 1e-300) u = 1e-300;
+        return static_cast<RealType>(static_cast<double>(a_) - static_cast<double>(b_) * std::log(-std::log(u)));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        double u = generate_canonical<double>(g);
+        if (u < 1e-300) u = 1e-300;
+        return static_cast<RealType>(static_cast<double>(pp.a()) - static_cast<double>(pp.b()) * std::log(-std::log(u)));
+    }
+    RealType a() const { return a_; }
+    RealType b() const { return b_; }
+    result_type min() const { return numeric_limits<result_type>::lowest(); }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(a_, b_); }
+    void param(const param_type& pp) { a_ = pp.a(); b_ = pp.b(); }
     void reset() {}
     friend bool operator==(const extreme_value_distribution&, const extreme_value_distribution&) = default;
+private:
+    RealType a_, b_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/normal_distribution
@@ -661,18 +823,36 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     normal_distribution() : normal_distribution(0.0) {}
-    explicit normal_distribution(RealType mean, RealType stddev = 1.0) { throw 0; }
-    explicit normal_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType mean() const { throw 0; }
-    RealType stddev() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit normal_distribution(RealType mean, RealType stddev = 1.0) : mean_(mean), stddev_(stddev) {}
+    explicit normal_distribution(const param_type& pp) : mean_(pp.mean()), stddev_(pp.stddev()) {}
+    // Box-Muller (basic form). V1: no caching of the second value,
+    // so we waste it.
+    template<class URBG> result_type operator()(URBG& g) {
+        double u1 = generate_canonical<double>(g);
+        double u2 = generate_canonical<double>(g);
+        if (u1 < 1e-300) u1 = 1e-300;
+        double r = std::sqrt(-2.0 * std::log(u1));
+        double z = r * std::cos(2.0 * 3.141592653589793 * u2);
+        return static_cast<RealType>(static_cast<double>(mean_) + z * static_cast<double>(stddev_));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        double u1 = generate_canonical<double>(g);
+        double u2 = generate_canonical<double>(g);
+        if (u1 < 1e-300) u1 = 1e-300;
+        double r = std::sqrt(-2.0 * std::log(u1));
+        double z = r * std::cos(2.0 * 3.141592653589793 * u2);
+        return static_cast<RealType>(static_cast<double>(pp.mean()) + z * static_cast<double>(pp.stddev()));
+    }
+    RealType mean() const { return mean_; }
+    RealType stddev() const { return stddev_; }
+    result_type min() const { return numeric_limits<result_type>::lowest(); }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(mean_, stddev_); }
+    void param(const param_type& pp) { mean_ = pp.mean(); stddev_ = pp.stddev(); }
     void reset() {}
     friend bool operator==(const normal_distribution&, const normal_distribution&) = default;
+private:
+    RealType mean_, stddev_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/lognormal_distribution
@@ -690,18 +870,35 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     lognormal_distribution() : lognormal_distribution(0.0) {}
-    explicit lognormal_distribution(RealType m, RealType s = 1.0) { throw 0; }
-    explicit lognormal_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType m() const { throw 0; }
-    RealType s() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit lognormal_distribution(RealType mv, RealType sv = 1.0) : m_(mv), s_(sv) {}
+    explicit lognormal_distribution(const param_type& pp) : m_(pp.m()), s_(pp.s()) {}
+    // exp(normal(m, s)) — same Box-Muller body as normal.
+    template<class URBG> result_type operator()(URBG& g) {
+        double u1 = generate_canonical<double>(g);
+        double u2 = generate_canonical<double>(g);
+        if (u1 < 1e-300) u1 = 1e-300;
+        double r = std::sqrt(-2.0 * std::log(u1));
+        double z = r * std::cos(2.0 * 3.141592653589793 * u2);
+        return static_cast<RealType>(std::exp(static_cast<double>(m_) + z * static_cast<double>(s_)));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        double u1 = generate_canonical<double>(g);
+        double u2 = generate_canonical<double>(g);
+        if (u1 < 1e-300) u1 = 1e-300;
+        double r = std::sqrt(-2.0 * std::log(u1));
+        double z = r * std::cos(2.0 * 3.141592653589793 * u2);
+        return static_cast<RealType>(std::exp(static_cast<double>(pp.m()) + z * static_cast<double>(pp.s())));
+    }
+    RealType m() const { return m_; }
+    RealType s() const { return s_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(m_, s_); }
+    void param(const param_type& pp) { m_ = pp.m(); s_ = pp.s(); }
     void reset() {}
     friend bool operator==(const lognormal_distribution&, const lognormal_distribution&) = default;
+private:
+    RealType m_, s_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/chi_squared_distribution
@@ -718,17 +915,29 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     chi_squared_distribution() : chi_squared_distribution(1.0) {}
-    explicit chi_squared_distribution(RealType n) { throw 0; }
-    explicit chi_squared_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType n() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit chi_squared_distribution(RealType n) : n_(n) {}
+    explicit chi_squared_distribution(const param_type& pp) : n_(pp.n()) {}
+    // chi^2(n) = 2 * gamma(n/2, 1). Spec equivalence.
+    template<class URBG> result_type operator()(URBG& g) {
+        return _sample(g, static_cast<double>(n_));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        return _sample(g, static_cast<double>(pp.n()));
+    }
+    RealType n() const { return n_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(n_); }
+    void param(const param_type& pp) { n_ = pp.n(); }
     void reset() {}
     friend bool operator==(const chi_squared_distribution&, const chi_squared_distribution&) = default;
+private:
+    template<class URBG> static RealType _sample(URBG& g, double n) {
+        // chi^2(n) = 2 * gamma(n/2, 1). Use a local gamma sample.
+        gamma_distribution<RealType> gd(static_cast<RealType>(n / 2.0), static_cast<RealType>(1.0));
+        return static_cast<RealType>(2.0 * static_cast<double>(gd(g)));
+    }
+    RealType n_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/cauchy_distribution
@@ -746,18 +955,27 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     cauchy_distribution() : cauchy_distribution(0.0) {}
-    explicit cauchy_distribution(RealType a, RealType b = 1.0) { throw 0; }
-    explicit cauchy_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType a() const { throw 0; }
-    RealType b() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit cauchy_distribution(RealType a, RealType b = 1.0) : a_(a), b_(b) {}
+    explicit cauchy_distribution(const param_type& pp) : a_(pp.a()), b_(pp.b()) {}
+    // Inverse-CDF: a + b * tan(pi * (U - 0.5)).
+    template<class URBG> result_type operator()(URBG& g) {
+        double u = generate_canonical<double>(g);
+        return static_cast<RealType>(static_cast<double>(a_) + static_cast<double>(b_) * std::tan(3.141592653589793 * (u - 0.5)));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        double u = generate_canonical<double>(g);
+        return static_cast<RealType>(static_cast<double>(pp.a()) + static_cast<double>(pp.b()) * std::tan(3.141592653589793 * (u - 0.5)));
+    }
+    RealType a() const { return a_; }
+    RealType b() const { return b_; }
+    result_type min() const { return numeric_limits<result_type>::lowest(); }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(a_, b_); }
+    void param(const param_type& pp) { a_ = pp.a(); b_ = pp.b(); }
     void reset() {}
     friend bool operator==(const cauchy_distribution&, const cauchy_distribution&) = default;
+private:
+    RealType a_, b_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/fisher_f_distribution
@@ -775,18 +993,32 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     fisher_f_distribution() : fisher_f_distribution(1.0) {}
-    explicit fisher_f_distribution(RealType m, RealType n = 1.0) { throw 0; }
-    explicit fisher_f_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType m() const { throw 0; }
-    RealType n() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit fisher_f_distribution(RealType m, RealType n = 1.0) : m_(m), n_(n) {}
+    explicit fisher_f_distribution(const param_type& pp) : m_(pp.m()), n_(pp.n()) {}
+    // F(m, n) = (chi2(m)/m) / (chi2(n)/n).
+    template<class URBG> result_type operator()(URBG& g) {
+        return _sample(g, static_cast<double>(m_), static_cast<double>(n_));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        return _sample(g, static_cast<double>(pp.m()), static_cast<double>(pp.n()));
+    }
+    RealType m() const { return m_; }
+    RealType n() const { return n_; }
+    result_type min() const { return 0; }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(m_, n_); }
+    void param(const param_type& pp) { m_ = pp.m(); n_ = pp.n(); }
     void reset() {}
     friend bool operator==(const fisher_f_distribution&, const fisher_f_distribution&) = default;
+private:
+    template<class URBG> static RealType _sample(URBG& g, double m, double n) {
+        chi_squared_distribution<RealType> c1(static_cast<RealType>(m));
+        chi_squared_distribution<RealType> c2(static_cast<RealType>(n));
+        double x = static_cast<double>(c1(g));
+        double y = static_cast<double>(c2(g));
+        return static_cast<RealType>((x / m) / (y / n));
+    }
+    RealType m_, n_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/student_t_distribution
@@ -803,111 +1035,392 @@ public:
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     student_t_distribution() : student_t_distribution(1.0) {}
-    explicit student_t_distribution(RealType n) { throw 0; }
-    explicit student_t_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    RealType n() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit student_t_distribution(RealType n) : n_(n) {}
+    explicit student_t_distribution(const param_type& pp) : n_(pp.n()) {}
+    // T(n) = Normal(0, 1) / sqrt(chi2(n) / n).
+    template<class URBG> result_type operator()(URBG& g) {
+        return _sample(g, static_cast<double>(n_));
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        return _sample(g, static_cast<double>(pp.n()));
+    }
+    RealType n() const { return n_; }
+    result_type min() const { return numeric_limits<result_type>::lowest(); }
+    result_type max() const { return numeric_limits<result_type>::max(); }
+    param_type param() const { return param_type(n_); }
+    void param(const param_type& pp) { n_ = pp.n(); }
     void reset() {}
     friend bool operator==(const student_t_distribution&, const student_t_distribution&) = default;
+private:
+    template<class URBG> static RealType _sample(URBG& g, double n) {
+        normal_distribution<RealType> nd(static_cast<RealType>(0), static_cast<RealType>(1));
+        chi_squared_distribution<RealType> cd(static_cast<RealType>(n));
+        double z = static_cast<double>(nd(g));
+        double y = static_cast<double>(cd(g));
+        return static_cast<RealType>(z / std::sqrt(y / n));
+    }
+    RealType n_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/discrete_distribution
+//
+// Categorical sampler. Stores normalized cumulative probabilities;
+// each call does a linear scan against generate_canonical (O(n)).
+// Spec would use the alias method for O(1) sampling; V1 keeps it
+// simple.
 template<class IntType = int> class discrete_distribution {
 public:
     using result_type = IntType;
     class param_type {
+        vector<double> probs_;
     public:
         using distribution_type = discrete_distribution;
-        param_type() = default;
-        template<class InputIt> param_type(InputIt, InputIt) { throw 0; }
-        param_type(initializer_list<double>) { throw 0; }
+        // Spec: default ctor produces probabilities {1.0} (single
+        // certain alternative). The outer `discrete_distribution`
+        // default ctor pushes that explicitly; param_type's default
+        // ctor leaves probs_ empty so the outer-class ctors that
+        // initialise via push can do so cleanly.
+        param_type() {}
+        template<class InputIt> param_type(InputIt first, InputIt last) {
+            while (first != last) { probs_.push_back(static_cast<double>(*first)); ++first; }
+            if (probs_.empty()) probs_.push_back(1.0);
+        }
+        param_type(initializer_list<double> il) {
+            for (auto it = il.begin(); it != il.end(); ++it) probs_.push_back(*it);
+            if (probs_.empty()) probs_.push_back(1.0);
+        }
+        // UnaryOp-functor ctor stays stubbed — picker eagerly
+        // instantiates and trips on `fw(x)` even when this ctor
+        // isn't called. Re-enable when picker is lazier.
         template<class UnaryOp> param_type(size_t, double, double, UnaryOp) { throw 0; }
-        vector<double> probabilities() const { throw 0; }
+        // Friend-style append used by discrete_distribution's
+        // iterator / init-list ctors when they want to populate
+        // probs incrementally without going through the param_type
+        // template ctor (whose param-type-deduction the picker
+        // doesn't follow through the outer-class member-init).
+        void __push_prob(double v) { probs_.push_back(v); }
+        vector<double> probabilities() const {
+            // Return normalised copy.
+            vector<double> out;
+            double sum = 0;
+            for (size_t i = 0; i < probs_.size(); ++i) sum += probs_[i];
+            if (sum <= 0) sum = 1;
+            for (size_t i = 0; i < probs_.size(); ++i) out.push_back(probs_[i] / sum);
+            return out;
+        }
+        // Accessor for impl-detail use.
+        const vector<double>& __probs() const { return probs_; }
         friend bool operator==(const param_type&, const param_type&) = default;
     };
-    discrete_distribution() {}
-    template<class InputIt> discrete_distribution(InputIt, InputIt) { throw 0; }
-    discrete_distribution(initializer_list<double>) { throw 0; }
+    discrete_distribution() : p_() { p_.__push_prob(1.0); }
+    // Iterator and init-list ctors populate inline rather than
+    // delegating to param_type's ctors — the picker doesn't reliably
+    // forward template-deduced iterator pairs through a member-init.
+    // p_ starts empty (no default 1.0) so user data isn't augmented.
+    template<class InputIt> discrete_distribution(InputIt first, InputIt last) : p_() {
+        while (first != last) { p_.__push_prob(static_cast<double>(*first)); ++first; }
+        if (p_.__probs().empty()) p_.__push_prob(1.0);
+    }
+    discrete_distribution(initializer_list<double> il) : p_() {
+        for (auto it = il.begin(); it != il.end(); ++it) p_.__push_prob(*it);
+        if (p_.__probs().empty()) p_.__push_prob(1.0);
+    }
     template<class UnaryOp> discrete_distribution(size_t, double, double, UnaryOp) { throw 0; }
-    explicit discrete_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    vector<double> probabilities() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    explicit discrete_distribution(const param_type& pp) : p_(pp) {}
+    template<class URBG> result_type operator()(URBG& g) {
+        const vector<double>& probs = p_.__probs();
+        double sum = 0;
+        for (size_t i = 0; i < probs.size(); ++i) sum += probs[i];
+        double raw_u = generate_canonical<double>(g);
+        double u = raw_u * sum;
+        double acc = 0;
+        for (size_t i = 0; i < probs.size(); ++i) {
+            acc += probs[i];
+            if (u < acc) return static_cast<result_type>(i);
+        }
+        return static_cast<result_type>(probs.size() - 1);
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        const vector<double>& probs = pp.__probs();
+        double sum = 0;
+        for (size_t i = 0; i < probs.size(); ++i) sum += probs[i];
+        double raw_u = generate_canonical<double>(g);
+        double u = raw_u * sum;
+        double acc = 0;
+        for (size_t i = 0; i < probs.size(); ++i) {
+            acc += probs[i];
+            if (u < acc) return static_cast<result_type>(i);
+        }
+        return static_cast<result_type>(probs.size() - 1);
+    }
+    vector<double> probabilities() const { return p_.probabilities(); }
+    result_type min() const { return 0; }
+    result_type max() const {
+        size_t n = p_.__probs().size();
+        return static_cast<result_type>(n == 0 ? 0 : n - 1);
+    }
+    param_type param() const { return p_; }
+    void param(const param_type& pp) { p_ = pp; }
     void reset() {}
     friend bool operator==(const discrete_distribution&, const discrete_distribution&) = default;
+private:
+    param_type p_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/piecewise_constant_distribution
+//
+// Piecewise-constant density over `n` intervals defined by `n+1`
+// boundaries. Sampling: pick interval k weighted by densities, then
+// uniform within [b[k], b[k+1]].
 template<class RealType = double> class piecewise_constant_distribution {
 public:
     using result_type = RealType;
     class param_type {
+        vector<RealType> bounds_;
+        vector<double> densities_;
     public:
         using distribution_type = piecewise_constant_distribution;
-        param_type() = default;
-        template<class InputIt1, class InputIt2> param_type(InputIt1, InputIt1, InputIt2) { throw 0; }
+        // Default ctor leaves both arrays empty; the outer
+        // `piecewise_constant_distribution` ctors are responsible
+        // for pushing the spec defaults (see CB notes on
+        // discrete_distribution for the same pattern).
+        param_type() {}
+        template<class InputIt1, class InputIt2>
+        param_type(InputIt1 bfirst, InputIt1 blast, InputIt2 dfirst) {
+            while (bfirst != blast) { bounds_.push_back(static_cast<RealType>(*bfirst)); ++bfirst; }
+            for (size_t i = 0; i + 1 < bounds_.size(); ++i) { densities_.push_back(static_cast<double>(*dfirst)); ++dfirst; }
+            if (bounds_.size() < 2) { bounds_.clear(); bounds_.push_back(0); bounds_.push_back(1); densities_.clear(); densities_.push_back(1.0); }
+        }
+        // UnaryOp-functor ctors stay stubbed (picker eagerly
+        // instantiates and trips on `fw(mid)`).
         template<class UnaryOp> param_type(initializer_list<RealType>, UnaryOp) { throw 0; }
         template<class UnaryOp> param_type(size_t, RealType, RealType, UnaryOp) { throw 0; }
-        vector<RealType> intervals() const { throw 0; }
-        vector<RealType> densities() const { throw 0; }
+        // Friend-style appenders used by the outer ctors (see CB notes
+        // on discrete_distribution for the same pattern).
+        void __push_bound(RealType b) { bounds_.push_back(b); }
+        void __push_density(double d) { densities_.push_back(d); }
+        vector<RealType> intervals() const { return bounds_; }
+        vector<RealType> densities() const {
+            vector<RealType> out;
+            double sum = 0;
+            for (size_t i = 0; i < densities_.size(); ++i) {
+                double w = densities_[i] * (static_cast<double>(bounds_[i + 1]) - static_cast<double>(bounds_[i]));
+                sum += w;
+            }
+            if (sum <= 0) sum = 1;
+            for (size_t i = 0; i < densities_.size(); ++i) out.push_back(static_cast<RealType>(densities_[i] / sum));
+            return out;
+        }
+        const vector<RealType>& __bounds() const { return bounds_; }
+        const vector<double>& __densities() const { return densities_; }
         friend bool operator==(const param_type&, const param_type&) = default;
     };
-    piecewise_constant_distribution() {}
-    template<class InputIt1, class InputIt2> piecewise_constant_distribution(InputIt1, InputIt1, InputIt2) { throw 0; }
-    template<class UnaryOp> piecewise_constant_distribution(initializer_list<RealType>, UnaryOp) { throw 0; }
-    template<class UnaryOp> piecewise_constant_distribution(size_t, RealType, RealType, UnaryOp) { throw 0; }
-    explicit piecewise_constant_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    vector<RealType> intervals() const { throw 0; }
-    vector<RealType> densities() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    piecewise_constant_distribution() : p_() {
+        // Spec default: single interval [0, 1) with density 1.
+        p_.__push_bound(static_cast<RealType>(0));
+        p_.__push_bound(static_cast<RealType>(1));
+        p_.__push_density(1.0);
+    }
+    template<class InputIt1, class InputIt2>
+    piecewise_constant_distribution(InputIt1 bf, InputIt1 bl, InputIt2 df) : p_() {
+        while (bf != bl) { p_.__push_bound(static_cast<RealType>(*bf)); ++bf; }
+        size_t n_intervals = p_.__bounds().size();
+        if (n_intervals < 2) {
+            p_.__push_bound(static_cast<RealType>(0));
+            p_.__push_bound(static_cast<RealType>(1));
+            p_.__push_density(1.0);
+        } else {
+            for (size_t i = 0; i + 1 < n_intervals; ++i) {
+                p_.__push_density(static_cast<double>(*df));
+                ++df;
+            }
+        }
+    }
+    template<class UnaryOp>
+    piecewise_constant_distribution(initializer_list<RealType>, UnaryOp) { throw 0; }
+    template<class UnaryOp>
+    piecewise_constant_distribution(size_t, RealType, RealType, UnaryOp) { throw 0; }
+    explicit piecewise_constant_distribution(const param_type& pp) : p_(pp) {}
+    template<class URBG> result_type operator()(URBG& g) {
+        return _sample(g, p_);
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        return _sample(g, pp);
+    }
+    vector<RealType> intervals() const { return p_.intervals(); }
+    vector<RealType> densities() const { return p_.densities(); }
+    result_type min() const { return p_.__bounds().front(); }
+    result_type max() const { return p_.__bounds().back(); }
+    param_type param() const { return p_; }
+    void param(const param_type& pp) { p_ = pp; }
     void reset() {}
     friend bool operator==(const piecewise_constant_distribution&, const piecewise_constant_distribution&) = default;
+private:
+    template<class URBG> static RealType _sample(URBG& g, const param_type& pp) {
+        const vector<RealType>& b = pp.__bounds();
+        const vector<double>& d = pp.__densities();
+        double total = 0;
+        for (size_t i = 0; i < d.size(); ++i) {
+            total += d[i] * (static_cast<double>(b[i + 1]) - static_cast<double>(b[i]));
+        }
+        double raw_u = generate_canonical<double>(g);
+        double u = raw_u * total;
+        double acc = 0;
+        for (size_t i = 0; i < d.size(); ++i) {
+            double w = d[i] * (static_cast<double>(b[i + 1]) - static_cast<double>(b[i]));
+            if (u < acc + w) {
+                // Uniform within [b[i], b[i+1]).
+                double remain = (u - acc) / d[i];
+                return static_cast<RealType>(static_cast<double>(b[i]) + remain);
+            }
+            acc += w;
+        }
+        return b.back();
+    }
+    param_type p_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/piecewise_linear_distribution
+//
+// Piecewise-linear density: at each of `n+1` boundaries the density
+// is `densities_[i]`; the density linearly interpolates between
+// adjacent boundaries. Sampling: pick interval k weighted by
+// trapezoid area, then inverse-CDF within the trapezoid.
 template<class RealType = double> class piecewise_linear_distribution {
 public:
     using result_type = RealType;
     class param_type {
+        vector<RealType> bounds_;
+        vector<double> densities_;
     public:
         using distribution_type = piecewise_linear_distribution;
-        param_type() = default;
-        template<class InputIt1, class InputIt2> param_type(InputIt1, InputIt1, InputIt2) { throw 0; }
+        // Default ctor leaves arrays empty; outer ctors push spec
+        // defaults (same pattern as discrete / piecewise_constant).
+        param_type() {}
+        template<class InputIt1, class InputIt2>
+        param_type(InputIt1 bfirst, InputIt1 blast, InputIt2 dfirst) {
+            while (bfirst != blast) { bounds_.push_back(static_cast<RealType>(*bfirst)); ++bfirst; }
+            for (size_t i = 0; i < bounds_.size(); ++i) { densities_.push_back(static_cast<double>(*dfirst)); ++dfirst; }
+            if (bounds_.size() < 2) {
+                bounds_.clear(); bounds_.push_back(0); bounds_.push_back(1);
+                densities_.clear(); densities_.push_back(1.0); densities_.push_back(1.0);
+            }
+        }
+        // UnaryOp-functor ctors stay stubbed (picker eagerly
+        // instantiates and trips on `fw(x)`).
         template<class UnaryOp> param_type(initializer_list<RealType>, UnaryOp) { throw 0; }
         template<class UnaryOp> param_type(size_t, RealType, RealType, UnaryOp) { throw 0; }
-        vector<RealType> intervals() const { throw 0; }
-        vector<RealType> densities() const { throw 0; }
+        void __push_bound(RealType b) { bounds_.push_back(b); }
+        void __push_density(double d) { densities_.push_back(d); }
+        vector<RealType> intervals() const { return bounds_; }
+        vector<RealType> densities() const {
+            vector<RealType> out;
+            double sum = 0;
+            for (size_t i = 0; i + 1 < bounds_.size(); ++i) {
+                double w = (densities_[i] + densities_[i + 1]) / 2.0
+                    * (static_cast<double>(bounds_[i + 1]) - static_cast<double>(bounds_[i]));
+                sum += w;
+            }
+            if (sum <= 0) sum = 1;
+            for (size_t i = 0; i < densities_.size(); ++i) out.push_back(static_cast<RealType>(densities_[i] / sum));
+            return out;
+        }
+        const vector<RealType>& __bounds() const { return bounds_; }
+        const vector<double>& __densities() const { return densities_; }
         friend bool operator==(const param_type&, const param_type&) = default;
     };
-    piecewise_linear_distribution() {}
-    template<class InputIt1, class InputIt2> piecewise_linear_distribution(InputIt1, InputIt1, InputIt2) { throw 0; }
-    template<class UnaryOp> piecewise_linear_distribution(initializer_list<RealType>, UnaryOp) { throw 0; }
-    template<class UnaryOp> piecewise_linear_distribution(size_t, RealType, RealType, UnaryOp) { throw 0; }
-    explicit piecewise_linear_distribution(const param_type&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&) { throw 0; }
-    template<class URBG> result_type operator()(URBG&, const param_type&) { throw 0; }
-    vector<RealType> intervals() const { throw 0; }
-    vector<RealType> densities() const { throw 0; }
-    result_type min() const { throw 0; }
-    result_type max() const { throw 0; }
-    param_type param() const { throw 0; }
-    void param(const param_type&) { throw 0; }
+    piecewise_linear_distribution() : p_() {
+        p_.__push_bound(static_cast<RealType>(0));
+        p_.__push_bound(static_cast<RealType>(1));
+        p_.__push_density(1.0);
+        p_.__push_density(1.0);
+    }
+    template<class InputIt1, class InputIt2>
+    piecewise_linear_distribution(InputIt1 bf, InputIt1 bl, InputIt2 df) : p_() {
+        while (bf != bl) { p_.__push_bound(static_cast<RealType>(*bf)); ++bf; }
+        size_t nb = p_.__bounds().size();
+        if (nb < 2) {
+            p_.__push_bound(static_cast<RealType>(0));
+            p_.__push_bound(static_cast<RealType>(1));
+            p_.__push_density(1.0);
+            p_.__push_density(1.0);
+        } else {
+            for (size_t i = 0; i < nb; ++i) {
+                p_.__push_density(static_cast<double>(*df));
+                ++df;
+            }
+        }
+    }
+    template<class UnaryOp>
+    piecewise_linear_distribution(initializer_list<RealType>, UnaryOp) { throw 0; }
+    template<class UnaryOp>
+    piecewise_linear_distribution(size_t, RealType, RealType, UnaryOp) { throw 0; }
+    explicit piecewise_linear_distribution(const param_type& pp) : p_(pp) {}
+    template<class URBG> result_type operator()(URBG& g) {
+        return _sample(g, p_);
+    }
+    template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
+        return _sample(g, pp);
+    }
+    vector<RealType> intervals() const { return p_.intervals(); }
+    vector<RealType> densities() const { return p_.densities(); }
+    result_type min() const { return p_.__bounds().front(); }
+    result_type max() const { return p_.__bounds().back(); }
+    param_type param() const { return p_; }
+    void param(const param_type& pp) { p_ = pp; }
     void reset() {}
     friend bool operator==(const piecewise_linear_distribution&, const piecewise_linear_distribution&) = default;
+private:
+    template<class URBG> static RealType _sample(URBG& g, const param_type& pp) {
+        const vector<RealType>& b = pp.__bounds();
+        const vector<double>& d = pp.__densities();
+        // Trapezoid weight per interval.
+        double total = 0;
+        for (size_t i = 0; i + 1 < b.size(); ++i) {
+            total += (d[i] + d[i + 1]) / 2.0
+                * (static_cast<double>(b[i + 1]) - static_cast<double>(b[i]));
+        }
+        double raw_u = generate_canonical<double>(g);
+        double u = raw_u * total;
+        double acc = 0;
+        for (size_t i = 0; i + 1 < b.size(); ++i) {
+            double w = (d[i] + d[i + 1]) / 2.0 * (static_cast<double>(b[i + 1]) - static_cast<double>(b[i]));
+            if (u < acc + w) {
+                // Inverse-CDF within trapezoid via linear interpolation of density.
+                double lo = static_cast<double>(b[i]);
+                double hi = static_cast<double>(b[i + 1]);
+                double dl = d[i];
+                double dh = d[i + 1];
+                double remain = u - acc;
+                // Quadratic in t: dl * t + (dh - dl) * t^2 / 2 = remain * 2 / (hi - lo) ... simplified.
+                // Easier: sample uniform t in [0,1] then accept-reject. V1 fallback to centroid.
+                double t;
+                if (dh + dl <= 0) {
+                    t = 0.5;
+                } else {
+                    // Use linear-CDF inverse: solve a*t + (b-a)*t*t/2 = q  where q = remain * 2 / (hi - lo).
+                    double aa = dl;
+                    double bb = (dh - dl);
+                    double q = 2.0 * remain / (hi - lo);
+                    if (bb == 0.0) {
+                        t = q / aa;
+                    } else {
+                        double disc = aa * aa + 2.0 * bb * q;
+                        if (disc < 0) disc = 0;
+                        t = (-aa + std::sqrt(disc)) / bb;
+                    }
+                    if (t < 0) t = 0;
+                    // Strictly less than 1 to keep result in [lo, hi).
+                    if (t > 0.99999999) t = 0.99999999;
+                }
+                return static_cast<RealType>(lo + t * (hi - lo));
+            }
+            acc += w;
+        }
+        // Spec returns in [xmin, xmax); nudge below xmax.
+        return static_cast<RealType>(static_cast<double>(b.back()) - 1e-15 * (static_cast<double>(b.back()) - static_cast<double>(b.front()) + 1.0));
+    }
+    param_type p_;
 };
 
 // https://en.cppreference.com/w/cpp/numeric/random/discard_block_engine

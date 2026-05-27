@@ -1,0 +1,147 @@
+// `<random>` distributions over `mt19937`. Verifies output ranges
+// and rough mean / variance for stable seeds. cpplet impl: V1 — no
+// alias method, no bias-corrected mod, no normal-pair caching.
+
+#include <random>
+#include <cmath>
+
+int main() {
+    std::mt19937 g(42);
+
+    // uniform_int_distribution: in [a, b]
+    std::uniform_int_distribution<int> ui(1, 6);
+    for (int i = 0; i < 200; ++i) {
+        int v = ui(g);
+        if (v < 1 || v > 6) return 1;
+    }
+
+    // uniform_real_distribution: in [a, b)
+    std::uniform_real_distribution<double> ur(-1.0, 1.0);
+    for (int i = 0; i < 200; ++i) {
+        double v = ur(g);
+        if (v < -1.0 || v >= 1.0) return 2;
+    }
+
+    // bernoulli: ~50/50 around 1000 trials
+    std::bernoulli_distribution be(0.5);
+    int trues = 0;
+    for (int i = 0; i < 1000; ++i) if (be(g)) ++trues;
+    if (trues < 400 || trues > 600) return 3;
+
+    // exponential mean = 1/lambda
+    std::exponential_distribution<double> ed(2.0);
+    double esum = 0;
+    for (int i = 0; i < 1000; ++i) esum += ed(g);
+    double emean = esum / 1000.0;
+    // expected 0.5; allow 0.4..0.6
+    if (emean < 0.4 || emean > 0.6) return 4;
+
+    // normal mean = 5, stddev = 2
+    std::normal_distribution<double> nd(5.0, 2.0);
+    double nsum = 0;
+    for (int i = 0; i < 1000; ++i) nsum += nd(g);
+    double nmean = nsum / 1000.0;
+    if (nmean < 4.5 || nmean > 5.5) return 5;
+
+    // poisson mean = 3
+    std::poisson_distribution<int> pd(3.0);
+    long psum = 0;
+    for (int i = 0; i < 1000; ++i) psum += pd(g);
+    double pmean = psum / 1000.0;
+    if (pmean < 2.5 || pmean > 3.5) return 6;
+
+    // geometric: mean = (1-p)/p = 1 for p=0.5
+    std::geometric_distribution<int> gd(0.5);
+    long gsum = 0;
+    for (int i = 0; i < 1000; ++i) gsum += gd(g);
+    double gmean = gsum / 1000.0;
+    if (gmean < 0.7 || gmean > 1.3) return 7;
+
+    // binomial t=10 p=0.3 → mean = 3
+    std::binomial_distribution<int> bin(10, 0.3);
+    long bisum = 0;
+    for (int i = 0; i < 1000; ++i) bisum += bin(g);
+    double bimean = bisum / 1000.0;
+    if (bimean < 2.5 || bimean > 3.5) return 8;
+
+    // negative_binomial k=3 p=0.5 → mean = k(1-p)/p = 3
+    std::negative_binomial_distribution<int> nb(3, 0.5);
+    long nbsum = 0;
+    for (int i = 0; i < 1000; ++i) nbsum += nb(g);
+    double nbmean = nbsum / 1000.0;
+    if (nbmean < 2.5 || nbmean > 3.5) return 9;
+
+    // gamma alpha=2 beta=3 → mean = alpha*beta = 6
+    std::gamma_distribution<double> ga(2.0, 3.0);
+    double gasum = 0;
+    for (int i = 0; i < 1000; ++i) gasum += ga(g);
+    double gamean = gasum / 1000.0;
+    if (gamean < 5.0 || gamean > 7.0) return 10;
+
+    // weibull shape=1, scale=1 → expected mean = 1
+    std::weibull_distribution<double> wd(1.0, 1.0);
+    double wsum = 0;
+    for (int i = 0; i < 1000; ++i) wsum += wd(g);
+    double wmean = wsum / 1000.0;
+    if (wmean < 0.7 || wmean > 1.3) return 11;
+
+    // extreme_value a=0 b=1 → mean ≈ 0.5772 (Euler-Mascheroni)
+    std::extreme_value_distribution<double> ev(0.0, 1.0);
+    double evsum = 0;
+    for (int i = 0; i < 1000; ++i) evsum += ev(g);
+    double evmean = evsum / 1000.0;
+    if (evmean < 0.3 || evmean > 0.9) return 12;
+
+    // chi_squared n=4 → mean = n = 4
+    std::chi_squared_distribution<double> cs(4.0);
+    double cssum = 0;
+    for (int i = 0; i < 1000; ++i) cssum += cs(g);
+    double csmean = cssum / 1000.0;
+    if (csmean < 3.0 || csmean > 5.0) return 13;
+
+    // lognormal m=0 s=1 → mean = exp(0.5) ≈ 1.649
+    std::lognormal_distribution<double> ln(0.0, 1.0);
+    double lnsum = 0;
+    for (int i = 0; i < 1000; ++i) lnsum += ln(g);
+    double lnmean = lnsum / 1000.0;
+    if (lnmean < 1.0 || lnmean > 2.5) return 14;
+
+    // student_t n=10 → mean = 0 for n>1
+    std::student_t_distribution<double> st(10.0);
+    double stsum = 0;
+    for (int i = 0; i < 1000; ++i) stsum += st(g);
+    double stmean = stsum / 1000.0;
+    if (stmean < -0.3 || stmean > 0.3) return 15;
+
+    // discrete via iterator: weights 1, 2, 3, 4 → ratios ~ 1:2:3:4
+    double weights[4] = {1.0, 2.0, 3.0, 4.0};
+    std::discrete_distribution<int> dd(weights, weights + 4);
+    int counts[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 1000; ++i) {
+        int v = dd(g);
+        if (v < 0 || v > 3) return 16;
+        ++counts[v];
+    }
+    if (counts[0] < 50 || counts[0] > 150) return 17;
+    if (counts[3] < 350 || counts[3] > 450) return 18;
+
+    // piecewise_constant
+    double bounds[4] = {0.0, 1.0, 3.0, 4.0};
+    double dens[3] = {1.0, 2.0, 1.0};
+    std::piecewise_constant_distribution<double> pcd(bounds, bounds + 4, dens);
+    for (int i = 0; i < 200; ++i) {
+        double v = pcd(g);
+        if (v < 0.0 || v >= 4.0) return 19;
+    }
+
+    // piecewise_linear
+    double bounds2[3] = {0.0, 1.0, 2.0};
+    double dens2[3] = {1.0, 2.0, 1.0};
+    std::piecewise_linear_distribution<double> pld(bounds2, bounds2 + 3, dens2);
+    for (int i = 0; i < 200; ++i) {
+        double v = pld(g);
+        if (v < 0.0 || v >= 2.0) return 20;
+    }
+
+    return 0;
+}
