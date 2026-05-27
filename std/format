@@ -274,32 +274,31 @@ inline void __fmt_replace_one(string& result, const string& replacement) {
     }
 }
 
-// cpplet V1 format: only zero / one / two / three / four arg
-// overloads — the picker can't dispatch recursive-variadic helpers
-// through `apply(s, rest...)` from inside a function template, so
-// we ship a hand-unrolled set of fixed-arity overloads. The spec
-// signature uses `format_string<Args...>` for compile-time check;
-// cpplet's V1 takes `const char*` directly (no static check, but
-// same call shape `format("v={}", v)`).
+// cpplet V1 format: fixed-arity overloads 0..8 args. The variadic
+// recursive shape `template<T, Rest...> format(const char*, T, Rest...)`
+// has the picker prefer the 0-arg `format(const char*)` overload
+// when fmt is `const char*` even with extra args (picker bug
+// distinct from the int-first-arg recursive case which works).
+// Until that's resolved, ship hand-unrolled overloads.
 inline string format(const char* fmt) {
     string s(fmt);
     return s;
 }
 template<class A1>
-string format(const char* fmt, const A1& a1) {
+string format(const char* fmt, A1 a1) {
     string result(fmt);
     __fmt_replace_one(result, __fmt_to_str(a1));
     return result;
 }
 template<class A1, class A2>
-string format(const char* fmt, const A1& a1, const A2& a2) {
+string format(const char* fmt, A1 a1, A2 a2) {
     string result(fmt);
     __fmt_replace_one(result, __fmt_to_str(a1));
     __fmt_replace_one(result, __fmt_to_str(a2));
     return result;
 }
 template<class A1, class A2, class A3>
-string format(const char* fmt, const A1& a1, const A2& a2, const A3& a3) {
+string format(const char* fmt, A1 a1, A2 a2, A3 a3) {
     string result(fmt);
     __fmt_replace_one(result, __fmt_to_str(a1));
     __fmt_replace_one(result, __fmt_to_str(a2));
@@ -307,7 +306,7 @@ string format(const char* fmt, const A1& a1, const A2& a2, const A3& a3) {
     return result;
 }
 template<class A1, class A2, class A3, class A4>
-string format(const char* fmt, const A1& a1, const A2& a2, const A3& a3, const A4& a4) {
+string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
     string result(fmt);
     __fmt_replace_one(result, __fmt_to_str(a1));
     __fmt_replace_one(result, __fmt_to_str(a2));
@@ -315,12 +314,52 @@ string format(const char* fmt, const A1& a1, const A2& a2, const A3& a3, const A
     __fmt_replace_one(result, __fmt_to_str(a4));
     return result;
 }
-// wformat (wchar_t) and locale-aware format stay stubbed —
-// cpplet has no wchar_t conversion machinery and no locale.
-template<class... Args>
-wstring format(wformat_string<Args...> fmt, Args&&... args) { throw 0; }
-template<class... Args>
-string format(const locale& loc, format_string<Args...> fmt, Args&&... args) { throw 0; }
+template<class A1, class A2, class A3, class A4, class A5>
+string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
+    string result(fmt);
+    __fmt_replace_one(result, __fmt_to_str(a1));
+    __fmt_replace_one(result, __fmt_to_str(a2));
+    __fmt_replace_one(result, __fmt_to_str(a3));
+    __fmt_replace_one(result, __fmt_to_str(a4));
+    __fmt_replace_one(result, __fmt_to_str(a5));
+    return result;
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6>
+string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
+    string result(fmt);
+    __fmt_replace_one(result, __fmt_to_str(a1));
+    __fmt_replace_one(result, __fmt_to_str(a2));
+    __fmt_replace_one(result, __fmt_to_str(a3));
+    __fmt_replace_one(result, __fmt_to_str(a4));
+    __fmt_replace_one(result, __fmt_to_str(a5));
+    __fmt_replace_one(result, __fmt_to_str(a6));
+    return result;
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
+string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
+    string result(fmt);
+    __fmt_replace_one(result, __fmt_to_str(a1));
+    __fmt_replace_one(result, __fmt_to_str(a2));
+    __fmt_replace_one(result, __fmt_to_str(a3));
+    __fmt_replace_one(result, __fmt_to_str(a4));
+    __fmt_replace_one(result, __fmt_to_str(a5));
+    __fmt_replace_one(result, __fmt_to_str(a6));
+    __fmt_replace_one(result, __fmt_to_str(a7));
+    return result;
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
+string format(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
+    string result(fmt);
+    __fmt_replace_one(result, __fmt_to_str(a1));
+    __fmt_replace_one(result, __fmt_to_str(a2));
+    __fmt_replace_one(result, __fmt_to_str(a3));
+    __fmt_replace_one(result, __fmt_to_str(a4));
+    __fmt_replace_one(result, __fmt_to_str(a5));
+    __fmt_replace_one(result, __fmt_to_str(a6));
+    __fmt_replace_one(result, __fmt_to_str(a7));
+    __fmt_replace_one(result, __fmt_to_str(a8));
+    return result;
+}
 
 // https://en.cppreference.com/w/cpp/utility/format/format_to
 template<class Out, class... Args>

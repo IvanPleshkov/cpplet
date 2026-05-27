@@ -190,50 +190,72 @@ public:
     template<class F> constexpr auto transform_error(F&&) const&& { throw 0; }
 
     template<class T2, class E2>
-    friend constexpr bool operator==(const expected& x, const expected<T2, E2>& y) { throw 0; }
+    friend constexpr bool operator==(const expected& x, const expected<T2, E2>& y) {
+        if (x.has_value() != y.has_value()) return false;
+        return x.has_value() ? (*x == *y) : (x.error() == y.error());
+    }
     template<class T2>
-    friend constexpr bool operator==(const expected& x, const T2& v) { throw 0; }
+    friend constexpr bool operator==(const expected& x, const T2& v) {
+        return x.has_value() && (*x == v);
+    }
     template<class E2>
-    friend constexpr bool operator==(const expected& x, const unexpected<E2>& e) { throw 0; }
+    friend constexpr bool operator==(const expected& x, const unexpected<E2>& e) {
+        return !x.has_value() && (x.error() == e.error());
+    }
     friend constexpr void swap(expected& x, expected& y) noexcept { x.swap(y); }
 };
 
 template<class E>
 class expected<void, E> {
+    E error_;
+    bool has_value_;
 public:
     using value_type = void;
     using error_type = E;
     using unexpected_type = unexpected<E>;
-    constexpr expected() noexcept { throw 0; }
-    constexpr expected(const expected&) { throw 0; }
-    constexpr expected(expected&&) noexcept { throw 0; }
-    template<class U, class G> constexpr expected(const expected<U, G>&) { throw 0; }
-    template<class U, class G> constexpr expected(expected<U, G>&&) { throw 0; }
-    template<class G> constexpr expected(const unexpected<G>&) { throw 0; }
-    template<class G> constexpr expected(unexpected<G>&&) { throw 0; }
-    constexpr explicit expected(in_place_t) noexcept { throw 0; }
-    template<class... Args> constexpr explicit expected(unexpect_t, Args&&...) { throw 0; }
+    constexpr expected() noexcept : error_(), has_value_(true) {}
+    constexpr expected(const expected& o) : error_(o.error_), has_value_(o.has_value_) {}
+    constexpr expected(expected&& o) noexcept : error_(static_cast<E&&>(o.error_)), has_value_(o.has_value_) {}
+    template<class G> constexpr expected(const unexpected<G>& u) : error_(u.error()), has_value_(false) {}
+    template<class G> constexpr expected(unexpected<G>&& u) : error_(static_cast<G&&>(u.error())), has_value_(false) {}
+    constexpr explicit expected(in_place_t) noexcept : error_(), has_value_(true) {}
+    template<class... Args> constexpr explicit expected(unexpect_t, Args&&... args) : error_(static_cast<Args&&>(args)...), has_value_(false) {}
     template<class U, class... Args> constexpr explicit expected(unexpect_t, initializer_list<U>, Args&&...) { throw 0; }
-    ~expected() { throw 0; }
+    ~expected() {}
 
-    constexpr expected& operator=(const expected&) { throw 0; }
-    constexpr expected& operator=(expected&&) noexcept { throw 0; }
-    template<class G> constexpr expected& operator=(const unexpected<G>&) { throw 0; }
-    template<class G> constexpr expected& operator=(unexpected<G>&&) { throw 0; }
-    constexpr void emplace() noexcept { throw 0; }
-    constexpr void swap(expected&) noexcept { throw 0; }
+    constexpr expected& operator=(const expected& o) {
+        error_ = o.error_; has_value_ = o.has_value_; return *this;
+    }
+    constexpr expected& operator=(expected&& o) noexcept {
+        error_ = static_cast<E&&>(o.error_); has_value_ = o.has_value_; return *this;
+    }
+    template<class G> constexpr expected& operator=(const unexpected<G>& u) {
+        error_ = u.error(); has_value_ = false; return *this;
+    }
+    template<class G> constexpr expected& operator=(unexpected<G>&& u) {
+        error_ = static_cast<G&&>(u.error()); has_value_ = false; return *this;
+    }
+    constexpr void emplace() noexcept { has_value_ = true; }
+    constexpr void swap(expected& o) noexcept {
+        E te = error_; error_ = o.error_; o.error_ = te;
+        bool tb = has_value_; has_value_ = o.has_value_; o.has_value_ = tb;
+    }
 
-    constexpr explicit operator bool() const noexcept { throw 0; }
-    constexpr bool has_value() const noexcept { throw 0; }
-    constexpr void operator*() const noexcept { throw 0; }
-    constexpr void value() const& { throw 0; }
-    constexpr void value() && { throw 0; }
-    constexpr E& error() & noexcept { throw 0; }
-    constexpr const E& error() const& noexcept { throw 0; }
-    constexpr E&& error() && noexcept { throw 0; }
-    constexpr const E&& error() const&& noexcept { throw 0; }
-    template<class G = E> constexpr E error_or(G&&) const& { throw 0; }
-    template<class G = E> constexpr E error_or(G&&) && { throw 0; }
+    constexpr explicit operator bool() const noexcept { return has_value_; }
+    constexpr bool has_value() const noexcept { return has_value_; }
+    constexpr void operator*() const noexcept {}
+    constexpr void value() const& {
+        if (!has_value_) throw bad_expected_access<E>(error_);
+    }
+    constexpr void value() && {
+        if (!has_value_) throw bad_expected_access<E>(error_);
+    }
+    // Spec has 4 ref-qualified `error()` overloads; cpplet's member
+    // picker doesn't yet disambiguate the full set (CB-… ambiguous
+    // member). Collapse to lvalue / const lvalue like `unexpected`.
+    constexpr E& error() noexcept { return error_; }
+    constexpr const E& error() const noexcept { return error_; }
+    template<class G = E> constexpr E error_or(G&& g) const { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
 
     // monadic ops
     template<class F> constexpr auto and_then(F&&) & { throw 0; }
