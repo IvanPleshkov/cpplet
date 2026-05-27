@@ -1,0 +1,104 @@
+// C5 / P1306 — `template for (auto x : range) body` over a
+// tuple-like or raw-array range. Implementation lives in
+// `expand_template_for_tuple_like` ([src/semantics/expand_template_for.cpp])
+// — a post-instantiate AST walk that, for each `TemplateForStmt`
+// whose range is neither `InitList` nor `PackExpansion`:
+//
+//   1. Infers the range expression's type.
+//   2. Probes the static arity via:
+//      - `ArrayType.size` for raw arrays.
+//      - Own-field count for class aggregates.
+//      - `std::tuple_size<T>::value` (via
+//        `select_specialization` + the spec's
+//        `integral_constant<size_t, N>` base) for tuple-like.
+//   3. Generates the replacement Block:
+//
+//        {
+//            auto& __tfor_range_K = orig_range;       // hidden alias
+//            { <Type> x = get<0>(__tfor_range_K); body }
+//            { <Type> x = get<1>(__tfor_range_K); body }
+//            …
+//        }
+//
+//      For raw arrays the `get<i>(…)` call is replaced with
+//      `__tfor_range_K[i]`. The user's written iter-decl type
+//      slot (e.g. `auto`, `auto&`, explicit `int`) is preserved
+//      via deep-copy.
+//   4. Manually registers per-iter Block scopes and a fresh
+//      `Declaration` for the loop var in each. The subsequent
+//      `mark_dependent_names` pass resolves the body's NameRefs
+//      to the per-iter Declaration; the standard scoping rule
+//      then routes each iteration's body through its own
+//      loop-var Declaration.
+//
+// The previously-shipped InitList form
+// ([`template_for_basic.in`](template_for_basic.in)) and the
+// pack-expansion form ([`template_for_pack.in`](template_for_pack.in))
+// continue to flow through their respective passes; this pass
+// only fires for the leftover (non-InitList, non-PackExpansion)
+// shape.
+
+#include <utility>
+#include <array>
+
+int main() {
+    // (1) `std::pair` — `tuple_size<pair<T1, T2>>` spec gives 2.
+    {
+        std::pair<int, int> p{10, 20};
+        int total = 0;
+        template for (auto x : p) {
+            total += x;
+        }
+        if (total != 30) return 1;
+    }
+
+    // (2) `auto&` — modifying the loop var writes through to the
+    // source tuple. `__tfor_range_K` aliases (`auto&`); per-iter
+    // `auto& x = get<i>(__tfor_range_K)` is a reference.
+    {
+        std::pair<int, int> p{10, 20};
+        template for (auto& x : p) {
+            x += 100;
+        }
+        if (p.first != 110) return 2;
+        if (p.second != 120) return 3;
+    }
+
+    // (3) `std::array` — `tuple_size<array<T, N>>` partial spec
+    // reads N from the array's template arg.
+    {
+        std::array<int, 4> a = {10, 20, 30, 40};
+        int total = 0;
+        template for (auto x : a) {
+            total += x;
+        }
+        if (total != 100) return 4;
+    }
+
+    // (4) Raw built-in array — `T[N]` shape probed via
+    // `ArrayType.size`. Subscript indexing (`__range[i]`) instead
+    // of `get<i>` because std doesn't provide `get<i>` for raw
+    // arrays.
+    {
+        int arr[3] = {7, 14, 21};
+        int total = 0;
+        template for (auto x : arr) {
+            total += x;
+        }
+        if (total != 42) return 5;
+    }
+
+    // (5) Explicit iter-decl type — `int x : pair<int,int>` works
+    // the same as `auto x`; the user's Type slot is preserved
+    // verbatim in each iteration's VarDecl.
+    {
+        std::pair<int, int> p{100, 200};
+        int total = 0;
+        template for (int x : p) {
+            total += x;
+        }
+        if (total != 300) return 5;
+    }
+
+    return 0;
+}

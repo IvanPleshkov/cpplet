@@ -482,6 +482,101 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             expr = lower_expr(operand);
         }
         if (ret_t && ret_t->kind == TypeKind::Reference) {
+            // C11 / P2748 / C++26 — diagnose when the returned
+            // expression is unambiguously a temporary or a local
+            // variable: returning a reference to either is UB
+            // today and ill-formed in C++26. Conservative
+            // classification: only flag the syntactic shapes
+            // where the temp / local origin is on the AST face.
+            // Returning a reference parameter, a global, a
+            // function-call result (which the callee guarantees
+            // outlives the call), `*this` member access, or
+            // anything routed through a pointer is unaffected.
+            const Node* expr_ast = &operand;
+            // Peel one level of ParenExpr so `return (x);` is
+            // classified the same as `return x;`.
+            while (expr_ast
+                    && expr_ast->kind == NodeKind::ParenExpr
+                    && !expr_ast->children.empty()) {
+                expr_ast = expr_ast->children[0].get();
+            }
+            auto is_literal_kind = [](NodeKind k) {
+                return k == NodeKind::IntegerLit
+                    || k == NodeKind::FloatLit
+                    || k == NodeKind::BoolLit
+                    || k == NodeKind::CharLit
+                    || k == NodeKind::NullPtrLit;
+            };
+            const char* reason = nullptr;
+            if (expr_ast) {
+                if (is_literal_kind(expr_ast->kind)) {
+                    reason = "returning a reference to a literal "
+                              "temporary";
+                } else if (expr_ast->kind == NodeKind::NameRef
+                           && expr_ast->resolved_decl
+                           && expr_ast->resolved_decl->kind
+                                   == DeclKind::Variable
+                           && expr_ast->resolved_decl->ast_node) {
+                    // Reference parameters / function-scope
+                    // references survive the return. Local
+                    // value-typed variables don't.
+                    const Node* vast = expr_ast->resolved_decl->ast_node;
+                    bool is_local_value = false;
+                    if (vast->kind == NodeKind::VarDecl
+                        && !vast->children.empty()
+                        && vast->children[0]) {
+                        // Class scope and global VarDecls have
+                        // their owning_scope != Function/Block —
+                        // skip the diagnostic for those.
+                        const Scope* os =
+                            expr_ast->resolved_decl->owning_scope;
+                        const bool fn_local =
+                            os && (os->kind == ScopeKind::Block
+                                    || os->kind == ScopeKind::Function);
+                        const Node& tn = *vast->children[0];
+                        const bool is_ref_typed =
+                            tn.kind == NodeKind::ReferenceType
+                            || (tn.kind == NodeKind::QualifiedType
+                                 && !tn.children.empty()
+                                 && tn.children[0]
+                                 && tn.children[0]->kind
+                                         == NodeKind::ReferenceType);
+                        if (fn_local && !is_ref_typed) {
+                            is_local_value = true;
+                        }
+                    } else if (vast->kind == NodeKind::ParamDecl
+                                && !vast->children.empty()
+                                && vast->children[0]) {
+                        // Value-by-value parameters are local to
+                        // the callee — returning a reference to
+                        // them dangles after the frame pops.
+                        // Reference parameters are caller-owned.
+                        const Node& tn = *vast->children[0];
+                        const bool is_ref_typed =
+                            tn.kind == NodeKind::ReferenceType
+                            || (tn.kind == NodeKind::QualifiedType
+                                 && !tn.children.empty()
+                                 && tn.children[0]
+                                 && tn.children[0]->kind
+                                         == NodeKind::ReferenceType);
+                        if (!is_ref_typed) {
+                            is_local_value = true;
+                        }
+                    }
+                    if (is_local_value) {
+                        reason = "returning a reference to a local "
+                                  "(or by-value parameter) variable";
+                    }
+                }
+            }
+            if (reason && !returns_to_temp_reported_.count(&n)) {
+                returns_to_temp_reported_.insert(&n);
+                DiagnosticLocation loc;
+                loc.line = n.start_loc.line;
+                loc.column = n.start_loc.column;
+                diag_.error(loc, std::string(reason)
+                                  + " ([P2748], C++26)");
+            }
             // Return-by-reference: yield the bound storage as a
             // `Value*`, mirroring how reference parameters are
             // passed. The caller turns it back into a place when

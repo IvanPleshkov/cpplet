@@ -162,7 +162,124 @@ NodePtr walk(const Node& subtree,
              const InjectedClassNameMap& injected,
              bool in_template_id_head,
              bool parent_is_type_shape,
+             bool& ok);
+
+// Local deep-copy that replaces every NameRef whose text matches
+// `var_name` with a deep-copy of `replacement`. Used by the
+// template-for pack-unroll path to splice the per-iteration
+// element into the body BEFORE running the regular substitute
+// walk — substitute's NameRef path gates on `is_dependent` which
+// isn't set on the loop variable (it's not a template parameter),
+// so we side-channel the replacement here.
+NodePtr clone_with_namesubst(const Node& subtree,
+                              std::string_view var_name,
+                              const Node& replacement) {
+    if (subtree.kind == NodeKind::NameRef && subtree.text == var_name) {
+        return deep_copy(replacement);
+    }
+    auto out = std::make_unique<Node>();
+    out->kind = subtree.kind;
+    out->start_loc = subtree.start_loc;
+    out->end_loc = subtree.end_loc;
+    out->keyword_id = subtree.keyword_id;
+    out->punct_id = subtree.punct_id;
+    out->text = subtree.text;
+    out->int_value = subtree.int_value;
+    out->float_value = subtree.float_value;
+    out->ud_suffix = subtree.ud_suffix;
+    out->type_modifiers = subtree.type_modifiers;
+    out->is_dependent = subtree.is_dependent;
+    out->is_pack = subtree.is_pack;
+    out->is_defaulted = subtree.is_defaulted;
+    out->is_noexcept = subtree.is_noexcept;
+    out->is_final = subtree.is_final;
+    out->is_pure_virtual = subtree.is_pure_virtual;
+    out->resolved_decl = subtree.resolved_decl;
+    out->children.reserve(subtree.children.size());
+    for (const auto& c : subtree.children) {
+        if (!c) {
+            out->children.push_back(nullptr);
+        } else {
+            out->children.push_back(
+                clone_with_namesubst(*c, var_name, replacement));
+        }
+    }
+    return out;
+}
+
+// C5 / P1306 — `template for (auto x : pack...)`: when the pack
+// is bound in `pack_mapping`, unroll the TemplateForStmt at
+// substitute time into a Block of per-element iteration sub-
+// Blocks. Each sub-Block's body has the loop variable replaced
+// by the i-th pack element via `clone_with_namesubst`, then runs
+// through the regular substitute walk to apply the outer mapping.
+NodePtr try_unroll_template_for_pack(
+        const Node& tfor,
+        const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping,
+        const InjectedClassNameMap& injected,
+        bool& ok) {
+    if (tfor.kind != NodeKind::TemplateForStmt) return nullptr;
+    if (tfor.children.size() != 4) return nullptr;
+    const Node& name_slot = *tfor.children[1];
+    const Node& range = *tfor.children[2];
+    const Node& body = *tfor.children[3];
+    if (name_slot.kind != NodeKind::NameRef) return nullptr;
+    if (range.kind != NodeKind::PackExpansion) return nullptr;
+    if (range.children.empty() || !range.children[0]) return nullptr;
+    const Node& pattern = *range.children[0];
+    // For MVP only recognise a bare-NameRef pack pattern
+    // (`args...`). Patterns like `cast<T>(args)...` defer.
+    if (pattern.kind != NodeKind::NameRef) return nullptr;
+    auto pack_it = pack_mapping.find(pattern.text);
+    if (pack_it == pack_mapping.end()) return nullptr;
+
+    const std::string_view var_name = name_slot.text;
+    auto out_block = std::make_unique<Node>();
+    out_block->kind = NodeKind::Block;
+    out_block->start_loc = tfor.start_loc;
+    out_block->end_loc = tfor.end_loc;
+    for (const Node* elem : pack_it->second) {
+        if (!elem) continue;
+        // Step 1: splice the element into the body's `x` slots.
+        NodePtr replaced = clone_with_namesubst(body, var_name, *elem);
+        // Step 2: run the regular substitute walk so template
+        // params / other packs still resolve.
+        NodePtr substituted = walk(*replaced, mapping, pack_mapping,
+                                     injected, /*in_template_id_head=*/false,
+                                     /*parent_is_type_shape=*/false, ok);
+        auto iter_block = std::make_unique<Node>();
+        iter_block->kind = NodeKind::Block;
+        iter_block->start_loc = body.start_loc;
+        iter_block->end_loc = body.end_loc;
+        if (substituted->kind == NodeKind::Block) {
+            for (auto& c : substituted->children) {
+                if (c) iter_block->children.push_back(std::move(c));
+            }
+        } else {
+            iter_block->children.push_back(std::move(substituted));
+        }
+        out_block->children.push_back(std::move(iter_block));
+    }
+    return out_block;
+}
+
+NodePtr walk(const Node& subtree,
+             const SubstitutionMap& mapping,
+             const SubstitutionPackMap& pack_mapping,
+             const InjectedClassNameMap& injected,
+             bool in_template_id_head,
+             bool parent_is_type_shape,
              bool& ok) {
+    // C5 / P1306 — `template for (auto x : pack...)` over a bound
+    // pack unrolls in place to a Block of iteration sub-Blocks.
+    if (subtree.kind == NodeKind::TemplateForStmt) {
+        if (NodePtr unrolled =
+                try_unroll_template_for_pack(subtree, mapping,
+                                              pack_mapping, injected, ok)) {
+            return unrolled;
+        }
+    }
     // NameRef substitution. Triggered when:
     //   (a) a dependent NameRef matches a key in `mapping` (the
     //       classical template-param substitution path), OR

@@ -1,0 +1,71 @@
+// C5 / P1306 — `template for (auto x : pack...)`: unroll over a
+// bound function-parameter pack at instantiation time. cpplet's
+// substitute walker ([src/semantics/substitute.cpp]) detects the
+// `TemplateForStmt(_, NameRef var, PackExpansion(NameRef pack),
+// body)` shape and, when the pack name is present in the
+// SubstitutionPackMap, expands in place to a Block of N
+// iteration sub-Blocks. Each sub-Block's body is produced by
+// `clone_with_namesubst` (replacing `var`'s NameRefs with the
+// i-th pack element) followed by the regular substitute walk
+// so template-param substitutions still apply.
+//
+// This unblocks the canonical reflection-light pack-iteration
+// idiom — `template for (auto x : args...)` inside a variadic
+// function template — without requiring the per-iter scope-
+// build that the pre-instantiate `expand_template_for` pass
+// applies to literal InitList ranges.
+
+template<class... Ts>
+int sum_pack(Ts... args) {
+    int total = 0;
+    template for (auto x : args...) {
+        // Explicit narrowing — cpplet's `int += double` implicit
+        // narrowing has a separate small wart unrelated to C5's
+        // unrolling semantics.
+        total += static_cast<int>(x);
+    }
+    return total;
+}
+
+template<class... Ts>
+int count_iters(Ts... args) {
+    int n = 0;
+    template for (auto x : args...) {
+        (void)x;
+        ++n;
+    }
+    return n;
+}
+
+template<class... Ts>
+int sizeof_chain(Ts... args) {
+    int total = 0;
+    template for (auto x : args...) {
+        total += static_cast<int>(sizeof(x));
+    }
+    return total;
+}
+
+int main() {
+    // Basic sum over a homogeneous int pack.
+    if (sum_pack(1, 2, 3, 4) != 10) return 1;
+    if (sum_pack(7) != 7) return 2;
+
+    // Empty pack — zero iterations.
+    if (count_iters() != 0) return 3;
+    if (count_iters(0, 0, 0, 0, 0) != 5) return 4;
+
+    // Heterogeneous pack — each iteration sees its own concrete
+    // type, mixed widths sum up correctly.
+    if (sum_pack(1, 2.5, 3, 4.5) != 10) return 5;
+
+    // Static-typed substitution per iter — sizeof(x) folds to
+    // each pack element's concrete-type size.
+    int sz = sizeof_chain(1, 1.0, '!');
+    int expected = static_cast<int>(sizeof(int))
+                  + static_cast<int>(sizeof(double))
+                  + static_cast<int>(sizeof(char));
+    if (sz != expected) return 6;
+
+    return 0;
+}

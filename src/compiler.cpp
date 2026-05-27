@@ -810,6 +810,7 @@ int Compiler::dump_instantiations() {
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
     semantics::expand_template_for(*root);
+    semantics::expand_template_for_tuple_like(st, *root);
     mark_dependent_names(st, *root);
     semantics::apply_ctad(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_,
@@ -921,6 +922,7 @@ int Compiler::dump_instance_symbols() {
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
     semantics::expand_template_for(*root);
+    semantics::expand_template_for_tuple_like(st, *root);
     mark_dependent_names(st, *root);
     semantics::apply_ctad(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_,
@@ -1038,6 +1040,17 @@ int Compiler::dump_tree_ir() {
     // own resolved_decl, but newly-substituted CallExprs need
     // mark_dependent_names + fold_intrinsics to reduce them).
     t("expand_template_for#pass2", [&] { semantics::expand_template_for(*root); });
+    // C5 — tuple-like range form. Runs after instantiation +
+    // fold_intrinsics so range expressions have inferable types
+    // (e.g. an `auto` local declared via `std::make_tuple(…)` has
+    // its type pinned). Replaces each tuple-like TemplateForStmt
+    // with a synthesised Block of N iterations + manually-
+    // registered per-iter loop-var Declarations; the subsequent
+    // mark_dependent_names re-resolves the unrolled body's
+    // NameRefs uniformly.
+    t("expand_template_for_tuple_like", [&] {
+        semantics::expand_template_for_tuple_like(st, *root);
+    });
     t("mark_dependent_names#tfor", [&] { mark_dependent_names(st, *root); });
     t("apply_ctad", [&] { semantics::apply_ctad(st, *root); });
     t("fold_intrinsics#tfor", [&] { semantics::fold_intrinsics(*root, st, input_path_,
@@ -1243,6 +1256,7 @@ int Compiler::execute() {
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
     semantics::expand_template_for(*root);
+    semantics::expand_template_for_tuple_like(st, *root);
     mark_dependent_names(st, *root);
     semantics::apply_ctad(st, *root);
     semantics::fold_intrinsics(*root, st, input_path_,

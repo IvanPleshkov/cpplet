@@ -27,6 +27,8 @@ New IDs start at **CB-141**.
 | [CB-145](#cb-145--no-stable-per-template-instantiation-tag) | Per-T type identity needs a unique address that compares equal across calls for the same T. `static char x; return &x;` inside a fn template returns *different* addresses on each call. `static char tag_holder<T>::marker;` (out-of-class definition) trips "qualified-name expression: unsupported decl kind". Function-pointer `&tag<T>::run` returns the same address for *different* T (all instantiations folded). Blocks type-checked `any_cast<T>(any&)`, type-erased dispatch without RTTI | medium |
 | [CB-146](#cb-146--instantiating-hashbasic_string-trips-string-op-body) | Defining a non-stub `hash<basic_string<...>>::operator()(const string& s)` (body iterates `s.size()` / `s[i]`) trips the picker into `basic_string::operator=(const CharT*)` body at line 369 with `FieldAccess parent is not a struct value`. The hash body itself doesn't touch op=. Same body works fine for `hash<string_view>`. Stays `throw 0` for all `basic_string` specializations | medium |
 | [CB-147](#cb-147--mixed-mul-div-add-sub-precedence-evaluates-incorrectly) | `x*2 + x/4 - x/10 + 5` evaluates to `((x*2)+(x/4)) - ((x/10)+5)` instead of left-to-right `(((x*2)+(x/4))-(x/10))+5`. Result with x=100: 210 instead of 220. Affects any inline expression that mixes `*`/`/` with trailing `+`/`-`. Workaround: parenthesize every term explicitly | medium |
+| ~~[CB-148]~~ | ~~Virtual `const` method override not dispatched.~~ **Resolved 2026-05-27** in binary refresh — both pure-virtual and non-pure const overrides now dispatch correctly through `Base*`. Tested with templated `Impl<T>` subclass too. | — |
+| [CB-149](#cb-149--templated-new-or-placement-new-of-templated-type-from-template-body-fails) | `new T(args...)`, `new SomeTemplate<T>(args...)` (with deduced T), and `::new (buf) SomeTemplate<T>(args...)` inside a templated function/ctor body trip "unsupported statement kind" or "call target unresolved". Same expressions with concrete T work. Blocks SBO-based `std::any` (need `::new (storage) __any_impl<T>(v)` inside templated `any(T v)` ctor), heap-based `std::function` Impl wrapper, `make_shared<T>(args...)` in some shapes | high |
 
 ---
 
@@ -330,3 +332,109 @@ Parenthesize every term: `(x*2) + (x/4) - (x/10) + 5` evaluates
 correctly. Worth doing inline rather than waiting for the compiler
 fix — the user-visible failure mode is silent wrong answers, not
 crashes.
+
+---
+
+## CB-148 — Virtual `const` method override not dispatched ✅ RESOLVED 2026-05-27
+
+**Status: RESOLVED** in 13:42 binary refresh. Both pure-virtual and
+non-pure const overrides now dispatch correctly through `Base*`,
+including with templated `Impl<T>` subclass. Original repro now
+returns 2 (derived) instead of 1 (base). The `std::function` /
+`std::any` stubs that listed this as a dependency remain blocked
+on the orthogonal templated-`new`/placement-`new` lifetime issue
+(see notes below).
+
+**Original (pre-fix) repro:** Marking both the base and override as `const`
+causes virtual dispatch to fall through to the base body. Removing
+`const` from both makes dispatch work normally.
+
+```cpp
+struct Base { virtual int f() const { return 1; } virtual ~Base() {} };
+struct A : Base { int f() const override { return 2; } };
+int main() {
+    A a;
+    Base* p = &a;
+    return p->f();   // ❌ returns 1 (Base) instead of 2 (A)
+}
+```
+
+```cpp
+// Works (returns 2):
+struct Base { virtual int f() { return 1; } virtual ~Base() {} };
+struct A : Base { int f() override { return 2; } };
+int main() { A a; Base* p = &a; return p->f(); }   // ✅ returns 2
+```
+
+### Std-side surface
+
+- **`std::function::operator()(Args...) const`** — type-erased call
+  dispatcher is `const`. Even sidestepping CB-142 (variadic args),
+  the const-override-not-dispatched bug would silently call the
+  abstract base, producing wrong results.
+- **`std::any::type() const noexcept`** — would need to return
+  per-T `type_info`; same dispatch shape.
+- **`shared_ptr` deleter wrapping** — the deleter is invoked via
+  const wrapper. Currently uses non-virtual path so unaffected.
+- Any user-defined polymorphic helper with const dispatch.
+
+### Workaround
+
+Drop `const` from the dispatch member. This is a documented
+departure from spec but lets the wrapper actually work. For
+`std::function` we'd lose `const` on `operator()`, which is
+non-conformant — kept stubbed for now.
+
+---
+
+## CB-149 — Templated `new` or placement-`new` of templated type from template body fails
+
+**Severity: HIGH.** Three related shapes all fail with "unsupported
+statement kind" or "call target unresolved" when invoked inside a
+template body where the type is template-parameter-dependent:
+
+```cpp
+// 1) Plain `new T(args)`:
+template<class T> T* alloc(T v) { return new T(v); }     // ❌
+
+// 2) `new SomeTemplate<T>(args)` with deduced T:
+template<class T> Box<T>* make_box(T v) { return new Box<T>(v); }   // ❌
+
+// 3) Placement-new with deduced T:
+template<class T> void put(char* buf, T v) {
+    ::new (buf) Impl<T>(v);                              // ❌
+}
+```
+
+All three forms work when `T` is a concrete type (not template
+param). All three are needed for the canonical type-erasure
+implementations of `std::any` / `std::function` / `std::move_only_function`.
+
+### Std-side surface
+
+- **`std::any(T value)`** — heap impl `new __any_impl<T>(v)` blocked;
+  SBO impl `::new (buf) __any_impl<T>(v)` also blocked.
+- **`std::function(F f)`** — same; even after CB-148 fixed virtual-
+  const dispatch, the type-erased Impl can't be constructed.
+- **`std::move_only_function`**, **`std::shared_ptr<T>(new T(args))`**
+  in some template contexts.
+
+### Workaround
+
+For `make_shared` we can use a non-templated `__sp_block<T>` ctor
+that takes the value by reference and copies. For `std::any` / 
+`std::function` there's no standard-conformant workaround — they
+inherently require templated ctors that build per-type wrappers.
+
+Lifetime/storage already works for **concrete** types and for
+plain placement-new outside template bodies:
+
+```cpp
+char buf[64];
+::new (buf) Impl<int>(42);                  // ✅ works
+template<class T> struct H { char b[32]; H(T v) { ::new (b) T(v); } };  // ✅ T-aware ctor (the T itself, not Impl<T>)
+H<int> h(42);                                // ✅ works
+```
+
+The bug is specifically about constructing a *derived/templated*
+type whose template arg is a function-template parameter.
