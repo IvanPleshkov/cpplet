@@ -361,7 +361,8 @@ public:
         }
     }
 
-    Value call(const Function& fn, const std::vector<Value>& args);
+    Value call(const Function& fn, const std::vector<Value>& args,
+                bool ctor_is_most_derived = true);
 
     // Evaluate a standalone expression in an empty function frame.
     // Used by the constexpr engine (static_assert et al.) so callers
@@ -652,7 +653,8 @@ bool try_dispatch_meta(const Function& fn,
 
 }  // namespace
 
-Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
+Value Interpreter::call(const Function& fn, const std::vector<Value>& args,
+                         bool ctor_is_most_derived) {
     // B3 Tier 2c — coroutine intrinsics intercept by name. Each is
     // a stub Function* registered by lower.cpp's
     // `register_cpplet_intrinsic_stubs`; the IR's `Call` dispatches
@@ -879,6 +881,15 @@ Value Interpreter::call(const Function& fn, const std::vector<Value>& args) {
         // declared-type pin.
         if (v->type) val.type = v->type;
         frame.env[v] = std::move(val);
+    }
+    // Ctor `__most_derived` local — bind to the call's flag so the
+    // prologue's virtual-base init guard reads the right value.
+    // Non-ctor calls (where `most_derived_local` is null) skip this.
+    if (fn.most_derived_local) {
+        Value md;
+        md.type = fn.most_derived_local->type;
+        md.payload = ctor_is_most_derived;
+        frame.env[fn.most_derived_local] = std::move(md);
     }
     frames_.push_back(std::move(frame));
     FlowResult r;
@@ -1828,7 +1839,7 @@ Value Interpreter::eval_call(const IrNode& n) {
     for (const auto& c : n.children) {
         if (c) args.push_back(rvalue(*c));
     }
-    return call(*n.callee, args);
+    return call(*n.callee, args, /*ctor_is_most_derived=*/!n.ctor_subobject_call);
 }
 
 // Locate a method by name in `cls`'s flat method list. Prefers own

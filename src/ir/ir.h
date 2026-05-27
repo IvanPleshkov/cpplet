@@ -344,6 +344,12 @@ struct IrNode {
     std::string_view placeholder_reason;  // Placeholder
     std::string_view label_name;          // Goto, Label
     std::string_view text;                // StringConst — decoded bytes
+    // Call to a ctor whose `most_derived_local` we want to bind to
+    // `false`: the call is initialising a base subobject as part of
+    // a derived ctor's prologue, NOT a complete-object construction.
+    // Default `false` means most-derived; the prologue sets it
+    // `true` on the base-ctor calls it emits.
+    bool ctor_subobject_call = false;
 };
 
 // =============================================================================
@@ -467,6 +473,16 @@ struct Function {
     // `lower_var_decl` reads this when picking which Function to
     // dispatch to for `A a{args}` / `A a(args)` brace / paren-init.
     bool is_constructor = false;
+    // Synthetic local that carries the `__most_derived` flag for a
+    // ctor's frame (Itanium-style "complete vs sub-object" ctor
+    // discrimination, per [class.base.init]/13 — virtual bases are
+    // initialised only by the most-derived class). Populated for
+    // every ctor whose owning_class has direct bases OR transitive
+    // virtual subobjects; null otherwise. The prologue's virtual-
+    // base init block reads it via `VarRef(most_derived_local)` and
+    // skips when false. The IR backend (tree-interp) binds it at
+    // frame setup from the Call's `ctor_subobject_call` flag.
+    Variable* most_derived_local = nullptr;
     // B5: non-throwing exception specification (`noexcept`,
     // `noexcept(true)`, legacy `throw()`). Threaded from
     // `Declaration::is_noexcept` by lowering. The interpreter's

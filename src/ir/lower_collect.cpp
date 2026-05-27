@@ -875,6 +875,21 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
         fn->params.push_back(std::move(pv));
     }
 
+    // Synthesize the `__most_derived` local — used by the
+    // prologue's virtual-base-init guard. Only ctors of classes
+    // with bases or transitive virtual subobjects need it, but
+    // adding it unconditionally keeps the call-site code uniform
+    // (tree-interp's frame setup binds it from the Call's flag).
+    {
+        auto md = std::make_unique<Variable>();
+        md->name = st_.intern("__most_derived");
+        md->type = module_->types.bool_t();
+        md->start_loc = ctor_ast.start_loc;
+        md->ast_back = &ctor_ast;
+        fn->most_derived_local = md.get();
+        fn->locals.push_back(std::move(md));
+    }
+
     fn_ast_to_ir_.emplace(&ctor_ast, fn.get());
     if (ctor_ast.kind == NodeKind::CtorDef) {
         pending_bodies_.push_back({fn.get(), &ctor_ast, owning});

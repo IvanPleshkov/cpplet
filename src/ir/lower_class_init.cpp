@@ -1052,16 +1052,14 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // zero. Caller's downstream paths already cover the no-base
     // case via plain default-init zero-fill.
     if (!ctor && cls && arg_irs.empty()
-        && !cls->bases.empty()) {
+        && (!cls->bases.empty() || !cls->virtual_subobjects.empty())) {
         std::vector<IrNodePtr> base_calls;
-        for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
-            Class* base = cls->bases[bi];
-            if (!base) continue;
+        auto emit_one = [&](Class* base) {
+            if (!base) return;
             Function* bctor = pick_constructor(base, /*args=*/{});
-            if (!bctor || !bctor->body || !bctor->ast_back) continue;
+            if (!bctor || !bctor->body || !bctor->ast_back) return;
             if (bctor->ast_back->kind == NodeKind::CtorDecl
-                || bctor->ast_back->is_defaulted) continue;
-            // Find the base subobject slot in cls->fields.
+                || bctor->ast_back->is_defaulted) return;
             std::size_t base_slot = SIZE_MAX;
             for (std::size_t i = 0; i < cls->fields.size(); ++i) {
                 if (i < cls->field_origin.size()
@@ -1070,8 +1068,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
                     break;
                 }
             }
-            if (base_slot == SIZE_MAX) continue;
-            // Build `&v_ptr->base_subobject` and call(bctor, addr).
+            if (base_slot == SIZE_MAX) return;
             auto var_ref = make_node(IrKind::VarRef, var_decl_ast);
             var_ref->var_ref = v_ptr;
             var_ref->type = v_ptr->type;
@@ -1087,10 +1084,24 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             auto call = make_node(IrKind::Call, var_decl_ast);
             call->callee = bctor;
             call->type = module_->types.void_t();
+            // Base subobject ctor — `__most_derived = false` so the
+            // callee's prologue skips its virtual-base init.
+            call->ctor_subobject_call = true;
             call->children.push_back(std::move(addr));
             auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
             stmt->children.push_back(std::move(call));
             base_calls.push_back(std::move(stmt));
+        };
+        // Phase 1: most-derived class initialises every transitive
+        // virtual subobject exactly once ([class.base.init]/13).
+        // The synthesized-default path here IS the most-derived
+        // ctor for this `T obj;` declaration.
+        for (Class* vb : cls->virtual_subobjects) emit_one(vb);
+        // Phase 2: direct non-virtual bases.
+        for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
+            if (bi < cls->base_is_virtual.size()
+                && cls->base_is_virtual[bi]) continue;
+            emit_one(cls->bases[bi]);
         }
         if (!base_calls.empty()) {
             auto block = make_node(IrKind::Block, var_decl_ast);

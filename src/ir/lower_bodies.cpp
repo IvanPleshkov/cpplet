@@ -219,6 +219,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         auto call = make_node(IrKind::Call, src);
         call->callee = base_ctor;
         call->type = module_->types.void_t();
+        // Base ctors invoked from this prologue construct a base
+        // SUBOBJECT (not a complete object); set the flag so the
+        // callee's own prologue skips its virtual-base init phase
+        // — virtual bases are initialised exactly once by the
+        // most-derived class per [class.base.init]/13.
+        call->ctor_subobject_call = true;
         call->children.push_back(build_base_addr(base, base_slot, src));
         for (std::size_t i = 0; i < arg_irs.size(); ++i) {
             TypePtr ref_type = nullptr;
@@ -243,56 +249,102 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         return stmt;
     };
 
-    // Iterate the bases in declaration order so the constructed
-    // base subobjects line up with the field-layout's flatten
-    // order — `[expr.new]/19` and `[class.base.init]/11` both
-    // require base init in BaseSpec order regardless of the
-    // mem-init-list spelling.
-    std::vector<bool> base_done(cls->bases.size(), false);
-    for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
-        Class* base = cls->bases[bi];
-        if (!base) continue;
-        // Look for an explicit MemInit naming this base.
-        const Node* mem_init = nullptr;
+    auto collect_meminit_args = [&](const Node* mem_init,
+                                     std::vector<IrNodePtr>& arg_irs,
+                                     std::vector<TypePtr>& arg_types) -> bool {
+        if (!mem_init || mem_init->children.size() < 2) return true;
+        const Node& args_n = *mem_init->children[1];
+        if (args_n.kind != NodeKind::ArgList) return true;
+        for (const auto& ac : args_n.children) {
+            if (!ac) continue;
+            IrNodePtr ir = lower_expr(*ac);
+            if (!ir) return false;
+            arg_types.push_back(ir->type);
+            arg_irs.push_back(std::move(ir));
+        }
+        return true;
+    };
+    auto find_meminit_for = [&](std::string_view nm) -> const Node* {
         for (const auto& c : mem_init_list.children) {
             if (!c || c->kind != NodeKind::MemInit) continue;
             if (c->children.size() < 2) continue;
-            const Node& nm = *c->children[0];
-            if (nm.kind != NodeKind::NameRef) continue;
-            if (nm.text == base->name) {
-                mem_init = c.get();
-                break;
+            const Node& name_n = *c->children[0];
+            if (name_n.kind == NodeKind::NameRef && name_n.text == nm) {
+                return c.get();
             }
         }
+        return nullptr;
+    };
+    auto pick_base_ctor = [&](Class* base,
+                                const std::vector<TypePtr>& arg_types)
+            -> Function* {
+        Function* fc = pick_constructor(base, arg_types);
+        if (fc && fc->ast_back) {
+            const Node& cb = *fc->ast_back;
+            if (cb.kind == NodeKind::CtorDecl || cb.is_defaulted) {
+                return nullptr;
+            }
+        }
+        return fc;
+    };
+
+    // ---- Phase 1: virtual-base init (most-derived only) -----
+    // Per [class.base.init]/13, virtual bases are initialised by
+    // the MOST-DERIVED class's constructor. Intermediate ctors,
+    // when invoked as base subobjects (ctor_subobject_call=true
+    // on the IR Call), skip this entire block via the runtime
+    // `__most_derived` guard. We emit the block as an IfStmt;
+    // the tree-interp's IfStmt evaluator reads the bool and runs
+    // (or skips) the inner Block.
+    if (!cls->virtual_subobjects.empty() && fn.most_derived_local) {
+        auto vb_block = make_node(IrKind::Block, mem_init_list);
+        for (Class* vb : cls->virtual_subobjects) {
+            if (!vb) continue;
+            const Node* mi = find_meminit_for(vb->name);
+            std::vector<IrNodePtr> arg_irs;
+            std::vector<TypePtr>   arg_types;
+            if (!collect_meminit_args(mi, arg_irs, arg_types)) continue;
+            Function* fc = pick_base_ctor(vb, arg_types);
+            const Node* src = mi ? mi : &mem_init_list;
+            if (auto stmt = emit_base_ctor_call(
+                    vb, fc, std::move(arg_irs), *src)) {
+                vb_block->children.push_back(std::move(stmt));
+            }
+        }
+        if (!vb_block->children.empty()) {
+            // `if (__most_derived) { vb_block }`.
+            auto cond = make_node(IrKind::VarRef, mem_init_list);
+            cond->var_ref = fn.most_derived_local;
+            cond->type = fn.most_derived_local->type;
+            auto if_stmt = make_node(IrKind::If, mem_init_list);
+            if_stmt->children.push_back(std::move(cond));
+            if_stmt->children.push_back(std::move(vb_block));
+            block->children.push_back(std::move(if_stmt));
+        }
+    }
+
+    // ---- Phase 2: non-virtual direct base init --------------
+    // Iterate `cls->bases` in BaseSpec order per [class.base.
+    // init]/11. Virtual bases are skipped here — they are part
+    // of `virtual_subobjects` and were handled in Phase 1 above.
+    // Each base ctor invocation is tagged
+    // `ctor_subobject_call = true` inside `emit_base_ctor_call`.
+    for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
+        Class* base = cls->bases[bi];
+        if (!base) continue;
+        // Skip virtual bases — Phase 1 handles them.
+        if (bi < cls->base_is_virtual.size()
+            && cls->base_is_virtual[bi]) continue;
+        const Node* mem_init = find_meminit_for(base->name);
         std::vector<IrNodePtr> arg_irs;
         std::vector<TypePtr>   arg_types;
         const Node* src_for_call = mem_init ? mem_init : &mem_init_list;
-        if (mem_init && mem_init->children.size() >= 2) {
-            const Node& args_n = *mem_init->children[1];
-            if (args_n.kind == NodeKind::ArgList) {
-                bool args_ok = true;
-                for (const auto& ac : args_n.children) {
-                    if (!ac) continue;
-                    IrNodePtr ir = lower_expr(*ac);
-                    if (!ir) { args_ok = false; break; }
-                    arg_types.push_back(ir->type);
-                    arg_irs.push_back(std::move(ir));
-                }
-                if (!args_ok) continue;
-            }
-        }
-        Function* base_ctor = pick_constructor(base, arg_types);
-        if (base_ctor && base_ctor->ast_back) {
-            const Node& cb = *base_ctor->ast_back;
-            if (cb.kind == NodeKind::CtorDecl || cb.is_defaulted) {
-                base_ctor = nullptr;
-            }
-        }
+        if (!collect_meminit_args(mem_init, arg_irs, arg_types)) continue;
+        Function* base_ctor = pick_base_ctor(base, arg_types);
         if (auto stmt = emit_base_ctor_call(
                 base, base_ctor, std::move(arg_irs), *src_for_call)) {
             block->children.push_back(std::move(stmt));
         }
-        base_done[bi] = true;
     }
 
     for (const auto& c : mem_init_list.children) {
@@ -301,13 +353,21 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         const Node& name_n = *c->children[0];
         const Node& args_n = *c->children[1];
         if (name_n.kind != NodeKind::NameRef) continue;
-        // Skip MemInits already handled by the base-init pass —
-        // their NameRef matches one of `cls->bases`'s names.
+        // Skip MemInits already handled by the base-init passes
+        // (Phase 1: virtual subobjects; Phase 2: direct bases).
         bool is_base = false;
         for (Class* base : cls->bases) {
             if (base && base->name == name_n.text) {
                 is_base = true;
                 break;
+            }
+        }
+        if (!is_base) {
+            for (Class* vb : cls->virtual_subobjects) {
+                if (vb && vb->name == name_n.text) {
+                    is_base = true;
+                    break;
+                }
             }
         }
         if (is_base) continue;
