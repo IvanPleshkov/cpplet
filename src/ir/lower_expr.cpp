@@ -1519,6 +1519,22 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     // ambiguity branch surfaces through `LookupResult::is_ambiguous`
     // (set by walk_chain) plus `find_field`'s own diamond detection
     // at the IR level.
+    //
+    // C9 (P2169) placeholder variables — a NameRef whose text is
+    // `_` reaching here means two or more `_` declarations are in
+    // scope (the resolver leaves `resolved_decl` null for ambiguous
+    // names). Per [basic.scope.declarative]/4 in C++26, this is an
+    // ill-formed lookup. Emit a compile-time diagnostic in addition
+    // to the runtime placeholder.
+    if (n.text == "_") {
+        DiagnosticLocation loc;
+        loc.line = n.start_loc.line;
+        loc.column = n.start_loc.column;
+        diag_.error(loc,
+            "name '_' is ill-formed in expression context — multiple "
+            "placeholder declarations are in scope ([basic.scope."
+            "declarative]/4)");
+    }
     return placeholder(n, "ambiguous or unresolved name");
 }
 

@@ -1,0 +1,83 @@
+// C9 — placeholder variables (`_`), C++26 / [P2169R3] / [basic.
+// scope.declarative]/4.
+//
+// Rules:
+//   * The literal identifier `_` may be re-declared any number of
+//     times in the SAME scope without diagnostic — the existing
+//     declarations stay live but the name `_` becomes inaccessible
+//     to ordinary lookup.
+//   * A SINGLE `_` declaration in a scope keeps the name readable;
+//     P2169 explicitly preserves compatibility with idioms like
+//     `int main(int _) { … }` and existing `_` placeholders.
+//   * Looking up `_` at an expression position when 2+ `_`
+//     declarations are in scope is ill-formed (compile-time
+//     error).
+//   * Re-declaration applies only WITHIN one scope; `_` in a
+//     nested scope shadows the outer (standard scoping).
+//
+// Implementation: cpplet's scope-builder already permits the
+// duplicate-name registration (it stores both entries in the
+// scope's `by_name` map under "_", and the resolver's
+// `lookup → walk_chain` returns both as candidates without
+// pinning either to `resolved_decl`). The IR lower's expression
+// path that previously emitted a generic "ambiguous or
+// unresolved name" placeholder now also emits a compile-time
+// diagnostic specifically for `_` so user-facing error matches
+// the standard's prescription. ([src/ir/lower_expr.cpp])
+
+int echo_(int _) { return _; }  // single `_` param — readable.
+
+int main() {
+    // (1) Single `_` declaration — readable.
+    {
+        int _ = 42;
+        if (_ != 42) return 1;
+    }
+
+    // (2) `_` shadows across nested scopes — each scope counts
+    //     its OWN `_` decls independently.
+    {
+        int _ = 5;
+        {
+            int _ = 10;
+            if (_ != 10) return 2;
+        }
+        if (_ != 5) return 3;
+    }
+
+    // (3) Structured-binding placeholders (single `_` per scope
+    //     position before the rebuild).
+    {
+        int arr[3] = {1, 2, 3};
+        auto& [_, _, v] = arr;
+        if (v != 3) return 4;
+    }
+
+    // (4) Multiple `_` placeholders across a wide structured
+    //     binding — every non-`_` binding is reachable.
+    {
+        int data[6] = {1, 2, 3, 4, 5, 6};
+        auto& [_, _, a, _, b, _] = data;
+        if (a != 3) return 5;
+        if (b != 5) return 6;
+    }
+
+    // (5) `_` parameter — `echo_` reads its own `_` (single
+    //     binding inside that function's scope).
+    if (echo_(7) != 7) return 7;
+    if (echo_(123) != 123) return 8;
+
+    // (6) Function-locals with several `_` declarations — the
+    //     name is unreadable from main's scope. Verify by
+    //     ensuring the program still compiles + runs through
+    //     all the cases above without depending on reading
+    //     any of the `_`s.
+    int _ = 11;
+    int _ = 22;
+    int _ = 33;
+    // (Reading `_` here would be a compile-time error — see
+    // test [`placeholder_variables_error.in`] for the negative
+    // case once test infra supports expected-error goldens.)
+
+    return 0;
+}
