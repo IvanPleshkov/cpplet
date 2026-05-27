@@ -3,4 +3,4 @@ Invalid "@" 1:5 ws
 Identifier "bar" 1:7 ws
 Newline "\n" 1:10
 EndOfFile "" 2:1 start ws
-tests/unit/pp_lexer/invalid_char.in:1:5: error: stray character 0x40 in source
+tests/unit/pp_lexer/invalid_char.in:1:5: error: character 0x40 ('@') is allowed only in string / character literals, comments, or raw-string delimiters ([P2558], C++26)

@@ -594,9 +594,23 @@ std::vector<PreprocessingToken> PreprocessingTokenLexer::run() {
             advance();
             token = make_token(PreprocessingTokenKind::Invalid,
                                start_position, start_location);
-            char buf[64];
-            std::snprintf(buf, sizeof(buf),
-                          "stray character 0x%02X in source", bad);
+            char buf[128];
+            // C13 / P2558 — `@`, `$`, and `` ` `` joined the basic source
+            // character set in C++26 but did NOT become tokens. They are
+            // valid only inside string literals, character literals,
+            // comments, or raw-string delimiters. Encountering one at
+            // token position is still ill-formed; surface the proposal
+            // so the user knows where they *can* legally appear.
+            if (bad == '@' || bad == '$' || bad == '`') {
+                std::snprintf(buf, sizeof(buf),
+                              "character 0x%02X ('%c') is allowed only "
+                              "in string / character literals, comments, "
+                              "or raw-string delimiters ([P2558], C++26)",
+                              bad, static_cast<char>(bad));
+            } else {
+                std::snprintf(buf, sizeof(buf),
+                              "stray character 0x%02X in source", bad);
+            }
             emit_diag(DiagnosticSeverity::Error, start_location, buf);
         }
 

@@ -1,0 +1,35 @@
+// C13 / P2558 — `@`, `$`, and `` ` `` joined the basic source
+// character set in C++26. They are valid in:
+//   * line and block comments,
+//   * string literals (both ordinary and raw),
+//   * raw-string body and delimiter,
+//   * character literals,
+//   * UCN escapes (@, $, `).
+// They remain illegal at preprocessing-token position outside
+// these contexts — that's a separate ill-formed case covered by
+// tests/unit/pp_lexer/invalid_char.in.
+
+/* Block comment contains @ and $ and ` — no diagnostic. */
+
+const char* s_basic  = "@$`";
+const char* s_raw    = R"(payload @ $ ` here)";
+const char* s_at     = R"@(brace ) inside )@";
+const char* s_dol    = R"$(brace ) inside )$";
+const char* s_bt     = R"`(brace ) inside )`";
+
+char c_at  = '@';   // 0x40
+char c_dol = '$';   // 0x24
+char c_bt  = '`';   // 0x60
+
+// Same code points via universal character names.
+char c_at_ucn  = '@';
+char c_dol_ucn = '$';
+char c_bt_ucn  = '`';
+
+int main() {
+    int direct = c_at + c_dol + c_bt;        // 0x40 + 0x24 + 0x60 = 196
+    int ucn    = c_at_ucn + c_dol_ucn + c_bt_ucn;
+    int len_basic = 0;
+    for (const char* p = s_basic; *p; ++p) ++len_basic;  // expect 3
+    return (direct - 196) + (ucn - 196) + (len_basic - 3);
+}
