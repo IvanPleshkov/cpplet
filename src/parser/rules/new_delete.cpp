@@ -141,14 +141,31 @@ public:
         // may have wrapped the call before new-expr scanned (e.g.
         // `return new T(value);` parsed as `return new` then an
         // ExprStmt holding the bare call).
-        auto call_for_new = [](const Node* x) -> const Node* {
+        // CB-149: `new T<U>(v)` inside a template body where the
+        // template-id parses as `Ambiguous(CallExpr(TemplateId,
+        // ArgList), BinaryOp(<, …))` because `T<U>(v)` is also
+        // grammatically a chain of `<` / `>` comparisons. The
+        // `new` keyword commits to the CallExpr alternative; pick
+        // that branch out of the Ambiguous wrapper. Same when an
+        // `ExprStmt` wraps the Ambiguous on its way through the
+        // Block-statement scan.
+        auto pick_call_in_ambiguous = [](const Node* x) -> const Node* {
+            if (!x || x->kind != NodeKind::Ambiguous) return nullptr;
+            for (const auto& c : x->children) {
+                if (c && c->kind == NodeKind::CallExpr) return c.get();
+            }
+            return nullptr;
+        };
+        auto call_for_new = [&](const Node* x) -> const Node* {
             if (!x) return nullptr;
             if (x->kind == NodeKind::CallExpr) return x;
+            if (const Node* c = pick_call_in_ambiguous(x)) return c;
             if (x->kind == NodeKind::ExprStmt
                 && !x->children.empty()
-                && x->children[0]
-                && x->children[0]->kind == NodeKind::CallExpr) {
-                return x->children[0].get();
+                && x->children[0]) {
+                const Node* inner = x->children[0].get();
+                if (inner->kind == NodeKind::CallExpr) return inner;
+                if (const Node* c = pick_call_in_ambiguous(inner)) return c;
             }
             return nullptr;
         };
@@ -167,9 +184,26 @@ public:
                 && call_n->children[1]
                 && call_n->children[1]->kind == NodeKind::ArgList) {
                 auto& slot = p.children[index_alive_offset(p, i, base_offset)];
-                auto* call_inner = (slot->kind == NodeKind::ExprStmt)
-                    ? slot->children[0].get()
-                    : slot.get();
+                // Walk the same disambiguator chain as `call_for_new`
+                // so we move children from the CallExpr we picked,
+                // not from the wrapping Ambiguous / ExprStmt.
+                auto pick_call_owner = [](Node* x) -> Node* {
+                    if (!x) return nullptr;
+                    if (x->kind == NodeKind::CallExpr) return x;
+                    if (x->kind == NodeKind::Ambiguous) {
+                        for (auto& c : x->children) {
+                            if (c && c->kind == NodeKind::CallExpr)
+                                return c.get();
+                        }
+                    }
+                    return nullptr;
+                };
+                Node* call_inner = pick_call_owner(slot.get());
+                if (!call_inner && slot->kind == NodeKind::ExprStmt
+                    && !slot->children.empty() && slot->children[0]) {
+                    call_inner = pick_call_owner(slot->children[0].get());
+                }
+                if (!call_inner) return {};
                 auto type_n = std::move(call_inner->children[0]);
                 auto args_n = std::move(call_inner->children[1]);
                 auto rep = fresh(NodeKind::NewExpr, *k, *args_n);

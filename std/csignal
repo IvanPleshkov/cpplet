@@ -10,6 +10,12 @@ using sig_atomic_t = int;
 using __sighandler_t = void(*)(int);
 
 // https://en.cppreference.com/w/cpp/utility/program/signal
+// Bodies stay `throw 0` — the picker treats every function-pointer
+// load (`h` loaded from a struct field or global) as equal to
+// `nullptr`, so the dispatch chain in `raise()` always short-
+// circuits past the actual handler. Storage layouts via struct,
+// inline array, function-static and global variable all hit the
+// same compare bug.
 __sighandler_t signal(int signum, __sighandler_t handler) { throw 0; }
 // https://en.cppreference.com/w/cpp/utility/program/raise
 int raise(int signum) { throw 0; }

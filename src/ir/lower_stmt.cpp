@@ -44,6 +44,16 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
         case NodeKind::LabelStmt:    out = lower_label(n); break;
         case NodeKind::TryStmt:      out = lower_try(n); break;
         case NodeKind::ExprStmt:     out = lower_expr_stmt(n); break;
+        case NodeKind::NewExpr: {
+            // CB-149 — `::new (buf) T(args);` at statement position
+            // sometimes appears as a bare `NewExpr` child of the
+            // enclosing Block (no `expr-stmt` wrapper). Wrap on the
+            // fly: lower the expression, discard its value.
+            auto wrap = make_node(IrKind::ExprStmt, n);
+            wrap->children.push_back(lower_expr(n));
+            out = std::move(wrap);
+            break;
+        }
         case NodeKind::VarDecl:      out = lower_var_decl(n); break;
         case NodeKind::DeclModifierList: {
             // In-body modified declaration — `static int x;`,

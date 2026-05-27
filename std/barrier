@@ -7,6 +7,9 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/thread/barrier
+//
+// Bodies stay `throw 0` until cpplet gains real multi-thread
+// support.
 template<class CompletionFunction = void>
 class barrier {
 public:

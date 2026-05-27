@@ -32,10 +32,60 @@ struct lconv {
     char  int_n_sign_posn;
 };
 
+namespace __detail {
+// "C" locale name — the spec lets setlocale return a pointer
+// to implementation-owned storage. Only "C" is supported so the
+// buffer never needs mutation.
+inline const char __locale_name_c[2] = {'C', 0};
+
+// The "C" locale's lconv per [conv.locale]. All numeric/monetary
+// fields default to "" (empty C string) and CHAR_MAX (0x7f) for
+// the unsigned-char fields that indicate "no value available".
+inline char __empty[1] = {0};
+inline lconv __c_lconv = {
+    /*decimal_point*/     (char*)".",
+    /*thousands_sep*/     __empty,
+    /*grouping*/          __empty,
+    /*mon_decimal_point*/ __empty,
+    /*mon_thousands_sep*/ __empty,
+    /*mon_grouping*/      __empty,
+    /*positive_sign*/     __empty,
+    /*negative_sign*/     __empty,
+    /*currency_symbol*/   __empty,
+    /*frac_digits*/       (char)0x7f,
+    /*p_cs_precedes*/     (char)0x7f,
+    /*n_cs_precedes*/     (char)0x7f,
+    /*p_sep_by_space*/    (char)0x7f,
+    /*n_sep_by_space*/    (char)0x7f,
+    /*p_sign_posn*/       (char)0x7f,
+    /*n_sign_posn*/       (char)0x7f,
+    /*int_curr_symbol*/   __empty,
+    /*int_frac_digits*/   (char)0x7f,
+    /*int_p_cs_precedes*/ (char)0x7f,
+    /*int_n_cs_precedes*/ (char)0x7f,
+    /*int_p_sep_by_space*/(char)0x7f,
+    /*int_n_sep_by_space*/(char)0x7f,
+    /*int_p_sign_posn*/   (char)0x7f,
+    /*int_n_sign_posn*/   (char)0x7f,
+};
+}
+
 // https://en.cppreference.com/w/cpp/locale/setlocale
-char* setlocale(int, const char*) { throw 0; }
+// Only the "C" locale is supported. A non-null `locale` other than
+// "C" / "" returns nullptr per the spec ("on failure ... returns a
+// null pointer and the current locale is unchanged"). A null
+// `locale` queries the current name (always "C"). The spec's
+// signature is `char*`; we hand out a pointer to const storage via
+// const_cast since the user is not allowed to write through it.
+inline char* setlocale(int, const char* locale) {
+    if (locale == nullptr) return const_cast<char*>(__detail::__locale_name_c);
+    if (locale[0] == 0 || (locale[0] == 'C' && locale[1] == 0)) {
+        return const_cast<char*>(__detail::__locale_name_c);
+    }
+    return nullptr;
+}
 // https://en.cppreference.com/w/cpp/locale/localeconv
-lconv* localeconv() { throw 0; }
+inline lconv* localeconv() { return &__detail::__c_lconv; }
 
 }  // namespace std
 

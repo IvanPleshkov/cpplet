@@ -1,0 +1,23 @@
+// std::get_new_handler / std::set_new_handler — install and
+// retrieve the global new-failure handler. Setter returns the
+// previously-installed handler.
+
+#include <new>
+
+static int g_called = 0;
+void my_handler() { ++g_called; }
+
+int main() {
+    if (std::get_new_handler() != nullptr) return 1;
+
+    auto prev = std::set_new_handler(my_handler);
+    if (prev != nullptr) return 2;
+    if (std::get_new_handler() != my_handler) return 3;
+
+    // Install a second handler — get back the first.
+    auto prev2 = std::set_new_handler(nullptr);
+    if (prev2 != my_handler) return 4;
+    if (std::get_new_handler() != nullptr) return 5;
+
+    return 0;
+}

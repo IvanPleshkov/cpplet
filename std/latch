@@ -7,6 +7,10 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/thread/latch
+//
+// Bodies stay `throw 0` until cpplet gains real multi-thread
+// support. A single-thread no-op fake "works" syntactically but
+// obscures the absence of actual synchronization.
 class latch {
 public:
     static constexpr ptrdiff_t max() noexcept { return -1; }

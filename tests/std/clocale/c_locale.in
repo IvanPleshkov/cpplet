@@ -1,0 +1,34 @@
+// std::setlocale / std::localeconv. cpplet only supports the "C"
+// locale; setting any other name returns nullptr. localeconv
+// returns the "C" lconv with `.` as decimal point and CHAR_MAX
+// (0x7f) for the unspecified monetary fields.
+
+#include <clocale>
+
+int main() {
+    // Query: null argument returns the current locale name.
+    char* name = std::setlocale(LC_ALL, nullptr);
+    if (name == nullptr) return 1;
+    if (name[0] != 'C' || name[1] != 0) return 2;
+
+    // "C" is accepted.
+    char* set_c = std::setlocale(LC_ALL, "C");
+    if (set_c == nullptr) return 3;
+    if (set_c[0] != 'C') return 4;
+
+    // Empty string accepted (environment-default ≡ "C" on WASM).
+    if (std::setlocale(LC_ALL, "") == nullptr) return 5;
+
+    // Anything else rejected.
+    if (std::setlocale(LC_ALL, "fr_FR.UTF-8") != nullptr) return 6;
+    if (std::setlocale(LC_NUMERIC, "en_US") != nullptr) return 7;
+
+    // localeconv defaults.
+    std::lconv* lc = std::localeconv();
+    if (lc == nullptr) return 8;
+    if (lc->decimal_point[0] != '.') return 9;
+    if (lc->thousands_sep[0] != 0) return 10;
+    if (lc->frac_digits != (char)0x7f) return 11;
+
+    return 0;
+}

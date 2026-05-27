@@ -8,6 +8,10 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/thread/counting_semaphore
+//
+// Bodies stay `throw 0` until cpplet gains real multi-thread
+// support. A single-thread no-op fake satisfies the call-site
+// surface but doesn't actually synchronize.
 template<ptrdiff_t LeastMaxValue = -1>
 class counting_semaphore {
 public:

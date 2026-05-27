@@ -28,10 +28,23 @@ extern const nothrow_t nothrow;
 
 // https://en.cppreference.com/w/cpp/memory/new/new_handler
 using new_handler = void(*)();
+
+namespace __detail {
+inline new_handler __current_new_handler = nullptr;
+}
+
 // https://en.cppreference.com/w/cpp/memory/new/get_new_handler
-new_handler get_new_handler() noexcept { throw 0; }
+inline new_handler get_new_handler() noexcept {
+    return __detail::__current_new_handler;
+}
 // https://en.cppreference.com/w/cpp/memory/new/set_new_handler
-new_handler set_new_handler(new_handler new_p) noexcept { throw 0; }
+// Spec requires atomic install + return-previous; WASM is single-
+// threaded so a plain swap is enough.
+inline new_handler set_new_handler(new_handler new_p) noexcept {
+    new_handler prev = __detail::__current_new_handler;
+    __detail::__current_new_handler = new_p;
+    return prev;
+}
 
 // https://en.cppreference.com/w/cpp/memory/new/align_val_t
 enum class align_val_t : size_t {};

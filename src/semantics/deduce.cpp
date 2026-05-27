@@ -1498,6 +1498,20 @@ bool deduce_pattern(const Node& pattern,
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage);
         }
+        // CB-142 — function-to-pointer decay per [conv.fctptr].
+        // A function-name lvalue (`f` where `int f(int)`) gets
+        // `infer_type` = FunctionType, but the param pattern is
+        // typically `PointerType(FunctionType(...))`. Match by
+        // recursing into the pointee FunctionType against the
+        // arg's bare FunctionType. Same standard-mandated decay
+        // shape as array-to-pointer; only applies in call-side
+        // deduction, never partial-ordering.
+        if (!strict_partial_spec && arg.kind == NodeKind::FunctionType
+            && pattern.children[0]
+            && pattern.children[0]->kind == NodeKind::FunctionType) {
+            return deduce_pattern(*pattern.children[0], arg,
+                                   type_param_names, mapping, owned_storage);
+        }
         return false;
     }
 

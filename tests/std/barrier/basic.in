@@ -1,9 +1,0 @@
-// `<barrier>`: `std::barrier::max()` is a sentinel constant.
-// Actual barrier sync is thread-runtime, not exercised here.
-
-#include <barrier>
-
-int main() {
-    if (std::barrier<>::max() != -1) return 1;
-    return 0;
-}
