@@ -1,0 +1,37 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 4))
+        (NameRef a)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)
+          (IntegerLit 3)
+          (IntegerLit 4)))
+      (StructuredBindingDecl
+        (BuiltinType auto)
+        (BracketGroup
+          (NameRef x)
+          (NameRef rest pack))
+        (NameRef a))
+      (StructuredBindingDecl
+        (BuiltinType auto)
+        (BracketGroup
+          (NameRef head pack)
+          (NameRef last))
+        (NameRef a))
+      (StructuredBindingDecl
+        (BuiltinType auto)
+        (BracketGroup
+          (NameRef first)
+          (NameRef mid pack)
+          (NameRef z))
+        (NameRef a))
+      (ReturnStmt
+        (IntegerLit 0)))))

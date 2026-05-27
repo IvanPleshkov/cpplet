@@ -108,21 +108,40 @@ public:
         if (!is_punct(semi, PunctuatorId::Semicolon)) return {};
         const std::size_t end_idx = index_alive_offset(p, i, cur);
 
-        // Validate bracket-group contents: NameRef, comma, NameRef, ...
+        // Validate bracket-group contents:
+        //   `Name, Name, …`  or
+        //   `Name, …, …Name, …, Name`   (C++26 P1061 — at most one
+        //                                  pack, marked by a `...`
+        //                                  before the NameRef).
+        // The pack NameRef is recorded with `is_pack = true`; the
+        // ellipsis token is consumed (it doesn't survive into the
+        // StructuredBindingDecl). Multiple packs in a single
+        // binding list are ill-formed.
         const auto& bg_kids = bg->children;
         if (bg_kids.empty()) return {};
         bool expect_name = true;
+        bool seen_pack = false;
+        bool next_is_pack = false;
         for (std::size_t k = 0; k < bg_kids.size(); ++k) {
             const Node& c = *bg_kids[k];
             if (expect_name) {
+                if (is_punct(&c, PunctuatorId::Ellipsis)) {
+                    if (next_is_pack || seen_pack) return {};
+                    next_is_pack = true;
+                    continue;
+                }
                 if (c.kind != NodeKind::NameRef) return {};
+                if (next_is_pack) {
+                    seen_pack = true;
+                    next_is_pack = false;
+                }
                 expect_name = false;
             } else {
                 if (!is_punct(&c, PunctuatorId::Comma)) return {};
                 expect_name = true;
             }
         }
-        if (expect_name) return {};
+        if (expect_name || next_is_pack) return {};
 
         // Build the Type slot: BuiltinType auto, optionally wrapped
         // in QualifiedType{const, …} and/or ReferenceType in that
@@ -153,7 +172,35 @@ public:
 
         auto rep = fresh(NodeKind::StructuredBindingDecl, *first, *semi);
         rep->children.push_back(std::move(type_node));
-        rep->children.push_back(std::move(p.children[bg_idx]));   // BracketGroup
+        if (seen_pack) {
+            // C++26 P1061 — rebuild the BracketGroup, dropping the
+            // ellipsis token and marking the pack NameRef with
+            // `is_pack = true`. Commas are also dropped along the
+            // way so downstream walkers iterate over a clean
+            // NameRef-only sequence. The non-pack form leaves the
+            // original BracketGroup intact (commas preserved) to
+            // keep golden-AST stability with earlier tests.
+            auto orig_bg = std::move(p.children[bg_idx]);
+            auto rebuilt_bg = std::make_unique<Node>();
+            rebuilt_bg->kind = NodeKind::BracketGroup;
+            rebuilt_bg->start_loc = orig_bg->start_loc;
+            rebuilt_bg->end_loc = orig_bg->end_loc;
+            bool pending_pack = false;
+            for (auto& c : orig_bg->children) {
+                if (!c) continue;
+                if (is_punct(c.get(), PunctuatorId::Ellipsis)) {
+                    pending_pack = true;
+                    continue;
+                }
+                if (is_punct(c.get(), PunctuatorId::Comma)) continue;
+                c->is_pack = pending_pack || c->is_pack;
+                pending_pack = false;
+                rebuilt_bg->children.push_back(std::move(c));
+            }
+            rep->children.push_back(std::move(rebuilt_bg));
+        } else {
+            rep->children.push_back(std::move(p.children[bg_idx]));
+        }
         rep->children.push_back(std::move(p.children[init_idx])); // Init
         return {end_idx + 1 - i, std::move(rep)};
     }

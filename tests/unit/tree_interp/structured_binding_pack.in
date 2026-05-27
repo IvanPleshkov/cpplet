@@ -1,0 +1,114 @@
+// C6 — structured bindings introducing packs (P1061, C++26).
+//
+//   auto [x, ...rest]    = src;   // tail pack
+//   auto [...head, last] = src;   // head pack
+//   auto [a, ...mid, z]  = src;   // middle pack
+//
+// Pack uses recognised inside the enclosing scope:
+//   * `pack...`         — PackExpansion of a bare pack NameRef.
+//     Splices N synth NameRefs into the parent's children list
+//     (e.g. as function-call args).
+//   * `pack...[I]`      — PackIndex (CB-C4) folds to the I-th
+//     synth binding when I is a constant.
+//   * `sizeof...(pack)` — folds to the pack size as an
+//     IntegerLit.
+//
+// Source-kind support (`infer_source_arity`):
+//   - Built-in arrays `T[N]`            (N from the type).
+//   - Class aggregates                  (count own VarDecl /
+//                                       BitFieldDecl /
+//                                       FieldDecl children).
+//   - Tuple-like (`std::tuple_size<T>` specialisation) — N
+//                                       extracted from the
+//                                       spec's `integral_constant
+//                                       <size_t, N>` base, with
+//                                       partial-spec NameRef N
+//                                       resolved via the
+//                                       `select_specialization`
+//                                       binding map (the pass
+//                                       runs before
+//                                       `mark_dependent_names`,
+//                                       so we read the binding
+//                                       directly without invoking
+//                                       `substitute`).
+//
+// The pass (`expand_structured_binding_packs`) sits between
+// `bind_capture_types` and `desugar_tuple_like_bindings` so the
+// downstream rewrite of tuple-like sources sees a normal SBD
+// with the pack already expanded to explicit synth names. Synth
+// bindings register via `st.make_declaration` and pin their
+// `ast_node` to the SBD so the lowerer's structured-binding
+// path picks them up uniformly.
+
+#include <array>
+#include <utility>
+
+struct Point { int x; int y; int z; };
+
+int sum3(int a, int b, int c) { return a + b + c; }
+
+int main() {
+    // Tail pack over a built-in array.
+    int arr[4] = {10, 20, 30, 40};
+    auto& [first_a, ...tail_a] = arr;
+    if (first_a != 10) return 1;
+    if (sizeof...(tail_a) != 3) return 2;
+    if (tail_a...[0] != 20) return 3;
+    if (tail_a...[1] != 30) return 4;
+    if (tail_a...[2] != 40) return 5;
+
+    // Pack expansion into a function-call arg list.
+    if (sum3(tail_a...) != 90) return 6;
+
+    // Head pack over a built-in array.
+    int arr2[4] = {7, 14, 21, 28};
+    auto& [...head_b, last_b] = arr2;
+    if (last_b != 28) return 10;
+    if (sizeof...(head_b) != 3) return 11;
+    if (head_b...[0] != 7) return 12;
+    if (head_b...[1] != 14) return 13;
+    if (head_b...[2] != 21) return 14;
+
+    // Middle pack over a built-in array.
+    int arr3[5] = {1, 2, 3, 4, 5};
+    auto& [first_c, ...mid_c, last_c] = arr3;
+    if (first_c != 1) return 20;
+    if (last_c != 5) return 21;
+    if (sizeof...(mid_c) != 3) return 22;
+    if (mid_c...[0] != 2) return 23;
+    if (mid_c...[1] != 3) return 24;
+    if (mid_c...[2] != 4) return 25;
+
+    // Empty pack (binding count exactly matches non-pack names).
+    int arr4[2] = {99, 100};
+    auto& [d_x, d_y, ...d_rest] = arr4;
+    if (d_x != 99) return 30;
+    if (d_y != 100) return 31;
+    if (sizeof...(d_rest) != 0) return 32;
+
+    // Aggregate source.
+    Point p{11, 22, 33};
+    auto& [p_first, ...p_rest] = p;
+    if (p_first != 11) return 40;
+    if (sizeof...(p_rest) != 2) return 41;
+    if (p_rest...[0] != 22) return 42;
+    if (p_rest...[1] != 33) return 43;
+
+    // Tuple-like source via std::pair.
+    std::pair<int, int> pr{61, 62};
+    auto& [pr_first, ...pr_rest] = pr;
+    if (pr_first != 61) return 50;
+    if (sizeof...(pr_rest) != 1) return 51;
+    if (pr_rest...[0] != 62) return 52;
+
+    // Tuple-like source via std::array (partial-spec NameRef N).
+    std::array<int, 4> stda = {100, 200, 300, 400};
+    auto& [a_first, ...a_rest] = stda;
+    if (a_first != 100) return 60;
+    if (sizeof...(a_rest) != 3) return 61;
+    if (a_rest...[0] != 200) return 62;
+    if (a_rest...[1] != 300) return 63;
+    if (a_rest...[2] != 400) return 64;
+
+    return 0;
+}

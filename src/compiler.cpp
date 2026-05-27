@@ -17,6 +17,7 @@
 #include "semantics/overload.h"
 #include "semantics/desugar_range_for.h"
 #include "semantics/desugar_tuple_like_bindings.h"
+#include "semantics/expand_structured_binding_packs.h"
 #include "semantics/expand_template_for.h"
 #include "semantics/complete_aggregates.h"
 #include "semantics/fold_reflection_operator.h"
@@ -614,6 +615,7 @@ int Compiler::dump_symbols() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    expand_structured_binding_packs(st, *root);
     desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_coroutine_promise_types(st, *root, diagnostics_);
@@ -662,6 +664,7 @@ int Compiler::dump_resolved_ast() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    expand_structured_binding_packs(st, *root);
     desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
@@ -770,6 +773,7 @@ int Compiler::dump_instantiations() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    expand_structured_binding_packs(st, *root);
     desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
@@ -880,6 +884,7 @@ int Compiler::dump_instance_symbols() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    expand_structured_binding_packs(st, *root);
     desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
@@ -1201,6 +1206,7 @@ int Compiler::execute() {
     synth_coroutine_frames(st, *root);
     build_scopes(st, *root);
     bind_capture_types(st, *root);
+    expand_structured_binding_packs(st, *root);
     desugar_tuple_like_bindings(st, *root);
     validate_designated_inits(st, diagnostics_, *root);
     resolve_ambiguous(st, *root);
