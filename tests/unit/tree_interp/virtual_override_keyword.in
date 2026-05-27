@@ -1,0 +1,63 @@
+// `override` (and `final`) pseudo-keywords on a virtual method
+// override.
+//
+// Bug pre-fix: the parser's qualified-type-const rule eagerly
+// folded the `const override` sequence inside a method trailer
+// into `QualifiedType<const>(NameRef override)` — treating
+// `override` as a type name following a `const` qualifier.
+// func-def's trailer walk then couldn't recognise the consumed
+// slot as a method-cv qualifier, the FuncDef fold failed, and
+// the IR collector ended up seeing raw tokens instead of a
+// method. With no `is_virtual` Function in the derived class,
+// `build_vtables` never noticed the override and dispatch
+// silently ran the base's body.
+//
+// Fix (`src/parser/rules/qualified_type_const.cpp`): defer
+// when the second slot is a NameRef literally spelled "override"
+// or "final" AND the previous sibling is a ParenGroup (the
+// method's param-list). In that context the cv-qualifier
+// belongs to the function and the trailing NameRef is a
+// pseudo-keyword that func-def's trailer walk consumes. Other
+// scopes (`const override x = …;` for an exotic type named
+// `override`) are unaffected.
+
+struct B {
+    virtual int x() const { return 1; }
+    virtual int y() { return 2; }
+};
+
+struct D : B {
+    // The shapes that previously broke: `const override`,
+    // `override`, `override final`, `const override final`.
+    int x() const override { return 10; }
+    int y() override { return 20; }
+};
+
+struct E : B {
+    int x() const override final { return 30; }
+    int y() override final { return 40; }
+};
+
+int via_ref(B& b)   { return b.x() + b.y(); }
+int via_ptr(B* b)   { return b->x() + b->y(); }
+int via_value(D d)  { return d.x() + d.y(); }
+
+int main() {
+    D d;
+    // Direct dispatch on derived-typed variable.
+    if (d.x() != 10) return 1;
+    if (d.y() != 20) return 2;
+    // Dispatch via base ref / ptr (dynamic dispatch through
+    // the vtable that build_vtables now correctly populates).
+    if (via_ref(d) != 30) return 3;
+    if (via_ptr(&d) != 30) return 4;
+    if (via_value(d) != 30) return 5;
+
+    E e;
+    if (e.x() != 30) return 6;
+    if (e.y() != 40) return 7;
+    if (via_ref(e) != 70) return 8;
+    if (via_ptr(&e) != 70) return 9;
+
+    return 0;
+}

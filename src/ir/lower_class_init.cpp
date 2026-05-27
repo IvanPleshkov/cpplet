@@ -1044,6 +1044,65 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         ctor = try_instantiate_ctor_template(
             cls, args_holder, var_decl_ast);
     }
+    // No user-defined ctor matches AND the class has base
+    // classes with user-defined default ctors — synthesize a
+    // bare default-init VarDecl followed by per-base default-
+    // ctor calls. Without this, `B obj;` for `struct B : A {};`
+    // with `A() : a(7) {}` leaves the inherited subobject at
+    // zero. Caller's downstream paths already cover the no-base
+    // case via plain default-init zero-fill.
+    if (!ctor && cls && arg_irs.empty()
+        && !cls->bases.empty()) {
+        std::vector<IrNodePtr> base_calls;
+        for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
+            Class* base = cls->bases[bi];
+            if (!base) continue;
+            Function* bctor = pick_constructor(base, /*args=*/{});
+            if (!bctor || !bctor->body || !bctor->ast_back) continue;
+            if (bctor->ast_back->kind == NodeKind::CtorDecl
+                || bctor->ast_back->is_defaulted) continue;
+            // Find the base subobject slot in cls->fields.
+            std::size_t base_slot = SIZE_MAX;
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                if (i < cls->field_origin.size()
+                    && cls->field_origin[i] == base) {
+                    base_slot = i;
+                    break;
+                }
+            }
+            if (base_slot == SIZE_MAX) continue;
+            // Build `&v_ptr->base_subobject` and call(bctor, addr).
+            auto var_ref = make_node(IrKind::VarRef, var_decl_ast);
+            var_ref->var_ref = v_ptr;
+            var_ref->type = v_ptr->type;
+            auto fa = make_node(IrKind::FieldAccess, var_decl_ast);
+            fa->class_ref = cls;
+            fa->field_index = static_cast<std::uint32_t>(base_slot);
+            fa->type = module_->types.struct_of(base);
+            fa->children.push_back(std::move(var_ref));
+            auto addr = make_node(IrKind::UnaryOp, var_decl_ast);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = module_->types.pointer_to(fa->type);
+            addr->children.push_back(std::move(fa));
+            auto call = make_node(IrKind::Call, var_decl_ast);
+            call->callee = bctor;
+            call->type = module_->types.void_t();
+            call->children.push_back(std::move(addr));
+            auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
+            stmt->children.push_back(std::move(call));
+            base_calls.push_back(std::move(stmt));
+        }
+        if (!base_calls.empty()) {
+            auto block = make_node(IrKind::Block, var_decl_ast);
+            auto vd = make_node(IrKind::VarDecl, var_decl_ast);
+            vd->var_ref = v_ptr;
+            block->children.push_back(std::move(vd));
+            for (auto& bc : base_calls) {
+                block->children.push_back(std::move(bc));
+            }
+            return block;
+        }
+    }
     if (!ctor) return nullptr;
     // Defaulted ctor (`C() = default;` / implicit default ctor) has
     // no executable body — calling it would later trip "function

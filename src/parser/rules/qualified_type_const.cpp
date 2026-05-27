@@ -42,6 +42,28 @@ public:
             if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Star)) {
                 return {};
             }
+            // Method-trailing pseudo-keyword guard: in
+            // `R name() const override { ... }` (or `final`), the
+            // `const` is the method's cv-qualifier and `override` /
+            // `final` are trailing pseudo-keywords consumed by
+            // func-def's trailer walk — NOT a type whose name happens
+            // to be "override". Without this guard qualified-type-
+            // const folds them into `QualifiedType<const>(NameRef
+            // override)`, which the func-def matcher then doesn't
+            // recognise as a trailer and the method declaration is
+            // never folded. Resulting bug: virtual override breaks
+            // because the IR collector sees raw tokens instead of a
+            // FuncDef. Restricted to the case where the previous
+            // sibling is a ParenGroup (the function's param-list) so
+            // we don't break unusual but legal `const override`-typed
+            // variable decls in other scopes.
+            if (b->kind == NodeKind::NameRef
+                && (b->text == "override" || b->text == "final")
+                && i > 0
+                && peek(p, i, -1)
+                && peek(p, i, -1)->kind == NodeKind::ParenGroup) {
+                return {};
+            }
             // Guard against `const std::vector<T>` ordering issue:
             // qualified-name needs to fold `std :: vector` first.
             // If the bare-Type next-slot is a NameRef followed by `::`,

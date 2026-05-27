@@ -96,7 +96,40 @@ void Lowerer::lower_bodies() {
         // receiver-class fallback chain at every BinaryOp.
         bind_callsites_in_body(*body_ast);
         IrNodePtr body = lower_stmt(*body_ast);
-        if (mem_init_list && body
+        // Ctor prologue runs even without a mem-init-list — a
+        // ctor whose source spells just `B() { ... }` still needs
+        // implicit base default-ctor calls inserted before the
+        // user body so the inherited subobject is initialised.
+        // `build_ctor_mem_init_prologue` walks `cls->bases` itself;
+        // an empty mem-init-list just means "no explicit MemInits"
+        // and the function returns the implicit-base-call block.
+        if (fn_ast.kind == NodeKind::CtorDef && body
+            && body->kind == IrKind::Block
+            && job.owning && job.fn->owning_class
+            && !job.fn->owning_class->bases.empty()
+            && !mem_init_list) {
+            // Synthesize an empty MemInitList anchored at the
+            // ctor's source location for the prologue's source-
+            // mapping needs.
+            Node synth_empty_mil;
+            synth_empty_mil.kind = NodeKind::MemInitList;
+            synth_empty_mil.start_loc = fn_ast.start_loc;
+            synth_empty_mil.end_loc = fn_ast.end_loc;
+            IrNodePtr prologue =
+                build_ctor_mem_init_prologue(synth_empty_mil, *job.fn);
+            if (prologue) {
+                std::vector<IrNodePtr> merged;
+                merged.reserve(prologue->children.size()
+                                 + body->children.size());
+                for (auto& c : prologue->children) {
+                    merged.push_back(std::move(c));
+                }
+                for (auto& c : body->children) {
+                    merged.push_back(std::move(c));
+                }
+                body->children = std::move(merged);
+            }
+        } else if (mem_init_list && body
             && body->kind == IrKind::Block
             && job.owning) {
             IrNodePtr prologue =
@@ -124,10 +157,13 @@ void Lowerer::lower_bodies() {
 
 // Build a Block holding one `Assign(FieldAccess(*this, idx), expr)`
 // ExprStmt per `MemInit(field_name, ArgList(expr))` in the
-// ctor's mem-init-list. Mem-inits that name a base class (rather
-// than a data member) are skipped — base-class ctor delegation
-// isn't wired up yet; the body still runs but inherited subobject
-// init falls back to default_value (a known gap, separate fix).
+// ctor's mem-init-list. Base-class MemInits become an IR Call
+// targeting the picked base ctor with `&this->base_subobject` as
+// the implicit `this`; bases without an explicit MemInit get an
+// implicit default-ctor call appended at the top of the prologue
+// so a derived ctor body sees the base subobject already
+// initialised. Field MemInits keep the existing per-arg
+// scalar-assign / class-ctor-dispatch lowering.
 IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                          const Function& fn) {
     Class* cls = fn.owning_class;
@@ -136,12 +172,145 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                               ? nullptr : fn.params.front().get();
     if (!this_param) return nullptr;
     auto block = make_node(IrKind::Block, mem_init_list);
+
+    // ---- Base-init pass --------------------------------------
+    // For each direct base of `cls`, find a matching MemInit by
+    // name. If found, dispatch through `pick_constructor`. If not
+    // found AND the base has a user-defined default ctor with a
+    // body, call it implicitly. Bases whose default ctor is
+    // declared-only / defaulted are left at their default-init
+    // payload (matches the no-op for class-typed fields without
+    // a matching ctor — see CB-126 logic below).
+    auto find_base_slot = [&](Class* base) -> std::size_t {
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (i < cls->field_origin.size()
+                && cls->field_origin[i] == base) {
+                return i;
+            }
+        }
+        return SIZE_MAX;
+    };
+    auto build_base_addr = [&](Class* base, std::size_t base_slot,
+                                const Node& src) -> IrNodePtr {
+        auto this_ref = make_node(IrKind::VarRef, src);
+        this_ref->var_ref = this_param;
+        this_ref->type = this_param->type;
+        auto deref = make_node(IrKind::UnaryOp, src);
+        deref->un_op = UnOp::Deref;
+        deref->type = module_->types.struct_of(cls);
+        deref->children.push_back(std::move(this_ref));
+        auto fa = make_node(IrKind::FieldAccess, src);
+        fa->class_ref = cls;
+        fa->field_index = static_cast<std::uint32_t>(base_slot);
+        fa->type = module_->types.struct_of(base);
+        fa->children.push_back(std::move(deref));
+        auto addr = make_node(IrKind::UnaryOp, src);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(fa->type);
+        addr->children.push_back(std::move(fa));
+        return addr;
+    };
+    auto emit_base_ctor_call = [&](Class* base, Function* base_ctor,
+                                    std::vector<IrNodePtr>&& arg_irs,
+                                    const Node& src) -> IrNodePtr {
+        if (!base_ctor || !base_ctor->body) return nullptr;
+        std::size_t base_slot = find_base_slot(base);
+        if (base_slot == SIZE_MAX) return nullptr;
+        auto call = make_node(IrKind::Call, src);
+        call->callee = base_ctor;
+        call->type = module_->types.void_t();
+        call->children.push_back(build_base_addr(base, base_slot, src));
+        for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+            TypePtr ref_type = nullptr;
+            const std::size_t pidx = i + 1;
+            if (pidx < base_ctor->params.size()) {
+                const Variable* pv = base_ctor->params[pidx].get();
+                if (pv && pv->type
+                    && pv->type->kind == TypeKind::Reference) {
+                    ref_type = pv->type;
+                }
+            }
+            if (ref_type) {
+                call->children.push_back(
+                    bind_ref(std::move(arg_irs[i]), ref_type, src));
+            } else {
+                call->children.push_back(
+                    to_rvalue(std::move(arg_irs[i])));
+            }
+        }
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(std::move(call));
+        return stmt;
+    };
+
+    // Iterate the bases in declaration order so the constructed
+    // base subobjects line up with the field-layout's flatten
+    // order — `[expr.new]/19` and `[class.base.init]/11` both
+    // require base init in BaseSpec order regardless of the
+    // mem-init-list spelling.
+    std::vector<bool> base_done(cls->bases.size(), false);
+    for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
+        Class* base = cls->bases[bi];
+        if (!base) continue;
+        // Look for an explicit MemInit naming this base.
+        const Node* mem_init = nullptr;
+        for (const auto& c : mem_init_list.children) {
+            if (!c || c->kind != NodeKind::MemInit) continue;
+            if (c->children.size() < 2) continue;
+            const Node& nm = *c->children[0];
+            if (nm.kind != NodeKind::NameRef) continue;
+            if (nm.text == base->name) {
+                mem_init = c.get();
+                break;
+            }
+        }
+        std::vector<IrNodePtr> arg_irs;
+        std::vector<TypePtr>   arg_types;
+        const Node* src_for_call = mem_init ? mem_init : &mem_init_list;
+        if (mem_init && mem_init->children.size() >= 2) {
+            const Node& args_n = *mem_init->children[1];
+            if (args_n.kind == NodeKind::ArgList) {
+                bool args_ok = true;
+                for (const auto& ac : args_n.children) {
+                    if (!ac) continue;
+                    IrNodePtr ir = lower_expr(*ac);
+                    if (!ir) { args_ok = false; break; }
+                    arg_types.push_back(ir->type);
+                    arg_irs.push_back(std::move(ir));
+                }
+                if (!args_ok) continue;
+            }
+        }
+        Function* base_ctor = pick_constructor(base, arg_types);
+        if (base_ctor && base_ctor->ast_back) {
+            const Node& cb = *base_ctor->ast_back;
+            if (cb.kind == NodeKind::CtorDecl || cb.is_defaulted) {
+                base_ctor = nullptr;
+            }
+        }
+        if (auto stmt = emit_base_ctor_call(
+                base, base_ctor, std::move(arg_irs), *src_for_call)) {
+            block->children.push_back(std::move(stmt));
+        }
+        base_done[bi] = true;
+    }
+
     for (const auto& c : mem_init_list.children) {
         if (!c || c->kind != NodeKind::MemInit) continue;
         if (c->children.size() < 2) continue;
         const Node& name_n = *c->children[0];
         const Node& args_n = *c->children[1];
         if (name_n.kind != NodeKind::NameRef) continue;
+        // Skip MemInits already handled by the base-init pass —
+        // their NameRef matches one of `cls->bases`'s names.
+        bool is_base = false;
+        for (Class* base : cls->bases) {
+            if (base && base->name == name_n.text) {
+                is_base = true;
+                break;
+            }
+        }
+        if (is_base) continue;
         // Find the field by name in the class's own fields.
         std::uint32_t field_idx = UINT32_MAX;
         TypePtr field_type = nullptr;

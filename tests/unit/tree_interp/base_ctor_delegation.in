@@ -1,0 +1,121 @@
+// Base-class ctor delegation — derived ctors now call their
+// base ctors so inherited subobject state initialises before
+// the derived body runs. Pre-fix, the prologue skipped MemInits
+// naming a base ("base-class ctor delegation isn't wired up
+// yet; the body still runs but inherited subobject init falls
+// back to default_value"), so a derived ctor body saw the base
+// at zero.
+//
+// Two landings:
+//
+//   1. `build_ctor_mem_init_prologue` ([src/ir/lower_bodies.cpp])
+//      now walks `cls->bases` in BaseSpec order (per [class.
+//      base.init]/11) and, for each, picks the matching ctor:
+//      either from an explicit `: Base(args)` MemInit when one
+//      is provided, or the base's default ctor when no MemInit
+//      names this base. The call's `this` arg is built via
+//      `&this->base_subobject` using the base's slot in
+//      `cls->fields` (`field_origin == base`). The prologue now
+//      runs even for ctors written as `B() {}` with no
+//      mem-init-list, so the implicit base default-ctor call
+//      still gets emitted.
+//
+//   2. `build_class_ctor_call_block` ([src/ir/lower_class_init.
+//      cpp]) — covers the `B obj;` case where B has NO user-
+//      declared ctor. Without a CtorDef there's no body to
+//      splice the prologue into; instead the var-decl block
+//      directly emits a default-init VarDecl followed by per-
+//      base default-ctor calls. The base must have a user-
+//      defined ctor with a body — declared-only / defaulted
+//      bases stay at their default-init zero-fill payload.
+
+struct A {
+    int a;
+    A() : a(7) {}
+    A(int x) : a(x) {}
+};
+
+struct A2 {
+    int a2;
+    A2() : a2(3) {}
+};
+
+// (1) `B : A {};` — no user-declared B ctor. Implicit B() must
+//     call A().
+struct B_no_ctor : A {};
+
+// (2) `B() {}` — explicit empty B ctor; the prologue's implicit
+//     A() call inserts before the (empty) body.
+struct B_empty : A { B_empty() {} };
+
+// (3) `B() : A() {}` — explicit base-init in mem-init-list.
+struct B_explicit_default : A { B_explicit_default() : A() {} };
+
+// (4) `B(int x) : A(x), b(x*2) {}` — explicit base-init with a
+//     value-carrying mem-init, plus a field init.
+struct B_with_arg : A {
+    int b;
+    B_with_arg(int x) : A(x), b(x * 2) {}
+};
+
+// (5) Multiple non-virtual bases — each gets its own ctor call
+//     in BaseSpec declaration order.
+struct C_multi : A, A2 {
+    int c;
+    C_multi() : c(5) {}
+};
+
+// (6) Linear chain — A → B → C → D.
+struct ChainA { int a; ChainA() : a(11) {} ChainA(int x) : a(x) {} };
+struct ChainB : ChainA { int b; ChainB() : b(22) {} ChainB(int x, int y) : ChainA(x), b(y) {} };
+struct ChainC : ChainB { int c; ChainC() : c(33) {} ChainC(int x, int y, int z) : ChainB(x, y), c(z) {} };
+
+// (7) Virtual override through base ref — the base ctor inits
+//     a field that the derived's overridden method reads.
+struct Shape {
+    int origin;
+    Shape(int o) : origin(o) {}
+    virtual int area() const { return 0; }
+};
+struct Box : Shape {
+    int w, h;
+    Box(int o, int ww, int hh) : Shape(o), w(ww), h(hh) {}
+    int area() const override { return w * h; }
+};
+int sum_shape(Shape& s) { return s.origin + s.area(); }
+
+int main() {
+    // (1)
+    B_no_ctor b1;
+    if (b1.a != 7) return 1;
+
+    // (2)
+    B_empty b2;
+    if (b2.a != 7) return 2;
+
+    // (3)
+    B_explicit_default b3;
+    if (b3.a != 7) return 3;
+
+    // (4)
+    B_with_arg b4(11);
+    if (b4.a != 11 || b4.b != 22) return 4;
+
+    // (5)
+    C_multi c1;
+    if (c1.a != 7 || c1.a2 != 3 || c1.c != 5) return 5;
+
+    // (6)
+    ChainC ch1;
+    if (ch1.a != 11 || ch1.b != 22 || ch1.c != 33) return 6;
+    ChainC ch2(100, 200, 300);
+    if (ch2.a != 100 || ch2.b != 200 || ch2.c != 300) return 7;
+
+    // (7)
+    Box bx(7, 3, 5);
+    if (sum_shape(bx) != 22) return 8;  // origin=7 + area=15 = 22
+    if (bx.area() != 15) return 9;
+    if (bx.origin != 7) return 10;
+
+    return 0;
+}
