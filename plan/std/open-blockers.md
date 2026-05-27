@@ -582,3 +582,92 @@ combining with prefix-`!` breaks the fold.
 
 Use ternary: `bool_constant<B::value ? false : true>` folds cleanly
 and produces the same result.
+
+---
+
+## CB-155 — Per-T constant in template ctor bakes to first instantiation
+
+**Severity: HIGH.** Inside a template member ctor, expressions whose
+value depends on the template parameter T are cached at the FIRST
+instantiation. Subsequent instantiations reuse the cached value:
+
+```cpp
+class any {
+    std::size_t type_size_;
+public:
+    template<class T>
+    any(T v) : type_size_(sizeof(T)) {}
+    std::size_t size() const { return type_size_; }
+};
+
+int main() {
+    any b(42);        // type_size_ = sizeof(int) = 4 ✓
+    any c(3.14);      // type_size_ = 4 (!), should be sizeof(double) = 8
+    return (int)c.size();
+}
+```
+
+Same expression in a *free* function template (`size_of(v) → sizeof(T)`)
+works correctly. The bug is specific to template member ctors. Tested
+with: `sizeof(T)`, `sizeof(v)`, variable template `size_v<T>` — all
+exhibit the same caching.
+
+### Std-side surface
+
+- **`std::any`** type discriminator — even the imperfect "sizeof as
+  discriminator" workaround for CB-145 is blocked here.
+- **`std::variant`** discriminant index storage in template ctors.
+- Any type-erased container that needs to record per-T metadata
+  from a template member ctor.
+- **`std::tuple`** element-type sizes stored in template ctors.
+
+### Workaround
+
+None standard-conformant. Could store the discriminator via a
+non-template helper called from the ctor, but the helper itself
+faces the same issue when it returns `sizeof(T)`. The value (not
+the discriminator) DOES vary per-instantiation correctly — only
+scalar bookkeeping derived from T is cached.
+
+---
+
+## CB-156 — Member template not found when called from free fn template
+
+**Severity: HIGH.** A free function template that calls a member
+template on its parameter trips "method not found":
+
+```cpp
+class any {
+public:
+    template<class T> T* cast_ptr() { return reinterpret_cast<T*>(...); }
+};
+
+template<class T>
+T any_cast(any& a) {
+    return *(a.cast_ptr<T>());   // ❌ "method not found"
+}
+```
+
+The same member template called directly from non-template code (e.g.
+`b.cast_ptr<int>()`) works fine.
+
+### Std-side surface
+
+- **`std::any_cast<T>(any&)`** — the canonical free-fn shape that
+  delegates to a member template. Blocked.
+- **`std::get<T>(variant&)`** — same shape.
+- Any non-member visitor / accessor that goes through a member
+  template.
+
+### Workaround
+
+Provide the accessor as a member function only:
+
+```cpp
+any b(42);
+int x = b.cast<int>();   // ✅ member-template call works
+```
+
+Non-conformant — std users expect `any_cast<T>(b)` to work. For
+cpplet V1 we can ship `b.cast<T>()` as a documented departure, or
+keep `any_cast` as `throw 0` until CB-156 lifts.

@@ -1,0 +1,49 @@
+// `std::comp_ellint_*` / `ellint_*` / `cyl_bessel_*` / `cyl_neumann` /
+// `sph_bessel` / `sph_neumann` / `sph_legendre` / `expint`.
+// Carlson elliptic form + power series + asymptotic.
+
+#include <cmath>
+
+static double dabs(double x) { return x < 0 ? -x : x; }
+
+int main() {
+    double pi = 3.141592653589793238;
+
+    // Complete elliptic K(0) = pi/2 (and similar for E)
+    if (dabs(std::comp_ellint_1(0.0) - (pi / 2.0)) > 1e-4) return 1;
+    if (dabs(std::comp_ellint_2(0.0) - (pi / 2.0)) > 1e-4) return 2;
+    // K(0.5) ≈ 1.6858
+    if (dabs(std::comp_ellint_1(0.5) - 1.6858) > 1e-3) return 3;
+    // E(0.5) ≈ 1.4675
+    if (dabs(std::comp_ellint_2(0.5) - 1.4675) > 1e-3) return 4;
+
+    // Incomplete F(pi/2, k) = K(k)
+    if (dabs(std::ellint_1(0.5, pi / 2.0) - std::comp_ellint_1(0.5)) > 1e-3) return 5;
+    // E(pi/2, k) = comp_ellint_2(k)
+    if (dabs(std::ellint_2(0.5, pi / 2.0) - std::comp_ellint_2(0.5)) > 1e-3) return 6;
+
+    // cyl_bessel_j(0, 0) = 1
+    if (dabs(std::cyl_bessel_j(0.0, 0.0) - 1.0) > 1e-6) return 10;
+    // cyl_bessel_j(1, 0) = 0
+    if (dabs(std::cyl_bessel_j(1.0, 0.0)) > 1e-6) return 11;
+    // cyl_bessel_i(0, 0) = 1
+    if (dabs(std::cyl_bessel_i(0.0, 0.0) - 1.0) > 1e-6) return 12;
+
+    // sph_bessel: j_0(x) = sin(x)/x
+    if (dabs(std::sph_bessel(0, pi)) > 1e-4) return 20;
+    if (dabs(std::sph_bessel(0, 1.0) - 0.8414709848) > 1e-4) return 21;
+    // j_1(x) = sin(x)/x² - cos(x)/x; at x=pi → 1/pi² * 0 - (-1)/pi = 1/pi ≈ 0.3183
+    if (dabs(std::sph_bessel(1, pi) - (1.0 / pi)) > 1e-3) return 22;
+
+    // sph_neumann: y_0(x) = -cos(x)/x; at x=pi → -(-1)/pi = 1/pi
+    if (dabs(std::sph_neumann(0, pi) - (1.0 / pi)) > 1e-3) return 30;
+
+    // sph_legendre(0, 0, theta) = sqrt(1/(4*pi))
+    double y00 = 1.0 / std::sqrt(4.0 * pi);
+    if (dabs(std::sph_legendre(0, 0, 0.5) - y00) > 1e-4) return 40;
+
+    // expint(1) ≈ 1.8951 (Ei(1))
+    if (dabs(std::expint(1.0) - 1.8951178) > 1e-3) return 50;
+
+    return 0;
+}

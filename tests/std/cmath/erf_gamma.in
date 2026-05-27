@@ -1,0 +1,43 @@
+// `std::erf` / `erfc` (A&S 7.1.26) + `tgamma` (Lanczos g=7) +
+// `lgamma` (Stirling for large x, log|tgamma| for small).
+// Newly implemented; previously `throw 0`.
+
+#include <cmath>
+
+static double dabs(double x) { return x < 0 ? -x : x; }
+
+int main() {
+    // erf
+    if (dabs(std::erf(0.0)) > 1e-4) return 1;
+    if (dabs(std::erf(1.0) - 0.8427008) > 1e-4) return 2;
+    if (dabs(std::erf(-1.0) - (-0.8427008)) > 1e-4) return 3;
+    if (std::erf(10.0) < 0.999) return 4;
+    if (std::erf(-10.0) > -0.999) return 5;
+
+    // erfc
+    if (dabs(std::erfc(0.0) - 1.0) > 1e-4) return 6;
+    if (dabs((std::erf(0.5) + std::erfc(0.5)) - 1.0) > 1e-6) return 7;
+
+    // tgamma — gamma(n) = (n-1)!
+    if (dabs(std::tgamma(1.0) - 1.0) > 1e-4) return 8;
+    if (dabs(std::tgamma(2.0) - 1.0) > 1e-4) return 9;
+    if (dabs(std::tgamma(3.0) - 2.0) > 1e-4) return 10;
+    if (dabs(std::tgamma(4.0) - 6.0) > 1e-3) return 11;
+    if (dabs(std::tgamma(5.0) - 24.0) > 1e-3) return 12;
+    // tgamma(0.5) = sqrt(pi) ≈ 1.7724538509
+    if (dabs(std::tgamma(0.5) - 1.7724538509) > 1e-3) return 13;
+    // tgamma(1.5) = 0.5 * sqrt(pi) ≈ 0.886
+    if (dabs(std::tgamma(1.5) - 0.8862269255) > 1e-3) return 14;
+
+    // lgamma — log of |tgamma|
+    if (dabs(std::lgamma(1.0)) > 1e-4) return 15;
+    if (dabs(std::lgamma(2.0)) > 1e-4) return 16;
+    // lgamma(10) ≈ ln(9!) = ln(362880) ≈ 12.80
+    if (dabs(std::lgamma(10.0) - 12.8018274801) > 1e-3) return 17;
+
+    // float / long double overloads
+    if (dabs((double)std::erf(0.5f) - (double)std::erf(0.5)) > 1e-5) return 18;
+    if (dabs((double)std::tgamma(3.0f) - 2.0) > 1e-3) return 19;
+
+    return 0;
+}

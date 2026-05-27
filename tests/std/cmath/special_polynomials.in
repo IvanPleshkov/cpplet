@@ -1,0 +1,44 @@
+// `std::legendre` / `assoc_legendre` / `laguerre` / `assoc_laguerre` /
+// `hermite` / `beta`. Recurrence-based; previously `throw 0`.
+
+#include <cmath>
+
+static double dabs(double x) { return x < 0 ? -x : x; }
+
+int main() {
+    // beta(a,b) = tgamma(a) * tgamma(b) / tgamma(a+b)
+    // beta(2,3) = 1!*2! / 4! = 2/24 = 1/12 ≈ 0.0833
+    if (dabs(std::beta(2.0, 3.0) - (1.0 / 12.0)) > 1e-3) return 1;
+    // beta(1,1) = 1
+    if (dabs(std::beta(1.0, 1.0) - 1.0) > 1e-3) return 2;
+
+    // Legendre polynomials: P_0(x)=1, P_1(x)=x, P_2(x)=(3x^2-1)/2
+    if (dabs(std::legendre(0, 0.7) - 1.0) > 1e-6) return 10;
+    if (dabs(std::legendre(1, 0.7) - 0.7) > 1e-6) return 11;
+    if (dabs(std::legendre(2, 0.5) - (-0.125)) > 1e-4) return 12;
+    // P_3(x) = (5x^3 - 3x) / 2; at x=1 → (5-3)/2 = 1
+    if (dabs(std::legendre(3, 1.0) - 1.0) > 1e-4) return 13;
+
+    // Hermite (physicist): H_0=1, H_1=2x, H_2=4x^2-2, H_3=8x^3-12x
+    if (dabs(std::hermite(0, 1.5) - 1.0) > 1e-6) return 20;
+    if (dabs(std::hermite(1, 1.0) - 2.0) > 1e-6) return 21;
+    if (dabs(std::hermite(2, 1.0) - 2.0) > 1e-4) return 22;  // 4-2 = 2
+    if (dabs(std::hermite(3, 1.0) - (-4.0)) > 1e-3) return 23; // 8-12 = -4
+
+    // Laguerre: L_0=1, L_1=1-x, L_2=(x^2-4x+2)/2
+    if (dabs(std::laguerre(0, 2.0) - 1.0) > 1e-6) return 30;
+    if (dabs(std::laguerre(1, 2.0) - (-1.0)) > 1e-6) return 31;
+    if (dabs(std::laguerre(2, 1.0) - (-0.5)) > 1e-4) return 32;
+
+    // assoc_legendre at m=0 == legendre
+    if (dabs(std::assoc_legendre(2, 0, 0.5) - std::legendre(2, 0.5)) > 1e-6) return 40;
+    // P^1_1(x) = -sqrt(1-x²); at x=0.5 → -sqrt(0.75) ≈ -0.866
+    if (dabs(std::assoc_legendre(1, 1, 0.5) - (-0.866025)) > 1e-4) return 41;
+
+    // assoc_laguerre L^0_n == L_n
+    if (dabs(std::assoc_laguerre(2, 0, 1.0) - std::laguerre(2, 1.0)) > 1e-4) return 50;
+    // L^1_1 = (1+1) - x = 2 - x; at x=0.5 → 1.5
+    if (dabs(std::assoc_laguerre(1, 1, 0.5) - 1.5) > 1e-4) return 51;
+
+    return 0;
+}
