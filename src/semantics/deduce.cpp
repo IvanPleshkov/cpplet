@@ -140,10 +140,33 @@ const Node* type_slot_of_enumerator(Declaration& d) {
         }
     }
     // Unscoped enum: the Enumerator's siblings live in the enclosing
-    // scope, so the EnumDecl isn't on the owning_scope chain. The
-    // Enumerator's ast_node belongs to the EnumDecl directly — but
-    // we don't have parent pointers. Skip the type synthesis for
-    // this case; the picker falls back to integral conversion paths.
+    // scope, so the EnumDecl isn't on the owning_scope chain. Walk
+    // the enclosing scope's AST children for an EnumDecl that lists
+    // this Enumerator. CB-163.
+    if (!enum_decl) {
+        for (const Scope* s = d.owning_scope; s && !enum_decl; s = s->parent) {
+            if (!s->ast_node) continue;
+            const Node* container = s->ast_node;
+            // NamespaceDecl's children = (NameRef, NamespaceBody).
+            // The body holds the actual member decls.
+            if (container->kind == NodeKind::NamespaceDecl
+                && container->children.size() >= 2
+                && container->children[1]
+                && container->children[1]->kind == NodeKind::NamespaceBody) {
+                container = container->children[1].get();
+            }
+            for (const auto& c : container->children) {
+                if (!c || c->kind != NodeKind::EnumDecl) continue;
+                for (const auto& ec : c->children) {
+                    if (ec.get() == d.ast_node) {
+                        enum_decl = c.get();
+                        break;
+                    }
+                }
+                if (enum_decl) break;
+            }
+        }
+    }
     if (!enum_decl || enum_decl->children.empty()) return nullptr;
     const Node* name_child = enum_decl->children[0].get();
     if (!name_child || name_child->kind != NodeKind::NameRef) return nullptr;
@@ -155,7 +178,39 @@ const Node* type_slot_of_enumerator(Declaration& d) {
     nr->resolved_decl = const_cast<Declaration*>(
         d.owning_scope && d.owning_scope->owning_decl
             ? d.owning_scope->owning_decl : nullptr);
-    d.synthesized_type = std::move(nr);
+    // CB-163 — for a namespace-scoped enum, wrap the bare NameRef
+    // in a QualifiedName(ns, E) so the inferred type matches a
+    // param pattern spelled as `ns::E` (param-list keeps the
+    // qualifier in the AST). Without this `infer_type(ns::X)`
+    // yields plain `NameRef E` and `conversion_rank` rejects it
+    // against the param's QualifiedName pattern.
+    NodePtr typed = std::move(nr);
+    for (const Scope* s = d.owning_scope; s; s = s->parent) {
+        if (!s->ast_node) continue;
+        if (s->ast_node->kind != NodeKind::NamespaceDecl) continue;
+        if (s->ast_node->children.empty()
+            || !s->ast_node->children[0]
+            || s->ast_node->children[0]->kind != NodeKind::NameRef) continue;
+        auto ns_ref = std::make_unique<Node>();
+        ns_ref->kind = NodeKind::NameRef;
+        ns_ref->text = s->ast_node->children[0]->text;
+        ns_ref->start_loc = typed->start_loc;
+        ns_ref->end_loc = typed->end_loc;
+        auto qn = std::make_unique<Node>();
+        qn->kind = NodeKind::QualifiedName;
+        qn->start_loc = typed->start_loc;
+        qn->end_loc = typed->end_loc;
+        qn->resolved_decl = typed->resolved_decl;
+        qn->children.push_back(std::move(ns_ref));
+        qn->children.push_back(std::move(typed));
+        typed = std::move(qn);
+        // Only the immediate enclosing namespace matters for the
+        // common `ns::E` shape; nested namespaces would need a
+        // deeper walk but no current std-side surface exercises
+        // that.
+        break;
+    }
+    d.synthesized_type = std::move(typed);
     return d.synthesized_type.get();
 }
 

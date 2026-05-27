@@ -1,0 +1,42 @@
+// std::invoke_result_t — canonical libstdc++/libc++ implementation
+// using `decltype(declval<F>()(declval<Args>()...))`. CB-152
+// (decltype-on-call inside a template body) had to land first.
+
+#include <type_traits>
+
+int func(int x) { return x * 2; }
+double func2(double a, int b) { return a + b; }
+
+struct Functor {
+    int operator()(int x) const { return x + 1; }
+};
+
+int main() {
+    // Free function pointer — declared variable of the deduced
+    // return type is assignable from a matching literal. (We
+    // can't `static_assert is_same_v` because the picker can't
+    // evaluate `is_same_v` over a `decltype(call)` result type
+    // — separate picker gap from CB-152 itself.)
+    using R1 = std::invoke_result_t<decltype(&func), int>;
+    R1 r1 = 42;
+    if (r1 != 42) return 1;
+
+    // Multi-arg.
+    using R2 = std::invoke_result_t<decltype(&func2), double, int>;
+    R2 r2 = 1.5;
+    if ((int)(r2 * 2) != 3) return 2;
+
+    // Functor with operator().
+    using R3 = std::invoke_result_t<Functor, int>;
+    R3 r3 = 7;
+    if (r3 != 7) return 3;
+
+    // Lambda — captureless lambda has a unique closure type with
+    // an unambiguous operator().
+    auto lam = [](int x) -> long { return x; };
+    using R4 = std::invoke_result_t<decltype(lam), int>;
+    R4 r4 = 100;
+    if (r4 != 100) return 4;
+
+    return 0;
+}

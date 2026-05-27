@@ -102,6 +102,22 @@ bool spell_canonical(const Node& n, std::string& out) {
                 || !spell_canonical(*n.children[0], out)) return false;
             out += '&';
             return true;
+        case NodeKind::QualifiedType: {
+            // CB-164 — `const T` / `volatile T` inside a template
+            // arg (e.g. `vector<W<const int*>>`). The instantiator's
+            // canonical spelling is `"const T"` (see
+            // `canonical_name.cpp`); mirror it here so the resolver's
+            // lookup key matches what the registry filed the class
+            // instance under. Without this, any const-qualified
+            // inner template arg made `spell_canonical` return false
+            // and `resolved_decl` stayed null on the QualifiedName
+            // callee.
+            out += keyword_spelling(n.keyword_id);
+            out += ' ';
+            if (n.children.empty()
+                || !spell_canonical(*n.children[0], out)) return false;
+            return true;
+        }
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);
             return true;

@@ -42,11 +42,14 @@ New IDs start at **CB-141**.
 | [CB-160](#cb-160--auto-deduces-wrong-type-for-class-method-return-value) | `auto yy = ymd.year();` deduces a type that is NOT `chrono::year` (`is_same_v` static_assert: deduced isn't int / unsigned / chrono::year). Subsequent `(int)yy` returns 0 instead of the value. Explicit `chrono::year yy = ymd.year();` works. Affects `auto` usage with value-typed class getters | medium |
 | [CB-161](#cb-161--static-template-member-fn-not-dispatched-via-class-name) | `utc_clock::to_sys<seconds>(u)` (static template member fn via class name) trips "call target unresolved". `obj.method<T>()` on an instance works. Blocks `clock_cast`, `utc_clock::to_sys`, `tai_clock::to_utc`, and clock-conversion paths in `<chrono>`. Implementations are in place — just unreachable | medium |
 | [CB-162](#cb-162--4-way-ref-qualified-template-member-overload-set-not-dispatched) | A class with 4 ref-qualified `&` / `const&` / `&&` / `const&&` template member fn overloads (the standard `optional::and_then` / `expected::transform` shape) trips "method not found" on call. A single non-qualified overload dispatches fine. Std monadic ops have to ship a single non-qualified overload as a documented spec departure (loses lvalue/rvalue selection) | medium |
-| [CB-163](#cb-163--template-fn-default-arg--inline-enum-arg-dispatch-fail) | Two related picker failures on free function templates: (a) **default arguments** on a template fn parameter aren't applied — `template<class T> bool f(T, int = 0); f(x)` trips "call target unresolved". (b) **inline enum literals** as argument to a template fn with enum-typed parameter — `template<class T> bool f(const T&, E); f(x, E::X)` trips "call target unresolved" even though same shape with non-template fn dispatches fine. Forces `<regex>` `regex_match` / `regex_search` to drop the `match_flag_type = match_default` default arg and ship a 2-arg overload; the canonical `regex_match(s, re, regex_constants::match_default)` 3-arg inline-enum call remains blocked | high |
-| [CB-164](#cb-164--vectortemplatestructconst-t-destructor-fails) | `std::vector<W<const T>>::push_back(...)` trips "call target unresolved" at `std/vector:136:13` (the `allocator_traits<Allocator>::destroy(_alloc, _data + i)` call in `~vector`). The picker can't resolve `~W<const T>()` even though `~W<T>()` (without const) works. Affects any `vector<TemplatedStruct<const-qualified type>>`. Blocks `match_results::__matches` (`vector<sub_match<const char*>>`); cmatch / smatch fall back to fixed-size sub_match array | high |
+| ~~[CB-163]~~ | ~~Template fn default arg & inline enum arg dispatch fail.~~ **Resolved 2026-05-28** in [`param_list.cpp`](../../src/parser/rules/param_list.cpp) + [`deduce.cpp`](../../src/semantics/deduce.cpp). Three orthogonal causes were stacking up: **(a)** `template<class T> bool f(T, int = 0)` — the param-list rule's "bare NameRef-as-type" guard rejected the first unnamed `T` slot (added in CB-134 to protect call-arg disambiguation). Widened: accept bare NameRef when its `resolved_decl` is a `TemplateParam`, OR when the ParenGroup contains a raw `=` punctuator sibling (default-init signal — call-args never use raw `=`). **(b)** Unnamed default-arg params lowered to 2-child `ParamDecl(Type, Init)` while downstream readers expect `(Type, Name, Init)` with Init at children[2] (used by `param_count_min`'s `children.size() >= 3` check); null placeholders get tombstoned by the child-vector, so I synthesise a stub `NameRef` with empty text to occupy the name slot. **(c)** `infer_type` on unscoped-enum enumerators returned null because the Enumerator's `owning_scope` chain doesn't pass through the EnumDecl. Added an extra walk of the namespace body's AST children to find the containing EnumDecl, and now wrap the synthesised type in `QualifiedName(ns, E)` when the enum lives in a namespace so `conversion_rank` matches against the param's QualifiedName pattern. Both `f(x)` (default-arg) and `g(x, ns::X)` (inline enum literal) now dispatch correctly. | — |
+| ~~[CB-164]~~ | ~~`vector<TemplateStruct<const T>>` destructor fails.~~ **Resolved 2026-05-28** in [`resolver.cpp`](../../src/semantics/resolver.cpp). The resolver's `spell_canonical` helper had no `QualifiedType` case — fell through to `default: return false`. So any const-qualified inner template-arg (`W<const int*>`) made canonical-key construction bail and the resolver couldn't pin `resolved_decl` on `std::allocator_traits<std::allocator<W<const int*>>>::deallocate`; the call-site then emitted "call target unresolved". Fix: added the `QualifiedType` case mirroring the instantiator's spelling (`"const T"`). `std::vector<W<const int*>>::push_back(...)` now works end-to-end. Diagnostic location 152:13 in the doc was actually `deallocate` inside `~vector`, not `destroy` — the `delete[]` inside `allocator::deallocate` was downstream of the unresolved call. | — |
 | [CB-165](#cb-165--non-template-ctor-or-method-preferred-over-template-with-better-match) | When a class has both a non-template `(size_type, const T&)` overload and a `template<class It> (It, It)` overload, calling with `(ptr, ptr)` selects the non-template form and trips a pointer-vs-int comparison in its body. Same issue with `insert(const_iterator, InputIt, InputIt)` vs `insert(const_iterator, size_type, const T&)`. Blocks `vector(InputIt, InputIt)` ctor and `vector::insert(it, first, last)` for typical `(ptr, ptr)` invocations. Workaround for `assign(InputIt, InputIt)` works because there's no conflicting `assign(size_type, const T&)` overload that takes a pointer-typed `size_type` | medium |
-| [CB-166](#cb-166--dependent-default-template-parameter--multi-arg-paren-ctor-fail) | A class template with a dependent default template parameter (`template<class B, class C = typename iterator_traits<B>::value_type>`) trips "unsupported expression kind" when constructed via paren-init with two-or-more args (`X<int*> x(p, p);`). One-arg paren-init works fine. Curly-init trips a separate "multi-element brace-init not yet supported". Blocks `std::regex_iterator(BidirIt, BidirIt, regex)` and `cregex_iterator` construction; the standard signature uses a chained `Traits = regex_traits<CharT>` default that the picker can't materialise once the ctor takes more than one arg | high |
+| ~~[CB-166]~~ | ~~Dependent default template parameter + multi-arg paren ctor fail.~~ **Resolved 2026-05-28** in [`lower_type.cpp`](../../src/ir/lower_type.cpp). Root cause: `lower_type` for `X<int*>` returned null because the registry has no concrete instance keyed under `X<int*, default-spelling>` — the dependent default `C = typename traits<B>::value_type` can't be folded to a stable canonical key. With v_ptr->type null, the `ParenGroup(ArgList(...))` 2-arg init path in `lower_var_decl` (all gated on `v_ptr->type->kind == Struct`) was skipped, and `lower_expr` fell through to "unsupported expression kind". 1-arg paren-init coincidentally worked because the parser folds it to `ParenExpr` and `lower_expr` lowers the inner expression directly. Fix: when class-template TemplateId can't be canonicalised, fall back to the PRIMARY template's IR Class in `lower_type` (same `?`-typed-fields shape the rest of the class-template clients already use). | — |
 | [CB-167](#cb-167--inherited-operator-on-base-class-bypassed-for-derived-instance) | A user-defined `operator==(const Base&)` on a base class is bypassed when invoked on a derived instance — the picker substitutes a defaulted (always-equal) op. Same shape with friend-template `operator==(queue<T,C>&, queue<T,C>&)` on a class with a defaulted template param (`std::queue<T, Container = deque<T>>`): `queue<int> q1, q2; q1 == q2` always returns `true`. Workarounds: drop friend + make member public, and force callers to spell the full `queue<int, deque<int>>` shape. `std::type_info::operator==` stays `throw 0` because real type_info objects are always derived | medium |
+| [CB-168](#cb-168--regression-field-access-on-rvalue-returned-from-templated-member-fn) | **REGRESSION (binary refresh 2026-05-27 23:43).** Calling a getter on a value returned by a templated member function (`auto r = e.transform_error(F); r.has_value()`) trips "FieldAccess parent is not a struct value" at the getter's return-`field_` body. The picker treats the returned rvalue as a non-struct. Previously passing test `tests/std/expected/monadic_ops.in` now fails on the `r8.has_value()` step. Minimum repro: `expected(unexpected<E>(...))` built inside `transform_error`, returned, then `has_value()` invoked. Surface extends to any wrapper whose member fn returns by-value: monadic chain helpers, builder fluent APIs, factory methods | critical |
+| [CB-169](#cb-169--templated-ctor-in-partial-specialization-not-dispatched) | Templated ctor on a partially-specialized class template trips picker. `template<class S> class C; template<class R, class A> class C<R(A)> { template<class T> C(T); };` then `C<int(int)> c(42)` trips "member is not a data field". Same shape with non-partial-spec class works. Blocks `std::function<R(Args...)>::function(F)` — the spec's canonical type-erasure entry point — and any partial-spec class that needs a template ctor (e.g. type-erased visitor wrappers) | high |
+| [CB-170](#cb-170--templated-new-tt-inside-templated-ctor-body-cb-149-residual) | `new SomeTemplate<T>(v)` from inside a **templated member ctor** body still trips "new: type didn't lower", even though CB-149 covered `new T(v)`, free-fn-template `new H<T>(v)`, and non-ctor member-template `new H<T>(v)`. The ctor-context instantiation of the inner `new` doesn't resolve the type. Forwarding through a templated free-fn helper (`p_(make_h<T>(v))`) fails the same way. Concrete-T helper from the ctor works. Blocks the canonical `std::any(T)` heap layout — every type-erasure ctor entry point that allocates a per-T payload from a templated ctor | high |
 
 ---
 
@@ -1179,3 +1182,169 @@ that comparison ops need the explicit `queue<T, Container>` form.
 For inherited `operator==` on a base — no clean workaround; if
 the dispatch matters, give it a named method (`equal_to(rhs)`)
 and forward `operator==` from each derived class to it.
+
+---
+
+## CB-168 — REGRESSION: field-access on rvalue returned from templated member fn
+
+**Severity: CRITICAL.** Introduced in the 2026-05-27 23:43 binary
+refresh. Calling a getter on the value returned by a templated
+member function trips "FieldAccess parent is not a struct value"
+at the getter's `return <field>;` body. The picker treats the
+returned rvalue as a non-struct.
+
+### Repro
+
+```cpp
+#include <expected>
+int main() {
+    std::expected<int, int> err(std::unexpected<int>(-1));
+    auto r = err.transform_error([](int er) { return er * 2; });
+    if (r.has_value()) return 1;   // ❌ "FieldAccess parent is not a struct value" at std/expected:155
+    if (r.error() != -2) return 2;
+    return 0;
+}
+```
+
+`std/expected:155` is the trivial `has_value()` body:
+`constexpr bool has_value() const noexcept { return has_value_; }`.
+
+The repro passed before the refresh. The failing test
+`tests/std/expected/monadic_ops.in` exercises the exact shape (see
+`transform_error_regression.in` skipped on CB-168 for the minimal
+trigger).
+
+### Std-side surface
+
+- **`std::expected`** monadic ops (`and_then` / `or_else` /
+  `transform` / `transform_error`) when followed by a member
+  access on the returned value — at least the `transform_error`
+  → error path is hit; the others may share the shape but the
+  current tests didn't surface them.
+- Likely any fluent / builder / factory API whose member fn
+  returns by-value and the caller immediately reads a field.
+
+### Workaround
+
+None standard-conformant. Pre-binding the return value to a named
+variable then reading via `auto& ref = r; ref.has_value();` may
+help in some cases (untested). The skip-marker test
+`tests/std/expected/transform_error_regression.in` activates the
+moment CB-168 lifts.
+
+---
+
+## CB-169 — Templated ctor in partial specialization not dispatched
+
+**Severity: HIGH.** A class template with a partial specialization
+that declares a templated constructor — the canonical
+type-erasure shape — trips the picker at the construction site:
+"member is not a data field" on the partial-spec class. Same
+templated ctor on a non-partial-spec class works.
+
+### Repro
+
+```cpp
+template<class S> class C;
+template<class R, class A>
+class C<R(A)> {
+public:
+    int v_ = 0;
+    template<class T> C(T t) : v_((int)t) {}
+};
+int main() {
+    C<int(int)> c(42);   // ❌ "member is not a data field"
+}
+```
+
+```cpp
+// Works (non-partial-spec):
+class C {
+public:
+    int v_ = 0;
+    template<class T> C(T t) : v_((int)t) {}
+};
+C c(42);                  // ✅
+```
+
+### Std-side surface
+
+- **`std::function<R(Args...)>::function(F)`** — the spec's
+  canonical type-erasure entry point lives in the partial-spec
+  for `R(Args...)`, blocked.
+- **`std::move_only_function<R(Args...)>::move_only_function(F)`** —
+  same shape.
+- **`std::packaged_task<R(Args...)>`** — when implemented.
+- Any user-side type-erased wrapper following the
+  `class W<R(Args...)> { template<class F> W(F); };` pattern.
+
+### Workaround
+
+None standard-conformant. Even with CB-142 (variadic fn-ptr call)
+and CB-149 (templated new) both resolved, `std::function` stays
+stubbed pending CB-169 — the ctor can't be reached for the user
+to register a callable.
+
+---
+
+## CB-170 — Templated `new TT<T>()` inside templated ctor body (CB-149 residual)
+
+**Severity: HIGH.** CB-149 unblocked three documented shapes of
+templated `new`, but a fourth shape — `new SomeTemplate<T>(v)`
+*inside a templated member ctor body* — still trips "new: type
+didn't lower".
+
+### Repro
+
+```cpp
+struct Base { virtual ~Base() = default; };
+template<class T> struct H : Base { T v; H(T x) : v(x) {} };
+class A {
+public:
+    Base* p_;
+    template<class T> A(T v) : p_(new H<T>(v)) {}   // ❌ "new: type didn't lower"
+};
+int main() { A a(42); }
+```
+
+### What works (from CB-149)
+
+```cpp
+template<class T> Base* mk(T x) { return new H<T>(x); }  // ✅ free fn template
+class B {
+    template<class T> void set(T v) { p_ = new H<T>(v); }  // ✅ non-ctor member template
+};
+```
+
+### What still fails
+
+```cpp
+// Forwarding from templated ctor to templated free fn helper:
+template<class T> Base* mk(T x) { return new H<T>(x); }
+class A { template<class T> A(T v) : p_(mk(v)) {} };  // ❌ same trip in mk's body
+```
+
+Only a non-template helper unblocks:
+
+```cpp
+Base* mk_int(int x) { return new H<int>(x); }
+class A { A(int v) : p_(mk_int(v)) {} };  // ✅ works
+```
+
+### Std-side surface
+
+- **`std::any(T)`** — canonical heap layout
+  `p_(new __any_holder<T>(v))` blocked. SBO via placement-new
+  `::new (buf) __any_holder<T>(v)` also blocked from the ctor
+  body. `any` stays on the engaged-flag stub.
+- **`std::function<R(Args...)>::function(F)`** — orthogonal CB-169
+  also blocks this shape, but the underlying `new __fn_impl<F>(f)`
+  is the same residual.
+- Any user-defined type-erasure container with a templated ctor
+  that allocates a per-T payload.
+
+### Workaround
+
+For concrete-T payloads, a non-template helper outside the ctor
+works. There's no standard-conformant workaround for the generic
+`any(T)` shape — the entry point IS the template ctor.

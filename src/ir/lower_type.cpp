@@ -1564,6 +1564,40 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     }
                 }
             }
+            // CB-166 — class-template TemplateId with no matching
+            // concrete instance in the registry (typically because
+            // a dependent default-arg like
+            // `typename traits<B>::value_type` couldn't be folded to
+            // a stable canonical key). Fall back to the PRIMARY
+            // template's IR Class so the surrounding code (var-decl
+            // ctor-call dispatch, member-access lowering) at least
+            // has a Struct type to work with. Fields stay `?`-typed
+            // — same shape as the 1-arg case already in use across
+            // class-template clients.
+            if (t.children.size() >= 2 && t.children[0]) {
+                const Node& head = *t.children[0];
+                const Declaration* probe = nullptr;
+                if (head.kind == NodeKind::NameRef) {
+                    probe = head.resolved_decl;
+                } else if (head.kind == NodeKind::QualifiedName
+                           && !head.children.empty()
+                           && head.children.back()
+                           && head.children.back()->kind
+                                   == NodeKind::NameRef) {
+                    probe = head.children.back()->resolved_decl;
+                    if (!probe) probe = head.resolved_decl;
+                }
+                if (probe && probe->ast_node
+                    && probe->ast_node->kind == NodeKind::ClassDecl) {
+                    const std::string_view primary_name =
+                        probe->name;
+                    for (const auto& cls : module_->classes) {
+                        if (cls && cls->name == primary_name) {
+                            return a.struct_of(cls.get());
+                        }
+                    }
+                }
+            }
             return nullptr;
         }
         default:

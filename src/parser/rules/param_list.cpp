@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "semantics/declaration.h"
 
 #include <vector>
 
@@ -173,11 +174,48 @@ public:
                 // Restricted to "prior slot had a name" so call-shape
                 // intrinsics like `__builtin_bit_cast(int, x)` stay
                 // claimed by CallExpr. CB-134.
-                bool any_prior_named = false;
-                for (const ParamSlot& ps : slots) {
-                    if (ps.name != kNoName) { any_prior_named = true; break; }
+                //
+                // CB-163 — when the bare NameRef resolves to a
+                // template type-parameter (`template<class T>
+                // void f(T, int=0)`), it's unambiguously a type
+                // in this position; no call-arg interpretation
+                // is possible. Skip the "wait for prior named
+                // slot" guard so the first unnamed `T` param
+                // doesn't break the whole param-list fold.
+                // The resolver hasn't run at parser time so
+                // `resolved_decl` is null; fall back to a
+                // forward-scan signal: if any other sibling in
+                // the ParenGroup is a clear type-shape (BuiltinType
+                // / PointerType / ReferenceType / etc.), this can't
+                // be a call's ArgList (call args are Expr-kind).
+                const bool t_is_template_type_param = t->resolved_decl
+                    && t->resolved_decl->kind == DeclKind::TemplateParam;
+                // CB-163 — look for a default-init `=` punctuator
+                // sibling. Call argument lists never contain a raw
+                // `=` (designated-init uses a `DesignatedInit` node,
+                // not a bare `=`), so its presence is an unambiguous
+                // signal that we're in a function-declaration param
+                // list. Without this signal, widening to any
+                // BuiltinType sibling would also claim type-trait
+                // intrinsic calls like `__builtin_bit_cast(int, f)`
+                // where the second arg `f` is a NameRef expression.
+                bool has_default_eq = false;
+                if (!t_is_template_type_param) {
+                    for (std::size_t z = 0; z < p.children.size(); ++z) {
+                        const Node* s = p.children[z].get();
+                        if (s && s->kind == NodeKind::TokenPunct
+                            && s->punct_id == PunctuatorId::Assign) {
+                            has_default_eq = true; break;
+                        }
+                    }
                 }
-                if (!any_prior_named) break;
+                if (!t_is_template_type_param && !has_default_eq) {
+                    bool any_prior_named = false;
+                    for (const ParamSlot& ps : slots) {
+                        if (ps.name != kNoName) { any_prior_named = true; break; }
+                    }
+                    if (!any_prior_named) break;
+                }
                 // Fall through with no name slot — the trailing
                 // unnamed type becomes a slot with `name == kNoName`.
             }
@@ -289,6 +327,22 @@ public:
             pd->children.push_back(std::move(type_node));
             if (s.name != kNoName) {
                 pd->children.push_back(std::move(p.children[s.name]));
+            } else if (s.init != kNoInit) {
+                // CB-163 — unnamed param with default arg
+                // (`template<class T> bool f(T, int = 0)`):
+                // downstream readers expect (Type, Name, Init?)
+                // with `param_count_min` treating ParamDecls of
+                // size >= 3 as defaulted. Synthesise an empty
+                // NameRef so the init lands at children[2] and
+                // the default count is recognised. Null
+                // placeholders aren't usable here — the parent
+                // child container treats nulls as tombstones and
+                // compacts them out.
+                auto stub = std::make_unique<Node>();
+                stub->kind = NodeKind::NameRef;
+                stub->start_loc = pd->start_loc;
+                stub->end_loc = pd->end_loc;
+                pd->children.push_back(std::move(stub));
             }
             if (s.init != kNoInit) {
                 pd->children.push_back(std::move(p.children[s.init]));
