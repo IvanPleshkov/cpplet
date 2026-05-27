@@ -34,12 +34,33 @@ public:
         bool spec_noexcept = false;
         after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
+        bool is_deleted = false;
+        bool is_defaulted = false;
+        std::string_view deleted_reason;
         if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
             const Node* rhs = peek(p, after_pg, 1);
             if (is_kw(rhs, KeywordId::Default)
                 || is_kw(rhs, KeywordId::Delete)) {
+                if (rhs->keyword_id == KeywordId::Default) is_defaulted = true;
+                if (rhs->keyword_id == KeywordId::Delete) is_deleted = true;
                 after_pg = index_alive_offset(p, after_pg, 2);
                 if (after_pg == static_cast<std::size_t>(-1)) return {};
+                if (is_deleted) {
+                    const Node* maybe_parens = p.children[after_pg].get();
+                    if (maybe_parens
+                        && (maybe_parens->kind == NodeKind::ParenGroup
+                            || maybe_parens->kind == NodeKind::ParenExpr)
+                        && maybe_parens->children.size() == 1
+                        && maybe_parens->children[0]
+                        && maybe_parens->children[0]->kind
+                                == NodeKind::StringLit) {
+                        deleted_reason = maybe_parens->children[0]->text;
+                        after_pg = index_alive_offset(p, after_pg, 1);
+                        if (after_pg == static_cast<std::size_t>(-1)) {
+                            return {};
+                        }
+                    }
+                }
             }
         }
         const Node* term = p.children[after_pg].get();
@@ -47,6 +68,9 @@ public:
 
         auto rep = fresh(NodeKind::DtorDecl, *tilde, *term);
         rep->is_noexcept = spec_noexcept;
+        rep->is_defaulted = is_defaulted;
+        rep->is_deleted = is_deleted;
+        rep->deleted_reason = deleted_reason;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         return {after_pg + 1 - i, std::move(rep)};
     }

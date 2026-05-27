@@ -1,5 +1,6 @@
 #include "semantics/overload.h"
 
+#include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/adl.h"
 #include "semantics/constraint.h"
@@ -2852,6 +2853,12 @@ void resolve_callee(SymbolTable& st,
         ? materialise_pick_with_outer(pick, cb135_outer_class_inst,
                                        st, registry, diagnostics)
         : materialise_pick(pick, st, registry, diagnostics);
+    // C8 / P2573 — the "call to deleted function" diagnostic is
+    // emitted at IR-lower time (see `lower_call.cpp`), where every
+    // call shape (single-overload direct, multi-overload picker,
+    // ctor call) routes through a single target-resolution choke
+    // point. Emitting here as well would double-report the multi-
+    // overload case.
     if (picked) {
         callee.resolved_decl = picked;
         // For TemplateId callees, also pin `resolved_decl` on the

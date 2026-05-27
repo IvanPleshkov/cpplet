@@ -83,6 +83,8 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     bool is_defaulted = false;
     bool is_pure_virtual = false;
+    bool is_deleted = false;
+    std::string_view deleted_reason;
     if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)) {
         const Node* rhs = peek(p, after_pg, 1);
         if (rhs && rhs->kind == NodeKind::IntegerLit && rhs->int_value == 0) {
@@ -92,8 +94,30 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         } else if (is_kw(rhs, KeywordId::Default)
                    || is_kw(rhs, KeywordId::Delete)) {
             if (rhs->keyword_id == KeywordId::Default) is_defaulted = true;
+            if (rhs->keyword_id == KeywordId::Delete) is_deleted = true;
             after_pg = index_alive_offset(p, after_pg, 2);
             if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+            // C9 / P2573 — `= delete("reason")`: optional explanatory
+            // string-literal in parens after `delete`. cpplet's
+            // lexer wraps `("…")` as a ParenGroup containing a
+            // single StringLit child; absorb it into
+            // `deleted_reason` and step past the slot.
+            if (is_deleted) {
+                const Node* maybe_parens = p.children[after_pg].get();
+                if (maybe_parens
+                    && (maybe_parens->kind == NodeKind::ParenGroup
+                        || maybe_parens->kind == NodeKind::ParenExpr)
+                    && maybe_parens->children.size() == 1
+                    && maybe_parens->children[0]
+                    && maybe_parens->children[0]->kind
+                            == NodeKind::StringLit) {
+                    deleted_reason = maybe_parens->children[0]->text;
+                    after_pg = advance(after_pg);
+                    if (after_pg == static_cast<std::size_t>(-1)) {
+                        return std::nullopt;
+                    }
+                }
+            }
         }
     }
     std::size_t req_kw_idx = SIZE_MAX;
@@ -115,6 +139,8 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     rep->is_noexcept = spec_noexcept;
     rep->is_final = fn_is_final;
     rep->is_pure_virtual = is_pure_virtual;
+    rep->is_deleted = is_deleted;
+    rep->deleted_reason = deleted_reason;
     if (trailing_ret_idx != SIZE_MAX) {
         rep->children.push_back(std::move(p.children[trailing_ret_idx]));
     } else {

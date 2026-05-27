@@ -1229,6 +1229,10 @@ private:
     //                NameRef / QualifiedName / TemplateId callee
     //                (slice 2).
     std::unordered_map<const Node*, Function*> callsite_target_;
+    // C8 / P2573 — dedupe "call to deleted function" diagnostic
+    // across the (potentially multiple) lowering passes for the
+    // same call-site CallExpr node.
+    std::unordered_set<const Node*> deleted_call_reported_;
     // Namespace-scope variables (`std::cout` etc.). Keyed by the
     // Declaration so qualified-name / name-ref lookups can find the
     // associated `GlobalVar` and emit `IrKind::GlobalRef`. The

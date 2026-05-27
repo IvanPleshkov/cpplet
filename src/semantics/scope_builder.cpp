@@ -192,6 +192,8 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     }
     decl->is_final_member = fd.is_final;
     decl->is_pure_virtual = fd.is_pure_virtual;
+    decl->is_deleted = fd.is_deleted;
+    decl->deleted_reason = fd.deleted_reason;
     // B3 Tier 0: classify as coroutine when the body holds any
     // `co_*` construct (lambdas excluded). Promise type resolution
     // is a separate pass that runs after instantiation.
@@ -251,6 +253,8 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     }
     decl->is_final_member = fd.is_final;
     decl->is_pure_virtual = fd.is_pure_virtual;
+    decl->is_deleted = fd.is_deleted;
+    decl->deleted_reason = fd.deleted_reason;
     // No body scope to bind — but a Function-shaped scope is useful as
     // an anchor for future param-lookup inside the declaration. Skip
     // it for now; the declaration itself is enough.
@@ -272,6 +276,8 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
                                             parent, &cd);
     decl->location = cd.start_loc;
     decl->is_noexcept = cd.is_noexcept;
+    decl->is_deleted = cd.is_deleted;
+    decl->deleted_reason = cd.deleted_reason;
     // Function scope (for params, body) — only meaningful for defs.
     if (cd.kind == NodeKind::CtorDef || cd.kind == NodeKind::DtorDef) {
         Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &cd);

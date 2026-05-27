@@ -88,6 +88,13 @@ struct Declaration {
     // / `protected:`).
     bool is_virtual = false;
     bool is_pure_virtual = false;           // `= 0` on a virtual method
+    // C9 / P2573 — `= delete` or `= delete("reason")` on a function
+    // declaration. `is_deleted` is the structural flag; the optional
+    // explanatory string is mirrored from `Node::deleted_reason`.
+    // The picker (or its caller) surfaces the reason in the
+    // "deleted function selected" diagnostic.
+    bool is_deleted = false;
+    std::string_view deleted_reason;
     bool is_static_member = false;          // `static` member of a class
     bool is_mutable_member = false;         // `mutable` data member
     bool is_inline = false;

@@ -1115,6 +1115,25 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         }
     }
     if (!ctor) return nullptr;
+    // C8 / P2573 — picking a deleted ctor (e.g. `S b = a;` where
+    // `S(const S&) = delete("…")` is the matched overload) is
+    // ill-formed; surface the user-supplied reason.
+    if (ctor->ast_back && ctor->ast_back->is_deleted
+        && !deleted_call_reported_.count(&var_decl_ast)) {
+        deleted_call_reported_.insert(&var_decl_ast);
+        DiagnosticLocation loc;
+        loc.line = var_decl_ast.start_loc.line;
+        loc.column = var_decl_ast.start_loc.column;
+        std::string msg = "call to deleted constructor '";
+        msg.append(ctor->name.data(), ctor->name.size());
+        msg += "'";
+        if (!ctor->ast_back->deleted_reason.empty()) {
+            msg += ": ";
+            msg.append(ctor->ast_back->deleted_reason.data(),
+                        ctor->ast_back->deleted_reason.size());
+        }
+        diag_.error(loc, std::move(msg));
+    }
     // Defaulted ctor (`C() = default;` / implicit default ctor) has
     // no executable body — calling it would later trip "function
     // has no body" in the interp. Tree-interp's plain default-init

@@ -294,6 +294,16 @@ public:
         const Node* second = peek(p, i, 1);
         if (!second) return {};
 
+        // C9 / P2573 — `= delete("reason")` form. When `delete` is
+        // directly preceded by `=`, this is the deleted-function
+        // syntax (with optional explanatory string), NOT a
+        // `delete expr` expression. Defer so func-decl /
+        // ctor-decl / dtor-decl can consume the `= delete (str)`
+        // tail intact.
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Assign)) {
+            return {};
+        }
+
         // `delete[] expr` — second is a BracketGroup with no children.
         if (second->kind == NodeKind::BracketGroup
             && second->children.empty()) {

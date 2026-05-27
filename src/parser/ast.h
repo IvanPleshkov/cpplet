@@ -773,6 +773,16 @@ struct Node {
     // member). Used by the `__is_abstract(T)` intrinsic to identify
     // classes that contain at least one pure-virtual member.
     bool is_pure_virtual = false;
+    // C9 / [P2573] / C++26 — `= delete("reason")`: set on `FuncDecl`
+    // / `FuncDef` / `CtorDecl` / `CtorDef` / `DtorDecl` / `DtorDef`
+    // when the source spelled `= delete` (with or without a trailing
+    // explanatory string). The optional string-literal payload is
+    // stored in `deleted_reason`; an empty `text` means bare
+    // `= delete` (no message). Diagnostics produced when the deleted
+    // function is selected by overload resolution include the
+    // reason verbatim.
+    bool is_deleted = false;
+    std::string_view deleted_reason;
     // Set on the trailing `NameRef` child of a `MemberAccess` whose
     // source spelled an explicit destructor call: `p->~T()`. The
     // NameRef's `text` still holds the bare class name (`"T"`) —

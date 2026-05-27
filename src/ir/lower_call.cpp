@@ -563,6 +563,30 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         } else {
             target = resolve_call_target_free(n, callee);
         }
+        // C8 / P2573 — diagnostic for calling a deleted function.
+        // The picker emits the same diagnostic when resolve_callee
+        // narrows an overload set; this branch covers the single-
+        // overload path where resolve_callee short-circuits and
+        // bind_callsites pre-populates `callsite_target_` from the
+        // resolved_decl pin directly.
+        if (target && target->ast_back) {
+            const Node* fn_ast = target->ast_back;
+            if (fn_ast->is_deleted && !deleted_call_reported_.count(&n)) {
+                deleted_call_reported_.insert(&n);
+                DiagnosticLocation loc;
+                loc.line = callee.start_loc.line;
+                loc.column = callee.start_loc.column;
+                std::string msg = "call to deleted function '";
+                msg.append(target->name.data(), target->name.size());
+                msg += "'";
+                if (!fn_ast->deleted_reason.empty()) {
+                    msg += ": ";
+                    msg.append(fn_ast->deleted_reason.data(),
+                                fn_ast->deleted_reason.size());
+                }
+                diag_.error(loc, std::move(msg));
+            }
+        }
         if (!target) {
             // Indirect call through a variable of function-pointer
             // type — `int (*fp)(int) = &f; fp(42);`. Lower the
@@ -1958,6 +1982,23 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // first; the temp's dtor fires at scope exit.
         obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
 
+        // C8 / P2573 — diagnose if the picked method is deleted.
+        if (method->ast_back && method->ast_back->is_deleted
+            && !deleted_call_reported_.count(&n)) {
+            deleted_call_reported_.insert(&n);
+            DiagnosticLocation loc;
+            loc.line = callee.start_loc.line;
+            loc.column = callee.start_loc.column;
+            std::string msg = "call to deleted member function '";
+            msg.append(method->name.data(), method->name.size());
+            msg += "'";
+            if (!method->ast_back->deleted_reason.empty()) {
+                msg += ": ";
+                msg.append(method->ast_back->deleted_reason.data(),
+                            method->ast_back->deleted_reason.size());
+            }
+            diag_.error(loc, std::move(msg));
+        }
         // With the nested-subobject layout, an inherited method
         // expects `this` to point at its OWNING class's subobject
         // inside the derived storage. Compute the path from `cls`

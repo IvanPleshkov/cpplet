@@ -1,0 +1,64 @@
+// C8 — `= delete("reason")` ([P2573], C++26).
+//
+// Parser ([src/parser/rules/func_decl.cpp], [ctor_decl.cpp],
+// [dtor_decl.cpp]) now accepts the optional `("string-literal")`
+// after `delete`, stashing the spelling on
+// `Node::deleted_reason`. The `delete-expr` rule
+// ([src/parser/rules/new_delete.cpp]) defers when its `delete`
+// keyword is directly preceded by `=`, so the deleted-function
+// syntax is not stolen by the expression-form rule.
+//
+// scope-builder mirrors `Node::is_deleted` / `deleted_reason`
+// onto `Declaration`.
+//
+// IR-lower's call paths (free + member + ctor) check
+// `target->ast_back->is_deleted` at the call site and emit a
+// compile-time diagnostic via `Diagnostics::error`, citing the
+// optional reason verbatim. The `deleted_call_reported_` set
+// dedupes across multiple lowering passes over the same
+// CallExpr / VarDecl node.
+//
+// All cases below are POSITIVE — the program compiles and runs
+// without ever calling a deleted overload. The standalone
+// repro scripts in commit history exercise the error path.
+
+// (1) Bare `= delete` (no reason) — still works.
+void foo_int(int) = delete;
+void foo_int(double) {}
+
+// (2) `= delete("reason")` — explanatory string.
+void no_mixed(int) = delete("use double-only");
+void no_mixed(double) {}
+
+// (3) Deleted copy ctor with reason.
+struct MoveOnly {
+    int payload;
+    MoveOnly(int x) : payload(x) {}
+    MoveOnly(const MoveOnly&) = delete("move-only — use std::move");
+    MoveOnly(MoveOnly&& o) noexcept : payload(o.payload) {}
+};
+
+// (4) Deleted overload selecting the live one.
+int negate(int x) = delete;
+int negate(long x) { return -static_cast<int>(x); }
+
+int main() {
+    // (1) The double overload is selected — int overload is
+    // deleted but never reached.
+    foo_int(3.14);
+
+    // (2) Picker prefers the double overload (better match for
+    // double literal); the int overload's deletion isn't
+    // triggered.
+    no_mixed(2.5);
+
+    // (3) Direct ctor + move ctor — copy is deleted but not used.
+    MoveOnly mo(42);
+    MoveOnly other(static_cast<MoveOnly&&>(mo));
+    if (other.payload != 42) return 1;
+
+    // (4) Long overload is the only viable one.
+    if (negate(7L) != -7) return 2;
+
+    return 0;
+}
