@@ -1,0 +1,1 @@
+<unknown>:17:1: error: static_assert: condition is not a constant expression — pre ([P2900], C++26) (at 12:25)

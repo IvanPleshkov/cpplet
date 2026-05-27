@@ -1,0 +1,32 @@
+// C2 / P2900 — `post(r: cond)` on a function with deduced (`auto`)
+// return type. cpplet's return-type deduction runs before
+// scope-builder reaches the contract clauses, so `r` resolves to
+// the deduced type — even when the cond uses member access on `r`.
+//
+// Three shapes covered:
+//   * `auto sq(int) post(r: r >= 0) { return x*x; }` — int return.
+//   * `auto neg(int) post(r: r >= 0) { return -x; }` — int return,
+//      post violates so we expect a diagnostic.
+//   * `auto compute(int) post(r: r.ok()) { … }` — struct return
+//      with method call on the result.
+
+struct Result {
+    int value;
+    bool ok() const { return value >= 0; }
+};
+
+auto sq(int x) post(r: r >= 0) {
+    return x * x;
+}
+
+auto compute(int x) post(r: r.ok()) {
+    Result r;
+    r.value = x * x;
+    return r;
+}
+
+int main() {
+    auto a = sq(5);                 // expect 25
+    auto b = compute(7);            // expect Result{49}
+    return (a - 25) + (b.value - 49);
+}

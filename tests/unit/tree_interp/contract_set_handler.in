@@ -1,0 +1,32 @@
+// C2 / P2900 — runtime-registered handler via
+// `std::contracts::set_contract_violation_handler`. Installs a
+// user function pointer that the implementation calls on every
+// violation. Distinct from the ODR-shadow path (that one replaces
+// `__cpp_contracts_invoke` itself); this one installs a handler
+// AT RUNTIME via the standard-ish setter API.
+//
+// `observe` semantic so the handler runs but execution continues,
+// allowing us to inspect what the handler saw.
+
+#include <contracts>
+
+int g_kind = 0;
+int g_called = 0;
+
+void my_handler(const std::contracts::contract_violation& v) {
+    g_called = 1;
+    if (v.kind() == std::contracts::assertion_kind::pre) g_kind = 1;
+}
+
+int sq(int x) pre(x >= 0) {
+    return x * x;
+}
+
+int main() {
+    auto prev = std::contracts::set_contract_violation_handler(my_handler);
+    if (prev != nullptr) return 99;  // expect no prior handler installed
+    int s = sq(-3);
+    return (g_called == 1 ? 0 : 1)
+         + (g_kind == 1 ? 0 : 2)
+         + (s == 9 ? 0 : 4);
+}

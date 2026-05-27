@@ -44,6 +44,7 @@ New IDs start at **CB-141**.
 | [CB-162](#cb-162--4-way-ref-qualified-template-member-overload-set-not-dispatched) | A class with 4 ref-qualified `&` / `const&` / `&&` / `const&&` template member fn overloads (the standard `optional::and_then` / `expected::transform` shape) trips "method not found" on call. A single non-qualified overload dispatches fine. Std monadic ops have to ship a single non-qualified overload as a documented spec departure (loses lvalue/rvalue selection) | medium |
 | [CB-163](#cb-163--template-fn-default-arg--inline-enum-arg-dispatch-fail) | Two related picker failures on free function templates: (a) **default arguments** on a template fn parameter aren't applied — `template<class T> bool f(T, int = 0); f(x)` trips "call target unresolved". (b) **inline enum literals** as argument to a template fn with enum-typed parameter — `template<class T> bool f(const T&, E); f(x, E::X)` trips "call target unresolved" even though same shape with non-template fn dispatches fine. Forces `<regex>` `regex_match` / `regex_search` to drop the `match_flag_type = match_default` default arg and ship a 2-arg overload; the canonical `regex_match(s, re, regex_constants::match_default)` 3-arg inline-enum call remains blocked | high |
 | [CB-164](#cb-164--vectortemplatestructconst-t-destructor-fails) | `std::vector<W<const T>>::push_back(...)` trips "call target unresolved" at `std/vector:136:13` (the `allocator_traits<Allocator>::destroy(_alloc, _data + i)` call in `~vector`). The picker can't resolve `~W<const T>()` even though `~W<T>()` (without const) works. Affects any `vector<TemplatedStruct<const-qualified type>>`. Blocks `match_results::__matches` (`vector<sub_match<const char*>>`); cmatch / smatch fall back to fixed-size sub_match array | high |
+| [CB-165](#cb-165--non-template-ctor-or-method-preferred-over-template-with-better-match) | When a class has both a non-template `(size_type, const T&)` overload and a `template<class It> (It, It)` overload, calling with `(ptr, ptr)` selects the non-template form and trips a pointer-vs-int comparison in its body. Same issue with `insert(const_iterator, InputIt, InputIt)` vs `insert(const_iterator, size_type, const T&)`. Blocks `vector(InputIt, InputIt)` ctor and `vector::insert(it, first, last)` for typical `(ptr, ptr)` invocations. Workaround for `assign(InputIt, InputIt)` works because there's no conflicting `assign(size_type, const T&)` overload that takes a pointer-typed `size_type` | medium |
 
 ---
 
@@ -1010,3 +1011,60 @@ appears not to be deducible / dispatchable from
 Fixed-size array of `sub_match` (capped capture count). Loses
 unbounded growth — regexes with more than the cap captures will
 silently truncate. Documented in `std/regex`.
+
+---
+
+## CB-165 — Non-template ctor/method preferred over template with better match
+
+**Severity: MEDIUM.** When a class exposes overlapping ctor/method
+overload sets — one non-template `(size_type, const T&)` shape and a
+`template<class It> (It, It)` shape — the picker selects the
+non-template form for `(ptr, ptr)` calls. The non-template body
+then tries to compare its `size_type n` parameter (which got bound
+to a pointer) against integer literals and trips "unsupported
+pointer binary op":
+
+```cpp
+template<class T> struct V {
+    V(size_t n, const T& v) {
+        if (n > 0) { /* ❌ "unsupported pointer binary op" — n is T* */ }
+    }
+    template<class It> V(It first, It last) { /* never reached */ }
+};
+int main() {
+    int arr[5] = {1,2,3,4,5};
+    V<int> v(arr, arr + 5);   // ❌ picks (size_t, const T&); n = int*
+}
+```
+
+The same shape appears for member templates:
+
+```cpp
+struct V {
+    void insert(const_iterator pos, size_type n, const T& v);
+    template<class It> void insert(const_iterator pos, It first, It last);
+};
+V v; int arr[3] = {...};
+v.insert(v.end(), arr, arr + 3);  // ❌ picks the size_type form
+```
+
+`assign(InputIt, InputIt)` works fine because there's no parallel
+`assign(size_type, size_type)` overload — only `assign(size_type,
+const T&)` which doesn't collide with a `(ptr, ptr)` call.
+
+### Std-side surface
+
+- **`std::vector(InputIt, InputIt)`** — unreachable; users must
+  default-construct then `assign(first, last)`.
+- **`std::vector::insert(const_iterator, InputIt, InputIt)`** —
+  unreachable for `(ptr, ptr)` calls; `insert_range` documented as
+  using `iterator` instead of `const_iterator` for the same reason.
+- Any other container with an `(InputIt, InputIt)` + `(size_type,
+  const T&)` overload pair (probably all sequence containers when
+  iterator ctors land).
+
+### Workaround
+
+For `vector`: default-construct, then `assign(first, last)` or
+loop with `push_back`. For `insert(it, it)`: loop the user code
+with `insert(pos, *it)` advancing position manually.

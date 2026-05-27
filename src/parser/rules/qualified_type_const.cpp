@@ -64,12 +64,18 @@ public:
                 && peek(p, i, -1)->kind == NodeKind::ParenGroup) {
                 return {};
             }
-            // Guard against `const std::vector<T>` ordering issue:
-            // qualified-name needs to fold `std :: vector` first.
-            // If the bare-Type next-slot is a NameRef followed by `::`,
-            // wait for qualified-name to produce a QualifiedName before
-            // wrapping it in QualifiedType.
-            if (b->kind == NodeKind::NameRef
+            // Guard against ordering issue with multi-component
+            // qualified names: `const std::vector<T>` needs
+            // qualified-name to fold `std :: vector` first; the same
+            // applies to deeper nests (`const ns::sub::V` — the
+            // existing 2-component QualifiedName must extend by one
+            // more `:: V` before we wrap it). Defer when:
+            //   * `b` is a bare NameRef followed by `::`, OR
+            //   * `b` is already a QualifiedName followed by `::`.
+            // In both cases, the qualified-name rule will run again
+            // and produce the full QualifiedName before we wrap it.
+            if ((b->kind == NodeKind::NameRef
+                  || b->kind == NodeKind::QualifiedName)
                 && is_punct(peek(p, i, 2), PunctuatorId::ScopeResolution)) {
                 return {};
             }

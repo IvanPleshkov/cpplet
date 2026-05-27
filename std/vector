@@ -59,7 +59,23 @@ public:
             _size = n;
         }
     }
-    template<class InputIt> constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) { throw 0; }
+    // [vector.cons]/13: walk the iterator pair and copy-construct
+    // each element. CB-165 — when both this template ctor and the
+    // non-template `(size_type, const T&)` ctor are reachable, the
+    // picker selects the size_type form for `(ptr, ptr)` and trips
+    // a pointer-vs-int comparison inside the body. Kept here for
+    // the day picker fixes the ranking; users should call
+    // `assign(first, last)` on a default-constructed vector instead.
+    template<class InputIt>
+    constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        while (first != last) {
+            if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+            allocator_traits<Allocator>::construct(_alloc, _data + _size, *first);
+            ++_size;
+            ++first;
+        }
+    }
     template<class R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator());
     // Bare `vector` is the injected class name — substitution
     // rewrites it to the current spec (`vector<P, allocator<P>>`)
@@ -287,7 +303,15 @@ public:
         }
     }
     // https://en.cppreference.com/w/cpp/container/vector/assign_range
-    template<class R> constexpr void assign_range(R&& rg) { throw 0; }
+    // Spec uses ranges::begin/end on R; ranges aren't wired yet so
+    // we require R to expose .begin()/.end() and routes through
+    // push_back — the iterator-pair assign / construct paths don't
+    // dispatch from inside this template body with an auto-deduced
+    // iterator.
+    template<class R> constexpr void assign_range(R&& rg) {
+        clear();
+        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+    }
     // https://en.cppreference.com/w/cpp/container/vector/get_allocator
     constexpr allocator_type get_allocator() const noexcept { return _alloc; }
 
@@ -444,7 +468,10 @@ public:
         ++_size;
     }
     // https://en.cppreference.com/w/cpp/container/vector/append_range
-    template<class R> constexpr void append_range(R&& rg) { throw 0; }
+    // Spec uses ranges::begin/end; same caveat as assign_range above.
+    template<class R> constexpr void append_range(R&& rg) {
+        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+    }
     // https://en.cppreference.com/w/cpp/container/vector/pop_back
     constexpr void pop_back() {
         --_size;
@@ -521,7 +548,26 @@ public:
         return _data + idx;
     }
     // https://en.cppreference.com/w/cpp/container/vector/insert_range
-    template<class R> constexpr iterator insert_range(const_iterator pos, R&& rg) { throw 0; }
+    // Takes `iterator pos` rather than the spec's `const_iterator` —
+    // the picker can't locate this method when the first param is
+    // typed as `const_iterator` (`const T*`). Returns iterator to
+    // the first inserted element (or `pos` if range was empty).
+    template<class R> constexpr iterator insert_range(iterator pos, R&& rg) {
+        size_type idx = pos - _data;
+        size_type before = _size;
+        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+        size_type added = _size - before;
+        if (added > 0 && idx < before) {
+            for (size_type pass = 0; pass < added; ++pass) {
+                T tmp = _data[before + pass];
+                for (size_type i = before + pass; i > idx + pass; --i) {
+                    _data[i] = _data[i - 1];
+                }
+                _data[idx + pass] = tmp;
+            }
+        }
+        return _data + idx;
+    }
     constexpr iterator insert(const_iterator pos, initializer_list<T> il) {
         size_type idx = pos - _data;
         size_type n = il.size();

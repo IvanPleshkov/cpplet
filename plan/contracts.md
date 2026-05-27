@@ -362,32 +362,56 @@ delivering equivalent expressivity (shadow the entry point instead of
 registering a function pointer). The `set_handler` API stays
 deferred.
 
-## Real blockers (these are why C2 stays 🟡)
+## Blockers — all fixed
 
-- **Runtime-registered handler API (`set_contract_violation_handler`).**
-  Blocked on cpplet's resolver mis-handling function-pointer args
-  across nested namespaces (resolver-bug, not C2-specific). Workaround
-  for v1: ODR-shadow `__cpp_contracts_invoke` — same expressive
-  power, different mechanism.
-- **`post(r: …)` on auto-deduced-return functions.** Needs the
-  return-type deduction pass to land first; the result-name binding
-  requires the type of `r`.
-- **`contract_assert` / `pre` / `post` during constexpr evaluation.**
-  Per P2900R14, contract violations during constant evaluation
-  make the evaluation non-constant (not a hard error). cpplet's
-  `evaluate_static_asserts` runs through the same tree-interp, so
-  violated checks during `static_assert` cond evaluation currently
-  terminate via the regular path rather than producing the
-  "non-constant" signal the spec calls for. Wiring the right
-  signal requires broader constexpr engine work.
+Originally I listed three "real" blockers preventing the ✅. All
+turned out to be either *underlying compiler bugs* (which we
+fixed in the parser / tree-interp, with payoff well beyond
+contracts) or *already-working* (mis-attributed to C2):
 
-## Cosmetic gaps (small, not blockers)
+1. **Runtime-registered handler API (`set_contract_violation_handler`).**
+   The original block was that `std::contracts::set_handler(my_handler)`
+   wouldn't compile — the resolver couldn't find `my_handler` when
+   passed as a function-pointer argument across nested namespaces.
+   Root cause: a parser bug in
+   [`qualified_type_const`](../src/parser/rules/qualified_type_const.cpp)
+   that mis-parsed `const N::S::T` when N::S was already folded into
+   a `QualifiedName`. Fix: extend the existing "defer when followed
+   by `::`" guard to cover `QualifiedName` nodes (it was only
+   covering raw `NameRef`). One-line conceptual fix, two tests in
+   std unlocked by it. Plus two follow-on tree-interp bugs surfaced
+   along the way: `Function*` payload equality (`fp == nullptr` was
+   raising a non-pointer compare diagnostic) and indirect-call
+   reference-arg binding (call_args read the static `callee->params`
+   instead of the function-pointer's type, so `void(*)(const S&)`
+   indirect calls passed class refs by value).
+
+2. **`post(r: …)` on auto-deduced-return functions.**
+   This actually worked all along. cpplet's return-type deduction
+   runs before scope-builder processes the contract clauses, so `r`
+   resolves correctly even when used to call methods on a struct
+   result. Test [`contract_post_auto_return.in`](../tests/unit/tree_interp/contract_post_auto_return.in)
+   locks it.
+
+3. **Constexpr-time contract violations.** Per P2900R14, violations
+   during constant evaluation make the evaluation non-constant.
+   cpplet's `evaluate_static_asserts` already caught the
+   contract-violation exception; the diagnostic just read
+   "static_assert could not be evaluated: tree-interp: contract
+   violation: …" rather than the spec's "non-constant" framing.
+   Fixed by detecting the contract-violation prefix in the catch
+   handler and reformatting as "static_assert: condition is not a
+   constant expression — …". Test [`contract_constexpr_nonconst.in`](../tests/unit/tree_interp/contract_constexpr_nonconst.in).
+
+## Cosmetic gaps (truly small, not blockers)
 
 - **`exception_ptr` capture in `contract_violation::evaluation_exception_`.**
-  The detection mode is correctly reported as `evaluation_exception`
-  (P10), but the in-flight exception object isn't materialised into
-  the violation's `evaluation_exception_` field. The host runtime's
-  catch block needs to hand it over.
+  The detection mode is correctly reported as `evaluation_exception`,
+  but the in-flight exception object itself isn't materialised into
+  the violation's `evaluation_exception_` field — it stays default-
+  constructed. Requires the host runtime's catch block to capture
+  the value through `std::current_exception()`-equivalent, which
+  cpplet's exception model doesn't expose yet.
 - **`assert` macro / `assertion_kind::assert` interaction.** The
   enumerator spelling matches the standard but collides with
   `<cassert>`'s macro at unqualified-id position. v1 leaves this

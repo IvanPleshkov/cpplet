@@ -2118,18 +2118,54 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     // pushed `this` into `call_out.children`; the offset accounts
     // for that.
     const Function* callee = call_out.callee;
+    // Indirect call (`callee == nullptr`): derive param types from
+    // the function-pointer's pointee `Function` type so reference
+    // params still get `AddrOf` binding. The fn-ptr expression is
+    // call_out.children[0]; its type is `Pointer(Function(ret,
+    // params))`. Without this, `void(*)(const S&)` indirect calls
+    // pass class refs by value and the callee sees an uninitialised
+    // reference.
+    const std::vector<TypePtr>* indirect_param_types = nullptr;
+    std::size_t indirect_offset = 0;
+    if (!callee && !call_out.children.empty() && call_out.children[0]) {
+        TypePtr fp_t = call_out.children[0]->type;
+        if (fp_t && fp_t->kind == TypeKind::Pointer
+            && fp_t->pointee
+            && fp_t->pointee->kind == TypeKind::Function) {
+            indirect_param_types = &fp_t->pointee->param_types;
+            // First call_out child is the fn-ptr expr itself,
+            // subsequent children are args — eval_call's arg loop
+            // starts at child[1]. param-types index runs from 0.
+            indirect_offset = 1;
+        }
+    }
     const std::size_t param_base = call_out.children.size();
     std::size_t i = 0;
+    auto param_type_at = [&](std::size_t pidx) -> TypePtr {
+        if (callee) {
+            if (pidx < callee->params.size()
+                && callee->params[pidx]) {
+                return callee->params[pidx]->type;
+            }
+            return nullptr;
+        }
+        if (indirect_param_types) {
+            // pidx counts call_out.children index; subtract the
+            // fn-ptr slot offset to land on the right param.
+            if (pidx >= indirect_offset
+                && pidx - indirect_offset < indirect_param_types->size()) {
+                return (*indirect_param_types)[pidx - indirect_offset];
+            }
+        }
+        return nullptr;
+    };
     for (const auto& a : args.children) {
         if (!a) continue;
         const std::size_t pidx = param_base + i;
         TypePtr ref_type = nullptr;
-        if (callee && pidx < callee->params.size()) {
-            const Variable* p = callee->params[pidx].get();
-            if (p && p->type
-                && p->type->kind == TypeKind::Reference) {
-                ref_type = p->type;
-            }
+        TypePtr pt = param_type_at(pidx);
+        if (pt && pt->kind == TypeKind::Reference) {
+            ref_type = pt;
         }
         // CB-47 call-site form: a brace-init arg `f({1, 2, 3})`
         // targeting an `initializer_list<E>` parameter expands

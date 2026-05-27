@@ -148,15 +148,50 @@ inline void invoke_default_contract_violation_handler(
     }
 }
 
+// Runtime-registered violation handler.
+//
+// `set_contract_violation_handler(fn)` installs a new handler and
+// returns the previous one. Passing `nullptr` restores the default
+// (which calls `invoke_default_contract_violation_handler`). The
+// handler runs on every contract violation; whether execution
+// terminates afterwards is decided by the *semantic*, not the
+// handler. `enforce` / `quick_enforce` always terminate after the
+// handler returns; `observe` continues; `ignore` skips the
+// predicate evaluation entirely so the handler is never reached.
+//
+// NOT in P2900R14 verbatim — the standard leaves replacement
+// implementation-defined. This setter is cpplet's mechanism for it.
+using contract_violation_handler_t =
+    void(*)(const contract_violation&);
+
+namespace __detail {
+// Storage for the user-installed handler. `inline` keeps it as a
+// single definition across TUs that include the header.
+inline contract_violation_handler_t __user_handler = nullptr;
+}  // namespace __detail
+
+inline contract_violation_handler_t set_contract_violation_handler(
+    contract_violation_handler_t h) noexcept {
+    auto prev = __detail::__user_handler;
+    __detail::__user_handler = h;
+    return prev;
+}
+
+inline contract_violation_handler_t
+get_contract_violation_handler() noexcept {
+    return __detail::__user_handler;
+}
+
 // Implementation entry point — called by the compiler-emitted IR
 // ContractCheck on every failing predicate. Takes the metadata in
 // primitive form (so the call site doesn't need the full
 // `contract_violation` class type in scope), reconstructs the
-// object, and routes it through `invoke_default_contract_violation_handler`.
+// object, and routes it through the user-installed handler (if
+// any) or the default.
 //
-// User code can replace this function (define it before including
-// `<contracts>`) to intercept every violation — the inline body
-// below is the default.
+// User code can also replace this function directly (define it
+// before including `<contracts>`) — the inline body below is the
+// fallback when no override is in scope.
 inline void __cpp_contracts_invoke(
     int kind_tag,
     int semantic_tag,
@@ -178,7 +213,16 @@ inline void __cpp_contracts_invoke(
     v.comment_ = comment ? comment : "";
     v.location_.file_ = file ? file : "";
     v.location_.line_ = static_cast<uint_least32_t>(line);
-    invoke_default_contract_violation_handler(v);
+    contract_violation_handler_t h = __detail::__user_handler;
+    if (h != nullptr) {
+        h(v);
+        // After the user handler runs, terminating semantics still
+        // terminate (the handler is advisory — `enforce` means
+        // terminate REGARDLESS of what the handler did).
+        if (v.is_terminating()) std::__cpplet_terminate();
+    } else {
+        invoke_default_contract_violation_handler(v);
+    }
 }
 
 }  // namespace contracts

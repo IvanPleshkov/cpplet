@@ -1,0 +1,19 @@
+// C2 / P2900 — contract violation during constant evaluation makes
+// the evaluation non-constant. A `static_assert` whose cond invokes
+// a function whose `pre` would fail must surface as a static_assert
+// failure ("condition is not a constant expression"), not as a
+// runtime contract abort.
+//
+// cpplet's `evaluate_static_asserts` runs the cond through the same
+// tree-interp; a contract violation propagates as an exception, and
+// the constexpr engine catches it + reframes the diagnostic per
+// P2900 wording.
+
+constexpr int sq(int x) pre(x >= 0) {
+    return x * x;
+}
+
+static_assert(sq(5) == 25);      // ok — pre holds.
+static_assert(sq(-3) == 9);      // ill-formed — pre violated.
+
+int main() { return 0; }

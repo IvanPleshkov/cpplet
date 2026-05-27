@@ -1565,6 +1565,35 @@ Value Interpreter::eval_bin_op(BinOp op, const IrNode& n) {
     // pointer operand is rejected. Stepping is in Value units —
     // contiguous Value storage (arrays / heap blocks) advances one
     // cell per `+1`, mirroring native C pointer arithmetic.
+    // Function-pointer (`Function*`) equality. Function-pointer
+    // values live in the `Function*` payload alternative (separate
+    // from `Value*` data pointers), so `fp == nullptr` / `fp == gp`
+    // need their own equality path. Only fires when:
+    //   * BOTH operands are Function*, OR
+    //   * one is Function* and the other is `Value*{nullptr}` (the
+    //     literal `nullptr` shape).
+    // Other mixed shapes fall through to existing arithmetic
+    // handlers — keeps overload-resolution corners that compare
+    // unrelated payloads working.
+    {
+        auto* lfp = std::get_if<Function*>(&l.payload);
+        auto* rfp = std::get_if<Function*>(&r.payload);
+        auto* lvp = std::get_if<Value*>(&l.payload);
+        auto* rvp = std::get_if<Value*>(&r.payload);
+        const bool l_fp_or_null =
+            lfp != nullptr || (lvp && *lvp == nullptr);
+        const bool r_fp_or_null =
+            rfp != nullptr || (rvp && *rvp == nullptr);
+        if ((lfp || rfp) && l_fp_or_null && r_fp_or_null
+            && (op == BinOp::Eq || op == BinOp::Ne)) {
+            Function* L = lfp ? *lfp : nullptr;
+            Function* R = rfp ? *rfp : nullptr;
+            Value out; out.type = n.type;
+            if (op == BinOp::Eq) out.payload = (L == R);
+            else                 out.payload = (L != R);
+            return out;
+        }
+    }
     auto* lp = std::get_if<Value*>(&l.payload);
     auto* rp = std::get_if<Value*>(&r.payload);
     if (lp || rp) {

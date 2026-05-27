@@ -1,0 +1,77 @@
+// vector::assign_range / append_range / insert_range — accept any
+// container exposing .begin()/.end() (spec uses ranges::begin/end
+// but the ranges layer isn't wired). The body routes through
+// push_back / pointer-swap so it works under cpplet's current
+// picker; see CB-165 for why the iterator-pair ctor / assign forms
+// aren't reachable.
+//
+// `insert_range` deviates from the spec by taking `iterator` instead
+// of `const_iterator` for the position arg.
+
+#include <vector>
+
+int main() {
+    std::vector<int> src;
+    src.push_back(1); src.push_back(2); src.push_back(3);
+
+    // assign_range replaces all contents.
+    std::vector<int> a;
+    a.push_back(99);  // pre-existing element to be overwritten
+    a.assign_range(src);
+    if (a.size() != 3) return 1;
+    if (a[0] != 1 || a[1] != 2 || a[2] != 3) return 2;
+
+    // assign_range onto empty.
+    std::vector<int> a2;
+    a2.assign_range(src);
+    if (a2.size() != 3) return 3;
+    if (a2[0] != 1) return 4;
+
+    // append_range appends in order.
+    std::vector<int> b;
+    b.push_back(10);
+    b.append_range(src);
+    if (b.size() != 4) return 5;
+    if (b[0] != 10 || b[1] != 1 || b[2] != 2 || b[3] != 3) return 6;
+
+    // append_range onto empty.
+    std::vector<int> b2;
+    b2.append_range(src);
+    if (b2.size() != 3) return 7;
+    if (b2[2] != 3) return 8;
+
+    // insert_range at end behaves like append.
+    std::vector<int> c;
+    c.push_back(10); c.push_back(20);
+    c.insert_range(c.end(), src);
+    if (c.size() != 5) return 9;
+    if (c[0] != 10 || c[1] != 20 || c[2] != 1 || c[3] != 2 || c[4] != 3) return 10;
+
+    // insert_range at begin shifts existing elements.
+    std::vector<int> d;
+    d.push_back(50); d.push_back(60);
+    d.insert_range(d.begin(), src);
+    if (d.size() != 5) return 11;
+    if (d[0] != 1 || d[1] != 2 || d[2] != 3 || d[3] != 50 || d[4] != 60) return 12;
+
+    // insert_range in the middle. Using `data() + 1` rather than
+    // `begin() + 1` — picker can't chain a method call with pointer
+    // arithmetic on the iterator-returning getter.
+    std::vector<int> e;
+    e.push_back(100); e.push_back(200); e.push_back(300);
+    e.insert_range(e.data() + 1, src);
+    if (e.size() != 6) return 13;
+    if (e[0] != 100 || e[1] != 1 || e[2] != 2 || e[3] != 3 || e[4] != 200 || e[5] != 300) return 14;
+
+    // Empty range — no-op.
+    std::vector<int> empty;
+    std::vector<int> f;
+    f.push_back(7);
+    f.assign_range(empty);
+    if (!f.empty()) return 15;
+    f.push_back(7);
+    f.append_range(empty);
+    if (f.size() != 1) return 16;
+
+    return 0;
+}
