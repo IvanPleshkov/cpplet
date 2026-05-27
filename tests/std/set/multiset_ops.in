@@ -1,0 +1,42 @@
+// multiset: operator==, operator<=>, erase_if. Mirror of set's
+// equivalents; multiset preserves duplicates so size+order matter.
+
+#include <set>
+
+int main() {
+    // operator==
+    std::multiset<int> a;
+    a.insert(1); a.insert(2); a.insert(2); a.insert(3);
+    std::multiset<int> b;
+    b.insert(1); b.insert(2); b.insert(2); b.insert(3);
+    if (!(a == b)) return 1;
+
+    // Different multiplicity → not equal.
+    std::multiset<int> c;
+    c.insert(1); c.insert(2); c.insert(3);  // missing one 2
+    if (a == c) return 2;
+
+    // Different size → not equal.
+    std::multiset<int> d;
+    d.insert(1); d.insert(2); d.insert(2); d.insert(3); d.insert(3);
+    if (a == d) return 3;
+
+    // operator<=>: lexicographic.
+    auto cmp = (a <=> b);
+    if (cmp != std::strong_ordering::equal) return 4;
+
+    std::multiset<int> e;
+    e.insert(1); e.insert(2); e.insert(2); e.insert(4);  // > a
+    if ((a <=> e) != std::strong_ordering::less) return 5;
+    if ((e <=> a) != std::strong_ordering::greater) return 6;
+
+    // erase_if: predicate-based removal across duplicates.
+    std::multiset<int> f;
+    f.insert(1); f.insert(2); f.insert(2); f.insert(3); f.insert(4); f.insert(4);
+    auto removed = std::erase_if(f, [](int x) { return x % 2 == 0; });
+    if (removed != 4) return 7;  // two 2s + two 4s
+    if (f.size() != 2) return 8;
+    if (f.count(1) != 1 || f.count(3) != 1) return 9;
+
+    return 0;
+}

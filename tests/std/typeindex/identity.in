@@ -1,0 +1,29 @@
+// type_index identity: same type_info reference → same index.
+// Cross-instance comparison can't be tested yet because `typeid()`
+// isn't wired up in cpplet (and constructing two derived type_info
+// instances at namespace scope hits an unrelated picker fault).
+
+#include <typeindex>
+
+class my_ti : public std::type_info { public: my_ti() {} };
+my_ti g_a;
+
+int main() {
+    std::type_index ia(g_a);
+    std::type_index ia2(g_a);
+    if (!(ia == ia2)) return 1;
+    if (ia != ia2) return 2;
+    if (ia < ia2) return 3;
+    if (ia > ia2) return 4;
+    if (!(ia <= ia2)) return 5;
+    if (!(ia >= ia2)) return 6;
+    if (ia.hash_code() != ia2.hash_code()) return 7;
+    // operator<=> is defined on type_index but cpplet's picker can't
+    // yet dispatch user-defined spaceship — test the ordered ops above
+    // (==, <, >, <=, >=) instead.
+
+    // hash specialization
+    std::hash<std::type_index> h;
+    if (h(ia) != ia.hash_code()) return 9;
+    return 0;
+}

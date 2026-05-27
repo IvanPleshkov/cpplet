@@ -6,12 +6,17 @@
 
 namespace std {
 
-// https://en.cppreference.com/w/cpp/utility/breakpoint
-void breakpoint() noexcept { throw 0; }
-// https://en.cppreference.com/w/cpp/utility/breakpoint_if_debugging
-void breakpoint_if_debugging() noexcept { throw 0; }
 // https://en.cppreference.com/w/cpp/utility/is_debugger_present
-bool is_debugger_present() noexcept { throw 0; }
+// No way to detect a debugger from WASM — return false.
+inline bool is_debugger_present() noexcept { return false; }
+// https://en.cppreference.com/w/cpp/utility/breakpoint
+// WASM target: no native breakpoint trap. Standard says
+// "implementation-defined" — a no-op is conforming.
+inline void breakpoint() noexcept {}
+// https://en.cppreference.com/w/cpp/utility/breakpoint_if_debugging
+inline void breakpoint_if_debugging() noexcept {
+    if (is_debugger_present()) breakpoint();
+}
 
 }  // namespace std
 

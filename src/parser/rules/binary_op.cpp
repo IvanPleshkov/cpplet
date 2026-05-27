@@ -34,6 +34,66 @@ public:
             return {};
         }
 
+        // CB-147 — left-associativity guard for arithmetic /
+        // shift / bitwise / logical same-precedence chains
+        // (`a + b - c + d`). The dispatcher visits every Expr
+        // position in one pass, so a same-precedence op further
+        // right would otherwise fold first and produce a
+        // right-leaning tree (`(a+b) - (c+d)`). Defer when our
+        // PREVIOUS sibling is a TokenPunct of the same-or-higher
+        // precedence — the fold at that earlier position should
+        // commit first.
+        //
+        // Restricted to genuinely arithmetic-band ops where the
+        // prev-punct context is unambiguous. Excludes `<` / `>` /
+        // `<=` / `>=` (template-id parsing has its own deferral
+        // chain — adding a prev-punct guard here interferes with
+        // it) and assignment-tier (right-associative — different
+        // fold direction).
+        const bool arith_band =
+               o->punct_id == PunctuatorId::Plus
+            || o->punct_id == PunctuatorId::Minus
+            || o->punct_id == PunctuatorId::Star
+            || o->punct_id == PunctuatorId::Slash
+            || o->punct_id == PunctuatorId::Percent
+            || o->punct_id == PunctuatorId::LeftShift
+            || o->punct_id == PunctuatorId::RightShift
+            || o->punct_id == PunctuatorId::Amp
+            || o->punct_id == PunctuatorId::Pipe
+            || o->punct_id == PunctuatorId::Caret
+            || o->punct_id == PunctuatorId::LogicalAnd
+            || o->punct_id == PunctuatorId::LogicalOr
+            || o->punct_id == PunctuatorId::Equal
+            || o->punct_id == PunctuatorId::NotEqual;
+        if (arith_band && i > 0) {
+            const Node* prev = peek(p, i, -1);
+            if (prev && prev->kind == NodeKind::TokenPunct) {
+                const int prev_prec = op_precedence(prev->punct_id);
+                // Don't treat `<` / `>` / `<=` / `>=` / `<<` / `>>`
+                // as left-chain anchors — they might be template-arg
+                // delimiters or shift operators in unfolded context.
+                // Restrict the prev-punct guard to genuinely
+                // binary-arithmetic / bitwise / logical punctuators
+                // whose role is unambiguous in any position.
+                const bool prev_unambig =
+                       prev->punct_id == PunctuatorId::Plus
+                    || prev->punct_id == PunctuatorId::Minus
+                    || prev->punct_id == PunctuatorId::Star
+                    || prev->punct_id == PunctuatorId::Slash
+                    || prev->punct_id == PunctuatorId::Percent
+                    || prev->punct_id == PunctuatorId::Amp
+                    || prev->punct_id == PunctuatorId::Pipe
+                    || prev->punct_id == PunctuatorId::Caret
+                    || prev->punct_id == PunctuatorId::LogicalAnd
+                    || prev->punct_id == PunctuatorId::LogicalOr
+                    || prev->punct_id == PunctuatorId::Equal
+                    || prev->punct_id == PunctuatorId::NotEqual;
+                if (prev_unambig && prev_prec > 0
+                    && prev_prec >= my_prec) {
+                    return {};
+                }
+            }
+        }
         const Node* next = peek(p, i, 3);
         // `?` ternary: defer when the current op is assignment-class
         // (precedence ≤ ternary's). `a = b ? c : d` must parse as

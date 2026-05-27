@@ -149,7 +149,10 @@ public:
         size_t idx = pos - &_data[0];
         for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
         _data.pop_back();
-        return _data.size() && idx < _data.size() ? &_data[0] + idx : nullptr;
+        // Return end() (data + size) for the past-the-last case so
+        // callers loop-comparing against end() terminate cleanly;
+        // returning nullptr breaks the `it != c.end()` invariant.
+        return &_data[0] + (idx < _data.size() ? idx : _data.size());
     }
     void clear() noexcept { _data.clear(); }
     void swap(set& other) noexcept {
@@ -367,7 +370,9 @@ public:
         size_t idx = pos - &_data[0];
         for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
         _data.pop_back();
-        return _data.size() && idx < _data.size() ? &_data[0] + idx : nullptr;
+        // Return end() rather than nullptr in the past-the-last
+        // case so `it != c.end()` callers (e.g. erase_if) terminate.
+        return &_data[0] + (idx < _data.size() ? idx : _data.size());
     }
     void clear() noexcept { _data.clear(); }
     void swap(multiset& other) noexcept {
@@ -415,13 +420,49 @@ template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 multiset(initializer_list<Key>, Compare = Compare(), Allocator = Allocator()) -> multiset<Key, Compare, Allocator>;
 
 template<class Key, class Compare, class Allocator>
-bool operator==(const multiset<Key, Compare, Allocator>&, const multiset<Key, Compare, Allocator>&) { throw 0; }
+bool operator==(const multiset<Key, Compare, Allocator>& a, const multiset<Key, Compare, Allocator>& b) {
+    if (a.size() != b.size()) return false;
+    typename multiset<Key, Compare, Allocator>::const_iterator ai = a.begin();
+    typename multiset<Key, Compare, Allocator>::const_iterator bi = b.begin();
+    typename multiset<Key, Compare, Allocator>::const_iterator ae = a.end();
+    while (ai != ae) {
+        if (!(*ai == *bi)) return false;
+        ++ai;
+        ++bi;
+    }
+    return true;
+}
 template<class Key, class Compare, class Allocator>
-auto operator<=>(const multiset<Key, Compare, Allocator>&, const multiset<Key, Compare, Allocator>&) { throw 0; }
+auto operator<=>(const multiset<Key, Compare, Allocator>& a, const multiset<Key, Compare, Allocator>& b) {
+    typename multiset<Key, Compare, Allocator>::const_iterator ai = a.begin();
+    typename multiset<Key, Compare, Allocator>::const_iterator bi = b.begin();
+    typename multiset<Key, Compare, Allocator>::const_iterator ae = a.end();
+    typename multiset<Key, Compare, Allocator>::const_iterator be = b.end();
+    while (ai != ae && bi != be) {
+        if (*ai < *bi) return strong_ordering::less;
+        if (*bi < *ai) return strong_ordering::greater;
+        ++ai; ++bi;
+    }
+    if (ai != ae) return strong_ordering::greater;
+    if (bi != be) return strong_ordering::less;
+    return strong_ordering::equal;
+}
 template<class Key, class Compare, class Allocator>
 void swap(multiset<Key, Compare, Allocator>& x, multiset<Key, Compare, Allocator>& y) noexcept { x.swap(y); }
 template<class Key, class Compare, class Allocator, class Predicate>
-typename multiset<Key, Compare, Allocator>::size_type erase_if(multiset<Key, Compare, Allocator>&, Predicate) { throw 0; }
+typename multiset<Key, Compare, Allocator>::size_type erase_if(multiset<Key, Compare, Allocator>& c, Predicate pred) {
+    typename multiset<Key, Compare, Allocator>::size_type removed = 0;
+    typename multiset<Key, Compare, Allocator>::const_iterator it = c.begin();
+    while (it != c.end()) {
+        if (pred(*it)) {
+            it = c.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
+}
 
 namespace pmr {
 template<class Key, class Compare = less<Key>> using set = std::set<Key, Compare, polymorphic_allocator<Key>>;

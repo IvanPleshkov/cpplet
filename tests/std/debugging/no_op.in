@@ -1,0 +1,14 @@
+// <debugging> header (C++26). On WASM there's no native breakpoint
+// trap and no way to detect a debugger, so all three functions are
+// no-ops / return false.
+
+#define CPPLET26
+#include <debugging>
+
+int main() {
+    if (std::is_debugger_present()) return 1;
+    // No-ops — calls must not throw or trap.
+    std::breakpoint();
+    std::breakpoint_if_debugging();
+    return 0;
+}

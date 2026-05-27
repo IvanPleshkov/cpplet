@@ -4,33 +4,49 @@
 
 #include "typeinfo"
 #include "cstddef"
+#include "cstdint"
+#include "compare"
 #include "functional"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/types/type_index
+//
+// All methods compare/hash the underlying `type_info*` address.
+// The standard guarantees that two `type_info` objects describing
+// the same type compare equal via `==` (implementations are free
+// to fold them to one instance, which is what we rely on here).
+// `type_info::operator==` itself isn't wired up yet (RTTI not
+// implemented in cpplet), but the address-equality fallback used
+// here is the standard's expected implementation.
 class type_index {
     const type_info* target;
 public:
     // https://en.cppreference.com/w/cpp/types/type_index/type_index
     type_index(const type_info& rhs) noexcept : target(&rhs) {}
     // https://en.cppreference.com/w/cpp/types/type_index/operator_cmp
-    bool operator==(const type_index& rhs) const noexcept { throw 0; }
-    bool operator< (const type_index& rhs) const noexcept { throw 0; }
-    bool operator> (const type_index& rhs) const noexcept { throw 0; }
-    bool operator<=(const type_index& rhs) const noexcept { throw 0; }
-    bool operator>=(const type_index& rhs) const noexcept { throw 0; }
-    auto operator<=>(const type_index& rhs) const noexcept { throw 0; }
+    bool operator==(const type_index& rhs) const noexcept { return target == rhs.target; }
+    bool operator< (const type_index& rhs) const noexcept { return target <  rhs.target; }
+    bool operator> (const type_index& rhs) const noexcept { return target >  rhs.target; }
+    bool operator<=(const type_index& rhs) const noexcept { return target <= rhs.target; }
+    bool operator>=(const type_index& rhs) const noexcept { return target >= rhs.target; }
+    auto operator<=>(const type_index& rhs) const noexcept {
+        if (target < rhs.target) return strong_ordering::less;
+        if (target > rhs.target) return strong_ordering::greater;
+        return strong_ordering::equal;
+    }
     // https://en.cppreference.com/w/cpp/types/type_index/hash_code
-    size_t hash_code() const noexcept { throw 0; }
+    size_t hash_code() const noexcept {
+        return static_cast<size_t>(reinterpret_cast<uintptr_t>(target));
+    }
     // https://en.cppreference.com/w/cpp/types/type_index/name
-    const char* name() const noexcept { throw 0; }
+    const char* name() const noexcept { return target->name(); }
 };
 
 // https://en.cppreference.com/w/cpp/utility/hash
 template<class T> struct hash;
 template<> struct hash<type_index> {
-    size_t operator()(const type_index& key) const noexcept { throw 0; }
+    size_t operator()(const type_index& key) const noexcept { return key.hash_code(); }
 };
 
 }  // namespace std
