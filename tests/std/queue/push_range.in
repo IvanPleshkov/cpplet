@@ -1,0 +1,38 @@
+// queue::push_range — appends every element of an input range
+// (anything exposing .begin()/.end()) via the underlying
+// container's push_back. Spec uses ranges::begin/end; the
+// ranges layer isn't wired so .begin()/.end() is enough.
+
+#include <queue>
+#include <vector>
+
+int main() {
+    std::vector<int> src;
+    src.push_back(10); src.push_back(20); src.push_back(30);
+
+    std::queue<int> q;
+    q.push(99);
+    q.push_range(src);
+    if (q.size() != 4) return 1;
+    if (q.front() != 99) return 2;
+    q.pop();
+    if (q.front() != 10) return 3;
+    q.pop();
+    if (q.front() != 20) return 4;
+    q.pop();
+    if (q.front() != 30) return 5;
+    q.pop();
+    if (!q.empty()) return 6;
+
+    // priority_queue::push_range maintains heap invariant.
+    std::vector<int> src2;
+    src2.push_back(3); src2.push_back(1); src2.push_back(5); src2.push_back(2);
+    std::priority_queue<int> p;
+    p.push_range(src2);
+    if (p.size() != 4) return 7;
+    if (p.top() != 5) return 8;
+    p.pop();
+    if (p.top() != 3) return 9;
+
+    return 0;
+}

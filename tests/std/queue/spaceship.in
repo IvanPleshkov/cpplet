@@ -1,0 +1,27 @@
+// queue::operator== / operator<=> for fully-spelled
+// `queue<T, Container>` form. With the default container
+// (`std::queue<int>` shorthand) the picker doesn't dispatch the
+// free-fn templates — callers need the explicit two-arg form.
+
+#include <queue>
+#include <deque>
+
+int main() {
+    std::queue<int, std::deque<int>> q1;
+    q1.push(1); q1.push(2);
+    std::queue<int, std::deque<int>> q2;
+    q2.push(1); q2.push(2);
+    if (!(q1 == q2)) return 1;
+    if (q1 != q2) return 2;
+
+    q2.push(3);
+    if (q1 == q2) return 3;
+    if ((q1 <=> q2) != std::strong_ordering::less) return 4;
+    if ((q2 <=> q1) != std::strong_ordering::greater) return 5;
+
+    std::queue<int, std::deque<int>> q3;
+    q3.push(2);
+    // Lex: q1=[1,2], q3=[2] — first element decides.
+    if ((q1 <=> q3) != std::strong_ordering::less) return 6;
+    return 0;
+}

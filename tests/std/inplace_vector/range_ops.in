@@ -1,0 +1,56 @@
+// inplace_vector::assign_range / append_range / try_append_range /
+// insert_range. Mirror of vector's range ops; `insert_range` takes
+// `iterator` instead of `const_iterator` (CB-165), and
+// `try_append_range` returns iterator-to-first-not-inserted when
+// the fixed cap N is exceeded.
+
+#include <inplace_vector>
+#include <vector>
+
+int main() {
+    std::vector<int> src;
+    src.push_back(1); src.push_back(2); src.push_back(3);
+
+    // assign_range replaces all contents.
+    std::inplace_vector<int, 8> a;
+    a.push_back(99);
+    a.assign_range(src);
+    if (a.size() != 3) return 1;
+    if (a[0] != 1 || a[1] != 2 || a[2] != 3) return 2;
+
+    // append_range appends in order.
+    std::inplace_vector<int, 8> b;
+    b.push_back(10);
+    b.append_range(src);
+    if (b.size() != 4) return 3;
+    if (b[0] != 10 || b[1] != 1 || b[3] != 3) return 4;
+
+    // insert_range at end.
+    std::inplace_vector<int, 8> c;
+    c.push_back(10); c.push_back(20);
+    c.insert_range(c.end(), src);
+    if (c.size() != 5) return 5;
+    if (c[2] != 1 || c[4] != 3) return 6;
+
+    // insert_range in the middle.
+    std::inplace_vector<int, 8> e;
+    e.push_back(100); e.push_back(200); e.push_back(300);
+    e.insert_range(e.data() + 1, src);
+    if (e.size() != 6) return 7;
+    if (e[1] != 1 || e[3] != 3 || e[4] != 200) return 8;
+
+    // try_append_range hits cap.
+    std::inplace_vector<int, 2> d;
+    auto it = d.try_append_range(src);
+    if (d.size() != 2) return 9;
+    if (d[0] != 1 || d[1] != 2) return 10;
+    if (*it != 3) return 11;  // first NOT-inserted
+
+    // try_append_range fits exactly.
+    std::inplace_vector<int, 5> f;
+    auto fit = f.try_append_range(src);
+    if (f.size() != 3) return 12;
+    if (fit != src.end()) return 13;
+
+    return 0;
+}

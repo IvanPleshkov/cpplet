@@ -8,6 +8,19 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/types/type_info
+//
+// Bodies stay `throw 0` because the user-side dispatch for
+// `operator==` / `before` / `hash_code` on a *derived* type_info
+// is unreachable in cpplet: any user-defined operator== on a base
+// class is bypassed by the picker when invoked on a derived
+// instance — see CB-167. Since real type_info objects are always
+// derived (one subclass per type, materialised by `typeid()`),
+// these never actually dispatch. `name()` would be safe to
+// return "" but kept stubbed for consistency.
+//
+// `std::type_index` works around this by comparing the stored
+// `type_info*` pointer directly rather than going through these
+// methods.
 class type_info {
 public:
     virtual ~type_info() = default;

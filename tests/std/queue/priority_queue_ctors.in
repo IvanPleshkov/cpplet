@@ -1,0 +1,37 @@
+// priority_queue ctors that take Compare + optional Container.
+// InputIt-pair ctors stay stubbed (CB-165 picks the wrong
+// overload for (ptr, ptr)).
+
+#include <queue>
+#include <vector>
+#include <functional>
+
+int main() {
+    std::less<int> lt;
+
+    // explicit(Compare)
+    std::priority_queue<int> p1(lt);
+    if (!p1.empty()) return 1;
+    p1.push(5); p1.push(1); p1.push(3);
+    if (p1.size() != 3) return 2;
+    if (p1.top() != 5) return 3;
+
+    // (Compare, Container) — make_heap inside the ctor
+    std::vector<int> v;
+    v.push_back(1); v.push_back(5); v.push_back(3);
+    std::priority_queue<int> p2(lt, v);
+    if (p2.size() != 3) return 4;
+    if (p2.top() != 5) return 5;
+    p2.pop();
+    if (p2.top() != 3) return 6;
+    p2.pop();
+    if (p2.top() != 1) return 7;
+
+    // (Compare, Container&&) — same behaviour, move-initialised
+    std::vector<int> v2;
+    v2.push_back(7); v2.push_back(2);
+    std::priority_queue<int> p3(lt, static_cast<std::vector<int>&&>(v2));
+    if (p3.top() != 7) return 8;
+
+    return 0;
+}

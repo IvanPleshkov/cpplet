@@ -112,7 +112,13 @@ public:
             ++size_;
         }
     }
-    template<class R> constexpr void assign_range(R&&) { throw 0; }
+    // Spec uses ranges::begin/end; ranges aren't wired so this
+    // requires `R` to expose .begin()/.end() and routes through
+    // push_back (mirror of std::vector::assign_range).
+    template<class R> constexpr void assign_range(R&& rg) {
+        clear();
+        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+    }
 
     // iterators
     constexpr iterator begin() noexcept { return storage_; }
@@ -222,8 +228,22 @@ public:
         ++size_;
         return storage_[size_ - 1];
     }
-    template<class R> constexpr void append_range(R&&) { throw 0; }
-    template<class R> constexpr auto try_append_range(R&&) { throw 0; }
+    template<class R> constexpr void append_range(R&& rg) {
+        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+    }
+    // try_append_range returns an iterator to the first NOT-inserted
+    // element (when the fixed cap N is exceeded), or rg.end() if all
+    // fit. Spec returns ranges::borrowed_iterator_t — we return the
+    // input iterator type directly.
+    template<class R> constexpr auto try_append_range(R&& rg) {
+        auto it = rg.begin();
+        for (; it != rg.end(); ++it) {
+            if (size_ >= N) return it;
+            storage_[size_] = *it;
+            ++size_;
+        }
+        return it;
+    }
     constexpr void pop_back() { --size_; }
 
     template<class... Args> constexpr iterator emplace(const_iterator pos, Args&&... args) {
@@ -273,7 +293,24 @@ public:
         size_ += n;
         return storage_ + idx;
     }
-    template<class R> constexpr iterator insert_range(const_iterator, R&&) { throw 0; }
+    // Takes `iterator` instead of `const_iterator` per CB-165 —
+    // the picker can't find the method through `const T*` pos.
+    template<class R> constexpr iterator insert_range(iterator pos, R&& rg) {
+        size_type idx = pos - storage_;
+        size_type before = size_;
+        for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);
+        size_type added = size_ - before;
+        if (added > 0 && idx < before) {
+            for (size_type pass = 0; pass < added; ++pass) {
+                T tmp = storage_[before + pass];
+                for (size_type i = before + pass; i > idx + pass; --i) {
+                    storage_[i] = storage_[i - 1];
+                }
+                storage_[idx + pass] = tmp;
+            }
+        }
+        return storage_ + idx;
+    }
     constexpr iterator erase(const_iterator pos) {
         size_type idx = pos - storage_;
         for (size_type i = idx + 1; i < size_; ++i) storage_[i - 1] = storage_[i];

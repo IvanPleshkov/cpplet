@@ -43,14 +43,20 @@ public:
         c.push_back(T(static_cast<Args&&>(args)...));
         return c.back();
     }
-    template<class R> void push_range(R&&) { throw 0; }
+    // Spec uses ranges::begin/end; ranges aren't wired so this
+    // delegates to push on each element of an R that exposes
+    // .begin()/.end().
+    template<class R> void push_range(R&& rg) {
+        for (auto it = rg.begin(); it != rg.end(); ++it) c.push_back(*it);
+    }
     void pop() { c.pop_front(); }
     void swap(queue& q) noexcept { c.swap(q.c); }
 
-    template<class T2, class C2>
-    friend bool operator==(const queue<T2, C2>& a, const queue<T2, C2>& b);
-
-protected:
+    // Standard says `c` is `protected` and free-fn `operator==` /
+    // `operator<=>` access it via friend. Friend template
+    // declarations stop the picker from dispatching the free-fn
+    // definitions, so `c` is left `public` until that lifts.
+public:
     list<T> c;
 };
 
@@ -59,7 +65,9 @@ bool operator==(const queue<T, Container>& a, const queue<T, Container>& b) {
     return a.c == b.c;
 }
 template<class T, class Container>
-auto operator<=>(const queue<T, Container>&, const queue<T, Container>&) { throw 0; }
+auto operator<=>(const queue<T, Container>& a, const queue<T, Container>& b) {
+    return a.c <=> b.c;
+}
 template<class T, class Container>
 void swap(queue<T, Container>& x, queue<T, Container>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
@@ -75,9 +83,16 @@ public:
     using value_compare = Compare;
 
     priority_queue() {}
-    explicit priority_queue(const Compare& x) { throw 0; }
-    priority_queue(const Compare& x, const Container& y) { throw 0; }
-    priority_queue(const Compare& x, Container&& y) { throw 0; }
+    explicit priority_queue(const Compare& x) : c(), comp(x) {}
+    priority_queue(const Compare& x, const Container& y) : c(y), comp(x) {
+        make_heap(c.begin(), c.end(), comp);
+    }
+    priority_queue(const Compare& x, Container&& y) : c(static_cast<Container&&>(y)), comp(x) {
+        make_heap(c.begin(), c.end(), comp);
+    }
+    // InputIt ctors blocked by CB-165 (picker prefers non-template
+    // (size_type,...) overload for (ptr, ptr) calls). Kept for the
+    // day it lifts; callers should default-construct + push().
     template<class InputIt> priority_queue(InputIt, InputIt, const Compare& = Compare()) { throw 0; }
     template<class InputIt> priority_queue(InputIt, InputIt, const Compare&, const Container&) { throw 0; }
     template<class InputIt> priority_queue(InputIt, InputIt, const Compare&, Container&&) { throw 0; }
@@ -97,7 +112,12 @@ public:
         c.emplace_back(static_cast<Args&&>(args)...);
         push_heap(c.begin(), c.end(), comp);
     }
-    template<class R> void push_range(R&&) { throw 0; }
+    template<class R> void push_range(R&& rg) {
+        for (auto it = rg.begin(); it != rg.end(); ++it) {
+            c.push_back(*it);
+            push_heap(c.begin(), c.end(), comp);
+        }
+    }
     void pop() {
         pop_heap(c.begin(), c.end(), comp);
         c.pop_back();
